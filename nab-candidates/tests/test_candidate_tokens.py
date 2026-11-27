@@ -1,6 +1,6 @@
 """A query must encode dependencies and actual decisions in the same integer domain."""
 
-from nab_provider.candidate_tokens import CandidateTokenRange
+from nab_candidates.candidate_tokens import CandidateTokenRange
 from nab_resolver.ranges import Range
 
 

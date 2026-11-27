@@ -9137,8 +9137,9 @@ command-line = [
     "--output",
     "pylock.dev.toml",
     "--lock-policy",
-    "resolve",
-    "--upgrade",
+    "prefer-existing",
+    "--cache-dir",
+    "/home/damian/opensource/remote/projects/resolver/work/scratch/owned-runs/nab-pip-rebase-locks-slr0twkh/cache/nab",
 ]
 input-path = "pyproject.toml"
 mode = "universal"
@@ -9156,6 +9157,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "57c03b2b6eeb3b7893a40acbb53522c67e3a831df27911408e260cdc570fa2de"
-selection-inputs-sha256 = "3deff744b6296ae2a9f40d8c3c2b81542168804a518087d37814afc255e6eceb"
+all-inputs-sha256 = "af60dfe1e390e726d9c76d4a3f6a2334e101dabc35d57c620da87c2ac20647f0"
+selection-inputs-sha256 = "7d9a069f8f477836356685f080755724d38ad0e2bcc9ad16ebab03b12cd1a549"
 contents-sha256 = "e0eb7b1dc66f54c758275ab5396ea9e756c2b2b996ea58320226cf5fb1e63541"
