@@ -1293,12 +1293,18 @@ def _resolve_one_target(
     )
 
     if settings.include_dependency_requirements:
+        self_extra_requirements: dict[str, tuple[DependencyDeclaration, ...]] = {}
         declarations = collect_dependency_requirements(
-            provider, pins, resolved_versions, target_lock.dependencies
+            provider,
+            pins,
+            resolved_versions,
+            target_lock.dependencies,
+            self_extra_requirements=self_extra_requirements,
         )
         target_lock = replace(
             target_lock,
             dependency_requirements=declarations,
+            self_extra_requirements=self_extra_requirements,
         )
 
     if provider.yank_admissions:

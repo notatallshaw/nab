@@ -175,6 +175,11 @@ def _requests(
     by_parent = target.dependency_requirements
     declarations = by_parent.get(parent) if by_parent is not None else None
 
+    # The package graph omits self edges. A request such as pkg[all] can
+    # activate pkg[test], including dependencies reachable only through test.
+    for record in target.self_extra_requirements.get(parent, ()):
+        yield parent, record.dependency_extras, record.required_for_parent_extras
+
     for child in target.dependencies.get(parent, ()):
         records = declarations.get(child, ()) if declarations is not None else ()
         if not records:

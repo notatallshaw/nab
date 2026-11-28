@@ -405,12 +405,20 @@ def test_omitted_members_forward_only_activated_dependency_edges(
         required_for_parent_extras=("speed",),
     )
     activate = DependencyDeclaration(
-        "second[speed]",
+        "second[bundle]",
         "",
         parent_name="first",
         dependency_name="second",
-        dependency_extras=("speed",),
+        dependency_extras=("bundle",),
         required_for_parent_extras=("speed",),
+    )
+    nested = DependencyDeclaration(
+        "second[speed]",
+        "",
+        parent_name="second",
+        dependency_name="second",
+        dependency_extras=("speed",),
+        required_for_parent_extras=("bundle",),
     )
     target_lock = TargetLock(
         target,
@@ -420,6 +428,7 @@ def test_omitted_members_forward_only_activated_dependency_edges(
             "first": ("second",),
             "second": ("first", "leaf", "fast"),
         },
+        self_extra_requirements={"second": (nested,)},
         dependency_requirements={
             "first": {
                 "second": (

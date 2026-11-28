@@ -8,18 +8,29 @@ from typing import TYPE_CHECKING
 from zipfile import ZipFile
 
 import pytest
+from packaging.version import Version
 
 from nab_index.multi_index import IndexConfig
 from nab_index.transport import HttpResponse
 from nab_project.declarations import DependencyDeclaration
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import LockInput, drop_workspace_pins
+from nab_project.lockfile import (
+    LockInput,
+    collect_dependency_requirements,
+    drop_workspace_pins,
+)
 from nab_project.resolve import TargetResult, resolve_for_targets
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import LocalSource
+from nab_provider.provider import Provider
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
-from nab_provider.testing import pkg_override
+from nab_provider.testing import (
+    make_coordinator,
+    make_metadata,
+    make_wheel,
+    pkg_override,
+)
 from nab_provider.value import replace
 from nab_resolver.errors import ResolutionError
 
@@ -345,6 +356,40 @@ def test_rejected_parent_keeps_only_the_selected_declarations(
     values = data["parent"]["child-name"]
     assert len(values) == 1
     assert "<2" not in values[0]
+
+
+def test_collect_declarations_without_self_extra_records() -> None:
+    version = Version("1")
+    metadata = (
+        make_metadata("parent", "1", "parent[feature]", "child-name")
+        + "Provides-Extra: feature\n"
+    )
+    provider = Provider(
+        make_coordinator(
+            listings={"parent": [make_wheel("1", package="parent")]},
+            metadata_text=metadata,
+        )
+    )
+    provider.get_dependencies("parent", version)
+
+    records = collect_dependency_requirements(
+        provider,
+        {"parent": version},
+        ("parent", "parent[feature]"),
+        {"parent": ("child-name",)},
+    )
+
+    assert list(records["parent"]) == ["child-name"]
+
+
+def test_self_extra_is_available_to_native_lock_writers(tmp_path: Path) -> None:
+    selected = _resolve(tmp_path, ("parent[all]",))
+    lock = selected.require_lock()
+
+    (record,) = lock.self_extra_requirements["parent"]
+    assert record.dependency_extras == ("feature",)
+    assert record.required_for_parent_extras == ("all",)
+    assert "parent" not in selected.dependency_requirements()["parent"]
 
 
 def test_local_source_keeps_its_effective_declarations(tmp_path: Path) -> None:
