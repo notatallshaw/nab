@@ -15,6 +15,7 @@ __lazy_modules__ = (
     "functools",
     "itertools",
     "nab_index.cache",
+    "nab_project._lockfile.builder",
     "nab_project.lockfile",
     "nab_provider.errors",
     "nab_provider.policy",
@@ -56,13 +57,13 @@ from nab_resolver.resolver import Resolver, ResolverObserver
 from nab_resolver.types import IncompatibilityCause, RootRequirement
 
 from .._compat import override
+from .._lockfile.builder import attach_dependency_requirements
 from ..diagnostics import ResolutionMessage
 from ..lockfile import (
     ArtifactMemo,
     IndexPin,
     LockValidationError,
     build_target_lock,
-    collect_dependency_requirements,
 )
 
 if TYPE_CHECKING:
@@ -1293,18 +1294,8 @@ def _resolve_one_target(
     )
 
     if settings.include_dependency_requirements:
-        self_extra_requirements: dict[str, tuple[DependencyDeclaration, ...]] = {}
-        declarations = collect_dependency_requirements(
-            provider,
-            pins,
-            resolved_versions,
-            target_lock.dependencies,
-            self_extra_requirements=self_extra_requirements,
-        )
-        target_lock = replace(
-            target_lock,
-            dependency_requirements=declarations,
-            self_extra_requirements=self_extra_requirements,
+        target_lock = attach_dependency_requirements(
+            target_lock, provider, pins, resolved_versions
         )
 
     if provider.yank_admissions:

@@ -32,7 +32,7 @@ embedding a component, pin the version you tested.
 | Distribution     | Owns                                                                                                         |
 | ---------------- | ------------------------------------------------------------------------------------------------------------ |
 | `nab-resolver`   | Generic PubGrub solving over abstract versions and ranges; standard library only                             |
-| `nab-markersets` | Marker parsing, algebra and bounded conversion reuse; callers own reuse lifetimes                            |
+| `nab-markersets` | Marker parsing, composition, algebra and bounded conversion reuse; callers own reuse lifetimes               |
 | `nab-provider`   | Candidate/dependency selection, targets, tags, extras, metadata parsing, policies and result storage; no I/O |
 | `nab-index`      | Simple API, HTTP cache, wheel range reads, archive/VCS fetches and local indexes                             |
 | `nab-project`    | Fetch coordination, workspaces, PEP 517 builds, locks, downloads and resolve orchestration                   |

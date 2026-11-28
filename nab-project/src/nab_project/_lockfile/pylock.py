@@ -64,7 +64,13 @@ from packaging.version import InvalidVersion, Version
 from nab_index.atomic import atomic_write_text
 from nab_markersets.conversions import PreparedMarkerSets
 from nab_markersets.errors import IntractableMarkerSet, UnserializableMarkerSet
-from nab_markersets.markersets import DecisionStore, MarkerSet, factor_membership_marker
+from nab_markersets.markersets import (
+    DecisionStore,
+    MarkerSet,
+    factor_membership_marker,
+    intersect_markers,
+    union_markers,
+)
 from nab_provider.conflict_kind import KIND_GROUP, MARKER_VARIABLE_FOR_KIND
 from nab_provider.marker_holds import intractable_as_error
 from nab_provider.tags import TagSet, wheel_tag_set
@@ -2301,11 +2307,7 @@ def _finalize_parts(
             continue
 
         if part.condition is not None:
-            simplified = (
-                part.condition
-                if simplified is None
-                else _parsed_marker(f"({simplified}) and ({part.condition})")
-            )
+            simplified = intersect_markers(simplified, part.condition)
 
         if not part.gate:
             if simplified is None:
@@ -2317,17 +2319,18 @@ def _finalize_parts(
 
     for environment, conditions in conditions_by_environment.items():
         condition = _factored_condition(conditions)
-        assembled.append(
-            condition
-            if environment is None
-            else _parsed_marker(f"({environment}) and ({condition})")
-        )
+        assembled.append(intersect_markers(environment, condition))
 
     # One ungated part is already what the second pass would return.
     if len(parts) == 1 and not parts[0].gate:
         return assembled[0]
     return _finalize_cached(
-        _or_markers(assembled), universe, name, memo, store, prepared_sets=prepared_sets
+        union_markers(assembled),
+        universe,
+        name,
+        memo,
+        store,
+        prepared_sets=prepared_sets,
     )
 
 
@@ -2550,20 +2553,8 @@ def _env_disjunction(
     collapsed = _collapsed_env_marker(texts, rows)
     if collapsed is not None:
         return _parsed_marker(collapsed)
-    return _or_markers([_parsed_marker(text) for text in texts])
 
-
-def _or_markers(markers: Sequence[Marker]) -> Marker:
-    """Return a Marker that evaluates True if any of ``markers`` does."""
-    if not markers:
-        msg = "_or_markers requires at least one marker"
-        raise ValueError(msg)
-    if len(markers) == 1:
-        return markers[0]
-    # str(Marker) does not canonicalise OR-clause order, so sort the
-    # fragments by string to keep the joined marker order-independent.
-    parts = [f"({m})" for m in sorted(markers, key=str)]
-    return _parsed_marker(" or ".join(parts))
+    return union_markers([_parsed_marker(text) for text in texts])
 
 
 def _wheel_sort_key(wheel: WheelArtifact) -> tuple[str, str, str]:

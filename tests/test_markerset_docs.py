@@ -65,6 +65,8 @@ def test_the_docs_print_what_they_document() -> None:
                 "DecisionStore",
                 "MarkerSet",
                 "factor_membership_marker",
+                "intersect_markers",
+                "union_markers",
                 "variable_names",
             },
         ),

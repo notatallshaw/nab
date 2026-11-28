@@ -49,6 +49,7 @@ from nab_provider.iso8601 import parse_iso_datetime
 from nab_provider.metadata import parse_metadata, validate_specifier_versions
 from nab_provider.policy import DistPolicy
 from nab_provider.records import SdistFile, WheelFile
+from nab_provider.value import replace
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from .. import toml_io
@@ -90,6 +91,7 @@ __all__ = [
     "MissingHashError",
     "MissingSdistError",
     "MissingVcsCommitError",
+    "attach_dependency_requirements",
     "build_target_lock",
     "collect_dependency_requirements",
     "read_lockfile_anchor",
@@ -400,10 +402,8 @@ def collect_dependency_requirements(
     pins: Mapping[str, Version],
     resolved_keys: Iterable[str],
     dependencies: Mapping[str, tuple[str, ...]],
-    *,
-    self_extra_requirements: dict[str, tuple[DependencyDeclaration, ...]] | None = None,
 ) -> dict[str, dict[str, tuple[DependencyDeclaration, ...]]]:
-    """Group active edge declarations and optionally retain same-package extra requests."""
+    """Return active declarations for the final dependency edges."""
     selected_extras = _extras_by_package(resolved_keys)
     declarations: dict[str, dict[str, tuple[DependencyDeclaration, ...]]] = {}
 
@@ -412,18 +412,37 @@ def collect_dependency_requirements(
         requirements = provider.dependency_requirements_for(
             parent, pins[parent], extras
         )
-        if self_extra_requirements is not None:
-            active = tuple(
-                req
-                for req in requirements
-                if req.dependency_name == parent and req.dependency_extras
-            )
-            if active:
-                self_extra_requirements[parent] = active
-
         declarations[parent] = _declarations_by_child(requirements, children)
 
     return declarations
+
+
+def attach_dependency_requirements(
+    target: TargetLock,
+    provider: DependencyRequirementProvider,
+    pins: Mapping[str, Version],
+    resolved_keys: Iterable[str],
+) -> TargetLock:
+    """Retain child declarations and requests for another extra on the same package."""
+    # A parent can request another extra on itself. Ask for those declarations
+    # in the same metadata read as its installed child edges.
+    requested = {
+        parent: (*children, parent) for parent, children in target.dependencies.items()
+    }
+    declarations = collect_dependency_requirements(
+        provider, pins, resolved_keys, requested
+    )
+    self_extra_requirements = {}
+    for parent, edges in declarations.items():
+        nested = tuple(req for req in edges.pop(parent) if req.dependency_extras)
+        if nested:
+            self_extra_requirements[parent] = nested
+
+    return replace(
+        target,
+        dependency_requirements=declarations,
+        self_extra_requirements=self_extra_requirements,
+    )
 
 
 def _extras_by_package(resolved_keys: Iterable[str]) -> dict[str, frozenset[str]]:
@@ -440,14 +459,10 @@ def _declarations_by_child(
     requirements: Iterable[DependencyDeclaration], children: Sequence[str]
 ) -> dict[str, tuple[DependencyDeclaration, ...]]:
     """Keep and group declarations for the graph's child names."""
-    child_names = set(children)
     grouped: defaultdict[str, list[DependencyDeclaration]] = defaultdict(list)
 
     for requirement in requirements:
-        child = requirement.dependency_name
-        if child not in child_names:
-            continue
-        grouped[child].append(requirement)
+        grouped[requirement.dependency_name].append(requirement)
 
     return {child: tuple(grouped[child]) for child in sorted(children)}
 
