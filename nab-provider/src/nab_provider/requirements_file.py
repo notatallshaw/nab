@@ -5,7 +5,6 @@ from __future__ import annotations
 __lazy_modules__ = (
     "collections",
     "collections.abc",
-    "nab_markersets.markersets",
     "nab_provider.marker_holds",
     "nab_provider.pep508",
     "nab_provider.project_requirements",
@@ -22,10 +21,9 @@ from packaging.dependency_groups import DependencyGroupResolver
 from packaging.errors import ExceptionGroup
 from packaging.utils import canonicalize_name
 
-from nab_markersets.markersets import intersect_markers
-
 from .marker_holds import (
     dependency_marker_holds,
+    intersect_markers,
     intractable_as_error,
     marker_set,
     marker_uses_extra,
