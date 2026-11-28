@@ -210,7 +210,14 @@ class YankProxyProvider(BaseProvider[Package, int]):
         self.catalogue.choices(package)
         if package in self.catalogue.missing_listings:
             self.incomplete = True
-        allowed &= self.constraints.get(package, self._full_version_range)
+
+        # An extra requires its own base version. Root requirements and user
+        # constraints on that base apply even before the solver chooses it.
+        base, _extra = split_extra(package)
+        allowed &= self.constraints.get(base, self._full_version_range)
+        if base in self.roots:
+            allowed &= self.roots[base]
+
         choices = self.catalogue.ordered(package, allowed)
         if choices and package not in self._mixed_release_packages:
             first_is_prerelease = choices[0].version.is_prerelease
