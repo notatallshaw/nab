@@ -65,6 +65,32 @@ def test_encoding_keeps_sparse_candidate_identities(
     assert not search.catalogue.provider.coordinator.calls_to("request_metadata")
 
 
+@pytest.mark.parametrize("root_pin", [True, False])
+def test_extra_candidates_respect_the_base_version(root_pin: bool) -> None:
+    versions = [make_wheel(v, package="dep") for v in ("2", "3", "3+local", "4")]
+    provider = Provider(make_coordinator(versions, package="dep"))
+    requirement = Requirement("dep==3")
+    pinned = requirement.specifier.to_range()
+    search = YankProxyProvider(
+        provider,
+        lambda: provider,
+        [RootRequirement("dep", pinned)] if root_pin else [],
+        [requirement] if root_pin else [],
+        {} if root_pin else {"dep": pinned},
+        preferences={},
+    )
+
+    allowed = search.encode_range(
+        "dep[extra]", Requirement("dep>=2").specifier.to_range()
+    )
+
+    assert {
+        candidate.version
+        for token, candidate in search.items.items()
+        if token in allowed
+    } == {Version("3"), Version("3+local")}
+
+
 @pytest.mark.parametrize(
     ("strategy", "prerelease"),
     [(ResolutionStrategy.HIGHEST, "2rc1"), (ResolutionStrategy.LOWEST, "0.9rc1")],
