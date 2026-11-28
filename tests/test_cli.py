@@ -4360,6 +4360,35 @@ class TestLockCommandUniversal:
         # No partial output written.
         assert not out.exists()
 
+    @pytest.mark.parametrize("later_version", ["1.0", "2.0"])
+    def test_micro_slices_share_only_identical_requirements(
+        self, tmp_path: Path, later_version: str
+    ) -> None:
+        pyproject = _universal_pyproject(tmp_path)
+        target = _target("3.12")
+        early = target.with_micro_slice("3.12.0", ('python_full_version < "3.12.4"',))
+        late = target.with_micro_slice("3.12.4", ('python_full_version >= "3.12.4"',))
+        result = ResolveResult(
+            targets=(early, late),
+            target_results=[
+                _resolved(early, {"foo": V("1.0")}),
+                _resolved(late, {"foo": V(later_version)}),
+            ],
+        )
+        template = tmp_path / "constraints-{python_version}.txt"
+        output = tmp_path / "constraints-3.12.txt"
+
+        with patch("nab._resolve.resolve_for_targets", return_value=result):
+            if later_version == "1.0":
+                lock(pyproject, format="requirements-without-hashes", output=template)
+                assert output.read_text() == "foo==1.0\n"
+            else:
+                with pytest.raises(SystemExit, match="1"):
+                    lock(
+                        pyproject, format="requirements-without-hashes", output=template
+                    )
+                assert not output.exists()
+
     def test_partial_template_collision_errors(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:

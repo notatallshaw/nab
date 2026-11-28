@@ -1812,8 +1812,8 @@ def _emit_requirements(
     A plain path with several targets errors clearly: there is no
     one-file shape that pip can install from across all of them.
 
-    Check that the template gives each target a distinct destination, then
-    render and stage every file before replacing the first destination.
+    Check template collisions and stage every rendered file before replacing
+    the first destination.
     """
     with_hashes = output_format == "requirements"
     multi_target = len(lock_input.targets) > 1
@@ -1836,16 +1836,9 @@ def _emit_requirements(
 
     _check_output_template(target, template)
 
-    rendered: list[_RenderedFile] = []
-    for label, path in _substituted_paths(lock_input, target, template).items():
-        text, count = _render_requirements_or_exit(
-            _for_target(lock_input, label), with_hashes
-        )
-        rendered.append(
-            _RenderedFile(path=path, label=label, text=text, pin_count=count)
-        )
-
-    _write_requirements_files(rendered)
+    _write_requirements_files(
+        _render_template_files(lock_input, target, template, with_hashes=with_hashes)
+    )
 
 
 def _refuse_untemplated(lock_input: LockInput, output: Path) -> NoReturn:
@@ -1930,28 +1923,48 @@ def _refuse_collision(
     raise SystemExit(1)
 
 
-def _substituted_paths(
-    lock_input: LockInput, output: Path, template: str
-) -> dict[str, Path]:
-    """Render the per-target output paths, refusing a template that collides."""
-    by_path: dict[Path, TargetLock] = {}
-    paths: dict[str, Path] = {}
+def _render_template_files(
+    lock_input: LockInput, output: Path, template: str, *, with_hashes: bool
+) -> list[_RenderedFile]:
+    """Render each destination once, including equivalent slices of a Python minor."""
+    files: dict[Path, _RenderedFile] = {}
     for label, lock in lock_input.targets.items():
-        path = Path(template.format(**_template_values(lock.target)))
+        target = lock.target
+        path = Path(template.format(**_template_values(target)))
         # The writer replaces a directory entry, so resolve only its parent.
         destination = realpath(path.parent) / path.name
-        if destination in by_path:
+        text, count = _render_requirements_or_exit(
+            _for_target(lock_input, label), with_hashes
+        )
+
+        if previous := files.get(destination):
+            first = lock_input.targets[previous.label]
+            # A metadata marker can split a Python minor even when both slices
+            # select exactly the same requirements, including their hashes.
+            if (
+                target.micro_clauses
+                and first.target.micro_clauses
+                and target.python_version == first.target.python_version
+                and target.implementation == first.target.implementation
+                and target.platform_spec == first.target.platform_spec
+                and target.selection == first.target.selection
+                and previous.text == text
+            ):
+                continue
+
             _refuse_collision(
                 lock_input,
-                by_path[destination],
+                first,
                 lock,
                 output=output,
                 template=template,
                 path=str(destination),
             )
-        by_path[destination] = lock
-        paths[label] = path
-    return paths
+
+        files[destination] = _RenderedFile(
+            path=path, label=label, text=text, pin_count=count
+        )
+    return list(files.values())
 
 
 def _for_target(lock_input: LockInput, label: str) -> LockInput:
