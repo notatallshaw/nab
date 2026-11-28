@@ -400,8 +400,10 @@ def collect_dependency_requirements(
     pins: Mapping[str, Version],
     resolved_keys: Iterable[str],
     dependencies: Mapping[str, tuple[str, ...]],
+    *,
+    self_extra_requirements: dict[str, tuple[DependencyDeclaration, ...]] | None = None,
 ) -> dict[str, dict[str, tuple[DependencyDeclaration, ...]]]:
-    """Return active declarations for the final dependency edges."""
+    """Group active edge declarations and optionally retain same-package extra requests."""
     selected_extras = _extras_by_package(resolved_keys)
     declarations: dict[str, dict[str, tuple[DependencyDeclaration, ...]]] = {}
 
@@ -410,6 +412,15 @@ def collect_dependency_requirements(
         requirements = provider.dependency_requirements_for(
             parent, pins[parent], extras
         )
+        if self_extra_requirements is not None:
+            active = tuple(
+                req
+                for req in requirements
+                if req.dependency_name == parent and req.dependency_extras
+            )
+            if active:
+                self_extra_requirements[parent] = active
+
         declarations[parent] = _declarations_by_child(requirements, children)
 
     return declarations

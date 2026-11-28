@@ -224,12 +224,12 @@ def test_uv_installs_dependencies_of_omitted_workspace_members(
     member = project / "member"
     member.mkdir()
     (member / "pyproject.toml").write_text(
-        '[project]\nname="member"\nversion="1"\ndependencies=["nativeleaf"]\n',
+        '[project]\nname="member"\nversion="1"\n[project.optional-dependencies]\nbundle=["member[install]"]\ninstall=["nativeleaf"]\n',
         encoding="utf-8",
     )
     native_project.write_text(
         '[project]\nname="app"\nversion="1"\nrequires-python=">=3.10"\n'
-        'dependencies=["member"]\n[tool.nab.workspace]\nmembers=["member"]\n'
+        'dependencies=["member[bundle]"]\n[tool.nab.workspace]\nmembers=["member"]\n'
         f'[[tool.nab.indexes]]\nname="local"\nurl="{(project / "wheels").as_uri()}"\n',
         encoding="utf-8",
     )
