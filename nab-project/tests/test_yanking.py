@@ -971,6 +971,34 @@ def test_trial_triggers_only_original_exact_declarations(
     assert search.preference.remaining == 100 - search.stats.rounds
 
 
+def test_live_trial_revisits_shared_dependency_before_trying_old_prerelease() -> None:
+    search = graph_search(
+        [
+            ("app", "1", False, ["adapter", "shared"]),
+            ("shared", "2", False, []),
+            ("shared", "1", False, []),
+            ("adapter", "1rc1", False, ["shared<2"]),
+            *(
+                ("adapter", str(version), False, ["shared<2"])
+                for version in range(1, 13)
+            ),
+        ],
+        ["app"],
+    )
+
+    pins, _ = search.resolve()
+
+    assert pins == {
+        "app": Version("1"),
+        "adapter": Version("12"),
+        "shared": Version("1"),
+    }
+    assert not any(
+        candidate.package == "adapter" and candidate.version.is_prerelease
+        for candidate in search.catalogue.facts
+    )
+
+
 @pytest.mark.parametrize("counter", ["conflict", "culprit"])
 def test_proxy_decision_scan_uses_shared_conflict_priorities(counter: str) -> None:
     search = graph_search(

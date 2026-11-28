@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Final
 from packaging.utils import canonicalize_name
 
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
-from nab_resolver.priority import compute_tier
+from nab_resolver.priority import TIER_AFFECTED, compute_tier
 from nab_resolver.ranges import IntegerRangeMembership, Range
 from nab_resolver.resolver import (
     DEFAULT_MAX_ITERATIONS,
@@ -378,7 +378,10 @@ class YankProxyProvider(BaseProvider[Package, int]):
                 0 if culprit_counts is None else culprit_counts.get(package, 0),
                 culprit_counts,
             )
-            # Read parent requirements before ranking final and prerelease candidates.
+            # Revisit a repeatedly conflicting live package before trying more
+            # unrelated releases. Otherwise wait for parent prerelease requirements.
+            if self.live_trial and tier == TIER_AFFECTED:
+                return (0, tier)
             return (2 if package in self._mixed_release_packages else 0, tier)
 
         if isinstance(package, MetadataProxy):
