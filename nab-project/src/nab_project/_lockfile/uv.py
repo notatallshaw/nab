@@ -32,7 +32,7 @@ from .native_saved import uv_project_identity, write_native_document
 from .pylock import LockValidationError, project_packages
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
 
     from packaging.pylock import Package, PackageArchive, PackageSdist, PackageWheel
     from packaging.requirements import Requirement
@@ -183,6 +183,21 @@ def _requests(
             yield child, record.dependency_extras, record.required_for_parent_extras
 
 
+def _any_guard(guards: Iterable[str | None]) -> str | None:
+    """Select the edge wherever any contributing path selects it."""
+    conditions = set()
+    for guard in guards:
+        if guard is None:
+            return None
+
+        conditions.add(guard)
+
+    if len(conditions) == 1:
+        return conditions.pop()
+
+    return " or ".join(f"({condition})" for condition in sorted(conditions))
+
+
 class _PackageGraph:
     """Index each resolved row by target, retaining distinct sources of one name."""
 
@@ -251,11 +266,9 @@ class _PackageGraph:
         if key in self.regions:
             return self.regions[key]
 
-        regions = MarkerSet.empty()
-        for label in sorted(labels):
-            regions |= MarkerSet.from_marker(self.target_marker(label))
-
-        marker = regions.to_marker_string()
+        # Each label already has an exact PEP 508 marker. Joining those
+        # markers preserves the edge without enumerating unrelated environments.
+        marker = _any_guard(self.target_marker(label) for label in labels)
         self.regions[key] = marker
         return marker
 
@@ -333,25 +346,25 @@ class _PackageGraph:
         return choices
 
     def root_edges(self, requirements: Sequence[Requirement]) -> list[dict[str, Any]]:
-        edges: dict[tuple[int, tuple[str, ...], str | None], dict[str, Any]] = {}
+        guards: dict[tuple[int, tuple[str, ...]], set[str | None]] = defaultdict(set)
         all_labels = set(self.lock.targets)
-
         for requirement in requirements:
-            for (index, requested), labels in self._root_choices(requirement).items():
+            for key, labels in self._root_choices(requirement).items():
                 guard = self.environment(labels, all_labels)
                 if requirement.marker:
-                    marker = MarkerSet.from_marker(requirement.marker)
-                    if guard is not None:
-                        marker &= MarkerSet.from_marker(guard)
-                    if marker.is_empty():
-                        continue
+                    guard = (
+                        str(requirement.marker)
+                        if guard is None
+                        else f"({requirement.marker}) and ({guard})"
+                    )
+                guards[key].add(guard)
 
-                    guard = marker.to_marker_string()
-
-                key = (index, requested, guard)
-                if key not in edges:
-                    edges[key] = self.reference(*key)
-        return list(edges.values())
+        # Several workspace paths can lead to the same installed dependency.
+        # uv needs a single edge even if it simplifies two guards to the same marker.
+        return [
+            self.reference(i, extras, _any_guard(markers))
+            for (i, extras), markers in guards.items()
+        ]
 
 
 def _group_inputs(
