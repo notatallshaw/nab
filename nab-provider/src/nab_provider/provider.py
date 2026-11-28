@@ -36,7 +36,7 @@ from collections import defaultdict, deque
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from enum import Enum
-from itertools import chain
+from itertools import chain, islice
 from types import MappingProxyType
 from typing import TYPE_CHECKING, TypeVar, cast
 
@@ -2200,7 +2200,7 @@ class Provider:
     ) -> Version | None:
         """Run the decision-aware look-ahead scan over candidates.
 
-        ``rest`` is only drawn from once ``first`` has been rejected.
+        After the first rejection, draw only the batches needed for prefetch.
         """
         broad_rejections = 0
         if self._look_ahead_ok(normalized, first, check_decisions=True):
@@ -2211,7 +2211,7 @@ class Provider:
 
         found = self._scan_candidates_pipelined(
             normalized,
-            list(rest),
+            rest,
             wheel_by_version,
             broad_rejections,
             version_range,
@@ -2233,7 +2233,7 @@ class Provider:
     def _scan_candidates_pipelined(
         self,
         normalized: str,
-        remaining: list[Version],
+        remaining: Iterator[Version],
         wheel_by_version: Mapping[Version, DistFile],
         broad_rejections: int,
         version_range: RangeProtocol[Version],
@@ -2260,24 +2260,22 @@ class Provider:
         # Front-load deep metadata so a walk past the first batch hits cache.
         self._prefetch_walk_ahead(normalized, version_range)
 
-        starts_iter = iter(range(0, len(remaining), self.PREFETCH_BATCH))
         in_flight: deque[
             tuple[list[Version], list[tuple[Version, str, str, Waitable]]]
         ] = deque()
         for _ in range(self.PREFETCH_DEPTH):
-            start = next(starts_iter, None)
-            if start is None:
+            batch = list(islice(remaining, self.PREFETCH_BATCH))
+            if not batch:
                 break
-            batch = remaining[start : start + self.PREFETCH_BATCH]
+
             submitted = self._prefetch_batch(normalized, batch, wheel_by_version)
             in_flight.append((batch, submitted))
 
         while in_flight:
             batch, submitted = in_flight.popleft()
             # Refill before awaiting so the next fetch overlaps the wait.
-            next_start = next(starts_iter, None)
-            if next_start is not None:
-                next_batch = remaining[next_start : next_start + self.PREFETCH_BATCH]
+            next_batch = list(islice(remaining, self.PREFETCH_BATCH))
+            if next_batch:
                 next_submitted = self._prefetch_batch(
                     normalized, next_batch, wheel_by_version
                 )
