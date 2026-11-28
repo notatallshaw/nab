@@ -184,6 +184,7 @@ class YankProxyProvider(BaseProvider[Package, int]):
         self.supports: dict[int, Support] = {}
         self.decisions: Mapping[Package, int] = {}
         self._dependency_parents: dict[str, set[str]] = {}
+        self._last_dependencies: dict[str, tuple[int, dict[str, Range[int]]]] = {}
         self.positive: Mapping[Package, RangeProtocol[int]] = {}
         self.pending: list[Incompatibility[Package, int]] = []
         self.incomplete = False
@@ -535,19 +536,38 @@ class YankProxyProvider(BaseProvider[Package, int]):
 
         token = package.candidate
         parent = self.items[token]
+        dependencies: dict[Package, Range[int]] = {}
+        for child, allowed in self._encode_dependencies(token, parent).items():
+            if child in self._mixed_release_packages:
+                self._dependency_parents.setdefault(child, set()).add(parent.package)
+            dependencies[child] = allowed
+        return dependencies
+
+    def _encode_dependencies(
+        self, token: int, parent: Candidate
+    ) -> dict[str, Range[int]]:
+        """Translate one candidate's prepared requirements for this query."""
+        cached = self._last_dependencies.get(parent.package)
+        if cached is not None and cached[0] == token:
+            return cached[1]
+
         data = self.catalogue.prepared_data(parent)
         self._trial_pins = (*self.input_pins, *data.pins)
         try:
-            encoded: dict[Package, Range[int]] = {}
-            for child, allowed in data.dependencies.items():
-                encoded[child] = self.encode_range(child, allowed)
-                if child in self._mixed_release_packages:
-                    self._dependency_parents.setdefault(child, set()).add(
-                        parent.package
-                    )
-            return encoded
+            encoded = {
+                child: self.encode_range(child, allowed)
+                for child, allowed in data.dependencies.items()
+            }
         finally:
             self._trial_pins = self.input_pins
+
+        # A newly selected parent can authorize a withdrawn release when a
+        # dependency has no live candidates. Recheck those domains on each visit.
+        if self.live_trial and all(
+            not allowed.is_empty for allowed in encoded.values()
+        ):
+            self._last_dependencies[parent.package] = token, encoded
+        return encoded
 
     def widen_decision(self, package: Package, version: int) -> None:
         """Keep incompatibilities specific to a candidate or permission reason."""
