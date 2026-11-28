@@ -52,7 +52,8 @@ renamed or relocated in any release.
 ```text
 nab_markersets.conversions  MarkerSetCache, PreparedMarkerSets
 nab_markersets.errors       IntractableMarkerSet, UnserializableMarkerSet
-nab_markersets.markersets   DecisionStore, MarkerSet, factor_membership_marker, variable_names
+nab_markersets.markersets   DecisionStore, MarkerSet, factor_membership_marker,
+                            intersect_markers, union_markers, variable_names
 ```
 
 The package root binds no names, so importing `nab_markersets` pulls in no submodules.

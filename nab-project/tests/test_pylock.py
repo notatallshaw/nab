@@ -31,7 +31,7 @@ from nab_markersets import _markersets as engine
 from nab_markersets import markersets
 from nab_markersets.conversions import PreparedMarkerSets
 from nab_markersets.errors import IntractableMarkerSet
-from nab_markersets.markersets import DecisionStore, MarkerSet
+from nab_markersets.markersets import DecisionStore, MarkerSet, union_markers
 from nab_project._lockfile import disjointness, pylock
 from nab_project._lockfile.coverage import CoverageError
 from nab_project._lockfile.disjointness import (
@@ -44,7 +44,6 @@ from nab_project._lockfile.pylock import (
     _env_disjunction,
     _finalize_cached,
     _finalize_marker,
-    _or_markers,
     _pinned_env_rows,
     _pinned_values,
     build_pylock,
@@ -1173,7 +1172,7 @@ class TestFactoringEquivalence:
         for size in range(1, len(texts) + 1):
             for selection in itertools.combinations(texts, size):
                 emitted = _env_disjunction(list(selection), table)
-                raw = _or_markers([Marker(text) for text in selection])
+                raw = union_markers([Marker(text) for text in selection])
                 if str(emitted) == str(raw):
                     continue
                 seen += 1

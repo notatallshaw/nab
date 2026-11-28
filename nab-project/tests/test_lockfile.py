@@ -53,7 +53,6 @@ from nab_project._lockfile.disjointness import (
     validate_marker_disjointness,
 )
 from nab_project._lockfile.pylock import (
-    _or_markers,
     _pin_discriminator,
     _pin_to_package,
 )
@@ -1747,14 +1746,6 @@ class TestErrorPaths:
 
         with pytest.raises(TypeError, match="unknown pin shape"):
             _pin_to_package(Weird(), lock_dir=Path("/tmp"))  # type: ignore[arg-type]
-
-    def test_or_markers_empty_raises(self) -> None:
-        with pytest.raises(ValueError, match="at least one"):
-            _or_markers([])
-
-    def test_or_markers_single_returns_unchanged(self) -> None:
-        m = Marker("python_version >= '3.10'")
-        assert _or_markers([m]) is m
 
     def test_unknown_discriminator_in_pin_raises(self) -> None:
         class Weird:

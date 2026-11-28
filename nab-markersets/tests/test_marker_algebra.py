@@ -24,7 +24,13 @@ from packaging.version import Version
 from nab_markersets import errors, markersets
 from nab_markersets._compat import get_int_max_str_digits
 from nab_markersets.errors import IntractableMarkerSet, UnserializableMarkerSet
-from nab_markersets.markersets import MarkerSet, _markersets, variable_names
+from nab_markersets.markersets import (
+    MarkerSet,
+    _markersets,
+    intersect_markers,
+    union_markers,
+    variable_names,
+)
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
@@ -471,6 +477,8 @@ def test_all_and_dir_pin_the_public_surface() -> None:
         "DecisionStore",
         "MarkerSet",
         "factor_membership_marker",
+        "intersect_markers",
+        "union_markers",
         "variable_names",
     ]
     assert errors.__all__ == ["IntractableMarkerSet", "UnserializableMarkerSet"]
@@ -1886,3 +1894,28 @@ def test_the_private_packaging_names_the_engine_reaches() -> None:
     # Called exactly as the engine calls it, keyword and all.
     assert _eval_op("linux", Op("=="), "linux", key="sys_platform") is True
     assert _eval_op("linux", Op("=="), "win32", key="sys_platform") is False
+
+
+def test_marker_composition_preserves_install_conditions() -> None:
+    linux = Marker('sys_platform == "linux"')
+    windows = Marker('sys_platform == "win32"')
+    newer = Marker('python_version >= "3.12"')
+    either = union_markers([windows, linux, windows])
+    selected = intersect_markers(newer, either)
+
+    assert union_markers([linux]) is linux
+    assert union_markers([linux, None]) is None
+    assert intersect_markers(None, linux) is linux
+    linux_newer = intersect_markers(None, str(linux), str(newer))
+    with pytest.raises(ValueError, match="at least one marker"):
+        union_markers([])
+
+    for platform in ("linux", "win32", "darwin"):
+        for python in ("3.11", "3.12"):
+            env = {"sys_platform": platform, "python_version": python}
+            assert linux_newer.evaluate(env) == (
+                platform == "linux" and python == "3.12"
+            )
+            assert selected.evaluate(env) == (
+                platform in ("linux", "win32") and python == "3.12"
+            )

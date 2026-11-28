@@ -17,10 +17,13 @@ __lazy_modules__ = (
     "nab_markersets.errors",
     "nab_markersets.python_versions",
     "nab_resolver.diagnostics",
+    "packaging.markers",
 )
 
 from functools import wraps
-from typing import TYPE_CHECKING, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, ParamSpec, TypeVar, overload
+
+from packaging.markers import Marker
 
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
@@ -31,10 +34,8 @@ from .errors import IntractableMarkerSet, UnserializableMarkerSet
 from .python_versions import validate_python_environment
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
     from collections.abc import Set as AbstractSet
-
-    from packaging.markers import Marker
 
     from ._markersets import Formula
 
@@ -44,7 +45,14 @@ if TYPE_CHECKING:
 _MAX_CELLS = 100_000
 _MAX_WORK = 100_000_000
 
-__all__ = ["DecisionStore", "MarkerSet", "factor_membership_marker", "variable_names"]
+__all__ = [
+    "DecisionStore",
+    "MarkerSet",
+    "factor_membership_marker",
+    "intersect_markers",
+    "union_markers",
+    "variable_names",
+]
 
 # Promised here rather than where it is written, so help() and a traceback name
 # the path the table gives it.
@@ -91,6 +99,50 @@ class DecisionStore(_markersets.Memo):
     """
 
     __slots__ = ()
+
+
+def intersect_markers(
+    marker: Marker | None, condition: str | Marker, /, *more: str | Marker
+) -> Marker:
+    """Apply one or more PEP 508 conditions to a marker, preserving their grouping."""
+    if not more and isinstance(condition, Marker):
+        return condition if marker is None else marker & condition
+
+    parts = [str(marker)] if marker is not None else []
+    parts.extend(sorted(map(str, (condition, *more))))
+    return Marker(" and ".join(f"({part})" for part in parts))
+
+
+@overload
+def union_markers(markers: Iterable[Marker]) -> Marker: ...
+
+
+@overload
+def union_markers(markers: Iterable[Marker | None]) -> Marker | None: ...
+
+
+def union_markers(markers: Iterable[Marker | None]) -> Marker | None:
+    """Join PEP 508 conditions without deciding which environments satisfy them.
+
+    An unconditional alternative makes the result unconditional. An empty
+    collection has no marker to emit.
+    """
+    conditions = set()
+    for marker in markers:
+        if marker is None:
+            return None
+
+        conditions.add(marker)
+
+    if not conditions:
+        msg = "union_markers requires at least one marker"
+        raise ValueError(msg)
+
+    if len(conditions) == 1:
+        return conditions.pop()
+
+    # Parse once. Folding binary unions would copy an ever-growing marker list.
+    return Marker(" or ".join(f"({part})" for part in sorted(map(str, conditions))))
 
 
 def factor_membership_marker(marker: str | Marker) -> str:
