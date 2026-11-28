@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from itertools import chain
 from typing import TYPE_CHECKING, Generic, TypeVar, cast
 
@@ -29,7 +30,7 @@ from .resolution import PreparedResolution
 from .versions import VersionCandidate
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Mapping
+    from collections.abc import Callable, Iterable, Iterator
 
     from nab_resolver.types import RangeProtocol
 
@@ -44,6 +45,29 @@ _METADATA_VERSION = Version("0")
 _METADATA_RANGE = VersionRange.singleton(_METADATA_VERSION)
 
 
+class _NamedRanges(Mapping[_Package, VersionRange]):
+    """Expose host package ranges to a resolver with extra metadata keys."""
+
+    def __init__(self, named: Mapping[str, VersionRange]) -> None:
+        self.named = named
+
+    @override
+    def __getitem__(self, package: _Package) -> VersionRange:
+        if isinstance(package, str):
+            allowed = self.named.get(package)
+            if allowed is not None:
+                return allowed
+        raise KeyError(package)
+
+    @override
+    def __iter__(self) -> Iterator[_Package]:
+        return iter(self.named)
+
+    @override
+    def __len__(self) -> int:
+        return len(self.named)
+
+
 class _NeedsFileSearchError(Exception):
     """A release number cannot represent the choice or its admission policy."""
 
@@ -54,10 +78,13 @@ class PreparedVersionResolution(PreparedResolution[_Choice, VersionRange, Requir
     @override
     def try_live_candidates(self) -> dict[str, _Choice] | None:
         """Try release ranges, falling back when a file identity matters."""
-        if not self.provider.roots:
-            return super().try_live_candidates()
-
         self.provider.preference.require_remaining_rounds()
+
+        # A nonempty model needs a decision and a completion round. Preserve
+        # the file query's failure path when the release trial cannot finish.
+        if not self.provider.roots or self.remaining_rounds == 1:
+            return self.try_live_files()
+
         query = _ReleaseProvider(self)
         resolver: Resolver[_Package, Version] = Resolver(
             query,
@@ -65,13 +92,9 @@ class PreparedVersionResolution(PreparedResolution[_Choice, VersionRange, Requir
             range_type=VersionRange,
             root_version=_METADATA_VERSION,
         )
-        # Only package names are roots. The query introduces metadata keys.
-        roots: dict[_Package, RangeProtocol[Version]] = dict(
-            self.provider.roots.items()
-        )
-        constraints: dict[_Package, RangeProtocol[Version]] = dict(
-            self.provider.constraints.items()
-        )
+        # Native constraints can answer extra names that the user never wrote.
+        roots = _NamedRanges(self.provider.roots)
+        constraints = _NamedRanges(self.provider.constraints)
         try:
             pins = resolver.resolve(roots, constraints)
         except ResolutionTerminatedError:
@@ -93,6 +116,10 @@ class PreparedVersionResolution(PreparedResolution[_Choice, VersionRange, Requir
             self.provider.preference.record_solver_stats(resolver.stats)
             self.provider.preference.spend(resolver.stats.rounds)
 
+        return self.try_live_files()
+
+    def try_live_files(self) -> dict[str, _Choice] | None:
+        """Try individual files using the host's ordering and metadata rules."""
         return super().try_live_candidates()
 
 
@@ -108,6 +135,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         self.exact_dependencies = session.provider.preference.exact_dependencies
 
         self.files: dict[tuple[str, Version], _Choice] = {}
+        self.skipped_withdrawn: set[_Choice] = set()
         self.pins: dict[str, set[Requirement]] = {}
         for pin in session.provider.input_pins:
             self.pins.setdefault(self.catalogue.pin_project(pin), set()).add(pin)
@@ -184,6 +212,10 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
             # Rejected or unavailable metadata says nothing about another file.
             raise _NeedsFileSearchError
 
+        # Even a release rejected by lookahead may declare an admitting pin.
+        for pin in data.pins:
+            self.pins.setdefault(self.catalogue.pin_project(pin), set()).add(pin)
+
         return data
 
     def choose_version(
@@ -212,6 +244,8 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
             if self.catalogue.candidate_withdrawn(choice):
                 if self._matches_pin(choice):
                     raise _NeedsFileSearchError
+
+                self.skipped_withdrawn.add(choice)
                 continue
 
             if self.files.setdefault((package, choice.version), choice) != choice:
@@ -244,6 +278,11 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
 
     def has_untried_alternatives(self, selected: Mapping[str, _Choice]) -> bool:
         """Check whether a discarded release still has another eligible file."""
+        # A pin can be discovered after the release scan skipped the yanked file.
+        # The exact search still has to prove that a selected parent permits it.
+        if any(self._matches_pin(file) for file in self.skipped_withdrawn):
+            return True
+
         discarded: dict[str, dict[Version, _Choice]] = {}
         for (package, version), choice in self.files.items():
             # An extra can lose on its required base version before its file's
@@ -352,8 +391,6 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
                 raise _NeedsFileSearchError
 
         data = self._prepare(choice)
-        for pin in data.pins:
-            self.pins.setdefault(self.catalogue.pin_project(pin), set()).add(pin)
         dependencies: dict[_Package, RangeProtocol[Version]] = dict(
             data.dependencies.items()
         )

@@ -110,15 +110,21 @@ def test_another_wheel_can_supply_metadata_at_the_same_release() -> None:
 
 def test_extra_metadata_waits_for_its_exact_base_wheel() -> None:
     extra, base, library = File("app[x]", "1"), File("app", "1"), File("lib", "2")
-    catalogue = Wheels(extra, base, library)
+    newer = File("lib", "3")
+    catalogue = Wheels(extra, base, library, newer)
     catalogue.metadata[extra] = VersionCandidateData({"lib": VersionRange.full()}, ())
     session = PreparedVersionResolution.from_catalogue(
-        catalogue, {"app[x]": VersionRange.full()}, (), {}, try_live=True
+        catalogue,
+        {"app[x]": VersionRange.full()},
+        (),
+        {"lib": VersionRange.singleton(library.version)},
+        try_live=True,
     )
     result = session.solve()
 
     assert result.candidates == {"app[x]": extra, "app": base, "lib": library}
     assert set(result.edges) == {("app[x]", "app"), ("app[x]", "lib")}
+    assert newer not in catalogue.reads
     assert catalogue.reads.index(base) < catalogue.reads.index(extra)
 
 
@@ -223,6 +229,33 @@ def test_root_pin_can_require_a_withdrawn_file() -> None:
 
     assert result.candidates == {"lib": wheel}
     assert result.admission_sources["lib"]
+
+
+def test_pin_found_during_lookahead_can_reopen_a_skipped_yanked_release() -> None:
+    plugin, older_plugin = File("plugin", "2"), File("plugin", "1")
+    newest, pinned, oldest = (File("grant", version) for version in ("3", "2", "1"))
+    live, yanked, broken = (
+        File("lib", "3"),
+        File("lib", "2", withdrawn=True),
+        File("lib", "1"),
+    )
+    host = Wheels(plugin, older_plugin, newest, pinned, oldest, live, yanked, broken)
+    bound = Requirement("lib<3").specifier.to_range()
+    host.metadata[plugin] = VersionCandidateData({"lib": bound}, ())
+    host.metadata[newest] = VersionCandidateData({"lib": bound}, ())
+    host.metadata[broken] = VersionCandidateData({"missing": VersionRange.full()}, ())
+    pin = Requirement("lib==2")
+    host.metadata[pinned] = VersionCandidateData(
+        {"lib": pin.specifier.to_range()}, (pin,)
+    )
+    roots = dict.fromkeys(("plugin", "grant"), VersionRange.full())
+
+    model = PreparedVersionResolution.from_catalogue(
+        host, roots, (), {}, try_live=True
+    ).solve()
+
+    assert model.candidates == {"plugin": plugin, "grant": pinned, "lib": yanked}
+    assert model.admission_sources == {"lib": ("grant==2 requires lib==2",)}
 
 
 def test_unpinned_yank_is_skipped_before_reading_metadata() -> None:
