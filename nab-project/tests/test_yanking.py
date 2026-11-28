@@ -1333,6 +1333,55 @@ def test_new_parent_can_require_a_different_known_dependency() -> None:
     assert pins == {"app": Version("1"), "dep": Version("2")}
 
 
+def test_live_dependencies_are_specific_to_the_release() -> None:
+    search = graph_search(
+        [
+            ("app", "2", False, ["new"]),
+            ("app", "1", False, ["old"]),
+            ("new", "1", False, []),
+            ("old", "1", False, []),
+        ],
+        ["app"],
+    )
+    search.live_trial = True
+    newest, oldest = search.catalogue.choices("app")
+    for candidate in (newest, oldest):
+        search.catalogue.prepare(candidate)
+
+    new = MetadataProxy(search.identify(newest))
+    old = MetadataProxy(search.identify(oldest))
+    search.get_dependencies(new, 0).clear()
+
+    assert set(search.get_dependencies(new, 0)) == {"new"}
+    assert set(search.get_dependencies(old, 0)) == {"old"}
+
+
+def test_live_dependencies_recheck_a_withdrawn_only_requirement() -> None:
+    search = graph_search(
+        [
+            ("app", "1", False, ["dep"]),
+            ("pin", "1", False, ["dep==2"]),
+            ("dep", "2", True, []),
+        ],
+        ["app", "pin"],
+    )
+    search.live_trial = True
+    app = search.catalogue.choices("app")[0]
+    pin = search.catalogue.choices("pin")[0]
+    search.catalogue.prepare(app)
+    app_token = search.identify(app)
+    proxy = MetadataProxy(app_token)
+    search.receive_decision_scan_hint({}, {"app": app_token})
+
+    assert search.get_dependencies(proxy, 0)["dep"].is_empty
+
+    search.receive_decision_scan_hint(
+        {}, {"app": app_token, "pin": search.identify(pin)}
+    )
+    with pytest.raises(yanked_resolution._AdmissionRequiredError):
+        search.get_dependencies(proxy, 0)
+
+
 def test_candidate_queries_do_not_prepare_or_conflate_artifacts() -> None:
     search = graph_search([("dep", "2", False, []), ("dep", "2", True, [])], ["dep==2"])
     allowed = search.encode_range("dep", VersionRange.full())
