@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from .metadata import WheelMetadata
 
 __all__ = [
+    "ArchiveMaterializations",
     "ArchiveSource",
     "BuildPolicy",
     "DecisionOrder",
@@ -280,3 +281,9 @@ class SourceMaterialization(SlottedValue):
         self.path = path
         self.metadata = metadata
         self.commit_sha = commit_sha
+
+
+# One resolve owns the mapping. The URL includes all digests and the subdirectory.
+ArchiveMaterializations = dict[
+    tuple[str, str, BuildPolicy, "Path | None"], SourceMaterialization
+]

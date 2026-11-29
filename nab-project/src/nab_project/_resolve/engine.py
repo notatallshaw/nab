@@ -77,6 +77,7 @@ if TYPE_CHECKING:
     from packaging.version import Version
 
     from nab_provider.diagnostics import Diagnostic
+    from nab_provider.policy import ArchiveMaterializations
     from nab_provider.resolver_inputs import MarkerHolds
     from nab_provider.target import ResolveTarget
     from nab_resolver.resolver import ResolverStats
@@ -642,6 +643,7 @@ class _EngineSettings(Record):
         "marker_holds",
         "progress",
         "listing_filter_cache",
+        "archive_materializations",
         "release_refused_wheels",
         "include_dependency_requirements",
         "lookahead_versions",
@@ -667,6 +669,8 @@ class _EngineSettings(Record):
     # Safe to share: the coordinator and the policy config the pre-tag half
     # of the listing filter reads are fixed for the run.
     listing_filter_cache: ListingFilterCache
+
+    archive_materializations: ArchiveMaterializations
 
     # Whether the wheel-tag filter may release what it refuses; see
     # ``resolve_with_coordinator``.
@@ -695,6 +699,7 @@ class _EngineSettings(Record):
         marker_holds: MarkerHolds,
         progress: ProgressSink | None = None,
         listing_filter_cache: ListingFilterCache | FactoryDefault = FACTORY,
+        archive_materializations: ArchiveMaterializations | FactoryDefault = FACTORY,
         release_refused_wheels: bool = False,
         include_dependency_requirements: bool = False,
         lookahead_versions: int | None = None,
@@ -714,6 +719,7 @@ class _EngineSettings(Record):
         self.listing_filter_cache = factory_value(
             listing_filter_cache, ListingFilterCache
         )
+        self.archive_materializations = factory_value(archive_materializations, dict)
         self.release_refused_wheels = release_refused_wheels
         self.include_dependency_requirements = include_dependency_requirements
         self.lookahead_versions = lookahead_versions
@@ -1015,6 +1021,7 @@ def _make_target_provider(
         ),
         preferences=dict(preferences),
         listing_filter_cache=settings.listing_filter_cache,
+        archive_materializations=settings.archive_materializations,
         release_refused_wheels=settings.release_refused_wheels,
         defer_yanked=True,
         lookahead_versions=settings.lookahead_versions,

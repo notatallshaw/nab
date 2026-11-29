@@ -137,6 +137,7 @@ if TYPE_CHECKING:
     from .diagnostics import Diagnostic
     from .fetch_port import FetchPort, Waitable
     from .overrides import IndexOverride, PackageOverride
+    from .policy import ArchiveMaterializations
     from .ranges import DisplayNarrowing
     from .store import WheelMetadataContext
     from .tags import TagSet
@@ -867,6 +868,7 @@ class Provider:
         preferences: Mapping[str, Version] | None = None,
         listing_filter_cache: ListingFilterCache | None = None,
         *,
+        archive_materializations: ArchiveMaterializations | None = None,
         constraints: Mapping[str, VersionRange] | None = None,
         defer_sdist_python_to_install: bool = False,
         trust_unverified_sdist_deps: bool = False,
@@ -978,6 +980,7 @@ class Provider:
         self.vcs_pins: dict[str, str] = {}
         self.vcs_sources = _sources.index_vcs_sources(self, vcs_sources or [])
         self.archive_cache_dir = archive_cache_dir
+        self._archive_materializations = archive_materializations
         self.archive_sources = _sources.index_archive_sources(
             self, archive_sources or []
         )
@@ -1783,11 +1786,21 @@ class Provider:
             require_pin=self.vcs_config.require_pin,
         )
 
-        try:
-            materialized = self.coordinator.materialize_source(request)
-        except SourceBuildPolicyError:
-            self.stats.excluded_by_build_policy += 1
-            raise
+        # The source declaration can be mutable. Snapshot its URL and policy
+        # before sharing a verified archive across this resolve's targets.
+        cache = self._archive_materializations
+        key = (
+            (normalized, source.url, request.build_policy, self.archive_cache_dir)
+            if isinstance(source, ArchiveSource)
+            else None
+        )
+        materialized = cache.get(key) if cache is not None and key is not None else None
+        if materialized is None:
+            try:
+                materialized = self.coordinator.materialize_source(request)
+            except SourceBuildPolicyError:
+                self.stats.excluded_by_build_policy += 1
+                raise
 
         if materialized.commit_sha is not None:
             self.vcs_pins[normalized] = materialized.commit_sha
@@ -1801,6 +1814,9 @@ class Provider:
             source.descriptor,
         ):
             result.append((version, sdist))
+
+        if cache is not None and key is not None:
+            cache[key] = materialized
         return result
 
     def versions_only(

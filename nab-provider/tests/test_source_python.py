@@ -11,7 +11,9 @@ from packaging.version import Version
 from nab_provider.errors import IncompatiblePythonError
 from nab_provider.metadata import WheelMetadata
 from nab_provider.policy import (
+    ArchiveMaterializations,
     ArchiveSource,
+    BuildPolicy,
     LocalSource,
     SourceMaterialization,
     VcsSource,
@@ -95,3 +97,40 @@ def test_source_python_admission(
     assert metadata.requires_python == (
         SpecifierSet(requires_python) if requires_python is not None else None
     )
+
+
+def test_archive_reuse_checks_the_source_policy_and_target(tmp_path: Path) -> None:
+    url = "https://example.org/foo.tar.gz#sha256=" + "a" * 64
+    metadata = WheelMetadata(
+        name="foo", version=Version("1"), requires_python=SpecifierSet(">=3.12")
+    )
+    coordinator = make_coordinator(
+        materialize=lambda *_: SourceMaterialization(tmp_path, metadata, None)
+    )
+    shared: ArchiveMaterializations = {}
+
+    def read(python: str, policy: BuildPolicy, archive: str = url) -> None:
+        provider = Provider(
+            coordinator,
+            target=ResolveTarget.for_declared(
+                python_version=python, spec=PlatformSpec("linux_x86_64")
+            ),
+            build_policy=policy,
+            assume_universal_deps=True,
+            archive_sources=[ArchiveSource("foo", archive)],
+            archive_materializations=shared,
+        )
+        provider.get_dependencies("foo", Version("1"))
+
+    read("3.12", BuildPolicy.BUILD_REMOTE)
+    with pytest.raises(IncompatiblePythonError):
+        read("3.11", BuildPolicy.BUILD_REMOTE)
+    read("3.12", BuildPolicy.NEVER)
+    read("3.12", BuildPolicy.BUILD_REMOTE, url + "&subdirectory=other")
+
+    requests = coordinator.calls_to("materialize_source")
+    assert [request.build_policy for (request,) in requests] == [
+        BuildPolicy.BUILD_REMOTE,
+        BuildPolicy.NEVER,
+        BuildPolicy.BUILD_REMOTE,
+    ]

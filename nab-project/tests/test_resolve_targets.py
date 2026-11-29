@@ -2875,6 +2875,42 @@ class TestArchiveSourceAcrossTargets:
             assert str(target_result.pins["foo"]) == "1.0"
             assert str(target_result.pins["bar"]) == "2.0"
 
+    def test_builds_dynamic_metadata_once_per_resolve(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        data = _archive_bytes(
+            "foo", "1", '[project]\nname="foo"\ndynamic=["version"]\n'
+        )
+        digest = hashlib.sha256(data).hexdigest()
+        source = ArchiveSource("foo", f"https://ex.com/foo.tar.gz#sha256={digest}")
+        coord = make_coordinator()
+        coord.index.store_sdist_archive("foo", digest, data)
+        inputs = ResolveInputs(
+            archive_sources=(source,),
+            build_policy=BuildPolicy.BUILD_REMOTE,
+            assume_universal_deps=True,
+        )
+        targets = Matrix(
+            python=">=3.11, <3.13", platforms=(PlatformSpec("linux_x86_64"),)
+        ).expand()
+        builds = iter([Version("1"), Version("2")])
+
+        def build(_path: Path, **_kwargs: object) -> WheelMetadata:
+            return WheelMetadata(name="foo", version=next(builds), requires_python=None)
+
+        monkeypatch.setattr("nab_project.build_backend.extract_metadata", build)
+
+        for expected in (Version("1"), Version("2")):
+            result = resolve_with_coordinator(
+                coord, targets, _reqs("foo"), inputs=inputs, cache_dir=tmp_path
+            )
+
+            assert result.success
+            assert [target.pins["foo"] for target in result.target_results] == [
+                expected,
+                expected,
+            ]
+
     @pytest.mark.parametrize("bucket", ["archive", "archive-v1"])
     def test_poisoned_legacy_cached_tree_is_not_reused(
         self, tmp_path: Path, bucket: str
