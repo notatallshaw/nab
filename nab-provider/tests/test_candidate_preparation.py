@@ -546,6 +546,58 @@ def test_saved_linux_filter_for_windows(
     assert snapshot.changed is rebuilt
 
 
+@pytest.mark.parametrize(("page_size", "retained"), [(5, 2), (6, 3), (7, 3)])
+def test_saved_platform_filters_fit_the_source_page(
+    page_size: int, retained: int
+) -> None:
+    platforms = (
+        "manylinux_2_17_x86_64",
+        "win_amd64",
+        "macosx_11_0_arm64",
+        "manylinux_2_17_aarch64",
+        "win32",
+        "win_arm64",
+        "macosx_11_0_x86_64",
+    )
+    files: list[DistFile] = [
+        make_wheel("1", tag=f"py3-none-{platform}")
+        for platform in platforms[:page_size]
+    ]
+    port = make_coordinator(files)
+    saved = {}
+    keys = []
+    for environment in (
+        target("3.11", "linux_x86_64"),
+        target("3.12", "windows_amd64"),
+        target("3.11", "macos_arm64"),
+        target("3.12", "linux_aarch64"),
+    ):
+        snapshot = ListingSnapshot(lambda: files, filters=saved)
+        provider = Provider(
+            port,
+            environment,
+            defer_yanked=True,
+            listing_filter_cache=ListingFilterCache(),
+        )
+        choices = provider.filter_listing_source("pkg", snapshot)
+        assert len(choices) == 1
+        (key,) = snapshot.used_filters()
+        keys.append(key)
+        saved = snapshot.filters_for_storage()
+
+    # Each target admits one wheel and records rejections for one version.
+    assert list(saved) == keys[-retained:]
+    restored = ListingSnapshot(lambda: files, filters=saved)
+    assert restored.lookup(keys[-1]) == saved[keys[-1]]
+    assert list(restored.filters_for_storage()) == [keys[-1]]
+
+    changed_policy = keys[-1]._replace(release="1")
+    changed = ListingSnapshot(lambda: files, filters=saved)
+    changed.complete()
+    changed.remember(changed_policy, saved[keys[-1]])
+    assert list(changed.filters_for_storage()) == [changed_policy]
+
+
 def test_snapshot_filter_rechecks_custom_tags_and_unknown_preferences() -> None:
     class RejectingTags(TagSet):
         def accepts(self, wheel_filename: str) -> bool:

@@ -3347,6 +3347,14 @@ def test_saved_filter_preserves_target_rejections_and_the_raw_page(
         assert isinstance(source, ListingSnapshot)
         assert source.changed
 
+    with _coord(cache_dir=tmp_path, offline=True, cache_file_filters=True) as coord:
+        provider = _file_filter_provider(coord)
+        assert [str(v) for v, _ in provider.fetch_versions("pkg")] == ["4", "1", "1"]
+        source = coord.index.listing_source("pkg")
+        assert isinstance(source, ListingSnapshot)
+        assert not source.changed
+        assert provider.tag_excluded_wheels_by_version == {("pkg", Version("2")): 2}
+
 
 @pytest.mark.parametrize("status", [200, 304])
 @respx.mock

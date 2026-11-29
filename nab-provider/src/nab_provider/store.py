@@ -146,7 +146,9 @@ class ListingSnapshot:
         ) = load
         self._lock = threading.Lock()
         self.withdrawn_versions = withdrawn_versions
-        self._filters = {} if filters is None else filters
+        self._filters: dict[FileFilterKey, FileFilterResult] = (
+            {} if filters is None else filters
+        )
         self._used: dict[FileFilterKey, FileFilterResult] = {}
         self.changed = False
 
@@ -178,9 +180,33 @@ class ListingSnapshot:
             return saved
 
     def used_filters(self) -> dict[FileFilterKey, FileFilterResult]:
-        """Limit a replacement disk record to contexts used by this operation."""
+        """Return the filters this operation used."""
         with self._lock:
             return self._used.copy()
+
+    def filters_for_storage(self) -> dict[FileFilterKey, FileFilterResult]:
+        """Keep the active filters and a bounded history for other targets."""
+        with self._lock:
+            if not isinstance(self._source, list):
+                return self._used.copy()
+
+            # Allow one source page's worth of extra rows. Each saved view
+            # has a header, its admitted files and its per-version rejections.
+            remaining = len(self._source)
+            policies = {
+                key._replace(python_version="", wheel_tags="") for key in self._used
+            }
+            older = {}
+            for key, view in reversed(self._filters.items()):
+                cost = 1 + len(view.files) + len(view.tag_exclusions)
+                if key in self._used or cost > remaining:
+                    continue
+                if key._replace(python_version="", wheel_tags="") in policies:
+                    older[key] = view
+                    remaining -= cost
+
+            # Write older scopes first so the next replacement prefers recent ones.
+            return dict(reversed(older.items())) | self._used
 
     def complete(self) -> list[WheelFile | SdistFile]:
         """Return one shared complete listing, including rejected artifacts."""

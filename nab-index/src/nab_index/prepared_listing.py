@@ -223,7 +223,7 @@ def _pack(page: PreparedListing, key: _PageKey) -> bytes:
 
     prefetch = [slot(file, file.version) for file in page.prefetch]
     views = []
-    for scope, result in page.snapshot.used_filters().items():
+    for scope, result in page.snapshot.filters_for_storage().items():
         rows = [slot(file, str(v)) for v, file in result.files]
         rejected = [(str(v), n) for v, n in result.tag_exclusions]
         views.append((scope, rows, result.counters, rejected))
@@ -313,7 +313,7 @@ class PreparedListingCache:
         return page
 
     def flush(self) -> None:
-        """Publish only filters completed on the same checked source snapshot."""
+        """Publish filters bound to the same checked source snapshot."""
         for package, (page, key) in self._pages.items():
             if page.snapshot.changed:
                 self._cache.put_file_filters(package, _pack(page, key))
