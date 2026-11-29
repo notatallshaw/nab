@@ -1246,9 +1246,12 @@ def _resolve_one_target(
 
         try:
             if resolved_versions is None:
-                resolved_versions = resolver.resolve(
-                    root_requirements, constraints=resolver_constraints
-                )
+                with provider.postpone_withdrawn_blockers(
+                    itertools.chain(requirements, constraints)
+                ):
+                    resolved_versions = resolver.resolve(
+                        root_requirements, constraints=resolver_constraints
+                    )
         except (YankAdmissionRequiredError, ResolutionError, MissingExtraError) as exc:
             if isinstance(exc, ResolutionError) and (
                 isinstance(exc, ResolutionTerminatedError)

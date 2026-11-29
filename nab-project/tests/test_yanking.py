@@ -484,6 +484,102 @@ def test_live_file_at_a_mixed_release_keeps_its_normal_preference() -> None:
     assert not _requested_metadata(port, "app", "3")
 
 
+def _withdrawn_blocker_releases(*fallback_dependencies: str) -> list[ReleaseRow]:
+    releases: list[ReleaseRow] = [
+        ("app", "1", False, ["lib"]),
+        ("lib", "3", False, []),
+        ("lib", "2", True, []),
+        ("lib", "1", False, ["missing"]),
+        ("plugin", "1", False, list(fallback_dependencies)),
+    ]
+    releases.extend(("plugin", str(v), False, ["lib<3"]) for v in range(2, 6))
+    return releases
+
+
+def test_live_alternative_after_a_withdrawn_blocker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A live solution should need no rounds from the separate admission search.
+    monkeypatch.setattr(yanked_resolution, "_MAX_SOLVER_ROUNDS", 1)
+
+    releases = [
+        *_withdrawn_blocker_releases("other==1"),
+        ("other", "1", False, []),
+        ("other", "2", True, []),
+    ]
+    (result,), _ = run_graph(releases, ["app", "plugin"])
+
+    assert result.pins == {
+        "app": Version("1"),
+        "plugin": Version("1"),
+        "lib": Version("3"),
+        "other": Version("1"),
+    }
+
+
+def test_failed_live_search_retries_with_a_pin_from_an_older_parent() -> None:
+    (result,), _ = run_graph(_withdrawn_blocker_releases("lib==2"), ["app", "plugin"])
+
+    assert result.pins == {
+        "app": Version("1"),
+        "plugin": Version("1"),
+        "lib": Version("2"),
+    }
+
+
+def test_a_pin_from_another_parent_can_keep_the_newest_plugin() -> None:
+    releases = [
+        *_withdrawn_blocker_releases(),
+        ("grant", "1", False, []),
+        ("grant", "2", False, ["lib==2"]),
+        ("grant", "3", False, ["lib<3"]),
+    ]
+
+    (result,), _ = run_graph(releases, ["app", "plugin", "grant"])
+
+    assert result.pins == {
+        "app": Version("1"),
+        "plugin": Version("5"),
+        "grant": Version("2"),
+        "lib": Version("2"),
+    }
+
+
+@pytest.mark.parametrize("case", ["unread-parent", "declared-range", "mixed-release"])
+def test_withdrawn_choice_needs_evidence_for_a_live_alternative(case: str) -> None:
+    releases = [
+        *_withdrawn_blocker_releases(),
+        ("peer", "1", False, ["lib>=2,<3"]),
+        ("unrelated", "1", False, []),
+    ]
+    if case == "mixed-release":
+        releases.append(("lib", "2", False, []))
+    port = make_release_coordinator(releases)
+    full = VersionRange.full()
+    provider = Provider(
+        port, root_requirements={"app": full, "plugin": full}, defer_yanked=True
+    )
+    provider.get_dependencies("app", Version("1"))
+    provider.get_dependencies("lib", Version("3"))
+    provider.receive_partial_solution_hint({}, {"lib": Version("3")})
+    assert provider.choose_version("plugin", full) == Version("5")
+    assert provider.consume_force_backtrack_targets() == ["lib"]
+
+    if case != "unread-parent":
+        provider.get_dependencies("peer", Version("1"))
+    provider.get_dependencies("unrelated", Version("1"))
+    provider.receive_partial_solution_hint(
+        {}, dict.fromkeys(("app", "peer", "unrelated"), Version("1"))
+    )
+    with (
+        pytest.raises(YankAdmissionRequiredError),
+        provider.postpone_withdrawn_blockers(()),
+    ):
+        provider.choose_version("lib", VersionRange.singleton(Version("2")))
+
+    assert not _requested_metadata(port, "lib", "2")
+
+
 def test_search_limit_does_not_authorize_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -34,6 +34,11 @@ If `app==2` requires yanked `lib==2`, nab can keep that combination even when ol
 use non-yanked `lib==1`. When a requirement matches only yanked files, nab checks already selected,
 reachable packages for an exact pin. An active extra can supply that pin.
 
+During highest-version resolution, backtracking can narrow a dependency to withdrawn files even when
+its selected parents still allow a known live release. Nab can reconsider those choices. Before
+accepting the live solution, it checks the requirements and metadata it inspected for an exact pin
+that could allow a withdrawn file.
+
 A pin from a parent that has yet to be selected can still go undiscovered. In that case, repeat the
 pin in your project.
 

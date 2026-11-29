@@ -23,6 +23,7 @@ __lazy_modules__ = (
     "nab_provider.ranges",
     "nab_provider.records",
     "nab_provider.vcs_admission",
+    "nab_provider.yank_candidates",
     "nab_resolver.diagnostics",
     "packaging.markers",
     "packaging.specifiers",
@@ -46,6 +47,7 @@ from packaging.utils import canonicalize_name
 
 from nab_resolver import priority as decision_priority
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
+from nab_resolver.root import ROOT
 from nab_resolver.types import IncompatibilityCause
 
 from ._provider import extras as _extras
@@ -108,6 +110,7 @@ from .vcs_admission import (
     VcsConfig,
     VcsPolicy,
 )
+from .yank_candidates import is_pin
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -885,6 +888,8 @@ class Provider:
 
         self.release_refused_wheels = release_refused_wheels
         self.defer_yanked = defer_yanked
+        self._searching_live_blockers = False
+        self._postponed_yank = False
 
         self.extras_mode = extras_mode
         self.root_extras = root_extras or set()
@@ -2136,7 +2141,11 @@ class Provider:
             normalized, version_range, all_versions, version_list
         )
         first = next(candidates, None)
-        if first is None:
+        if first is None or (
+            self._searching_live_blockers
+            and (normalized, first) in self.yanked_versions
+            and self._postpone_withdrawn_blocker(normalized, first, version_list)
+        ):
             self._record_no_versions_reason(
                 package, all_versions, version_range=version_range
             )
@@ -2211,6 +2220,84 @@ class Provider:
                 yield version
 
         yield from withdrawn
+
+    def _postpone_withdrawn_blocker(
+        self, package: str, first: Version, files: list[tuple[Version, DistFile]]
+    ) -> bool:
+        """Postpone a withdrawal if the selected parents still allow a live choice."""
+        if (
+            self._probing_satisfiable
+            or not self.force_backtrack_count(package)
+            or package in self.root_requirements
+            or package in self.constraints
+        ):
+            return False
+
+        # Live choices come first. A mixed release may still have a usable file.
+        if any(
+            not file.yanked
+            for file in _metadata_resolver.dists_at_version(files, first)
+        ):
+            return False
+
+        ranges = []
+        for parent, version in self.solution_decisions.items():
+            if parent is ROOT:
+                continue
+
+            dependencies = self.deps_cache.get((parent, version))
+            if dependencies is None:
+                return False
+
+            constraint = dependencies.get(package)
+            if constraint is not None:
+                ranges.append(constraint)
+
+        # Learned clauses may have narrowed the domain past all these releases.
+        if ranges and any(
+            not version.is_prerelease
+            and (package, version) in self.deps_cache
+            and (package, version) not in self.yanked_versions
+            and all(version in constraint for constraint in ranges)
+            for version in self.versions_only(package, files)
+        ):
+            self._postponed_yank = True
+            return True
+
+        return False
+
+    @contextmanager
+    def postpone_withdrawn_blockers(
+        self, requirements: Iterable[Requirement]
+    ) -> Generator[None, None, None]:
+        """Check for a pin before accepting a search that postponed a withdrawn file."""
+        self._searching_live_blockers = (
+            self._resolution_strategy is ResolutionStrategy.HIGHEST
+        )
+        self._postponed_yank = False
+        try:
+            yield
+        finally:
+            self._searching_live_blockers = False
+
+        if not self._postponed_yank:
+            return
+
+        # A different parent, including one explored later, may have supplied a pin.
+        withdrawn_names = {name for name, _ in self.yanked_versions}
+        declarations = chain.from_iterable(
+            meta.requires_dist for meta in self.metadata_cache.values()
+        )
+        for req in chain(requirements, declarations):
+            name = canonicalize_name(req.name)
+            if name not in withdrawn_names or not is_pin(req):
+                continue
+
+            for version, file in self.versions_cache.get(name, ()):
+                if file.yanked and req.specifier.contains(
+                    file.version, prereleases=True
+                ):
+                    raise YankAdmissionRequiredError(name, version)
 
     def _ordered_candidates(
         self,
@@ -3848,6 +3935,9 @@ class Provider:
 
     def has_withdrawn_alternative(self) -> bool:
         """Check whether metadata or a version alias warrants a withdrawn-file trial."""
+        if self._postponed_yank:
+            return True
+
         for package, versions in self.versions_cache.items():
             checked_version_text = None
             for version, file in versions:
