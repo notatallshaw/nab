@@ -1006,9 +1006,10 @@ class FetchCoordinator:
         downloaded archive against ``sdist_hashes`` before extraction.
         """
         self._check_alive()
-        key = f"sdist:{package}:{sdist_artifact_key(version, url)}"
+        source_key = sdist_artifact_key(version, url)
+        key = f"sdist:{package}:{source_key}"
         event, existed = self.index.get_or_create_pending(key)
-        if not existed:
+        if not existed and not self._try_sdist_sync(package, source_key):
             self._submit(
                 fetch_requests.SdistMetadata(
                     package=package,
@@ -1019,6 +1020,18 @@ class FetchCoordinator:
                 )
             )
         return event
+
+    def _try_sdist_sync(self, package: str, source_key: str) -> bool:
+        """Read a saved sdist record without starting a deferred worker."""
+        if self._idle_transport is None or self._started:
+            return False
+
+        files = self._cache.get_sdist_files(package, source_key)
+        if files is None:
+            return False
+
+        self._publish_sdist_files(package, source_key, *files)
+        return True
 
     def request_sdist_archive(
         self,
@@ -1686,14 +1699,24 @@ class FetchCoordinator:
             req.package, req.version, req.url, req.hashes
         )
         source_key = sdist_artifact_key(req.version, req.url)
+        self._publish_sdist_files(req.package, source_key, pkg_info, pyproject)
+
+    def _publish_sdist_files(
+        self,
+        package: str,
+        source_key: str,
+        pkg_info: str | None,
+        pyproject: str | None,
+    ) -> None:
+        """Store the metadata pair before releasing its waiter."""
         # Store pyproject.toml first: store_sdist_metadata fires the
         # pending event, and a released waiter reads the pyproject slot
         # with no further synchronisation.
         if pyproject is not None:
             table = loads_if_valid(pyproject)
-            self.index.store_sdist_pyproject(req.package, source_key, table)
-            self._release_archive_if_metadata_is_static(req.package, source_key, table)
-        self.index.store_sdist_metadata(req.package, source_key, pkg_info)
+            self.index.store_sdist_pyproject(package, source_key, table)
+            self._release_archive_if_metadata_is_static(package, source_key, table)
+        self.index.store_sdist_metadata(package, source_key, pkg_info)
 
     def _release_archive_if_metadata_is_static(
         self, package: str, version: str, table: Mapping[str, Any] | None

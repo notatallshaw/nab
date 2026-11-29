@@ -4669,6 +4669,55 @@ def fetcher_starts(monkeypatch: pytest.MonkeyPatch) -> list[threading.Thread]:
 
 
 class TestCacheFirst:
+    def test_cached_sdist_pair_needs_no_worker(
+        self,
+        tmp_path: Path,
+        cache_first_network: list[str],
+        fetcher_starts: list[threading.Thread],
+    ) -> None:
+        url = "https://files.example.com/pkg-1.0.tar.gz"
+        source = sdist_artifact_key("1.0", url)
+        cache = OnDiskCache(tmp_path, _PYPI)
+        metadata = make_metadata("pkg", "1.0")
+        pyproject = '[project]\nname = "pkg"\ndependencies = ["idna"]\n'
+        cache.put_sdist_files("pkg", source, metadata, pyproject)
+
+        with FetchCoordinator(
+            Httpx2AsyncTransport(), cache_backend=cache, start_on_demand=True
+        ) as coord:
+            event = coord.request_sdist("pkg", "1.0", url)
+
+            assert event.is_set()
+            assert coord.index.get_metadata("pkg", source) == metadata
+            assert coord.index.get_sdist_pyproject("pkg", source) == {
+                "project": {"name": "pkg", "dependencies": ["idna"]}
+            }
+            assert coord.request_sdist("pkg", "1.0", url).is_set()
+
+        assert not fetcher_starts
+        assert not cache_first_network
+
+    def test_missing_sdist_metadata_starts_a_worker(
+        self,
+        tmp_path: Path,
+        cache_first_network: list[str],
+        fetcher_starts: list[threading.Thread],
+    ) -> None:
+        cache = OnDiskCache(tmp_path, _PYPI)
+        url = "https://files.example.com/pkg-1.0.tar.gz"
+
+        with FetchCoordinator(
+            Httpx2AsyncTransport(),
+            cache_backend=cache,
+            offline=True,
+            start_on_demand=True,
+        ) as coord:
+            event = coord.request_sdist("pkg", "1.0", url)
+
+            assert event.wait(timeout=5)
+            assert len(fetcher_starts) == 1
+        assert not cache_first_network
+
     @pytest.mark.parametrize(("fresh", "offline"), [(True, False), (False, True)])
     def test_cached_speculation_needs_no_worker(
         self,
