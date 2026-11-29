@@ -1300,6 +1300,25 @@ class Provider:
                 return page.index_name
         return self.coordinator.index.get_listing_index(canonical_name)
 
+    def has_listing_overrides(self, package: str, index_name: str | None) -> bool:
+        """Whether a package or its serving index can change the listing filter."""
+        # A subclass can supply a policy for files outside the configured rules.
+        if type(self) is not Provider:
+            return self.has_overrides
+        if any(override.name == package for override in self._package_overrides):
+            return True
+
+        index = (
+            self._index_overrides.get(index_name) if index_name is not None else None
+        )
+        return index is not None and (
+            index.dist_policy is not None
+            or index.metadata_policy is not None
+            or index.allow_zip_sdists is not None
+            or index.uploaded_prior_to is not None
+            or index.uploaded_prior_to_disabled
+        )
+
     def effective_build_policy(
         self,
         canonical_name: str,

@@ -489,14 +489,17 @@ class ListingPolicy(HashableRecord):
 def listing_policy(provider: Provider, normalized: str) -> ListingPolicy:
     """Return the policy answers for one listing, for its per-file loop to consult."""
     default_dist_policy = provider.dist_policy
+    index_name = provider.serving_index(normalized)
+    overridden = provider.has_listing_overrides(normalized, index_name)
     return ListingPolicy(
-        index_name=provider.serving_index(normalized),
-        overridden=provider.has_overrides,
+        index_name=index_name,
+        overridden=overridden,
         default_dist_policy=default_dist_policy,
         default_metadata_policy=provider.metadata_policy,
         default_cutoff=provider.uploaded_prior_to,
         time_filter_active=(
-            provider.uploaded_prior_to is not None or provider.overrides_set_time
+            provider.uploaded_prior_to is not None
+            or (overridden and provider.overrides_set_time)
         ),
         default_drops_sdists=default_dist_policy == DistPolicy.WHEEL_ONLY,
         default_allow_zip_sdists=provider.allow_zip_sdists,
