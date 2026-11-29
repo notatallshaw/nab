@@ -102,6 +102,7 @@ CACHE_VERSION_SIMPLE = "v5"
 CACHE_VERSION_SIMPLE_PARSED = "v2"
 CACHE_VERSION_SIMPLE_NEG = "v1"
 CACHE_VERSION_METADATA = "v2"
+BUILD_METADATA_BUCKET = "build-metadata-v1"
 CACHE_VERSION_SDIST = "v3"
 # Retired bucket of JSON sdist records, read when the current bucket misses
 # and rewritten there, since rebuilding one costs an archive download.
@@ -138,6 +139,7 @@ _CHECKED_RECORD_BUCKETS = frozenset(
         f"simple-parsed-{CACHE_VERSION_SIMPLE_PARSED}",
         f"simple-neg-{CACHE_VERSION_SIMPLE_NEG}",
         f"metadata-{CACHE_VERSION_METADATA}",
+        BUILD_METADATA_BUCKET,
         f"sdist-{CACHE_VERSION_SDIST}",
     }
 )
@@ -261,9 +263,10 @@ def _entry_mode(path: Path, on_error: Callable[[OSError], None] | None) -> int |
 
 def _is_entry_bucket(name: str) -> bool:
     """Whether ``name`` is a bucket of records nab writes and parses."""
-    return name == dependency_input_cache.BUCKET or name.startswith(
-        ENTRY_BUCKET_PREFIXES
-    )
+    return name in (
+        dependency_input_cache.BUCKET,
+        BUILD_METADATA_BUCKET,
+    ) or name.startswith(ENTRY_BUCKET_PREFIXES)
 
 
 def is_recognized_bucket(name: str) -> bool:
@@ -352,6 +355,7 @@ class OnDiskCache:
         )
         self._neg_dir = root / f"simple-neg-{CACHE_VERSION_SIMPLE_NEG}" / simple_index
         self._metadata_dir = root / f"metadata-{CACHE_VERSION_METADATA}" / self._index
+        self._built_metadata_dir = root / BUILD_METADATA_BUCKET / self._index
         self._sdist_dir = root / f"sdist-{CACHE_VERSION_SDIST}" / self._index
         self._sdist_json_dir = root / f"sdist-{_CACHE_VERSION_SDIST_JSON}" / self._index
         self._store_failed = False
@@ -541,6 +545,10 @@ class OnDiskCache:
         and treated as a miss. An absent file is a silent miss.
         """
         path = self._metadata_file(package, metadata_url)
+        return self._read_metadata_text(path)
+
+    @staticmethod
+    def _read_metadata_text(path: str | Path) -> str | None:
         try:
             raw = _read_cache_record(path)
         except OSError:
@@ -559,6 +567,22 @@ class OnDiskCache:
     def put_metadata(self, package: str, metadata_url: str, text: str) -> None:
         """Write the sidecar text served at ``metadata_url``. Immutable."""
         self._store(self._metadata_path(package, metadata_url), text.encode("utf-8"))
+
+    def _built_metadata_path(self, package: str, key: str) -> Path:
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        return (
+            self._built_metadata_dir
+            / _require_single_segment(package)
+            / f"{digest}.metadata"
+        )
+
+    def get_built_metadata(self, package: str, key: str) -> str | None:
+        """Read backend METADATA for a previously verified archive and build context."""
+        return self._read_metadata_text(self._built_metadata_path(package, key))
+
+    def put_built_metadata(self, package: str, key: str, text: str) -> None:
+        """Store backend METADATA separately from index-provided wheel sidecars."""
+        self._store(self._built_metadata_path(package, key), text.encode("utf-8"))
 
     def get_sdist_files(
         self, package: str, version: str
@@ -782,8 +806,8 @@ class OnDiskCache:
             return ""
         return rel.parts[0] if rel.parts else ""
 
-    def clear_cache(self) -> list[str]:
-        """Remove the recognized bucket directories in full, returning their names.
+    def clear_cache(self, *, kind: str = "all") -> list[str]:
+        """Remove owned buckets of the selected kind and return their names.
 
         A symlinked bucket has its link removed, never followed, so a
         target outside the root survives. A recognized-named plain file is
@@ -791,6 +815,11 @@ class OnDiskCache:
         """
         removed: list[str] = []
         for bucket in self._bucket_dirs():
+            if kind not in ("all", bucket.name) and not bucket.name.startswith(
+                f"{kind}-"
+            ):
+                continue
+
             try:
                 mode = bucket.lstat().st_mode
             except FileNotFoundError:

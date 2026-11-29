@@ -34,12 +34,14 @@ import build
 import httpx
 import pyproject_hooks
 import pytest
+import respx
 import tomli
 from installer.utils import SCHEME_NAMES, Scheme
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from nab_index.cache import OnDiskCache
 from nab_index.client import SdistFile, WheelFile
 from nab_index.httpx2_async_transport import Httpx2AsyncTransport
 from nab_index.httpx_async_transport import HttpxAsyncTransport
@@ -67,6 +69,7 @@ from nab_project._build.runner import (
 )
 from nab_project.build_backend import extract_metadata
 from nab_project.download import DownloadError, DownloadResult, iter_artifacts
+from nab_project.fetch import FetchCoordinator
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import (
     IndexPin,
@@ -347,12 +350,90 @@ def _make_buildable_sdist(
             name=name, version=version, requires_python=repr(python_header)
         ),
     }
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path, "w") as archive:
+            for member, text in members.items():
+                archive.writestr(f"{root}/{member}", text)
+        return
+
     with tarfile.open(path, "w:gz") as tf:
         for member, text in members.items():
             data = text.encode()
             info = tarfile.TarInfo(f"{root}/{member}")
             info.size = len(data)
             tf.addfile(info, io.BytesIO(data))
+
+
+def _build_remote_python_requirement(
+    cache_dir: Path, url: str, digest: str, *, enabled: bool = True, name: str = "demo"
+) -> str:
+    config = ResolveInputs(
+        index_overrides={"pypi": IndexOverride(cache_built_metadata=enabled)}
+    )
+    hashes = (("sha256", digest),) if digest else ()
+    with FetchCoordinator(
+        HttpxAsyncTransport(), cache_dir=cache_dir, build_config=config
+    ) as coordinator:
+        coordinator.index.store_listing_index(name, "pypi")
+        result = coordinator.build_sdist_metadata(name, "1.0", url, hashes)
+    return str(result.requires_python)
+
+
+@respx.mock
+def test_build_metadata_reuse_follows_the_archive_and_clear(tmp_path: Path) -> None:
+    archive = tmp_path / "demo-1.0.zip"
+    url = "https://files.example.com/demo-1.0.zip"
+    _make_buildable_sdist(archive, "demo", "1.0", requires_python=">=3.10")
+    data = archive.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    source = respx.get(url).mock(return_value=httpx.Response(200, content=data))
+    build = partial(_build_remote_python_requirement, tmp_path / "cache", url)
+
+    assert build(digest) == ">=3.10"
+    assert build(digest) == ">=3.10"
+    assert source.call_count == 1
+
+    cache = OnDiskCache(tmp_path / "cache", "https://pypi.org/simple")
+    wheel_url = "https://files.example.com/other.whl.metadata"
+    cache.put_metadata("other", wheel_url, "Name: other\n")
+    cache.clear_cache(kind="build-metadata")
+
+    assert cache.get_metadata("other", wheel_url) == "Name: other\n"
+    assert build(digest) == ">=3.10"
+    assert source.call_count == 2
+
+    _make_buildable_sdist(archive, "demo", "1.0", requires_python=">=3.12")
+    updated = archive.read_bytes()
+    source.mock(return_value=httpx.Response(200, content=updated))
+
+    assert build(hashlib.sha256(updated).hexdigest()) == ">=3.12"
+    assert source.call_count == 3
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("enabled", "hashed", "name"),
+    [(False, True, "demo"), (True, False, "demo"), (True, True, "other")],
+)
+def test_metadata_is_rebuilt_without_a_matching_cache_identity(
+    tmp_path: Path, *, enabled: bool, hashed: bool, name: str
+) -> None:
+    archive = tmp_path / "demo-1.0.zip"
+    url = "https://files.example.com/demo-1.0.zip"
+    _make_buildable_sdist(archive, "demo", "1.0", requires_python=">=3.10")
+    data = archive.read_bytes()
+    digest = hashlib.sha256(data).hexdigest() if hashed else ""
+    source = respx.get(url).mock(return_value=httpx.Response(200, content=data))
+
+    for _ in range(2):
+        assert (
+            _build_remote_python_requirement(
+                tmp_path / "cache", url, digest, enabled=enabled, name=name
+            )
+            == ">=3.10"
+        )
+
+    assert source.call_count == 2
 
 
 def _make_local_index(

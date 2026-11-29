@@ -993,6 +993,20 @@ class FetchCoordinator:
         serves.
         """
         self._check_alive()
+        cache = None
+        if self._build_config is not None and self._cache_dir is not None:
+            serving_index = self.index.get_listing_index(package)
+            for cfg in self.indexes:
+                override = self._build_config.index_overrides.get(cfg.name)
+                if (
+                    cfg.name == serving_index
+                    and not is_file_url(cfg.url)
+                    and override
+                    and override.cache_built_metadata
+                ):
+                    cache = OnDiskCache(self._cache_dir, cfg.url)
+                    break
+
         return build_remote_sdist(
             self,
             package,
@@ -1001,6 +1015,7 @@ class FetchCoordinator:
             sdist_hashes,
             self._build_config,
             transport_factory=self._build_transport_factory,
+            metadata_cache=cache,
         )
 
     def request_metadata_batch(

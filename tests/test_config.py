@@ -4960,6 +4960,27 @@ class TestIndexOverrides:
         ).index_overrides["internal"]
         assert override.assume_fresh_seconds == 3600
 
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_cache_built_metadata(self, tmp_path: Path, *, enabled: bool) -> None:
+        path = write(
+            tmp_path,
+            self._two_indexes()
+            + f"[tool.nab.index.internal]\ncache-built-metadata = {str(enabled).lower()}\n",
+        )
+
+        cfg = read_pyproject_config(path, discover_workspace=False)
+        assert cfg.index_overrides["internal"].cache_built_metadata is enabled
+
+    def test_cache_built_metadata_requires_a_boolean(self, tmp_path: Path) -> None:
+        path = write(
+            tmp_path,
+            self._two_indexes()
+            + '[tool.nab.index.internal]\ncache-built-metadata = "yes"\n',
+        )
+
+        with pytest.raises(ConfigError, match="must be a boolean"):
+            read_pyproject_config(path, discover_workspace=False)
+
     def test_assume_fresh_seconds_zero_rejected(self, tmp_path: Path) -> None:
         path = write(
             tmp_path,

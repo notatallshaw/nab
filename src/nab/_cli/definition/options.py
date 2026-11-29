@@ -35,6 +35,7 @@ from ...config.values import MatrixConfig
 from ...flagtypes import (
     BuildPolicyFlag,
     CacheAction,
+    CacheKind,
     ConfigAction,
     DecisionOrderFlag,
     DistPolicyFlag,
@@ -723,7 +724,7 @@ class ConfigWords(Table, on=("config",), docs="reference/cli.md"):
 
 
 class CacheWords(Table, on=("cache",), docs="reference/cache.md"):
-    """``nab cache``'s word, plus ``nab config``'s path and ``nab lock``'s output.
+    """``nab cache``'s operands, plus ``nab config``'s path and ``nab lock``'s output.
 
     Those two are second declarations of names ``ConfigWords`` and
     ``RunFlags`` have already bound, and a table binds each name once.
@@ -731,6 +732,11 @@ class CacheWords(Table, on=("cache",), docs="reference/cache.md"):
 
     action = Verb[CacheAction](
         help="what to do with the cache",
+    )
+
+    kind = Operand[CacheKind](
+        default="all",
+        help="which cache to clear (default: all)",
     )
 
     path = Value[Path](

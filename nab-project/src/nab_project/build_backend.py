@@ -172,6 +172,7 @@ def extract_metadata(
     config: ResolveInputs | None = None,
     offline: bool = False,
     transport_factory: Callable[[], AsyncHttpTransport] | None = None,
+    on_metadata: Callable[[WheelMetadata, str], None] | None = None,
 ) -> WheelMetadata:
     """Extract metadata for a source directory.
 
@@ -207,5 +208,9 @@ def extract_metadata(
     from ._build.runner import run_build_backend  # noqa: PLC0415
 
     return run_build_backend(
-        source_dir, config=config, offline=offline, transport_factory=transport_factory
+        source_dir,
+        config=config,
+        offline=offline,
+        transport_factory=transport_factory,
+        on_metadata=on_metadata,
     )

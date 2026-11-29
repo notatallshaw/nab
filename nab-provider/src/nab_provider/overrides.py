@@ -166,6 +166,7 @@ class IndexOverride(SlottedValue):
         "uploaded_prior_to",
         "uploaded_prior_to_disabled",
         "assume_fresh_seconds",
+        "cache_built_metadata",
     )
 
     def __init__(  # noqa: PLR0913 - one keyword per independently scoped policy
@@ -181,6 +182,7 @@ class IndexOverride(SlottedValue):
         uploaded_prior_to: datetime | None = None,
         uploaded_prior_to_disabled: bool = False,
         assume_fresh_seconds: int | None = None,
+        cache_built_metadata: bool = False,
     ) -> None:
         """Record the policy declared for one index."""
         self.dist_policy = dist_policy
@@ -193,6 +195,7 @@ class IndexOverride(SlottedValue):
         self.uploaded_prior_to = uploaded_prior_to
         self.uploaded_prior_to_disabled = uploaded_prior_to_disabled
         self.assume_fresh_seconds = assume_fresh_seconds
+        self.cache_built_metadata = cache_built_metadata
 
     def replace(self, **changes: object) -> IndexOverride:
         """Return a copy with ``changes`` applied, as ``dataclasses.replace`` would."""

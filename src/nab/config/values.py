@@ -937,6 +937,7 @@ _INDEX_OVERRIDE_KEYS = frozenset(
         "build-policy",
         "uploaded-prior-to",
         "assume-fresh-seconds",
+        "cache-built-metadata",
     }
 )
 # Override-body keys not supported yet; rejected so nothing inert ships.
@@ -1289,14 +1290,26 @@ def _parse_index_override_body(
         body.get("assume-fresh-seconds"), where
     )
 
-    if not policy and assume_fresh_seconds is None:
+    if (
+        not policy
+        and assume_fresh_seconds is None
+        and "cache-built-metadata" not in body
+    ):
         msg = (
             f"{where} sets no policy; an entry must set at least one of"
             f" {sorted(_INDEX_OVERRIDE_KEYS)!r}"
         )
         raise SourceConfigError(msg)
 
-    return IndexOverride(assume_fresh_seconds=assume_fresh_seconds, **policy)
+    return IndexOverride(
+        assume_fresh_seconds=assume_fresh_seconds,
+        cache_built_metadata=_parse_bool(
+            f"{where}.cache-built-metadata",
+            body.get("cache-built-metadata"),
+            default=False,
+        ),
+        **policy,
+    )
 
 
 def _parse_override_policy(

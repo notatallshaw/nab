@@ -210,6 +210,7 @@ CASES = [
             CUTOFF,
             False,
             3600,
+            "build-v1",
         ),
         (
             DistPolicy.SDIST_ONLY,
@@ -222,6 +223,7 @@ CASES = [
             LATER_CUTOFF,
             True,
             60,
+            "build-v2",
         ),
         {
             "dist_policy": None,
@@ -234,6 +236,7 @@ CASES = [
             "uploaded_prior_to": None,
             "uploaded_prior_to_disabled": False,
             "assume_fresh_seconds": None,
+            "cache_built_metadata": False,
         },
         keyword_only=frozenset(IndexOverride.__match_args__),
     ),

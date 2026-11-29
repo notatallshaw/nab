@@ -428,6 +428,75 @@ class TestCacheClear:
         assert sibling.read_text() == "keep me"
         assert str(root) in capsys.readouterr().err
 
+    def test_clear_generated_metadata_preserves_downloaded_metadata(
+        self, tmp_path: Path
+    ) -> None:
+        cache = _populate(tmp_path)
+        private = OnDiskCache(tmp_path, "https://example.com/simple")
+        for index in (cache, private):
+            index.put_built_metadata("foo", "archive-build", "Name: foo\n")
+
+        _run_cache(["clear", "build-metadata", "--cache-dir", str(tmp_path)])
+
+        assert cache.get_built_metadata("foo", "archive-build") is None
+        assert private.get_built_metadata("foo", "archive-build") is None
+        assert cache.get_metadata("foo", "https://example.com/foo.whl") == "Name: foo\n"
+        assert cache.get_simple("foo") is not None
+
+    @pytest.mark.parametrize(
+        ("kind", "removed"),
+        [
+            ("simple", {"simple-v5", "simple-parsed-v2", "simple-neg-v1"}),
+            ("metadata", {"metadata-v2"}),
+            ("build-metadata", {"build-metadata-v1"}),
+            ("sdist", {"sdist-v1", "sdist-v3"}),
+            ("dependency-inputs", {"dependency-inputs-v1"}),
+            ("vcs", {"vcs", "vcs-v1"}),
+            ("archive", {"archive", "archive-v2"}),
+        ],
+    )
+    def test_clear_only_the_selected_kind(
+        self, tmp_path: Path, kind: str, removed: set[str]
+    ) -> None:
+        buckets = {
+            "simple-v5",
+            "simple-parsed-v2",
+            "simple-neg-v1",
+            "metadata-v2",
+            "build-metadata-v1",
+            "sdist-v1",
+            "sdist-v3",
+            "dependency-inputs-v1",
+            "vcs",
+            "vcs-v1",
+            "archive",
+            "archive-v2",
+            "unrelated",
+            "build-metadata-notes",
+        }
+        for bucket in buckets:
+            (tmp_path / bucket).mkdir()
+
+        _run_cache(["clear", kind, "--cache-dir", str(tmp_path)])
+
+        assert {path.name for path in tmp_path.iterdir()} == buckets - removed
+
+    @pytest.mark.parametrize(
+        "words",
+        [
+            ["clear", "unknown"],
+            ["clear", "None"],
+            ["dir", "metadata"],
+            ["verify", "metadata"],
+        ],
+    )
+    def test_invalid_selection_leaves_the_cache_intact(
+        self, tmp_path: Path, words: list[str]
+    ) -> None:
+        cache = _populate(tmp_path)
+        _run_cache([*words, "--cache-dir", str(tmp_path)], status=2)
+        assert cache.get_simple("foo") is not None
+
     def test_refuses_non_cache_dir(self, tmp_path: Path) -> None:
         root = tmp_path / "home"
         root.mkdir()

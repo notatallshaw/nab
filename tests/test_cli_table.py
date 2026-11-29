@@ -104,6 +104,7 @@ _PAGES = (
     ("action", "reference/cli.md"),
     ("key", "reference/cli.md"),
     ("action", "reference/cache.md"),
+    ("kind", "reference/cache.md"),
     ("path", "reference/cli.md"),
     ("output", "reference/formats.md"),
     ("script", "how-to/scripts.md"),
@@ -195,8 +196,8 @@ class TestTheDeclaredTable:
         command = [row for row in ALL if row.commands and not row.is_global]
         file_only = [row for row in ALL if not row.commands]
 
-        assert (len(root), len(command), len(file_only)) == (7, 56, 15)
-        assert len(root) + len(command) + len(file_only) == len(ALL) == 78
+        assert (len(root), len(command), len(file_only)) == (7, 57, 15)
+        assert len(root) + len(command) + len(file_only) == len(ALL) == 79
 
         keyed = [row for row in ALL if row.key]
 

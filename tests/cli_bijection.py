@@ -25,9 +25,10 @@ from nab._lock import lock
 
 
 def _cache_command() -> None:
-    """``nab cache``: 2 parameters."""
+    """``nab cache``: 3 parameters."""
     cache_command(
         CacheWords.action,
+        CacheWords.kind,
         cache_dir=UserKeys.cache_dir,
     )
 

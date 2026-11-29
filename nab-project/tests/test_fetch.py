@@ -1587,6 +1587,26 @@ class TestFetchCoordinator:
             )
 
     @respx.mock
+    def test_cached_build_checks_a_previously_fetched_archive(
+        self, tmp_path: Path
+    ) -> None:
+        url = "https://files.example.com/pkg-1.0.tar.gz"
+        respx.get(url).mock(
+            return_value=httpx.Response(200, content=b"previous archive")
+        )
+        cfg = ResolveInputs(
+            index_overrides={"pypi": IndexOverride(cache_built_metadata=True)}
+        )
+
+        with _coord(cache_dir=tmp_path, build_config=cfg) as coord:
+            coord.index.store_listing_index("pkg", "pypi")
+            coord.request_sdist_archive("pkg", "1.0", url).wait()
+            new_digest = hashlib.sha256(b"updated archive").hexdigest()
+
+            with pytest.raises(SdistHashMismatchError):
+                coord.build_sdist_metadata("pkg", "1.0", url, (("sha256", new_digest),))
+
+    @respx.mock
     def test_request_sdist_archive_deduplicates(self) -> None:
         """Second request_sdist_archive for the same key reuses the pending."""
         respx.get(url__regex=r".*").mock(
