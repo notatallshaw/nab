@@ -52,7 +52,7 @@ from nab_provider.policy import (
     VcsSource,
 )
 from nab_provider.records import ACCEPTED_HASH_ALGORITHMS
-from nab_provider.vcs_request import VcsCloneError, VcsRequest
+from nab_provider.vcs_request import FULL_GIT_SHA_RE, VcsCloneError, VcsRequest
 from nab_resolver.diagnostics import error_message
 
 from .paths import PathState, path_state
@@ -64,6 +64,7 @@ if TYPE_CHECKING:
     from nab_provider.fetch_port import FetchPort
     from nab_provider.metadata import WheelMetadata
     from nab_provider.policy import ArchiveSource, SourceRequest
+    from nab_provider.vcs_request import VcsClone
 
     from .inputs import ResolveInputs
 
@@ -75,20 +76,26 @@ _HASHES_MARKER = ".nab-hashes"
 _ROOT_MARKER = ".nab-root"
 
 
+class _VcsResolveCache:
+    """Git ref selections and checkout metadata for one resolve."""
+
+    def __init__(self) -> None:
+        self.git_refs: dict[tuple[str, str], str] = {}
+        self.metadata: dict[tuple[Path, str, BuildPolicy], WheelMetadata] = {}
+
+
 # Materialization runs on the caller's thread. The coordinator may outlive the resolve.
-_vcs_metadata: ContextVar[dict[tuple[Path, str, BuildPolicy], WheelMetadata] | None] = (
-    ContextVar("vcs_metadata", default=None)
-)
+_vcs_cache: ContextVar[_VcsResolveCache | None] = ContextVar("vcs_cache", default=None)
 
 
 @contextmanager
-def share_vcs_metadata() -> Generator[None, None, None]:
-    """Keep verified checkout metadata for the duration of this resolve."""
-    token = _vcs_metadata.set({})
+def share_vcs_materialization() -> Generator[None, None, None]:
+    """Keep Git ref selections and verified metadata for this resolve."""
+    token = _vcs_cache.set(_VcsResolveCache())
     try:
         yield
     finally:
-        _vcs_metadata.reset(token)
+        _vcs_cache.reset(token)
 
 
 class _SourceCopyError(Exception):
@@ -215,6 +222,36 @@ def _materialize_local(
     return SourceMaterialization(path=path, metadata=metadata, commit_sha=None)
 
 
+def _prepare_vcs_clone(
+    cache_dir: Path,
+    request: VcsRequest,
+    *,
+    require_pin: bool,
+    offline: bool,
+    cache: _VcsResolveCache | None,
+) -> VcsClone:
+    if (
+        cache is None
+        or request.scheme != "git"
+        or require_pin
+        or FULL_GIT_SHA_RE.fullmatch(request.ref)
+    ):
+        return vcs.prepare_clone(
+            cache_dir, request, require_pin=require_pin, offline=offline
+        )
+
+    # Projects in different subdirectories share the repository's ref selection.
+    key = (request.repo_url, request.ref or "HEAD")
+    if (sha := cache.git_refs.get(key)) is not None:
+        request = VcsRequest(
+            request.scheme, request.repo_url, sha, request.subdirectory
+        )
+    clone = vcs.prepare_clone(cache_dir, request, require_pin=False, offline=offline)
+    if sha is None:
+        cache.git_refs[key] = clone.commit_sha
+    return clone
+
+
 def _materialize_vcs(
     request: SourceRequest,
     source: VcsSource,
@@ -230,13 +267,16 @@ def _materialize_vcs(
             f" vcs_cache_dir was supplied to Provider"
         )
         raise UnsupportedSdistError(msg)
+
+    cache = _vcs_cache.get()
     try:
         parsed = VcsRequest.parse(source.url)
-        clone = vcs.prepare_clone(
+        clone = _prepare_vcs_clone(
             request.vcs_cache_dir,
             parsed,
             require_pin=request.require_pin,
             offline=port.offline,
+            cache=cache,
         )
     except VcsCloneError as exc:
         report = error_message(exc).prefixed(f"vcs source {source.name!r}: ")
@@ -255,11 +295,8 @@ def _materialize_vcs(
             msg = f"{source.descriptor}: source subdirectory leaves the checkout"
             raise UnsupportedSdistError(msg)
 
-    # A floating ref can move between targets. Use the commit and source
-    # directory returned by this checkout.
-    cache = _vcs_metadata.get()
     key = (path, clone.commit_sha, request.build_policy)
-    metadata = cache.get(key) if cache is not None else None
+    metadata = cache.metadata.get(key) if cache is not None else None
     if metadata is None:
         metadata = extract_source_metadata(
             path,
@@ -272,7 +309,7 @@ def _materialize_vcs(
             persistent_root=root,
         )
         if cache is not None:
-            cache[key] = metadata
+            cache.metadata[key] = metadata
 
     return SourceMaterialization(
         path=path, metadata=metadata, commit_sha=clone.commit_sha

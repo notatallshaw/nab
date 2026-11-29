@@ -15,7 +15,7 @@ from nab_index.vcs import (
     VcsClone,
     VcsCloneError,
 )
-from nab_project._sources import share_vcs_metadata
+from nab_project._sources import share_vcs_materialization
 from nab_project.fetch import FetchCoordinator
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import VcsPin, build_target_lock
@@ -437,7 +437,7 @@ class TestProviderVcsIntegration:
                 build_policy=policy,
             )
 
-        with share_vcs_metadata():
+        with share_vcs_materialization():
             provider(BuildPolicy.BUILD_REMOTE).fetch_versions("foo")
             with pytest.raises(
                 UnsupportedSdistError, match="build-policy 'build-remote'"
