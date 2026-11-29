@@ -2018,7 +2018,7 @@ class Provider:
         if key is None:
             return self._filter_distributions(normalized, source)
 
-        saved = source.lookup(key)
+        saved = source.lookup(key, tags=self.wheel_tags)
         if saved is not None:
             self.prepared_listings[normalized] = CandidateView(
                 saved.files,

@@ -507,6 +507,45 @@ def test_preparation_preserves_declared_tag_rules(
     assert cached.tag_excluded_wheels_by_version == fresh.tag_excluded_wheels_by_version
 
 
+@pytest.mark.parametrize(
+    ("wheel_tag", "python", "rebuilt"),
+    [
+        ("py2.py3-none-any", "3.12", False),
+        ("cp312-cp312-manylinux_2_17_x86_64", "3.12", True),
+        ("cp312-cp312-win_amd64", "3.12", True),
+        ("py3-none-any", "3.13", True),
+    ],
+)
+def test_saved_linux_filter_for_windows(
+    wheel_tag: str, python: str, *, rebuilt: bool
+) -> None:
+    files: list[DistFile] = [
+        make_wheel("1", tag=wheel_tag),
+        make_sdist("2"),
+        make_wheel("3", requires_python=">=3.13"),
+    ]
+    port = make_coordinator(files)
+    linux = Provider(
+        port, target(), defer_yanked=True, listing_filter_cache=ListingFilterCache()
+    )
+    original = ListingSnapshot(lambda: files)
+    linux.filter_listing_source("pkg", original)
+
+    snapshot = ListingSnapshot(lambda: files, filters=original.used_filters())
+    windows = target(python, "windows_amd64")
+    cached = Provider(
+        port, windows, defer_yanked=True, listing_filter_cache=ListingFilterCache()
+    )
+    fresh = Provider(port, windows, defer_yanked=True)
+
+    assert cached.filter_listing_source("pkg", snapshot) == fresh.filter_distributions(
+        "pkg", files
+    )
+    assert cached.stats == fresh.stats
+    assert cached.tag_excluded_wheels_by_version == fresh.tag_excluded_wheels_by_version
+    assert snapshot.changed is rebuilt
+
+
 def test_snapshot_filter_rechecks_custom_tags_and_unknown_preferences() -> None:
     class RejectingTags(TagSet):
         def accepts(self, wheel_filename: str) -> bool:

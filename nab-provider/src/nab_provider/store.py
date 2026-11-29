@@ -8,6 +8,8 @@ from __future__ import annotations
 __lazy_modules__ = (
     "hashlib",
     "nab_provider.metadata",
+    "nab_provider.records",
+    "nab_provider.tags",
     "packaging.utils",
 )
 
@@ -19,6 +21,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from packaging.utils import canonicalize_version
 
 from .metadata import metadata_header_block, metadata_without_description
+from .records import WheelFile
+from .tags import parse_wheel_tag_set
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Mapping, Sequence
@@ -26,7 +30,8 @@ if TYPE_CHECKING:
     from packaging.version import Version
 
     from .metadata import WheelMetadata
-    from .records import RangeOutcome, SdistFile, WheelFile
+    from .records import RangeOutcome, SdistFile
+    from .tags import TagSet
 
 __all__ = [
     "FileFilterCounts",
@@ -114,6 +119,16 @@ class FileFilterResult(NamedTuple):
     counters: FileFilterCounts
     tag_exclusions: tuple[tuple[Version, int], ...]
 
+    def wheels_fit(self, tags: TagSet) -> bool:
+        """Check whether this target accepts every wheel in the view."""
+        for _, file in self.files:
+            if isinstance(file, WheelFile):
+                group = parse_wheel_tag_set(file.filename)
+                if group is None or not tags.accepts_tags(group):
+                    return False
+
+        return True
+
 
 class ListingSnapshot:
     """One immutable page whose complete file records can be decoded on demand."""
@@ -141,9 +156,22 @@ class ListingSnapshot:
             self._used[key] = self._filters[key] = result
             self.changed = True
 
-    def lookup(self, key: FileFilterKey) -> FileFilterResult | None:
-        """Remember which existing views this operation used."""
+    def lookup(
+        self, key: FileFilterKey, *, tags: TagSet | None = None
+    ) -> FileFilterResult | None:
+        """Find a saved view with the same file admission and diagnostic counts."""
         with self._lock:
+            if tags is not None and key not in self._filters:
+                for other, view in self._filters.items():
+                    retargeted = other._replace(wheel_tags=tags.cache_key)
+                    if view.tag_exclusions or retargeted != key:
+                        continue
+
+                    # Every such view contains the same complete pre-tag candidates.
+                    if view.wheels_fit(tags):
+                        key = other
+                    break
+
             saved = self._filters.get(key)
             if saved is not None:
                 self._used[key] = saved

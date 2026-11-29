@@ -119,9 +119,10 @@ the large raw body. A stale entry is served the same way once the original page 
 
 A lock against a single remote index can also save its file filters in a `.filters` record. Fresh
 locks reuse the candidate files for the same target, distribution policy, upload cutoff and release
-range. A changed page, target or filter falls back to the full listing. The resolver still checks
-dependency metadata and chooses versions for the current project. An error report can read all the
-original files, including wheels that none of the targets can install.
+range. A different platform can reuse a filter when both platforms accept every wheel that passed
+the other filters. A changed page requires a fresh filter. The resolver still checks dependency
+metadata and chooses versions for the current project. An error report can read all the original
+files, including wheels that none of the targets can install.
 
 ### When a parsed listing is rebuilt
 
