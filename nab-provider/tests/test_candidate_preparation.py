@@ -5,6 +5,8 @@ from __future__ import annotations
 import gc
 import weakref
 from collections.abc import Callable, Sequence
+from functools import partial
+from unittest.mock import patch
 
 import pytest
 from packaging.ranges import VersionRange
@@ -13,6 +15,7 @@ from packaging.version import Version
 
 from nab_provider._provider import candidate_views
 from nab_provider._provider.candidate_views import CandidatePreparation
+from nab_provider._provider.record_counts import RecordCounter
 from nab_provider.errors import (
     MetadataHashMismatchError,
     SiblingMetadataDivergenceError,
@@ -277,20 +280,40 @@ def test_custom_provider_filter_keeps_its_matching_semantics() -> None:
     assert provider.count_matching_records("pkg", VersionRange.full(), filtered) == 1
 
 
-def test_record_counts_keep_filtering_literal_ranges() -> None:
+@pytest.mark.parametrize("target_count", [1, 2], ids=["direct", "prepared"])
+def test_record_counts_index_only_queries_needing_bounds(
+    target_count: int,
+) -> None:
     files = [
         make_wheel("1.0"),
         make_wheel("1.0", tag="py2.py3-none-any"),
         make_wheel("2.0"),
     ]
-    provider = Provider(make_coordinator(files), target())
-    versions = provider.filter_distributions("pkg", files)
-
-    assert provider.count_matching_records("pkg", version_range(">=1.0"), versions) == 3
-    assert (
-        provider.count_matching_records("pkg", version_range("===1.0"), versions) == 2
+    provider = Provider(
+        make_coordinator(files),
+        target(),
+        listing_filter_cache=ListingFilterCache(target_count=target_count),
     )
-    assert provider.count_matching_records("pkg", version_range("<2"), versions) == 2
+    versions = provider.filter_distributions("pkg", files)
+    assert ("pkg" in provider.prepared_listings) == (target_count == 2)
+
+    count = partial(provider.count_matching_records, "pkg", versions=versions)
+    with patch.object(
+        RecordCounter,
+        "_build_index",
+        autospec=True,
+        side_effect=RecordCounter._build_index,
+    ) as build_index:
+        assert count(VersionRange.full()) == 3
+        assert count(VersionRange.full(admit_arbitrary=False)) == 3
+        assert count(VersionRange.empty()) == 0
+        assert count(version_range("===1.0")) == 2
+        build_index.assert_not_called()
+
+        assert count(version_range("<2")) == 2
+        assert count(version_range(">=2")) == 1
+        assert count(version_range("===1.0")) == 2
+        build_index.assert_called_once()
 
 
 def test_custom_cache_can_filter_without_populating_native_entries() -> None:

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = ("nab_provider.records", "nab_provider.tags")
+__lazy_modules__ = (
+    "nab_provider._provider.record_counts",
+    "nab_provider.records",
+    "nab_provider.tags",
+)
 
 import sys
 from itertools import compress
@@ -10,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from ..records import WheelFile
 from ..tags import parse_wheel_tag_set
+from .record_counts import RecordCounter
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -30,13 +35,13 @@ class CandidateView:
 
     __slots__ = (
         "_last_matching",
-        "_version_counts",
+        "_record_counter",
         "distributions",
         "empty_versions",
         "tag_exclusions",
     )
 
-    _version_counts: tuple[tuple[Version, ...], dict[Version, int]] | None
+    _record_counter: RecordCounter | None
     _last_matching: tuple[VersionRange, int] | None
 
     def __init__(
@@ -49,7 +54,7 @@ class CandidateView:
         self.distributions = tuple(distributions)
         self.tag_exclusions = tuple(tag_exclusions)
         self.empty_versions = empty_versions
-        self._version_counts = None
+        self._record_counter = None
         self._last_matching = None
 
     def count_matching(self, version_range: VersionRange) -> int:
@@ -58,19 +63,15 @@ class CandidateView:
         if previous is not None and version_range == previous[0]:
             return previous[1]
 
-        prepared = self._version_counts
-        if prepared is None:
+        counter = self._record_counter
+        if counter is None:
             counts: dict[Version, int] = {}
             for version, _ in self.distributions:
                 counts[version] = counts.get(version, 0) + 1
-            prepared = (tuple(counts), counts)
-            self._version_counts = prepared
+            counter = RecordCounter(tuple(counts), counts)
+            self._record_counter = counter
 
-        versions, counts = prepared
-        count = sum(
-            counts[version]
-            for version in version_range.filter(versions, prereleases=True)
-        )
+        count = counter.count(version_range)
         self._last_matching = (version_range, count)
         return count
 
