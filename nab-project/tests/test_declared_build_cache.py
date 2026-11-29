@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import shutil
 import tarfile
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -13,11 +14,14 @@ from packaging.version import Version
 from nab_index.cache import OnDiskCache
 from nab_index.httpx_async_transport import HttpxAsyncTransport
 from nab_index.vcs import VcsClone
+from nab_project._resolve.cache import resolve_cache_scope
+from nab_project._sources import extract_source_metadata
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_for_targets
-from nab_provider.errors import SourceBuildPolicyError
-from nab_provider.policy import ArchiveSource, BuildPolicy, VcsSource
-from nab_provider.target import ResolveTarget
+from nab_provider.errors import SourceBuildPolicyError, UnsupportedSdistError
+from nab_provider.policy import ArchiveSource, BuildPolicy, LocalSource, VcsSource
+from nab_provider.tags import PlatformSpec
+from nab_provider.target import Matrix, ResolveTarget
 from nab_provider.vcs_admission import VcsConfig
 
 _BACKEND = """\
@@ -26,6 +30,9 @@ from pathlib import Path
 
 def prepare_metadata_for_build_wheel(metadata_directory, config_settings=None):
     version = os.environ["SOURCE_TEST_VERSION"]
+    with Path("builds").open("a", encoding="utf-8") as builds:
+        print(version, file=builds)
+
     dest = Path(metadata_directory) / f"pkg-{version}.dist-info"
     dest.mkdir()
     text = f"Metadata-Version: 2.4\\nName: pkg\\nVersion: {version}\\n"
@@ -59,6 +66,96 @@ def _version(project: Path, inputs: ResolveInputs, cache: Path | None) -> Versio
     )
     result.raise_for_failure()
     return result.target_results[0].pins["pkg"]
+
+
+def test_local_backend_runs_once_per_matrix(
+    source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inputs = ResolveInputs(
+        local_sources=(LocalSource("pkg", str(source)),),
+        build_policy=BuildPolicy.BUILD_LOCAL,
+        assume_universal_deps=True,
+    )
+    targets = Matrix(
+        python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
+    ).expand()
+
+    for version in ("1", "2"):
+        monkeypatch.setenv("SOURCE_TEST_VERSION", version)
+        result = resolve_for_targets(
+            tmp_path / "pyproject.toml",
+            HttpxAsyncTransport(),
+            targets=targets,
+            inputs=inputs,
+            offline=True,
+        )
+
+        result.raise_for_failure()
+        pins = [str(target.pins["pkg"]) for target in result.target_results]
+        assert pins == [version, version]
+
+    assert (source / "builds").read_text(encoding="utf-8").splitlines() == ["1", "2"]
+
+
+def test_local_host_build_still_requires_permission_on_a_declared_target(
+    source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inputs = ResolveInputs(
+        local_sources=(LocalSource("pkg", str(source)),),
+        build_policy=BuildPolicy.BUILD_LOCAL,
+    )
+    (declared,) = Matrix(
+        python="==3.11", platforms=(PlatformSpec("linux_x86_64"),)
+    ).expand()
+    monkeypatch.setenv("SOURCE_TEST_VERSION", "1")
+
+    with pytest.raises(SourceBuildPolicyError):
+        resolve_for_targets(
+            tmp_path / "pyproject.toml",
+            HttpxAsyncTransport(),
+            targets=(ResolveTarget.for_host(), declared),
+            inputs=inputs,
+            offline=True,
+        )
+
+    assert (source / "builds").read_text(encoding="utf-8").splitlines() == ["1"]
+
+
+def test_replacing_a_local_directory_rebuilds_its_metadata(
+    source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read = partial(
+        extract_source_metadata,
+        source,
+        descriptor="local source 'pkg'",
+        policy=BuildPolicy.BUILD_LOCAL,
+        kind="local",
+        offline=True,
+        build_config=ResolveInputs(),
+    )
+
+    with resolve_cache_scope(None):
+        monkeypatch.setenv("SOURCE_TEST_VERSION", "1")
+        assert read().version == Version("1")
+
+        previous = source.rename(tmp_path / "previous")
+        shutil.copytree(previous, source)
+        monkeypatch.setenv("SOURCE_TEST_VERSION", "2")
+        assert read().version == Version("2")
+
+
+def test_local_directory_removed_before_the_backend_runs(
+    source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def remove_checkout(path: Path) -> Path:
+        path.rename(tmp_path / "removed")
+        return path
+
+    monkeypatch.setattr("nab_project._sources.realpath", remove_checkout)
+    inputs = ResolveInputs(local_sources=(LocalSource("pkg", str(source)),))
+
+    with pytest.raises(UnsupportedSdistError, match="no pyproject.toml or setup.py"):
+        _version(tmp_path, inputs, None)
 
 
 def test_git_cache_follows_the_resolved_commit(

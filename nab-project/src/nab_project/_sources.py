@@ -69,7 +69,7 @@ from nab_resolver.diagnostics import error_message
 
 from ._build.cache import BuildMetadataEntry
 from ._resolve.cache import current_cache
-from .paths import PathState, path_state
+from .paths import PathState, path_state, realpath
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -433,13 +433,8 @@ def extract_source_metadata(
         msg = f"{descriptor}: no pyproject.toml or setup.py at {path}"
         raise UnsupportedSdistError(msg)
 
-    if kind == "local":
-        allowed = {BuildPolicy.BUILD_LOCAL, BuildPolicy.BUILD_REMOTE}
-        minimum = BuildPolicy.BUILD_LOCAL
-    else:
-        allowed = {BuildPolicy.BUILD_REMOTE}
-        minimum = BuildPolicy.BUILD_REMOTE
-    if policy not in allowed:
+    minimum = BuildPolicy.BUILD_LOCAL if kind == "local" else BuildPolicy.BUILD_REMOTE
+    if policy not in (minimum, BuildPolicy.BUILD_REMOTE):
         msg = (
             f"{descriptor} at {path} has dynamic metadata; building requires"
             f" build-policy '{minimum.value}' but the effective policy is"
@@ -448,7 +443,15 @@ def extract_source_metadata(
         raise SourceBuildPolicyError(msg)
 
     try:
-        extract = build_backend.extract_metadata
+        extract = partial(
+            build_backend.extract_metadata,
+            config=build_config,
+            transport_factory=transport_factory,
+            offline=offline,
+        )
+        if kind == "local" and build_config is not None:
+            return _local_backend_metadata(path, extract, offline=offline)
+
         if tree is not None and tree.build_entry is not None:
             cached = tree.build_entry.read()
             if cached is not None:
@@ -459,15 +462,34 @@ def extract_source_metadata(
         with _source_for_build(
             path, tree.root if tree is not None else None
         ) as build_path:
-            return extract(
-                build_path,
-                config=build_config,
-                transport_factory=transport_factory,
-                offline=offline,
-            )
+            return extract(build_path)
     except (BuildBackendError, _SourceCopyError) as exc:
         report = error_message(exc).prefixed(f"{descriptor}: ")
         raise UnsupportedSdistError(report) from exc
+
+
+def _local_backend_metadata(
+    path: Path, build: Callable[[Path], WheelMetadata], *, offline: bool
+) -> WheelMetadata:
+    """Build once per local checkout after the target has permitted the build."""
+    cache = current_cache.get()
+    if cache is None:
+        return build(path)
+
+    path = realpath(path)
+    try:
+        directory = path.stat()
+    except OSError:
+        # Let the backend report the normal error if the source has disappeared.
+        return build(path)
+
+    # A different checkout may have replaced the directory at the same path.
+    key = (path, directory.st_dev, directory.st_ino, offline)
+    metadata = cache.local_metadata.get(key)
+    if metadata is None:
+        metadata = build(path)
+        cache.local_metadata[key] = metadata
+    return metadata
 
 
 def _fetch_archive_bytes(

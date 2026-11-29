@@ -36,7 +36,9 @@ workspace members instead default to editable; see [Lock a workspace](../how-to/
 Reading static metadata from a local pyproject.toml works at every `build-policy` level. If that
 metadata is missing or dynamic, nab can invoke the checkout's backend only with
 `build-policy = "build-local"` or `"build-remote"`. See [Build policy](build-policy.md) for the
-metadata requirements.
+metadata requirements. Targets that permit a build of the same local checkout share its backend
+metadata for one resolve. Running the resolver again picks up changes to the checkout or its build
+environment.
 
 ## Pinned VCS sources
 

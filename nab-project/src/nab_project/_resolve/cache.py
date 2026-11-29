@@ -15,11 +15,12 @@ if TYPE_CHECKING:
 
 
 class ResolveCache:
-    """Persistent cache location and VCS reads shared by one target matrix."""
+    """Cache location and source metadata shared by one target matrix."""
 
     def __init__(self, directory: Path | None) -> None:
         self.directory = directory
         self.git_refs: dict[tuple[str, str], str] = {}
+        self.local_metadata: dict[tuple[Path, int, int, bool], WheelMetadata] = {}
         self.vcs_metadata: dict[tuple[Path, str, BuildPolicy, bool], WheelMetadata] = {}
 
 
