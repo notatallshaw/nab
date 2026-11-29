@@ -130,10 +130,30 @@ def test_new_page_or_window_recomputes_filter(tmp_path: Path, change: str) -> No
     assert page.snapshot.lookup(KEY) is None
 
 
+@pytest.mark.parametrize("change", ["body", "url"])
+def test_revalidation_uses_the_page_confirmed_by_the_index(
+    tmp_path: Path, change: str
+) -> None:
+    cache = OnDiskCache(tmp_path, "https://example.com/simple/")
+    _prime(cache)
+    confirmed = cache.get_simple_policy("pkg")
+    assert confirmed is not None
+
+    # Another fetch replaces the cached page while this request is in flight.
+    if change == "body":
+        _source(cache, [make_wheel("3")])
+    else:
+        _source(cache, [make_wheel("1.0"), make_wheel("2")], URL + "redirect")
+
+    manager = PreparedListingCache(cache, 1, _window)
+    assert manager.read_confirmed("pkg", confirmed) is None
+
+
 def test_stale_absent_and_corrupt_canonical_pages_decline(tmp_path: Path) -> None:
     cache = OnDiskCache(tmp_path, "https://example.com/simple/")
     manager = PreparedListingCache(cache, 1, _window)
     assert manager.read("pkg", offline=True) is None
+    assert manager.read_confirmed("pkg", CachePolicy(0, 0, None)) is None
 
     cache.put_simple("pkg", b"body", CachePolicy(0, 0, None, URL))
     assert manager.read("pkg", offline=True) is None

@@ -3348,6 +3348,39 @@ def test_saved_filter_preserves_target_rejections_and_the_raw_page(
         assert source.changed
 
 
+@respx.mock
+def test_revalidated_page_reuses_saved_target_filter(tmp_path: Path) -> None:
+    cache = OnDiskCache(tmp_path, _PYPI)
+    url = _PYPI + "pkg/"
+    files = [
+        make_wheel("1", has_metadata=False),
+        make_wheel("2", tag="cp312-cp312-win_amd64", has_metadata=False),
+    ]
+    digest = cache.put_simple("pkg", b"original", CachePolicy(0, 0, "v1", url))
+    assert digest is not None
+    cache.put_simple_parsed("pkg", encode_parsed(files, digest, page_url=url))
+
+    with _coord(cache_dir=tmp_path, offline=True, cache_file_filters=True) as coord:
+        assert [v for v, _ in _file_filter_provider(coord).fetch_versions("pkg")] == [
+            Version("1")
+        ]
+
+    route = respx.get(url).mock(return_value=httpx.Response(304))
+    fetched: list[int] = []
+    with _coord(
+        cache_dir=tmp_path, cache_file_filters=True, on_fetch=lambda: fetched.append(1)
+    ) as coord:
+        provider = _file_filter_provider(coord)
+        assert [v for v, _ in provider.fetch_versions("pkg")] == [Version("1")]
+        source = coord.index.listing_source("pkg")
+        assert isinstance(source, ListingSnapshot)
+        assert not source.changed
+        assert source.complete() == files
+
+    assert route.calls.last.request.headers["If-None-Match"] == "v1"
+    assert fetched == [1]
+
+
 def test_restricted_filter_cannot_hide_an_alternative_from_an_ordinary_solve(
     tmp_path: Path,
 ) -> None:

@@ -1485,26 +1485,28 @@ class FetchCoordinator:
         client: CachedAsyncSimpleClient | LocalIndexClient | MultiIndexClient,
         req: fetch_requests.Listing,
     ) -> None:
-        if self._file_filters is not None:
-            page = self._file_filters.read(req.package, offline=self._offline)
-            if page is not None:
-                self._parsed_cache_stats.hit += 1
-                self._record_serving_index(client, req.package)
-                self.index.store_listing(
-                    req.package,
-                    page.snapshot,
-                    all_yanked=page.diagnostics.all_yanked,
-                    zip_sdists=page.diagnostics.zip_sdists,
-                )
-                self._run_listing_tail(req.package, page.prefetch)
-                return
+        if self._file_filters is not None and isinstance(
+            client, CachedAsyncSimpleClient
+        ):
+            files = await client.get_files(req.package, file_filters=self._file_filters)
+        else:
+            files = await client.get_files(req.package)
 
-        files = await client.get_files(req.package)
         # Record the serving index before store_listing fires the pending
         # event: a waiter released by the event reads serving_index with no
         # further synchronisation to apply per-index policy to the listing
         # filter (mirrors the sdist pyproject store-before-fire ordering).
         self._record_serving_index(client, req.package)
+        if isinstance(files, PreparedListing):
+            self.index.store_listing(
+                req.package,
+                files.snapshot,
+                all_yanked=files.diagnostics.all_yanked,
+                zip_sdists=files.diagnostics.zip_sdists,
+            )
+            self._run_listing_tail(req.package, files.prefetch)
+            return
+
         self.index.store_listing(
             req.package,
             files,

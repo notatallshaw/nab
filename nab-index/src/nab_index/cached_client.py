@@ -19,6 +19,7 @@ __lazy_modules__ = (
     "nab_index.cache",
     "nab_index.lazy_wheel",
     "nab_index.parsed_listing",
+    "nab_index.prepared_listing",
     "nab_index.transport",
     "nab_provider.records",
     "nab_provider.store",
@@ -33,7 +34,7 @@ import re
 import threading
 import time
 from datetime import timezone
-from typing import TYPE_CHECKING, ParamSpec
+from typing import TYPE_CHECKING, ParamSpec, overload
 
 from packaging.utils import canonicalize_name
 
@@ -86,6 +87,7 @@ from .parsed_listing import (
 from .parsed_listing import (
     encode as _encode_parsed,
 )
+from .prepared_listing import PreparedListing, PreparedListingCache
 from .transport import IDENTITY_HEADERS, raise_unless_ok
 
 if TYPE_CHECKING:
@@ -499,12 +501,25 @@ class CachedAsyncSimpleClient(ListingReports):
         """Exit the async context manager and close the transport."""
         await self.aclose()
 
-    async def get_files(self, package: str) -> list[WheelFile | SdistFile]:
+    @overload
+    async def get_files(
+        self, package: str, *, file_filters: None = None
+    ) -> list[WheelFile | SdistFile]: ...
+
+    @overload
+    async def get_files(
+        self, package: str, *, file_filters: PreparedListingCache
+    ) -> list[WheelFile | SdistFile] | PreparedListing: ...
+
+    async def get_files(
+        self, package: str, *, file_filters: PreparedListingCache | None = None
+    ) -> list[WheelFile | SdistFile] | PreparedListing:
         """Return parsed Simple API file list for ``package``.
 
         A fresh, offline, or floor-covered positive entry serves its parsed blob.
         If that blob is absent, incompatible, or corrupt, the raw body rebuilds it.
-        A stale online entry is conditionally revalidated.
+        A stale online entry is conditionally revalidated. A caller supplying
+        file filters can reuse a prepared page while fresh or after a 304.
 
         A negative sentinel is checked only after a positive miss. It answers
         empty when fresh, offline, or covered by the read-time floor; otherwise
@@ -514,10 +529,17 @@ class CachedAsyncSimpleClient(ListingReports):
         :class:`OfflineError` offline. A cold offline cache also raises that
         error.
         """
-        listing = await self._read_listing(package)
-        return self._publish_listing(canonicalize_name(package), listing)
+        canonical = canonicalize_name(package)
+        listing = await self._read_listing(package, file_filters)
+        if isinstance(listing, PreparedListing):
+            self._diagnostics[canonical] = listing.diagnostics
+            return listing
 
-    async def _read_listing(self, package: str) -> ListingResult:
+        return self._publish_listing(canonical, listing)
+
+    async def _read_listing(
+        self, package: str, file_filters: PreparedListingCache | None
+    ) -> ListingResult | PreparedListing:
         """Read the records and their diagnostics from the same response."""
         policy = self._cache.get_simple_policy(package)
         corrupt_positive = False
@@ -528,9 +550,9 @@ class CachedAsyncSimpleClient(ListingReports):
                 or self._floor_keeps_fresh(policy, package, "listing")
             )
             if not serve_cached:
-                return await self._revalidate_simple(package, policy)
+                return await self._revalidate_simple(package, policy, file_filters)
 
-            hit = self._parsed_hit(package, policy)
+            hit = self._cached_listing(package, policy, file_filters)
             if hit is not None:
                 return hit
 
@@ -581,6 +603,21 @@ class CachedAsyncSimpleClient(ListingReports):
         )
         return True
 
+    def _cached_listing(
+        self,
+        package: str,
+        policy: CachePolicy,
+        file_filters: PreparedListingCache | None,
+    ) -> ListingResult | PreparedListing | None:
+        """Read a prepared page when requested, then try the ordinary parsed records."""
+        if file_filters is not None:
+            prepared = file_filters.read_confirmed(package, policy)
+            if prepared is not None:
+                self._parsed_stats.hit += 1
+                return prepared
+
+        return self._parsed_hit(package, policy)
+
     def _parsed_hit(self, package: str, policy: CachePolicy) -> ListingResult | None:
         """Rehydrate the parsed blob for ``package``, or ``None`` on any miss.
 
@@ -599,8 +636,7 @@ class CachedAsyncSimpleClient(ListingReports):
 
         A served blob also restores the ZIP releases and withdrawal report.
 
-        This is the one place that reads the blob, so it records the outcome: a
-        served blob counts a ``hit``, an absent one a ``miss``, and a
+        A served blob counts a ``hit``, an absent one a ``miss``, and a
         present-but-not-served one a ``rebuild``.
         """
         blob = self._cache.get_simple_parsed(package)
@@ -768,30 +804,39 @@ class CachedAsyncSimpleClient(ListingReports):
         return ListingResult(files, diagnostics)
 
     def _unmodified_records(
-        self, package: str, policy: CachePolicy
-    ) -> ListingResult | None:
-        """Return the records a 304 confirms, or ``None`` when nothing holds them.
-
-        The blob answers a 304 the same way it answers a fresh read, so the raw
-        body is read only on a blob miss, and a body that is gone or will not
-        decode leaves nothing to serve.
-        """
-        hit = self._parsed_hit(package, policy)
+        self,
+        package: str,
+        policy: CachePolicy,
+        file_filters: PreparedListingCache | None,
+    ) -> ListingResult | PreparedListing | None:
+        """Read saved filters, parsed records or the raw page confirmed by a 304."""
+        hit = self._cached_listing(package, policy, file_filters)
         if hit is not None:
             return hit
 
         cached = self._cache.get_simple(package)
         if cached is None:
             return None
-        body, _ = cached
+
+        # Another request can replace the page while the validator is in flight.
+        body, stored = cached
+        if (
+            stored.body_digest != policy.body_digest
+            or stored.page_url != policy.page_url
+        ):
+            return None
+
         data = self._decode_cached_listing(body, package)
         if data is None:
             return None
         return self._parse_body(data, package, page_url=policy.page_url)
 
     async def _revalidate_simple(
-        self, package: str, policy: CachePolicy
-    ) -> ListingResult:
+        self,
+        package: str,
+        policy: CachePolicy,
+        file_filters: PreparedListingCache | None,
+    ) -> ListingResult | PreparedListing:
         """Revalidate a stale cached listing and return the records to serve.
 
         A 304 is answered from the parsed blob, falling back to the cached body
@@ -830,7 +875,9 @@ class CachedAsyncSimpleClient(ListingReports):
 
             # Find the records before refreshing the policy, so a body that
             # will not parse keeps its stale window.
-            unmodified = self._unmodified_records(package, refreshed_policy)
+            unmodified = self._unmodified_records(
+                package, refreshed_policy, file_filters
+            )
             if unmodified is None:
                 # The 304 confirmed a body the cache can no longer read.
                 return await self._fetch_simple(package)

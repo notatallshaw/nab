@@ -263,11 +263,16 @@ class PreparedListingCache:
     def read(self, package: str, *, offline: bool) -> PreparedListing | None:
         """Read a fresh or offline page, capturing new native views on a miss."""
         policy = self._cache.get_simple_policy(package)
-        if (
-            policy is None
-            or policy.body_digest is None
-            or not (offline or policy.is_fresh())
-        ):
+        if policy is None or not (offline or policy.is_fresh()):
+            return None
+
+        return self.read_confirmed(package, policy)
+
+    def read_confirmed(
+        self, package: str, policy: CachePolicy
+    ) -> PreparedListing | None:
+        """Read the parsed page and filters bound to this response URL and digest."""
+        if policy.body_digest is None:
             return None
 
         checked = self._cache.get_parsed_source(package)
