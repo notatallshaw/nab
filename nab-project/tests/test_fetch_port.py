@@ -18,6 +18,7 @@ from nab_provider.fetch_port import (
     MetadataPrefetchAdmission,
     MetadataPrefetchDeferral,
     MetadataPrefetchHints,
+    RequiredWheelPrefetch,
     Waitable,
 )
 from nab_provider.store import sdist_artifact_key
@@ -47,6 +48,7 @@ OPTIONAL_PROTOCOLS = (
     MetadataArtifactHints,
     MetadataPrefetchAdmission,
     MetadataPrefetchDeferral,
+    RequiredWheelPrefetch,
 )
 
 

@@ -8,16 +8,21 @@ import pytest
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
+from nab_provider._provider.listing import prefetch_root_batch
 from nab_provider.policy import ResolutionStrategy
 from nab_provider.provider import Provider
+from nab_provider.records import DistFile, RangeOutcome
 from nab_provider.store import InMemoryIndex
 from nab_provider.testing import (
     FakeFetchPort,
     make_coordinator,
     make_metadata,
+    make_sdist,
     make_wheel,
     pkg_override,
 )
+
+from .provider_fixtures import PYTHON_312
 
 
 def no_result(*_args: str) -> None:
@@ -50,6 +55,15 @@ class DeferringPort(FakeFetchPort):
     ) -> bool:
         self.defer = defer
         return defer is not None
+
+
+class RangePrefetchPort(DeferringPort):
+    """Accept required-wheel hints at the fake network boundary."""
+
+    def prefetch_required_wheel(
+        self, package: str, version: str, url: str, hashes: tuple[tuple[str, str], ...]
+    ) -> None:
+        self.request_range_metadata(package, version, url, hashes)
 
 
 @pytest.mark.parametrize(
@@ -211,3 +225,97 @@ def test_legacy_port_keeps_existing_preference_guesses() -> None:
 
     assert provider.choose_version("pkg", SpecifierSet("").to_range()) == Version("1")
     assert [call[1] for call in port.calls_to("request_metadata")] == ["2", "1"]
+
+
+def test_constrained_root_prefetches_its_only_remote_wheel() -> None:
+    wheel = make_wheel("1.0", has_metadata=False, hashes=(("sha256", "a" * 64),))
+    port = RangePrefetchPort([])
+    port.index.store_listing("pkg", [wheel, make_wheel("2", has_metadata=False)])
+    provider = Provider(
+        port,
+        root_requirements={"pkg": SpecifierSet(">=1").to_range()},
+        constraints={"pkg": SpecifierSet("<2").to_range()},
+    )
+
+    files = provider.fetch_versions("pkg")
+    provider.speculative_prefetch("pkg", files)
+
+    assert port.calls_to("request_range_metadata") == [
+        ("pkg", "1.0", wheel.url, wheel.hashes)
+    ]
+
+    port.index.store_range_outcome("pkg", "1.0", wheel.url, RangeOutcome.PARTIAL)
+    port.index.store_range_metadata(
+        "pkg", "1.0", wheel.url, make_metadata("pkg", "1.0", "leaf")
+    )
+
+    assert set(provider.get_dependencies("pkg", Version("1.0"))) == {"leaf"}
+    assert provider.stats.wheel_metadata_range_fetched == 1
+    assert len(port.calls_to("request_range_metadata")) == 1
+
+    later = Provider(port, root_requirements={"pkg": SpecifierSet("==1").to_range()})
+    assert set(later.get_dependencies("pkg", Version("1.0"))) == {"leaf"}
+    assert later.stats.wheel_metadata_range_fetched == 0
+    assert len(port.calls_to("request_range_metadata")) == 1
+
+
+@pytest.mark.parametrize(
+    "alternative",
+    [
+        make_wheel("2", has_metadata=False),
+        make_wheel("1", tag="py312-none-any", has_metadata=False),
+        make_sdist("1"),
+    ],
+    ids=["version", "sibling-wheel", "sdist"],
+)
+def test_another_root_candidate_leaves_range_reads_to_demand(
+    alternative: DistFile,
+) -> None:
+    port = RangePrefetchPort([])
+    port.index.store_listing("pkg", [make_wheel("1", has_metadata=False), alternative])
+    provider = Provider(
+        port,
+        target=PYTHON_312,
+        root_requirements={"pkg": SpecifierSet(">=1").to_range()},
+    )
+
+    provider.fetch_versions("pkg")
+
+    assert port.calls_to("request_range_metadata") == []
+
+
+def test_a_partial_solution_can_rule_out_the_only_root_wheel() -> None:
+    port = RangePrefetchPort([])
+    port.index.store_listing("pkg", [make_wheel("1", has_metadata=False)])
+    provider = Provider(port, root_requirements={"pkg": SpecifierSet("==1").to_range()})
+    provider.receive_partial_solution_hint({"pkg": SpecifierSet(">1").to_range()}, {})
+
+    provider.fetch_versions("pkg")
+
+    assert port.calls_to("request_range_metadata") == []
+
+
+def test_literal_root_does_not_prefetch_a_different_wheel_from_demand() -> None:
+    bare = make_wheel("1", has_metadata=False)
+    sidecar = make_wheel("1.0")
+    rows: list[tuple[Version, DistFile]] = [
+        (Version("1"), bare),
+        (Version("1.0"), sidecar),
+    ]
+    root = SpecifierSet("===1").to_range()
+    port = RangePrefetchPort([])
+    provider = Provider(port, root_requirements={"pkg": root})
+
+    prefetch_root_batch(provider, "pkg", rows, root)
+
+    assert port.calls_to("request_range_metadata") == []
+
+
+def test_deferring_port_without_range_prefetch_keeps_range_reads_on_demand() -> None:
+    port = DeferringPort([])
+    port.index.store_listing("pkg", [make_wheel("1", has_metadata=False)])
+    provider = Provider(port, root_requirements={"pkg": SpecifierSet("==1").to_range()})
+
+    provider.fetch_versions("pkg")
+
+    assert port.calls_to("request_range_metadata") == []

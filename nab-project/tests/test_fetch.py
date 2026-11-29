@@ -2980,6 +2980,8 @@ class FakeRangeTransport:
             if kind == "suffix":
                 return self._partial(max(0, self.total - a), self.total - 1, gzip=True)
             return self._partial(a, b, gzip=True)
+        if self.mode == "ignore_range":
+            return _FakeRangeResponse(200, {}, self.wheel)
         if self.mode == "error_500":
             return _FakeRangeResponse(500, {}, b"")
         msg = f"unknown mode {self.mode}"
@@ -3056,6 +3058,71 @@ class TestRangeMetadataCoordinator:
             assert e1.wait(timeout=5)
             assert e2.wait(timeout=5)
             assert len(submitted) == 2
+
+    @pytest.mark.parametrize(
+        ("mode", "capacity", "prefetched"),
+        [
+            ("well_behaved", 4, True),
+            ("well_behaved", 1, False),
+            ("ignore_range", 4, False),
+        ],
+    )
+    def test_required_wheel_prefetch_follows_real_range_support(
+        self, mode: str, capacity: int, prefetched: bool
+    ) -> None:
+        transport = FakeRangeTransport(mode, _build_range_wheel())
+        first = _RANGE_URL + "?first"
+        second = _RANGE_URL + "?second"
+        queued = _RANGE_URL + "?queued"
+        stale = _RANGE_URL + "?stale"
+        other = queued.replace("https://", "http://")
+
+        with FetchCoordinator(transport=transport, max_concurrency=capacity) as coord:
+            coord.prefetch_required_wheel("widget", "1", stale, ())
+            coord.set_metadata_prefetch_filters({})
+            coord.prefetch_required_wheel("widget", "1", queued, ())
+            coord.prefetch_required_wheel("widget", "1", other, ())
+            assert not transport.requests
+
+            assert coord.request_range_metadata("widget", "1", first).wait(timeout=5)
+            assert coord.request_range_metadata("widget", "1", second).wait(timeout=5)
+
+        assert coord.index.has_metadata("widget", "1", queued) is prefetched
+        assert not coord.index.has_metadata("widget", "1", stale)
+        assert not coord.index.has_metadata("widget", "1", other)
+
+    @pytest.mark.parametrize("new_mode", ["ignore_range", "error_500"])
+    def test_changed_range_response_stops_prefetch(self, new_mode: str) -> None:
+        transport = FakeRangeTransport("well_behaved", _build_range_wheel())
+        first = _RANGE_URL + "?first"
+        queued = _RANGE_URL + "?queued"
+        with FetchCoordinator(transport=transport) as coord:
+            assert coord.request_range_metadata("widget", "1", first).wait(timeout=5)
+            transport.mode = new_mode
+            changed = coord.request_range_metadata("widget", "1", _RANGE_URL)
+            assert changed.wait(timeout=5)
+
+            coord.prefetch_required_wheel("widget", "1", queued, ())
+            assert coord.request_range_metadata("widget", "1", first).wait(timeout=5)
+
+        assert not coord.index.has_metadata("widget", "1", queued)
+
+    def test_cached_range_does_not_establish_network_support(
+        self, tmp_path: Path
+    ) -> None:
+        transport = FakeRangeTransport("well_behaved", _build_range_wheel())
+        cache = OnDiskCache(tmp_path, "https://pypi.org/simple/")
+        cached = _RANGE_URL + "?cached"
+        queued = _RANGE_URL + "?queued"
+        cache.put_metadata("widget", cached, _RANGE_META_HEADERS)
+
+        with FetchCoordinator(transport=transport, cache_dir=tmp_path) as coord:
+            coord.prefetch_required_wheel("widget", "1", queued, ())
+            assert coord.request_range_metadata("widget", "1", cached).wait(timeout=5)
+            assert coord.request_range_metadata("widget", "1", cached).wait(timeout=5)
+
+        assert not transport.requests
+        assert not coord.index.has_metadata("widget", "1", queued)
 
     def test_handler_stores_text(self) -> None:
         transport = FakeRangeTransport("well_behaved", _build_range_wheel())

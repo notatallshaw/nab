@@ -418,6 +418,7 @@ class CachedAsyncSimpleClient(ListingReports):
         serialization: SimpleSerialization = SimpleSerialization.NEGOTIATE,
         min_fresh_seconds: int | None = None,
         parsed_stats: ParsedCacheStats | None = None,
+        on_range_read: Callable[[str, RangeOutcome | None], None] | None = None,
         sdist_archive_hold: SdistArchiveHold | None = None,
         owns_transport: bool = True,
     ) -> None:
@@ -443,6 +444,9 @@ class CachedAsyncSimpleClient(ListingReports):
         private sink is created when none is passed, so a stand-alone client
         still counts its own outcomes.
 
+        ``on_range_read`` receives the outcome of an actual wheel request, or
+        ``None`` if it failed. A disk cache hit does not call it.
+
         ``sdist_archive_hold`` is the run's :class:`SdistArchiveHold`; ``None``
         holds nothing, which is what a resolve that never builds a remote sdist
         wants.
@@ -457,6 +461,7 @@ class CachedAsyncSimpleClient(ListingReports):
         self._range_memo = (
             range_memo if range_memo is not None else RangeCapabilityMemo()
         )
+        self._on_range_read = on_range_read
         self._min_fresh_seconds = min_fresh_seconds
         self._parsed_stats = (
             parsed_stats if parsed_stats is not None else ParsedCacheStats()
@@ -1101,13 +1106,20 @@ class CachedAsyncSimpleClient(ListingReports):
             msg = f"No cached range metadata for {package}=={version} (offline mode)"
             raise OfflineError(msg)
 
-        result = await read_wheel_metadata_over_range(
-            self._transport,
-            wheel_url,
-            canonical_name,
-            self._range_memo,
-            wheel_hash=select_artifact_hash(wheel_hashes),
-        )
+        outcome = None
+        try:
+            result = await read_wheel_metadata_over_range(
+                self._transport,
+                wheel_url,
+                canonical_name,
+                self._range_memo,
+                wheel_hash=select_artifact_hash(wheel_hashes),
+            )
+            outcome = result.outcome
+        finally:
+            # A cached result says nothing about the origin's current range support.
+            if self._on_range_read is not None:
+                self._on_range_read(wheel_url, outcome)
         if result.text is not None:
             await self._write_cache(
                 self._cache.put_metadata, package, wheel_url, result.text

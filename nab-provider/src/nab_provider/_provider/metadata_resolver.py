@@ -222,7 +222,10 @@ def resolve_metadata(
     text, from_sdist = _resident_metadata(
         provider, normalized, version, dist, metadata_url
     )
+    prefetched_url = provider.prefetched_range_urls.pop((normalized, version), None)
     if text is not None:
+        if prefetched_url is not None and prefetched_url == metadata_url:
+            _record_range_outcome(provider, normalized, str(version), prefetched_url)
         return (text, from_sdist)
 
     if dist is None:
@@ -240,7 +243,7 @@ def resolve_metadata(
     # cannot serve is re-raised and fails the resolve, like an unserveable
     # sidecar, while a plain miss (including a host without usable ranges)
     # leaves ``metadata_text`` None and the ladder steps to the sdist rung.
-    if metadata_text is None and _is_bare_remote_wheel(dist):
+    if metadata_text is None and is_bare_remote_wheel(dist):
         metadata_text, from_sdist = _read_range_metadata(
             provider, normalized, ver_str, dist.url, dist.hashes
         )
@@ -391,7 +394,7 @@ def _read_direct_wheel_metadata(
     return text, from_sdist, None
 
 
-def _is_bare_remote_wheel(dist: DistFile | None) -> TypeGuard[WheelFile]:
+def is_bare_remote_wheel(dist: DistFile | None) -> TypeGuard[WheelFile]:
     """Whether ``dist`` is a sidecar-less remote wheel eligible for rung 4.
 
     A bare wheel has no PEP 658 sidecar (``metadata_url`` is ``None``) and no
@@ -999,7 +1002,7 @@ def _read_assumed_wheel(
     text, _, error = _read_direct_wheel_metadata(provider, wheel, package, version)
     if error is not None:
         raise error
-    if text is None and _is_bare_remote_wheel(wheel):
+    if text is None and is_bare_remote_wheel(wheel):
         text, _ = _read_range_metadata(
             provider, package, version, wheel.url, wheel.hashes
         )
@@ -1783,7 +1786,7 @@ def _resident_wheel_text(
     own URL (rung 4), else its sidecar URL.  A local wheel keeps no text in the
     index and reads back None.  Sdist-origin text never stands in for a wheel.
     """
-    if _is_bare_remote_wheel(wheel):
+    if is_bare_remote_wheel(wheel):
         url = wheel.url
     elif wheel.metadata_url is not None:
         url = wheel.metadata_url

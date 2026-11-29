@@ -133,7 +133,7 @@ result = resolve_for_targets(
 to zero to disable that prefetch. Nab still fetches metadata it needs to decide whether a candidate
 can be used. An omitted setting uses the transport's recommendation if it has one.
 
-The fetch coordinator can use four optional interfaces to decide what to prefetch.
+The fetch coordinator can use these optional interfaces to decide what to prefetch.
 
 - `MetadataPrefetchHints` limits requests for root packages to versions allowed by their root
   requirements.
@@ -147,10 +147,13 @@ The fetch coordinator can use four optional interfaces to decide what to prefetc
   prerelease. `first_matching_version` then applies the same selection rules as a required request,
   including explicit prerelease requests and prerelease-only fallback. `prefetch_in_range` requests
   metadata for that candidate. Later constraints can trigger ordinary fetches and lookahead.
+- `RequiredWheelPrefetch` lets the provider offer the only admissible remote wheel for a required
+  package when the index supplies no metadata sidecar. The coordinator overlaps these reads after
+  the origin has served a partial wheel read and there is spare fetch capacity.
 
-Custom fetch coordinators can implement just the interfaces they use. The last two optimizations
-apply to the default prefetch window and the built-in provider. Package overrides disable the
-Python-bound check. A version preference also postpones default prefetch for a transitive
+Custom fetch coordinators can implement just the interfaces they use. Automatic version deferral and
+admission apply to the default prefetch window and the built-in provider. Package overrides disable
+the Python-bound check. A version preference also postpones default prefetch for a transitive
 dependency, except when overrides or lowest-version ordering apply.
 
 ## Cache-only fetches

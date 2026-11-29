@@ -39,7 +39,9 @@ __lazy_modules__ = (
 import asyncio
 import logging
 import threading
+from collections import defaultdict
 from functools import partial
+from itertools import islice
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -71,6 +73,7 @@ from nab_provider.records import (
     DEFAULT_INDEX_NAME,
     DEFAULT_INDEX_URL,
     IndexConfig,
+    RangeOutcome,
     SdistFile,
     WheelFile,
 )
@@ -354,6 +357,19 @@ def _listing_prefetch_window(
     return [file for group in reversed(groups.values()) for file in reversed(group)]
 
 
+class _RangePrefetch:
+    """An origin's measured range support and the current target's mandatory wheels."""
+
+    def __init__(self) -> None:
+        self.confirmed = False
+        self.wheels: dict[tuple[str, str, str], tuple[tuple[str, str], ...]] = {}
+
+
+def _wheel_origin(url: str) -> tuple[str, str]:
+    parsed = urlsplit(url)
+    return parsed.scheme, parsed.netloc
+
+
 class FetchCoordinator:
     """Bridges the sync provider and the async fetcher.
 
@@ -472,6 +488,9 @@ class FetchCoordinator:
 
         self._start_lock = threading.Lock()
         self._submission_lock = threading.Lock()
+        self._range_prefetch: defaultdict[tuple[str, str], _RangePrefetch] = (
+            defaultdict(_RangePrefetch)
+        )
         # Requests are unhashable; retain the objects until their tasks finish.
         self._outstanding: dict[int, fetch_requests.FetchRequest] = {}
         self._stopping = False
@@ -577,6 +596,8 @@ class FetchCoordinator:
     def _begin_run(self) -> None:
         """Start fresh counters and leave any previous worker failure behind."""
         self._warm_sync_stats = WarmSyncStats()
+        with self._submission_lock:
+            self._range_prefetch.clear()
         self._crashed = False
         self._crash_error = None
 
@@ -894,6 +915,20 @@ class FetchCoordinator:
 
         return event
 
+    def _observe_range_read(self, url: str, outcome: RangeOutcome | None) -> None:
+        origin = _wheel_origin(url)
+        with self._submission_lock:
+            self._range_prefetch[origin].confirmed = outcome is RangeOutcome.PARTIAL
+
+    def prefetch_required_wheel(
+        self, package: str, version: str, url: str, hashes: tuple[tuple[str, str], ...]
+    ) -> None:
+        """Remember a mandatory root wheel until demand demonstrates range support."""
+        with self._submission_lock:
+            self._range_prefetch[_wheel_origin(url)].wheels[(package, version, url)] = (
+                hashes
+            )
+
     def request_range_metadata(
         self,
         package: str,
@@ -912,6 +947,34 @@ class FetchCoordinator:
         cache check here.  ``wheel_hashes`` are the wheel's published digests; a
         full-body read is verified against them before its METADATA is used.
         """
+        event = self._request_wheel_range(package, version, wheel_url, wheel_hashes)
+        origin = _wheel_origin(wheel_url)
+        with self._submission_lock:
+            state = self._range_prefetch.get(origin)
+            if state is None:
+                return event
+
+            waiting = state.wheels
+            waiting.pop((package, version, wheel_url), None)
+            if not state.confirmed:
+                return event
+
+            # Give demand the first slot and use spare capacity for mandatory roots.
+            spare = max(0, self._max_concurrency - max(1, len(self._outstanding)))
+            batch = [(key, waiting.pop(key)) for key in tuple(islice(waiting, spare))]
+
+        for (name, release, url), hashes in batch:
+            self._request_wheel_range(name, release, url, hashes)
+        return event
+
+    def _request_wheel_range(
+        self,
+        package: str,
+        version: str,
+        wheel_url: str,
+        wheel_hashes: tuple[tuple[str, str], ...],
+    ) -> threading.Event:
+        """Share one in-flight or completed read of the exact wheel."""
         self._check_alive()
         key = range_pending_key(package, version, wheel_url)
         event, existed = self.index.get_or_create_pending(key)
@@ -1173,6 +1236,7 @@ class FetchCoordinator:
             serialization=cfg.serialization,
             min_fresh_seconds=self._index_cache_floors.get(cfg.name),
             parsed_stats=self._parsed_cache_stats,
+            on_range_read=self._observe_range_read,
             sdist_archive_hold=self._sdist_archive_hold,
             owns_transport=False,
         )
@@ -1461,6 +1525,10 @@ class FetchCoordinator:
     ) -> None:
         """Snapshot version filters for speculative metadata, leaving demand alone."""
         self._metadata_prefetch_filters = dict(filters)
+        # A new target supplies its own mandatory wheels for these origins.
+        with self._submission_lock:
+            for state in self._range_prefetch.values():
+                state.wheels.clear()
 
     def set_metadata_prefetch_selector(
         self, selector: Callable[[list[WheelFile]], WheelFile]

@@ -11,6 +11,7 @@ __lazy_modules__ = (
     "functools",
     "nab_provider._provider.metadata_resolver",
     "nab_provider.errors",
+    "nab_provider.fetch_port",
     "nab_provider.iso8601",
     "nab_provider.metadata",
     "nab_provider.policy",
@@ -33,6 +34,7 @@ from ..errors import (
     IndexAccessError,
     InvalidUploadTimeError,
 )
+from ..fetch_port import RequiredWheelPrefetch
 from ..iso8601 import fast_iso_parser, parse_iso_datetime
 from ..metadata import intern_version as _intern_version
 from ..policy import DistPolicy, MetadataPolicy
@@ -41,6 +43,7 @@ from ..tags import TagSet
 from ..value import HashableRecord
 from ..vcs_admission import UnsupportedVcsError
 from .metadata_resolver import (
+    is_bare_remote_wheel,
     pick_dist_for_metadata,
     shared_wheel,
     version_dists,
@@ -266,7 +269,7 @@ def prefetch_root_batch(
     provider: Provider,
     normalized: str,
     versions: list[tuple[Version, DistFile]],
-    root_range: RangeProtocol[Version],
+    root_range: VersionRange,
 ) -> None:
     """Batch metadata fetch for the candidates inside ``root_range``.
 
@@ -279,6 +282,8 @@ def prefetch_root_batch(
     )
 
     items: list[tuple[str, str, str, tuple[str, str] | None]] = []
+    matches = 0
+    match: DistFile | None = None
     previous_version: Version | None = None
     in_root_range = False
     constraint = provider.constraints.get(normalized)
@@ -294,10 +299,14 @@ def prefetch_root_batch(
             )
         if not in_root_range:
             continue
+
+        matches += 1
         if (normalized, version) in provider.deps_cache:
             continue
         if _has_metadata_override_or_representative(provider, normalized, version):
             continue
+
+        match = dist
         if (
             isinstance(dist, WheelFile)
             and not dist.yanked
@@ -307,6 +316,46 @@ def prefetch_root_batch(
 
     if items:
         provider.coordinator.request_metadata_batch(items)
+    elif matches == 1:
+        _prefetch_required_wheel(provider, normalized, versions, root_range, match)
+
+
+def _prefetch_required_wheel(
+    provider: Provider,
+    normalized: str,
+    versions: list[tuple[Version, DistFile]],
+    root_range: VersionRange,
+    dist: DistFile | None,
+) -> None:
+    """Start a range read when the root admits only this remote wheel."""
+    if (
+        not provider.automatic_prefetch_admission
+        or provider.coordinator.offline
+        or not is_bare_remote_wheel(dist)
+        or dist.yanked
+    ):
+        return
+
+    # Demand also checks the base range, prerelease admission and user constraints.
+    version = provider.first_matching_version(normalized, root_range, versions)
+    if version is None or (normalized, version) in provider.prefetched_range_urls:
+        return
+
+    # A literal bound can distinguish two file labels for the same version.
+    if (
+        pick_dist_for_metadata(versions, version, provider.wheel_tags, provider.target)
+        is not dist
+    ):
+        return
+
+    if provider.coordinator.index.has_metadata(normalized, str(version), dist.url):
+        return
+
+    if isinstance(provider.coordinator, RequiredWheelPrefetch):
+        provider.prefetched_range_urls[(normalized, version)] = dist.url
+        provider.coordinator.prefetch_required_wheel(
+            normalized, str(version), dist.url, dist.hashes
+        )
 
 
 def _metadata_prefetch_version(
