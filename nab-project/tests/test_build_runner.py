@@ -478,7 +478,7 @@ def test_cached_build_metadata_in_a_resolve(
     index_rule: IndexOverride | None,
     builds: int,
 ) -> None:
-    archive = tmp_path / "demo-1.0.tar.gz"
+    archive = tmp_path / "demo-1.0.zip"
     _make_buildable_sdist(archive, "demo", "1.0", requires_python=">=3.10")
     data = archive.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
@@ -501,6 +501,7 @@ def test_cached_build_metadata_in_a_resolve(
     inputs = ResolveInputs(
         build_policy=BuildPolicy.BUILD_REMOTE,
         cache_built_metadata=cache_default,
+        allow_zip_sdists=True,
         package_overrides=(package_rule,) if package_rule is not None else (),
         index_overrides={"pypi": index_rule} if index_rule is not None else {},
     )

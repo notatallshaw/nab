@@ -353,6 +353,9 @@ def snapshot_inputs(  # noqa: PLR0913 - independently selectable project inputs 
         for name in inputs.__match_args__
         if name not in _PREFERENCES
     }
+    # Older locks already describe the behavior with project-wide caching off.
+    if not inputs.cache_built_metadata:
+        del policy["cache_built_metadata"]
     # Without declarations, both policies refuse every VCS URL.
     if inputs.vcs.policy is VcsPolicy.DECLARED and not inputs.vcs_sources:
         policy["vcs"] = replace(inputs.vcs, policy=VcsPolicy.BLOCK)
