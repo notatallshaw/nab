@@ -1,4 +1,4 @@
-"""Metadata extraction for source trees.
+"""Build metadata from source trees and wheels from local source distributions.
 
 Hand a source directory to :func:`extract_metadata` and get back a
 :class:`WheelMetadata`. The static pyproject.toml reader runs first;
@@ -19,13 +19,17 @@ __lazy_modules__ = (
     "nab_resolver.diagnostics",
     "packaging.utils",
     "packaging.version",
+    "pathlib",
+    "tempfile",
     "tomli",
 )
 
+import tempfile
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import tomli
-from packaging.utils import canonicalize_name
+from packaging.utils import canonicalize_name, parse_sdist_filename
 from packaging.version import Version
 
 from nab_provider.metadata import (
@@ -40,7 +44,7 @@ from nab_provider.project_requirements import (
     parse_requirements,
     require_string_list,
 )
-from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
+from nab_resolver.diagnostics import DiagnosticMessage, Suggestion, error_message
 
 from . import toml_io
 from ._build.errors import (
@@ -50,7 +54,6 @@ from .paths import PathState, is_absent_error, path_state
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
-    from pathlib import Path
 
     from packaging.requirements import Requirement
 
@@ -60,6 +63,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "BuildBackendError",
+    "build_sdist_wheel",
     "extract_metadata",
     "extract_static_metadata",
     "project_metadata",
@@ -209,3 +213,47 @@ def extract_metadata(
     return run_build_backend(
         source_dir, config=config, offline=offline, transport_factory=transport_factory
     )
+
+
+def build_sdist_wheel(
+    archive: Path,
+    output_dir: Path,
+    *,
+    config: ResolveInputs,
+    digests: tuple[str, ...] = (),
+    offline: bool = False,
+    transport_factory: Callable[[], AsyncHttpTransport] | None = None,
+) -> Path:
+    """Build the named release in an isolated environment and return its wheel."""
+    # Static metadata callers import this module without loading the PEP 517 runner.
+    from ._build.env import BuildEnvError  # noqa: PLC0415
+    from ._build.runner import build_source_wheel  # noqa: PLC0415
+
+    try:
+        name, version = parse_sdist_filename(archive.name)
+    except ValueError as exc:
+        raise BuildBackendError(str(exc)) from exc
+
+    if not path_state(archive).should_read:
+        msg = f"expected a source distribution file at {archive}"
+        raise BuildBackendError(msg)
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # Build beside the destination so a successful wheel replaces it atomically.
+    with tempfile.TemporaryDirectory(dir=output_dir) as directory:
+        try:
+            built = build_source_wheel(
+                archive,
+                Path(directory).resolve(),
+                name=name,
+                version=str(version),
+                config=config,
+                offline=offline,
+                transport_factory=transport_factory,
+                digests=digests,
+            )
+        except BuildEnvError as exc:
+            raise BuildBackendError(error_message(exc)) from exc
+
+        return built.replace(output_dir / built.name)

@@ -418,7 +418,9 @@ class Operand(Row, Generic[_ArgumentValue]):
         on: tuple[str, ...] = (),
     ) -> None:
         """Record one row; the table names it and fills its defaults."""
-        super().__init__(help=help, default=default, docs=docs, on=on)
+        super().__init__(
+            help=help, default=default, docs=docs, on=on, required=default is OMITTED
+        )
 
 
 class Verb(Row, Generic[_ArgumentValue]):

@@ -537,6 +537,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
         ),
         env=True,
         help="never hit the network; resolve from the cache alone",
+        on=(*_LAYERED, "wheel"),
     )
 
     cache_dir = Value[Path | None](
@@ -782,7 +783,7 @@ class RunFlags(Table, on=_RUN, docs="reference/cli.md"):
     output = Value[Path](
         default=Path("wheels"),
         help="the directory the artefacts are written to",
-        on=("download",),
+        on=("download", "wheel"),
         action=True,
     )
 
@@ -837,6 +838,20 @@ class RunFlags(Table, on=_RUN, docs="reference/cli.md"):
     )
 
 
+class WheelFlags(Table, on=("wheel",), docs="reference/cli.md"):
+    """The sdist to build and the consuming project's build settings."""
+
+    archive = Operand[Path](help="the local .tar.gz or .zip source distribution")
+    project = Value[Path | None](
+        help="read build settings from this project file",
+        action=True,
+    )
+    digests = Many[str](
+        help="accept this SHA-256 of the sdist before building (repeatable)",
+        action=True,
+    )
+
+
 TABLES = (
     Root,
     ProjectKeys,
@@ -846,6 +861,7 @@ TABLES = (
     ConfigWords,
     CacheWords,
     RunFlags,
+    WheelFlags,
 )
 
 ALL: tuple[Opt, ...] = build_options(

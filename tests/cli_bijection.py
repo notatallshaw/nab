@@ -18,10 +18,12 @@ from nab._cli.definition.options import (
     ProjectKeys,
     RunFlags,
     UserKeys,
+    WheelFlags,
 )
 from nab._config_cmd import config_command
 from nab._download import download
 from nab._lock import lock
+from nab._wheel import wheel
 
 
 def _cache_command() -> None:
@@ -181,4 +183,15 @@ def _download() -> None:
         output=RunFlags.output,
         python=RunFlags.python,
         setting=RunFlags.settings,
+    )
+
+
+def _wheel() -> None:
+    """``nab wheel``: 5 parameters."""
+    wheel(
+        WheelFlags.archive,
+        offline=UserKeys.offline,
+        output=RunFlags.output,
+        project=WheelFlags.project,
+        digest=WheelFlags.digests,
     )

@@ -55,6 +55,7 @@ _DOCS_SITE = "https://nab.readthedocs.io/"
 _SUBCOMMAND_LINES = {
     "lock": (),
     "download": (),
+    "wheel": ("example-1.tar.gz",),
     "config": ("list",),
     "cache": ("dir",),
 }

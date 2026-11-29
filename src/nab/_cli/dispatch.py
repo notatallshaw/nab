@@ -37,6 +37,7 @@ _FILE_DESTS = {
     "config": ("path", "script"),
     "lock": ("path", "script", "output"),
     "download": ("path", "script"),
+    "wheel": ("archive", "project"),
 }
 
 

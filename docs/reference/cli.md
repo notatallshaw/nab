@@ -8,6 +8,7 @@ packages.
 ```text
 nab lock [OPTIONS] [PATH]
 nab download [OPTIONS] [PATH]
+nab wheel [OPTIONS] ARCHIVE
 nab config [OPTIONS] {list|get|explain} [KEY]
 nab cache [OPTIONS] {dir|verify|clear}
 ```
@@ -88,6 +89,17 @@ Download into `DIR`. Default: `wheels/`. Multi-target resolves download every ta
 
 Allow up to `N` simultaneous HTTP fetches. Default: `8`; minimum: `1`. Accepted by `download` and
 `config`. For `lock`, set `max-concurrency` in a configuration file or use `NAB_MAX_CONCURRENCY`.
+
+## `nab wheel`
+
+Build a local `.tar.gz` or `.zip` source distribution for the Python interpreter running nab. Nab
+resolves the backend's build requirements in an isolated environment and writes the wheel to
+`wheels/`. Use `--output DIR` to choose another directory.
+
+Build settings such as package indexes and upload cutoffs come from the current project's
+configuration. Pass `--project PATH` to use another project file. To check an archive from a
+lockfile before running its backend, pass its SHA-256 with `--digest HEX`. Repeat the option to
+accept any of several digests.
 
 ## Selection options
 

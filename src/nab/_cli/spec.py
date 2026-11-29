@@ -86,6 +86,9 @@ HELP: tuple[str, ...] = (
     "check the saved solution without resolving or writing",
     "resolve afresh and check the saved lock without writing",
     "the directory the artefacts are written to",
+    "the local .tar.gz or .zip source distribution",
+    "read build settings from this project file",
+    "accept this SHA-256 of the sdist before building (repeatable)",
 )
 
 # fmt: off
@@ -399,6 +402,14 @@ COMMANDS: dict[
         ("--python", "", "value", "python", "str?", (), None, None, False, 57),
         ("--setting", "", "append", "setting", "str", (), None, (), False, 51),
     ),
+    "wheel": (
+        ("--offline", "", "tri", "offline", "bool?", (), True, None, False, 34),
+        ("--no-offline", "", "neg", "offline", "", (), False, None, False, 34),
+        ("--output", "", "value", "output", "path", (), None, "wheels", False, 62),
+        ("", "", "positional", "archive", "path", (), None, None, True, 63),
+        ("--project", "", "value", "project", "path?", (), None, None, False, 64),
+        ("--digest", "", "append", "digest", "str", (), None, (), False, 65),
+    ),
 }
 
 DISPATCH: dict[str, tuple[str, str, str]] = {
@@ -410,6 +421,8 @@ DISPATCH: dict[str, tuple[str, str, str]] = {
         "Resolve dependencies and emit a lockfile or pin list."),
     "download": ("nab._download", "download",
         "Resolve and download every wheel, sdist, and direct-URL archive."),
+    "wheel": ("nab._wheel", "wheel",
+        "Build a local sdist with nab resolving its PEP 517 build requirements."),
 }
 
 PATH_DESTS: dict[str, tuple[str, ...]] = {
@@ -417,6 +430,7 @@ PATH_DESTS: dict[str, tuple[str, ...]] = {
     "config": ("cache_dir", "path", "script"),
     "lock": ("cache_dir", "path", "output", "script"),
     "download": ("cache_dir", "path", "script", "output"),
+    "wheel": ("output", "archive", "project"),
 }
 
 # fmt: on

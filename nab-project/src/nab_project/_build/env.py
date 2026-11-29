@@ -31,10 +31,8 @@ __lazy_modules__ = (
     "installer.sources",
     "installer.utils",
     "json",
-    "nab_index.client",
     "nab_index.local_index",
     "nab_index.urllib3_async_transport",
-    "nab_project._build.errors",
     "nab_project.download",
     "nab_project.lockfile",
     "nab_project.toml_writer",
@@ -47,7 +45,6 @@ __lazy_modules__ = (
     "nab_provider.tags",
     "nab_provider.target",
     "nab_provider.vcs_admission",
-    "nab_resolver.diagnostics",
     "os",
     "packaging.requirements",
     "packaging.specifiers",
@@ -88,7 +85,6 @@ from packaging.utils import (
 )
 from packaging.version import Version
 
-from nab_index.client import extract_sdist_archive
 from nab_index.local_index import UnreadableLocalIndexError, read_wheel_metadata
 from nab_index.urllib3_async_transport import Urllib3AsyncTransport
 from nab_provider.errors import MissingExtraError, UnsupportedWheelError
@@ -106,7 +102,6 @@ from nab_provider.tags import TagSet
 from nab_provider.target import ResolveTarget, host_environment
 from nab_provider.value import Record, replace
 from nab_provider.vcs_admission import UnsupportedVcsError
-from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 
 from .. import toml_writer
@@ -114,7 +109,6 @@ from .._compat import override
 from ..download import DownloadError, download_lock
 from ..inputs import ResolveInputs
 from ..lockfile import IndexPin, strip_userinfo
-from .errors import BuildBackendError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Generator, Iterable, Mapping
@@ -280,7 +274,7 @@ def _as_build_env_error(action: str) -> Generator[None, None, None]:
         raise BuildEnvError(msg) from exc
 
 
-def _build_tempdir(prefix: str) -> tempfile.TemporaryDirectory[str]:
+def build_tempdir(prefix: str) -> tempfile.TemporaryDirectory[str]:
     """Return a temp directory for the build, or raise :class:`BuildEnvError`."""
     try:
         return tempfile.TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True)
@@ -292,7 +286,7 @@ def _build_tempdir(prefix: str) -> tempfile.TemporaryDirectory[str]:
 BuildChain = tuple[str, ...]
 """The builds already in progress beneath the first one, outermost first.
 
-Each entry is a ``_chain_label`` for a build requirement nab is building so
+Each entry is a ``build_label`` for a build requirement nab is building so
 that some other build can run.  The chain is empty for the build a resolve
 asks for directly, and gains an entry every time a build requirement has to
 be built to populate an env.  Its length is how deep the recursion has gone,
@@ -300,7 +294,7 @@ and a repeated entry is a cycle.
 """
 
 
-def _chain_label(name: str, version: str) -> str:
+def build_label(name: str, version: str) -> str:
     """Return a build's chain entry with a canonical package name."""
     return f"{canonicalize_name(name)} {version}"
 
@@ -322,7 +316,7 @@ class _PendingBuild(Record):
     @property
     def label(self) -> str:
         """The chain entry naming this build."""
-        return _chain_label(self.name, self.version)
+        return build_label(self.name, self.version)
 
 
 class _WheelRequiresPythonError(BuildEnvError):
@@ -409,7 +403,7 @@ class NabBuildEnv:
             msg = "NabBuildEnv is already active"
             raise BuildEnvError(msg)
 
-        self._tmpdir = _build_tempdir("nab-build-env-")
+        self._tmpdir = build_tempdir("nab-build-env-")
         try:
             with _as_build_env_error("could not populate the build env"):
                 self._provision(Path(self._tmpdir.name))
@@ -726,7 +720,7 @@ class NabBuildEnv:
             # the build with it.
             return pin.replace(wheels=(preferred,), sdist=None)
 
-        label = _chain_label(pin.name, pin.version)
+        label = build_label(pin.name, pin.version)
         chain = self._chain
 
         if pin.sdist is None:
@@ -759,87 +753,64 @@ class NabBuildEnv:
 
         The wheel stays beside the downloaded artifacts for the env's lifetime.
         """
-        # Late import: ``runner`` imports this module at module load.
-        from .runner import build_wheel_for_install
+        # Building a wheel can recursively open another NabBuildEnv.
+        from .runner import build_source_wheel
 
-        label = pending.label
-        archive = wheel_dir / pending.sdist.filename
-        logger.info("building %s to populate a build env", label)
-
+        logger.info("building %s to populate a build env", pending.label)
         try:
-            data = archive.read_bytes()
-        except OSError as exc:
-            msg = f"build requirement {label} could not be read at {archive}: {exc}"
-            raise BuildEnvError(msg) from exc
-
-        with _build_tempdir("nab-build-req-") as td:
-            try:
-                source_dir = extract_sdist_archive(data, Path(td))
-            except ValueError as exc:
-                msg = f"build requirement {label} could not be extracted: {exc}"
-                raise BuildEnvError(msg) from exc
-
-            try:
-                built = build_wheel_for_install(
-                    source_dir,
-                    output_dir=wheel_dir,
-                    config=self._config,
-                    offline=self._offline,
-                    chain=(*self._chain, label),
-                    transport_factory=self._transport_factory,
-                )
-            except BuildBackendError as exc:
-                report = error_message(exc).prefixed(
-                    f"build requirement {label} could not be built: "
-                )
-                raise BuildEnvError(report) from exc
-
-            _check_built_wheel(pending, built)
-            _check_built_requires_python(pending, built, self._config.package_overrides)
-            return built
+            return build_source_wheel(
+                wheel_dir / pending.sdist.filename,
+                wheel_dir,
+                name=pending.name,
+                version=pending.version,
+                config=self._config,
+                offline=self._offline,
+                chain=(*self._chain, pending.label),
+                transport_factory=self._transport_factory,
+            )
+        except _WheelRequiresPythonError as exc:
+            raise _BuiltRequiresPythonError(pending, exc.spec, str(exc)) from exc
 
 
-def _check_built_wheel(pending: _PendingBuild, wheel: Path) -> None:
-    """Check the built wheel's filename against the pinned release and host tags."""
+def check_built_wheel(
+    expected_name: str,
+    expected_version: str,
+    wheel: Path,
+    overrides: tuple[PackageOverride, ...],
+) -> None:
+    """Check a built wheel against the pinned release and host interpreter."""
+    label = build_label(expected_name, expected_version)
     try:
         name, version, _build, _tags = parse_wheel_filename(wheel.name)
     except ValueError as exc:
         msg = (
-            f"build requirement {pending.label} produced {wheel.name!r},"
+            f"build requirement {label} produced {wheel.name!r},"
             f" which is not a wheel filename: {exc}"
         )
         raise BuildEnvError(msg) from exc
 
-    if name != canonicalize_name(pending.name) or version != Version(pending.version):
+    if name != canonicalize_name(expected_name) or version != Version(expected_version):
         msg = (
-            f"build requirement {pending.label} built a wheel whose filename"
+            f"build requirement {label} built a wheel whose filename"
             f" names {name}=={version}, not the release the resolve pinned"
         )
         raise BuildEnvError(msg)
 
     if not TagSet.for_host().accepts(wheel.name):
         msg = (
-            f"build requirement {pending.label} produced {wheel.name!r},"
+            f"build requirement {label} produced {wheel.name!r},"
             " which is not compatible with the host"
         )
         raise BuildEnvError(msg)
 
-
-def _check_built_requires_python(
-    pending: _PendingBuild, wheel: Path, overrides: tuple[PackageOverride, ...]
-) -> None:
-    """Turn a built wheel's Python rejection into a release restriction for retry."""
-    try:
-        _check_wheel_requires_python(pending.name, pending.version, wheel, overrides)
-    except _WheelRequiresPythonError as exc:
-        raise _BuiltRequiresPythonError(pending, exc.spec, str(exc)) from exc
+    _check_wheel_requires_python(expected_name, expected_version, wheel, overrides)
 
 
 def _check_wheel_requires_python(
     name: str, version: str, wheel: Path, overrides: tuple[PackageOverride, ...]
 ) -> None:
     """Check host Python compatibility using wheel metadata and package overrides."""
-    label = _chain_label(name, version)
+    label = build_label(name, version)
     try:
         text = read_wheel_metadata(wheel)
     except (UnreadableLocalIndexError, UnsupportedWheelError) as exc:
@@ -977,7 +948,7 @@ def _without_build_permission(
 
 
 class _BuildRequirementInputs(ResolveInputs):
-    """Tentative pins checked by _check_built_requires_python before installation."""
+    """Tentative pins whose built wheels are checked before installation."""
 
     __slots__ = ()
     defer_sdist_python_to_install = True

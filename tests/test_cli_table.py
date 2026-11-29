@@ -116,6 +116,9 @@ _PAGES = (
     ("reproduce", "reference/cli.md"),
     ("settings", "reference/configuration-sources.md"),
     ("include-rejected", "reference/cli.md"),
+    ("archive", "reference/cli.md"),
+    ("project", "reference/cli.md"),
+    ("digests", "reference/cli.md"),
 )
 
 # The type labels a row writes rather than lets its type spell.  The rest
@@ -195,8 +198,8 @@ class TestTheDeclaredTable:
         command = [row for row in ALL if row.commands and not row.is_global]
         file_only = [row for row in ALL if not row.commands]
 
-        assert (len(root), len(command), len(file_only)) == (7, 56, 15)
-        assert len(root) + len(command) + len(file_only) == len(ALL) == 78
+        assert (len(root), len(command), len(file_only)) == (7, 59, 15)
+        assert len(root) + len(command) + len(file_only) == len(ALL) == 81
 
         keyed = [row for row in ALL if row.key]
 
@@ -224,6 +227,7 @@ class TestTheDeclaredTable:
             "config",
             "lock",
             "download",
+            "wheel",
         ]
 
     def test_the_layered_rows_split_by_scope_as_the_registry_does(self) -> None:

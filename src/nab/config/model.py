@@ -128,6 +128,7 @@ __all__ = [
     "EnvironmentConfig",
     "NabProjectConfig",
     "ResolveMode",
+    "config_from_effective",
     "declared_target",
     "plan_targets",
     "read_pyproject_config",
@@ -420,9 +421,9 @@ def read_pyproject_config(
             "or workspace"
         )
         raise ConfigError(message)
-    config = _config_from_effective(
+
+    config = config_from_effective(
         effective,
-        anchor=anchor,
         pyproject_dir=pyproject_dir,
         project_requires_python=project_requires_python,
         input_format=input_format,
@@ -473,10 +474,9 @@ def _script_python_bounds(
     )
 
 
-def _config_from_effective(
+def config_from_effective(
     effective: Mapping[str, EffectiveValue],
     *,
-    anchor: datetime,
     pyproject_dir: Path,
     project_requires_python: str | None = None,
     input_format: InputFormat = InputFormat.PROJECT,
@@ -489,7 +489,6 @@ def _config_from_effective(
     ``project_requires_python`` is ``[project].requires-python``, the
     fallback source for the declaration when ``[tool.nab]`` sets none.
     """
-    del anchor  # P<n>D durations are already anchored in the effective map.
     mode_value = effective["mode"]
     matrix_value = effective["matrix"]
     mode: ResolveMode = mode_value.value

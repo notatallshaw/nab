@@ -26,7 +26,9 @@ from __future__ import annotations
 __lazy_modules__ = (
     "build",
     "email",
+    "hashlib",
     "lzma",
+    "nab_index.client",
     "nab_index.local_index",
     "nab_project",
     "nab_project._build.env",
@@ -50,6 +52,7 @@ __lazy_modules__ = (
     "zlib",
 )
 
+import hashlib
 import logging
 import lzma
 import os
@@ -68,6 +71,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 
+from nab_index.client import extract_sdist_archive
 from nab_index.local_index import wheel_metadata_member
 from nab_provider.errors import UnsupportedWheelError
 from nab_provider.metadata import (
@@ -85,7 +89,14 @@ from nab_resolver.errors import ResolutionError
 
 from .. import toml_io
 from ..paths import PathState, path_state
-from .env import BuildChain, BuildEnvError, NabBuildEnv
+from .env import (
+    BuildChain,
+    BuildEnvError,
+    NabBuildEnv,
+    build_label,
+    build_tempdir,
+    check_built_wheel,
+)
 from .errors import BuildBackendError
 
 if TYPE_CHECKING:
@@ -99,6 +110,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "BuildBackendError",
+    "build_source_wheel",
     "build_wheel_for_install",
     "run_build_backend",
 ]
@@ -158,6 +170,67 @@ def run_build_backend(
             skip_prepare=_should_skip_prepare(backend, data),
         )
         return _parse_metadata(metadata_dir / "METADATA", output_dir=Path(out_str))
+
+
+def build_source_wheel(  # noqa: PLR0913 - the source identity and its build settings
+    archive: Path,
+    output_dir: Path,
+    *,
+    name: str,
+    version: str,
+    config: ResolveInputs,
+    offline: bool,
+    chain: BuildChain = (),
+    transport_factory: Callable[[], AsyncHttpTransport] | None = None,
+    digests: tuple[str, ...] = (),
+) -> Path:
+    """Build one source release and check the wheel against the host."""
+    label = build_label(name, version)
+    try:
+        data = archive.read_bytes()
+    except OSError as exc:
+        msg = f"build requirement {label} could not be read at {archive}: {exc}"
+        raise BuildEnvError(msg) from exc
+
+    if digests:
+        digest = hashlib.sha256(data).hexdigest()
+        if digest not in {value.lower() for value in digests}:
+            msg = (
+                f"{archive.name}: SHA-256 {digest} matches none of the supplied digests"
+            )
+            raise BuildEnvError(msg)
+
+    with build_tempdir("nab-build-req-") as td:
+        try:
+            source_dir = extract_sdist_archive(data, Path(td))
+        except ValueError as exc:
+            msg = f"build requirement {label} could not be extracted: {exc}"
+            raise BuildEnvError(msg) from exc
+
+        # Release the archive bytes before running the backend on the extracted tree.
+        del data
+
+        try:
+            built = build_wheel_for_install(
+                source_dir,
+                output_dir=output_dir,
+                config=config,
+                offline=offline,
+                chain=chain,
+                transport_factory=transport_factory,
+            )
+        except BuildBackendError as exc:
+            report = error_message(exc).prefixed(
+                f"build requirement {label} could not be built: "
+            )
+            raise BuildEnvError(report) from exc
+
+        if built.parent != output_dir or built.is_symlink():
+            msg = f"build backend must write its wheel directly into {output_dir}"
+            raise BuildEnvError(msg)
+
+        check_built_wheel(name, version, built, config.package_overrides)
+        return built
 
 
 def build_wheel_for_install(

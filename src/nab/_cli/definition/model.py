@@ -580,11 +580,12 @@ def _check_operand_order(table: Sequence[Opt], name: str) -> None:
             optional = row.name
 
 
-# The four commands in help order, each with the module and function that
+# The commands in help order, each with the module and function that
 # runs it.  The function name does not follow from the command name.
 COMMANDS: tuple[tuple[str, str, str], ...] = (
     ("cache", "nab._cache_cmd", "cache_command"),
     ("config", "nab._config_cmd", "config_command"),
     ("lock", "nab._lock", "lock"),
     ("download", "nab._download", "download"),
+    ("wheel", "nab._wheel", "wheel"),
 )

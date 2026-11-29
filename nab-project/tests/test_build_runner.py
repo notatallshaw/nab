@@ -65,7 +65,7 @@ from nab_project._build.runner import (
     build_wheel_for_install,
     run_build_backend,
 )
-from nab_project.build_backend import extract_metadata
+from nab_project.build_backend import build_sdist_wheel, extract_metadata
 from nab_project.download import DownloadError, DownloadResult, iter_artifacts
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import (
@@ -347,6 +347,12 @@ def _make_buildable_sdist(
             name=name, version=version, requires_python=repr(python_header)
         ),
     }
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path, "w") as archive:
+            for member, text in members.items():
+                archive.writestr(f"{root}/{member}", text)
+        return
+
     with tarfile.open(path, "w:gz") as tf:
         for member, text in members.items():
             data = text.encode()
@@ -493,6 +499,81 @@ def wheel_hook_requirements(
         )
 
     return configure
+
+
+def test_build_verified_sdist_wheel(tmp_path: Path) -> None:
+    archive = tmp_path / "demo-1.zip"
+    _make_buildable_sdist(archive, "demo", "1")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest().upper()
+    output = tmp_path / "wheels"
+
+    built = build_sdist_wheel(
+        archive,
+        output,
+        config=ResolveInputs(),
+        digests=("0" * 64, digest),
+        offline=True,
+    )
+    assert built == output / "demo-1-py3-none-any.whl"
+    with zipfile.ZipFile(built) as wheel:
+        assert b"Version: 1" in wheel.read("demo-1.dist-info/METADATA")
+
+    original = built.read_bytes()
+    with pytest.raises(BuildBackendError, match="SHA-256"):
+        build_sdist_wheel(archive, output, config=ResolveInputs(), digests=("0" * 64,))
+    assert built.read_bytes() == original
+
+
+def test_reject_wheel_for_a_different_source_release(tmp_path: Path) -> None:
+    archive = tmp_path / "demo-2.zip"
+    _make_buildable_sdist(archive, "demo", "1")
+    output = tmp_path / "wheels"
+
+    with pytest.raises(BuildBackendError, match="demo==1"):
+        build_sdist_wheel(archive, output, config=ResolveInputs(), offline=True)
+
+    assert list(output.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "error"),
+    [
+        ("demo.whl", b"", "sdist filename"),
+        ("demo-1.zip", None, "source distribution file"),
+        ("demo-1.tar.gz", b"broken archive", "could not be extracted"),
+    ],
+)
+def test_reject_unusable_source_archive(
+    tmp_path: Path, filename: str, content: bytes | None, error: str
+) -> None:
+    archive = tmp_path / filename
+    if content is not None:
+        archive.write_bytes(content)
+
+    with pytest.raises(BuildBackendError, match=error):
+        build_sdist_wheel(
+            archive, tmp_path / "wheels", config=ResolveInputs(), offline=True
+        )
+
+
+def test_wheel_backend_must_return_a_filename(tmp_path: Path) -> None:
+    archive = tmp_path / "demo-1.zip"
+    with zipfile.ZipFile(archive, "w") as source:
+        source.writestr(
+            "demo/pyproject.toml",
+            '[build-system]\nrequires=[]\nbuild-backend="backend"\nbackend-path=["."]',
+        )
+        source.writestr(
+            "demo/backend.py",
+            "def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):\n"
+            "    return 'subdir/demo-1-py3-none-any.whl'\n",
+        )
+    output = tmp_path / "wheels"
+
+    with pytest.raises(BuildBackendError, match="directly"):
+        build_sdist_wheel(archive, output, config=ResolveInputs(), offline=True)
+
+    assert list(output.iterdir()) == []
 
 
 class TestRunBuildBackend:
@@ -3678,7 +3759,7 @@ class TestBuildRequirementNeedingItsOwnBuild:
 
         monkeypatch.setattr("nab_project._build.env.download_lock", fake_download_lock)
         monkeypatch.setattr(
-            "nab_project._build.env.extract_sdist_archive", _unpack_fixture_sdist
+            "nab_project._build.runner.extract_sdist_archive", _unpack_fixture_sdist
         )
 
     def test_built_and_installed_when_the_depth_allows(
@@ -3743,7 +3824,7 @@ class TestBuildRequirementPythonFallback:
             "    escaped = NAME.replace",
         )
         monkeypatch.setattr(sys.modules[__name__], "_SDIST_BACKEND_SRC", backend)
-        monkeypatch.setattr(env_mod, "extract_sdist_archive", _unpack_fixture_sdist)
+        monkeypatch.setattr(runner_mod, "extract_sdist_archive", _unpack_fixture_sdist)
         monkeypatch.setenv("NAB_TEST_BUILD_TRACE", str(tmp_path / "builds.txt"))
         sdists = []
         metadata = {}
@@ -4144,7 +4225,7 @@ class TestBuildRequirementBuildFailures:
                 info.size = len(data)
                 tf.addfile(info, io.BytesIO(data))
         monkeypatch.setattr(
-            "nab_project._build.env.extract_sdist_archive", _unpack_fixture_sdist
+            "nab_project._build.runner.extract_sdist_archive", _unpack_fixture_sdist
         )
 
         with pytest.raises(BuildEnvError, match="could not be built"):
@@ -4168,7 +4249,7 @@ class TestBuildRequirementBuildFailures:
             )
         )
         monkeypatch.setattr(
-            env_mod, "extract_sdist_archive", lambda _data, _target: source
+            runner_mod, "extract_sdist_archive", lambda _data, _target: source
         )
 
         def coordinator(
@@ -4221,7 +4302,7 @@ class TestBuildRequirementBuildFailures:
             _CleanupErrorTemporaryDirectory,
         )
         monkeypatch.setattr(
-            env_mod, "extract_sdist_archive", lambda _data, target: target
+            runner_mod, "extract_sdist_archive", lambda _data, target: target
         )
 
         build = MagicMock(
@@ -4290,7 +4371,7 @@ class TestBuiltWheelValidation:
         _make_installable_wheel(tmp_path / filename, "build_stub", "1.0")
 
         monkeypatch.setattr(
-            env_mod, "extract_sdist_archive", lambda _data, target: target
+            runner_mod, "extract_sdist_archive", lambda _data, target: target
         )
         monkeypatch.setattr(
             runner_mod,
@@ -4348,7 +4429,7 @@ class TestBuiltWheelValidation:
             self.PENDING.name,
             self.PENDING.version,
         )
-        monkeypatch.setattr(env_mod, "extract_sdist_archive", _unpack_fixture_sdist)
+        monkeypatch.setattr(runner_mod, "extract_sdist_archive", _unpack_fixture_sdist)
         env = NabBuildEnv(requires=[], config=ResolveInputs(build_requires_depth=1))
 
         with pytest.raises(BuildEnvError, match=r"build-stub 1\.0.*py2-none-any.*host"):
@@ -4416,7 +4497,7 @@ class TestBuiltWheelValidation:
             self.PENDING.version,
             requires_python=requires_python,
         )
-        monkeypatch.setattr(env_mod, "extract_sdist_archive", _unpack_fixture_sdist)
+        monkeypatch.setattr(runner_mod, "extract_sdist_archive", _unpack_fixture_sdist)
         config = ResolveInputs(build_requires_depth=1, package_overrides=overrides)
         env = NabBuildEnv(requires=[], config=config)
 
@@ -4443,7 +4524,9 @@ class TestBuiltWheelValidation:
         with pytest.raises(
             BuildEnvError, match="(unreadable|no readable) wheel"
         ) as exc:
-            env_mod._check_built_requires_python(self.PENDING, wheel, ())
+            env_mod.check_built_wheel(
+                self.PENDING.name, self.PENDING.version, wheel, ()
+            )
         assert self.PENDING.label in str(exc.value)
 
     @pytest.mark.parametrize(
@@ -5369,7 +5452,7 @@ def test_build_backend_uses_selected_transport_for_nested_and_extra_requirements
     make_transport: Callable[[], AsyncHttpTransport],
 ) -> None:
     """A project build uses the selected clients for nested and extra requirements."""
-    monkeypatch.setattr(env_mod, "extract_sdist_archive", _unpack_fixture_sdist)
+    monkeypatch.setattr(runner_mod, "extract_sdist_archive", _unpack_fixture_sdist)
     index = tmp_path / "index"
     _make_local_index(index, "buildstub", "1.0", sdist_only=True, requires=("basedep",))
     _make_local_index(index, "basedep", "1.0")
@@ -5431,7 +5514,7 @@ def test_build_backend_uses_selected_transport_for_nested_and_extra_requirements
 def test_explicit_build_transport_factory_reaches_nested_builds(
     build_index_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(env_mod, "extract_sdist_archive", _unpack_fixture_sdist)
+    monkeypatch.setattr(runner_mod, "extract_sdist_archive", _unpack_fixture_sdist)
     index = tmp_path / "index"
     _make_local_index(index, "buildstub", "1.0", sdist_only=True, requires=("basedep",))
     _make_local_index(index, "basedep", "1.0")
