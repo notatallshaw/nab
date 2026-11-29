@@ -27,6 +27,7 @@ __lazy_modules__ = (
     "itertools",
     "nab_project",
     "nab_project._resolve.engine",
+    "nab_project._sources",
     "nab_project.conflicts",
     "nab_project.inputs",
     "nab_project.lockfile",
@@ -107,6 +108,7 @@ from ._resolve.engine import (
     _resolve_with_micro_narrowing,
     env_signature,
 )
+from ._sources import share_vcs_metadata
 from .conflicts import (
     ConflictFork,
     ConflictKind,
@@ -463,7 +465,7 @@ def resolve_with_coordinator(  # noqa: PLR0913 - the knobs of a bare resolve
     if lookahead_versions is None:
         lookahead_versions = coordinator.prefetch_settings.lookahead_versions
     inputs = ResolveInputs() if inputs is None else inputs
-    with _source_root(cache_dir, inputs) as source_root:
+    with _source_root(cache_dir, inputs) as source_root, share_vcs_metadata():
         settings = _EngineSettings(
             coordinator=coordinator,
             inputs=inputs,

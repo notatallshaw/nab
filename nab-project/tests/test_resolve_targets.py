@@ -1718,6 +1718,57 @@ class TestVcsConfigPlumbing:
         with pytest.raises(ValueError, match="current policy is block"):
             _resolve_one_target(_linux_311(), _reqs("pkg"), (), settings, {})
 
+    def test_builds_metadata_once_per_revision_and_resolve(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        checkout = tmp_path / "checkout"
+        checkout.mkdir()
+        (checkout / "pyproject.toml").write_text(
+            '[project]\nname="pkg"\ndynamic=["version"]\n', encoding="utf-8"
+        )
+        first, second = "a" * 40, "b" * 40
+        revisions = iter([first, first, second, second, second, second])
+        builds: list[str] = []
+
+        def prepare(*_args: object, **_kwargs: object) -> VcsClone:
+            revision = next(revisions)
+            (checkout / "version").write_text(
+                "1" if revision == first else "2", encoding="utf-8"
+            )
+            return vcs_mod.VcsClone(checkout, revision)
+
+        def build(path: Path, **_kwargs: object) -> WheelMetadata:
+            version = (path / "version").read_text(encoding="utf-8")
+            builds.append(version)
+            return WheelMetadata(
+                name="pkg", version=Version(version), requires_python=None
+            )
+
+        monkeypatch.setattr(vcs_mod, "prepare_clone", prepare)
+        monkeypatch.setattr("nab_project.build_backend.extract_metadata", build)
+        coord = make_coordinator()
+        inputs = ResolveInputs(
+            vcs=VcsConfig(require_pin=False),
+            vcs_sources=(VcsSource("pkg", "git+https://ex.com/pkg.git@main"),),
+            build_policy=BuildPolicy.BUILD_REMOTE,
+            assume_universal_deps=True,
+        )
+        targets = Matrix(
+            python=">=3.11,<3.14", platforms=(PlatformSpec("linux_x86_64"),)
+        ).expand()
+
+        for expected in (["1", "1", "2"], ["2", "2", "2"]):
+            result = resolve_with_coordinator(
+                coord, targets, _reqs("pkg"), inputs=inputs, cache_dir=tmp_path
+            )
+
+            assert result.success
+            assert [
+                str(target.pins["pkg"]) for target in result.target_results
+            ] == expected
+
+        assert builds == ["1", "2", "2"]
+
     def test_allow_policy_admits_vcs_source_via_one_target(
         self, tmp_path: Path
     ) -> None:

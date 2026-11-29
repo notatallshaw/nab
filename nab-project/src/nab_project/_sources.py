@@ -5,7 +5,7 @@ handing the tree to a :pep:`517` backend when the static read yields nothing
 and the policy permits it.  :mod:`nab_provider._provider.sources` validates the
 declarations and turns one materialised tree into a synthetic listing.
 
-Reached only through
+Sources are read through
 :meth:`~nab_provider.fetch_port.FetchPort.materialize_source`.
 """
 
@@ -36,6 +36,7 @@ import shutil
 import stat
 import tempfile
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -72,6 +73,22 @@ _TREE_DIR = "tree"
 _COMPLETE_MARKER = ".nab-complete"
 _HASHES_MARKER = ".nab-hashes"
 _ROOT_MARKER = ".nab-root"
+
+
+# Materialization runs on the caller's thread. The coordinator may outlive the resolve.
+_vcs_metadata: ContextVar[dict[tuple[Path, str, BuildPolicy], WheelMetadata] | None] = (
+    ContextVar("vcs_metadata", default=None)
+)
+
+
+@contextmanager
+def share_vcs_metadata() -> Generator[None, None, None]:
+    """Keep verified checkout metadata for the duration of this resolve."""
+    token = _vcs_metadata.set({})
+    try:
+        yield
+    finally:
+        _vcs_metadata.reset(token)
 
 
 class _SourceCopyError(Exception):
@@ -238,16 +255,25 @@ def _materialize_vcs(
             msg = f"{source.descriptor}: source subdirectory leaves the checkout"
             raise UnsupportedSdistError(msg)
 
-    metadata = extract_source_metadata(
-        path,
-        descriptor=source.descriptor,
-        policy=request.build_policy,
-        kind="vcs",
-        offline=port.offline,
-        build_config=build_config,
-        transport_factory=transport_factory,
-        persistent_root=root,
-    )
+    # A floating ref can move between targets. Use the commit and source
+    # directory returned by this checkout.
+    cache = _vcs_metadata.get()
+    key = (path, clone.commit_sha, request.build_policy)
+    metadata = cache.get(key) if cache is not None else None
+    if metadata is None:
+        metadata = extract_source_metadata(
+            path,
+            descriptor=source.descriptor,
+            policy=request.build_policy,
+            kind="vcs",
+            offline=port.offline,
+            build_config=build_config,
+            transport_factory=transport_factory,
+            persistent_root=root,
+        )
+        if cache is not None:
+            cache[key] = metadata
+
     return SourceMaterialization(
         path=path, metadata=metadata, commit_sha=clone.commit_sha
     )

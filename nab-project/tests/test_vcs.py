@@ -15,6 +15,7 @@ from nab_index.vcs import (
     VcsClone,
     VcsCloneError,
 )
+from nab_project._sources import share_vcs_metadata
 from nab_project.fetch import FetchCoordinator
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import VcsPin, build_target_lock
@@ -414,22 +415,34 @@ class TestProviderVcsIntegration:
         )
         monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: "k")
 
-        provider = Provider(
-            self.coordinator(),
-            vcs_config=VcsConfig(
-                policy=VcsPolicy.ALLOW,
-                allowed_schemes=frozenset({"git+https"}),
-                allowed_repos=("https://example.com/",),
-                require_pin=True,
-            ),
-            vcs_sources=[
-                VcsSource(name="foo", url=f"git+https://example.com/foo.git@{sha}"),
-            ],
-            vcs_cache_dir=tmp_path / "cache",
-            build_policy=BuildPolicy.BUILD_LOCAL,
+        built = WheelMetadata(name="foo", version=Version("1.0"), requires_python=None)
+        monkeypatch.setattr(
+            "nab_project.build_backend.extract_metadata",
+            lambda *_args, **_kwargs: built,
         )
-        with pytest.raises(UnsupportedSdistError, match="build-policy 'build-remote'"):
-            provider.fetch_versions("foo")
+
+        def provider(policy: BuildPolicy) -> Provider:
+            return Provider(
+                self.coordinator(),
+                vcs_config=VcsConfig(
+                    policy=VcsPolicy.ALLOW,
+                    allowed_schemes=frozenset({"git+https"}),
+                    allowed_repos=("https://example.com/",),
+                    require_pin=True,
+                ),
+                vcs_sources=[
+                    VcsSource(name="foo", url=f"git+https://example.com/foo.git@{sha}"),
+                ],
+                vcs_cache_dir=tmp_path / "cache",
+                build_policy=policy,
+            )
+
+        with share_vcs_metadata():
+            provider(BuildPolicy.BUILD_REMOTE).fetch_versions("foo")
+            with pytest.raises(
+                UnsupportedSdistError, match="build-policy 'build-remote'"
+            ):
+                provider(BuildPolicy.BUILD_LOCAL).fetch_versions("foo")
 
     def test_warm_clone_build_refused_under_an_offline_coordinator(
         self,
