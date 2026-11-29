@@ -122,10 +122,13 @@ def prepare_lock_input(
         build_requirements=plan.build_requirements,
     )
     requirements = {str(req) for req in roots}
+    constraints: set[str] = set()
     identities = {}
     for name, selection in plan.imports.items():
         source = dict(sources[name])
-        requirements.update(reader.requirements(source, selection))
+        declarations = reader.declarations(source, selection)
+        requirements.update(declarations.requirements)
+        constraints.update(declarations.constraints)
         url = source.get("url")
         if isinstance(url, str):
             source["url"] = strip_userinfo(url)
@@ -154,4 +157,5 @@ def prepare_lock_input(
         view,
         identity={"plan": plan.name, "sources": identities},
         local_inputs=local_inputs,
+        imported_constraints=tuple(sorted(constraints)),
     )

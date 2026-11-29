@@ -133,7 +133,7 @@ inputs.shared = { groups = ["test"] }
 
 A different plan can select other groups from `shared`. For an archive, use `url` and `sha256` in
 place of `path`. Local paths start beside the project file. Each input accepts `groups`, `extras`,
-`dependencies`, `build-requirements` and `requirements-files`. To select several projects from a
+`dependencies`, `build-requirements`, `requirements-files` and `constraint-files`. To select several projects from a
 single source tree, use its `projects` array.
 
 The source contributes requirements. Install its distribution separately if the session runs its

@@ -438,6 +438,14 @@ def read_pyproject_config(
         config = _apply_workspace_discovery(
             path, config, declared_in=effective["workspace"].origin.label
         )
+
+    if project_input is not None and project_input.imported_constraints:
+        # File bounds are part of the plan input, in addition to the effective
+        # constraints from project configuration, the plan and the command line.
+        config = config.replace(
+            constraints=(*config.constraints, *project_input.imported_constraints)
+        )
+
     return config
 
 

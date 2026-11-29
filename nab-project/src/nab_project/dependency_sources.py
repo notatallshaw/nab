@@ -11,7 +11,11 @@ from nab_index.client import verify_sdist_hash
 from nab_index.urls import strip_userinfo
 from nab_provider.archive import ArchiveRequest
 
-from .dependency_inputs import dependency_input_requirements
+from .dependency_inputs import (
+    DependencyDeclarations,
+    dependency_input_declarations,
+    dependency_input_requirements,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -65,6 +69,14 @@ class DependencySourceReader:
     ) -> list[str]:
         """Read selected declarations from one local or hash-pinned source."""
         return dependency_input_requirements(
+            selection, self.bind(source), root=self.root
+        )
+
+    def declarations(
+        self, source: Mapping[str, object], selection: Mapping[str, object]
+    ) -> DependencyDeclarations:
+        """Read roots and conditional version bounds from a bound source."""
+        return dependency_input_declarations(
             selection, self.bind(source), root=self.root
         )
 

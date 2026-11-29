@@ -581,6 +581,42 @@ def test_plain_requirements_can_supply_a_group_without_a_source_project(
     assert command(named, "--plan", "tools", "--locked") == 0
 
 
+def test_imported_constraints_limit_transitive_pins_without_adding_roots(
+    named: Registry,
+) -> None:
+    named.declarations.update(
+        {"web": {"1": ("leaf",)}, "leaf": {"1": (), "2": (), "3": ()}}
+    )
+    inputs = named.project.parent / "inputs"
+    inputs.mkdir()
+    (inputs / "requirements.txt").write_text("web\n--constraint constraints.txt\n")
+    bounds = inputs / "constraints.txt"
+    bounds.write_text("leaf<3\nabsent==1\n")
+    with named.project.open("a") as file:
+        file.write(
+            '[tool.nab.input-sources.wheels]\npath="inputs"\n'
+            '[tool.nab.plans.web]\ninputs.wheels={requirements-files=["requirements.txt"]}\n'
+            '[tool.nab.plans.web.settings]\nconstraints=["leaf!=2"]\n'
+        )
+
+    assert command(named, "--plan", "web") == 0
+    document = toml_io.load_path(named.project.with_name("pylock.web.toml"))
+    assert {p["name"]: p["version"] for p in document["packages"]} == {
+        "web": "1",
+        "leaf": "1",
+    }
+    assert command(named, "--plan", "web", "--locked") == 0
+
+    bounds.write_text("leaf>=3\n")
+    assert command(named, "--plan", "web", "--locked") != 0
+    assert command(named, "--plan", "web") == 0
+    updated = toml_io.load_path(named.project.with_name("pylock.web.toml"))
+    assert {p["name"]: p["version"] for p in updated["packages"]} == {
+        "web": "1",
+        "leaf": "3",
+    }
+
+
 def test_plan_names_in_nab_toml_select_the_same_cli_plan(features: Registry) -> None:
     document = toml_io.load_path(features.project)
     plans = document["tool"]["nab"].pop("plans")

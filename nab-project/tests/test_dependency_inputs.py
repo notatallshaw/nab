@@ -6,7 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from nab_project.dependency_inputs import dependency_input_requirements, input_table
+from nab_project.dependency_inputs import (
+    dependency_input_declarations,
+    dependency_input_requirements,
+    input_table,
+)
 from nab_provider.requirements_file import InvalidProjectRequirementError
 
 
@@ -102,6 +106,39 @@ def test_dynamic_dependencies_are_not_silently_treated_as_empty(tmp_path: Path) 
         dependency_input_requirements({}, lambda path: text, root=tmp_path)
 
 
+def test_constraint_includes_preserve_the_role_of_each_file(tmp_path: Path) -> None:
+    files = {
+        "requests.txt": "-climits/caps.txt\n--requirement=limits/caps.txt",
+        "limits/caps.txt": "shared==1\n-r extras.txt\n--constraint=../only.txt",
+        "limits/extras.txt": "requested",
+        "only.txt": "optional<3",
+    }
+    reads: list[str] = []
+
+    def read(path: str) -> str:
+        reads.append(path)
+        return files[path]
+
+    selection = {
+        "requirements-files": ["requests.txt"],
+        "constraint-files": ["only.txt"],
+    }
+    result = dependency_input_declarations(selection, read, root=tmp_path)
+
+    assert result.requirements == ("requested", "shared==1")
+    assert result.constraints == ("optional<3", "shared==1")
+    assert reads == ["requests.txt", "limits/caps.txt", "limits/extras.txt", "only.txt"]
+
+
+def test_roots_only_reader_refuses_to_discard_constraint_bounds(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="contains constraints"):
+        dependency_input_requirements(
+            {"constraint-files": ["constraints.txt"]},
+            lambda _: "extra<3",
+            root=tmp_path,
+        )
+
+
 def test_include_without_a_file_identifies_the_directive(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="requirements.txt: -r needs a file name"):
         dependency_input_requirements(
@@ -121,14 +158,15 @@ def test_relative_requirements_includes_can_use_a_parent_inside_the_source(
     ) == ["pytest"]
 
 
+@pytest.mark.parametrize("directive", ["-r", "-c"])
 @pytest.mark.parametrize("included", ["../../outside.txt", "/outside.txt"])
 def test_requirements_includes_cannot_escape_the_source(
-    tmp_path: Path, included: str
+    tmp_path: Path, included: str, directive: str
 ) -> None:
     declaration = {"projects": [], "requirements-files": ["tests/requirements.txt"]}
     with pytest.raises(ValueError, match="unsafe source path"):
         dependency_input_requirements(
-            declaration, lambda path: "-r " + included, root=tmp_path
+            declaration, lambda path: f"{directive} {included}", root=tmp_path
         )
 
 

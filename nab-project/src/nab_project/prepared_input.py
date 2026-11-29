@@ -26,9 +26,11 @@ class PreparedProjectInput:
         *,
         identity: Mapping[str, Any],
         local_inputs: Mapping[Path, str | None],
+        imported_constraints: tuple[str, ...] = (),
     ) -> None:
         """Own the declaration snapshot and the local files read to prepare it."""
         self.path = path.parent.resolve() / path.name
+        self.imported_constraints = imported_constraints
         self._original: Mapping[str, object] | bytes = toml_io.copy_table(original)
         self._document = toml_io.copy_table(document)
         self.identity = toml_io.copy_table(identity)
