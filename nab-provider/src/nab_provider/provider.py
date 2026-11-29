@@ -1075,6 +1075,8 @@ class Provider:
         # (base, extra, normalized_name) per input package string.
         self._package_parts: dict[str, tuple[str, str | None, str]] = {}
 
+        self.previous_leaf_choices: set[str] = set()
+
         # Fast-path priority cache: (Range, normalized name, affected count,
         # priority) per package string.  Range identity is sound because
         # solution.get returns the same object until it changes.
@@ -2135,7 +2137,7 @@ class Provider:
             return first
 
         wheel_by_version = self._wheel_by_version(normalized, version_list)
-        return self._run_full_scan(
+        chosen = self._run_full_scan(
             normalized,
             first,
             candidates,
@@ -2144,6 +2146,29 @@ class Provider:
             all_versions,
             version_range,
         )
+        self._remember_transitive_leaf(package, normalized, chosen)
+        return chosen
+
+    def _remember_transitive_leaf(
+        self, package: str, normalized: str, chosen: Version | None
+    ) -> None:
+        """Track dependency-free choices from ordinary transitive release scans."""
+        if (
+            chosen is None
+            or self._probing_satisfiable
+            or self._resolution_strategy is not ResolutionStrategy.HIGHEST
+            or not self.root_requirements
+            or normalized in self.root_requirements
+            or normalized in self._direct_packages
+            or normalized in self._preferences
+        ):
+            return
+
+        self.priority_cache.pop(package, None)
+        if self.deps_cache.get((normalized, chosen)) == {}:
+            self.previous_leaf_choices.add(package)
+        else:
+            self.previous_leaf_choices.discard(package)
 
     def _fetch_versions_for_selection(
         self, package: str, normalized: str, version_range: VersionRange
@@ -3781,8 +3806,9 @@ class Provider:
         with high ``conflict_counts`` are promoted to tier 0 so they
         decide first inside a conflict cluster; runaway culprits with
         high ``culprit_counts`` are demoted to tier 2 (uv's
-        deprioritise-on-conflict). Ordinary packages otherwise get tier 1;
-        retained fatal override conflicts get tier -1.
+        deprioritise-on-conflict). A transitive leaf chosen on an earlier
+        scan also waits in tier 2 when revisited. Ordinary packages get
+        tier 1 and retained fatal override conflicts get tier -1.
 
         See :mod:`nab_provider._provider.priority` for the implementation.
         """

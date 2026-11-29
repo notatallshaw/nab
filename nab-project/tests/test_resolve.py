@@ -923,6 +923,32 @@ class TestSpecificModeConflictValidation:
         }
 
 
+def test_revisiting_a_transitive_leaf_can_keep_the_newest_root() -> None:
+    port = make_release_coordinator(
+        [
+            ("app", "1", False, ["shared"]),
+            ("worker", "3", False, ["adapter"]),
+            ("worker", "2", False, []),
+            ("worker", "1", False, []),
+            ("adapter", "2", False, ["shared<2"]),
+            ("adapter", "1", False, ["missing"]),
+            ("shared", "2", False, []),
+            ("shared", "1", False, []),
+        ]
+    )
+
+    result = resolve_with_coordinator(
+        port, [ResolveTarget.for_host()], [Requirement("app"), Requirement("worker")]
+    )
+
+    assert _pins(result) == {
+        "app": Version("1"),
+        "worker": Version("3"),
+        "adapter": Version("2"),
+        "shared": Version("1"),
+    }
+
+
 class TestResolvePyproject:
     def test_resolves_simple_project(self, tmp_path: Path) -> None:
         """End-to-end with mocked PyPI: resolve a single dependency."""

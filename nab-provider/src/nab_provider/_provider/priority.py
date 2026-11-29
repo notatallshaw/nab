@@ -4,7 +4,8 @@ Owns the tier/matching/culprit logic that backs ``prioritize``.
 Affected packages with high conflict counts get tier 0 (decide
 first inside a conflict cluster); runaway top culprits get tier 2
 (uv's deprioritise-on-conflict); ordinary packages otherwise get tier 1.
-Retained fatal override conflicts get tier -1.
+On a revisit, a transitive package whose previous version added no
+requirements also uses tier 2. Retained fatal override conflicts get tier -1.
 """
 
 from __future__ import annotations
@@ -157,6 +158,13 @@ def prioritize(
     if normalized in provider.priority_override_errors:
         # Fatal errors precede every ordinary decision, with no base/extra bias.
         return (TIER_FATAL, 0, False)
+    # Other decisions may narrow a leaf before we need to choose its version again.
+    if (
+        tier == provider.TIER_NORMAL
+        and matching
+        and package in provider.previous_leaf_choices
+    ):
+        tier = provider.TIER_CULPRIT
     priority = (tier, matching, extra is None)
 
     # Don't cache the in-flight placeholder; compute_matching's listing-arrival
