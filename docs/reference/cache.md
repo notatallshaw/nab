@@ -18,6 +18,7 @@ Older `sdist-v2/` and `sdist-v1/` records are carried forward when the current b
 | `simple-neg-v1/`     | a short-lived record that a name returned a 404            |
 | `metadata-v2/`       | PEP 658 metadata and recovered wheel `METADATA`, immutable |
 | `build-metadata-v1/` | generated metadata for opted-in source builds              |
+| `build-wheels-v1/`   | verified wheel downloads for isolated builds               |
 | `sdist-v3/`          | an sdist's `PKG-INFO` and `pyproject.toml`, immutable      |
 | `sdist-v2/`          | the retired binary records                                 |
 | `sdist-v1/`          | the same records in the retired JSON format                |
@@ -52,6 +53,13 @@ them. If an offline resolve reports missing source metadata, run the same comman
 A listing body is stored as PEP 691 JSON; when the index answers in PEP 503 HTML the stored body is
 nab's own JSON rendering of the page. An index pinned to one `serialization` gets its own listing
 directories, since the stored body records nothing about which form it came from.
+
+### Isolated builds
+
+Nab resolves build requirements using the configured indexes and the same index cache as the outer
+resolve. It verifies cached wheel bytes against the current artifact hash before installing them
+into a fresh build environment. The backend still runs. Local wheels are read from their declared
+paths. Use `--no-cache` to disable both index and wheel reuse.
 
 ### Source checkouts
 
@@ -142,6 +150,9 @@ nab cache verify
 parse, including a parsed blob that is not decodable. It also lists any directories it could not
 read, checks the remaining directories and exits 1 if it found a problem.
 
+For build wheels it checks the stored checksum. The next build also checks the artifact hash in the
+current resolution before installing the wheel.
+
 It checks current record checksums and payload structure, not freshness: a stale-but-valid parsed
 blob is not corrupt, since the digest binding retires it at read time. Clones and extracted archives
 hold no nab records, so `verify` skips them.
@@ -155,6 +166,12 @@ nab cache clear build-metadata
 You can also clear `simple` (index responses, parsed listings and misses), `metadata` (wheel
 metadata), `sdist` (source archive records), `dependency-inputs`, `vcs` or `archive`. Clearing a
 kind covers all its recognized bucket versions and indexes.
+
+To remove only the wheels downloaded for isolated builds:
+
+```bash
+nab cache clear build-wheels
+```
 
 To delete all cached records, clones and extracted archives:
 

@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable
     from typing import Any
 
+    from nab_index.cache import BuildWheelCache
     from nab_index.transport import AsyncHttpTransport
 
     from .lockfile import PinShape
@@ -275,6 +276,7 @@ def download_lock(
     *,
     max_concurrency: int = 8,
     offline: bool = False,
+    build_wheel_cache: BuildWheelCache | None = None,
 ) -> DownloadResult:
     """Download every artefact in ``lock_input`` into ``output_dir``.
 
@@ -287,7 +289,8 @@ def download_lock(
 
     ``offline`` refuses any artefact that would need an HTTP fetch;
     already-present files and local ``file://`` artefacts are still
-    served.
+    served. Isolated builds may supply a wheel cache to reuse remote wheels that
+    match the selected artifact digest.
     """
     try:
         validate_max_concurrency(max_concurrency)
@@ -300,7 +303,12 @@ def download_lock(
         raise
     return run_download(
         lambda: _run_downloads(
-            artefacts, transport, output_dir, max_concurrency, offline=offline
+            artefacts,
+            transport,
+            output_dir,
+            max_concurrency,
+            offline=offline,
+            build_wheel_cache=build_wheel_cache,
         )
     )
 
@@ -312,6 +320,7 @@ async def _run_downloads(
     max_concurrency: int,
     *,
     offline: bool,
+    build_wheel_cache: BuildWheelCache | None,
 ) -> DownloadResult:
     """Download concurrently and return the paths written or reused.
 
@@ -340,16 +349,9 @@ async def _run_downloads(
                 logger.info("skip %s (%s matches)", entry.filename, entry.hash_algo)
                 return
 
-            data = await _fetch_bytes(entry, client, offline=offline)
-            actual = hashlib.new(entry.hash_algo, data).hexdigest()
-            if actual != entry.digest:
-                msg = (
-                    f"{entry.package}=={entry.version}: {entry.hash_algo}"
-                    f" mismatch for {entry.filename}\n"
-                    f"  expected: {entry.digest}\n  actual:   {actual}"
-                )
-                raise DownloadError(msg)
-
+            data = await _verified_bytes(
+                entry, client, offline=offline, cache=build_wheel_cache
+            )
             atomic_write(target, data)
             written.append(target)
             logger.info("wrote %s", target)
@@ -368,6 +370,42 @@ async def _run_downloads(
         await client.aclose()
 
     return DownloadResult(written=tuple(written), skipped=tuple(skipped))
+
+
+async def _verified_bytes(
+    entry: DownloadEntry,
+    client: AsyncSimpleClient,
+    *,
+    offline: bool,
+    cache: BuildWheelCache | None,
+) -> bytes:
+    """Read bytes that match the lock, reusing a verified build wheel when available."""
+    if cache is not None and (
+        entry.local_path is not None
+        or not entry.filename.endswith(".whl")
+        or urlsplit(entry.url).scheme not in {"http", "https"}
+    ):
+        cache = None
+
+    if cache is not None:
+        cached = cache.get(entry.url, entry.hash_algo, entry.digest)
+        if cached is not None:
+            return cached
+
+    data = await _fetch_bytes(entry, client, offline=offline)
+    actual = hashlib.new(entry.hash_algo, data).hexdigest()
+    if actual != entry.digest:
+        msg = (
+            f"{entry.package}=={entry.version}: {entry.hash_algo}"
+            f" mismatch for {entry.filename}\n"
+            f"  expected: {entry.digest}\n"
+            f"  actual:   {actual}"
+        )
+        raise DownloadError(msg)
+
+    if cache is not None:
+        cache.put(entry.url, data)
+    return data
 
 
 async def _fetch_bytes(

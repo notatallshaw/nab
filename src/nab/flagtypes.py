@@ -10,6 +10,7 @@ CacheKind = Literal[
     "simple",
     "metadata",
     "build-metadata",
+    "build-wheels",
     "sdist",
     "dependency-inputs",
     "vcs",

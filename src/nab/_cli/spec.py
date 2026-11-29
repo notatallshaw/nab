@@ -115,8 +115,8 @@ COMMANDS: dict[
         ("", "", "verb", "action", "str", ("dir", "verify", "clear"), None, None, True,
         8),
         ("", "", "positional", "kind", "choice", ("all", "simple", "metadata",
-        "build-metadata", "sdist", "dependency-inputs", "vcs", "archive"), None, "all",
-        False, 9),
+        "build-metadata", "build-wheels", "sdist", "dependency-inputs", "vcs",
+        "archive"), None, "all", False, 9),
     ),
     "config": (
         ("--project-resolution", "", "value", "project_resolution", "choice?",

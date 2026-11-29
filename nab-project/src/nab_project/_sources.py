@@ -16,6 +16,7 @@ __lazy_modules__ = (
     "nab_index",
     "nab_index.atomic",
     "nab_index.client",
+    "nab_project._resolve.cache",
     "nab_project.paths",
     "nab_provider.archive",
     "nab_provider.errors",
@@ -36,7 +37,6 @@ import shutil
 import stat
 import tempfile
 from contextlib import contextmanager, suppress
-from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -55,6 +55,7 @@ from nab_provider.records import ACCEPTED_HASH_ALGORITHMS
 from nab_provider.vcs_request import FULL_GIT_SHA_RE, VcsCloneError, VcsRequest
 from nab_resolver.diagnostics import error_message
 
+from ._resolve.cache import current_cache
 from .paths import PathState, path_state
 
 if TYPE_CHECKING:
@@ -66,6 +67,7 @@ if TYPE_CHECKING:
     from nab_provider.policy import ArchiveSource, SourceRequest
     from nab_provider.vcs_request import VcsClone
 
+    from ._resolve.cache import ResolveCache
     from .inputs import ResolveInputs
 
 # The archive names everything under _TREE_DIR, so the cache's own bookkeeping
@@ -74,28 +76,6 @@ _TREE_DIR = "tree"
 _COMPLETE_MARKER = ".nab-complete"
 _HASHES_MARKER = ".nab-hashes"
 _ROOT_MARKER = ".nab-root"
-
-
-class _VcsResolveCache:
-    """Git ref selections and checkout metadata for one resolve."""
-
-    def __init__(self) -> None:
-        self.git_refs: dict[tuple[str, str], str] = {}
-        self.metadata: dict[tuple[Path, str, BuildPolicy], WheelMetadata] = {}
-
-
-# Materialization runs on the caller's thread. The coordinator may outlive the resolve.
-_vcs_cache: ContextVar[_VcsResolveCache | None] = ContextVar("vcs_cache", default=None)
-
-
-@contextmanager
-def share_vcs_materialization() -> Generator[None, None, None]:
-    """Keep Git ref selections and verified metadata for this resolve."""
-    token = _vcs_cache.set(_VcsResolveCache())
-    try:
-        yield
-    finally:
-        _vcs_cache.reset(token)
 
 
 class _SourceCopyError(Exception):
@@ -228,7 +208,7 @@ def _prepare_vcs_clone(
     *,
     require_pin: bool,
     offline: bool,
-    cache: _VcsResolveCache | None,
+    cache: ResolveCache | None,
 ) -> VcsClone:
     if (
         cache is None
@@ -268,7 +248,7 @@ def _materialize_vcs(
         )
         raise UnsupportedSdistError(msg)
 
-    cache = _vcs_cache.get()
+    cache = current_cache.get()
     try:
         parsed = VcsRequest.parse(source.url)
         clone = _prepare_vcs_clone(
@@ -296,7 +276,7 @@ def _materialize_vcs(
             raise UnsupportedSdistError(msg)
 
     key = (path, clone.commit_sha, request.build_policy)
-    metadata = cache.metadata.get(key) if cache is not None else None
+    metadata = cache.vcs_metadata.get(key) if cache is not None else None
     if metadata is None:
         metadata = extract_source_metadata(
             path,
@@ -309,7 +289,7 @@ def _materialize_vcs(
             persistent_root=root,
         )
         if cache is not None:
-            cache.metadata[key] = metadata
+            cache.vcs_metadata[key] = metadata
 
     return SourceMaterialization(
         path=path, metadata=metadata, commit_sha=clone.commit_sha

@@ -67,6 +67,7 @@ from nab_project._build.runner import (
     build_wheel_for_install,
     run_build_backend,
 )
+from nab_project._resolve.cache import resolve_cache_scope
 from nab_project.build_backend import extract_metadata
 from nab_project.download import DownloadError, DownloadResult, iter_artifacts
 from nab_project.fetch import FetchCoordinator
@@ -1993,7 +1994,10 @@ class TestRunBuildBackendDefaults:
         config = ResolveInputs(indexes=(IndexConfig("local", index_dir.as_uri()),))
 
         def fake_download_lock(
-            lock_input: LockInput, _transport: object, wheel_dir: Path, *_a: object
+            lock_input: LockInput,
+            _transport: object,
+            wheel_dir: Path,
+            **_kwargs: object,
         ) -> DownloadResult:
             written = []
             for lock in lock_input.targets.values():
@@ -2895,7 +2899,10 @@ class TestResolveAndDownloadSiblingWheels:
         requested: list[str] = []
 
         def _fake_download(
-            lock_input: LockInput, _transport: object, output_dir: Path
+            lock_input: LockInput,
+            _transport: object,
+            output_dir: Path,
+            **_kwargs: object,
         ) -> DownloadResult:
             written = []
             for entry in iter_artifacts(lock_input):
@@ -3550,7 +3557,10 @@ class TestDistPolicyExcludesAWheelTheHostCanInstall:
         planned: list[PinShape] = []
 
         def fake_download_lock(
-            lock_input: LockInput, _transport: object, _wheel_dir: Path, *_a: object
+            lock_input: LockInput,
+            _transport: object,
+            _wheel_dir: Path,
+            **_kwargs: object,
         ) -> DownloadResult:
             for lock in lock_input.targets.values():
                 planned.extend(lock.pins.values())
@@ -3827,7 +3837,10 @@ class TestBuildRequirementNeedingItsOwnBuild:
         """
 
         def fake_download_lock(
-            lock_input: LockInput, _transport: object, wheel_dir: Path, *_a: object
+            lock_input: LockInput,
+            _transport: object,
+            wheel_dir: Path,
+            **_kwargs: object,
         ) -> DownloadResult:
             written = []
             for lock in lock_input.targets.values():
@@ -5591,6 +5604,32 @@ def test_build_backend_uses_selected_transport_for_nested_and_extra_requirements
     assert any(
         request.endswith("/extradep-1.0-py3-none-any.whl") for request in requests
     )
+
+
+def test_isolated_builds_reuse_index_records_and_verified_wheels(
+    build_index_url: str, tmp_path: Path
+) -> None:
+    _make_local_index(tmp_path / "index", "basedep", "1.0")
+    config = ResolveInputs(indexes=(IndexConfig("fixture", build_index_url),))
+    cache_dir = tmp_path / "cache"
+
+    def install(directory: Path | None) -> list[str]:
+        factory = _BuildTransportFactory(Httpx2AsyncTransport)
+        with (
+            resolve_cache_scope(directory),
+            NabBuildEnv(["basedep"], config=config, transport_factory=factory),
+        ):
+            pass
+        return factory.clients[-1].requests
+
+    cold = install(cache_dir)
+    warm = install(cache_dir)
+    uncached = install(None)
+
+    assert OnDiskCache(cache_dir, build_index_url).get_simple("basedep") is not None
+    assert any(url.endswith(".whl") for url in cold)
+    assert warm == []
+    assert any(url.endswith(".whl") for url in uncached)
 
 
 def test_explicit_build_transport_factory_reaches_nested_builds(

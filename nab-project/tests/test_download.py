@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from nab_index.cache import BuildWheelCache
 from nab_index.transport import HttpError
 from nab_project.download import (
     DownloadEntry,
@@ -336,6 +337,55 @@ class TestDownloadLock:
         assert transport.requested == []
         assert transport.closed
         assert transport.close_calls == 1
+
+    def test_build_wheel_cache_refetches_a_changed_artifact(
+        self, tmp_path: Path
+    ) -> None:
+        cache = BuildWheelCache(tmp_path / "cache")
+        url = "https://example.com/foo-1.0.whl"
+
+        def fetch(body: bytes, directory: str) -> list[str]:
+            digest = hashlib.sha256(body).hexdigest()
+            pin = _index_pin(wheel_sha=digest)
+            transport = _FakeTransport({url: body})
+            result = download_lock(
+                LockInput(targets=_one({"foo": pin})),
+                transport,
+                tmp_path / directory,
+                build_wheel_cache=cache,
+            )
+            [wheel] = result.written
+            assert wheel.read_bytes() == body
+            return transport.requested
+
+        assert fetch(b"first", "cold") == [url]
+        assert fetch(b"first", "warm") == []
+        assert fetch(b"second", "changed") == [url]
+        assert fetch(b"second", "repaired") == []
+
+    def test_build_wheel_cache_does_not_hide_a_changed_local_file(
+        self, tmp_path: Path
+    ) -> None:
+        source = tmp_path / "foo-1.0-py3-none-any.whl"
+        source.write_bytes(b"changed")
+        digest = hashlib.sha256(b"original").hexdigest()
+        wheel = WheelArtifact(
+            filename=source.name,
+            url=source.as_uri(),
+            hashes=(("sha256", digest),),
+            local_path=source,
+        )
+        pin = IndexPin(name="foo", version="1.0", index="local", wheels=(wheel,))
+        cache = BuildWheelCache(tmp_path / "cache")
+        cache.put(wheel.url, b"original")
+
+        with pytest.raises(DownloadError, match="sha256 mismatch"):
+            download_lock(
+                LockInput(targets=_one({"foo": pin})),
+                _FakeTransport({}),
+                tmp_path / "out",
+                build_wheel_cache=cache,
+            )
 
     def test_offline_download_uses_local_copy_with_matching_hash(
         self, tmp_path: Path

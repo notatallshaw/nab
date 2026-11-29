@@ -13,6 +13,7 @@ import respx
 
 from nab_index.atomic import atomic_write, atomic_write_chunks, atomic_write_text
 from nab_index.cache import (
+    BuildWheelCache,
     CachePolicy,
     OnDiskCache,
     _encode_sdist_record,
@@ -228,3 +229,25 @@ def test_verify_reports_an_unreadable_legacy_sdist_field(
     assert cache.read_cache_entry(path) == f"sdist record {field} must be text or null"
     assert cache.get_sdist_files("demo", "1") is None
     assert path.read_bytes() == raw
+
+
+def test_build_wheel_requires_the_current_artifact_digest(tmp_path: Path) -> None:
+    wheels = BuildWheelCache(tmp_path)
+    url = "https://files.example/demo-1-py3-none-any.whl"
+    data = b"verified wheel contents"
+    sha256 = hashlib.sha256(data).hexdigest()
+    sha512 = hashlib.sha512(data).hexdigest()
+
+    assert wheels.get(url, "sha256", sha256) is None
+    wheels.put(url, data)
+
+    assert wheels.get(url, "sha256", sha256) == data
+    assert wheels.get(url, "sha512", sha512) == data
+    assert wheels.get(url, "sha256", "0" * 64) is None
+
+    cache = OnDiskCache(tmp_path, "")
+    [record] = cache.iter_cache_entries()
+    assert cache.read_cache_entry(record) is None
+    record.write_bytes(b"incomplete")
+    assert cache.read_cache_entry(record) is not None
+    assert wheels.get(url, "sha256", sha256) is None

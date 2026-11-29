@@ -59,6 +59,7 @@ __lazy_modules__ = (
 )
 
 import hashlib
+import io
 import json
 import logging
 import os
@@ -88,6 +89,7 @@ _STORE_FAILURE_LOCK = threading.Lock()
 __all__ = [
     "ARCHIVE_BUCKET",
     "VCS_BUCKET",
+    "BuildWheelCache",
     "CacheBackend",
     "CachePolicy",
     "NullCache",
@@ -103,6 +105,7 @@ CACHE_VERSION_SIMPLE_PARSED = "v2"
 CACHE_VERSION_SIMPLE_NEG = "v1"
 CACHE_VERSION_METADATA = "v2"
 CACHE_VERSION_BUILD_METADATA = "v1"
+CACHE_VERSION_BUILD_WHEELS = "v1"
 CACHE_VERSION_SDIST = "v3"
 # Retired bucket of JSON sdist records, read when the current bucket misses
 # and rewritten there, since rebuilding one costs an archive download.
@@ -140,6 +143,7 @@ _CHECKED_RECORD_BUCKETS = frozenset(
         f"simple-neg-{CACHE_VERSION_SIMPLE_NEG}",
         f"metadata-{CACHE_VERSION_METADATA}",
         f"build-metadata-{CACHE_VERSION_BUILD_METADATA}",
+        f"build-wheels-{CACHE_VERSION_BUILD_WHEELS}",
         f"sdist-{CACHE_VERSION_SDIST}",
     }
 )
@@ -277,6 +281,7 @@ def _is_entry_bucket(name: str) -> bool:
     return name in (
         dependency_input_cache.BUCKET,
         f"build-metadata-{CACHE_VERSION_BUILD_METADATA}",
+        f"build-wheels-{CACHE_VERSION_BUILD_WHEELS}",
     ) or name.startswith(ENTRY_BUCKET_PREFIXES)
 
 
@@ -337,7 +342,74 @@ def _make_removable(root: Path) -> None:
             _add_owner_mode(Path(dirpath, name), stat.S_IWUSR)
 
 
-class OnDiskCache:
+class _RecordStore:
+    """Publish checksummed records and report the first write failure."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self._store_failed = False
+
+    def _store(self, path: Path, data: bytes) -> bytes | None:
+        """Write ``data`` and return its stored checksum, or ``None`` on failure.
+
+        Only the first failure warns.
+        """
+        try:
+            return _atomic_write_record(path, data)
+        except OSError as exc:
+            with _STORE_FAILURE_LOCK:
+                if self._store_failed:
+                    return None
+                self._store_failed = True
+            logger.warning("cannot store cache entries under %s: %s", self._root, exc)
+            return None
+
+
+def _verify_build_wheel(path: Path) -> str | None:
+    """Check a potentially large wheel record without loading it into memory."""
+    checksum = hashlib.sha256()
+    with path.open("rb") as wheel:
+        header = wheel.read(_CACHE_RECORD_HEADER_BYTES)
+        while chunk := wheel.read(io.DEFAULT_BUFFER_SIZE):
+            checksum.update(chunk)
+
+    if header != _CACHE_RECORD_MAGIC + checksum.digest():
+        return "cache record checksum invalid"
+    return None
+
+
+class BuildWheelCache(_RecordStore):
+    """Verified wheel downloads used to populate isolated build environments."""
+
+    def _path(self, url: str) -> Path:
+        key = hashlib.sha256(url.encode("utf-8")).hexdigest()
+        return (
+            self._root / f"build-wheels-{CACHE_VERSION_BUILD_WHEELS}" / f"{key}.wheel"
+        )
+
+    def get(self, url: str, algorithm: str, digest: str) -> bytes | None:
+        """Return the wheel only if it matches the current lock's published digest."""
+        try:
+            checked = _checked_record(self._path(url))
+        except OSError:
+            return None
+        if checked is None:
+            return None
+
+        data, header = checked
+        actual = (
+            header[len(_CACHE_RECORD_MAGIC) :].hex()
+            if algorithm == "sha256"
+            else hashlib.new(algorithm, data).hexdigest()
+        )
+        return data if actual == digest else None
+
+    def put(self, url: str, data: bytes) -> None:
+        """Publish a downloaded wheel after the caller verifies its artifact hash."""
+        self._store(self._path(url), data)
+
+
+class OnDiskCache(_RecordStore):
     """File-per-key cache for Simple API and wheel metadata.
 
     Stores are best-effort: a write the filesystem refuses is dropped,
@@ -353,7 +425,7 @@ class OnDiskCache:
         serialization: SimpleSerialization = SimpleSerialization.NEGOTIATE,
     ) -> None:
         """Create a cache rooted at ``root`` for ``index_url``."""
-        self._root = root
+        super().__init__(root)
         self._index = _index_dirname(index_url)
         simple_index = (
             self._index
@@ -371,22 +443,6 @@ class OnDiskCache:
         )
         self._sdist_dir = root / f"sdist-{CACHE_VERSION_SDIST}" / self._index
         self._sdist_json_dir = root / f"sdist-{_CACHE_VERSION_SDIST_JSON}" / self._index
-        self._store_failed = False
-
-    def _store(self, path: Path, data: bytes) -> bytes | None:
-        """Write ``data`` and return its stored checksum, or ``None`` on failure.
-
-        Only the first failure warns.
-        """
-        try:
-            return _atomic_write_record(path, data)
-        except OSError as exc:
-            with _STORE_FAILURE_LOCK:
-                if self._store_failed:
-                    return None
-                self._store_failed = True
-            logger.warning("cannot store cache entries under %s: %s", self._root, exc)
-            return None
 
     def _simple_paths(self, package: str) -> tuple[Path, Path]:
         segment = _require_single_segment(package)
@@ -796,31 +852,36 @@ class OnDiskCache:
 
         Parses by suffix, matching each kind's read path: ``.policy`` and
         ``.neg`` decode as a policy, ``.metadata`` as UTF-8, ``.record`` as an
-        sdist record, ``.json`` as JSON (a retired sdist record also carries
-        its two fields), ``.parsed`` as a parsed-listing blob. Any other
-        suffix is not a nab entry and is reported clean.
+        sdist record, ``.wheel`` as a checksummed build wheel, and ``.json``
+        as JSON (including retired sdist records). A ``.parsed`` entry holds
+        a parsed-listing blob. Unknown suffixes are skipped.
         """
         suffix = path.suffix
-        if suffix not in (".policy", ".neg", ".json") and suffix not in _ENTRY_READERS:
+        bucket = self._bucket_of(path)
+        build_wheel = (
+            bucket == f"build-wheels-{CACHE_VERSION_BUILD_WHEELS}"
+            and suffix == ".wheel"
+        )
+        if suffix not in _ENTRY_READERS and suffix != ".json" and not build_wheel:
             return None
 
         try:
+            if build_wheel:
+                return _verify_build_wheel(path)
+
             raw = path.read_bytes()
         except OSError as exc:
             return f"unreadable: {exc.strerror or exc}"
-        if self._bucket_of(path) in _CHECKED_RECORD_BUCKETS:
+        if bucket in _CHECKED_RECORD_BUCKETS:
             payload = _record_payload(
                 raw[:_CACHE_RECORD_HEADER_BYTES], raw[_CACHE_RECORD_HEADER_BYTES:]
             )
             if payload is None:
                 return "cache record checksum invalid"
             raw = payload
-        if suffix in (".policy", ".neg"):
-            return None if _decode_policy(raw) is not None else "policy not decodable"
         if suffix == ".json":
             return self._read_json_reason(path, raw)
-        read_reason = _ENTRY_READERS.get(suffix)
-        return read_reason(raw) if read_reason is not None else None
+        return _ENTRY_READERS[suffix](raw)
 
     def _read_json_reason(self, path: Path, raw: bytes) -> str | None:
         try:
@@ -1008,9 +1069,14 @@ def _read_filter_reason(raw: bytes) -> str | None:
     return corruption_reason(raw)
 
 
-# Suffixes whose corruption check is one reader over the bytes. ``.policy`` and
-# ``.neg`` share a reader and ``.json`` also needs the path, so both stay inline.
+def _read_policy_reason(raw: bytes) -> str | None:
+    return None if _decode_policy(raw) is not None else "policy not decodable"
+
+
+# These formats can be checked from the record payload alone.
 _ENTRY_READERS: dict[str, Callable[[bytes], str | None]] = {
+    ".policy": _read_policy_reason,
+    ".neg": _read_policy_reason,
     ".parsed": _read_parsed_reason,
     ".filters": _read_filter_reason,
     ".metadata": _read_metadata_reason,

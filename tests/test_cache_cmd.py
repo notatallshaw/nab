@@ -449,6 +449,7 @@ class TestCacheClear:
             ("simple", {"simple-v5", "simple-parsed-v2", "simple-neg-v1"}),
             ("metadata", {"metadata-v2"}),
             ("build-metadata", {"build-metadata-v1"}),
+            ("build-wheels", {"build-wheels-v1"}),
             ("sdist", {"sdist-v1", "sdist-v3"}),
             ("dependency-inputs", {"dependency-inputs-v1"}),
             ("vcs", {"vcs", "vcs-v1"}),
@@ -464,6 +465,7 @@ class TestCacheClear:
             "simple-neg-v1",
             "metadata-v2",
             "build-metadata-v1",
+            "build-wheels-v1",
             "sdist-v1",
             "sdist-v3",
             "dependency-inputs-v1",
@@ -473,6 +475,7 @@ class TestCacheClear:
             "archive-v2",
             "unrelated",
             "build-metadata-notes",
+            "build-wheels-notes",
         }
         for bucket in buckets:
             (tmp_path / bucket).mkdir()
