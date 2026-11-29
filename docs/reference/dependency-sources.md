@@ -77,6 +77,11 @@ The URL's own scheme applies: `file://` reads from disk and every other archive 
 extracted tree is cached with its verified hashes and can be reused offline. A new hash triggers
 another download.
 
+For a standard source distribution, nab can read the package name, version, Python requirement,
+dependencies and extras from its top-level `PKG-INFO` when Core Metadata 2.2 or later marks none of
+those fields dynamic. This works with `build-policy = "never"`. A selected subdirectory uses its own
+project metadata.
+
 ## Repeatable source builds
 
 Add `cache-built-metadata = true` to a VCS or archive source entry to reuse its generated metadata

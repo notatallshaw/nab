@@ -23,15 +23,18 @@ __lazy_modules__ = (
     "nab_project.paths",
     "nab_provider.archive",
     "nab_provider.errors",
+    "nab_provider.metadata",
     "nab_provider.policy",
     "nab_provider.records",
     "nab_provider.vcs_request",
     "nab_resolver.diagnostics",
     "os",
+    "packaging.utils",
     "pathlib",
     "shutil",
     "stat",
     "tempfile",
+    "urllib.parse",
 )
 
 import hashlib
@@ -42,7 +45,10 @@ import tempfile
 from contextlib import contextmanager, suppress
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
+from urllib.parse import unquote, urlsplit
+
+from packaging.utils import canonicalize_name, parse_sdist_filename
 
 from nab_index import vcs
 from nab_index.atomic import atomic_write_text
@@ -50,6 +56,7 @@ from nab_index.cache import OnDiskCache
 from nab_index.client import extract_sdist_archive, verify_sdist_hash
 from nab_provider.archive import ArchiveRequest
 from nab_provider.errors import SourceBuildPolicyError, UnsupportedSdistError
+from nab_provider.metadata import metadata_deps_are_static, parse_metadata
 from nab_provider.policy import (
     BuildPolicy,
     LocalSource,
@@ -238,6 +245,49 @@ def _prepare_vcs_clone(
     return clone
 
 
+class _CachedSourceTree(NamedTuple):
+    """A verified checkout or archive whose backend must run on a copy."""
+
+    root: Path
+    build_entry: BuildMetadataEntry | None
+    archive: ArchiveRequest | None = None
+
+    def sdist_metadata(self) -> WheelMetadata | None:
+        """Read final resolution fields from the root of a standard sdist."""
+        if self.archive is None or self.archive.subdirectory:
+            return None
+
+        # A declared tarball can also be an arbitrary source tree. Match the
+        # sdist filename to the single directory returned by extraction.
+        info = self.root / "PKG-INFO"
+        try:
+            filename = unquote(urlsplit(self.archive.url).path.rsplit("/", 1)[-1])
+            if (
+                filename != f"{self.root.name}.tar.gz"
+                or filename.count("-") != 1
+                or not (self.root / "pyproject.toml").is_file()
+                or not stat.S_ISREG(info.lstat().st_mode)
+            ):
+                return None
+
+            name, version = parse_sdist_filename(filename)
+            metadata = parse_metadata(info.read_bytes())
+        except (OSError, ValueError):
+            return None
+
+        # Keep release components such as 1 and 1.0 distinct.
+        if (
+            canonicalize_name(metadata.name) != name
+            or str(metadata.version) != str(version)
+            or not metadata_deps_are_static(metadata)
+            or metadata.dynamic.intersection(
+                {"metadata-version", "name", "version", "requires-python"}
+            )
+        ):
+            return None
+        return metadata
+
+
 def _declared_build_entry(
     source: VcsSource | ArchiveSource, *, commit: str | None = None
 ) -> BuildMetadataEntry | None:
@@ -307,11 +357,12 @@ def _materialize_vcs(
             descriptor=source.descriptor,
             policy=request.build_policy,
             kind="vcs",
-            build_entry=_declared_build_entry(source, commit=clone.commit_sha),
             offline=port.offline,
             build_config=build_config,
             transport_factory=transport_factory,
-            persistent_root=root,
+            tree=_CachedSourceTree(
+                root, _declared_build_entry(source, commit=clone.commit_sha)
+            ),
         )
         if cache is not None:
             cache.vcs_metadata[key] = metadata
@@ -334,7 +385,7 @@ def _has_no_project_file(path: Path) -> bool:
     )
 
 
-def extract_source_metadata(  # noqa: PLR0913 - source, build policy and runtime inputs
+def extract_source_metadata(
     path: Path,
     *,
     descriptor: str,
@@ -342,8 +393,7 @@ def extract_source_metadata(  # noqa: PLR0913 - source, build policy and runtime
     kind: str,
     offline: bool,
     build_config: ResolveInputs | None,
-    persistent_root: Path | None = None,
-    build_entry: BuildMetadataEntry | None = None,
+    tree: _CachedSourceTree | None = None,
     transport_factory: Callable[[], AsyncHttpTransport] | None = None,
 ) -> WheelMetadata:
     """Read directory metadata under the backend ``policy``.
@@ -353,10 +403,9 @@ def extract_source_metadata(  # noqa: PLR0913 - source, build policy and runtime
     clones and ``"archive"`` for extracted :class:`ArchiveSource` trees both
     build only at :attr:`BuildPolicy.BUILD_REMOTE`, like a remote sdist.
 
-    ``persistent_root`` identifies the complete cached clone or archive tree.
-    Dynamic builds receive a disposable copy of that root. An opted-in source
-    can supply a build entry for its verified identity. Local-source builds
-    keep using the caller's path.
+    ``tree`` identifies the cached clone or extracted archive. A standard sdist
+    can supply final core metadata. Dynamic builds receive a disposable copy
+    of a cached tree; local-source builds use the caller's path.
 
     An unreadable ``pyproject.toml`` is a read failure at every policy level,
     since the build path cannot read it either.  A tree holding neither a
@@ -375,6 +424,8 @@ def extract_source_metadata(  # noqa: PLR0913 - source, build policy and runtime
         report = error_message(exc).prefixed(f"{descriptor}: ")
         raise UnsupportedSdistError(report) from exc
 
+    if metadata is None and tree is not None:
+        metadata = tree.sdist_metadata()
     if metadata is not None:
         return metadata
 
@@ -398,14 +449,16 @@ def extract_source_metadata(  # noqa: PLR0913 - source, build policy and runtime
 
     try:
         extract = build_backend.extract_metadata
-        if build_entry is not None:
-            cached = build_entry.read()
+        if tree is not None and tree.build_entry is not None:
+            cached = tree.build_entry.read()
             if cached is not None:
                 return cached
 
-            extract = partial(extract, on_metadata=build_entry.store)
+            extract = partial(extract, on_metadata=tree.build_entry.store)
 
-        with _source_for_build(path, persistent_root) as build_path:
+        with _source_for_build(
+            path, tree.root if tree is not None else None
+        ) as build_path:
             return extract(
                 build_path,
                 config=build_config,
@@ -588,11 +641,10 @@ def _materialize_archive(
         descriptor=source.descriptor,
         policy=request.build_policy,
         kind="archive",
-        build_entry=_declared_build_entry(source),
         offline=port.offline,
         build_config=build_config,
         transport_factory=transport_factory,
-        persistent_root=root,
+        tree=_CachedSourceTree(root, _declared_build_entry(source), archive=parsed),
     )
     return SourceMaterialization(path=path, metadata=metadata, commit_sha=None)
 
