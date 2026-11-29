@@ -202,7 +202,7 @@ class TestFetchCoordinator:
 
     @pytest.mark.parametrize("retry_shutdown", [False, True])
     def test_restart_waits_for_transport_cleanup(
-        self, monkeypatch: pytest.MonkeyPatch, *, retry_shutdown: bool
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, retry_shutdown: bool
     ) -> None:
         closing = threading.Event()
         release = threading.Event()
@@ -215,13 +215,20 @@ class TestFetchCoordinator:
                 assert release.wait(5)
                 await super().aclose()
 
-        coord = FetchCoordinator(SlowClose())
-        coord.start()
+        cache = OnDiskCache(tmp_path, _PYPI)
+        _warm_parsed(cache, "pkg", [make_wheel("1")])
+        coord = FetchCoordinator(
+            SlowClose(), cache_dir=tmp_path, offline=True, cache_file_filters=True
+        )
         try:
             with monkeypatch.context() as patch:
                 patch.setattr("nab_project.fetch._COORDINATOR_JOIN_TIMEOUT_SECONDS", 0)
-                coord.shutdown()
+                with coord:
+                    versions = _file_filter_provider(coord).fetch_versions("pkg")
+                    assert [v for v, _ in versions] == [Version("1")]
+
             assert closing.wait(5)
+            assert cache.get_file_filters("pkg") is None
             with pytest.raises(RuntimeError, match="still shutting down"):
                 coord.start()
             release.set()
@@ -3285,6 +3292,68 @@ def _file_filter_provider(
         assume_consistent_metadata=True,
         dist_policy=DistPolicy.WHEEL_ONLY,
     )
+
+
+def test_cached_filters_follow_index_priority_and_package_pins(tmp_path: Path) -> None:
+    first = IndexConfig("first", _PYPI)
+    second = IndexConfig("second", "https://other.example/simple/")
+    _warm_parsed(OnDiskCache(tmp_path, second.url), "pkg", [make_wheel("2")])
+
+    def choices(*, pinned: bool = False) -> tuple[str | None, list[Version], bool]:
+        routes = [IndexRoute("pkg", second.name)] if pinned else []
+        with _coord(
+            indexes=[first, second],
+            index_routes=routes,
+            cache_dir=tmp_path,
+            offline=True,
+            cache_file_filters=True,
+        ) as coord:
+            versions = _file_filter_provider(coord).fetch_versions("pkg")
+            source = coord.index.listing_source("pkg")
+            assert isinstance(source, ListingSnapshot)
+            return (
+                coord.index.get_listing_index("pkg"),
+                [v for v, _ in versions],
+                source.changed,
+            )
+
+    assert choices() == ("second", [Version("2")], True)
+    assert choices() == ("second", [Version("2")], False)
+
+    # The first index now has the package, even though Linux cannot use its wheel.
+    _warm_parsed(
+        OnDiskCache(tmp_path, first.url),
+        "pkg",
+        [make_wheel("1", tag="cp312-cp312-win_amd64")],
+    )
+    assert choices() == ("first", [], True)
+    assert choices() == ("first", [], False)
+    assert choices(pinned=True) == ("second", [Version("2")], False)
+
+
+def test_prepared_routed_page_keeps_reports_from_skipped_indexes(
+    tmp_path: Path,
+) -> None:
+    first = IndexConfig("first", _PYPI)
+    second = IndexConfig("second", "https://other.example/simple/")
+    raw = json.dumps(
+        {"files": [{"filename": "pkg-3.zip", "url": "https://[bad"}]}
+    ).encode()
+    OnDiskCache(tmp_path, first.url).put_simple("pkg", raw, CachePolicy(0, 0, None))
+    _warm_parsed(OnDiskCache(tmp_path, second.url), "pkg", [make_wheel("2")])
+
+    with _coord(
+        indexes=[first, second],
+        cache_dir=tmp_path,
+        offline=True,
+        cache_file_filters=True,
+    ) as coord:
+        assert [v for v, _ in _file_filter_provider(coord).fetch_versions("pkg")] == [
+            Version("2")
+        ]
+        assert isinstance(coord.index.listing_source("pkg"), ListingSnapshot)
+        assert coord.index.is_unreachable_only_listing("pkg")
+        assert coord.index.zip_sdist_versions("pkg") == {"3"}
 
 
 @pytest.mark.parametrize("speculative", [False, True])

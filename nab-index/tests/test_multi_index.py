@@ -15,6 +15,7 @@ from nab_index.client import SdistFile, WheelFile
 from nab_index.lazy_wheel import RangeMetadataResult, RangeOutcome
 from nab_index.local_index import LocalIndexClient
 from nab_index.multi_index import IndexConfig, MultiIndexClient
+from nab_index.prepared_listing import PreparedListing, PreparedListingCache
 from nab_provider.testing import make_wheel
 
 if TYPE_CHECKING:
@@ -497,6 +498,35 @@ class TestValidation:
                 ["a"],
                 {"foo": "no-such-index"},
             )
+
+
+def test_cached_route_uses_only_its_named_filter_cache(tmp_path: Path) -> None:
+    url = "https://second.example/simple/"
+    cache = OnDiskCache(tmp_path / "second", url)
+    filename = "foo-2-py3-none-any.whl"
+    body = json.dumps({"files": [{"filename": filename, "url": filename}]}).encode()
+    cache.put_simple("foo", body, CachePolicy(0, 0, None, url + "foo/"))
+    filters = PreparedListingCache(cache, 0, lambda _files, _wanted: [])
+    router = MultiIndexClient(
+        {name: _offline_client(tmp_path, name) for name in ("first", "second")},
+        ["first", "second"],
+        {},
+    )
+
+    async def read() -> None:
+        async with router:
+            files = await router.get_files("foo")
+            assert [file.filename for file in files] == [filename]
+            assert router.route_for("foo") == "second"
+            assert (
+                await router.get_files("foo", file_filters={"first": filters}) == files
+            )
+
+            prepared = await router.get_files("foo", file_filters={"second": filters})
+            assert isinstance(prepared, PreparedListing)
+            assert prepared.snapshot.complete() == files
+
+    run(read())
 
 
 def test_zip_only_first_index_owns_package(tmp_path: Path) -> None:

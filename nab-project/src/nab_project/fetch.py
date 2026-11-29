@@ -290,6 +290,11 @@ class WarmSyncStats(Record):
 _QueueItem = fetch_requests.FetchRequest | list[fetch_requests.FetchRequest] | None
 
 
+def _disk_index_cache(cache_dir: Path, index: IndexConfig) -> OnDiskCache:
+    """Use the same listing namespace for an index client and its file filters."""
+    return OnDiskCache(cache_dir, index.url, serialization=index.serialization)
+
+
 def _coordinator_cache(
     indexes: Sequence[IndexConfig],
     *,
@@ -323,9 +328,7 @@ def _coordinator_cache(
         return cache_backend
 
     if cache_dir is not None:
-        return OnDiskCache(
-            cache_dir, indexes[0].url, serialization=indexes[0].serialization
-        )
+        return _disk_index_cache(cache_dir, indexes[0])
 
     return NullCache()
 
@@ -505,7 +508,7 @@ class FetchCoordinator:
 
     def _cache_reads(
         self, cache_backend: CacheBackend | None, *, cache_file_filters: bool
-    ) -> tuple[bool, bool, PreparedListingCache | None]:
+    ) -> tuple[bool, bool, dict[str, PreparedListingCache]]:
         """Select cache reads whose routing matches this coordinator's index."""
         # Inline listing reads require one unrouted remote index.
         sync_listings = (
@@ -520,16 +523,14 @@ class FetchCoordinator:
             and not (cache_backend is not None and self._cache_dir is not None)
         )
 
-        filters = (
-            PreparedListingCache(
-                self._cache, self._prefetch_count, _listing_prefetch_window
-            )
-            if cache_file_filters
-            and sync_listings
-            and cache_backend is None
-            and type(self._cache) is OnDiskCache
-            else None
-        )
+        filters = {}
+        if cache_file_filters and cache_backend is None and self._cache_dir is not None:
+            for cfg in self.indexes:
+                if not is_file_url(cfg.url):
+                    disk = _disk_index_cache(self._cache_dir, cfg)
+                    filters[cfg.name] = PreparedListingCache(
+                        disk, self._prefetch_count, _listing_prefetch_window
+                    )
         return sync_listings, sync_metadata, filters
 
     @property
@@ -559,10 +560,9 @@ class FetchCoordinator:
     def __exit__(self, *args: object) -> None:
         """Shut the fetcher thread down on context exit."""
         self.shutdown()
-        if self._file_filters is not None and (
-            self._thread is None or not self._thread.is_alive()
-        ):
-            self._file_filters.flush()
+        if self._thread is None or not self._thread.is_alive():
+            for filters in self._file_filters.values():
+                filters.flush()
 
     @property
     def parsed_cache_stats(self) -> ParsedCacheStats:
@@ -779,9 +779,10 @@ class FetchCoordinator:
             stats.declined_ineligible += 1
             return None
 
+        filters = self._file_filters.get(self.indexes[0].name)
         parsed = (
-            self._file_filters.read(package, offline=self._offline)
-            if self._file_filters is not None
+            filters.read(package, offline=self._offline)
+            if filters is not None
             else read_fresh_listing(self._cache, package, offline=self._offline)
         )
         if parsed is not None:
@@ -1222,9 +1223,7 @@ class FetchCoordinator:
 
         backend: CacheBackend
         if self._cache_dir is not None:
-            backend = OnDiskCache(
-                self._cache_dir, cfg.url, serialization=cfg.serialization
-            )
+            backend = _disk_index_cache(self._cache_dir, cfg)
         else:
             backend = self._cache
         return CachedAsyncSimpleClient(
@@ -1485,31 +1484,19 @@ class FetchCoordinator:
         client: CachedAsyncSimpleClient | LocalIndexClient | MultiIndexClient,
         req: fetch_requests.Listing,
     ) -> None:
-        if self._file_filters is not None and isinstance(
-            client, CachedAsyncSimpleClient
-        ):
+        if self._file_filters and isinstance(client, MultiIndexClient):
             files = await client.get_files(req.package, file_filters=self._file_filters)
+        elif self._file_filters and isinstance(client, CachedAsyncSimpleClient):
+            filters = self._file_filters.get(self.indexes[0].name)
+            files = await client.get_files(req.package, file_filters=filters)
         else:
             files = await client.get_files(req.package)
 
-        # Record the serving index before store_listing fires the pending
-        # event: a waiter released by the event reads serving_index with no
-        # further synchronisation to apply per-index policy to the listing
-        # filter (mirrors the sdist pyproject store-before-fire ordering).
+        # Publish the serving index before waking a waiter that uses its policy.
         self._record_serving_index(client, req.package)
-        if isinstance(files, PreparedListing):
-            self.index.store_listing(
-                req.package,
-                files.snapshot,
-                all_yanked=files.diagnostics.all_yanked,
-                zip_sdists=files.diagnostics.zip_sdists,
-            )
-            self._run_listing_tail(req.package, files.prefetch)
-            return
-
         self.index.store_listing(
             req.package,
-            files,
+            files.snapshot if isinstance(files, PreparedListing) else files,
             has_yanked_files=bool(getattr(files, "has_yanked_files", False)),
             unreadable_only=client.served_unreadable_only(req.package),
             unreachable_only=client.served_unreachable_only(req.package),
@@ -1517,6 +1504,10 @@ class FetchCoordinator:
             all_yanked=client.served_all_yanked(req.package),
             zip_sdists=client.served_zip_sdists(req.package),
         )
+        if isinstance(files, PreparedListing):
+            self._run_listing_tail(req.package, files.prefetch)
+            return
+
         logger.debug("fetched listing: %s (%d files)", req.package, len(files))
         if self._on_fetch is not None:
             self._on_fetch()
