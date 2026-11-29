@@ -102,7 +102,7 @@ CACHE_VERSION_SIMPLE = "v5"
 CACHE_VERSION_SIMPLE_PARSED = "v2"
 CACHE_VERSION_SIMPLE_NEG = "v1"
 CACHE_VERSION_METADATA = "v2"
-BUILD_METADATA_BUCKET = "build-metadata-v1"
+CACHE_VERSION_BUILD_METADATA = "v1"
 CACHE_VERSION_SDIST = "v3"
 # Retired bucket of JSON sdist records, read when the current bucket misses
 # and rewritten there, since rebuilding one costs an archive download.
@@ -139,7 +139,7 @@ _CHECKED_RECORD_BUCKETS = frozenset(
         f"simple-parsed-{CACHE_VERSION_SIMPLE_PARSED}",
         f"simple-neg-{CACHE_VERSION_SIMPLE_NEG}",
         f"metadata-{CACHE_VERSION_METADATA}",
-        BUILD_METADATA_BUCKET,
+        f"build-metadata-{CACHE_VERSION_BUILD_METADATA}",
         f"sdist-{CACHE_VERSION_SDIST}",
     }
 )
@@ -265,7 +265,7 @@ def _is_entry_bucket(name: str) -> bool:
     """Whether ``name`` is a bucket of records nab writes and parses."""
     return name in (
         dependency_input_cache.BUCKET,
-        BUILD_METADATA_BUCKET,
+        f"build-metadata-{CACHE_VERSION_BUILD_METADATA}",
     ) or name.startswith(ENTRY_BUCKET_PREFIXES)
 
 
@@ -355,7 +355,9 @@ class OnDiskCache:
         )
         self._neg_dir = root / f"simple-neg-{CACHE_VERSION_SIMPLE_NEG}" / simple_index
         self._metadata_dir = root / f"metadata-{CACHE_VERSION_METADATA}" / self._index
-        self._built_metadata_dir = root / BUILD_METADATA_BUCKET / self._index
+        self._built_metadata_dir = (
+            root / f"build-metadata-{CACHE_VERSION_BUILD_METADATA}" / self._index
+        )
         self._sdist_dir = root / f"sdist-{CACHE_VERSION_SDIST}" / self._index
         self._sdist_json_dir = root / f"sdist-{_CACHE_VERSION_SDIST_JSON}" / self._index
         self._store_failed = False
