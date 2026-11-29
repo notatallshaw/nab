@@ -7,7 +7,7 @@ from packaging.ranges import VersionRange
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from nab_provider.ranges import RecordCounter
+from nab_provider._provider.record_counts import RecordCounter
 
 V = Version
 
@@ -325,17 +325,47 @@ def test_record_counter_matches_filtering(version_range: VersionRange) -> None:
         _RECORDS[version]
         for version in version_range.filter(_COUNTED, prereleases=True)
     )
-    assert counter.count(version_range) == expected
+    assert [counter.count(version_range) for _ in range(2)] == [expected, expected]
 
 
 @pytest.mark.parametrize(
     "version_range",
     [
         pytest.param(_spec("===1.0"), id="arbitrary-equality"),
+        pytest.param(~_spec("===1.0"), id="arbitrary-rejection"),
         pytest.param(VersionRange.full(), id="admits-arbitrary-strings"),
     ],
 )
 def test_record_counter_leaves_literal_matching_to_filtering(
     version_range: VersionRange,
 ) -> None:
-    assert RecordCounter(_COUNTED, _RECORDS).count(version_range) is None
+    counter = RecordCounter(_COUNTED, _RECORDS)
+    expected = sum(
+        _RECORDS[version]
+        for version in version_range.filter(_COUNTED, prereleases=True)
+    )
+
+    assert [counter.count(version_range) for _ in range(2)] == [expected, expected]
+
+
+def test_record_counter_respects_subclass_filter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class CustomRange(VersionRange):
+        pass
+
+    allowed = CustomRange.singleton(V("1.0"))
+    monkeypatch.setattr(CustomRange, "filter", lambda *args, **kwargs: iter([V("2.0")]))
+    counter = RecordCounter(_COUNTED, _RECORDS)
+
+    assert counter.count(allowed) == _RECORDS[V("2.0")]
+    assert counter.count(allowed) == _RECORDS[V("2.0")]
+
+
+def test_record_counter_reorders_weights_with_unsorted_keys() -> None:
+    versions = [V("2"), V("1"), V("3")]
+    counts = dict(zip(versions, (7, 2, 11), strict=True))
+    counter = RecordCounter(versions, counts)
+
+    assert counter.count(_spec("<=2")) == 9
+    assert counter.count(_spec(">=2")) == 18
