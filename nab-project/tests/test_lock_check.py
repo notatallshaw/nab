@@ -25,6 +25,7 @@ from nab_project.lock_check import (
     _check_target_slices,
     _current_local_metadata,
     _fork_selections,
+    can_reuse_pylock_document,
     can_reuse_saved_lock,
     check_saved_lock,
 )
@@ -642,11 +643,14 @@ def test_reuse_policy_preserves_the_standard_saved_check(
     current = snapshot_inputs(path, inputs, targets)
 
     assert can_reuse_saved_lock(lock, path, current, inputs, targets)
+    document = toml_io.load_path(lock)
+    assert can_reuse_pylock_document(document, current, inputs)
 
     path.write_text(path.read_text().replace("demo>=1", f"demo{bound}"))
     current = snapshot_inputs(path, inputs, targets)
 
     assert can_reuse_saved_lock(lock, path, current, inputs, targets) is reusable
+    assert not can_reuse_pylock_document(document, current, inputs)
 
 
 @pytest.mark.parametrize(
@@ -700,6 +704,16 @@ def test_reuse_policy_refuses_unqualified_source_contexts(
         )
 
     assert not can_reuse_saved_lock(lock, path, current, inputs, targets)
+    assert not can_reuse_pylock_document(toml_io.load_path(lock), current, inputs)
+
+
+def test_registry_reuse_declines_a_result_with_changed_contents(tmp_path: Path) -> None:
+    lock, path, inputs, targets = _saved(tmp_path)
+    current = snapshot_inputs(path, inputs, targets)
+    document = toml_io.load_path(lock)
+    document["packages"][0]["version"] = "2"
+
+    assert not can_reuse_pylock_document(document, current, inputs)
 
 
 @pytest.mark.parametrize("location", ["path", "url"])

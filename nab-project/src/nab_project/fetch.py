@@ -47,7 +47,13 @@ from urllib.parse import urlsplit
 
 from packaging.utils import canonicalize_name
 
-from nab_index.cache import CacheBackend, NullCache, OfflineError, OnDiskCache
+from nab_index.cache import (
+    CacheBackend,
+    NullCache,
+    OfflineError,
+    OnDiskCache,
+    invalidate_cache_reads,
+)
 from nab_index.cached_client import (
     CachedAsyncSimpleClient,
     ParsedCacheStats,
@@ -603,6 +609,7 @@ class FetchCoordinator:
 
     def _start_worker(self) -> None:
         """Start and await one worker while the caller holds the startup lock."""
+        invalidate_cache_reads()
         self._started = True
         with self._submission_lock:
             # A previous bounded shutdown may have left a finished worker installed.

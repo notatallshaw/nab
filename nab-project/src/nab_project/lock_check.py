@@ -54,7 +54,12 @@ if TYPE_CHECKING:
     from .prepared_input import PreparedProjectInput
     from .resolve import ResolveFork
 
-__all__ = ["LockConsistencyError", "can_reuse_saved_lock", "check_saved_lock"]
+__all__ = [
+    "LockConsistencyError",
+    "can_reuse_pylock_document",
+    "can_reuse_saved_lock",
+    "check_saved_lock",
+]
 
 
 class LockConsistencyError(ValueError):
@@ -560,3 +565,29 @@ def can_reuse_saved_lock(  # noqa: PLR0913 - mirror the saved checker inputs and
         return False
 
     return True
+
+
+def can_reuse_pylock_document(
+    document: Mapping[str, Any],
+    current: Mapping[str, Any],
+    inputs: ResolveInputs,
+) -> bool:
+    """Check a registry-only PEP 751 document against unchanged inputs."""
+    try:
+        if not _reuse_inputs_supported(current, inputs):
+            return False
+
+        record = _record(document)
+        return record["all-inputs-sha256"] == validation_digest(
+            current
+        ) and _reuse_artifacts_supported(Pylock.from_dict(document))
+    except (
+        OSError,
+        ValueError,
+        LookupError,
+        TypeError,
+        RecursionError,
+        PylockSelectError,
+        PylockValidationError,
+    ):
+        return False

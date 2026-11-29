@@ -12,7 +12,8 @@ index. The next `nab lock` can keep 1.0 or pick up 2.0.
   from a supported index, nab leaves it alone. Nab won't see if the index has removed or yanked 1.0
   or changed its metadata. If nab can't reuse the file, it falls back to `prefer-existing`.
 
-Without a usable lockfile, all three policies start from scratch.
+Without a usable lockfile, nab resolves from scratch if it cannot verify a cached registry result.
+Only `reuse` can restore a missing lockfile from the cache.
 
 ## Set the policy
 
@@ -35,6 +36,14 @@ You can change a version bound and still reuse the file. For example, narrowing 
 Nab can reuse locks for projects and scripts whose packages come from HTTP or HTTPS indexes. File
 indexes, local dependencies, workspace members, VCS sources and direct archives all require a new
 resolve.
+
+### Restoring a missing lockfile
+
+For an online registry-only project using `http-backend = "httpx2"`, `reuse` can restore a missing
+`pylock.toml` from the cache. The earlier resolve must have read the records it needed without
+network fetches or builds. Nab checks the project inputs, targets, solver and freshness of the
+registry records before writing the lock with the current timestamp. If a check fails, nab resolves
+again. `nab cache clear all` removes these saved results.
 
 ## Related options
 

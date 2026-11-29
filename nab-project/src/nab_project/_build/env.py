@@ -90,7 +90,7 @@ from packaging.utils import (
 )
 from packaging.version import Version
 
-from nab_index.cache import BuildWheelCache
+from nab_index.cache import BuildWheelCache, invalidate_cache_reads
 from nab_index.client import extract_sdist_archive
 from nab_index.local_index import UnreadableLocalIndexError, read_wheel_metadata
 from nab_index.urllib3_async_transport import Urllib3AsyncTransport
@@ -416,6 +416,7 @@ class NabBuildEnv:
             msg = "NabBuildEnv is already active"
             raise BuildEnvError(msg)
 
+        invalidate_cache_reads()
         self._tmpdir = _build_tempdir("nab-build-env-")
         try:
             with _as_build_env_error("could not populate the build env"):

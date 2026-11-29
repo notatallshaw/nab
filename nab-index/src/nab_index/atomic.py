@@ -24,7 +24,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Iterable
+    from collections.abc import Callable, Generator, Iterable
     from pathlib import Path
 
 
@@ -98,7 +98,9 @@ def create_staging_file(path: Path) -> tuple[int, Path]:
 
 
 @contextmanager
-def _staged(path: Path) -> Generator[int, None, None]:
+def _staged(
+    path: Path, *, before_replace: Callable[[], None] | None = None
+) -> Generator[int, None, None]:
     """Own a staging descriptor beside ``path``; close it before replacement.
 
     Cleanup OSErrors do not replace the original failure.
@@ -127,6 +129,9 @@ def _staged(path: Path) -> Generator[int, None, None]:
                 raise
             mode = default_file_mode()
         tmp_path.chmod(mode)
+
+        if before_replace is not None:
+            before_replace()
 
         # Path.replace would route around os.replace on Python 3.10
         # (pathlib captures it at import time), defeating monkeypatches.
@@ -157,10 +162,12 @@ def atomic_write_chunks(
             os.fsync(f.fileno())
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_text(
+    path: Path, text: str, *, before_replace: Callable[[], None] | None = None
+) -> None:
     """Replace ``path`` with ``text``, encoded as UTF-8."""
     with (
-        _staged(path) as fd,
+        _staged(path, before_replace=before_replace) as fd,
         os.fdopen(fd, "w", encoding="utf-8", closefd=False) as f,
     ):
         f.write(text)

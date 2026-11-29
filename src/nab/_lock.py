@@ -52,9 +52,10 @@ import stat
 import sys
 from collections import deque
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from string import Formatter
-from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, TypeVar
 
 import tomli
 from packaging.utils import InvalidName, canonicalize_name
@@ -125,6 +126,7 @@ from nab_provider.value import Record, replace
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from ._cli.parse import is_option, option_tokens
+from ._registry_lock import RegistryLockReplay
 from ._resolve import (
     _check_targets_or_exit,
     _load_config,
@@ -167,7 +169,7 @@ from .flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runti
     ModeFlag,
     ResolutionFlag,
 )
-from .output import ProgressReporter, printer
+from .output import ProgressReporter, Verbosity, printer
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
@@ -188,23 +190,24 @@ _NATIVE_FORMATS = frozenset(("pdm", "poetry", "uv"))
 _PROJECT_LOCK_FORMATS = _NATIVE_FORMATS | {"pylock"}
 
 TUPLE_TEMPLATE_VARS = ("{python_version}", "{platform_id}", "{selection}")
+_EmitResult = TypeVar("_EmitResult")
 
 
 def _is_stdout(output: Path | None) -> bool:
     return output is not None and str(output) == "-"
 
 
-def _emit_or_exit(emit: Callable[[], None]) -> None:
+def _emit_or_exit(emit: Callable[[], _EmitResult]) -> _EmitResult:
     """Run an emit step, mapping a write nab cannot complete to a clean exit.
 
     A lock is written as strict UTF-8, so text carrying a surrogate from an
     undecodable path or argument fails at the encode, not at the filesystem.
     """
     try:
-        emit()
+        return emit()
     except (OSError, UnicodeEncodeError) as e:
         printer().error(f"cannot write output: {e}")
-        sys.exit(1)
+        raise SystemExit(1) from None
 
 
 def _print_lock(text: str) -> None:
@@ -541,7 +544,7 @@ def _prepare_lock_configuration(
     )
 
 
-def _lock_one(
+def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
     path: Path,
     overrides: Mapping[str, object],
     actions: _LockActions,
@@ -702,6 +705,26 @@ def _lock_one(
     if _reuse_consistent_lock(run, inputs, validation, document_cache):
         return
 
+    replay = None
+    if validation is not None and run.lock_policy is LockPolicy.REUSE:
+        replay = _registry_replay(
+            run,
+            settings,
+            actions,
+            (
+                strategy.value,
+                inputs.decision_order.value,
+                *(t.label for t in validation[1]),
+            ),
+        )
+    if replay is not None and validation is not None:
+        summary = _emit_or_exit(
+            partial(replay.replay, inputs, validation[0], provenance)
+        )
+        if summary is not None:
+            printer().done(f"Wrote {replay.target} ({summary})")
+            return
+
     # A stale lock can be large. Drop the parse before starting a fresh resolve.
     del document_cache
 
@@ -710,16 +733,18 @@ def _lock_one(
     del validation
 
     previous_lock = _existing_lock_preferences(run)
-    lock_input = _resolved_lock_input(
-        run,
-        config,
-        settings,
-        inputs,
-        previous_lock=previous_lock,
-        batch=batch,
-        peers=peers,
-        validation=validation_inputs,
-    )
+    capture = replay.capture() if replay is not None else contextlib.nullcontext()
+    with capture as evidence:
+        lock_input = _resolved_lock_input(
+            run,
+            config,
+            settings,
+            inputs,
+            previous_lock=previous_lock,
+            batch=batch,
+            peers=peers,
+            validation=validation_inputs,
+        )
 
     # uv follows dependency edges, so its writer needs the omitted members' edges.
     if settings.format != "uv":
@@ -734,7 +759,7 @@ def _lock_one(
         exclude=workspace_to_drop,
     )
 
-    _emit_or_exit(
+    emitted = _emit_or_exit(
         lambda: _finish_lock(
             lock_input,
             run,
@@ -742,6 +767,42 @@ def _lock_one(
             previous_lock=previous_lock,
             reproduce=actions.reproduce,
         )
+    )
+    if replay is not None and evidence is not None and emitted is not None:
+        replay.store(evidence, *emitted)
+
+
+def _registry_replay(
+    run: _LockRun,
+    settings: RunSettings,
+    actions: _LockActions,
+    selection: tuple[str, ...],
+) -> RegistryLockReplay | None:
+    """Limit saved-result reuse to ordinary fresh registry project locks."""
+    if (
+        settings.format != "pylock"
+        or settings.http_backend != "httpx2"
+        or not settings.cache
+        or settings.offline
+        or settings.build_requirements
+        or actions.upgrade
+        or actions.reproduce
+        or run.input_format is not InputFormat.PROJECT
+        or run.output is not None
+        or run.project_input is not None
+        or run.groups
+        or run.extras
+        or printer().verbosity is not Verbosity.NORMAL
+    ):
+        return None
+
+    target = _check_target_path(run)
+    if path_state(target) is not PathState.ABSENT:
+        return None
+
+    directory = _resolve_effective_cache_dir(settings.cache_dir, cache=settings.cache)
+    return (
+        None if directory is None else RegistryLockReplay(directory, target, selection)
     )
 
 
@@ -811,7 +872,7 @@ def _finish_lock(
     output_format: str,
     previous_lock: SavedPreferences | None,
     reproduce: bool,
-) -> None:
+) -> tuple[str, str] | None:
     """Compare or write the resolved output using this plan's file and declarations."""
     if run.native_format is not None:
         _emit_project_lock(
@@ -824,7 +885,7 @@ def _finish_lock(
     elif reproduce:
         _check_reproduction(lock_input, run=run)
     else:
-        _emit(
+        return _emit(
             lock_input,
             output_format=output_format,
             output=run.output,
@@ -832,6 +893,7 @@ def _finish_lock(
             build_requirements=run.build_requirements,
             previous_lock=previous_lock,
         )
+    return None
 
 
 def _download_input(url: str, backend: str) -> bytes:
@@ -919,27 +981,27 @@ def _emit(
     script: Path | None = None,
     build_requirements: bool = False,
     previous_lock: SavedPreferences | None = None,
-) -> None:
+) -> tuple[str, str] | None:
     """Write the resolved lock in the requested format."""
     default_output = _default_output_path(
         output_format, build_requirements=build_requirements
     )
     if output_format == "pylock":
-        _emit_pylock(
+        return _emit_pylock(
             lock_input,
             output=output,
             default_output=default_output,
             previous_lock=previous_lock,
         )
-    else:
-        if script is not None:
-            default_output = script.with_name(script.name + ".requirements.txt")
-        _emit_requirements(
-            lock_input,
-            output_format=output_format,
-            output=output,
-            default_output=default_output,
-        )
+    if script is not None:
+        default_output = script.with_name(script.name + ".requirements.txt")
+    _emit_requirements(
+        lock_input,
+        output_format=output_format,
+        output=output,
+        default_output=default_output,
+    )
+    return None
 
 
 def _packages_only(text: str) -> dict[str, Any]:
@@ -1666,11 +1728,11 @@ def _emit_pylock(
     output: Path | None,
     default_output: Path,
     previous_lock: SavedPreferences | None = None,
-) -> None:
+) -> tuple[str, str] | None:
     """Write the PEP 751 lock to a file, or print it."""
     if _is_stdout(output):
         _print_lock(_write_lock_or_exit(lock_input, target=None))
-        return
+        return None
 
     target = output if output is not None else default_output
 
@@ -1682,8 +1744,10 @@ def _emit_pylock(
     )
 
     # The emitter uses the target directory to write relative artifact paths.
-    _write_lock_or_exit(lock_input, target=target)
-    printer().done(f"Wrote {target} ({summarize_lock(lock_input, prior)})")
+    text = _write_lock_or_exit(lock_input, target=target)
+    summary = summarize_lock(lock_input, prior)
+    printer().done(f"Wrote {target} ({summary})")
+    return text, summary
 
 
 def _write_lock_or_exit(lock_input: LockInput, *, target: Path | None) -> str:
