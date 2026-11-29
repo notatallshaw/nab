@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+__lazy_modules__ = ("copy", "packaging.specifiers", "packaging.utils")
+
 import enum
+from copy import copy
 from typing import TYPE_CHECKING
 
-from .value import SlottedValue
+from packaging.specifiers import SpecifierSet
+from packaging.utils import canonicalize_name
+
+from .value import SlottedValue, replace
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
     from pathlib import Path
+
+    from packaging.requirements import Requirement
 
     from .metadata import WheelMetadata
 
@@ -26,6 +35,7 @@ __all__ = [
     "SourceMaterialization",
     "SourceRequest",
     "VcsSource",
+    "workspace_requirement",
 ]
 
 
@@ -142,6 +152,16 @@ class DecisionOrder(enum.Enum):
     """Wait for each listing, so the sort key cannot see arrival order (default)."""
 
 
+def workspace_requirement(req: Requirement, members: frozenset[str]) -> Requirement:
+    """Drop the version bound for a named workspace dependency."""
+    if not req.specifier or canonicalize_name(req.name) not in members:
+        return req
+
+    local = copy(req)
+    local.specifier = SpecifierSet()
+    return local
+
+
 class LocalSource(SlottedValue):
     """A source tree on disk used as the only candidate for a package.
 
@@ -151,15 +171,29 @@ class LocalSource(SlottedValue):
 
     ``path`` is absolute; ``subdirectory`` is a path under it for monorepo
     layouts, and ``editable`` records an editable install in the lockfile.
+
+    For a discovered member, ``workspace_member_path`` retains its path as
+    written in the configuration. ``workspace_version_overrides`` names the
+    other workspace packages whose bounds this member can ignore.
     """
 
-    __slots__ = ("cache_built_metadata", "editable", "name", "path", "subdirectory")
+    __slots__ = (
+        "cache_built_metadata",
+        "editable",
+        "name",
+        "path",
+        "subdirectory",
+        "workspace_member_path",
+        "workspace_version_overrides",
+    )
     __match_args__ = (
         "name",
         "path",
         "editable",
         "subdirectory",
         "cache_built_metadata",
+        "workspace_member_path",
+        "workspace_version_overrides",
     )
 
     def __init__(
@@ -170,6 +204,8 @@ class LocalSource(SlottedValue):
         editable: bool = False,
         subdirectory: str | None = None,
         cache_built_metadata: bool = False,
+        workspace_member_path: str | None = None,
+        workspace_version_overrides: frozenset[str] | None = None,
     ) -> None:
         """Record the tree at ``path`` as the only candidate for ``name``."""
         self.name = name
@@ -177,6 +213,24 @@ class LocalSource(SlottedValue):
         self.editable = editable
         self.subdirectory = subdirectory
         self.cache_built_metadata = cache_built_metadata
+        self.workspace_member_path = workspace_member_path
+        self.workspace_version_overrides = workspace_version_overrides
+
+    def dependency_metadata(
+        self, metadata: WheelMetadata, local_names: Collection[str]
+    ) -> WheelMetadata:
+        """Apply local source substitutions to this member's dependency metadata."""
+        members = self.workspace_version_overrides
+        if members is None:
+            return metadata
+
+        active = members.intersection(local_names)
+        return replace(
+            metadata,
+            requires_dist=[
+                workspace_requirement(req, active) for req in metadata.requires_dist
+            ],
+        )
 
     @property
     def descriptor(self) -> str:

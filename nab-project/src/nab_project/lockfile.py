@@ -740,6 +740,7 @@ class LockInput(Record):
         "base_group",
         "build_group",
         "validation_inputs",
+        "workspace_version_overrides",
         "target_environments",
     )
 
@@ -766,10 +767,13 @@ class LockInput(Record):
 
     validation_inputs: Mapping[str, Any] | None
 
+    workspace_version_overrides: frozenset[str] | None
+
     def __init__(  # noqa: PLR0913 - One argument per record field.
         self,
         *,
         targets: Mapping[str, TargetLock] | FactoryDefault = FACTORY,
+        workspace_version_overrides: frozenset[str] | None = None,
         env_base_names: Mapping[tuple[tuple[str, str], ...], frozenset[str]]
         | FactoryDefault = FACTORY,
         environments: list[Marker] | FactoryDefault = FACTORY,
@@ -799,6 +803,7 @@ class LockInput(Record):
         self.base_group = base_group
         self.build_group = build_group
         self.validation_inputs = validation_inputs
+        self.workspace_version_overrides = workspace_version_overrides
         self.target_environments = target_environments
 
     @property

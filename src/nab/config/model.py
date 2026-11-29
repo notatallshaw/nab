@@ -58,7 +58,7 @@ from nab_project.workspace import (
     WorkspaceConfig,
     discover_workspace_root,
     merge_workspace_local_sources,
-    read_workspace_members,
+    read_workspace_config,
     workspace_local_sources,
 )
 from nab_provider.errors import ConfigError
@@ -204,6 +204,7 @@ class NabProjectConfig(ValueType):
         "package_overrides",
         "index_overrides",
         "workspace_member_names",
+        "workspace_version_overrides",
     )
 
     mode: ResolveMode
@@ -261,6 +262,7 @@ class NabProjectConfig(ValueType):
     # ``local_sources``, which also carries explicit
     # ``[[tool.nab.local-sources]]`` entries.
     workspace_member_names: frozenset[str]
+    workspace_version_overrides: frozenset[str] | None
 
     def __init__(  # noqa: PLR0913 - one keyword per [tool.nab] key
         self,
@@ -297,6 +299,7 @@ class NabProjectConfig(ValueType):
         package_overrides: tuple[PackageOverride, ...] = (),
         index_overrides: Mapping[str, IndexOverride] | FactoryDefault = FACTORY,
         workspace_member_names: frozenset[str] = frozenset(),
+        workspace_version_overrides: frozenset[str] | None = None,
     ) -> None:
         """Record the settings, each defaulting to what a bare project gets."""
         self.mode = mode
@@ -331,6 +334,7 @@ class NabProjectConfig(ValueType):
         self.package_overrides = package_overrides
         self.index_overrides = factory_value(index_overrides, dict)
         self.workspace_member_names = workspace_member_names
+        self.workspace_version_overrides = workspace_version_overrides
 
     def replace(self, **changes: object) -> NabProjectConfig:
         """Return a copy with ``changes`` applied, as ``dataclasses.replace`` would."""
@@ -442,6 +446,10 @@ def read_pyproject_config(
         config = _apply_workspace_discovery(
             path, config, declared_in=effective["workspace"].origin.label
         )
+    if project_input is not None and config.workspace_version_overrides is not None:
+        # Plan preparation already substituted the workspace declarations before
+        # mixing them with independent requirements from named inputs.
+        config = config.replace(workspace_version_overrides=None)
     return config
 
 
@@ -780,31 +788,50 @@ def _apply_workspace_discovery(
     walks up for an ancestor project file that does, so ``nab lock
     <member>`` still resolves against the workspace root.
     """
-    if config.workspace is not None:
-        discovered = workspace_local_sources(
-            config.workspace.members,
-            root_dir=realpath(path.parent),
-            declared_in=declared_in,
-        )
-    else:
+    workspace = config.workspace
+    if workspace is None:
         root_file = discover_workspace_root(path)
         if root_file is None:
             return config
-        discovered = read_workspace_members(root_file)
 
+        workspace = read_workspace_config(root_file)
+        declared_in = str(root_file)
+    else:
+        root_file = path
+    root = realpath(root_file.parent)
+    explicit_names = frozenset(
+        canonicalize_name(src.name) for src in config.local_sources
+    )
+    discovered = workspace_local_sources(
+        workspace.members,
+        root_dir=root,
+        declared_in=declared_in,
+        strict_names=explicit_names,
+    )
     if not discovered:
         return config
 
+    member_names = (
+        frozenset(canonicalize_name(src.name) for src in discovered) - explicit_names
+    )
+    # All discovered sources share the set derived from the member entries.
+    root_overrides: frozenset[str] | None = (
+        discovered[0].workspace_version_overrides or frozenset()
+    )
+    directory = realpath(path.parent)
+    if directory != root and not any(
+        src.path == str(directory) and canonicalize_name(src.name) in member_names
+        for src in discovered
+    ):
+        # A nested nonmember can discover sources but must keep its own bounds.
+        root_overrides = None
+
     merged = merge_workspace_local_sources(config.local_sources, discovered)
     _reject_duplicate_source_names(merged, config.vcs_sources, config.archive_sources)
-    explicit_names = {canonicalize_name(src.name) for src in config.local_sources}
     return config.replace(
         local_sources=merged,
-        workspace_member_names=frozenset(
-            canonicalize_name(src.name)
-            for src in discovered
-            if canonicalize_name(src.name) not in explicit_names
-        ),
+        workspace_member_names=member_names,
+        workspace_version_overrides=root_overrides,
     )
 
 

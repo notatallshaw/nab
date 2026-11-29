@@ -6142,7 +6142,7 @@ class TestWorkspace:
         with pytest.raises(ConfigError, match="workspace has unknown keys"):
             read_pyproject_config(path, discover_workspace=False)
 
-    def test_members_must_be_strings(self, tmp_path: Path) -> None:
+    def test_members_reject_non_string_non_table_entries(self, tmp_path: Path) -> None:
         path = write(tmp_path, "[tool.nab.workspace]\nmembers = [1]\n")
         with pytest.raises(ConfigError, match=r"workspace.members\[0\]"):
             read_pyproject_config(path, discover_workspace=False)
@@ -6170,7 +6170,12 @@ class TestWorkspaceDiscoveryIntegration:
         member = self._ws(tmp_path)
         config = read_pyproject_config(member)
         assert config.local_sources == (
-            LocalSource(name="alpha", path=str(member.parent), editable=True),
+            LocalSource(
+                name="alpha",
+                path=str(member.parent),
+                editable=True,
+                workspace_member_path="pkg",
+            ),
         )
         assert config.build_policy is BuildPolicy.BUILD_LOCAL
 
@@ -6368,7 +6373,12 @@ class TestWorkspaceDiscoveryIntegration:
         config = read_pyproject_config(member)
         assert config.base_group is None
         assert config.local_sources == (
-            LocalSource(name="alpha", path=str(member.parent), editable=True),
+            LocalSource(
+                name="alpha",
+                path=str(member.parent),
+                editable=True,
+                workspace_member_path="pkg",
+            ),
         )
 
     def test_a_member_group_may_take_the_root_base_group_name(
@@ -6476,7 +6486,12 @@ class TestWorkspaceDiscoveryIntegration:
         config = read_pyproject_config(alt)
 
         assert config.local_sources == (
-            LocalSource(name="alpha", path=str(member_dir), editable=True),
+            LocalSource(
+                name="alpha",
+                path=str(member_dir),
+                editable=True,
+                workspace_member_path="pkg",
+            ),
         )
         assert config.workspace_member_names == frozenset({"alpha"})
 
@@ -6500,7 +6515,12 @@ class TestWorkspaceDiscoveryIntegration:
         config = read_pyproject_config(member)
 
         assert config.local_sources == (
-            LocalSource(name="alpha", path=str(member_dir), editable=True),
+            LocalSource(
+                name="alpha",
+                path=str(member_dir),
+                editable=True,
+                workspace_member_path="pkg",
+            ),
         )
         assert config.workspace_member_names == frozenset({"alpha"})
         assert config.build_policy is BuildPolicy.NEVER
@@ -6678,7 +6698,12 @@ class TestProjectNabTomlConfiguresResolve:
         )
         config = read_pyproject_config(path)
         assert config.local_sources == (
-            LocalSource(name="foo", path=str(member_dir), editable=True),
+            LocalSource(
+                name="foo",
+                path=str(member_dir),
+                editable=True,
+                workspace_member_path="libs/foo",
+            ),
         )
         assert config.workspace_member_names == frozenset({"foo"})
         assert config.build_policy is BuildPolicy.NEVER

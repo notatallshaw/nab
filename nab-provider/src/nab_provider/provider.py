@@ -1821,12 +1821,15 @@ class Provider:
         if materialized.commit_sha is not None:
             self.vcs_pins[normalized] = materialized.commit_sha
 
+        metadata = materialized.metadata
+        if isinstance(source, LocalSource):
+            metadata = source.dependency_metadata(metadata, self.local_sources.keys())
         result: list[tuple[Version, DistFile]] = []
         for version, sdist in _sources.seed_synthetic_listing(
             self,
             normalized,
             materialized.path,
-            materialized.metadata,
+            metadata,
             source.descriptor,
         ):
             result.append((version, sdist))

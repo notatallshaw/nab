@@ -33,6 +33,7 @@ from ..pyproject_files import (
     project_name,
     project_optional_dependencies,
 )
+from ..workspace import workspace_document
 from .native import file_digest
 from .native_saved import uv_project_identity, write_native_document
 from .pylock import LockValidationError, finalize_marker, project_packages
@@ -220,7 +221,7 @@ class _PackageGraph:
                 MarkerSet.empty(),
             )
 
-        self.rows = [
+        self.rows: list[dict[str, Any]] = [
             {
                 "name": p.name,
                 "version": str(p.version),
@@ -230,12 +231,32 @@ class _PackageGraph:
         ]
 
         # A name can resolve to a different source or version on each target.
+        self.workspace_editables: dict[str, str] = {}
         self.by_target: dict[tuple[str, str], int] = {}
         self.by_name: dict[str, list[int]] = defaultdict(list)
         for i, package in enumerate(self.packages):
             self.by_name[package.name].append(i)
+            if (
+                lock.workspace_version_overrides
+                and package.name in lock.workspace_version_overrides
+            ):
+                editable = self.rows[i]["source"].get("editable")
+                if editable is not None:
+                    self.workspace_editables[package.name] = editable
             for label in package.labels:
                 self.by_target[label, package.name] = i
+
+    def root_declaration(self, req: Requirement) -> dict[str, Any]:
+        """Record the editable source for a substituted workspace requirement."""
+        data = _requirement(req)
+        name = data["name"]
+        if (
+            name in self.workspace_editables
+            and name not in self.excluded
+            and not (req.url or req.specifier)
+        ):
+            data["editable"] = self.workspace_editables[name]
+        return data
 
     def reference(
         self, index: int, extras: tuple[str, ...], marker: Marker | None
@@ -431,7 +452,7 @@ def _project_root(
 
     # uv uses declared requirements to check freshness and resolved edges to install.
     metadata: dict[str, Any] = {}
-    declarations = [_requirement(req) for req in main]
+    declarations = [graph.root_declaration(req) for req in main]
     optional = project_optional_dependencies(document)
     for extra in graph.lock.extras:
         reqs = expand_extra_requirements(
@@ -439,7 +460,7 @@ def _project_root(
         )
         root.setdefault("optional-dependencies", {})[extra] = graph.root_edges(reqs)
         for req in reqs:
-            value = _requirement(req)
+            value = graph.root_declaration(req)
             marker = intersect_markers(req.marker, Marker(f'extra == "{extra}"'))
             declarations.append({**value, "marker": str(marker)})
 
@@ -451,7 +472,7 @@ def _project_root(
     for group, reqs in _group_inputs(graph.lock, document, main).items():
         root.setdefault("dev-dependencies", {})[group] = graph.root_edges(reqs)
         metadata.setdefault("requires-dev", {})[group] = [
-            _requirement(req) for req in reqs
+            graph.root_declaration(req) for req in reqs
         ]
 
     if metadata:
@@ -514,6 +535,10 @@ def write_uv_lock(
                 {str(graph.target_marker(label)) for label in package.labels}
             )
 
+    original_document = document
+    if graph.workspace_editables and not script:
+        document = workspace_document(document, frozenset(graph.workspace_editables))
+
     # A script has manifest requirements instead of a root distribution.
     main = (
         build_system_requires(document, project_dir / "pyproject.toml")
@@ -530,7 +555,7 @@ def write_uv_lock(
         result,
         drop_workspace_pins(lock_input, excluded_workspace),
         format_name="uv",
-        project_identity=uv_project_identity(document),
+        project_identity=uv_project_identity(original_document),
         output_path=output_path,
         reproduce=reproduce,
     )

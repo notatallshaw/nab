@@ -138,3 +138,31 @@ members = [
 `nab lock /repo/pyproject.toml` resolves the three workspace dependencies against the in-tree
 directories rather than fetching them from PyPI. Transitive dependencies of each member are still
 resolved through the configured indexes.
+
+## Depending on an unreleased workspace member
+
+By default a member's version must satisfy the requirements on it. If its checkout already contains
+a change that will ship in the next release, replace its path string in `members` with a table that
+sets `ignore-version-bounds = true`.
+
+```toml
+[tool.nab.workspace]
+members = [
+    "packages/sql",
+    { path = "packages/google", ignore-version-bounds = true },
+]
+```
+
+This works in `[workspace]` in `nab.toml` too. Nab reads the package name from the member's
+`pyproject.toml`. A path string or a table with the flag omitted or set to `false` keeps strict
+version checks.
+
+Suppose SQL's `google` extra requires `google-provider>=23.1` and `packages/google` still declares
+`23.0`. When locking the workspace or SQL itself, nab can use the editable Google checkout at
+`23.0`. The published requirement stays in SQL's `pyproject.toml`. Extras, environment markers and
+`Requires-Python` still apply.
+
+The flag applies to requirements on that checkout declared by the workspace root or a member,
+including runtime dependencies, extras and dependency groups. Requirements from index packages,
+imported inputs, build requirements and explicit project constraints keep their bounds. An explicit
+local source for the same package takes precedence over the workspace member.

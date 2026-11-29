@@ -12,15 +12,23 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from packaging.requirements import Requirement
 
+from nab_project import toml_io
+from nab_project.inputs import ResolveInputs
+from nab_project.resolve import complete_project_requirements, plan_project_inputs
 from nab_project.workspace import (
     WorkspaceConfig,
     WorkspaceDiscoveryError,
     discover_workspace_root,
     merge_workspace_local_sources,
+    read_workspace_config,
     read_workspace_members,
+    workspace_document,
+    workspace_local_sources,
 )
 from nab_provider.provider import LocalSource
+from nab_provider.target import ResolveTarget
 from nab_provider.value import replace
 
 
@@ -268,8 +276,18 @@ class TestReadWorkspaceMembers:
         )
         sources = read_workspace_members(root)
         assert sources == (
-            LocalSource(name="alpha", path=str(tmp_path / "a"), editable=True),
-            LocalSource(name="beta", path=str(tmp_path / "sub" / "b"), editable=True),
+            LocalSource(
+                name="alpha",
+                path=str(tmp_path / "a"),
+                editable=True,
+                workspace_member_path="a",
+            ),
+            LocalSource(
+                name="beta",
+                path=str(tmp_path / "sub" / "b"),
+                editable=True,
+                workspace_member_path="sub/b",
+            ),
         )
 
     def test_nab_toml_root_members_become_local_sources(self, tmp_path: Path) -> None:
@@ -279,7 +297,12 @@ class TestReadWorkspaceMembers:
             '[project]\nname = "alpha"\nversion = "0"\n',
         )
         assert read_workspace_members(root) == (
-            LocalSource(name="alpha", path=str(tmp_path / "a"), editable=True),
+            LocalSource(
+                name="alpha",
+                path=str(tmp_path / "a"),
+                editable=True,
+                workspace_member_path="a",
+            ),
         )
 
     def test_nab_toml_root_non_list_members_raises(self, tmp_path: Path) -> None:
@@ -319,11 +342,17 @@ class TestReadWorkspaceMembers:
         )
         sources = read_workspace_members(root)
         assert sources == (
-            LocalSource(name="apache-airflow", path=str(tmp_path), editable=True),
+            LocalSource(
+                name="apache-airflow",
+                path=str(tmp_path),
+                editable=True,
+                workspace_member_path=".",
+            ),
             LocalSource(
                 name="apache-airflow-core",
                 path=str(tmp_path / "core"),
                 editable=True,
+                workspace_member_path="core",
             ),
         )
 
@@ -617,14 +646,14 @@ class TestReadWorkspaceMembers:
         with pytest.raises(WorkspaceDiscoveryError, match="must be a table"):
             read_workspace_members(root)
 
-    def test_non_string_entry_raises(self, tmp_path: Path) -> None:
+    def test_non_string_non_table_entry_raises(self, tmp_path: Path) -> None:
         root = _write(
             tmp_path / "pyproject.toml",
             '[project]\nname = "ws"\nversion = "0"\n'
             "[tool.nab.workspace]\n"
             "members = [123]\n",
         )
-        with pytest.raises(WorkspaceDiscoveryError, match="entries must be"):
+        with pytest.raises(WorkspaceDiscoveryError, match=r"members\[0\]"):
             read_workspace_members(root)
 
 
@@ -662,3 +691,139 @@ class TestMergeWorkspaceLocalSources:
         # The explicit entry survives; the canonically-equal discovered
         # entry is shadowed.
         assert out == explicit
+
+
+def test_workspace_runtime_requirements_keep_markers_and_build_bounds(
+    tmp_path: Path,
+) -> None:
+    project = _write(
+        tmp_path / "pyproject.toml",
+        """[project]
+name="sql"
+version="1"
+dependencies=["google>=2; python_version >= '3'", "plain"]
+[project.optional-dependencies]
+integration=["google[api]==2"]
+[dependency-groups]
+base=["google<1"]
+dev=[{include-group="base"}]
+[build-system]
+requires=["google==99"]
+build-backend="unused"
+""",
+    )
+    document = toml_io.load_path(project)
+    inputs = ResolveInputs(
+        local_sources=(LocalSource("google", str(tmp_path / "google"), editable=True),),
+        workspace_version_overrides=frozenset({"google"}),
+    )
+    targets = [ResolveTarget.for_host()]
+
+    forks, _ = plan_project_inputs(
+        project, inputs, targets, groups=("dev",), extras=("integration",)
+    )
+    assert {str(r) for r in forks[0].requirements} == {
+        'google; python_version >= "3"',
+        "plain",
+        "google",
+        "google[api]",
+    }
+    complete = complete_project_requirements(
+        project,
+        document,
+        inputs,
+        targets,
+        groups=("dev",),
+        extras=("integration",),
+        dependencies=True,
+        build_requirements=True,
+    )
+    assert Requirement("google==99") in complete
+    assert Requirement("google[api]") in complete
+    assert document == toml_io.load_path(project)
+
+
+def test_workspace_document_preserves_unselected_inputs() -> None:
+    names = frozenset({"demo"})
+    doc = {
+        "project": {
+            "dependencies": 5,
+            "optional-dependencies": {"unused": ["not valid @@@", "demo>=2"]},
+        },
+        "dependency-groups": {"dev": [{"include-group": "unused"}]},
+    }
+    result = workspace_document(doc, names)
+    assert result["project"]["dependencies"] == 5
+    assert result["project"]["optional-dependencies"]["unused"] == [
+        "not valid @@@",
+        "demo",
+    ]
+    assert result["dependency-groups"] == doc["dependency-groups"]
+    assert workspace_document({"project": {}}, names) == {"project": {}}
+    assert workspace_document({}, names) == {}
+
+
+@pytest.mark.parametrize(
+    ("entry", "field"),
+    [
+        pytest.param(
+            '{path="b", ignore-version-bounds="true"}',
+            "ignore-version-bounds",
+            id="non-bool",
+        ),
+        pytest.param(
+            '{path="b", ignore-version-bound=true}',
+            "ignore-version-bound",
+            id="unknown-key",
+        ),
+        pytest.param("{ignore-version-bounds=true}", "path", id="missing-path"),
+        pytest.param("{path=7}", "path", id="non-string-path"),
+    ],
+)
+def test_inherited_workspace_rejects_invalid_member_options(
+    tmp_path: Path, entry: str, field: str
+) -> None:
+    root = _write(tmp_path / "nab.toml", f'[workspace]\nmembers=["a", {entry}]\n')
+    with pytest.raises(WorkspaceDiscoveryError, match=rf"members\[1\].*{field}"):
+        read_workspace_members(root)
+
+
+def test_inherited_workspace_rejects_a_top_level_version_exception(
+    tmp_path: Path,
+) -> None:
+    root = _write(
+        tmp_path / "nab.toml",
+        '[workspace]\nmembers=["a"]\nignore-version-bounds=["alpha"]\n',
+    )
+    with pytest.raises(WorkspaceDiscoveryError, match="ignore-version-bounds"):
+        read_workspace_members(root)
+
+
+def test_discovered_version_exceptions_follow_the_member_paths(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "a" / "pyproject.toml",
+        '[project]\nname="Alpha_Lib"\nversion="1"\n',
+    )
+    _write(
+        tmp_path / "b" / "pyproject.toml",
+        '[project]\nname="beta"\nversion="1"\n',
+    )
+    root = _write(
+        tmp_path / "nab.toml",
+        '[workspace]\nmembers=[{path="a", ignore-version-bounds=true}, {path="b"}]\n',
+    )
+
+    sources = read_workspace_members(root)
+    assert [source.workspace_version_overrides for source in sources] == [
+        frozenset({"alpha-lib"}),
+        frozenset({"alpha-lib"}),
+    ]
+
+    workspace = read_workspace_config(root)
+    shadowed = workspace_local_sources(
+        workspace.members,
+        root_dir=tmp_path,
+        declared_in=str(root),
+        strict_names=frozenset({"alpha-lib"}),
+    )
+    assert all(source.workspace_version_overrides is None for source in shadowed)

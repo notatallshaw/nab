@@ -31,6 +31,7 @@ __lazy_modules__ = (
     "nab_project.conflicts",
     "nab_project.inputs",
     "nab_project.lockfile",
+    "nab_project.workspace",
     "nab_provider.errors",
     "nab_provider.marker_holds",
     "nab_provider.pep508",
@@ -128,6 +129,7 @@ from .fetch import (
 from .input_source import InputFormat, read_input_document
 from .inputs import ResolveInputs
 from .lockfile import LockInput, TargetLock
+from .workspace import workspace_document
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Mapping, Sequence
@@ -391,6 +393,7 @@ def plan_project_inputs(
     tables = _project_tables(
         path,
         require_static_extras=bool(extras),
+        version_overrides=inputs.local_workspace_versions,
         build_group=inputs.build_group,
         build_requirements=build_requirements,
         input_format=input_format,
@@ -609,6 +612,7 @@ def build_lock_input(
 
     declarations = _declared_environments(declaring, consulted)
     return LockInput(
+        workspace_version_overrides=inputs.local_workspace_versions,
         targets=targets,
         env_base_names=dict(result.env_base_names),
         target_environments=declarations,
@@ -733,6 +737,7 @@ def _project_tables(
     path: Path,
     *,
     require_static_extras: bool,
+    version_overrides: frozenset[str] | None,
     build_group: str | None,
     build_requirements: bool,
     input_format: InputFormat = InputFormat.PROJECT,
@@ -748,6 +753,8 @@ def _project_tables(
     )
     if build_requirements:
         return _tables_for_build_requires(document, path)
+    if version_overrides is not None:
+        document = workspace_document(document, version_overrides)
     return _ProjectTables(
         dependencies=pyproject_files.project_dependencies(document),
         groups=pyproject_files.dependency_groups(document),
@@ -775,6 +782,8 @@ def complete_project_requirements(
     build_requirements: bool,
 ) -> list[Requirement]:
     """Return the unconditional installation roots for one complete environment."""
+    if overrides := inputs.local_workspace_versions:
+        document = workspace_document(document, overrides)
     roots = (
         pyproject_files.project_dependencies(document)
         if dependencies and "project" in document
@@ -838,6 +847,7 @@ def inputs_for_build_requirements(inputs: ResolveInputs) -> ResolveInputs:
         default_groups=(),
         base_group=None,
         build_group=None,
+        workspace_version_overrides=None,
     )
 
 

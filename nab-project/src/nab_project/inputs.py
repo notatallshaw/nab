@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from packaging.utils import canonicalize_name
+
 from nab_provider.policy import (
     BuildPolicy,
     DecisionOrder,
@@ -68,6 +70,7 @@ class ResolveInputs(ValueType):
         "uploaded_prior_to",
         "vcs",
         "vcs_sources",
+        "workspace_version_overrides",
     )
 
     archive_sources: tuple[ArchiveSource, ...]
@@ -95,6 +98,12 @@ class ResolveInputs(ValueType):
     uploaded_prior_to: datetime | None
     vcs: VcsConfig
     vcs_sources: tuple[VcsSource, ...]
+    workspace_version_overrides: frozenset[str] | None
+    """Members whose versions root requirements may ignore.
+
+    An empty set permits workspace exceptions on this root's declarations
+    but has no opted-in members. None keeps the root requirements strict.
+    """
 
     def __init__(  # noqa: PLR0913 - one keyword per setting a resolve reads
         self,
@@ -124,6 +133,7 @@ class ResolveInputs(ValueType):
         uploaded_prior_to: datetime | None = None,
         vcs: VcsConfig = _DEFAULT_VCS,
         vcs_sources: tuple[VcsSource, ...] = (),
+        workspace_version_overrides: frozenset[str] | None = None,
     ) -> None:
         """Record the settings, each defaulting to what a bare project gets."""
         self.archive_sources = archive_sources
@@ -151,6 +161,20 @@ class ResolveInputs(ValueType):
         self.uploaded_prior_to = uploaded_prior_to
         self.vcs = vcs
         self.vcs_sources = vcs_sources
+        self.workspace_version_overrides = workspace_version_overrides
+
+    @property
+    def local_workspace_versions(self) -> frozenset[str] | None:
+        """Only an available local source can replace a published requirement."""
+        if not self.workspace_version_overrides:
+            return None
+
+        return (
+            self.workspace_version_overrides.intersection(
+                canonicalize_name(source.name) for source in self.local_sources
+            )
+            or None
+        )
 
     def replace(self, **changes: object) -> ResolveInputs:
         """Return a copy with ``changes`` applied, as ``dataclasses.replace`` would."""
