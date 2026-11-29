@@ -97,7 +97,12 @@ from .policy import (
     SourceRequest,
     VcsSource,
 )
-from .ranges import VersionRange, narrow_over_listing, require_version_range
+from .ranges import (
+    RecordCounter,
+    VersionRange,
+    narrow_over_listing,
+    require_version_range,
+)
 from .records import DistFile, SdistFile, WheelFile
 from .value import Record, field_names
 from .vcs_admission import (
@@ -1062,6 +1067,7 @@ class Provider:
         self.versions_only_cache: dict[str, list[Version]] = {}
         # Filled beside versions_only_cache: records per version of that view.
         self.version_record_counts: dict[str, dict[Version, int]] = {}
+        self._record_counters: dict[str, tuple[list[Version], RecordCounter]] = {}
         self.version_dists_cache: dict[str, _metadata_resolver.VersionDists] = {}
 
         # Widening state: the ascending versions_only view per normalized
@@ -1738,6 +1744,13 @@ class Provider:
 
         distinct = self.versions_only(normalized, versions)
         counts = self.version_record_counts[normalized]
+        counter = self._record_counters.get(normalized)
+        if counter is None or counter[0] is not distinct:
+            counter = (distinct, RecordCounter(distinct, counts))
+            self._record_counters[normalized] = counter
+        fast = counter[1].count(version_range)
+        if fast is not None:
+            return fast
         return sum(
             counts[version]
             for version in version_range.filter(distinct, prereleases=True)

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import pytest
 from packaging.ranges import VersionRange
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
+
+from nab_provider.ranges import RecordCounter
 
 V = Version
 
@@ -269,3 +272,70 @@ class TestVersionRangeDifference:
 
     def test_sub_not_implemented_for_non_range(self) -> None:
         assert VersionRange.full().__sub__(object()) is NotImplemented  # type: ignore[arg-type]
+
+
+_COUNTED = [
+    V(text)
+    for text in (
+        "0.9",
+        "1.0.dev1",
+        "1.0a1",
+        "1.0rc1",
+        "1.0",
+        "1.0+local",
+        "1.0.post1",
+        "1.1",
+        "2.0.dev0",
+        "2.0",
+        "2.0.post1.dev1",
+    )
+]
+# Distinct powers of two expose a count that starts or stops one version off.
+_RECORDS = {version: 2**index for index, version in enumerate(_COUNTED)}
+
+
+def _spec(text: str) -> VersionRange:
+    return SpecifierSet(text).to_range()
+
+
+@pytest.mark.parametrize(
+    "version_range",
+    [
+        pytest.param(_spec("<1.0"), id="below-a-release"),
+        pytest.param(_spec("<=1.0"), id="through-a-release"),
+        pytest.param(_spec(">1.0"), id="above-a-release"),
+        pytest.param(_spec(">=1.0"), id="from-a-release"),
+        pytest.param(_spec("==1.0"), id="release-with-locals"),
+        pytest.param(_spec("==1.0.*"), id="prefix"),
+        pytest.param(_spec("!=1.0"), id="exclusion"),
+        pytest.param(_spec("~=1.0"), id="compatible-release"),
+        pytest.param(_spec(">=1.0a1,<2.0"), id="pre-release-floor"),
+        pytest.param(_spec(">3"), id="above-every-version"),
+        pytest.param(~VersionRange.empty(), id="every-version"),
+        pytest.param(VersionRange.empty(), id="no-version"),
+        pytest.param(~_spec(">=1.0,<1.1"), id="complement"),
+        pytest.param(_spec("<1.0") | _spec(">=2.0"), id="union"),
+        pytest.param(VersionRange.singleton("1.0+local"), id="local-point"),
+    ],
+)
+def test_record_counter_matches_filtering(version_range: VersionRange) -> None:
+    counter = RecordCounter(_COUNTED, _RECORDS)
+
+    expected = sum(
+        _RECORDS[version]
+        for version in version_range.filter(_COUNTED, prereleases=True)
+    )
+    assert counter.count(version_range) == expected
+
+
+@pytest.mark.parametrize(
+    "version_range",
+    [
+        pytest.param(_spec("===1.0"), id="arbitrary-equality"),
+        pytest.param(VersionRange.full(), id="admits-arbitrary-strings"),
+    ],
+)
+def test_record_counter_leaves_literal_matching_to_filtering(
+    version_range: VersionRange,
+) -> None:
+    assert RecordCounter(_COUNTED, _RECORDS).count(version_range) is None

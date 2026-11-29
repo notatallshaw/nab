@@ -4,19 +4,71 @@ from __future__ import annotations
 
 __lazy_modules__ = ("packaging.specifiers",)
 
+from bisect import bisect_left
+from itertools import accumulate
 from typing import TYPE_CHECKING, NamedTuple
 
 from packaging.ranges import VersionRange
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from packaging.version import Version
 
     from nab_resolver.types import RangeProtocol
 
-__all__ = ["VersionRange"]
+__all__ = ["RecordCounter", "VersionRange"]
+
+
+class RecordCounter:
+    """Count records per version inside a range by bisecting sorted keys.
+
+    ``VersionRange.filter(prereleases=True)`` admits a version exactly when its
+    key falls in ``[lower.filter_key(), upper.filter_key())`` for one interval,
+    so a sorted key list with prefix sums answers a count in O(k log n).
+    """
+
+    __slots__ = ("keys", "prefix")
+
+    def __init__(
+        self, versions: Sequence[Version], counts: Mapping[Version, int]
+    ) -> None:
+        """Sort the versions' keys once and prefix-sum their record counts."""
+        pairs = sorted(
+            ((version._key_cache or version._key), counts[version])  # noqa: SLF001
+            for version in versions
+        )
+        self.keys = [key for key, _ in pairs]
+        self.prefix = [0, *accumulate(count for _, count in pairs)]
+
+    def count(self, version_range: VersionRange) -> int | None:
+        """Return the matching record count, or None when literals decide it."""
+        if (
+            version_range._admit  # noqa: SLF001
+            or version_range._reject  # noqa: SLF001
+            or version_range._arbitrary_active()  # noqa: SLF001
+        ):
+            return None
+        keys = self.keys
+        prefix = self.prefix
+        size = len(keys)
+        total = 0
+        for lower, upper in version_range._bounds:  # noqa: SLF001
+            low = (
+                0
+                if lower.version is None
+                else bisect_left(keys, lower._filter_key or lower.filter_key())  # noqa: SLF001
+            )
+            high = (
+                size
+                if upper.version is None
+                else bisect_left(keys, upper._filter_key or upper.filter_key())  # noqa: SLF001
+            )
+            if high > low:
+                total += prefix[high] - prefix[low]
+        return total
+
 
 # More exclusions make the requirement harder to read than the original range.
 _MAX_EXCLUSIONS = 3
