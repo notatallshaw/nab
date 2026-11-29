@@ -54,6 +54,31 @@ def test_online_import_and_offline_reuse_check_content_and_archive_hashes(
     assert calls == []
 
 
+def test_archived_constraint_includes_are_available_offline(tmp_path: Path) -> None:
+    payload = _archive(
+        {"requirements.txt": b"app\n-c limits.txt", "limits.txt": b"leaf<3"}
+    )
+    source = {
+        "url": "https://example.org/source.tar.gz",
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }
+    selection = {"requirements-files": ["requirements.txt"]}
+    calls: list[str] = []
+
+    def fetch(url: str) -> bytes:
+        calls.append(url)
+        return payload
+
+    online = DependencySourceReader(tmp_path, tmp_path / "cache", fetch)
+    actual = online.declarations(source, selection)
+
+    assert actual.requirements == ("app",)
+    assert actual.constraints == ("leaf<3",)
+    offline = DependencySourceReader(tmp_path, tmp_path / "cache", fetch, offline=True)
+    assert offline.declarations(source, selection) == actual
+    assert calls == [source["url"]]
+
+
 def test_reader_retries_after_an_incomplete_download(tmp_path: Path) -> None:
     payload = _archive({"pyproject.toml": b"[project]"})
     responses = iter((b"", payload))

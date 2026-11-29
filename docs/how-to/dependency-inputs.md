@@ -45,17 +45,17 @@ accepts a source-relative `path` and selects requirements:
 These categories can be combined. A group-only entry needs no `[project]` table and does not read
 runtime or build metadata. A requirements-file input needs no project entry or `pyproject.toml`.
 
-Use `requirements-files` for packages to install and `constraint-files` for version bounds.
-Both accept source-relative paths. Inside either file, `-r` or `--requirement` includes roots and
-`-c` or `--constraint` includes bounds. For example, if `requirements.txt` requests `pytest` and
-includes `-c constraints.txt`, a bound on `pluggy` limits pytest's dependency. A bound on an
-unrelated package adds nothing to the installation.
+Use `requirements-files` for packages to install and `constraint-files` for version bounds. Both
+accept source-relative paths. Inside either file, `-r` or `--requirement` includes roots and `-c` or
+`--constraint` includes bounds. For example, if `requirements.txt` requests `pytest` and includes
+`-c constraints.txt`, a bound on `pluggy` limits pytest's dependency. A bound on an unrelated
+package adds nothing to the installation.
 
-Use `reader.declarations(source, selection)` to read both its `requirements` and `constraints`.
-The roots-only `reader.requirements()` reports an error if it encounters a constraint it cannot
-return. URL fragments such as `#sha256=…` stay part of the requirement. A leading `#` or whitespace
-followed by `#` starts a comment. Other pip options are unsupported. Local direct references need
-an explicit source policy in the consuming project.
+Use `reader.declarations(source, selection)` to read both its `requirements` and `constraints`. The
+roots-only `reader.requirements()` reports an error if it encounters a constraint it cannot return.
+URL fragments such as `#sha256=…` stay part of the requirement. A leading `#` or whitespace followed
+by `#` starts a comment. Other pip options are unsupported. Local direct references need an explicit
+source policy in the consuming project.
 
 A selected dependency list must be static. This also applies when a requirement selects an extra
 from another supplied project. Groups and build requirements can be read independently of dynamic
