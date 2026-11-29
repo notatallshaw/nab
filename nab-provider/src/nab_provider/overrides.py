@@ -60,6 +60,7 @@ class PackageOverride(SlottedValue):
         "dist_trust_unverified_deps",
         "assume_universal_deps",
         "assume_consistent_metadata",
+        "cache_built_metadata",
         "build_policy",
         "allow_zip_sdists",
         "uploaded_prior_to",
@@ -87,6 +88,7 @@ class PackageOverride(SlottedValue):
         dist_trust_unverified_deps: bool | None = None,
         assume_universal_deps: bool | None = None,
         assume_consistent_metadata: bool | None = None,
+        cache_built_metadata: bool | None = None,
         build_policy: BuildPolicy | None = None,
         allow_zip_sdists: bool | None = None,
         uploaded_prior_to: datetime | None = None,
@@ -108,6 +110,7 @@ class PackageOverride(SlottedValue):
         self.dist_trust_unverified_deps = dist_trust_unverified_deps
         self.assume_universal_deps = assume_universal_deps
         self.assume_consistent_metadata = assume_consistent_metadata
+        self.cache_built_metadata = cache_built_metadata
         self.build_policy = build_policy
         self.allow_zip_sdists = allow_zip_sdists
         self.uploaded_prior_to = uploaded_prior_to
@@ -161,12 +164,12 @@ class IndexOverride(SlottedValue):
         "dist_trust_unverified_deps",
         "assume_universal_deps",
         "assume_consistent_metadata",
+        "cache_built_metadata",
         "build_policy",
         "allow_zip_sdists",
         "uploaded_prior_to",
         "uploaded_prior_to_disabled",
         "assume_fresh_seconds",
-        "cache_built_metadata",
     )
 
     def __init__(  # noqa: PLR0913 - one keyword per independently scoped policy
@@ -177,12 +180,12 @@ class IndexOverride(SlottedValue):
         dist_trust_unverified_deps: bool | None = None,
         assume_universal_deps: bool | None = None,
         assume_consistent_metadata: bool | None = None,
+        cache_built_metadata: bool | None = None,
         build_policy: BuildPolicy | None = None,
         allow_zip_sdists: bool | None = None,
         uploaded_prior_to: datetime | None = None,
         uploaded_prior_to_disabled: bool = False,
         assume_fresh_seconds: int | None = None,
-        cache_built_metadata: bool = False,
     ) -> None:
         """Record the policy declared for one index."""
         self.dist_policy = dist_policy
@@ -190,12 +193,12 @@ class IndexOverride(SlottedValue):
         self.dist_trust_unverified_deps = dist_trust_unverified_deps
         self.assume_universal_deps = assume_universal_deps
         self.assume_consistent_metadata = assume_consistent_metadata
+        self.cache_built_metadata = cache_built_metadata
         self.build_policy = build_policy
         self.allow_zip_sdists = allow_zip_sdists
         self.uploaded_prior_to = uploaded_prior_to
         self.uploaded_prior_to_disabled = uploaded_prior_to_disabled
         self.assume_fresh_seconds = assume_fresh_seconds
-        self.cache_built_metadata = cache_built_metadata
 
     def replace(self, **changes: object) -> IndexOverride:
         """Return a copy with ``changes`` applied, as ``dataclasses.replace`` would."""

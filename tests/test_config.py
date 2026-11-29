@@ -4971,16 +4971,6 @@ class TestIndexOverrides:
         cfg = read_pyproject_config(path, discover_workspace=False)
         assert cfg.index_overrides["internal"].cache_built_metadata is enabled
 
-    def test_cache_built_metadata_requires_a_boolean(self, tmp_path: Path) -> None:
-        path = write(
-            tmp_path,
-            self._two_indexes()
-            + '[tool.nab.index.internal]\ncache-built-metadata = "yes"\n',
-        )
-
-        with pytest.raises(ConfigError, match="must be a boolean"):
-            read_pyproject_config(path, discover_workspace=False)
-
     def test_assume_fresh_seconds_zero_rejected(self, tmp_path: Path) -> None:
         path = write(
             tmp_path,
@@ -6913,22 +6903,23 @@ class TestAssumeUniversalDeps:
         assert [entry.assume_universal_deps for entry in overrides] == [True, False]
 
 
-class TestAssumeConsistentMetadata:
-    """The assertion follows the global and scoped configuration rules."""
+@pytest.mark.parametrize("key", ["assume-consistent-metadata", "cache-built-metadata"])
+class TestScopedMetadataBooleans:
+    """The metadata options follow the global and scoped configuration rules."""
 
     @pytest.mark.parametrize("enabled", [True, False])
     def test_global_value_reaches_resolve_inputs(
-        self, tmp_path: Path, enabled: bool
+        self, tmp_path: Path, key: str, enabled: bool
     ) -> None:
         path = write(
             tmp_path,
-            f"[tool.nab]\nassume-consistent-metadata = {str(enabled).lower()}\n",
+            f"[tool.nab]\n{key} = {str(enabled).lower()}\n",
         )
 
         config = read_pyproject_config(path)
 
-        assert config.assume_consistent_metadata is enabled
-        assert config.resolve_inputs().assume_consistent_metadata is enabled
+        assert getattr(config, key.replace("-", "_")) is enabled
+        assert getattr(config.resolve_inputs(), key.replace("-", "_")) is enabled
 
     @pytest.mark.parametrize(
         "surface",
@@ -6940,11 +6931,11 @@ class TestAssumeConsistentMetadata:
     )
     @pytest.mark.parametrize("enabled", [True, False])
     def test_scoped_value_preserves_explicit_false(
-        self, tmp_path: Path, surface: str, enabled: bool
+        self, tmp_path: Path, key: str, surface: str, enabled: bool
     ) -> None:
         path = write(
             tmp_path,
-            surface + f"assume-consistent-metadata = {str(enabled).lower()}\n",
+            surface + f"{key} = {str(enabled).lower()}\n",
         )
 
         config = read_pyproject_config(path)
@@ -6955,8 +6946,8 @@ class TestAssumeConsistentMetadata:
         )
 
         assert len(overrides) == 1
-        assert overrides[0].assume_consistent_metadata is enabled
-        assert config.assume_consistent_metadata is False
+        assert getattr(overrides[0], key.replace("-", "_")) is enabled
+        assert getattr(config, key.replace("-", "_")) is False
 
     @pytest.mark.parametrize(
         "surface",
@@ -6967,36 +6958,36 @@ class TestAssumeConsistentMetadata:
             "[tool.nab.index.pypi]\n",
         ],
     )
-    def test_non_boolean_is_rejected(self, tmp_path: Path, surface: str) -> None:
-        path = write(tmp_path, surface + "assume-consistent-metadata = 1\n")
+    def test_non_boolean_is_rejected(
+        self, tmp_path: Path, key: str, surface: str
+    ) -> None:
+        path = write(tmp_path, surface + f"{key} = 1\n")
 
-        with pytest.raises(ConfigError, match="assume-consistent-metadata.*boolean"):
+        with pytest.raises(ConfigError, match=rf"{key}.*boolean"):
             read_pyproject_config(path)
 
     @pytest.mark.parametrize("right", ["true", "false"])
     def test_overlapping_assertions_are_rejected(
-        self, tmp_path: Path, right: str
+        self, tmp_path: Path, key: str, right: str
     ) -> None:
         path = write(
             tmp_path,
             '[tool.nab.packages."widget < 3"]\n'
-            "assume-consistent-metadata = true\n"
+            f"{key} = true\n"
             '[[tool.nab.package-rules]]\nmatch = ["widget >= 2"]\n'
-            f"assume-consistent-metadata = {right}\n",
+            f"{key} = {right}\n",
         )
 
-        with pytest.raises(
-            ConfigError, match="assume-consistent-metadata.*overlapping versions"
-        ):
+        with pytest.raises(ConfigError, match=rf"{key}.*overlapping versions"):
             read_pyproject_config(path)
 
-    def test_disjoint_assertions_are_preserved(self, tmp_path: Path) -> None:
+    def test_disjoint_assertions_are_preserved(self, tmp_path: Path, key: str) -> None:
         path = write(
             tmp_path,
             '[tool.nab.packages."widget < 2"]\n'
-            "assume-consistent-metadata = true\n"
+            f"{key} = true\n"
             '[[tool.nab.package-rules]]\nmatch = ["widget >= 2"]\n'
-            "assume-consistent-metadata = false\n",
+            f"{key} = false\n",
         )
 
         overrides = read_pyproject_config(path).package_overrides
@@ -7005,7 +6996,7 @@ class TestAssumeConsistentMetadata:
             "widget<2",
             "widget>=2",
         ]
-        assert [entry.assume_consistent_metadata for entry in overrides] == [
+        assert [getattr(entry, key.replace("-", "_")) for entry in overrides] == [
             True,
             False,
         ]

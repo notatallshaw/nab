@@ -34,7 +34,7 @@ def _cache_command() -> None:
 
 
 def _config_command() -> None:
-    """``nab config``: 45 parameters."""
+    """``nab config``: 46 parameters."""
     config_command(
         ConfigWords.action,
         ConfigWords.key,
@@ -51,6 +51,7 @@ def _config_command() -> None:
         project_metadata_policy=ProjectKeys.metadata_policy,
         project_assume_universal_deps=ProjectKeys.assume_universal_deps,
         project_assume_consistent_metadata=ProjectKeys.assume_consistent_metadata,
+        project_cache_built_metadata=ProjectKeys.cache_built_metadata,
         project_allow_zip_sdists=ProjectKeys.allow_zip_sdists,
         project_build_policy=ProjectKeys.build_policy,
         project_build_requires_depth=ProjectKeys.build_requires_depth,
@@ -85,7 +86,7 @@ def _config_command() -> None:
 
 
 def _lock() -> None:
-    """``nab lock``: 49 parameters."""
+    """``nab lock``: 50 parameters."""
     lock(
         ConfigWords.path,
         project_resolution=ProjectKeys.resolution,
@@ -101,6 +102,7 @@ def _lock() -> None:
         project_metadata_policy=ProjectKeys.metadata_policy,
         project_assume_universal_deps=ProjectKeys.assume_universal_deps,
         project_assume_consistent_metadata=ProjectKeys.assume_consistent_metadata,
+        project_cache_built_metadata=ProjectKeys.cache_built_metadata,
         project_allow_zip_sdists=ProjectKeys.allow_zip_sdists,
         project_build_policy=ProjectKeys.build_policy,
         project_build_requires_depth=ProjectKeys.build_requires_depth,
@@ -140,7 +142,7 @@ def _lock() -> None:
 
 
 def _download() -> None:
-    """``nab download``: 40 parameters."""
+    """``nab download``: 41 parameters."""
     download(
         ConfigWords.path,
         project_resolution=ProjectKeys.resolution,
@@ -156,6 +158,7 @@ def _download() -> None:
         project_metadata_policy=ProjectKeys.metadata_policy,
         project_assume_universal_deps=ProjectKeys.assume_universal_deps,
         project_assume_consistent_metadata=ProjectKeys.assume_consistent_metadata,
+        project_cache_built_metadata=ProjectKeys.cache_built_metadata,
         project_allow_zip_sdists=ProjectKeys.allow_zip_sdists,
         project_build_policy=ProjectKeys.build_policy,
         project_build_requires_depth=ProjectKeys.build_requires_depth,

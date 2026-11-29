@@ -230,6 +230,12 @@ class FetchPort(Protocol):
         version: str,
         url: str,
         sdist_hashes: tuple[tuple[str, str], ...],
+        *,
+        cache_built_metadata: bool = False,
     ) -> WheelMetadata:
-        """Return the built metadata, propagating build and integrity errors."""
+        """Return built metadata, propagating build and integrity errors.
+
+        The caller can permit persistent reuse of validated metadata with
+        ``cache_built_metadata``.
+        """
         ...

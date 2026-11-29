@@ -262,6 +262,14 @@ class ProjectKeys(
         docs="reference/distribution-policy.md",
     )
 
+    cache_built_metadata = Tri(
+        key=Layer[bool](
+            rdefault=False, parse=values.parse_bool, render=hooks.render_bool
+        ),
+        help="reuse cached metadata from permitted index source builds",
+        docs="reference/package-policy.md",
+    )
+
     allow_zip_sdists = Tri(
         key=Layer[bool](
             rdefault=False, parse=values.parse_bool, render=hooks.render_bool

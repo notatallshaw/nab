@@ -38,8 +38,8 @@ shutdown a cache entry may need rebuilding or refetching. Lockfile write synchro
 unchanged.
 
 Index response records are keyed per index, so two indexes never share an entry. Enabling
-[`cache-built-metadata`](package-policy.md#index-overrides) also caches the backend's validated PEP
-517 metadata for hashed source archives from that index.
+[`cache-built-metadata`](package-policy.md#cache-built-metadata) also caches the backend's validated
+PEP 517 metadata for eligible hashed source archives.
 
 For the same archive URL, equivalent versions such as `1` and `1.0` share an sdist record. Older
 artifact records are reused when the requested version text matches their stored key, then made

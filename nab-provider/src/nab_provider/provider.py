@@ -672,6 +672,12 @@ def _assume_consistent_metadata_value(
     return _unset_if_none(override.assume_consistent_metadata)
 
 
+def _cache_built_metadata_value(
+    override: PackageOverride | IndexOverride,
+) -> bool | _Unset:
+    return _unset_if_none(override.cache_built_metadata)
+
+
 # What each field a remedy can name is read with, so the layer lookup and
 # the effective value read the same surfaces the same way.
 _SOURCE_VALUES: dict[str, Callable[[PackageOverride | IndexOverride], object]] = {
@@ -830,6 +836,7 @@ class Provider:
         trust_unverified_sdist_deps: bool = False,
         assume_universal_deps: bool = False,
         assume_consistent_metadata: bool = False,
+        cache_built_metadata: bool = False,
         allow_zip_sdists: bool = False,
         decision_order: DecisionOrder = DecisionOrder.STABLE,
         release_refused_wheels: bool = False,
@@ -877,6 +884,7 @@ class Provider:
         self.trust_unverified_sdist_deps = trust_unverified_sdist_deps
         self.assume_universal_deps = assume_universal_deps
         self.assume_consistent_metadata = assume_consistent_metadata
+        self.cache_built_metadata = cache_built_metadata
 
         # Keep listing-context tracking off the default path.
         consistency_declared = (
@@ -1482,6 +1490,19 @@ class Provider:
             field="assume-consistent-metadata",
             value=_assume_consistent_metadata_value,
             default=self.assume_consistent_metadata,
+        )
+
+    def effective_cache_built_metadata(
+        self, canonical_name: str, version: Version, index_name: str | None
+    ) -> bool:
+        """Whether a permitted build may reuse cached metadata for this release."""
+        return self._effective_field(
+            canonical_name,
+            version,
+            index_name,
+            field="cache-built-metadata",
+            value=_cache_built_metadata_value,
+            default=self.cache_built_metadata,
         )
 
     def effective_dependencies(

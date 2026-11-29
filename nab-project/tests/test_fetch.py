@@ -1594,17 +1594,20 @@ class TestFetchCoordinator:
         respx.get(url).mock(
             return_value=httpx.Response(200, content=b"previous archive")
         )
-        cfg = ResolveInputs(
-            index_overrides={"pypi": IndexOverride(cache_built_metadata=True)}
-        )
 
-        with _coord(cache_dir=tmp_path, build_config=cfg) as coord:
+        with _coord(cache_dir=tmp_path, build_config=ResolveInputs()) as coord:
             coord.index.store_listing_index("pkg", "pypi")
             coord.request_sdist_archive("pkg", "1.0", url).wait()
             new_digest = hashlib.sha256(b"updated archive").hexdigest()
 
             with pytest.raises(SdistHashMismatchError):
-                coord.build_sdist_metadata("pkg", "1.0", url, (("sha256", new_digest),))
+                coord.build_sdist_metadata(
+                    "pkg",
+                    "1.0",
+                    url,
+                    (("sha256", new_digest),),
+                    cache_built_metadata=True,
+                )
 
     @respx.mock
     def test_request_sdist_archive_deduplicates(self) -> None:

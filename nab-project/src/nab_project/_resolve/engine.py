@@ -982,6 +982,7 @@ def _make_target_provider(
         trust_unverified_sdist_deps=inputs.trust_unverified_sdist_deps,
         assume_universal_deps=inputs.assume_universal_deps,
         assume_consistent_metadata=inputs.assume_consistent_metadata,
+        cache_built_metadata=inputs.cache_built_metadata,
         vcs_config=inputs.vcs,
         local_sources=list(inputs.local_sources) or None,
         vcs_sources=list(inputs.vcs_sources) or None,

@@ -117,6 +117,7 @@ if TYPE_CHECKING:
         metadata_policy: MetadataPolicy
         assume_universal_deps: bool
         assume_consistent_metadata: bool
+        cache_built_metadata: bool
         allow_zip_sdists: bool
         build_policy: BuildPolicy
         uploaded_prior_to: datetime
@@ -915,6 +916,7 @@ _PACKAGE_OVERRIDE_BODY_KEYS = frozenset(
         "metadata-policy",
         "assume-universal-deps",
         "assume-consistent-metadata",
+        "cache-built-metadata",
         "allow-zip-sdists",
         "build-policy",
         "uploaded-prior-to",
@@ -933,11 +935,11 @@ _INDEX_OVERRIDE_KEYS = frozenset(
         "metadata-policy",
         "assume-universal-deps",
         "assume-consistent-metadata",
+        "cache-built-metadata",
         "allow-zip-sdists",
         "build-policy",
         "uploaded-prior-to",
         "assume-fresh-seconds",
-        "cache-built-metadata",
     }
 )
 # Override-body keys not supported yet; rejected so nothing inert ships.
@@ -955,6 +957,7 @@ _PACKAGE_POLICY_FIELDS = (
     ("dist-policy.trust-unverified-deps", "dist_trust_unverified_deps"),
     ("assume-universal-deps", "assume_universal_deps"),
     ("assume-consistent-metadata", "assume_consistent_metadata"),
+    ("cache-built-metadata", "cache_built_metadata"),
     ("allow-zip-sdists", "allow_zip_sdists"),
     ("build-policy", "build_policy"),
     ("uploaded-prior-to", "uploaded_prior_to"),
@@ -1290,38 +1293,21 @@ def _parse_index_override_body(
         body.get("assume-fresh-seconds"), where
     )
 
-    if (
-        not policy
-        and assume_fresh_seconds is None
-        and "cache-built-metadata" not in body
-    ):
+    if not policy and assume_fresh_seconds is None:
         msg = (
             f"{where} sets no policy; an entry must set at least one of"
             f" {sorted(_INDEX_OVERRIDE_KEYS)!r}"
         )
         raise SourceConfigError(msg)
 
-    return IndexOverride(
-        assume_fresh_seconds=assume_fresh_seconds,
-        cache_built_metadata=_parse_bool(
-            f"{where}.cache-built-metadata",
-            body.get("cache-built-metadata"),
-            default=False,
-        ),
-        **policy,
-    )
+    return IndexOverride(assume_fresh_seconds=assume_fresh_seconds, **policy)
 
 
 def _parse_override_policy(
     body: Mapping[str, object], where: str, *, anchor: datetime
 ) -> _OverridePolicy:
     """Read the shared policy fields, retaining explicit false values."""
-    policy: _OverridePolicy = {}
-    dist, trust = _parse_override_dist(body.get("dist-policy"), where)
-    if dist is not None:
-        policy["dist_policy"] = dist
-    if trust is not None:
-        policy["dist_trust_unverified_deps"] = trust
+    policy = _parse_override_dist(body.get("dist-policy"), where)
     if "metadata-policy" in body:
         policy["metadata_policy"] = parse_metadata_policy(
             body["metadata-policy"], f"{where}.metadata-policy"
@@ -1338,6 +1324,10 @@ def _parse_override_policy(
             f"{where}.assume-consistent-metadata",
             body["assume-consistent-metadata"],
             default=False,
+        )
+    if "cache-built-metadata" in body:
+        policy["cache_built_metadata"] = _parse_bool(
+            f"{where}.cache-built-metadata", body["cache-built-metadata"], default=False
         )
     if "allow-zip-sdists" in body:
         policy["allow_zip_sdists"] = _parse_bool(
@@ -1376,21 +1366,16 @@ def _parse_match(value: object, where: str) -> tuple[Requirement, ...]:
     return tuple(_requirement_from_selector(raw, f"{where}.match") for raw in names)
 
 
-def _parse_override_dist(
-    value: object, where: str
-) -> tuple[DistPolicy | None, bool | None]:
+def _parse_override_dist(value: object, where: str) -> _OverridePolicy:
     """Parse the ``dist-policy`` body: an enum string or a policy table.
 
     The table form ``{ policy = ..., trust-unverified-deps = bool }``
     folds the sdist-trust flag into the dist body.
     """
     if value is None:
-        return (None, None)
+        return {}
     if isinstance(value, str):
-        return (
-            _parse_dist_policy_value(value, f"{where}.dist-policy"),
-            None,
-        )
+        return {"dist_policy": _parse_dist_policy_value(value, f"{where}.dist-policy")}
     if not isinstance(value, dict):
         msg = (
             f"{where}.dist-policy must be a policy string or a table"
@@ -1408,11 +1393,15 @@ def _parse_override_dist(
         msg = f"{where}.dist-policy table must set 'policy'"
         raise SourceConfigError(msg)
     policy = _parse_dist_policy_value(value["policy"], f"{where}.dist-policy.policy")
+    result: _OverridePolicy = {"dist_policy": policy}
     trust = value.get("trust-unverified-deps")
-    if trust is not None and not isinstance(trust, bool):
-        msg = f"{where}.dist-policy.trust-unverified-deps must be a boolean"
-        raise SourceConfigError(msg)
-    return (policy, trust)
+    if trust is not None:
+        if not isinstance(trust, bool):
+            msg = f"{where}.dist-policy.trust-unverified-deps must be a boolean"
+            raise SourceConfigError(msg)
+
+        result["dist_trust_unverified_deps"] = trust
+    return result
 
 
 def _parse_override_cutoff(value: object, where: str, *, anchor: datetime) -> datetime:

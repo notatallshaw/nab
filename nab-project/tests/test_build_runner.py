@@ -28,7 +28,7 @@ from functools import partial
 from importlib.util import cache_from_source, module_from_spec, spec_from_file_location
 from pathlib import Path
 from typing import Any, NoReturn
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import build
 import httpx
@@ -367,15 +367,14 @@ def _make_buildable_sdist(
 def _build_remote_python_requirement(
     cache_dir: Path, url: str, digest: str, *, enabled: bool = True, name: str = "demo"
 ) -> str:
-    config = ResolveInputs(
-        index_overrides={"pypi": IndexOverride(cache_built_metadata=enabled)}
-    )
     hashes = (("sha256", digest),) if digest else ()
     with FetchCoordinator(
-        HttpxAsyncTransport(), cache_dir=cache_dir, build_config=config
+        HttpxAsyncTransport(), cache_dir=cache_dir, build_config=ResolveInputs()
     ) as coordinator:
         coordinator.index.store_listing_index(name, "pypi")
-        result = coordinator.build_sdist_metadata(name, "1.0", url, hashes)
+        result = coordinator.build_sdist_metadata(
+            name, "1.0", url, hashes, cache_built_metadata=enabled
+        )
     return str(result.requires_python)
 
 
@@ -434,6 +433,90 @@ def test_metadata_is_rebuilt_without_a_matching_cache_identity(
         )
 
     assert source.call_count == 2
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("cache_default", "package_rule", "index_rule", "builds"),
+    [
+        pytest.param(True, None, None, 1, id="project-default"),
+        pytest.param(
+            False, None, IndexOverride(cache_built_metadata=True), 1, id="index-opt-in"
+        ),
+        pytest.param(
+            False,
+            pkg_override("demo<2", cache_built_metadata=True),
+            None,
+            1,
+            id="matching-rule",
+        ),
+        pytest.param(
+            False,
+            pkg_override("demo>=2", cache_built_metadata=True),
+            None,
+            2,
+            id="outside-rule",
+        ),
+        pytest.param(
+            True,
+            pkg_override("demo<2", cache_built_metadata=False),
+            None,
+            2,
+            id="package-opt-out",
+        ),
+        pytest.param(
+            True, None, IndexOverride(cache_built_metadata=False), 2, id="index-opt-out"
+        ),
+    ],
+)
+def test_cached_build_metadata_in_a_resolve(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    cache_default: bool,
+    package_rule: PackageOverride | None,
+    index_rule: IndexOverride | None,
+    builds: int,
+) -> None:
+    archive = tmp_path / "demo-1.0.tar.gz"
+    _make_buildable_sdist(archive, "demo", "1.0", requires_python=">=3.10")
+    data = archive.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    url = f"https://files.example.com/{archive.name}"
+    respx.get("https://pypi.org/simple/demo/").mock(
+        return_value=httpx.Response(
+            200,
+            headers={"content-type": "text/html"},
+            text=f'<a href="{url}#sha256={digest}">{archive.name}</a>',
+        ),
+    )
+    respx.get(url).mock(return_value=httpx.Response(200, content=data))
+    backend = Mock(wraps=extract_metadata)
+    monkeypatch.setattr("nab_project.build_backend.extract_metadata", backend)
+    project = tmp_path / "pyproject.toml"
+    project.write_text(
+        '[project]\nname = "consumer"\nversion = "1"\ndependencies = ["demo"]\n',
+        encoding="utf-8",
+    )
+    inputs = ResolveInputs(
+        build_policy=BuildPolicy.BUILD_REMOTE,
+        cache_built_metadata=cache_default,
+        package_overrides=(package_rule,) if package_rule is not None else (),
+        index_overrides={"pypi": index_rule} if index_rule is not None else {},
+    )
+
+    for _ in range(2):
+        result = resolve_for_targets(
+            project,
+            HttpxAsyncTransport(),
+            targets=(ResolveTarget.for_host(),),
+            inputs=inputs,
+            cache_dir=tmp_path / "cache",
+        )
+        result.raise_for_failure()
+        assert result.target_results[0].pins == {"demo": Version("1.0")}
+
+    assert backend.call_count == builds
 
 
 def _make_local_index(

@@ -985,6 +985,8 @@ class FetchCoordinator:
         version: str,
         url: str,
         sdist_hashes: tuple[tuple[str, str], ...],
+        *,
+        cache_built_metadata: bool = False,
     ) -> WheelMetadata:  # pragma: no cover (tar data filter)
         """Return the metadata produced by building the sdist at ``url``.
 
@@ -994,16 +996,14 @@ class FetchCoordinator:
         """
         self._check_alive()
         cache = None
-        if self._build_config is not None and self._cache_dir is not None:
+        if (
+            cache_built_metadata
+            and self._build_config is not None
+            and self._cache_dir is not None
+        ):
             serving_index = self.index.get_listing_index(package)
             for cfg in self.indexes:
-                override = self._build_config.index_overrides.get(cfg.name)
-                if (
-                    cfg.name == serving_index
-                    and not is_file_url(cfg.url)
-                    and override
-                    and override.cache_built_metadata
-                ):
+                if cfg.name == serving_index and not is_file_url(cfg.url):
                     cache = OnDiskCache(self._cache_dir, cfg.url)
                     break
 

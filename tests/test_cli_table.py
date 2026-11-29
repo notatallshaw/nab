@@ -58,6 +58,7 @@ _PAGES = (
     ("metadata-policy", "reference/distribution-policy.md"),
     ("assume-universal-deps", "reference/build-policy.md"),
     ("assume-consistent-metadata", "reference/distribution-policy.md"),
+    ("cache-built-metadata", "reference/package-policy.md"),
     ("allow-zip-sdists", "reference/distribution-policy.md"),
     ("build-policy", "reference/build-policy.md"),
     ("build-requires-depth", "reference/build-policy.md"),
@@ -196,13 +197,13 @@ class TestTheDeclaredTable:
         command = [row for row in ALL if row.commands and not row.is_global]
         file_only = [row for row in ALL if not row.commands]
 
-        assert (len(root), len(command), len(file_only)) == (7, 57, 15)
-        assert len(root) + len(command) + len(file_only) == len(ALL) == 79
+        assert (len(root), len(command), len(file_only)) == (7, 58, 15)
+        assert len(root) + len(command) + len(file_only) == len(ALL) == 80
 
         keyed = [row for row in ALL if row.key]
 
-        assert len(keyed) == 46
-        assert sum(1 for row in keyed if row.cli_flag) == 31
+        assert len(keyed) == 47
+        assert sum(1 for row in keyed if row.cli_flag) == 32
         assert sum(1 for row in keyed if not row.commands) == 15
 
     def test_the_sub_rows_spell_the_two_tables(self) -> None:
@@ -230,7 +231,7 @@ class TestTheDeclaredTable:
     def test_the_layered_rows_split_by_scope_as_the_registry_does(self) -> None:
         keyed = [row for row in ALL if row.key]
 
-        assert sum(row.scope is Scope.PROJECT for row in keyed) == 31
+        assert sum(row.scope is Scope.PROJECT for row in keyed) == 32
         assert sum(row.scope is Scope.USER for row in keyed) == 15
 
     def test_the_environment_names_are_the_user_keys(self) -> None:
@@ -314,7 +315,7 @@ class TestTheDeclaredTable:
         """
         negatable = [row for row in ALL if row.kind in _BOOL_KINDS]
 
-        assert len(negatable) == 17
+        assert len(negatable) == 18
 
         for row in negatable:
             assert row.negatable is not row.name.startswith("no-"), row.name
