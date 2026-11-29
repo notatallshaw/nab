@@ -23,7 +23,7 @@ from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import IndexPin, build_pylock
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
 from nab_provider import yanked_resolution
-from nab_provider.errors import MissingExtraError
+from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
 from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.overrides import PackageOverride
 from nab_provider.policy import BuildPolicy, DistPolicy, ExtrasMode, MetadataPolicy
@@ -421,6 +421,51 @@ def test_unpinned_yank_keeps_the_requested_extra_error() -> None:
 
     with pytest.raises(MissingExtraError, match="does not provide extra 'absent'"):
         run_graph(releases, ["gate", "library[absent]"])
+
+
+def test_withdrawn_alternative_can_wait_for_a_propagated_range() -> None:
+    port = make_release_coordinator(
+        [
+            ("adapter", "3", False, ["shared<2"]),
+            ("adapter", "2", False, ["shared<2"]),
+            ("adapter", "1", True, []),
+            ("shared", "2", False, []),
+            ("shared", "1", False, []),
+        ]
+    )
+    provider = Provider(port, defer_yanked=True)
+    provider.receive_partial_solution_hint(
+        {"shared": Requirement("shared>=2").specifier.to_range()},
+        {"parent": Version("1")},
+    )
+
+    selected = provider.choose_version("adapter", VersionRange.full())
+
+    assert selected == Version("3")
+    assert provider.get_dependencies("adapter", selected) == {
+        "shared": Requirement("shared<2").specifier.to_range()
+    }
+    assert not provider.consume_pending_clauses()
+    assert not _requested_metadata(port, "adapter", "1")
+
+
+def test_withdrawn_alternative_still_needs_admission_after_a_decision() -> None:
+    port = make_release_coordinator(
+        [
+            ("adapter", "2", False, ["shared<2"]),
+            ("adapter", "1", True, []),
+            ("shared", "2", False, []),
+        ]
+    )
+    provider = Provider(port, defer_yanked=True)
+    provider.receive_partial_solution_hint({}, {"shared": Version("2")})
+
+    with pytest.raises(YankAdmissionRequiredError) as raised:
+        provider.choose_version("adapter", VersionRange.full())
+
+    assert raised.value.package == "adapter"
+    assert raised.value.version == Version("1")
+    assert not _requested_metadata(port, "adapter", "1")
 
 
 def test_live_file_at_a_mixed_release_keeps_its_normal_preference() -> None:

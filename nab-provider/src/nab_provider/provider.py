@@ -2209,14 +2209,27 @@ class Provider:
         self.stats.look_ahead_rejections += 1
         broad_rejections += 1
 
-        found = self._scan_candidates_pipelined(
-            normalized,
-            rest,
-            wheel_by_version,
-            broad_rejections,
-            version_range,
-            first_candidate=first,
-        )
+        try:
+            found = self._scan_candidates_pipelined(
+                normalized,
+                rest,
+                wheel_by_version,
+                broad_rejections,
+                version_range,
+                first_candidate=first,
+            )
+        except YankAdmissionRequiredError as exc:
+            if (
+                exc.package != normalized
+                or self._probing_satisfiable
+                or not self._discard_shared_range_block()
+            ):
+                raise
+
+            # Let the solver see the live candidate's real dependency before
+            # starting an admission search for a less preferred release.
+            found = first
+
         if found is not None:
             self._flush_selection_blocks(normalized)
             return found
@@ -2322,6 +2335,22 @@ class Provider:
             if self._try_abort_lookahead(normalized):
                 return first_candidate, broad_rejections
         return None, broad_rejections
+
+    def _discard_shared_range_block(self) -> bool:
+        """Whether the first live candidate can expose the sole propagated blocker."""
+        if (
+            len(self.pending_range_blocks) != 1
+            or self.pending_blocks
+            or self.pending_root_blocks
+            or self.pending_metadata_blocks
+            or self.pending_self_blocks
+        ):
+            return False
+
+        # Each rejected candidate recorded a blocker, including the first.
+        key, _ = self.pending_range_blocks.popitem()
+        del self.pending_range_dep_ranges[key]
+        return True
 
     def _try_abort_lookahead(self, normalized: str) -> bool:
         """Run the monolithic-rejection abort. Return True when it fires.
