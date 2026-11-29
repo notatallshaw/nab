@@ -3224,6 +3224,39 @@ class TestMicroBoundaryNarrowing:
     def _pins_by_label(result: ResolveResult) -> dict[str, set[str]]:
         return {tr.target.label: set(tr.pins) for tr in result.target_results}
 
+    @pytest.mark.parametrize("requirement", ["foo", "foo[dev]"])
+    def test_optional_dependency_splits_only_when_extras_are_requested(
+        self, requirement: str
+    ) -> None:
+        coordinator = self._coordinator(
+            {
+                "1.0": self._meta(
+                    "foo",
+                    "1.0",
+                    'mid ; python_full_version >= "3.10.4" and extra == "dev"',
+                )
+                + "Provides-Extra: dev\n",
+                "2.0": self._meta("mid", "2.0"),
+            }
+        )
+        targets = Matrix(
+            python="==3.10", platforms=(PlatformSpec("linux_x86_64"),)
+        ).expand()
+
+        result = resolve_with_coordinator(
+            coordinator, targets, _reqs(requirement), inputs=_no_build()
+        )
+
+        assert result.success
+        selections = [
+            (tr.target.python_full_version, set(tr.pins))
+            for tr in result.target_results
+        ]
+        if requirement == "foo":
+            assert selections == [("3.10.0", {"foo"})]
+        else:
+            assert selections == [("3.10.0", {"foo"}), ("3.10.4", {"foo", "mid"})]
+
     def test_only_split_targets_are_re_resolved(self) -> None:
         """An unsplit minor keeps its first-pass result; only the split one
         is resolved again, so the whole matrix is not re-run."""

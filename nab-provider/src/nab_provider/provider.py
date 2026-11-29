@@ -3386,7 +3386,7 @@ class Provider:
             return self.deps_cache[cache_key]
 
         try:
-            _metadata_resolver.check_sibling_metadata_divergence(
+            compared = _metadata_resolver.check_sibling_metadata_divergence(
                 self, versions, package, version
             )
         except Exception:
@@ -3396,6 +3396,14 @@ class Provider:
             del self.deferred_url_extras[cache_key]
             del self.metadata_cache[cache_key]
             raise
+        if compared:
+            # Tied wheels must agree on the dependencies of all their extras.
+            self.consulted_markers.update(
+                req.marker
+                for req in self.metadata_cache[cache_key].requires_dist
+                if req.marker is not None
+            )
+
         return self.deps_cache[cache_key]
 
     def _parse_and_cache_metadata_guarded(

@@ -13,7 +13,7 @@ from types import ModuleType
 
 import pytest
 
-from nab_markersets import errors, markersets
+from nab_markersets import errors, marker_syntax, markersets
 
 from ._markdown import fenced_blocks
 
@@ -58,6 +58,7 @@ def test_the_docs_print_what_they_document() -> None:
 @pytest.mark.parametrize(
     ("module", "names"),
     [
+        (marker_syntax, {"requires_named_extra"}),
         (errors, {"IntractableMarkerSet", "UnserializableMarkerSet"}),
         (
             markersets,

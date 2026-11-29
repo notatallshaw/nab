@@ -9,6 +9,7 @@ from packaging.markers import InvalidMarker, Marker, UndefinedComparison
 
 from nab_markersets import _markersets
 from nab_markersets.errors import IntractableMarkerSet
+from nab_markersets.marker_syntax import requires_named_extra
 from nab_markersets.markersets import MarkerSet, variable_names
 
 
@@ -157,3 +158,29 @@ def test_joint_constructor_translates_parser_stack_refusal(
 def test_joint_constructor_rejects_invalid_input(source: str | int) -> None:
     with pytest.raises((InvalidMarker, TypeError)):
         MarkerSet.from_marker_with_variables(source)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("source", "required"),
+    [
+        ('extra == "dev"', True),
+        ('"dev" == extra and python_full_version >= "3.12"', True),
+        ('(extra == "a" or extra == "b") and sys_platform == "win32"', True),
+        ('extra == "dev" or python_full_version >= "3.12"', False),
+        ('extra == ""', False),
+        ('extra in "dev"', False),
+        ('os_name == "extra"', False),
+        ('sys_platform == "win32" or extra == "dev"', False),
+        ("""os_name == 'example" and extra == "dev'""", False),
+        ("extra == os_name", False),
+    ],
+)
+def test_requires_named_extra(source: str, required: bool) -> None:
+    assert requires_named_extra(Marker(source)) is required
+
+
+def test_requires_named_extra_keeps_custom_evaluators() -> None:
+    class CustomMarker(Marker):
+        pass
+
+    assert not requires_named_extra(CustomMarker('extra == "dev"'))

@@ -19,6 +19,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 import respx
+from packaging.markers import Marker
 from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
@@ -5583,6 +5584,22 @@ class TestSiblingMetadataDivergence:
         deps = provider.get_dependencies("pkg", self._V)
         assert "alpha" in deps
         assert "common" in deps
+
+    def test_tie_comparison_observes_optional_patch_boundaries(self) -> None:
+        marker = Marker('extra == "dev" and python_full_version >= "3.11.4"')
+        first, second = _sib_wheel("py2.py3-none-any"), _sib_wheel("py3-none-any")
+        coordinator = make_coordinator([first, second], package="pkg")
+        for wheel in (first, second):
+            coordinator.index.store_metadata(
+                "pkg",
+                "1.0",
+                _sib_meta(f"alpha; {marker}", provides_extra=("dev",)),
+                metadata_url=wheel.metadata_url,
+            )
+        provider = Provider(coordinator, target=_LINUX311)
+
+        assert provider.get_dependencies("pkg", self._V) == {}
+        assert marker in provider.consulted_markers
 
     def test_benign_marker_variation_no_crash(self) -> None:
         """Markers that both evaluate the same for the target do not diverge."""
