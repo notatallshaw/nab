@@ -9,6 +9,7 @@ each ``Requires-Dist`` entry into base deps vs per-extra deps.
 from __future__ import annotations
 
 __lazy_modules__ = (
+    "nab_markersets.marker_syntax",
     "nab_provider.environment",
     "nab_provider.errors",
     "nab_provider.extra_keys",
@@ -36,6 +37,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
+from nab_markersets.marker_syntax import extra_equality_name
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from .._compat import override
@@ -1199,6 +1201,12 @@ def _marker_matched_extras(
     canonicalization ``prepare_environment`` does, so ``provided_extras`` must
     already be canonical.
     """
+    if (
+        provider.target is not None
+        and (extra := extra_equality_name(marker)) is not None
+    ):
+        return {extra} if extra in provided_extras else set()
+
     per_marker = provider.marker_extra_cache.get(marker_id)
     if per_marker is None:
         per_marker = {}

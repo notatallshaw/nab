@@ -8,9 +8,35 @@ from packaging._parser import Value, Variable
 from packaging.markers import Marker
 
 if TYPE_CHECKING:
-    from packaging._parser import MarkerList
+    from packaging._parser import MarkerItem, MarkerList
 
-__all__ = ["requires_named_extra"]
+__all__ = ["extra_equality_name", "requires_named_extra"]
+
+
+def extra_equality_name(marker: Marker) -> str | None:
+    """Return the normalized name for ``extra == "name"`` or its reverse."""
+    if type(marker) is not Marker:
+        return None
+
+    terms = marker._markers  # noqa: SLF001
+    if len(terms) == 1 and isinstance(terms[0], tuple):
+        return _extra_equality(terms[0])
+    return None
+
+
+def _extra_equality(atom: MarkerItem) -> str | None:
+    left, op, right = atom
+    if isinstance(right, Variable):
+        left, right = right, left
+
+    if (
+        op.value == "=="
+        and isinstance(left, Variable)
+        and left.value == "extra"
+        and isinstance(right, Value)
+    ):
+        return right.value or None
+    return None
 
 
 def requires_named_extra(marker: Marker) -> bool:
@@ -38,10 +64,5 @@ def _requires_named_extra(node: MarkerList) -> bool:
         elif isinstance(item, list):
             required |= _requires_named_extra(item)
         elif not isinstance(item, str):
-            lhs, op, rhs = item
-            if op.value == "==":
-                if isinstance(lhs, Variable) and lhs.value == "extra":
-                    required |= isinstance(rhs, Value) and bool(rhs.value)
-                elif isinstance(rhs, Variable) and rhs.value == "extra":
-                    required |= isinstance(lhs, Value) and bool(lhs.value)
+            required |= _extra_equality(item) is not None
     return required

@@ -58,7 +58,7 @@ def test_the_docs_print_what_they_document() -> None:
 @pytest.mark.parametrize(
     ("module", "names"),
     [
-        (marker_syntax, {"requires_named_extra"}),
+        (marker_syntax, {"extra_equality_name", "requires_named_extra"}),
         (errors, {"IntractableMarkerSet", "UnserializableMarkerSet"}),
         (
             markersets,

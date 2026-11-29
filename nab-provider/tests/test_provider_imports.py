@@ -9,7 +9,9 @@ _PROBE = """
 import sys
 
 for name in (
-    "nab_markersets",
+    "nab_markersets._markersets",
+    "nab_markersets.conversions",
+    "nab_markersets.markersets",
     "nab_provider.target",
     "nab_provider.marker_holds",
     "nab_provider.requirements_file",
@@ -32,6 +34,7 @@ wheel = WheelFile(
 metadata = (
     "Metadata-Version: 2.1\\nName: demo\\nVersion: 1.0\\n"
     "Provides-Extra: speed\\n"
+    "Requires-Dist: demo>=1; extra == 'speed'\\n"
     "Requires-Dist: absent; python_version < '2'\\n\\n"
 )
 port = make_coordinator([wheel], package="demo", metadata_text=metadata)

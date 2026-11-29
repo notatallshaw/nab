@@ -360,7 +360,7 @@ class TestExtraRequirements:
         coordinator = make_coordinator([make_wheel("1.0")], package="foo")
         provider = Provider(coordinator, target=PYTHON_312)
         base_req = Requirement('bar; python_version >= "3.7"')
-        extra_req = Requirement('qux; extra == "security"')
+        extra_req = Requirement('qux; extra == "security" and python_version >= "3.7"')
 
         classify_requirement(provider, base_req, {"security"})
         classify_requirement(provider, base_req, {"security"})
