@@ -107,8 +107,8 @@ The `simple-parsed-v2/` bucket stores those records so a warm hit rehydrates the
 the large raw body. A stale entry is served the same way once the original page answers
 `304 Not Modified`, since that confirms the body the blob is bound to.
 
-A multi-target lock against a single remote index can also save its file filters in a `.filters`
-record. Fresh locks reuse the candidate files for a matching target, distribution policy and release
+A lock against a single remote index can also save its file filters in a `.filters` record. Fresh
+locks reuse the candidate files for the same target, distribution policy, upload cutoff and release
 range. A changed page, target or filter falls back to the full listing. The resolver still checks
 dependency metadata and chooses versions for the current project. An error report can read all the
 original files, including wheels that none of the targets can install.

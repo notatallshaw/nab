@@ -998,9 +998,7 @@ class Provider:
         self.versions_cache: dict[str, list[tuple[Version, DistFile]]] = {}
         # Subclass filtering and priority hooks retain their own semantics.
         self.prepare_candidate_views = (
-            type(self) is Provider
-            and type(listing_filter_cache) is ListingFilterCache
-            and listing_filter_cache.shares_targets
+            type(self) is Provider and type(listing_filter_cache) is ListingFilterCache
         )
         self.prepared_listings: dict[str, CandidateView] = {}
         self.deps_cache: dict[tuple[str, Version], dict[str, VersionRange]] = {}
@@ -1945,13 +1943,13 @@ class Provider:
         """Select candidates from the exact page returned for this read."""
         if not isinstance(source, ListingSnapshot):
             return self.filter_distributions(normalized, source)
-        if not self.prepare_candidate_views or not self.defer_yanked:
+        if not self.prepare_candidate_views:
             return self.filter_distributions(normalized, source.complete())
 
         self._observe_listing(normalized, source)
         key = self._file_filter_key(normalized, source)
         if key is None:
-            return self.filter_distributions(normalized, source.complete())
+            return self._filter_distributions(normalized, source)
 
         saved = source.lookup(key)
         if saved is not None:
@@ -1969,7 +1967,7 @@ class Provider:
             return list(saved.files)
 
         before = _file_filter_counts(self.stats)
-        result = self.filter_distributions(normalized, source.complete())
+        result = self._filter_distributions(normalized, source)
         view = self.prepared_listings[normalized]
         after = _file_filter_counts(self.stats)
         delta = FileFilterCounts(
@@ -1985,10 +1983,9 @@ class Provider:
     ) -> FileFilterKey | None:
         """Describe a whole-page or single-release filter with native policy."""
         if (
-            self.wheel_tags is None
+            not self.defer_yanked
+            or self.wheel_tags is None
             or self.target is None
-            or self.uploaded_prior_to is not None
-            or self.release_refused_wheels
             or self.has_listing_overrides(package, self.serving_index(package))
         ):
             return None
@@ -2015,6 +2012,7 @@ class Provider:
             self.metadata_policy.value,
             self.allow_zip_sdists,
             selected,
+            self.uploaded_prior_to.isoformat() if self.uploaded_prior_to else None,
         )
 
     def _observe_listing(
@@ -2041,6 +2039,12 @@ class Provider:
         self, normalized: str, files: Sequence[WheelFile | SdistFile]
     ) -> list[tuple[Version, DistFile]]:
         """See :func:`nab_provider._provider.listing.filter_distributions`."""
+        return self._filter_distributions(normalized, files)
+
+    def _filter_distributions(
+        self, normalized: str, source: Sequence[DistFile] | ListingSnapshot
+    ) -> list[tuple[Version, DistFile]]:
+        files = source.complete() if isinstance(source, ListingSnapshot) else source
         has_withdrawals = self._observe_listing(normalized, files)
         self.prepared_listings.pop(normalized, None)
 
@@ -2065,7 +2069,13 @@ class Provider:
                     cache = None
                 files = admitted
 
-            return _listing.filter_distributions(self, normalized, files, cache)
+            return _listing.filter_distributions(
+                self,
+                normalized,
+                files,
+                cache,
+                snapshot=isinstance(source, ListingSnapshot),
+            )
 
     def pick_best_candidate(
         self,

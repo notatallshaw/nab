@@ -93,7 +93,12 @@ def _bool(value: JsonValue) -> bool:
 
 
 def _filter_key(value: JsonValue) -> FileFilterKey:
-    python, tags, dist, metadata, allow_zip, release = _list(value)
+    fields = _list(value)
+    # Earlier records could only be written without an upload cutoff.
+    if len(fields) == len(FileFilterKey._fields) - 1:
+        fields = [*fields, None]
+
+    python, tags, dist, metadata, allow_zip, release, cutoff = fields
     return FileFilterKey(
         _text(python),
         _text(tags),
@@ -101,6 +106,7 @@ def _filter_key(value: JsonValue) -> FileFilterKey:
         _text(metadata),
         _bool(allow_zip),
         None if release is None else _text(release),
+        None if cutoff is None else _text(cutoff),
     )
 
 

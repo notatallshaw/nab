@@ -77,6 +77,26 @@ def test_filters_and_prefetch_share_artifacts_and_keep_canonical_pins(
     assert corruption_reason(record) is None
 
 
+def test_legacy_filter_only_applies_without_a_cutoff(tmp_path: Path) -> None:
+    cache = OnDiskCache(tmp_path, "https://example.com/simple/")
+    _prime(cache)
+    record = cache.get_file_filters("pkg")
+    assert record is not None
+    head, pool = record.split(b"\n", 1)
+    header = json.loads(head)
+    for scope, *_ in header[-1]:
+        scope.pop()
+    cache.put_file_filters("pkg", json.dumps(header).encode() + b"\n" + pool)
+
+    page = PreparedListingCache(cache, 1, _window).read("pkg", offline=True)
+    assert page is not None
+    assert page.snapshot.lookup(KEY) is not None
+    assert (
+        page.snapshot.lookup(KEY._replace(uploaded_prior_to="2025-01-01T00:00:00Z"))
+        is None
+    )
+
+
 def test_an_unreadable_source_cannot_supply_a_complete_page(tmp_path: Path) -> None:
     cache = OnDiskCache(tmp_path, "https://example.com/simple/")
     _prime(cache)

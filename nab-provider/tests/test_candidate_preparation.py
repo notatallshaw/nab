@@ -524,10 +524,14 @@ def test_snapshot_filter_rechecks_custom_tags_and_unknown_preferences() -> None:
         port,
         target(),
         defer_yanked=True,
-        listing_filter_cache=ListingFilterCache(target_count=2),
+        listing_filter_cache=ListingFilterCache(),
+        release_refused_wheels=True,
     )
     custom.wheel_tags = RejectingTags((("py3", "none", "any"),))
+    original_url = wheel.url
+
     assert custom.fetch_versions("pkg") == []
+    assert wheel.url == original_url
 
     restricted = Provider(
         port,

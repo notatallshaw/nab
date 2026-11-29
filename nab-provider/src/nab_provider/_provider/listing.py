@@ -410,6 +410,8 @@ def filter_distributions(
     normalized: str,
     files: Sequence[WheelFile | SdistFile],
     cache: ListingFilterCache | None,
+    *,
+    snapshot: bool = False,
 ) -> list[tuple[Version, DistFile]]:
     """Return candidate listing records, newest version first.
 
@@ -421,7 +423,7 @@ def filter_distributions(
     installation. Those releases still require a surviving sdist.
     """
     base = base_distributions(provider, normalized, files, cache)
-    return _apply_wheel_tags(provider, normalized, base, cache)
+    return _apply_wheel_tags(provider, normalized, base, cache, snapshot=snapshot)
 
 
 def base_distributions(
@@ -847,13 +849,18 @@ def _prepare_listing_defaults(
 
 
 def _prepared_tag_result(
-    provider: Provider, normalized: str, tags: TagSet, cache: ListingFilterCache | None
+    provider: Provider,
+    normalized: str,
+    tags: TagSet,
+    cache: ListingFilterCache | None,
+    *,
+    snapshot: bool,
 ) -> list[tuple[Version, DistFile]] | None:
     """Replay a shared projection only for unmodified native filter contracts."""
     if (
         cache is not None
         and provider.prepare_candidate_views
-        and not provider.release_refused_wheels
+        and (snapshot or (cache.shares_targets and not provider.release_refused_wheels))
         and type(tags) is TagSet
     ):
         prepared = cache.tagged(normalized, provider.python_version, tags)
@@ -893,6 +900,8 @@ def _apply_wheel_tags(
     normalized: str,
     base: list[tuple[Version, DistFile]],
     cache: ListingFilterCache | None,
+    *,
+    snapshot: bool,
 ) -> list[tuple[Version, DistFile]]:
     """Drop the wheels this target cannot install, and the versions they leave empty.
 
@@ -906,12 +915,15 @@ def _apply_wheel_tags(
     if tags is None:
         return base
 
-    prepared = _prepared_tag_result(provider, normalized, tags, cache)
+    prepared = _prepared_tag_result(
+        provider, normalized, tags, cache, snapshot=snapshot
+    )
     if prepared is not None:
         return prepared
 
     accepts = tags.accepts
-    release_refused = provider.release_refused_wheels
+    # A saved page can supply other policies and diagnostics after this read.
+    release_refused = provider.release_refused_wheels and not snapshot
 
     result: list[tuple[Version, DistFile]] = []
     tag_rejected_versions: set[Version] = set()

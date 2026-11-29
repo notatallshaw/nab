@@ -15,6 +15,7 @@ import time
 import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from types import CoroutineType
 from typing import Any, NoReturn
@@ -55,6 +56,7 @@ from nab_project.fetch import (
     builds_remote_sdists,
 )
 from nab_project.inputs import ResolveInputs
+from nab_project.resolve import resolve_for_targets
 from nab_provider.errors import IndexAccessError
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride
@@ -75,7 +77,7 @@ from nab_provider.store import (
 )
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
-from nab_provider.testing import make_wheel, pkg_override
+from nab_provider.testing import make_metadata, make_wheel, pkg_override
 from nab_provider.yanking import mark_yanked
 
 
@@ -3299,6 +3301,42 @@ def test_restricted_filter_cannot_hide_an_alternative_from_an_ordinary_solve(
             assert versions == (
                 [Version("1")] if preferred else [Version("2"), Version("1")]
             )
+
+
+def test_single_target_rechecks_the_upload_cutoff_on_a_saved_page(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "pyproject.toml"
+    project.write_text('[project]\nname = "project"\ndependencies = ["pkg"]\n')
+    cache_dir = tmp_path / "cache"
+    cache = OnDiskCache(cache_dir, _PYPI)
+    files = [
+        make_wheel("1", upload_time="2025-01-01T00:00:00Z"),
+        make_wheel("2", upload_time="2025-02-01T00:00:00Z"),
+    ]
+    _warm_parsed(cache, "pkg", files)
+    for wheel in files:
+        assert wheel.metadata_url is not None
+        cache.put_metadata(
+            "pkg", wheel.metadata_url, make_metadata("pkg", wheel.version)
+        )
+
+    # The February release arrived exactly at the first cutoff.
+    for month, expected in [(2, "1"), (3, "2"), (2, "1")]:
+        result = resolve_for_targets(
+            project,
+            _RaiseOnGetTransport(),
+            targets=[ResolveTarget.for_host()],
+            inputs=ResolveInputs(
+                uploaded_prior_to=datetime(2025, month, 1, tzinfo=timezone.utc)
+            ),
+            offline=True,
+            cache_dir=cache_dir,
+        )
+
+        result.raise_for_failure()
+        assert result.target_results[0].pins == {"pkg": Version(expected)}
+        assert cache.get_file_filters("pkg") is not None
 
 
 def _spy_submit(coord: FetchCoordinator) -> list[object]:

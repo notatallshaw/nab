@@ -104,6 +104,7 @@ class FileFilterKey(NamedTuple):
     metadata_policy: str
     allow_zip: bool
     release: str | None
+    uploaded_prior_to: str | None = None
 
 
 class FileFilterResult(NamedTuple):
