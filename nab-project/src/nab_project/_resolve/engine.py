@@ -481,6 +481,7 @@ def _resolve_slices(
                 settings,
                 accumulated,
                 fork.contexts,
+                parent_result=first_result,
             )
 
             results.extend(pass_results)
@@ -742,6 +743,8 @@ def _run_pass(
     settings: _EngineSettings,
     preferences: Mapping[str, Version],
     contexts: InstallContexts | None = None,
+    *,
+    parent_result: TargetResult | None = None,
 ) -> list[TargetResult]:
     """Resolve every target in ``targets`` once, in order.
 
@@ -750,8 +753,20 @@ def _run_pass(
     results: list[TargetResult] = []
     accumulated = dict(preferences)
     for target in targets:
+        choices = accumulated
+        if (
+            parent_result is not None
+            and parent_result.success
+            and settings.align
+            and settings.resolution is ResolutionStrategy.HIGHEST
+            and target.marker_env == parent_result.target.marker_env
+        ):
+            # This slice has the same representative patch as the parent minor.
+            # Use its pins where the current pass has no preference yet.
+            choices = parent_result.pins | accumulated
+
         tr = _resolve_one_target(
-            target, requirements, constraints, settings, accumulated, contexts
+            target, requirements, constraints, settings, choices, contexts
         )
         results.append(tr)
         accumulated = _threaded_preferences(accumulated, [tr], align=settings.align)

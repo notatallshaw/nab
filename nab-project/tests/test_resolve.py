@@ -6131,6 +6131,28 @@ class TestLockDeclaresItsEnvironment:
         assert "tomli" not in _locked(lock_input)
         assert Marker(str(environment)).evaluate(_PY312_ENV)
 
+    def test_patch_slice_reuses_the_choice_from_its_representative(self) -> None:
+        port = make_release_coordinator(
+            [
+                ("app", "2", False, ["lib"]),
+                ("app", "1", False, []),
+                ("lib", "1", False, ["missing"]),
+                ("late", "1", False, []),
+            ]
+        )
+        requirements = [
+            Requirement("app"),
+            Requirement('late; python_full_version >= "3.12.4"'),
+        ]
+
+        result = resolve_with_coordinator(port, [_LINUX_312], requirements)
+        result.raise_for_failure()
+        below, above = result.target_results
+
+        assert below.pins == {"app": Version("1")}
+        assert below.conflicts == 0
+        assert above.pins == {"app": Version("1"), "late": Version("1")}
+
     def test_a_marker_that_splits_the_micros_resolves_each_side(
         self, tmp_path: Path
     ) -> None:
