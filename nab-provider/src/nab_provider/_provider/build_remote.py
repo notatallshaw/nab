@@ -18,6 +18,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "nab_provider._provider.metadata_resolver",
     "nab_provider.errors",
+    "nab_provider.preference",
     "nab_provider.store",
     "packaging.specifiers",
     "packaging.utils",
@@ -29,6 +30,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
 from ..errors import UnsupportedSdistError
+from ..preference import UnavailableMetadataError
 from ..store import sdist_artifact_key
 from .metadata_resolver import find_sdist
 
@@ -75,6 +77,10 @@ def build_remote_sdist(
     )
     built = index.get_built_metadata(canonical, source_key)
     if built is None:
+        if provider.checking_aligned_releases:
+            # A later dependency can rule out this release before a build is needed.
+            raise UnavailableMetadataError(package)
+
         built = provider.coordinator.build_sdist_metadata(
             canonical,
             ver_str,

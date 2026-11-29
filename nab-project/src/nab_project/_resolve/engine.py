@@ -19,6 +19,7 @@ __lazy_modules__ = (
     "nab_project.lockfile",
     "nab_provider.errors",
     "nab_provider.policy",
+    "nab_provider.preference",
     "nab_provider.provider",
     "nab_provider.ranges",
     "nab_provider.resolver_inputs",
@@ -46,6 +47,7 @@ from nab_provider.errors import (
     YankAdmissionRequiredError,
 )
 from nab_provider.policy import BuildPolicy, ResolutionStrategy
+from nab_provider.preference import UnavailableMetadataError
 from nab_provider.provider import ListingFilterCache, Provider, join_extra, split_extra
 from nab_provider.ranges import VersionRange
 from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
@@ -1043,9 +1045,6 @@ def _preferred_hint(
     if (
         not settings.align
         or settings.resolution is not ResolutionStrategy.HIGHEST
-        or inputs.build_policy is not BuildPolicy.NEVER
-        or inputs.package_overrides
-        or inputs.index_overrides
         or inputs.local_sources
         or inputs.vcs_sources
         or inputs.archive_sources
@@ -1085,6 +1084,7 @@ class _TargetAttempt:
         hint: Mapping[str, Version] | None,
         *,
         unchanged_only: bool = False,
+        allow_new: bool = False,
     ) -> None:
         """Keep a validated model; discard trial state when it fails."""
         # Reject impossible unchanged trials before narrowing provider candidates.
@@ -1097,21 +1097,29 @@ class _TargetAttempt:
         ):
             return
 
-        self.provider.prepare_preferred_releases(hint, unchanged_only=unchanged_only)
+        # Package or index policy can depend on releases outside the prior model.
+        if not allow_new:
+            self.provider.prepare_preferred_releases(
+                hint, unchanged_only=unchanged_only
+            )
 
-        # Buffer decisions until the saved model is accepted unchanged.
+        # Publish decisions only after confirming the previously chosen versions.
         observer = self.resolver.observer
         decisions = _TrialDecisions(observer) if unchanged_only else None
         if decisions is not None:
             self.resolver.observer = decisions
 
         try:
-            self.pins = self.resolver.try_resolve_preferred(roots, hint, constraints)
+            with self.provider.checking_preferred_metadata(aligned=allow_new):
+                self.pins = self.resolver.try_resolve_preferred(
+                    roots, hint, constraints, allow_new=allow_new
+                )
         except ResolutionTerminatedError:
             raise
         except (
             ResolutionError,
             MetadataError,
+            UnavailableMetadataError,
             MissingExtraError,
             YankAdmissionRequiredError,
         ):
@@ -1120,7 +1128,10 @@ class _TargetAttempt:
             self.resolver.observer = observer
 
         if decisions is not None and self.pins is not None:
-            if any(version != hint[package] for package, version in self.pins.items()):
+            if any(
+                version != hint.get(package, version)
+                for package, version in self.pins.items()
+            ):
                 self.pins = None
             else:
                 decisions.publish()
@@ -1229,17 +1240,27 @@ def _resolve_one_target(
     prior_stats: _TargetStats | None = None
 
     try:
-        attempt.try_preferred(
-            root_requirements,
-            resolver_constraints,
-            _preferred_hint(
+        full_listing = (
+            inputs.build_policy is not BuildPolicy.NEVER
+            or bool(inputs.package_overrides)
+            or bool(inputs.index_overrides)
+        )
+        # Only preferences from this resolution can be extended on a full listing.
+        if not full_listing or settings.lock_preferences is None:
+            hint = _preferred_hint(
                 settings,
                 model_hint if model_hint is not None else preferences,
                 requirements,
                 constraints,
-            ),
-            unchanged_only=model_hint is not None,
-        )
+            )
+            attempt.try_preferred(
+                root_requirements,
+                resolver_constraints,
+                hint,
+                unchanged_only=model_hint is not None or full_listing,
+                allow_new=full_listing,
+            )
+
         provider, resolver = attempt.provider, attempt.resolver
         prior_stats = attempt.prior_stats
         resolved_versions = attempt.pins

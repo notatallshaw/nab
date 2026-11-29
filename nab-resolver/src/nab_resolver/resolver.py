@@ -860,12 +860,16 @@ class Resolver(Generic[PackageType, VersionType]):
         | Sequence[RootRequirement[PackageType, VersionType]],
         preferred: Mapping[PackageType, VersionType],
         constraints: Mapping[PackageType, RangeProtocol[VersionType]] | None = None,
+        *,
+        allow_new: bool = False,
     ) -> dict[PackageType, VersionType] | None:
         """Check preferences and forced changes on a disposable solver and provider.
 
         A refusal returns None; discard both objects before ordinary resolution.
         An incoming requirement or constraint may force a different provider choice.
-        Successful trials emit decision callbacks after the complete model is checked.
+        With ``allow_new``, the provider can choose a version for a dependency
+        absent from the preferences. Successful trials publish their decisions
+        only after checking the complete model.
         """
         if self.preferred_trial_consumed or self.stats.decisions:
             message = (
@@ -885,7 +889,8 @@ class Resolver(Generic[PackageType, VersionType]):
             self._add_root_requirements(roots)
             if propagate.unit_propagation(self, ROOT) is not None:
                 return None
-            result = self._grow_preferred_model(roots, preferred)
+
+            result = self._grow_preferred_model(roots, preferred, allow_new=allow_new)
         finally:
             self.observer = observer
 
@@ -899,6 +904,8 @@ class Resolver(Generic[PackageType, VersionType]):
         self,
         roots: Sequence[RootRequirement[PackageType, VersionType]],
         preferred: Mapping[PackageType, VersionType],
+        *,
+        allow_new: bool,
     ) -> dict[PackageType, VersionType] | None:
         """Check the dependency closure and every emitted clause."""
         model: _PreferredModel[PackageType, VersionType] = _PreferredModel()
@@ -915,7 +922,9 @@ class Resolver(Generic[PackageType, VersionType]):
 
         # The queue grows as accepted packages introduce dependencies.
         for package in model.pending:
-            if not self._accept_preferred_choice(model, package, preferred):
+            if not self._accept_preferred_choice(
+                model, package, preferred, allow_new=allow_new
+            ):
                 return None
 
         if not self._recheck_preferred_ranges(model):
@@ -939,10 +948,14 @@ class Resolver(Generic[PackageType, VersionType]):
         model: _PreferredModel[PackageType, VersionType],
         package: PackageType,
         preferred: Mapping[PackageType, VersionType],
+        *,
+        allow_new: bool,
     ) -> bool:
         """Accept one actual provider choice and its declared dependencies."""
         self.stats.rounds += 1
-        if self.stats.rounds >= self.max_iterations or package not in preferred:
+        if self.stats.rounds >= self.max_iterations or (
+            not allow_new and package not in preferred
+        ):
             return False
 
         chosen = decide.choose_version(self, package)
@@ -950,7 +963,7 @@ class Resolver(Generic[PackageType, VersionType]):
             return False
 
         # A different choice is allowed only when current constraints force it.
-        expected = preferred[package]
+        expected = preferred.get(package, chosen)
         if chosen != expected:
             required = model.required[package]
             constraint = self.constraints.get(package)

@@ -20,6 +20,7 @@ __lazy_modules__ = (
     "nab_provider.extra_keys",
     "nab_provider.fetch_port",
     "nab_provider.metadata",
+    "nab_provider.preference",
     "nab_provider.ranges",
     "nab_provider.records",
     "nab_provider.vcs_admission",
@@ -101,6 +102,7 @@ from .policy import (
     SourceRequest,
     VcsSource,
 )
+from .preference import UnavailableMetadataError
 from .ranges import VersionRange, narrow_over_listing, require_version_range
 from .records import DistFile, SdistFile, WheelFile
 from .store import FileFilterCounts, FileFilterKey, FileFilterResult, ListingSnapshot
@@ -173,6 +175,23 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 _PolicyValue = TypeVar("_PolicyValue")
+
+
+def _candidate_errors(*additional: type[Exception]) -> tuple[type[Exception], ...]:
+    """Return the errors that can rule out a probed candidate."""
+    return (
+        MetadataHashMismatchError,
+        SdistHashMismatchError,
+        WheelHashMismatchError,
+        UnsupportedVcsError,
+        InvalidUploadTimeError,
+        OverrideConflictError,
+        SiblingMetadataDivergenceError,
+        NotImplementedError,
+        MalformedSimpleResponseError,
+        UnserveableUrlError,
+        *additional,
+    )
 
 
 class ProviderStats(Record):
@@ -1185,6 +1204,7 @@ class Provider:
         # the scan drops decision-checking.  Suppress both so the probe scans to
         # a real answer.
         self._probing_satisfiable = False
+        self.checking_aligned_releases = False
 
         self.stats = ProviderStats()
 
@@ -1892,6 +1912,25 @@ class Provider:
             else self._lookahead_versions,
         )
 
+    @contextmanager
+    def checking_preferred_metadata(
+        self, *, aligned: bool
+    ) -> Generator[None, None, None]:
+        """Defer a failed candidate read to ordinary resolution.
+
+        An alignment trial on full listings also defers speculative fetches and
+        any build whose metadata this resolution has yet to obtain.
+        """
+        previous = self.checking_aligned_releases
+        self.checking_aligned_releases = previous or aligned
+        try:
+            yield
+        except _candidate_errors(IndexAccessError) as exc:
+            # A different decision order may rule out the failing artifact.
+            raise UnavailableMetadataError(str(exc)) from exc
+        finally:
+            self.checking_aligned_releases = previous
+
     def prepare_preferred_releases(
         self, preferred: Mapping[str, Version], *, unchanged_only: bool = False
     ) -> None:
@@ -2421,18 +2460,7 @@ class Provider:
         self._probing_satisfiable = True
         try:
             return self.choose_version(package, version_range) is not None
-        except (
-            MetadataHashMismatchError,
-            SdistHashMismatchError,
-            WheelHashMismatchError,
-            UnsupportedVcsError,
-            InvalidUploadTimeError,
-            OverrideConflictError,
-            SiblingMetadataDivergenceError,
-            NotImplementedError,
-            MalformedSimpleResponseError,
-            UnserveableUrlError,
-        ):
+        except _candidate_errors():
             return False
         finally:
             self._probing_satisfiable = False
@@ -3718,6 +3746,7 @@ class Provider:
             self._invalid_metadata[cache_key] = _diagnosis.MetadataBlock.from_error(exc)
             raise
         except (
+            UnavailableMetadataError,
             SdistHashMismatchError,
             MetadataHashMismatchError,
             IndexAccessError,

@@ -230,6 +230,9 @@ def speculative_prefetch(
     so choose_version's look-ahead finds them cached. For
     transitive deps, just prefetch the single best candidate.
     """
+    if provider.checking_aligned_releases:
+        return
+
     root_range = provider.root_requirements.get(normalized)
     if root_range is not None and not (~root_range).is_empty:
         prefetch_root_batch(provider, normalized, versions, root_range)
