@@ -839,9 +839,8 @@ class CachedAsyncSimpleClient(ListingReports):
     ) -> ListingResult | PreparedListing:
         """Revalidate a stale cached listing and return the records to serve.
 
-        A 304 is answered from the parsed blob, falling back to the cached body
-        and then to a full fetch; a 200 serves the replacement body and a 404
-        serves nothing.
+        A 304 confirms the cached page. A 200 with the same bytes can also
+        reuse its records. A changed page is parsed again.
         """
         url = f"{self._index_url}{canonicalize_name(package)}/"
         headers = {"Accept": simple_accept_header(self._serialization)}
@@ -894,7 +893,12 @@ class CachedAsyncSimpleClient(ListingReports):
             response, self._index_url, package, self._serialization
         )
 
-        reused_listing: ListingResult | None = None
+        new_policy = CachePolicy(
+            fetched_at=_freshness_start(response),
+            max_age=_freshness_lifetime(response),
+            etag=_header(response, "etag"),
+            page_url=response.url,
+        )
         if (
             policy.body_digest is not None
             and hashlib.sha256(new_body).hexdigest() == policy.body_digest
@@ -902,31 +906,16 @@ class CachedAsyncSimpleClient(ListingReports):
             # A 200 must still repair missing or corrupt cached representations.
             cached = self._cache.get_simple(package)
             if cached is not None and cached[1].body_digest == policy.body_digest:
-                reused_listing = self._parsed_hit(
-                    package, replace(policy, page_url=response.url)
-                )
+                confirmed = replace(new_policy, body_digest=policy.body_digest)
+                reused = self._cached_listing(package, confirmed, file_filters)
+                if reused is not None:
+                    await self._refresh_simple_policy(package, confirmed)
+                    return reused
 
         # Parse before caching so a bad body never poisons the cache.
-        listing = (
-            self._parse_listing(new_body, package, response.url)
-            if reused_listing is None
-            else reused_listing
-        )
-
-        new_policy = CachePolicy(
-            fetched_at=_freshness_start(response),
-            max_age=_freshness_lifetime(response),
-            etag=_header(response, "etag"),
-            page_url=response.url,
-        )
-        if reused_listing is not None:
-            await self._refresh_simple_policy(
-                package, replace(new_policy, body_digest=policy.body_digest)
-            )
-        else:
-            digest = self._cache.put_simple(package, new_body, new_policy)
-            self._store_parsed(package, digest, listing, page_url=new_policy.page_url)
-
+        listing = self._parse_listing(new_body, package, response.url)
+        digest = self._cache.put_simple(package, new_body, new_policy)
+        self._store_parsed(package, digest, listing, page_url=new_policy.page_url)
         return listing
 
     async def _refresh_simple_policy(self, package: str, policy: CachePolicy) -> None:

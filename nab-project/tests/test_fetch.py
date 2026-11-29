@@ -3348,15 +3348,21 @@ def test_saved_filter_preserves_target_rejections_and_the_raw_page(
         assert source.changed
 
 
+@pytest.mark.parametrize("status", [200, 304])
 @respx.mock
-def test_revalidated_page_reuses_saved_target_filter(tmp_path: Path) -> None:
+def test_revalidated_page_reuses_saved_target_filter(
+    tmp_path: Path, status: int
+) -> None:
     cache = OnDiskCache(tmp_path, _PYPI)
     url = _PYPI + "pkg/"
     files = [
         make_wheel("1", has_metadata=False),
         make_wheel("2", tag="cp312-cp312-win_amd64", has_metadata=False),
     ]
-    digest = cache.put_simple("pkg", b"original", CachePolicy(0, 0, "v1", url))
+    body = json.dumps(
+        {"files": [{"filename": file.filename, "url": file.url} for file in files]}
+    ).encode()
+    digest = cache.put_simple("pkg", body, CachePolicy(0, 0, "v1", url))
     assert digest is not None
     cache.put_simple_parsed("pkg", encode_parsed(files, digest, page_url=url))
 
@@ -3365,7 +3371,10 @@ def test_revalidated_page_reuses_saved_target_filter(tmp_path: Path) -> None:
             Version("1")
         ]
 
-    route = respx.get(url).mock(return_value=httpx.Response(304))
+    response = httpx.Response(
+        status, content=body if status == 200 else b"", headers={"etag": "v2"}
+    )
+    route = respx.get(url).mock(return_value=response)
     fetched: list[int] = []
     with _coord(
         cache_dir=tmp_path, cache_file_filters=True, on_fetch=lambda: fetched.append(1)

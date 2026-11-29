@@ -1322,9 +1322,10 @@ class TestGetFiles:
         assert new_policy.etag == "old-etag"
         assert new_policy.max_age == 600
 
+    @pytest.mark.parametrize("status", [200, 304])
     @pytest.mark.parametrize("parsed", [False, True])
     def test_confirmed_listing_with_file_filters(
-        self, tmp_path: Path, *, parsed: bool
+        self, tmp_path: Path, status: int, *, parsed: bool
     ) -> None:
         cache = _make_cache(tmp_path)
         policy = _stale_etag_policy()
@@ -1339,7 +1340,8 @@ class TestGetFiles:
             )
 
         filters = PreparedListingCache(cache, 0, lambda _files, _wanted: [])
-        transport = _FakeTransport([_FakeResponse(b"", status=304)])
+        body = LISTING_BYTES if status == 200 else b""
+        transport = _FakeTransport([_FakeResponse(body, status=status)])
 
         async def get() -> list[WheelFile | SdistFile] | PreparedListing:
             async with CachedAsyncSimpleClient(transport, cache) as client:
