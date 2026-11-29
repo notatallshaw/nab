@@ -277,6 +277,22 @@ def test_custom_provider_filter_keeps_its_matching_semantics() -> None:
     assert provider.count_matching_records("pkg", VersionRange.full(), filtered) == 1
 
 
+def test_record_counts_keep_filtering_literal_ranges() -> None:
+    files = [
+        make_wheel("1.0"),
+        make_wheel("1.0", tag="py2.py3-none-any"),
+        make_wheel("2.0"),
+    ]
+    provider = Provider(make_coordinator(files), target())
+    versions = provider.filter_distributions("pkg", files)
+
+    assert provider.count_matching_records("pkg", version_range(">=1.0"), versions) == 3
+    assert (
+        provider.count_matching_records("pkg", version_range("===1.0"), versions) == 2
+    )
+    assert provider.count_matching_records("pkg", version_range("<2"), versions) == 2
+
+
 def test_custom_cache_can_filter_without_populating_native_entries() -> None:
     class Uncached(ListingFilterCache):
         def filtered(

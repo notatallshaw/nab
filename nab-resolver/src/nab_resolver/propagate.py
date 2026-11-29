@@ -64,44 +64,61 @@ def unit_propagation(
     conflicting incompatibility if all terms are satisfied, or
     None if propagation completes without conflict.
 
-    One contradicted term settles a clause for the rest of the solution's
-    contradiction epoch.  Each clause records the epoch it was last settled in,
-    and is skipped while that stamp is current.
+    A contradicted term stays contradicted while its package's range only
+    narrows.  Ranges only narrow until a backtrack, and a backtrack removes a
+    suffix of the trail, so each clause records the trail entry that was its
+    contradicting package's latest when the contradiction was read, and is
+    skipped while that entry survives.  An emptied range reads as both subset
+    and disjoint, so the contradiction epoch it advances voids every stamp.
 
     Reference: https://github.com/dart-lang/pub/blob/master/doc/solver.md#unit-propagation
     """
     propagation_queue: deque[Any] = deque()
     in_queue: set[Any] = set()
 
-    contradicted_at = resolver.clause_contradicted_at
-    epoch = resolver.solution.contradiction_epoch
+    solution = resolver.solution
+    stamps = resolver.clause_contradicted_by
+    trail = solution._assignments  # noqa: SLF001 - same package
+    by_package = solution._assignments_by_package  # noqa: SLF001
+    epoch = solution.contradiction_epoch
+    incompatibilities = resolver.incompatibilities
 
     related_indices: Sequence[int] = resolver.package_to_incompatibilities.get(
         changed_package, ()
     )
     while True:
         for incompatibility_index in related_indices:
-            if contradicted_at[incompatibility_index] == epoch:
+            # (entry, its trail index, epoch): skip while the entry stands.
+            stamp = stamps[incompatibility_index]
+            if (
+                stamp is not None
+                and stamp[2] == epoch
+                and stamp[1] < len(trail)
+                and trail[stamp[1]] is stamp[0]
+            ):
                 continue
 
-            incompatibility = resolver.incompatibilities[incompatibility_index]
-            evaluation = evaluate_incompatibility(resolver, incompatibility)
+            incompatibility = incompatibilities[incompatibility_index]
+            evaluation, decisive = _evaluate(resolver, incompatibility)
+
+            if decisive is None:
+                # Every term satisfied, or two or more still undetermined.
+                if evaluation is _CONFLICT_STATE:
+                    return incompatibility
+                continue
 
             if evaluation is _CONTRADICTED_STATE:
-                contradicted_at[incompatibility_index] = epoch
+                held = by_package[decisive.package][-1]
+                stamps[incompatibility_index] = (held, held.trail_index, epoch)
                 continue
 
-            if evaluation is _CONFLICT_STATE:
-                return incompatibility
-
-            if isinstance(evaluation, Term):
-                negated_term = evaluation.negate()
-                changed = _derive_term(resolver, negated_term, incompatibility)
-                # An empty derived range invalidates earlier contradiction stamps.
-                epoch = resolver.solution.contradiction_epoch
-                if changed and negated_term.package not in in_queue:
-                    propagation_queue.append(negated_term.package)
-                    in_queue.add(negated_term.package)
+            negated_term = decisive.negate()
+            changed = _derive_term(resolver, negated_term, incompatibility)
+            # An empty derived range voids earlier contradiction stamps.
+            epoch = solution.contradiction_epoch
+            if changed and negated_term.package not in in_queue:
+                propagation_queue.append(negated_term.package)
+                in_queue.add(negated_term.package)
 
         if propagation_queue:
             package = propagation_queue.popleft()
@@ -113,6 +130,35 @@ def unit_propagation(
             related_indices = (resolver.unchecked_provider_clauses.popleft(),)
         else:
             return None
+
+
+_UNIT = object()
+
+
+def _evaluate(
+    resolver: Resolver[Any, Any], incompatibility: Incompatibility[Any, Any]
+) -> tuple[Any, Term[Any, Any] | None]:
+    """Evaluate a clause and return the term that decided it.
+
+    ``(CONTRADICTED, term)`` names the contradicted term, ``(_UNIT, term)``
+    the single undetermined term, ``(CONFLICT, None)`` a satisfied clause and
+    ``(None, None)`` two or more undetermined terms.
+    """
+    undetermined_term: Term[Any, Any] | None = None
+
+    for term in incompatibility.terms:
+        relation = term_relation(resolver, term)
+        if relation is _SATISFIED_REL:
+            continue
+        if relation is _CONTRADICTED_REL:
+            return _CONTRADICTED_STATE, term
+        if undetermined_term is not None:
+            return None, None
+        undetermined_term = term
+
+    if undetermined_term is not None:
+        return _UNIT, undetermined_term
+    return _CONFLICT_STATE, None
 
 
 def _derive_term(
@@ -145,21 +191,8 @@ def evaluate_incompatibility(
       ``Term``: exactly one undetermined term (unit propagation candidate)
       ``None``: two or more undetermined terms (nothing to do yet)
     """
-    undetermined_term: Term[Any, Any] | None = None
-
-    for term in incompatibility.terms:
-        relation = term_relation(resolver, term)
-        if relation is _SATISFIED_REL:
-            continue
-        if relation is _CONTRADICTED_REL:
-            return _CONTRADICTED_STATE
-        if undetermined_term is not None:
-            return None
-        undetermined_term = term
-
-    if undetermined_term is not None:
-        return undetermined_term
-    return _CONFLICT_STATE
+    state, term = _evaluate(resolver, incompatibility)
+    return term if state is _UNIT else state
 
 
 def _intern_range(resolver: Resolver[Any, Any], range_: RangeProtocol[Any]) -> int:

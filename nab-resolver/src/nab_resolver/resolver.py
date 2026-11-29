@@ -686,10 +686,10 @@ class Resolver(Generic[PackageType, VersionType]):
             list
         )
 
-        # Per clause, the contradiction epoch in which one of its terms was
-        # last seen contradicted; unit propagation skips a clause whose stamp
-        # is still current.
-        self.clause_contradicted_at: list[int] = []
+        # Per clause, the trail entry whose package contradicted one of its
+        # terms, that entry's trail index, and the contradiction epoch it was
+        # read in.  Unit propagation skips the clause while the entry stands.
+        self.clause_contradicted_by: list[Any] = []
         self.unchecked_provider_clauses: deque[int] = deque()
 
         # Keyed by (package, dep_package, dep_constraint, dep_positive); used
@@ -1179,7 +1179,7 @@ class Resolver(Generic[PackageType, VersionType]):
         """Reset solver state for a new resolution."""
         self.incompatibilities.clear()
         self.package_to_incompatibilities.clear()
-        self.clause_contradicted_at.clear()
+        self.clause_contradicted_by.clear()
         self.unchecked_provider_clauses.clear()
         self.dependency_index.clear()
         self.recorded_dependencies.clear()

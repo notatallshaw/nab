@@ -373,10 +373,11 @@ class PartialSolution(Generic[PackageType, VersionType]):
     def contradiction_epoch(self) -> int:
         """Return the epoch a contradicted term stays contradicted for.
 
-        It advances on a rollback, and on any assignment that empties a
-        package's range: an empty range is both a subset of and disjoint from
-        every constraint, so terms on that package stop reading as
-        contradicted.
+        It advances on any assignment that empties a package's range: an empty
+        range is both a subset of and disjoint from every constraint, so terms
+        on that package stop reading as contradicted.  A rollback leaves it
+        alone, because a stamp names the trail entry that contradicted its
+        clause, and removing that entry already retires the stamp.
         """
         return self._contradiction_epoch
 
@@ -564,7 +565,6 @@ class PartialSolution(Generic[PackageType, VersionType]):
         ``cum_positive`` and ``cum_negative``.
         See: https://github.com/dart-lang/pub/blob/master/doc/solver.md#conflict-resolution
         """
-        self._contradiction_epoch += 1
         _detach_snapshots(self._range_snapshots)
         _detach_snapshots(self._decision_snapshots)
 

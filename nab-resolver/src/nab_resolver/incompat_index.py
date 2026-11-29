@@ -5,8 +5,8 @@ The resolver keeps three structures alongside ``incompatibilities``:
 unit-propagation lookup, ``dependency_index`` (merge key -> index) for
 collapsing many singleton dependency clauses into one
 ``pkg in {v1, v2, ...}`` clause (pubgrub-rs's ``merge_dependents``), and
-``clause_contradicted_at`` (clause index -> epoch), unit propagation's
-per-clause skip stamp.
+``clause_contradicted_by`` (clause index -> the trail entry that contradicted
+it, or None), unit propagation's per-clause skip stamp.
 """
 
 from __future__ import annotations
@@ -27,10 +27,6 @@ __all__ = ["add_incompatibility", "append_incompatibility"]
 
 # A dependency-style clause is exactly two terms (parent + dep).
 _DEPENDENCY_CLAUSE_TERMS = 2
-
-# Stamp for a clause with no term known to be contradicted.  Epochs start at
-# zero, so this can never read as current.
-_NOT_CONTRADICTED = -1
 
 
 def add_incompatibility(
@@ -58,7 +54,7 @@ def append_incompatibility(
     """Store a clause and register each package for unit propagation."""
     index = len(resolver.incompatibilities)
     resolver.incompatibilities.append(incompatibility)
-    resolver.clause_contradicted_at.append(_NOT_CONTRADICTED)
+    resolver.clause_contradicted_by.append(None)
     for term in incompatibility.terms:
         resolver.package_to_incompatibilities[term.package].append(index)
     return index
@@ -114,4 +110,4 @@ def _merge_dependency(
     # Keep the old clause intact for derivations that still refer to it.
     resolver.incompatibilities[existing_index] = merged
     # The union widens the package term, which can lift a contradiction.
-    resolver.clause_contradicted_at[existing_index] = _NOT_CONTRADICTED
+    resolver.clause_contradicted_by[existing_index] = None

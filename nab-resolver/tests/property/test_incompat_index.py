@@ -133,7 +133,7 @@ def test_package_index_matches_full_scan(raw: list[Incompatibility[str, int]]) -
     for indices in resolver.package_to_incompatibilities.values():
         assert all(0 <= i < len(resolver.incompatibilities) for i in indices)
 
-    assert len(resolver.clause_contradicted_at) == len(resolver.incompatibilities)
+    assert len(resolver.clause_contradicted_by) == len(resolver.incompatibilities)
 
 
 @given(raw=st.lists(clauses(), min_size=1, max_size=8))

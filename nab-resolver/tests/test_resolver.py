@@ -3263,6 +3263,22 @@ def climbing_packages(count: int) -> dict[str, dict[int, dict[str, Range]]]:
     }
 
 
+def stamp_stands(
+    solution: PartialSolution[str, int],
+    stamp: tuple[Assignment[str, int], int, int] | None,
+) -> bool:
+    """Whether a clause's stamp still lets unit propagation skip it."""
+    if stamp is None:
+        return False
+    entry, index, epoch = stamp
+    trail = solution._assignments
+    return (
+        epoch == solution.contradiction_epoch
+        and index < len(trail)
+        and trail[index] is entry
+    )
+
+
 class StampAuditor(ResolverObserver[str, int]):
     """Collects clauses a live stamp claims are contradicted but are not.
 
@@ -3285,10 +3301,9 @@ class StampAuditor(ResolverObserver[str, int]):
     ) -> None:
         del package, positive, cause
         resolver = self._resolver
-        epoch = resolver.solution.contradiction_epoch
 
-        for index, stamp in enumerate(resolver.clause_contradicted_at):
-            if stamp != epoch:
+        for index, stamp in enumerate(resolver.clause_contradicted_by):
+            if not stamp_stands(resolver.solution, stamp):
                 continue
             clause = resolver.incompatibilities[index]
             if (
@@ -3301,32 +3316,118 @@ class StampAuditor(ResolverObserver[str, int]):
 class TestSettledClauseSkip:
     """Cover the skip stamp unit propagation keeps for each clause."""
 
-    def test_a_settled_clause_is_not_re_evaluated_before_a_rollback(
+    def test_a_settled_clause_is_not_re_evaluated_while_its_entry_stands(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """One contradicted term settles a clause for the rest of the epoch."""
-        evaluate = propagate.evaluate_incompatibility
-        settled: set[tuple[int, Incompatibility[str, int]]] = set()
+        """A contradicted term settles a clause until its trail entry goes."""
+        evaluate = propagate._evaluate
+        settled: dict[int, tuple[Assignment[str, int], int, int]] = {}
         repeats: list[Incompatibility[str, int]] = []
 
         def record(
             resolver: Resolver[str, int], incompatibility: Incompatibility[str, int]
-        ) -> IncompatibilityState | Term[str, int] | None:
-            """Note any clause evaluated twice in the epoch that settled it."""
-            key = (resolver.solution.contradiction_epoch, incompatibility)
-            if key in settled:
+        ) -> tuple[object, Term[str, int] | None]:
+            """Note any clause evaluated again while its contradiction stands."""
+            solution = resolver.solution
+            if stamp_stands(solution, settled.get(id(incompatibility))):
                 repeats.append(incompatibility)
 
-            result = evaluate(resolver, incompatibility)
-            if result is IncompatibilityState.CONTRADICTED:
-                settled.add(key)
-            return result
+            state, term = evaluate(resolver, incompatibility)
+            if state is IncompatibilityState.CONTRADICTED:
+                assert term is not None
+                entry = solution.assignments_for(term.package)[-1]
+                settled[id(incompatibility)] = (
+                    entry,
+                    entry.trail_index,
+                    solution.contradiction_epoch,
+                )
+            return state, term
 
-        monkeypatch.setattr(propagate, "evaluate_incompatibility", record)
+        monkeypatch.setattr(propagate, "_evaluate", record)
         resolver = Resolver(LowestVersionProvider(climbing_packages(20)))
 
         assert resolver.resolve({"a": Range.full()}) == {"a": 20, "b": 20}
         assert repeats == [], f"{len(repeats)} settled clauses were re-evaluated"
+
+    @staticmethod
+    def _settled_by_x(
+        monkeypatch: pytest.MonkeyPatch, *, x_level: int
+    ) -> tuple[
+        Resolver[str, int],
+        Incompatibility[str, int],
+        list[Incompatibility[str, int]],
+        Incompatibility[str, int],
+    ]:
+        """Decide ``x`` at ``x_level`` and settle a clause on its decision.
+
+        The clause ``{x == 2, y >= 5}`` reads as contradicted once ``x`` is 1.
+        ``z`` takes the other of the first two decision levels.
+        """
+        cause: Incompatibility[str, int] = Incompatibility(
+            [Term("y", Range.full())], cause=IncompatibilityCause.NO_VERSIONS
+        )
+        clause: Incompatibility[str, int] = Incompatibility(
+            [Term("x", Range.singleton(2)), Term("y", Range.at_least(5))],
+            cause=IncompatibilityCause.DERIVED,
+        )
+        resolver: Resolver[str, int] = Resolver(DictProvider({}))
+        add_incompatibility(resolver, clause)
+
+        evaluated: list[Incompatibility[str, int]] = []
+        evaluate = propagate._evaluate
+
+        def record(
+            resolver: Resolver[str, int], incompatibility: Incompatibility[str, int]
+        ) -> tuple[object, Term[str, int] | None]:
+            evaluated.append(incompatibility)
+            return evaluate(resolver, incompatibility)
+
+        monkeypatch.setattr(propagate, "_evaluate", record)
+
+        solution = resolver.solution
+        for level in (1, 2):
+            solution.decide("x" if level == x_level else "z", 1)
+        solution.derive("y", Range.at_least(1), positive=True, cause=cause)
+        assert propagate.unit_propagation(resolver, "y") is None
+        assert evaluated == [clause]
+        return resolver, clause, evaluated, cause
+
+    def test_a_rollback_that_keeps_the_contradiction_keeps_the_clause_settled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Undoing an unrelated decision leaves the clause settled.
+
+        ``x`` contradicts the clause from the first level, so rolling back to
+        it removes only ``z`` and the narrowing of ``y``.
+        """
+        resolver, clause, evaluated, cause = self._settled_by_x(monkeypatch, x_level=1)
+        solution = resolver.solution
+
+        solution.backtrack(1)
+        solution.derive("y", Range.at_least(2), positive=True, cause=cause)
+
+        assert propagate.unit_propagation(resolver, "y") is None
+        assert evaluated == [clause]
+
+    def test_a_rollback_past_the_contradiction_re_evaluates_the_clause(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Undoing the contradicting decision lets the clause propagate again.
+
+        Rolling back to the first level removes the decision ``x == 1`` and
+        the narrowing of ``y``.  Once ``x`` is held to 2 the clause is unit and
+        must exclude ``y >= 5``.
+        """
+        resolver, clause, evaluated, cause = self._settled_by_x(monkeypatch, x_level=2)
+        solution = resolver.solution
+
+        solution.backtrack(1)
+        solution.derive("x", Range.singleton(2), positive=True, cause=cause)
+
+        assert propagate.unit_propagation(resolver, "x") is None
+        assert evaluated[1] is clause
+        assert solution.assignments_for("y")[-1].cause is clause
+        assert solution.get("y") == Range.less_than(5)
 
     def test_a_skipped_clause_is_still_contradicted(self) -> None:
         """Emptying a package's range must retire the stamps on its clauses.
@@ -3382,8 +3483,8 @@ class TestSettledClauseSkip:
     def test_a_second_resolve_starts_from_clean_stamps(self) -> None:
         """A finished resolve's stamps must not survive into the next one.
 
-        The epoch restarts at zero, so a leftover stamp would read as current
-        against a clause list it no longer lines up with.
+        A new resolve starts a new trail and clause list, so a leftover stamp
+        would describe a clause that no longer sits at its index.
         """
         provider = DictProvider(
             {
@@ -3398,7 +3499,7 @@ class TestSettledClauseSkip:
         with pytest.raises(ResolutionError, check=is_proven_conflict):
             resolver.resolve({"c": Range.full()})
 
-        assert len(resolver.clause_contradicted_at) == len(resolver.incompatibilities)
+        assert len(resolver.clause_contradicted_by) == len(resolver.incompatibilities)
 
     def test_a_restart_continues_the_contradiction_epoch(self) -> None:
         """A restart drops the whole trail, so stamps taken before it go stale."""

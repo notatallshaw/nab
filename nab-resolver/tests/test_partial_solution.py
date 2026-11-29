@@ -421,8 +421,12 @@ class TestDecisionMap:
 
 
 class TestContradictionEpoch:
-    def test_a_narrowing_that_leaves_versions_holds_the_epoch(self) -> None:
-        """Only a rollback un-contradicts a term while ranges keep versions."""
+    def test_narrowing_and_rollback_hold_the_epoch(self) -> None:
+        """Only an emptied range advances the epoch.
+
+        A rollback can un-contradict a term, but the stamp names the trail
+        entry that contradicted its clause, so the epoch need not move.
+        """
         ps = PartialSolution()
         inc = Incompatibility(
             [Term("bar", Range.at_least(5))],
@@ -436,7 +440,7 @@ class TestContradictionEpoch:
         assert ps.contradiction_epoch == 0
 
         ps.backtrack(0)
-        assert ps.contradiction_epoch == 1
+        assert ps.contradiction_epoch == 0
 
     def test_an_emptied_range_advances_the_epoch(self) -> None:
         """An empty range reads as satisfied on either polarity."""
