@@ -76,3 +76,13 @@ selects a package below the archive root. Static metadata works at every policy,
 The URL's own scheme applies: `file://` reads from disk and every other archive uses HTTP. The
 extracted tree is cached with its verified hashes and can be reused offline. A new hash triggers
 another download.
+
+## Repeatable source builds
+
+Add `cache-built-metadata = true` to a VCS or archive source entry to reuse its generated metadata
+across locks. The default is `false`. Nab checks the resolved commit or archive hashes and the
+selected subdirectory before reuse. Dynamic metadata still requires `build-policy = "build-remote"`.
+
+Use this option when the backend produces the same package metadata on the same host Python. If a
+build requirement, environment variable or external file changes that result, run
+`nab cache clear build-metadata` before resolving again.

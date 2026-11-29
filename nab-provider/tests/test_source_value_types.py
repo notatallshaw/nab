@@ -79,15 +79,17 @@ CASES = [
     ),
     Case(
         VcsSource,
-        ("pkg", "git+https://e/x.git"),
-        ("other", "git+https://e/y.git"),
-        {},
+        ("pkg", "git+https://e/x.git", False),
+        ("other", "git+https://e/y.git", True),
+        {"cache_built_metadata": False},
+        keyword_only=frozenset({"cache_built_metadata"}),
     ),
     Case(
         ArchiveSource,
-        ("pkg", "https://e/x.tar.gz"),
-        ("other", "https://e/y.tar.gz"),
-        {},
+        ("pkg", "https://e/x.tar.gz", False),
+        ("other", "https://e/y.tar.gz", True),
+        {"cache_built_metadata": False},
+        keyword_only=frozenset({"cache_built_metadata"}),
     ),
     Case(
         SourceRequest,

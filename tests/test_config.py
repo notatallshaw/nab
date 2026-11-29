@@ -3564,6 +3564,27 @@ class TestLocalSources:
         assert source.name == "My_Fork"
 
 
+@pytest.mark.parametrize(
+    ("table", "url"),
+    [
+        ("vcs-sources", "git+https://example.com/pkg.git@main"),
+        ("archive-sources", "https://example.com/pkg.tar.gz#sha256=" + "a" * 64),
+    ],
+)
+def test_declared_source_metadata_cache_setting(
+    tmp_path: Path, table: str, url: str
+) -> None:
+    setting = f'[[tool.nab.{table}]]\nname="pkg"\nurl="{url}"\ncache-built-metadata='
+    path = write(tmp_path, setting + "true\n")
+    config = read_pyproject_config(path)
+    [source] = (*config.vcs_sources, *config.archive_sources)
+    assert source.cache_built_metadata
+
+    path = write(tmp_path, setting + '"yes"\n')
+    with pytest.raises(ConfigError, match="cache-built-metadata must be a boolean"):
+        read_pyproject_config(path)
+
+
 class TestVcsSources:
     def test_round_trip(self, tmp_path: Path) -> None:
         path = write(

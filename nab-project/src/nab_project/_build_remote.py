@@ -12,28 +12,22 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "functools",
-    "json",
     "nab_index.client",
+    "nab_project._build.cache",
     "nab_provider.errors",
     "nab_provider.records",
     "nab_provider.store",
     "nab_resolver.diagnostics",
-    "packaging.utils",
     "packaging.version",
     "pathlib",
-    "sysconfig",
     "tempfile",
 )
 
-import json
-import sys
-import sysconfig
 import tempfile
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
-from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from nab_index.client import extract_sdist_archive, verify_sdist_hash
@@ -41,6 +35,8 @@ from nab_provider.errors import UnsupportedSdistError
 from nab_provider.records import select_artifact_hash
 from nab_provider.store import sdist_artifact_key
 from nab_resolver.diagnostics import error_message
+
+from ._build.cache import BuildMetadataEntry
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -51,32 +47,6 @@ if TYPE_CHECKING:
     from nab_provider.metadata import WheelMetadata
 
     from .inputs import ResolveInputs
-
-
-class _BuildMetadataEntry(NamedTuple):
-    cache: OnDiskCache
-    package: str
-    version: Version
-    key: str
-
-    def read(self) -> WheelMetadata | None:
-        """Read the same backend fields as a fresh build."""
-        text = self.cache.get_built_metadata(self.package, self.key)
-        if text is None:
-            return None
-
-        # Import the PEP 517 frontend only when reading backend output.
-        from ._build.runner import parse_backend_metadata
-
-        return parse_backend_metadata(text, Path("METADATA"))
-
-    def store(self, metadata: WheelMetadata, text: str) -> None:
-        """Keep the original marker syntax from a build of the requested release."""
-        if (
-            canonicalize_name(metadata.name) == self.package
-            and metadata.version == self.version
-        ):
-            self.cache.put_built_metadata(self.package, self.key, text)
 
 
 def build_remote_sdist(
@@ -105,18 +75,12 @@ def build_remote_sdist(
     extract = build_backend.extract_metadata
     archive_hash = select_artifact_hash(sdist_hashes)
     if metadata_cache is not None and archive_hash is not None:
-        key = json.dumps(
-            [
-                url,
-                version,
-                archive_hash,
-                sys.implementation.name,
-                sys.version,
-                sysconfig.get_platform(),
-                sysconfig.get_config_var("SOABI"),
-            ]
+        entry = BuildMetadataEntry(
+            metadata_cache,
+            package,
+            (url, version, archive_hash),
+            version=Version(version),
         )
-        entry = _BuildMetadataEntry(metadata_cache, package, Version(version), key)
         cached = entry.read()
         if cached is not None:
             return cached

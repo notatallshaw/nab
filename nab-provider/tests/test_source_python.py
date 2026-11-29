@@ -109,7 +109,9 @@ def test_archive_reuse_checks_the_source_policy_and_target(tmp_path: Path) -> No
     )
     shared: ArchiveMaterializations = {}
 
-    def read(python: str, policy: BuildPolicy, archive: str = url) -> None:
+    def read(
+        python: str, policy: BuildPolicy, archive: str = url, *, cached: bool = False
+    ) -> None:
         provider = Provider(
             coordinator,
             target=ResolveTarget.for_declared(
@@ -117,7 +119,9 @@ def test_archive_reuse_checks_the_source_policy_and_target(tmp_path: Path) -> No
             ),
             build_policy=policy,
             assume_universal_deps=True,
-            archive_sources=[ArchiveSource("foo", archive)],
+            archive_sources=[
+                ArchiveSource("foo", archive, cache_built_metadata=cached)
+            ],
             archive_materializations=shared,
         )
         provider.get_dependencies("foo", Version("1"))
@@ -127,10 +131,12 @@ def test_archive_reuse_checks_the_source_policy_and_target(tmp_path: Path) -> No
         read("3.11", BuildPolicy.BUILD_REMOTE)
     read("3.12", BuildPolicy.NEVER)
     read("3.12", BuildPolicy.BUILD_REMOTE, url + "&subdirectory=other")
+    read("3.12", BuildPolicy.BUILD_REMOTE, cached=True)
 
     requests = coordinator.calls_to("materialize_source")
     assert [request.build_policy for (request,) in requests] == [
         BuildPolicy.BUILD_REMOTE,
         BuildPolicy.NEVER,
+        BuildPolicy.BUILD_REMOTE,
         BuildPolicy.BUILD_REMOTE,
     ]

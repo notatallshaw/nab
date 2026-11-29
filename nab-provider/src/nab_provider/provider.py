@@ -1790,7 +1790,13 @@ class Provider:
         # before sharing a verified archive across this resolve's targets.
         cache = self._archive_materializations
         key = (
-            (normalized, source.url, request.build_policy, self.archive_cache_dir)
+            (
+                normalized,
+                source.url,
+                request.build_policy,
+                self.archive_cache_dir,
+                source.cache_built_metadata,
+            )
             if isinstance(source, ArchiveSource)
             else None
         )

@@ -369,18 +369,25 @@ def render_local_sources(value: Sequence[LocalSource]) -> str:
     return ", ".join(f"{s.name}@{s.path}" for s in value)
 
 
+def _render_url_source(source: VcsSource | ArchiveSource) -> str:
+    description = f"{source.name}@{source.url}"
+    if source.cache_built_metadata:
+        return f"{description} cache-built-metadata=true"
+    return description
+
+
 def render_vcs_sources(value: Sequence[VcsSource]) -> str:
     """Render each source as ``name@url``, or ``<none>``."""
     if not value:
         return "<none>"
-    return ", ".join(f"{s.name}@{s.url}" for s in value)
+    return ", ".join(_render_url_source(s) for s in value)
 
 
 def render_archive_sources(value: Sequence[ArchiveSource]) -> str:
     """Render each source as ``name@url``, or ``<none>``."""
     if not value:
         return "<none>"
-    return ", ".join(f"{s.name}@{s.url}" for s in value)
+    return ", ".join(_render_url_source(s) for s in value)
 
 
 def render_string_tuple(value: Sequence[str]) -> str:

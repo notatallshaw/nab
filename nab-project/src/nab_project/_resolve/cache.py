@@ -20,7 +20,7 @@ class ResolveCache:
     def __init__(self, directory: Path | None) -> None:
         self.directory = directory
         self.git_refs: dict[tuple[str, str], str] = {}
-        self.vcs_metadata: dict[tuple[Path, str, BuildPolicy], WheelMetadata] = {}
+        self.vcs_metadata: dict[tuple[Path, str, BuildPolicy, bool], WheelMetadata] = {}
 
 
 # Materialization runs on the caller's thread. The coordinator may outlive the resolve.

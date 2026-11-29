@@ -12,10 +12,13 @@ Sources are read through
 from __future__ import annotations
 
 __lazy_modules__ = (
+    "functools",
     "hashlib",
     "nab_index",
     "nab_index.atomic",
+    "nab_index.cache",
     "nab_index.client",
+    "nab_project._build.cache",
     "nab_project._resolve.cache",
     "nab_project.paths",
     "nab_provider.archive",
@@ -37,11 +40,13 @@ import shutil
 import stat
 import tempfile
 from contextlib import contextmanager, suppress
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from nab_index import vcs
 from nab_index.atomic import atomic_write_text
+from nab_index.cache import OnDiskCache
 from nab_index.client import extract_sdist_archive, verify_sdist_hash
 from nab_provider.archive import ArchiveRequest
 from nab_provider.errors import SourceBuildPolicyError, UnsupportedSdistError
@@ -55,6 +60,7 @@ from nab_provider.records import ACCEPTED_HASH_ALGORITHMS
 from nab_provider.vcs_request import FULL_GIT_SHA_RE, VcsCloneError, VcsRequest
 from nab_resolver.diagnostics import error_message
 
+from ._build.cache import BuildMetadataEntry
 from ._resolve.cache import current_cache
 from .paths import PathState, path_state
 
@@ -232,6 +238,24 @@ def _prepare_vcs_clone(
     return clone
 
 
+def _declared_build_entry(
+    source: VcsSource | ArchiveSource, *, commit: str | None = None
+) -> BuildMetadataEntry | None:
+    """Use the run's cache directory after the source identity has been verified."""
+    if not source.cache_built_metadata:
+        return None
+
+    scope = current_cache.get()
+    if scope is None or scope.directory is None:
+        return None
+
+    # The declared URL includes the subdirectory and any archive hashes.
+    identity = (source.url,) if commit is None else (source.url, commit)
+    return BuildMetadataEntry(
+        OnDiskCache(scope.directory, source.url), source.name, identity
+    )
+
+
 def _materialize_vcs(
     request: SourceRequest,
     source: VcsSource,
@@ -275,7 +299,7 @@ def _materialize_vcs(
             msg = f"{source.descriptor}: source subdirectory leaves the checkout"
             raise UnsupportedSdistError(msg)
 
-    key = (path, clone.commit_sha, request.build_policy)
+    key = (path, clone.commit_sha, request.build_policy, source.cache_built_metadata)
     metadata = cache.vcs_metadata.get(key) if cache is not None else None
     if metadata is None:
         metadata = extract_source_metadata(
@@ -283,6 +307,7 @@ def _materialize_vcs(
             descriptor=source.descriptor,
             policy=request.build_policy,
             kind="vcs",
+            build_entry=_declared_build_entry(source, commit=clone.commit_sha),
             offline=port.offline,
             build_config=build_config,
             transport_factory=transport_factory,
@@ -309,7 +334,7 @@ def _has_no_project_file(path: Path) -> bool:
     )
 
 
-def extract_source_metadata(
+def extract_source_metadata(  # noqa: PLR0913 - source, build policy and runtime inputs
     path: Path,
     *,
     descriptor: str,
@@ -318,6 +343,7 @@ def extract_source_metadata(
     offline: bool,
     build_config: ResolveInputs | None,
     persistent_root: Path | None = None,
+    build_entry: BuildMetadataEntry | None = None,
     transport_factory: Callable[[], AsyncHttpTransport] | None = None,
 ) -> WheelMetadata:
     """Read directory metadata under the backend ``policy``.
@@ -328,7 +354,8 @@ def extract_source_metadata(
     build only at :attr:`BuildPolicy.BUILD_REMOTE`, like a remote sdist.
 
     ``persistent_root`` identifies the complete cached clone or archive tree.
-    Dynamic builds receive a disposable copy of that root; local-source builds
+    Dynamic builds receive a disposable copy of that root. An opted-in source
+    can supply a build entry for its verified identity. Local-source builds
     keep using the caller's path.
 
     An unreadable ``pyproject.toml`` is a read failure at every policy level,
@@ -368,9 +395,18 @@ def extract_source_metadata(
             f" '{policy.value}'"
         )
         raise SourceBuildPolicyError(msg)
+
     try:
+        extract = build_backend.extract_metadata
+        if build_entry is not None:
+            cached = build_entry.read()
+            if cached is not None:
+                return cached
+
+            extract = partial(extract, on_metadata=build_entry.store)
+
         with _source_for_build(path, persistent_root) as build_path:
-            return build_backend.extract_metadata(
+            return extract(
                 build_path,
                 config=build_config,
                 transport_factory=transport_factory,
@@ -552,6 +588,7 @@ def _materialize_archive(
         descriptor=source.descriptor,
         policy=request.build_policy,
         kind="archive",
+        build_entry=_declared_build_entry(source),
         offline=port.offline,
         build_config=build_config,
         transport_factory=transport_factory,

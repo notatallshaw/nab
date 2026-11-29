@@ -40,7 +40,9 @@ unchanged.
 
 Index response records are keyed per index, so two indexes never share an entry. Enabling
 [`cache-built-metadata`](package-policy.md#cache-built-metadata) also caches the backend's validated
-PEP 517 metadata for eligible hashed source archives.
+PEP 517 metadata for eligible hashed source archives. Declared
+[VCS and archive sources](dependency-sources.md#repeatable-source-builds) can opt into the same
+cache.
 
 For the same archive URL, equivalent versions such as `1` and `1.0` share an sdist record. Older
 artifact records are reused when the requested version text matches their stored key, then made

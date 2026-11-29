@@ -184,12 +184,15 @@ class VcsSource(SlottedValue):
     read for metadata as a :class:`LocalSource` is.
     """
 
-    __slots__ = __match_args__ = ("name", "url")
+    __slots__ = __match_args__ = ("name", "url", "cache_built_metadata")
 
-    def __init__(self, name: str, url: str) -> None:
+    def __init__(
+        self, name: str, url: str, *, cache_built_metadata: bool = False
+    ) -> None:
         """Record the repository at ``url`` as the only candidate for ``name``."""
         self.name = name
         self.url = url
+        self.cache_built_metadata = cache_built_metadata
 
     @property
     def descriptor(self) -> str:
@@ -206,12 +209,15 @@ class ArchiveSource(SlottedValue):
     :class:`LocalSource` is.
     """
 
-    __slots__ = __match_args__ = ("name", "url")
+    __slots__ = __match_args__ = ("name", "url", "cache_built_metadata")
 
-    def __init__(self, name: str, url: str) -> None:
+    def __init__(
+        self, name: str, url: str, *, cache_built_metadata: bool = False
+    ) -> None:
         """Record the archive at ``url`` as the only candidate for ``name``."""
         self.name = name
         self.url = url
+        self.cache_built_metadata = cache_built_metadata
 
     @property
     def descriptor(self) -> str:
@@ -285,5 +291,5 @@ class SourceMaterialization(SlottedValue):
 
 # One resolve owns the mapping. The URL includes all digests and the subdirectory.
 ArchiveMaterializations = dict[
-    tuple[str, str, BuildPolicy, "Path | None"], SourceMaterialization
+    tuple[str, str, BuildPolicy, "Path | None", bool], SourceMaterialization
 ]

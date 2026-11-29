@@ -591,6 +591,20 @@ class TestConfigRefusalSeverity:
         assert "NAB_OFLINE" not in unnamed
 
 
+def test_explain_source_shows_build_metadata_reuse(hermetic_roots: Path) -> None:
+    path = hermetic_roots / "pyproject.toml"
+    _write(
+        path,
+        '[[tool.nab.vcs-sources]]\nname="pkg"\nurl="git+https://example.com/pkg.git@main"\n'
+        "cache-built-metadata=true\n",
+    )
+
+    output = _run_config(["explain", "vcs-sources", "--path", str(path)])
+    assert (
+        "pkg@git+https://example.com/pkg.git@main cache-built-metadata=true" in output
+    )
+
+
 _STRUCTURED_PROJECT_TABLES = frozenset(
     {
         "plans",

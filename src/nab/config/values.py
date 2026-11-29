@@ -1686,22 +1686,45 @@ def parse_local_sources(
     )
 
 
+_REMOTE_SOURCE_KEYS = _NAME_URL_KEYS | {"cache-built-metadata"}
+
+
+def _source_build_cache(entry: _NameUrlTable, where: str) -> bool:
+    return _parse_bool(
+        f"{where}[{entry.position}].cache-built-metadata",
+        entry.table.get("cache-built-metadata"),
+        default=False,
+    )
+
+
 def parse_vcs_sources(value: object, where: str) -> tuple[VcsSource, ...]:
     """Read ``vcs-sources``, one name and url per table."""
     out: list[VcsSource] = []
-    for entry in _iter_name_url_tables(where, value):
+    for entry in _iter_name_url_tables(where, value, keys=_REMOTE_SOURCE_KEYS):
         _validate_source_name(where, entry.position, entry.name)
-        out.append(VcsSource(name=entry.name, url=entry.url))
+        out.append(
+            VcsSource(
+                name=entry.name,
+                url=entry.url,
+                cache_built_metadata=_source_build_cache(entry, where),
+            )
+        )
     return tuple(out)
 
 
 def parse_archive_sources(value: object, where: str) -> tuple[ArchiveSource, ...]:
     """Read ``archive-sources``, one name and url per table, each url validated."""
     out: list[ArchiveSource] = []
-    for entry in _iter_name_url_tables(where, value):
+    for entry in _iter_name_url_tables(where, value, keys=_REMOTE_SOURCE_KEYS):
         _validate_source_name(where, entry.position, entry.name)
         _validate_archive_url(where, entry.position, entry.url)
-        out.append(ArchiveSource(name=entry.name, url=entry.url))
+        out.append(
+            ArchiveSource(
+                name=entry.name,
+                url=entry.url,
+                cache_built_metadata=_source_build_cache(entry, where),
+            )
+        )
     return tuple(out)
 
 
