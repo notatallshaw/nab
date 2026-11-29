@@ -101,6 +101,7 @@ from .policy import (
 )
 from .ranges import VersionRange, narrow_over_listing, require_version_range
 from .records import DistFile, SdistFile, WheelFile
+from .store import FileFilterCounts, FileFilterKey, FileFilterResult, ListingSnapshot
 from .value import Record, field_names
 from .vcs_admission import (
     UnsupportedVcsError,
@@ -111,6 +112,7 @@ from .vcs_admission import (
 if TYPE_CHECKING:
     from collections.abc import (
         Callable,
+        Collection,
         Generator,
         Iterable,
         Iterator,
@@ -283,11 +285,14 @@ _STAT_FIELDS = field_names(ProviderStats)
 
 # Every counter of a ProviderStats, in _STAT_FIELDS order.
 _counters = operator.attrgetter(*_STAT_FIELDS)
+_file_filter_counts = operator.attrgetter(*FileFilterCounts._fields)
 
 
-def _replay(stats: ProviderStats, delta: tuple[int, ...]) -> None:
+def _replay(
+    stats: ProviderStats, delta: tuple[int, ...], fields: tuple[str, ...] = _STAT_FIELDS
+) -> None:
     """Add the counters a memoised pass raised to ``stats``."""
-    for name, count in zip(_STAT_FIELDS, delta, strict=True):
+    for name, count in zip(fields, delta, strict=True):
         if count:
             setattr(stats, name, getattr(stats, name) + count)
 
@@ -580,6 +585,24 @@ class _PreferredReleaseTrial:
         has_withdrawals: bool,
     ) -> tuple[Sequence[DistFile], ListingFilterCache | None]:
         """Keep alternatives available when a withdrawal or a forced change matters."""
+        if self.needs_all_releases(provider, package, has_withdrawals=has_withdrawals):
+            return files, self.cache
+
+        preferred = self.releases.get(package)
+        if preferred is None:
+            # A complete preferred model cannot introduce an unknown package.
+            return (), None
+
+        release, restricted = self.cache.selected_release(package, files, preferred)
+        if self.unchanged_only and any(file.yanked for file in release):
+            return files, self.cache
+
+        return release, restricted
+
+    def needs_all_releases(
+        self, provider: Provider, package: str, *, has_withdrawals: bool
+    ) -> bool:
+        """Keep alternatives available for a withdrawal or a forced change."""
         preferred = self.releases.get(package)
         withdrawals_matter = has_withdrawals and (
             not self.unchanged_only or (package, preferred) in provider.yanked_versions
@@ -596,16 +619,7 @@ class _PreferredReleaseTrial:
                     name == package and required.contains(version, prereleases=True)
                     for name, version in provider.yanked_versions
                 )
-        if withdrawals_matter or package in self.unrestricted_packages:
-            return files, self.cache
-        if preferred is None:
-            # A complete preferred model cannot introduce an unknown package.
-            return (), None
-
-        release, restricted = self.cache.selected_release(package, files, preferred)
-        if self.unchanged_only and any(file.yanked for file in release):
-            return files, self.cache
-        return release, restricted
+        return withdrawals_matter or package in self.unrestricted_packages
 
 
 # Sentinel for "this override does not set the field".  Distinct from
@@ -1923,33 +1937,116 @@ class Provider:
             nullcontext() if cache is None else cache.reading(self, normalized, files)
         )
 
+    def filter_listing_source(
+        self, normalized: str, source: list[DistFile] | ListingSnapshot
+    ) -> list[tuple[Version, DistFile]]:
+        """Select candidates from the exact page returned for this read."""
+        if not isinstance(source, ListingSnapshot):
+            return self.filter_distributions(normalized, source)
+        if not self.prepare_candidate_views or not self.defer_yanked:
+            return self.filter_distributions(normalized, source.complete())
+
+        self._observe_listing(normalized, source)
+        key = self._file_filter_key(normalized, source)
+        if key is None:
+            return self.filter_distributions(normalized, source.complete())
+
+        saved = source.lookup(key)
+        if saved is not None:
+            self.prepared_listings[normalized] = CandidateView(
+                saved.files,
+                saved.tag_exclusions,
+                saved.counters.excluded_versions_no_compatible_wheel,
+            )
+            _replay(self.stats, saved.counters, FileFilterCounts._fields)
+            for version, count in saved.tag_exclusions:
+                tally = normalized, version
+                self.tag_excluded_wheels_by_version[tally] = (
+                    self.tag_excluded_wheels_by_version.get(tally, 0) + count
+                )
+            return list(saved.files)
+
+        before = _file_filter_counts(self.stats)
+        result = self.filter_distributions(normalized, source.complete())
+        view = self.prepared_listings[normalized]
+        after = _file_filter_counts(self.stats)
+        delta = FileFilterCounts(
+            *(new - old for old, new in zip(before, after, strict=True))
+        )
+        source.remember(
+            key, FileFilterResult(view.distributions, delta, view.tag_exclusions)
+        )
+        return result
+
+    def _file_filter_key(
+        self, package: str, source: ListingSnapshot
+    ) -> FileFilterKey | None:
+        """Describe a whole-page or single-release filter with native policy."""
+        if (
+            self.wheel_tags is None
+            or self.target is None
+            or self.uploaded_prior_to is not None
+            or self.release_refused_wheels
+            or self.has_listing_overrides(package, self.serving_index(package))
+        ):
+            return None
+
+        # A preferred-model trial may have prepared only one release.
+        selected = None
+        trial = self._preferred_trial
+        if trial is not None and not trial.needs_all_releases(
+            self, package, has_withdrawals=bool(source.withdrawn_versions)
+        ):
+            preferred = trial.releases.get(package)
+            if preferred is None:
+                return None
+
+            selected = str(preferred)
+
+        target_key = self.target.file_filter_identity(self.wheel_tags)
+        if target_key is None:
+            return None
+
+        return FileFilterKey(
+            *target_key,
+            self.dist_policy.value,
+            self.metadata_policy.value,
+            self.allow_zip_sdists,
+            selected,
+        )
+
+    def _observe_listing(
+        self, package: str, source: Sequence[DistFile] | ListingSnapshot
+    ) -> bool:
+        """Bind wheel metadata sharing and withdrawal evidence to this raw page."""
+        if (
+            self.consistent_metadata_contexts is not None
+            and package not in self.versions_cache
+        ):
+            self.consistent_metadata_contexts[package] = (
+                self.coordinator.index.consistent_metadata_context(package, source)
+            )
+        raw_versions: Collection[str] = getattr(source, "withdrawn_versions", ())
+        if raw_versions:
+            self.yanked_versions = self.yanked_versions | {
+                (package, version)
+                for raw in raw_versions
+                if (version := _listing.parsed_version(raw)) is not None
+            }
+        return bool(raw_versions)
+
     def filter_distributions(
         self, normalized: str, files: Sequence[WheelFile | SdistFile]
     ) -> list[tuple[Version, DistFile]]:
         """See :func:`nab_provider._provider.listing.filter_distributions`."""
-        # Capture the raw listing context before filtering can publish candidates.
-        if (
-            self.consistent_metadata_contexts is not None
-            and normalized not in self.versions_cache
-        ):
-            self.consistent_metadata_contexts[normalized] = (
-                self.coordinator.index.consistent_metadata_context(normalized, files)
-            )
-
+        has_withdrawals = self._observe_listing(normalized, files)
         self.prepared_listings.pop(normalized, None)
-
-        if raw_versions := getattr(files, "withdrawn_versions", ()):
-            self.yanked_versions = self.yanked_versions | {
-                (normalized, version)
-                for raw in raw_versions
-                if (version := _listing.parsed_version(raw)) is not None
-            }
 
         with self.reading_listing(normalized, files):
             cache = self.listing_filter_cache
             if self._preferred_trial is not None:
                 files, cache = self._preferred_trial.select(
-                    self, normalized, files, has_withdrawals=bool(raw_versions)
+                    self, normalized, files, has_withdrawals=has_withdrawals
                 )
 
             if not self.defer_yanked:
@@ -3579,6 +3676,17 @@ class Provider:
         base, _, _ = self.split_and_normalize(package)
         return self.is_ready(base)
 
+    def _arrived_source(
+        self, normalized: str
+    ) -> list[DistFile] | ListingSnapshot | None:
+        if self._absent_listing_scan.get(normalized) == self._scan_generation:
+            return None
+
+        source = self.coordinator.index.listing_source(normalized)
+        if source is None:
+            self._absent_listing_scan[normalized] = self._scan_generation
+        return source
+
     def arrived_listing(self, normalized: str) -> list[DistFile] | None:
         """Return ``normalized``'s listing, or None while it is in flight.
 
@@ -3589,12 +3697,19 @@ class Provider:
         ``begin_decision_scan``, so one scan sorts against one view of what
         has landed.
         """
-        if self._absent_listing_scan.get(normalized) == self._scan_generation:
-            return None
-        listing = self.coordinator.index.get_listing(normalized)
-        if listing is None:
-            self._absent_listing_scan[normalized] = self._scan_generation
-        return listing
+        source = self._arrived_source(normalized)
+        return source.complete() if isinstance(source, ListingSnapshot) else source
+
+    def _settled_source(
+        self, normalized: str
+    ) -> list[DistFile] | ListingSnapshot | None:
+        index = self.coordinator.index
+        source = index.listing_source(normalized)
+        if source is not None or index.get_listing_error(normalized) is not None:
+            return source
+
+        self.coordinator.request_listing(normalized).wait()
+        return index.listing_source(normalized)
 
     def settled_listing(self, normalized: str) -> list[DistFile] | None:
         """Return ``normalized``'s listing, waiting once for it to land.
@@ -3609,13 +3724,25 @@ class Provider:
         ``None`` still means there is no listing to count, so a caller must
         not spin on it.
         """
-        listing = self.coordinator.index.get_listing(normalized)
-        if listing is not None:
-            return listing
-        if self.coordinator.index.get_listing_error(normalized) is not None:
-            return None
-        self.coordinator.request_listing(normalized).wait()
-        return self.coordinator.index.get_listing(normalized)
+        source = self._settled_source(normalized)
+        return source.complete() if isinstance(source, ListingSnapshot) else source
+
+    def listing_for_priority(
+        self, normalized: str
+    ) -> list[DistFile] | ListingSnapshot | None:
+        """Take the source whose file choices determine this package's priority."""
+        if type(self) is not Provider:
+            return (
+                self.settled_listing(normalized)
+                if self.settle_listings
+                else self.arrived_listing(normalized)
+            )
+
+        return (
+            self._settled_source(normalized)
+            if self.settle_listings
+            else self._arrived_source(normalized)
+        )
 
     def is_ready(self, package: str) -> bool:
         """Check if a package's listing is available without blocking.
@@ -3636,6 +3763,9 @@ class Provider:
             return normalized in self.versions_cache
         if normalized in self.versions_cache:
             return True
+        if type(self) is Provider:
+            return self._arrived_source(normalized) is not None
+
         return self.arrived_listing(normalized) is not None
 
     def prioritize(

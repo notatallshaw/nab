@@ -47,7 +47,7 @@ class CandidateView:
     def __init__(
         self,
         distributions: Sequence[tuple[Version, DistFile]],
-        tag_exclusions: list[tuple[Version, int]],
+        tag_exclusions: Sequence[tuple[Version, int]],
         empty_versions: int,
     ) -> None:
         """Retain one projection and initialize its derived count views."""

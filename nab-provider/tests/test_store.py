@@ -2,11 +2,71 @@
 
 from __future__ import annotations
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
 from nab_provider.errors import SdistHashMismatchError
-from nab_provider.store import InMemoryIndex, sdist_artifact_key
+from nab_provider.records import SdistFile, WheelFile
+from nab_provider.store import InMemoryIndex, ListingSnapshot, sdist_artifact_key
 from nab_provider.testing import make_wheel
+
+
+def test_complete_listing_reads_share_the_published_snapshot() -> None:
+    index = InMemoryIndex()
+    files: list[WheelFile | SdistFile] = [make_wheel("1"), make_wheel("2")]
+    reads = []
+
+    def decode() -> list[WheelFile | SdistFile]:
+        reads.append(True)
+        return files
+
+    snapshot = ListingSnapshot(decode)
+    wait, _ = index.get_or_create_pending("listing:pkg")
+    index.store_listing("pkg", snapshot, zip_sdists=frozenset({"1"}))
+
+    assert wait.is_set()
+    assert index.listing_source("pkg") is snapshot
+    assert index.zip_sdist_versions("pkg") == {"1"}
+    context = index.consistent_metadata_context("pkg", snapshot)
+    assert context is not None
+    assert reads == []
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(index.get_listing, ["pkg", "pkg"])
+    assert first is second is files
+    assert index.consistent_metadata_context("pkg", files) is context
+    assert len(reads) == 1
+
+
+def test_old_listing_read_cannot_replace_a_newer_publication() -> None:
+    index = InMemoryIndex()
+    started = threading.Event()
+    finish = threading.Event()
+    first: list[WheelFile | SdistFile] = [make_wheel("1")]
+
+    def decode() -> list[WheelFile | SdistFile]:
+        started.set()
+        assert finish.wait(timeout=5)
+        return first
+
+    snapshot = ListingSnapshot(decode)
+    index.store_listing("pkg", snapshot)
+    replacement = make_wheel("2")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        previous = pool.submit(index.get_listing, "pkg")
+        assert started.wait(timeout=5)
+        try:
+            index.store_listing("pkg", [replacement])
+            assert index.get_listing("pkg") == [replacement]
+        finally:
+            finish.set()
+        assert previous.result() is first
+
+    assert index.consistent_metadata_context("pkg", snapshot) is None
+    assert index.consistent_metadata_context("pkg", first) is None
+    assert index.get_listing("pkg") == [replacement]
 
 
 def test_replacing_a_listing_replaces_its_diagnostics() -> None:

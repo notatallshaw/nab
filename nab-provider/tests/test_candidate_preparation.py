@@ -20,11 +20,19 @@ from nab_provider.errors import (
     MetadataHashMismatchError,
     SiblingMetadataDivergenceError,
 )
+from nab_provider.policy import DistPolicy
 from nab_provider.provider import ListingFilterCache, Provider, ProviderStats
 from nab_provider.records import DistFile, SdistFile, WheelFile
+from nab_provider.store import ListingSnapshot
 from nab_provider.tags import PlatformSpec, TagSet, wheel_tag_set
 from nab_provider.target import ResolveTarget
-from nab_provider.testing import make_coordinator, make_metadata, make_sdist, make_wheel
+from nab_provider.testing import (
+    make_coordinator,
+    make_metadata,
+    make_sdist,
+    make_wheel,
+    pkg_override,
+)
 
 from .declared_target import target
 
@@ -497,3 +505,61 @@ def test_preparation_preserves_declared_tag_rules(
     )
     assert cached.stats == fresh.stats
     assert cached.tag_excluded_wheels_by_version == fresh.tag_excluded_wheels_by_version
+
+
+def test_snapshot_filter_rechecks_custom_tags_and_unknown_preferences() -> None:
+    class RejectingTags(TagSet):
+        def accepts(self, wheel_filename: str) -> bool:
+            return False
+
+    wheel = make_wheel("1")
+    snapshot = ListingSnapshot(lambda: [wheel])
+    port = make_coordinator([], package="pkg")
+    port.index.store_listing("pkg", snapshot)
+    cache = ListingFilterCache(target_count=2)
+    first = Provider(port, target(), defer_yanked=True, listing_filter_cache=cache)
+    assert first.fetch_versions("pkg") == [(Version("1"), wheel)]
+
+    custom = Provider(
+        port,
+        target(),
+        defer_yanked=True,
+        listing_filter_cache=ListingFilterCache(target_count=2),
+    )
+    custom.wheel_tags = RejectingTags((("py3", "none", "any"),))
+    assert custom.fetch_versions("pkg") == []
+
+    restricted = Provider(
+        port,
+        target(),
+        defer_yanked=True,
+        listing_filter_cache=ListingFilterCache(target_count=2),
+    )
+    restricted.prepare_preferred_releases({"other": Version("1")})
+    assert restricted.fetch_versions("pkg") == []
+
+    ordinary = Provider(port, target())
+    assert ordinary.fetch_versions("pkg") == [(Version("1"), wheel)]
+
+
+def test_snapshot_filter_honors_a_new_package_rule() -> None:
+    wheel = make_wheel("1")
+    snapshot = ListingSnapshot(lambda: [wheel])
+    port = make_coordinator([], package="pkg")
+    port.index.store_listing("pkg", snapshot)
+    provider = Provider(
+        port,
+        target(),
+        defer_yanked=True,
+        listing_filter_cache=ListingFilterCache(target_count=2),
+    )
+    assert provider.fetch_versions("pkg") == [(Version("1"), wheel)]
+
+    overridden = Provider(
+        port,
+        target(),
+        defer_yanked=True,
+        listing_filter_cache=ListingFilterCache(target_count=2),
+        package_overrides=(pkg_override("pkg", dist_policy=DistPolicy.SDIST_ONLY),),
+    )
+    assert overridden.fetch_versions("pkg") == []

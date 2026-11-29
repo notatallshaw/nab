@@ -180,8 +180,10 @@ target tags -> admission answers -> candidate view -> resolver
 ```
 
 The provider shares a candidate view only when all tag groups have identical admission answers. Each
-target retains wheel ranking, metadata validation and marker evaluation. Views hold no learned
-clauses or pending rejections, and their cache lasts one project resolve.
+target retains wheel ranking, metadata validation and marker evaluation. The index can persist the
+ordered files and exclusion counts for an ordinary multi-target filter. The provider checks the
+scope of a saved view before applying it. The complete source page remains available for policy
+changes and failure diagnostics. Solver decisions and learned clauses belong to the current resolve.
 
 ## Previous-lock preferences
 

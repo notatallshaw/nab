@@ -14,7 +14,7 @@ Older `sdist-v2/` and `sdist-v1/` records are carried forward when the current b
 | Bucket               | Holds                                                      |
 | -------------------- | ---------------------------------------------------------- |
 | `simple-v5/`         | the Simple-API listing body and a `.policy` sidecar        |
-| `simple-parsed-v2/`  | the parsed listing, an accelerator for the body            |
+| `simple-parsed-v2/`  | the parsed listing and reusable target file filters        |
 | `simple-neg-v1/`     | a short-lived record that a name returned a 404            |
 | `metadata-v2/`       | PEP 658 metadata and recovered wheel `METADATA`, immutable |
 | `build-metadata-v1/` | generated metadata for opted-in source builds              |
@@ -106,6 +106,12 @@ listing body + policy digest
 The `simple-parsed-v2/` bucket stores those records so a warm hit rehydrates them and never reads
 the large raw body. A stale entry is served the same way once the original page answers
 `304 Not Modified`, since that confirms the body the blob is bound to.
+
+A multi-target lock against a single remote index can also save its file filters in a `.filters`
+record. Fresh locks reuse the candidate files for a matching target, distribution policy and release
+range. A changed page, target or filter falls back to the full listing. The resolver still checks
+dependency metadata and chooses versions for the current project. An error report can read all the
+original files, including wheels that none of the targets can install.
 
 ### When a parsed listing is rebuilt
 

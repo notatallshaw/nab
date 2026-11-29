@@ -23,6 +23,7 @@ import httpx
 import httpx2
 import pytest
 import respx
+from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 from nab_index.cache import CachePolicy, NullCache, OfflineError, OnDiskCache
@@ -59,17 +60,21 @@ from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import (
     BuildPolicy,
+    DistPolicy,
     LocalSource,
     SourceMaterialization,
     SourceRequest,
 )
-from nab_provider.provider import Provider
+from nab_provider.provider import ListingFilterCache, Provider
 from nab_provider.serialization import SimpleSerialization
 from nab_provider.store import (
+    ListingSnapshot,
     metadata_pending_key,
     range_pending_key,
     sdist_artifact_key,
 )
+from nab_provider.tags import PlatformSpec
+from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_wheel, pkg_override
 from nab_provider.yanking import mark_yanked
 
@@ -3198,6 +3203,104 @@ def _warm_parsed(
         cache.put_simple_parsed(package, encode_parsed(list(files), bound, zip_sdists))
 
 
+def _file_filter_provider(
+    coord: FetchCoordinator, python: str = "3.12", platform: str = "linux_x86_64"
+) -> Provider:
+    return Provider(
+        coord,
+        target=ResolveTarget.for_declared(
+            python_version=python, spec=PlatformSpec(platform)
+        ),
+        listing_filter_cache=ListingFilterCache(target_count=2),
+        defer_yanked=True,
+        assume_consistent_metadata=True,
+        dist_policy=DistPolicy.WHEEL_ONLY,
+    )
+
+
+@pytest.mark.parametrize("speculative", [False, True])
+def test_saved_filter_preserves_target_rejections_and_the_raw_page(
+    tmp_path: Path, *, speculative: bool
+) -> None:
+    cache = OnDiskCache(tmp_path, _PYPI)
+    files = [
+        make_wheel("1.0"),
+        make_wheel("1", tag="py2.py3-none-any"),
+        make_wheel("2", tag="cp312-cp312-win_amd64"),
+        make_wheel("2", tag="cp310-cp310-win32"),
+        make_wheel("3", requires_python=">=3.15"),
+        mark_yanked(make_wheel("4"), reason="withdrawn"),
+    ]
+    _warm_parsed(cache, "pkg", files)
+    for first in (True, False):
+        with FetchCoordinator(
+            _RaiseOnGetTransport(),
+            cache_dir=tmp_path,
+            offline=True,
+            cache_file_filters=True,
+        ) as coord:
+            coord._warm_sync_min_blob_bytes = 0
+            assert coord.request_listing("pkg", speculative=speculative).wait(5)
+            provider = _file_filter_provider(coord)
+            source = coord.index.listing_source("pkg")
+            assert isinstance(source, ListingSnapshot)
+
+            choices = provider.fetch_versions("pkg")
+            assert [str(version) for version, file in choices] == ["4", "1", "1"]
+            assert provider.yanked_versions == {("pkg", Version("4"))}
+            assert source.changed is first
+            assert provider.consistent_metadata_contexts is not None
+            assert provider.consistent_metadata_contexts[
+                "pkg"
+            ] is coord.index.consistent_metadata_context("pkg", source)
+            assert provider.stats.distributions_seen == len(files)
+            assert provider.stats.excluded_by_wheel_tags == 2
+            assert provider.stats.excluded_by_python == 1
+            assert provider.tag_excluded_wheels_by_version == {("pkg", Version("2")): 2}
+
+            assert (
+                provider.choose_version("pkg", SpecifierSet("==2").to_range()) is None
+            )
+            reason = provider.get_no_versions_reason("pkg")
+            assert reason is not None
+            assert "2 wheels rejected" in "\n".join(reason.lines(verbose=True))
+            assert coord.index.get_listing("pkg") == files
+
+    with FetchCoordinator(
+        _RaiseOnGetTransport(),
+        cache_dir=tmp_path,
+        offline=True,
+        cache_file_filters=True,
+    ) as coord:
+        provider = _file_filter_provider(coord, platform="windows_amd64")
+        assert Version("2") in {v for v, _ in provider.fetch_versions("pkg")}
+        source = coord.index.listing_source("pkg")
+        assert isinstance(source, ListingSnapshot)
+        assert source.changed
+
+
+def test_restricted_filter_cannot_hide_an_alternative_from_an_ordinary_solve(
+    tmp_path: Path,
+) -> None:
+    cache = OnDiskCache(tmp_path, _PYPI)
+    _warm_parsed(cache, "pkg", [make_wheel("1"), make_wheel("2")])
+    for preferred in (True, True, False):
+        with FetchCoordinator(
+            _RaiseOnGetTransport(),
+            cache_dir=tmp_path,
+            offline=True,
+            cache_file_filters=True,
+        ) as coord:
+            provider = _file_filter_provider(coord)
+            if preferred:
+                provider.prepare_preferred_releases({"pkg": Version("1")})
+
+            versions = [v for v, _ in provider.fetch_versions("pkg")]
+            assert versions == (
+                [Version("1")] if preferred else [Version("2"), Version("1")]
+            )
+
+
 def _spy_submit(coord: FetchCoordinator) -> list[object]:
     """Record every ``_submit`` item, still delegating to the real submit."""
     calls: list[object] = []
@@ -3410,12 +3513,13 @@ class TestWarmSyncListingPath:
             assert coord.warm_sync_stats.listing_hits == 0
 
     @respx.mock
-    def test_decline_no_policy_cold(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("prepare", [False, True])
+    def test_decline_no_policy_cold(self, tmp_path: Path, *, prepare: bool) -> None:
         """A cold cache has no policy: decline to async fetch."""
         respx.get(f"{_PYPI}pkg/").mock(
             return_value=httpx.Response(200, json=LISTING_JSON)
         )
-        with _coord(cache_dir=tmp_path) as coord:
+        with _coord(cache_dir=tmp_path, cache_file_filters=prepare) as coord:
             calls = _spy_submit(coord)
             coord.request_listing("pkg").wait(timeout=5)
 

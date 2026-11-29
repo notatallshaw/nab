@@ -1122,6 +1122,13 @@ class ResolveTarget(HashableRecord):
             and requires_named_extra(marker)
         )
 
+    def file_filter_identity(self, tags: TagSet) -> tuple[str, str] | None:
+        """Identify native Python admission and wheel tag matching for a saved view."""
+        if type(self) is ResolveTarget and type(tags) is TagSet:
+            return self.python_version, tags.cache_key
+
+        return None
+
     def admits_requires_python(self, spec: SpecifierSet) -> bool:
         """Whether a candidate's ``Requires-Python`` admits this target.
 

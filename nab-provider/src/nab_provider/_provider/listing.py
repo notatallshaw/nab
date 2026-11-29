@@ -159,14 +159,15 @@ def fetch_versions(provider: Provider, package: str) -> list[tuple[Version, Dist
         provider.versions_cache[normalized] = result
         return result
 
-    files = provider.coordinator.index.get_listing(normalized)
+    files = provider.coordinator.index.listing_source(normalized)
     if files is None:
         event = provider.coordinator.request_listing(normalized)
         event.wait()
         error = provider.coordinator.index.get_listing_error(normalized)
         if error is not None:
             raise error
-        files = provider.coordinator.index.get_listing(normalized)
+
+        files = provider.coordinator.index.listing_source(normalized)
         if files is None:
             msg = (
                 f"Listing request for {normalized!r} was marked complete before "
@@ -176,7 +177,7 @@ def fetch_versions(provider: Provider, package: str) -> list[tuple[Version, Dist
 
     # Routed through the method (not the module function) so a subclass
     # override still runs.
-    result = provider.filter_distributions(normalized, files)
+    result = provider.filter_listing_source(normalized, files)
     provider.versions_cache[normalized] = result
     provider.stats.listings_fetched += 1
 

@@ -156,9 +156,7 @@ def _record_payload(header: bytes, data: bytes) -> bytes | None:
     return data
 
 
-def _read_cache_record(
-    path: str | Path, *, expected_digest: str | None = None
-) -> bytes | None:
+def _checked_record(path: str | Path) -> tuple[bytes, bytes] | None:
     """Read checked payload bytes without copying them out of a larger buffer."""
     with open(path, "rb", buffering=0) as handle:  # noqa: PTH123 - whole payload read
         header = handle.read(_CACHE_RECORD_HEADER_BYTES)
@@ -169,6 +167,19 @@ def _read_cache_record(
             "Corrupt cache record %s: checksum invalid; treating as a miss", path
         )
         return None
+
+    return payload, header
+
+
+def _read_cache_record(
+    path: str | Path, *, expected_digest: str | None = None
+) -> bytes | None:
+    """Return the checked payload if it also matches the requested digest."""
+    result = _checked_record(path)
+    if result is None:
+        return None
+
+    payload, header = result
 
     # Reuse the checked header for policy binding instead of hashing the body again.
     if (
@@ -517,6 +528,31 @@ class OnDiskCache:
             return _read_cache_record(self._parsed_path(package))
         except OSError:
             return None
+
+    def get_parsed_source(self, package: str) -> tuple[bytes, str] | None:
+        """Return the full parsed page and the checksum verified for these bytes."""
+        try:
+            checked = _checked_record(self._parsed_path(package))
+        except OSError:
+            return None
+        if checked is None:
+            return None
+
+        data, header = checked
+        return data, header[len(_CACHE_RECORD_MAGIC) :].hex()
+
+    def get_file_filters(self, package: str) -> bytes | None:
+        """Read one checked record of prepared candidate views."""
+        try:
+            return _read_cache_record(
+                self._parsed_path(package).with_suffix(".filters")
+            )
+        except OSError:
+            return None
+
+    def put_file_filters(self, package: str, data: bytes) -> None:
+        """Replace this package's derived views without changing its full page."""
+        self._store(self._parsed_path(package).with_suffix(".filters"), data)
 
     def get_simple_parsed_size(self, package: str) -> int | None:
         """Return the stored parsed payload size in bytes, excluding its record header.
@@ -965,10 +1001,18 @@ def _read_parsed_reason(raw: bytes) -> str | None:
     return _parsed_corruption(raw)
 
 
+def _read_filter_reason(raw: bytes) -> str | None:
+    # The filter codec also consumes this module's cache policy.
+    from .prepared_listing import corruption_reason  # noqa: PLC0415
+
+    return corruption_reason(raw)
+
+
 # Suffixes whose corruption check is one reader over the bytes. ``.policy`` and
 # ``.neg`` share a reader and ``.json`` also needs the path, so both stay inline.
 _ENTRY_READERS: dict[str, Callable[[bytes], str | None]] = {
     ".parsed": _read_parsed_reason,
+    ".filters": _read_filter_reason,
     ".metadata": _read_metadata_reason,
     ".record": _read_sdist_reason,
 }

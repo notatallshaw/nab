@@ -21,9 +21,11 @@ interpreter and abi, which is what pip's ``--python-version`` does.
 
 from __future__ import annotations
 
-__lazy_modules__ = ("packaging.version",)
+__lazy_modules__ = ("hashlib", "json", "packaging.version")
 
 import enum
+import hashlib
+import json
 import re
 from collections.abc import Callable, Iterable
 from functools import cache, cached_property, lru_cache
@@ -100,6 +102,7 @@ LIBC_MAJOR: Mapping[Libc, int] = MappingProxyType({"glibc": 2, "musl": 1})
 _MACOS_TAG_FLOOR: Mapping[str, tuple[int, int]] = MappingProxyType(
     {"x86_64": (10, 4), "arm64": (11, 0)}
 )
+
 
 # Legacy manylinux aliases (PEPs 513/571/599) keyed by the glibc they mean.
 _LEGACY_MANYLINUX: dict[tuple[int, int], str] = {
@@ -687,6 +690,12 @@ class TagSet(SlottedValue):
         """Record the two axes whose cross product the target accepts."""
         self._entries = _entries
         self._platforms = _platforms
+
+    @cached_property
+    def cache_key(self) -> str:
+        """Identify the ordered interpreter, ABI and platform axes of this target."""
+        data = json.dumps((self._entries, self._platforms), separators=(",", ":"))
+        return hashlib.sha256(data.encode()).hexdigest()
 
     @cached_property
     def ordered(self) -> tuple[Tag, ...]:

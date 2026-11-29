@@ -69,14 +69,10 @@ def compute_matching(
         or normalized in provider.archive_sources
     )
     if normalized not in provider.versions_cache and not has_local_source:
-        files = (
-            provider.settled_listing(normalized)
-            if provider.settle_listings
-            else provider.arrived_listing(normalized)
-        )
+        files = provider.listing_for_priority(normalized)
         if files is not None:
             try:
-                versions = provider.filter_distributions(normalized, files)
+                versions = provider.filter_listing_source(normalized, files)
             except OverrideConflictError as exc:
                 if not provider.settle_listings:
                     raise
