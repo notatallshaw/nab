@@ -158,6 +158,105 @@ def test_local_directory_removed_before_the_backend_runs(
         _version(tmp_path, inputs, None)
 
 
+def test_local_cache_follows_source_contents_and_selective_clear(
+    source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    version_file = source / "data" / "version.txt"
+    version_file.parent.mkdir()
+    version_file.write_text("1", encoding="utf-8")
+    git_dir = source / ".git"
+    git_dir.mkdir()
+    (git_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (source / ".gitignore").write_text("data/\n", encoding="utf-8")
+    backend = _BACKEND.replace(
+        'version = os.environ["SOURCE_TEST_VERSION"]',
+        'version = Path("data/version.txt").read_text(encoding="utf-8")'
+        ' + "." + os.environ["SOURCE_TEST_VERSION"]',
+    ).replace('Path("builds")', 'Path("../builds")')
+    (source / "backend.py").write_text(backend, encoding="utf-8")
+    inputs = ResolveInputs(
+        local_sources=(LocalSource("pkg", str(source), cache_built_metadata=True),),
+        build_policy=BuildPolicy.BUILD_LOCAL,
+    )
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    monkeypatch.setenv("SOURCE_TEST_VERSION", "0")
+
+    assert _version(tmp_path, inputs, cache) == Version("1.0")
+    assert _version(tmp_path, inputs, cache) == Version("1.0")
+    assert (tmp_path / "builds").read_text(encoding="utf-8").splitlines() == ["1.0"]
+
+    version_file.write_text("2", encoding="utf-8")
+    assert _version(tmp_path, inputs, cache) == Version("2.0")
+
+    monkeypatch.setenv("SOURCE_TEST_VERSION", "1")
+    assert _version(tmp_path, inputs, cache) == Version("2.0")
+    with pytest.raises(SourceBuildPolicyError):
+        _version(tmp_path, inputs.replace(build_policy=BuildPolicy.NEVER), cache)
+    OnDiskCache(cache, "").clear_cache(kind="build-metadata")
+    assert _version(tmp_path, inputs, cache) == Version("2.1")
+
+
+@pytest.mark.parametrize("layout", ["linked", "nested", "cache-inside"])
+def test_local_cache_declines_when_it_cannot_cover_the_declared_tree(
+    layout: str, source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = _BACKEND.replace('Path("builds")', 'Path("../builds")')
+    (source / "backend.py").write_text(backend, encoding="utf-8")
+    cache = tmp_path / "cache"
+    if layout == "linked":
+        (source / ".git").write_text("gitdir: ../external-git\n", encoding="utf-8")
+    elif layout == "nested":
+        git = tmp_path / ".git"
+        git.mkdir()
+        (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    else:
+        cache = source / "cache"
+
+    inputs = ResolveInputs(
+        local_sources=(LocalSource("pkg", str(source), cache_built_metadata=True),),
+        build_policy=BuildPolicy.BUILD_LOCAL,
+    )
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    monkeypatch.setenv("SOURCE_TEST_VERSION", "1")
+
+    assert _version(tmp_path, inputs, cache) == Version("1")
+    monkeypatch.setenv("SOURCE_TEST_VERSION", "2")
+    assert _version(tmp_path, inputs, cache) == Version("2")
+
+
+def test_local_cache_declines_when_the_backend_changes_its_source(
+    source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    edited = source / "version.txt"
+    edited.write_text("1", encoding="utf-8")
+    backend = _BACKEND.replace(
+        'version = os.environ["SOURCE_TEST_VERSION"]',
+        'version = Path("version.txt").read_text(encoding="utf-8")\n'
+        '    Path("version.txt").write_text("2", encoding="utf-8")',
+    ).replace('Path("builds")', 'Path("../builds")')
+    (source / "backend.py").write_text(backend, encoding="utf-8")
+    inputs = ResolveInputs(
+        local_sources=(LocalSource("pkg", str(source), cache_built_metadata=True),),
+        build_policy=BuildPolicy.BUILD_LOCAL,
+    )
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+
+    assert _version(tmp_path, inputs, cache) == Version("1")
+    assert _version(tmp_path, inputs, cache) == Version("2")
+
+    # Restoring the original inputs must not recover a result from the build
+    # that changed the tree behind the fingerprint.
+    edited.write_text("1", encoding="utf-8")
+    assert _version(tmp_path, inputs, cache) == Version("1")
+    assert (tmp_path / "builds").read_text(encoding="utf-8").splitlines() == [
+        "1",
+        "2",
+        "1",
+    ]
+
+
 def test_git_cache_follows_the_resolved_commit(
     source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

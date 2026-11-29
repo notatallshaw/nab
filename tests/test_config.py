@@ -3565,19 +3565,23 @@ class TestLocalSources:
 
 
 @pytest.mark.parametrize(
-    ("table", "url"),
+    ("table", "declaration"),
     [
-        ("vcs-sources", "git+https://example.com/pkg.git@main"),
-        ("archive-sources", "https://example.com/pkg.tar.gz#sha256=" + "a" * 64),
+        ("local-sources", 'path="./pkg"'),
+        ("vcs-sources", 'url="git+https://example.com/pkg.git@main"'),
+        (
+            "archive-sources",
+            'url="https://example.com/pkg.tar.gz#sha256=' + "a" * 64 + '"',
+        ),
     ],
 )
 def test_declared_source_metadata_cache_setting(
-    tmp_path: Path, table: str, url: str
+    tmp_path: Path, table: str, declaration: str
 ) -> None:
-    setting = f'[[tool.nab.{table}]]\nname="pkg"\nurl="{url}"\ncache-built-metadata='
+    setting = f'[[tool.nab.{table}]]\nname="pkg"\n{declaration}\ncache-built-metadata='
     path = write(tmp_path, setting + "true\n")
     config = read_pyproject_config(path)
-    [source] = (*config.vcs_sources, *config.archive_sources)
+    [source] = (*config.local_sources, *config.vcs_sources, *config.archive_sources)
     assert source.cache_built_metadata
 
     path = write(tmp_path, setting + '"yes"\n')

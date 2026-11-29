@@ -72,10 +72,10 @@ class Case(NamedTuple):
 CASES = [
     Case(
         LocalSource,
-        ("pkg", "/a/b", False, None),
-        ("other", "/c/d", True, "sub"),
-        {"editable": False, "subdirectory": None},
-        keyword_only=frozenset({"editable", "subdirectory"}),
+        ("pkg", "/a/b", False, None, False),
+        ("other", "/c/d", True, "sub", True),
+        {"editable": False, "subdirectory": None, "cache_built_metadata": False},
+        keyword_only=frozenset({"editable", "subdirectory", "cache_built_metadata"}),
     ),
     Case(
         VcsSource,

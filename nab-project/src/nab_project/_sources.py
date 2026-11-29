@@ -19,6 +19,7 @@ __lazy_modules__ = (
     "nab_index.cache",
     "nab_index.client",
     "nab_project._build.cache",
+    "nab_project._build.source_tree",
     "nab_project._resolve.cache",
     "nab_project.paths",
     "nab_provider.archive",
@@ -45,7 +46,7 @@ import tempfile
 from contextlib import contextmanager, suppress
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, Protocol
 from urllib.parse import unquote, urlsplit
 
 from packaging.utils import canonicalize_name, parse_sdist_filename
@@ -68,6 +69,7 @@ from nab_provider.vcs_request import FULL_GIT_SHA_RE, VcsCloneError, VcsRequest
 from nab_resolver.diagnostics import error_message
 
 from ._build.cache import BuildMetadataEntry
+from ._build.source_tree import source_tree_digest
 from ._resolve.cache import current_cache
 from .paths import PathState, path_state, realpath
 
@@ -89,6 +91,18 @@ _TREE_DIR = "tree"
 _COMPLETE_MARKER = ".nab-complete"
 _HASHES_MARKER = ".nab-hashes"
 _ROOT_MARKER = ".nab-root"
+
+
+class _BackendReader(Protocol):
+    """Read metadata and optionally capture the backend's original text."""
+
+    def __call__(
+        self,
+        path: Path,
+        /,
+        *,
+        on_metadata: Callable[[WheelMetadata, str], None] | None = None,
+    ) -> WheelMetadata: ...
 
 
 class _SourceCopyError(Exception):
@@ -210,6 +224,7 @@ def _materialize_local(
         kind="local",
         offline=port.offline,
         build_config=build_config,
+        tree=source,
         transport_factory=transport_factory,
     )
     return SourceMaterialization(path=path, metadata=metadata, commit_sha=None)
@@ -393,7 +408,7 @@ def extract_source_metadata(
     kind: str,
     offline: bool,
     build_config: ResolveInputs | None,
-    tree: _CachedSourceTree | None = None,
+    tree: _CachedSourceTree | LocalSource | None = None,
     transport_factory: Callable[[], AsyncHttpTransport] | None = None,
 ) -> WheelMetadata:
     """Read directory metadata under the backend ``policy``.
@@ -403,9 +418,10 @@ def extract_source_metadata(
     clones and ``"archive"`` for extracted :class:`ArchiveSource` trees both
     build only at :attr:`BuildPolicy.BUILD_REMOTE`, like a remote sdist.
 
-    ``tree`` identifies the cached clone or extracted archive. A standard sdist
-    can supply final core metadata. Dynamic builds receive a disposable copy
-    of a cached tree; local-source builds use the caller's path.
+    ``tree`` identifies the cached clone or extracted archive, or the declared
+    local source. A standard sdist can supply final core metadata. Dynamic
+    builds receive a disposable copy of a cached tree. Local-source builds
+    use the caller's path.
 
     An unreadable ``pyproject.toml`` is a read failure at every policy level,
     since the build path cannot read it either.  A tree holding neither a
@@ -424,8 +440,9 @@ def extract_source_metadata(
         report = error_message(exc).prefixed(f"{descriptor}: ")
         raise UnsupportedSdistError(report) from exc
 
-    if metadata is None and tree is not None:
-        metadata = tree.sdist_metadata()
+    remote = tree if isinstance(tree, _CachedSourceTree) else None
+    if metadata is None and remote is not None:
+        metadata = remote.sdist_metadata()
     if metadata is not None:
         return metadata
 
@@ -450,17 +467,17 @@ def extract_source_metadata(
             offline=offline,
         )
         if kind == "local" and build_config is not None:
-            return _local_backend_metadata(path, extract, offline=offline)
+            return _local_backend_metadata(path, extract, offline=offline, tree=tree)
 
-        if tree is not None and tree.build_entry is not None:
-            cached = tree.build_entry.read()
+        if remote is not None and remote.build_entry is not None:
+            cached = remote.build_entry.read()
             if cached is not None:
                 return cached
 
-            extract = partial(extract, on_metadata=tree.build_entry.store)
+            extract = partial(extract, on_metadata=remote.build_entry.store)
 
         with _source_for_build(
-            path, tree.root if tree is not None else None
+            path, remote.root if remote is not None else None
         ) as build_path:
             return extract(build_path)
     except (BuildBackendError, _SourceCopyError) as exc:
@@ -469,7 +486,11 @@ def extract_source_metadata(
 
 
 def _local_backend_metadata(
-    path: Path, build: Callable[[Path], WheelMetadata], *, offline: bool
+    path: Path,
+    build: _BackendReader,
+    *,
+    offline: bool,
+    tree: _CachedSourceTree | LocalSource | None,
 ) -> WheelMetadata:
     """Build once per local checkout after the target has permitted the build."""
     cache = current_cache.get()
@@ -487,9 +508,48 @@ def _local_backend_metadata(
     key = (path, directory.st_dev, directory.st_ino, offline)
     metadata = cache.local_metadata.get(key)
     if metadata is None:
-        metadata = build(path)
+        if (
+            not offline
+            and cache.directory is not None
+            and isinstance(tree, LocalSource)
+            and tree.cache_built_metadata
+        ):
+            metadata = _cached_local_build(
+                path, source=tree, cache_dir=cache.directory, extract=build
+            )
+        else:
+            metadata = build(path)
         cache.local_metadata[key] = metadata
     return metadata
+
+
+def _cached_local_build(
+    path: Path, *, source: LocalSource, cache_dir: Path, extract: _BackendReader
+) -> WheelMetadata:
+    """Use cached metadata only while the declared source contents match."""
+    root = realpath(Path(source.path))
+    if not path.is_relative_to(root) or realpath(cache_dir).is_relative_to(root):
+        return extract(path)
+
+    digest = source_tree_digest(root)
+    if digest is None:
+        return extract(path)
+
+    uri = path.as_uri()
+    entry = BuildMetadataEntry(
+        OnDiskCache(cache_dir, uri),
+        source.name,
+        ("local-content-v1", uri, digest),
+    )
+    saved = entry.read()
+    if saved is not None:
+        return saved
+
+    def store(metadata: WheelMetadata, text: str) -> None:
+        if source_tree_digest(root) == digest:
+            entry.store(metadata, text)
+
+    return extract(path, on_metadata=store)
 
 
 def _fetch_archive_bytes(

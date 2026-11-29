@@ -153,8 +153,14 @@ class LocalSource(SlottedValue):
     layouts, and ``editable`` records an editable install in the lockfile.
     """
 
-    __slots__ = ("editable", "name", "path", "subdirectory")
-    __match_args__ = ("name", "path", "editable", "subdirectory")
+    __slots__ = ("cache_built_metadata", "editable", "name", "path", "subdirectory")
+    __match_args__ = (
+        "name",
+        "path",
+        "editable",
+        "subdirectory",
+        "cache_built_metadata",
+    )
 
     def __init__(
         self,
@@ -163,12 +169,14 @@ class LocalSource(SlottedValue):
         *,
         editable: bool = False,
         subdirectory: str | None = None,
+        cache_built_metadata: bool = False,
     ) -> None:
         """Record the tree at ``path`` as the only candidate for ``name``."""
         self.name = name
         self.path = path
         self.editable = editable
         self.subdirectory = subdirectory
+        self.cache_built_metadata = cache_built_metadata
 
     @property
     def descriptor(self) -> str:

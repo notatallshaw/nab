@@ -366,7 +366,12 @@ def render_local_sources(value: Sequence[LocalSource]) -> str:
     """Render each source as ``name@path``, or ``<none>``."""
     if not value:
         return "<none>"
-    return ", ".join(f"{s.name}@{s.path}" for s in value)
+
+    return ", ".join(
+        f"{source.name}@{source.path}"
+        + (" cache-built-metadata=true" if source.cache_built_metadata else "")
+        for source in value
+    )
 
 
 def _render_url_source(source: VcsSource | ArchiveSource) -> str:

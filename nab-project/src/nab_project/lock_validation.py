@@ -23,6 +23,7 @@ from nab_provider.policy import (
     BuildPolicy,
     DecisionOrder,
     DistPolicy,
+    LocalSource,
     MetadataPolicy,
     ResolutionStrategy,
     VcsSource,
@@ -168,7 +169,7 @@ def _collection(value: object, base: Path) -> Any:
 
         # Keep existing source fingerprints when the new option is off.
         if (
-            isinstance(value, (ArchiveSource, VcsSource))
+            isinstance(value, (ArchiveSource, LocalSource, VcsSource))
             and not value.cache_built_metadata
         ):
             del fields["cache_built_metadata"]

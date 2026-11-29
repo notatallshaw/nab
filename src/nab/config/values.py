@@ -1617,7 +1617,9 @@ def _validate_source_name(where: str, index: int, name: str) -> None:
         raise SourceConfigError(msg) from exc
 
 
-_LOCAL_SOURCE_KEYS = frozenset({"name", "path", "editable", "subdirectory"})
+_LOCAL_SOURCE_KEYS = frozenset(
+    {"name", "path", "editable", "subdirectory", "cache-built-metadata"}
+)
 
 
 def _parse_local_source(
@@ -1670,6 +1672,11 @@ def _parse_local_source(
         path=str(resolved),
         editable=editable,
         subdirectory=subdirectory,
+        cache_built_metadata=_parse_bool(
+            f"{where}[{i}].cache-built-metadata",
+            entry.get("cache-built-metadata"),
+            default=False,
+        ),
     )
 
 

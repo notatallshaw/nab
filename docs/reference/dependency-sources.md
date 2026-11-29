@@ -38,7 +38,17 @@ metadata is missing or dynamic, nab can invoke the checkout's backend only with
 `build-policy = "build-local"` or `"build-remote"`. See [Build policy](build-policy.md) for the
 metadata requirements. Targets that permit a build of the same local checkout share its backend
 metadata for one resolve. Running the resolver again picks up changes to the checkout or its build
-environment.
+environment by default.
+
+Set `cache-built-metadata = true` on a local source to reuse its dynamic metadata across online
+locks. Nab checks build permission and fingerprints the files below `path`, including ignored files
+and Git data stored there. Symlinks contribute their link text. If the backend reads files outside
+`path`, depends on file timestamps, or uses a different build environment, clear the result with
+`nab cache clear build-metadata`.
+
+Keep the cache outside `path`. For a monorepo, declare the checkout root as `path` and the package
+as `subdirectory`. Nab falls back to a build when it cannot fingerprint the tree or when the Git
+directory belongs to a linked worktree outside the tree.
 
 ## Pinned VCS sources
 
