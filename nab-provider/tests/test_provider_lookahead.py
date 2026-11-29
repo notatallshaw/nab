@@ -1477,6 +1477,32 @@ class TestPrioritizeMatchingFromIndex:
 
         assert demoted[0] == Provider.TIER_CULPRIT
 
+    def test_forced_backtrack_defers_choices_outside_the_conflict(self) -> None:
+        releases = [make_wheel(str(i), package="plugin") for i in range(1, 7)]
+        port = make_coordinator(
+            listings={"plugin": releases, "other": [make_wheel("1", package="other")]},
+            metadata_by_version={
+                wheel.version: make_metadata("plugin", wheel.version, "lib<2")
+                for wheel in releases
+            },
+        )
+        allowed = SpecifierSet("").to_range()
+        provider = Provider(port, target=_PY312, root_requirements={"plugin": allowed})
+        excluded = SpecifierSet(">1").to_range()
+        unavailable = provider.prioritize("other", excluded, {})
+        ordinary = provider.prioritize("other", allowed, {})
+
+        provider.receive_partial_solution_hint({}, {"lib": V("2")})
+        provider.choose_version("plugin", allowed)
+        assert provider.consume_force_backtrack_targets() == ["lib"]
+
+        deferred = provider.prioritize("other", allowed, {})
+        culprit = provider.prioritize("other", allowed, {}, {"other": 10})
+        assert ordinary < deferred < culprit
+        assert provider.prioritize("other", allowed, {"other": 1}) == ordinary
+        assert provider.prioritize("other", allowed, {}, {"other": 1}) == ordinary
+        assert provider.prioritize("other", excluded, {}) == unavailable
+
     def test_priority_cache_hit_yields_to_dominant_culprit(self) -> None:
         """A package that becomes the dominant culprit after caching still demotes."""
         wheels = [make_wheel(v) for v in ("1.0", "2.0", "3.0")]

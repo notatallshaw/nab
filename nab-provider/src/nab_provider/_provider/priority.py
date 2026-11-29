@@ -1,11 +1,8 @@
 """Priority computation for :class:`nab_provider.provider.Provider`.
 
-Owns the tier/matching/culprit logic that backs ``prioritize``.
-Affected packages with high conflict counts get tier 0 (decide
-first inside a conflict cluster); runaway top culprits get tier 2
-(uv's deprioritise-on-conflict); ordinary packages otherwise get tier 1.
-On a revisit, a transitive package whose previous version added no
-requirements also uses tier 2. Retained fatal override conflicts get tier -1.
+The solver promotes packages whose choices repeatedly conflicted and defers
+dominant culprits. The provider also defers previously chosen transitive
+leaves. Fatal override conflicts precede all ordinary choices.
 """
 
 from __future__ import annotations

@@ -3899,19 +3899,30 @@ class Provider:
     ) -> tuple[int, int, bool]:
         """Prioritize packages for resolution order.
 
-        Returns ``(tier, matching_count, is_base)``.  Affected packages
-        with high ``conflict_counts`` are promoted to tier 0 so they
-        decide first inside a conflict cluster; runaway culprits with
-        high ``culprit_counts`` are demoted to tier 2 (uv's
-        deprioritise-on-conflict). A transitive leaf chosen on an earlier
-        scan also waits in tier 2 when revisited. Ordinary packages get
-        tier 1 and retained fatal override conflicts get tier -1.
+        Returns ``(tier, matching_count, is_base)``. Look-ahead can request a
+        backtrack when one decision blocks several releases. Once that happens,
+        ordinary packages involved in a conflict take precedence over unrelated
+        choices. A package with no matching files keeps its priority so the
+        solver can learn from its failure.
 
         See :mod:`nab_provider._provider.priority` for the implementation.
         """
-        return _priority.prioritize(
+        priority = _priority.prioritize(
             self, package, version_range, conflict_counts, culprit_counts
         )
+        tier, matching, is_base = priority
+
+        # Conflict evidence can change while the listing priority stays cached.
+        if (
+            self._force_backtrack_counts
+            and tier == self.TIER_NORMAL
+            and matching
+            and not conflict_counts.get(package)
+            and not (culprit_counts and culprit_counts.get(package))
+        ):
+            return decision_priority.TIER_UNRELATED, matching, is_base
+
+        return priority
 
     def local_source_for(self, canonical_name: str) -> LocalSource | None:
         """Return the local source registered under ``canonical_name`` or None."""

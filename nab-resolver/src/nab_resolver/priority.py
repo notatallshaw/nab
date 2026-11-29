@@ -20,7 +20,8 @@ CULPRIT_DEMOTE_THRESHOLD = 5
 # Lower number = higher priority.
 TIER_AFFECTED = 0
 TIER_NORMAL = 1
-TIER_CULPRIT = 2
+TIER_UNRELATED = 2
+TIER_CULPRIT = 3
 
 
 def compute_tier(
