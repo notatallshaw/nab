@@ -237,30 +237,20 @@ class MultiIndexClient:
         the presence of files on the original page, before target filtering.
         If every index misses and one was unavailable offline, its error propagates.
         """
-
-        async def read(
-            index_name: str,
-        ) -> list[WheelFile | SdistFile] | PreparedListing:
-            client = self._clients[index_name]
-            filters = file_filters.get(index_name) if file_filters else None
-            if filters is not None and isinstance(client, CachedAsyncSimpleClient):
-                return await client.get_files(package, file_filters=filters)
-            return await client.get_files(package)
-
         override = self.pinned_index(package)
         if override is not None:
-            files = await read(override)
+            files = await self._read_index_files(override, package, file_filters)
             self._record_route(package, override)
             return files
 
         cached = self._cached_route_name(package)
         if cached is not None:
-            return await read(cached)
+            return await self._read_index_files(cached, package, file_filters)
 
         skipped_offline: OfflineError | None = None
         for index_name in self._order:
             try:
-                files = await read(index_name)
+                files = await self._read_index_files(index_name, package, file_filters)
             except OfflineError as exc:
                 skipped_offline = exc
                 continue
@@ -274,6 +264,19 @@ class MultiIndexClient:
 
         # No index served the package. A later lookup must check them all again.
         return []
+
+    async def _read_index_files(
+        self,
+        index_name: str,
+        package: str,
+        file_filters: Mapping[str, PreparedListingCache] | None,
+    ) -> list[WheelFile | SdistFile] | PreparedListing:
+        client = self._clients[index_name]
+        filters = file_filters.get(index_name) if file_filters is not None else None
+        if filters is not None and isinstance(client, CachedAsyncSimpleClient):
+            return await client.get_files(package, file_filters=filters)
+
+        return await client.get_files(package)
 
     def served_unreadable_only(self, package: str) -> bool:
         """Whether an index listed the package only in unreadable formats.

@@ -513,20 +513,14 @@ def test_cached_route_uses_only_its_named_filter_cache(tmp_path: Path) -> None:
         {},
     )
 
-    async def read() -> None:
-        async with router:
-            files = await router.get_files("foo")
-            assert [file.filename for file in files] == [filename]
-            assert router.route_for("foo") == "second"
-            assert (
-                await router.get_files("foo", file_filters={"first": filters}) == files
-            )
+    files = run(router.get_files("foo"))
+    assert [file.filename for file in files] == [filename]
+    assert router.route_for("foo") == "second"
+    assert run(router.get_files("foo", file_filters={"first": filters})) == files
 
-            prepared = await router.get_files("foo", file_filters={"second": filters})
-            assert isinstance(prepared, PreparedListing)
-            assert prepared.snapshot.complete() == files
-
-    run(read())
+    prepared = run(router.get_files("foo", file_filters={"second": filters}))
+    assert isinstance(prepared, PreparedListing)
+    assert prepared.snapshot.complete() == files
 
 
 def test_zip_only_first_index_owns_package(tmp_path: Path) -> None:

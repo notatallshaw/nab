@@ -3294,31 +3294,41 @@ def _file_filter_provider(
     )
 
 
+def _cached_filter_choices(
+    cache_dir: Path,
+    indexes: list[IndexConfig],
+    *,
+    index_routes: tuple[IndexRoute, ...] = (),
+) -> tuple[str | None, list[Version], bool]:
+    with _coord(
+        indexes=indexes,
+        index_routes=index_routes,
+        cache_dir=cache_dir,
+        offline=True,
+        cache_file_filters=True,
+    ) as coord:
+        versions = _file_filter_provider(coord).fetch_versions("pkg")
+        source = coord.index.listing_source("pkg")
+        assert isinstance(source, ListingSnapshot)
+        return (
+            coord.index.get_listing_index("pkg"),
+            [version for version, _ in versions],
+            source.changed,
+        )
+
+
 def test_cached_filters_follow_index_priority_and_package_pins(tmp_path: Path) -> None:
     first = IndexConfig("first", _PYPI)
     second = IndexConfig("second", "https://other.example/simple/")
+    indexes = [first, second]
     _warm_parsed(OnDiskCache(tmp_path, second.url), "pkg", [make_wheel("2")])
 
-    def choices(*, pinned: bool = False) -> tuple[str | None, list[Version], bool]:
-        routes = [IndexRoute("pkg", second.name)] if pinned else []
-        with _coord(
-            indexes=[first, second],
-            index_routes=routes,
-            cache_dir=tmp_path,
-            offline=True,
-            cache_file_filters=True,
-        ) as coord:
-            versions = _file_filter_provider(coord).fetch_versions("pkg")
-            source = coord.index.listing_source("pkg")
-            assert isinstance(source, ListingSnapshot)
-            return (
-                coord.index.get_listing_index("pkg"),
-                [v for v, _ in versions],
-                source.changed,
-            )
-
-    assert choices() == ("second", [Version("2")], True)
-    assert choices() == ("second", [Version("2")], False)
+    assert _cached_filter_choices(tmp_path, indexes) == ("second", [Version("2")], True)
+    assert _cached_filter_choices(tmp_path, indexes) == (
+        "second",
+        [Version("2")],
+        False,
+    )
 
     # The first index now has the package, even though Linux cannot use its wheel.
     _warm_parsed(
@@ -3326,9 +3336,12 @@ def test_cached_filters_follow_index_priority_and_package_pins(tmp_path: Path) -
         "pkg",
         [make_wheel("1", tag="cp312-cp312-win_amd64")],
     )
-    assert choices() == ("first", [], True)
-    assert choices() == ("first", [], False)
-    assert choices(pinned=True) == ("second", [Version("2")], False)
+    assert _cached_filter_choices(tmp_path, indexes) == ("first", [], True)
+    assert _cached_filter_choices(tmp_path, indexes) == ("first", [], False)
+
+    assert _cached_filter_choices(
+        tmp_path, indexes, index_routes=(IndexRoute("pkg", second.name),)
+    ) == ("second", [Version("2")], False)
 
 
 def test_prepared_routed_page_keeps_reports_from_skipped_indexes(
