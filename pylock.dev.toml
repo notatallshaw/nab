@@ -950,7 +950,7 @@ sha256 = "a8dc6b26ad22ff227d2634a65cb388215ce6cc96bbcc5cfde7641ae87e8dacc0"
 [[packages]]
 name = "charset-normalizer"
 version = "3.5.3"
-marker = "(\"docs\" in dependency_groups and python_version == \"3.12\") or (\"docs\" in dependency_groups and python_version == \"3.13\") or (\"docs\" in dependency_groups and python_version == \"3.14\") or (\"docs\" in dependency_groups and python_version == \"3.15\") or (\"docs-live\" in dependency_groups and python_version == \"3.12\") or (\"docs-live\" in dependency_groups and python_version == \"3.13\") or (\"docs-live\" in dependency_groups and python_version == \"3.14\") or (\"docs-live\" in dependency_groups and python_version == \"3.15\") or \"release\" in dependency_groups"
+marker = "(\"docs-live\" in dependency_groups and (python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")) or (\"docs\" in dependency_groups and (python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")) or \"release\" in dependency_groups"
 requires-python = ">=3.7"
 index = "https://pypi.org/simple/"
 
@@ -1324,7 +1324,7 @@ sha256 = "8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37"
 [[packages]]
 name = "colorama"
 version = "0.4.6"
-marker = "(\"docs-live\" in dependency_groups and python_version == \"3.12\") or (\"docs-live\" in dependency_groups and python_version == \"3.13\") or (\"docs-live\" in dependency_groups and python_version == \"3.14\") or (\"docs-live\" in dependency_groups and python_version == \"3.15\") or sys_platform == \"win32\""
+marker = "(\"docs-live\" in dependency_groups and (python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")) or sys_platform == \"win32\""
 requires-python = "!=3.0.*,!=3.1.*,!=3.2.*,!=3.3.*,!=3.4.*,!=3.5.*,!=3.6.*,>=2.7"
 index = "https://pypi.org/simple/"
 
@@ -3450,7 +3450,7 @@ sha256 = "ea0c9a0384df69ed86a943a15cde37d0360b82491b3910dc2215e202e62b5b02"
 [[packages]]
 name = "importlib-metadata"
 version = "9.0.1"
-marker = "(\"release\" in dependency_groups and python_version == \"3.10\") or (\"release\" in dependency_groups and python_version == \"3.11\") or python_full_version < \"3.10.2\""
+marker = "(\"release\" in dependency_groups and (python_version == \"3.10\" or python_version == \"3.11\")) or python_full_version < \"3.10.2\""
 requires-python = ">=3.10"
 dependencies = [
     { name = "zipp" },
@@ -4681,7 +4681,7 @@ sha256 = "45e305cb1e742e712c0a8410315c351f3ab43e702d979d4f0eea9d9831245adc"
 [[packages]]
 name = "mdit-py-plugins"
 version = "0.7.0"
-marker = "(\"docs\" in dependency_groups and python_version == \"3.12\") or (\"docs\" in dependency_groups and python_version == \"3.13\") or (\"docs\" in dependency_groups and python_version == \"3.14\") or (\"docs\" in dependency_groups and python_version == \"3.15\") or (\"docs-live\" in dependency_groups and python_version == \"3.12\") or (\"docs-live\" in dependency_groups and python_version == \"3.13\") or (\"docs-live\" in dependency_groups and python_version == \"3.14\") or (\"docs-live\" in dependency_groups and python_version == \"3.15\") or \"lint\" in dependency_groups"
+marker = "(\"docs-live\" in dependency_groups and (python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")) or (\"docs\" in dependency_groups and (python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")) or \"lint\" in dependency_groups"
 requires-python = ">=3.10"
 dependencies = [
     { name = "markdown-it-py" },
@@ -5923,7 +5923,7 @@ sha256 = "510a6dea2476177230c7d851125e5948efdf3fdb9ebfd8543fc434972f8faed4"
 [[packages]]
 name = "pygments"
 version = "2.21.0"
-marker = "\"crosshair\" in dependency_groups or (\"docs\" in dependency_groups and python_version == \"3.12\") or (\"docs\" in dependency_groups and python_version == \"3.13\") or (\"docs\" in dependency_groups and python_version == \"3.14\") or (\"docs\" in dependency_groups and python_version == \"3.15\") or (\"docs-live\" in dependency_groups and python_version == \"3.12\") or (\"docs-live\" in dependency_groups and python_version == \"3.13\") or (\"docs-live\" in dependency_groups and python_version == \"3.14\") or (\"docs-live\" in dependency_groups and python_version == \"3.15\") or \"hatch-test\" in dependency_groups or \"pyright\" in dependency_groups or \"release\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups"
+marker = "(\"docs-live\" in dependency_groups and (python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")) or (\"docs\" in dependency_groups and (python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")) or \"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"pyright\" in dependency_groups or \"release\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups"
 requires-python = ">=3.9"
 index = "https://pypi.org/simple/"
 
@@ -6534,7 +6534,7 @@ sha256 = "4ad1906908f2f5ae4e5a8ddfce73c320c2a1429ec52eafd27138b7f1cbe341c9"
 [[packages]]
 name = "pyyaml"
 version = "6.0.4"
-marker = "(\"docs\" in dependency_groups and python_version == \"3.12\") or (\"docs-live\" in dependency_groups and python_version == \"3.12\") or (\"pre-commit\" in dependency_groups and python_version == \"3.10\") or (\"pre-commit\" in dependency_groups and python_version == \"3.11\") or (\"pre-commit\" in dependency_groups and python_version == \"3.12\")"
+marker = "(python_version == \"3.12\" and (\"docs\" in dependency_groups or \"docs-live\" in dependency_groups or \"pre-commit\" in dependency_groups)) or (\"pre-commit\" in dependency_groups and (python_version == \"3.10\" or python_version == \"3.11\"))"
 requires-python = ">=3.10"
 index = "https://pypi.org/simple/"
 
@@ -6716,7 +6716,7 @@ sha256 = "d0dae1f74bb273b534770cb4cccb6bb78735540afdb03c2146f4e19dcd412560"
 [[packages]]
 name = "requests"
 version = "2.34.2"
-marker = "(\"docs\" in dependency_groups and python_version == \"3.12\") or (\"docs\" in dependency_groups and python_version == \"3.13\") or (\"docs\" in dependency_groups and python_version == \"3.14\") or (\"docs\" in dependency_groups and python_version == \"3.15\") or (\"docs-live\" in dependency_groups and python_version == \"3.12\") or (\"docs-live\" in dependency_groups and python_version == \"3.13\") or (\"docs-live\" in dependency_groups and python_version == \"3.14\") or (\"docs-live\" in dependency_groups and python_version == \"3.15\") or \"release\" in dependency_groups"
+marker = "(\"docs-live\" in dependency_groups and (python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")) or (\"docs\" in dependency_groups and (python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")) or \"release\" in dependency_groups"
 requires-python = ">=3.10"
 dependencies = [
     { name = "certifi" },
@@ -9033,7 +9033,7 @@ sha256 = "4e32027ebc2077d1bb518113e370a1798746c1e7e2719144712ddd39c4e87ea6"
 [[packages]]
 name = "zipp"
 version = "4.1.2"
-marker = "(\"release\" in dependency_groups and python_version == \"3.10\") or (\"release\" in dependency_groups and python_version == \"3.11\") or python_full_version < \"3.10.2\""
+marker = "(\"release\" in dependency_groups and (python_version == \"3.10\" or python_version == \"3.11\")) or python_full_version < \"3.10.2\""
 requires-python = ">=3.10"
 index = "https://pypi.org/simple/"
 
@@ -9158,4 +9158,4 @@ package-metadata-overrides = [
 version = 1
 all-inputs-sha256 = "57c03b2b6eeb3b7893a40acbb53522c67e3a831df27911408e260cdc570fa2de"
 selection-inputs-sha256 = "3deff744b6296ae2a9f40d8c3c2b81542168804a518087d37814afc255e6eceb"
-contents-sha256 = "e0eb7b1dc66f54c758275ab5396ea9e756c2b2b996ea58320226cf5fb1e63541"
+contents-sha256 = "338c031f9d4df294bf2af231006095db4848f55c6bfce3ea3e58bd0b55e3938a"
