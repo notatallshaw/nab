@@ -104,8 +104,12 @@ def test_source_files_and_groups(tmp_path: Path) -> None:
         output_path=destination,
     )
 
-    doc = tomli.loads(destination.read_text())
+    text = destination.read_text()
+    doc = tomli.loads(text)
     rows = {row["name"]: row for row in doc["package"]}
+
+    assert f'files = [\n    {{ url = "{(tmp_path / wheel.filename).as_uri()}", ' in text
+    assert "[[metadata.targets]]" in text
     assert "requires_python" not in rows["plain"]
     assert rows["app"]["path"] == "app"
     assert rows["app"]["editable"]

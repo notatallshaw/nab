@@ -81,9 +81,12 @@ def test_poetry_qualified_sources_and_optional_selections(tmp_path: Path) -> Non
 
     output = tmp_path / "poetry.lock"
     write_poetry_lock(inputs, project, project_dir=tmp_path, output_path=output)
-    document = tomli.loads(output.read_text())
+    text = output.read_text()
+    document = tomli.loads(text)
     packages = {p["name"]: p for p in document["package"]}
 
+    assert 'files = [\n    { file = "dep-1-py3-none-any.whl", ' in text
+    assert "[package.source]" in text
     assert packages["dep"]["source"] == {
         "type": "legacy",
         "reference": "private",
