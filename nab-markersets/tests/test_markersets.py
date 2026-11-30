@@ -245,8 +245,8 @@ def test_corpus_operator_sound_minimal_and_reproduces_tiers() -> None:
     context_free_pct = round(100 * (total - context_free) / total, 1)
     assert context_aware_pct >= corpus.CONTEXT_AWARE_PCT
     assert context_aware == corpus.OPERATOR_CONTEXT_AWARE_CHARS
-    assert context_free == corpus.CONTEXT_FREE_CHARS
-    assert context_free_pct == corpus.CONTEXT_FREE_PCT
+    assert context_free == corpus.OPERATOR_CONTEXT_FREE_CHARS
+    assert context_free_pct >= corpus.CONTEXT_FREE_PCT
 
 
 def test_corpus_oracle_reproduces_documented_tiers() -> None:

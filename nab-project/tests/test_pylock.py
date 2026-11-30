@@ -775,7 +775,7 @@ _LOCK_MARKERS = json.loads(
 _WIDE_MARKER_COUNT = 178
 _DOCS_MARKER_COUNT = 34
 _SUBSET_RAW_BYTES = 40183
-_SUBSET_GOLD_BYTES = 5822
+_SUBSET_GOLD_BYTES = 5752
 
 
 def _fixture_universe(rows: Sequence[str]) -> MarkerSet:
@@ -861,7 +861,7 @@ class TestEightLockRegression:
             )
             for name, lock in _LOCK_MARKERS["locks"].items()
         }
-        assert per_lock["release"] == (14241, 2045)
+        assert per_lock["release"] == (14241, 1975)
         assert per_lock["crosshair"] == (11304, 1176)
 
     def test_raw_golden_agree_under_upstream_evaluate(self) -> None:

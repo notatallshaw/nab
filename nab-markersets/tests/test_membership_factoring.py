@@ -133,13 +133,13 @@ def test_deep_factoring_refusal_keeps_original_text(
     def refuse(_clauses: object) -> engine.Formula:
         raise RecursionError
 
-    monkeypatch.setattr(engine, "_factor_membership_clauses", refuse)
+    monkeypatch.setattr(engine, "_factor_repeated_atoms", refuse)
     text = _one_hot("extras")
     assert factor_membership_marker(text) == text
 
 
 def test_empty_clause_list_is_false() -> None:
-    assert engine._factor_membership_clauses(()) is engine.FALSE
+    assert engine._factor_repeated_atoms(()) is engine.FALSE
 
 
 def test_all_two_clause_formulas_over_three_memberships() -> None:
