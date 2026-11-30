@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 import pytest
@@ -63,7 +64,11 @@ def test_uv_sources_and_root_inputs(tmp_path: Path) -> None:
     wheel = ArchivePin("localwheel", "1", path.as_uri(), _HASH, subdirectory="./")
 
     sdist = SdistArtifact(
-        "lib-1.tar.gz", "https://example.org/lib-1.tar.gz", _HASH, size=123
+        "lib-1.tar.gz",
+        "https://example.org/lib-1.tar.gz",
+        _HASH,
+        size=123,
+        upload_time=datetime(2026, 1, 2, 3, tzinfo=timezone(timedelta(hours=2))),
     )
     lib = IndexPin(
         "lib",
@@ -72,7 +77,10 @@ def test_uv_sources_and_root_inputs(tmp_path: Path) -> None:
         sdist=sdist,
         wheels=(
             WheelArtifact(
-                "lib-1-py3-none-any.whl", "https://example.org/lib.whl", _HASH
+                "lib-1-py3-none-any.whl",
+                "https://example.org/lib.whl",
+                _HASH,
+                upload_time=datetime(2026, 1, 2, 2, 0, 0, 123456, tzinfo=timezone.utc),
             ),
         ),
     )
@@ -114,6 +122,8 @@ def test_uv_sources_and_root_inputs(tmp_path: Path) -> None:
         == "https://example.org/vcs?rev=release%2F2&subdirectory=pkg#" + "a" * 40
     )
     assert rows["lib"]["sdist"]["size"] == 123
+    assert rows["lib"]["sdist"]["upload-time"] == "2026-01-02T01:00:00Z"
+    assert rows["lib"]["wheels"][0]["upload-time"] == "2026-01-02T02:00:00.123456Z"
 
     root = rows["example"]
     assert root["source"] == {"editable": "."}

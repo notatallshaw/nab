@@ -56,6 +56,8 @@ def _artifact(
     data["hash"] = file_digest(file.filename, file.hashes)
     if file.size is not None:
         data["size"] = file.size
+    if file.upload_time is not None:
+        data["upload-time"] = file.upload_time.isoformat().removesuffix("+00:00") + "Z"
     return data
 
 
