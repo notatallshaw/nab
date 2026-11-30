@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from functools import reduce
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlencode, urlsplit
@@ -11,7 +12,12 @@ from packaging.markers import Marker
 from packaging.utils import canonicalize_name
 
 from nab_index.file_urls import is_file_url, parse_file_url
-from nab_markersets.markersets import intersect_markers, union_markers
+from nab_markersets.markersets import (
+    DecisionStore,
+    MarkerSet,
+    intersect_markers,
+    union_markers,
+)
 from nab_provider.requirements_file import (
     expand_extra_requirements,
     iter_group_requirements,
@@ -29,7 +35,7 @@ from ..pyproject_files import (
 )
 from .native import file_digest
 from .native_saved import uv_project_identity, write_native_document
-from .pylock import LockValidationError, project_packages
+from .pylock import LockValidationError, finalize_marker, project_packages
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
@@ -202,6 +208,18 @@ class _PackageGraph:
         self.project = project
 
         self.packages = project_packages(lock, directory)
+        self.marker_scope: MarkerSet | None = None
+        self.marker_decisions = DecisionStore()
+        # uv's synthetic extra markers can be true for several conflict members.
+        if lock.environments and not any(
+            t.target.selection for t in lock.targets.values()
+        ):
+            self.marker_scope = reduce(
+                MarkerSet.union,
+                map(MarkerSet.from_marker, lock.environments),
+                MarkerSet.empty(),
+            )
+
         self.rows = [
             {
                 "name": p.name,
@@ -260,9 +278,15 @@ class _PackageGraph:
         if key in self.regions:
             return self.regions[key]
 
-        # Each label already has an exact PEP 508 marker. Joining those
-        # markers preserves the edge without enumerating unrelated environments.
-        marker = union_markers(self.target_marker(label) for label in labels)
+        marker: Marker | None = union_markers(
+            self.target_marker(label) for label in labels
+        )
+        # uv checks supported-markers before evaluating dependency edges.
+        if self.marker_scope is not None:
+            marker = finalize_marker(
+                marker, self.marker_scope, store=self.marker_decisions
+            )
+
         self.regions[key] = marker
         return marker
 
@@ -459,6 +483,9 @@ def write_uv_lock(
         "requires-python": requires_python,
     }
     if lock_input.environments:
+        # uv uses resolution markers to carry the matrix into text exports.
+        if graph.marker_scope is not None:
+            result["resolution-markers"] = [str(union_markers(lock_input.environments))]
         result["supported-markers"] = [
             str(marker) for marker in lock_input.environments
         ]

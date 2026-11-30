@@ -1252,7 +1252,7 @@ def _parsed_marker(text: str) -> Marker:
     return Marker(text)
 
 
-def _finalize_marker(
+def finalize_marker(
     raw: Marker | None,
     within: MarkerSet,
     name: str = "",
@@ -1260,7 +1260,7 @@ def _finalize_marker(
     *,
     prepared_sets: PreparedMarkerSets | None = None,
 ) -> Marker | None:
-    """Return ``raw`` in its shortest form equivalent over ``within``.
+    """Simplify ``raw`` while preserving its meaning over ``within``.
 
     ``None`` passes through, and a set full over the universe serialises back to
     ``None``.  The simplified set is serialised, reparsed, and checked equivalent
@@ -1276,6 +1276,7 @@ def _finalize_marker(
     """
     if raw is None:
         return None
+
     convert = MarkerSet.from_marker if prepared_sets is None else prepared_sets.prepare
     try:
         source = convert(raw)
@@ -1283,16 +1284,18 @@ def _finalize_marker(
         text = simplified.to_marker_string(store=store)
         rebuilt = None if text is None else _parsed_marker(text)
         emitted = MarkerSet.full() if rebuilt is None else convert(rebuilt)
-        shown = "no marker" if rebuilt is None else str(rebuilt)
         sound = source.equivalent_within(emitted, within, store=store)
     except (IntractableMarkerSet, UnserializableMarkerSet):
         return raw
+
     if not sound:
+        shown = "no marker" if rebuilt is None else str(rebuilt)
         msg = (
             f"{name}: emitted marker {shown!r} is not equivalent to"
             f" {str(raw)!r} over the declared environments"
         )
         raise UnsoundSimplificationError(msg)
+
     return rebuilt
 
 
@@ -1305,17 +1308,18 @@ def _finalize_cached(
     *,
     prepared_sets: PreparedMarkerSets | None = None,
 ) -> Marker | None:
-    """:func:`_finalize_marker` memoised for the span of one lock.
+    """:func:`finalize_marker` memoised for the span of one lock.
 
     ``within`` is fixed for a whole build, so two packages carrying the same raw
-    marker have the same shortest form, and a universal lock repeats one
+    marker have the same simplified form, and a universal lock repeats one
     platform or Python condition across many packages.
     """
     if raw is None:
         return None
+
     key = str(raw)
     if key not in memo:
-        memo[key] = _finalize_marker(
+        memo[key] = finalize_marker(
             raw, within, name, store, prepared_sets=prepared_sets
         )
     return memo[key]
@@ -1345,8 +1349,8 @@ def _build_packages(
       unioned across the contributing targets so target-specific
       wheels (e.g. cp310-manylinux vs cp311-macos) survive.
 
-    Each emitted marker is finalised to its shortest form equivalent over
-    the declared environments (:func:`_finalize_marker`).
+    Each emitted marker is simplified within the declared environments
+    (:func:`finalize_marker`).
 
     A package carries every install-context condition that reaches it,
     which with ``[tool.nab].base-group`` set includes the project's own
