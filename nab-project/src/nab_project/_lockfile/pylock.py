@@ -1386,10 +1386,13 @@ def _build_packages(
     )
 
     wheel_targets = _WheelTargets(targets)
-    pin_groups = {
-        canonical_name: _group_pins(per_target, wheel_targets)
-        for canonical_name, per_target in by_name.items()
-    }
+    pin_groups = {}
+    for canonical_name in tuple(by_name):
+        groups = _group_pins(by_name[canonical_name], wheel_targets)
+        pin_groups[canonical_name] = groups
+        # A single group covers every target that contributed this package.
+        if len(groups) == 1:
+            del by_name[canonical_name]
 
     shortened: dict[str, Marker | None] = {}
     forked_groups = _forked_exclusion_groups(exclusion_groups, targets)
@@ -1415,14 +1418,15 @@ def _build_packages(
     projections = _fork_projections(axes, pin_groups, env_fork_counts, base_names)
 
     for canonical_name, groups in pin_groups.items():
-        _check_base_fork_agreement(
-            canonical_name,
-            by_name[canonical_name],
-            groups,
-            env_signatures,
-            env_fork_counts,
-            base_names,
-        )
+        if canonical_name in by_name:
+            _check_base_fork_agreement(
+                canonical_name,
+                by_name[canonical_name],
+                groups,
+                env_signatures,
+                env_fork_counts,
+                base_names,
+            )
 
         for pin, labels in groups:
             parts = _build_marker(
