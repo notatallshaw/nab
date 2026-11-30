@@ -347,13 +347,26 @@ def _coordinator_cache(
 
 
 def _metadata_prefetch_groups(
-    files: Sequence[WheelFile | SdistFile], wanted: int
+    files: Sequence[WheelFile | SdistFile],
+    wanted: int,
+    version_filter: Callable[[str], bool] | None = None,
 ) -> dict[str, list[WheelFile]]:
     """Group sidecar candidates within the requested version window."""
     newest: dict[str, list[WheelFile]] = {}
+    if not wanted:
+        return newest
+
+    previous_version: str | None = None
+    admitted = True
     for file in reversed(files):
         if not (isinstance(file, WheelFile) and file.has_metadata) or file.yanked:
             continue
+        if version_filter is not None and file.version != previous_version:
+            previous_version = file.version
+            admitted = version_filter(file.version)
+        if not admitted:
+            continue
+
         group = newest.get(file.version)
         if group is None:
             if len(newest) == wanted:
@@ -836,6 +849,22 @@ class FetchCoordinator:
     def request_listing(
         self, package: str, *, speculative: bool = False
     ) -> threading.Event:
+        """Request a listing fetch; return an event set when the result lands."""
+        return self._request_listing(package, speculative=speculative)
+
+    def prefetch_listing(
+        self, package: str, version_filter: Callable[[str], bool]
+    ) -> None:
+        """Request a listing with a version bound for sidecar guesses."""
+        self._request_listing(package, speculative=True, metadata_filter=version_filter)
+
+    def _request_listing(
+        self,
+        package: str,
+        *,
+        speculative: bool,
+        metadata_filter: Callable[[str], bool] | None = None,
+    ) -> threading.Event:
         """Request a listing fetch; return an event set when the result lands.
 
         The single-flight pending is claimed first: an existing pending means
@@ -886,14 +915,20 @@ class FetchCoordinator:
                         ),
                     )
                     self._warm_sync_stats.listing_hits += 1
-                    if not self._post_to_loop(self._run_listing_tail, package, records):
-                        self._run_listing_tail(package, records)
+                    if not self._post_to_loop(
+                        self._run_listing_tail, package, records, metadata_filter
+                    ):
+                        self._run_listing_tail(package, records, metadata_filter)
                     return event
             else:
                 self._warm_sync_stats.declined_small_blob += 1
             self._warm_sync_stats.listing_declines += 1
 
-        self._submit(fetch_requests.Listing(package=package, waiter=event))
+        self._submit(
+            fetch_requests.Listing(
+                package=package, waiter=event, metadata_filter=metadata_filter
+            )
+        )
         return event
 
     def _try_metadata_sync(self, package: str, version: str, url: str) -> bool:
@@ -1547,13 +1582,13 @@ class FetchCoordinator:
             zip_sdists=client.served_zip_sdists(req.package),
         )
         if isinstance(files, PreparedListing):
-            self._run_listing_tail(req.package, files.prefetch)
+            self._run_listing_tail(req.package, files.prefetch, req.metadata_filter)
             return
 
         logger.debug("fetched listing: %s (%d files)", req.package, len(files))
         if self._on_fetch is not None:
             self._on_fetch()
-        self._prefetch_metadata_after_listing(req.package, files)
+        self._prefetch_metadata_after_listing(req.package, files, req.metadata_filter)
 
     def set_metadata_prefetch_filters(
         self, filters: Mapping[str, Callable[[str], bool]]
@@ -1594,7 +1629,10 @@ class FetchCoordinator:
         return self.PREFETCH_METADATA_COUNT if count is None else count
 
     def _prefetch_metadata_after_listing(
-        self, package: str, files: Sequence[WheelFile | SdistFile]
+        self,
+        package: str,
+        files: Sequence[WheelFile | SdistFile],
+        metadata_filter: Callable[[str], bool] | None = None,
     ) -> None:
         """Enqueue metadata for the newest candidates of a stored listing.
 
@@ -1609,7 +1647,7 @@ class FetchCoordinator:
         runs, so a wheel it releases mid-walk answers no metadata URL and
         is skipped (:func:`~nab_provider.records.release_wheel_payload`).
         """
-        newest = _metadata_prefetch_groups(files, self._prefetch_count)
+        newest = _metadata_prefetch_groups(files, self._prefetch_count, metadata_filter)
 
         version_filter = self._metadata_prefetch_filters.get(package)
         # Keep one target's ranking for this listing's speculative requests.
@@ -1638,7 +1676,10 @@ class FetchCoordinator:
             self.request_metadata(package, w.version, url, metadata_hash)
 
     def _run_listing_tail(
-        self, package: str, records: Sequence[WheelFile | SdistFile]
+        self,
+        package: str,
+        records: Sequence[WheelFile | SdistFile],
+        metadata_filter: Callable[[str], bool] | None = None,
     ) -> None:
         """Run the post-listing tail on the fetcher loop: tick then prefetch.
 
@@ -1649,7 +1690,7 @@ class FetchCoordinator:
         try:
             if self._on_fetch is not None:
                 self._on_fetch()
-            self._prefetch_metadata_after_listing(package, records)
+            self._prefetch_metadata_after_listing(package, records, metadata_filter)
         except Exception as exc:  # noqa: BLE001
             logger.warning("listing prefetch tail failed: %s: %s", package, exc)
 

@@ -34,7 +34,7 @@ from ..errors import (
     IndexAccessError,
     InvalidUploadTimeError,
 )
-from ..fetch_port import RequiredWheelPrefetch
+from ..fetch_port import BoundedListingPrefetch, RequiredWheelPrefetch
 from ..iso8601 import fast_iso_parser, parse_iso_datetime
 from ..metadata import intern_version as _intern_version
 from ..policy import DistPolicy, MetadataPolicy
@@ -388,7 +388,12 @@ def _metadata_prefetch_version(
             return None
         provider.metadata_prefetch_decisions[normalized] = selected
         version = selected
-    return version
+    # Keep the next guess within the known range when the listing used a bound.
+    bound = provider.speculative_listings.get(normalized)
+    if bound is not None:
+        bound = version_range if version_range is not None else bound
+
+    return version if bound is None or version in bound else None
 
 
 def _prefetch_transitive_best(
@@ -1593,7 +1598,20 @@ def prefetch_new_deps(provider: Provider, deps: Mapping[str, VersionRange]) -> N
             # overlaps resolver CPU on the fetcher thread. When it arrives,
             # prioritize() notices and fires metadata prefetch.
             if normalized not in provider.speculative_listings:
-                provider.speculative_listings.add(normalized)
+                if isinstance(provider.coordinator, BoundedListingPrefetch):
+                    use_bound = (
+                        provider.automatic_prefetch_admission
+                        and not provider.wants_lowest(normalized)
+                        and not (~version_range).is_empty
+                    )
+                    if use_bound:
+                        provider.speculative_listings[normalized] = version_range
+                        provider.coordinator.prefetch_listing(
+                            normalized, version_range.__contains__
+                        )
+                        continue
+
+                provider.speculative_listings[normalized] = None
                 provider.coordinator.request_listing(normalized, speculative=True)
         else:
             # Listing cached: fire speculative metadata prefetch.

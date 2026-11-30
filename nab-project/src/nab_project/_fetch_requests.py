@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Final
 from nab_provider.value import Record
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from threading import Event
 
 
@@ -14,12 +15,19 @@ class Listing(Record):
     """Read the available distributions for a package."""
 
     __match_args__ = ("package",)
-    __slots__ = (*__match_args__, "waiter")
+    __slots__ = (*__match_args__, "waiter", "metadata_filter")
     operation = "listing"
 
-    def __init__(self, package: str, *, waiter: Event | None = None) -> None:
+    def __init__(
+        self,
+        package: str,
+        *,
+        waiter: Event | None = None,
+        metadata_filter: Callable[[str], bool] | None = None,
+    ) -> None:
         self.waiter: Final = waiter
         self.package: Final = package
+        self.metadata_filter: Final = metadata_filter
 
 
 class _FileRequest(Record):
