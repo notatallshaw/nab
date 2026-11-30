@@ -28,6 +28,7 @@ CONTEXT_FREE_PCT = 24.7
 # What the algebra operator reaches on the same corpus, dropping don't-care
 # atoms per clause where the oracle can only drop whole variables.
 OPERATOR_CONTEXT_AWARE_CHARS = 1010
+OPERATOR_CONTEXT_FREE_CHARS = 5866
 
 MARKER_VARS_ORDER = [
     "python_version",

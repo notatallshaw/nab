@@ -86,6 +86,8 @@ DOMAIN_STRING = "string"
 DOMAIN_TWIN = "version_or_string"
 DOMAIN_SET = "set"
 
+# Two clauses can share only atoms common to the whole disjunction.
+_MIN_CLAUSES_FOR_SUBGROUP = 3
 _WITNESS_PROBE_MIN_PRODUCT_CELLS = 64
 _WITNESS_PROBE_MAX_CELLS = 4
 _PATTERN_BITS_PER_UNIT = 64
@@ -2768,9 +2770,13 @@ def _common_atoms(clauses: Sequence[frozenset[Atom]]) -> frozenset[Atom]:
 
 
 def _factor_clauses(clauses: Sequence[frozenset[Atom]]) -> Formula:
-    """Render clauses in stable order with their common atoms factored out."""
+    """Factor shared atoms and render the clauses in stable order."""
     if not clauses:
         return FALSE
+
+    if len(clauses) >= _MIN_CLAUSES_FOR_SUBGROUP:
+        return _factor_repeated_atoms(clauses)
+
     common = _common_atoms(clauses)
     residual = sorted((clause - common for clause in clauses), key=_clause_key)
     lead = [AtomLeaf(atom) for atom in sorted(common, key=_atom_key)]
@@ -2801,8 +2807,8 @@ def _membership_clauses(node: Formula) -> list[frozenset[Atom]] | None:
     return clauses
 
 
-def _factor_membership_clauses(clauses: Sequence[frozenset[Atom]]) -> Formula:
-    """Factor repeated membership predicates without expanding the clause list."""
+def _factor_repeated_atoms(clauses: Sequence[frozenset[Atom]]) -> Formula:
+    """Factor predicates shared by a subset of clauses without distributing them."""
     if not clauses:
         return FALSE
 
@@ -2836,8 +2842,8 @@ def _factor_membership_clauses(clauses: Sequence[frozenset[Atom]]) -> Formula:
         without_pivot = [clause for clause in residual if pivot not in clause]
         tail = make_or(
             (
-                make_and((AtomLeaf(pivot), _factor_membership_clauses(with_pivot))),
-                _factor_membership_clauses(without_pivot),
+                make_and((AtomLeaf(pivot), _factor_repeated_atoms(with_pivot))),
+                _factor_repeated_atoms(without_pivot),
             )
         )
 
@@ -2904,7 +2910,7 @@ def _factor_membership_text(text: str) -> str:
     if clauses is None:
         return text
 
-    candidate = _factor_membership_clauses(clauses)
+    candidate = _factor_repeated_atoms(clauses)
     _charge_formula_work(candidate)
     rendered = serialize(candidate)
     if len(rendered.encode()) >= len(text.encode()):
