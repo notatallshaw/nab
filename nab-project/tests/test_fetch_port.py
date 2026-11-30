@@ -13,6 +13,7 @@ import pytest
 from nab_index.httpx_async_transport import HttpxAsyncTransport
 from nab_project.fetch import FetchCoordinator
 from nab_provider.fetch_port import (
+    BoundedListingPrefetch,
     FetchPort,
     MetadataArtifactHints,
     MetadataPrefetchAdmission,
@@ -44,6 +45,7 @@ They hold the port under the name ``port``, so the census walks them for that
 handle rather than for ``coordinator``."""
 
 OPTIONAL_PROTOCOLS = (
+    BoundedListingPrefetch,
     MetadataPrefetchHints,
     MetadataArtifactHints,
     MetadataPrefetchAdmission,
@@ -373,10 +375,16 @@ class TestRequestSignatures:
 class TestCoordinatorSatisfiesThePort:
     def test_instance_check_passes(self, coordinator: FetchCoordinator) -> None:
         assert isinstance(coordinator, FetchPort)
+        assert isinstance(coordinator, BoundedListingPrefetch)
         assert isinstance(coordinator, MetadataPrefetchHints)
         assert isinstance(coordinator, MetadataArtifactHints)
         assert isinstance(coordinator, MetadataPrefetchAdmission)
         assert isinstance(coordinator, MetadataPrefetchDeferral)
+
+    def test_optional_listing_prefetch_signature(self) -> None:
+        assert parameter_shape(FetchCoordinator.prefetch_listing) == parameter_shape(
+            BoundedListingPrefetch.prefetch_listing
+        )
 
     def test_optional_hint_signature(self) -> None:
         assert parameter_shape(

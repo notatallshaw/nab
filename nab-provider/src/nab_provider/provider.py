@@ -1122,7 +1122,7 @@ class Provider:
         # What the speculative prefetch has already seen: the names it
         # requested listings for, and the candidates the transitive path
         # walked. A dep named by several parents reaches both once per parent.
-        self.speculative_listings: set[str] = set()
+        self.speculative_listings: dict[str, VersionRange | None] = {}
         self.speculative_candidates: set[tuple[str, Version]] = set()
         self.prefetched_range_urls: dict[tuple[str, Version], str] = {}
         # None awaits constraints; a version records the package's one guess.

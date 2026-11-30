@@ -3657,7 +3657,9 @@ class TestWarmSyncListingPath:
 
         with _coord(cache_dir=tmp_path) as coord:
             coord._prefetch_metadata_after_listing = (  # type: ignore[method-assign]
-                lambda package, records: prefetched.append((package, list(records)))
+                lambda package, records, metadata_filter=None: prefetched.append(
+                    (package, list(records))
+                )
             )
             calls = _spy_submit(coord)
             event = coord.request_listing("pkg")
@@ -3698,7 +3700,7 @@ class TestWarmSyncListingPath:
         coord._warm_sync_min_blob_bytes = 0
         with coord:
             coord._prefetch_metadata_after_listing = (  # type: ignore[method-assign]
-                lambda package, records: None
+                lambda package, records, metadata_filter=None: None
             )
             event = coord.request_listing("pkg")
             assert event.is_set()
@@ -3981,7 +3983,7 @@ class TestWarmSyncListingPath:
 
         with _coord(cache_dir=tmp_path) as coord:
             coord._prefetch_metadata_after_listing = (  # type: ignore[method-assign]
-                lambda package, records: None
+                lambda package, records, metadata_filter=None: None
             )
             calls = _spy_submit(coord)
 
@@ -4022,7 +4024,7 @@ class TestWarmSyncListingPath:
 
         with _coord(cache_dir=tmp_path) as coord:
             coord._prefetch_metadata_after_listing = (  # type: ignore[method-assign]
-                lambda package, records: None
+                lambda package, records, metadata_filter=None: None
             )
             calls = _spy_submit(coord)
 
@@ -4103,9 +4105,13 @@ class TestWarmSyncTailOffload:
             done = threading.Event()
             original = coord._prefetch_metadata_after_listing
 
-            def _record(package: str, records: object) -> None:
+            def _record(
+                package: str,
+                records: Sequence[WheelFile | SdistFile],
+                metadata_filter: Callable[[str], bool] | None = None,
+            ) -> None:
                 tail_idents.append(threading.get_ident())
-                original(package, records)  # type: ignore[arg-type]
+                original(package, records, metadata_filter)
                 done.set()
 
             coord._prefetch_metadata_after_listing = _record  # type: ignore[method-assign]
@@ -4149,8 +4155,12 @@ class TestWarmSyncTailOffload:
             done = threading.Event()
             original = coord._prefetch_metadata_after_listing
 
-            def _wrap(package: str, records: object) -> None:
-                original(package, records)  # type: ignore[arg-type]
+            def _wrap(
+                package: str,
+                records: Sequence[WheelFile | SdistFile],
+                metadata_filter: Callable[[str], bool] | None = None,
+            ) -> None:
+                original(package, records, metadata_filter)
                 done.set()
 
             coord._prefetch_metadata_after_listing = _wrap  # type: ignore[method-assign]
@@ -4181,7 +4191,9 @@ class TestWarmSyncTailOffload:
         caller_ident = threading.get_ident()
         idents: list[int] = []
         coord._prefetch_metadata_after_listing = (  # type: ignore[method-assign]
-            lambda package, records: idents.append(threading.get_ident())
+            lambda package, records, metadata_filter=None: idents.append(
+                threading.get_ident()
+            )
         )
         try:
             event = coord.request_listing("pkg")
@@ -4217,7 +4229,11 @@ class TestWarmSyncTailOffload:
 
         ran = threading.Event()
 
-        def _boom(package: str, records: object) -> None:
+        def _boom(
+            package: str,
+            records: Sequence[WheelFile | SdistFile],
+            metadata_filter: Callable[[str], bool] | None = None,
+        ) -> None:
             ran.set()
             raise RuntimeError("boom")
 

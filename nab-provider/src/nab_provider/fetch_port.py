@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from .store import InMemoryIndex
 
 __all__ = [
+    "BoundedListingPrefetch",
     "FetchPort",
     "MetadataArtifactHints",
     "MetadataPrefetchAdmission",
@@ -92,6 +93,17 @@ class MetadataPrefetchAdmission(Protocol):
         self, admit: Callable[[list[WheelFile]], bool] | None
     ) -> None:
         """Use a pure candidate-group predicate; explicit windows take priority."""
+        ...
+
+
+@runtime_checkable
+class BoundedListingPrefetch(Protocol):
+    """Optional prefetch of sidecars for a newly discovered dependency."""
+
+    def prefetch_listing(
+        self, package: str, version_filter: Callable[[str], bool]
+    ) -> None:
+        """Request a listing and constrain its speculative metadata guesses."""
         ...
 
 
