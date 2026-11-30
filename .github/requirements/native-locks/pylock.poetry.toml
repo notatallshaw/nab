@@ -65,18 +65,18 @@ sha256 = "b7ac014ff72ee199b5f8af1de29d60239954f223e948196fa3d84adaffc71d2b"
 
 [[packages]]
 name = "certifi"
-version = "2026.10.23"
+version = "2026.11.20"
 requires-python = ">=3.7"
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "certifi-2026.10.23-py3-none-any.whl"
-upload-time = 2026-10-23T11:36:14.763067+00:00
-url = "https://files.pythonhosted.org/packages/32/d1/a3652fe2c19134d0d15922177821d863cbd7e842d53a21bbe7e8e3a1b5ac/certifi-2026.10.23-py3-none-any.whl"
-size = 135082
+name = "certifi-2026.11.20-py3-none-any.whl"
+upload-time = 2026-11-20T23:37:48.117638+00:00
+url = "https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl"
+size = 127913
 
 [packages.wheels.hashes]
-sha256 = "e9b54de76e530bb6cf0ccd036787103acb58fd42ba930ea8bf948ddbaa2f61d1"
+sha256 = "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f"
 
 [[packages]]
 name = "cffi"
@@ -98,36 +98,36 @@ sha256 = "b0431303acaea1089ad4b3e9ce4e6518193def1118d4073ca848635ee4ea2e96"
 
 [[packages]]
 name = "charset-normalizer"
-version = "3.5.2"
+version = "3.5.3"
 requires-python = ">=3.7"
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "charset_normalizer-3.5.2-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
-upload-time = 2026-09-30T04:36:42.020335+00:00
-url = "https://files.pythonhosted.org/packages/18/24/bad3ac4271589df29cf5ce2f5ae490518a5739358052bd0d61209e6fea54/charset_normalizer-3.5.2-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
-size = 255056
+name = "charset_normalizer-3.5.3-cp314-cp314-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl"
+upload-time = 2026-11-23T02:44:48.320867+00:00
+url = "https://files.pythonhosted.org/packages/aa/a8/0fed9cde3b8197c99b0981bc53ee7f84cc38a3805a4c5f1c1003cda50588/charset_normalizer-3.5.3-cp314-cp314-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl"
+size = 257076
 
 [packages.wheels.hashes]
-sha256 = "34276fd796040bf0993ab33a369aa572e6979c7aab225a88893667ad8eac8f7a"
+sha256 = "ee9de080e8d6221bbe4ba2667367b1cee0f47a53f60ffc5e431b698cd2f2b214"
 
 [[packages.wheels]]
-name = "charset_normalizer-3.5.2-cp37-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl"
-upload-time = 2026-09-30T04:38:28.032254+00:00
-url = "https://files.pythonhosted.org/packages/7e/84/371eac6b30bdbcbf2d632a1a01809103459216fcaae61b8b8d922c1bfb8a/charset_normalizer-3.5.2-cp37-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl"
-size = 253276
+name = "charset_normalizer-3.5.3-cp37-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl"
+upload-time = 2026-11-23T02:46:10.528873+00:00
+url = "https://files.pythonhosted.org/packages/5f/02/b01868added37f27a6b0fd29e7fa19d0ae52b3fdbfc6fde6b9c98ef377ec/charset_normalizer-3.5.3-cp37-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl"
+size = 234407
 
 [packages.wheels.hashes]
-sha256 = "1c50fe28bbc2ced33386f298650d91218076c05420e6cbd790b913adc41659e7"
+sha256 = "26c6ad87bb79628954b52f8f7b9e18ab5cd9667546712ded9689fb7677e630d6"
 
 [[packages.wheels]]
-name = "charset_normalizer-3.5.2-py3-none-any.whl"
-upload-time = 2026-09-30T04:39:21.828049+00:00
-url = "https://files.pythonhosted.org/packages/fc/ad/d07d7862a62ffa6d79d68074d14823243dd235a77c45262acbf6adeb28bf/charset_normalizer-3.5.2-py3-none-any.whl"
-size = 68872
+name = "charset_normalizer-3.5.3-py3-none-any.whl"
+upload-time = 2026-11-23T02:46:50.665325+00:00
+url = "https://files.pythonhosted.org/packages/d2/0d/07ab8eb9b7015274353eac2add4067bde1ab1b51912bbae505392905eedd/charset_normalizer-3.5.3-py3-none-any.whl"
+size = 68878
 
 [packages.wheels.hashes]
-sha256 = "b6b751274acb69d77b3323d6b7dbaa3c7fdfc1eb829b7eb61d262f32e1af9685"
+sha256 = "96e268b0cbda016ac519513294fcd17032264085b600abaac58b93049477e132"
 
 [[packages]]
 name = "cleo"
@@ -284,18 +284,18 @@ sha256 = "f670b443830b75aca3f00b75949efa20f4b2a80302ec7a21505c28dd54cffd43"
 
 [[packages]]
 name = "filelock"
-version = "4.2.12"
+version = "4.3.0"
 requires-python = ">=3.11"
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "filelock-4.2.12-py3-none-any.whl"
-upload-time = 2026-11-18T01:20:02.439621+00:00
-url = "https://files.pythonhosted.org/packages/8a/c9/eb6b6528c7edb958d4c24ac47a8b94113d9de36e4cfc6eecd599b1a4f349/filelock-4.2.12-py3-none-any.whl"
-size = 222442
+name = "filelock-4.3.0-py3-none-any.whl"
+upload-time = 2026-11-22T02:15:01.667618+00:00
+url = "https://files.pythonhosted.org/packages/68/66/870b527908a06c7ec0e91239bd2c4d0bb22921efd4f915428b4e47d461a6/filelock-4.3.0-py3-none-any.whl"
+size = 244553
 
 [packages.wheels.hashes]
-sha256 = "21decfec02f116ed4c954433cdb31f28c3b346b784543177b6d7059da2702ee9"
+sha256 = "f933f39f7e01249a4a49b9abab30edc6d4b874624c3de5dd0b0d137aa8adb979"
 
 [[packages]]
 name = "findpython"
@@ -536,7 +536,7 @@ sha256 = "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
 
 [[packages]]
 name = "pbs-installer"
-version = "2026.10.25"
+version = "2026.11.10"
 requires-python = ">=3.10"
 dependencies = [
     { name = "httpx2" },
@@ -544,28 +544,28 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "pbs_installer-2026.10.25-py3-none-any.whl"
-upload-time = 2026-10-25T11:18:23.600085+00:00
-url = "https://files.pythonhosted.org/packages/d5/13/e48327d9ec27ac821583258fd869e49170b9b3b22e893e366b0ece58cd92/pbs_installer-2026.10.25-py3-none-any.whl"
-size = 109933
+name = "pbs_installer-2026.11.10-py3-none-any.whl"
+upload-time = 2026-11-22T12:00:46.604610+00:00
+url = "https://files.pythonhosted.org/packages/4b/a0/1d5beb987e475ceb71120fba3fb647f15eae879cca0607e8040d8ba57b7f/pbs_installer-2026.11.10-py3-none-any.whl"
+size = 115627
 
 [packages.wheels.hashes]
-sha256 = "19158e6fe4c941a230fdd017e48562ccea8a1d9320d9ffb30b38826d516b375b"
+sha256 = "0e4bb609e1d3c2f74e4a76ec9fdbcf598c7817b720a50311125551eae0b990a1"
 
 [[packages]]
 name = "pkginfo"
-version = "1.13.3"
-requires-python = ">=3.9"
+version = "2.0"
+requires-python = ">=3.11"
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "pkginfo-1.13.3-py3-none-any.whl"
-upload-time = 2026-10-16T23:15:05.874130+00:00
-url = "https://files.pythonhosted.org/packages/f3/8f/3e29b55ad92de525931a5683ca245af58d50d5756f35cd74555aaf859427/pkginfo-1.13.3-py3-none-any.whl"
-size = 35615
+name = "pkginfo-2.0-py3-none-any.whl"
+upload-time = 2026-10-28T15:36:41.096825+00:00
+url = "https://files.pythonhosted.org/packages/ec/1b/08f1ee028bff827941c5f9a53e5160bb1c67b20f0c49dcc55d2287397c24/pkginfo-2.0-py3-none-any.whl"
+size = 16881
 
 [packages.wheels.hashes]
-sha256 = "66520cd19fddf3faa9554d68dcc0e6801944275bf612e8b581dfba968a9b4cc9"
+sha256 = "98c7aaa804dfe017b0de65d4b41a2f4649a656f43d3c21525b13e8075716fa1b"
 
 [[packages]]
 name = "platformdirs"
@@ -584,7 +584,7 @@ sha256 = "1e34af590de4d978631b751eb2202f2fee4497537a17c1720b12fcf57b331392"
 
 [[packages]]
 name = "poetry"
-version = "2.5.1"
+version = "2.5.2"
 requires-python = "<4.0,>=3.10"
 dependencies = [
     { name = "build" },
@@ -611,13 +611,13 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "poetry-2.5.1-py3-none-any.whl"
-upload-time = 2026-09-20T07:18:33.336049+00:00
-url = "https://files.pythonhosted.org/packages/d6/7a/6b4fafb693200fc24fad8453ed200b902ab3fe56743cdcc756a6fae23ddf/poetry-2.5.1-py3-none-any.whl"
-size = 307610
+name = "poetry-2.5.2-py3-none-any.whl"
+upload-time = 2026-11-21T09:37:33.299368+00:00
+url = "https://files.pythonhosted.org/packages/f0/e7/acb48974459ae5614ba35d7a6145ab7c8ccb273dbbf3bc9109722b1842bb/poetry-2.5.2-py3-none-any.whl"
+size = 307823
 
 [packages.wheels.hashes]
-sha256 = "3f7910abc667ce0c33a67e306baf017acdec1c8eeec4aa64d176e530d8338a61"
+sha256 = "fa8f10da214f180c11a55e0a468d4ca9d05d984c14de4d5c53e404fe4eec8215"
 
 [[packages]]
 name = "poetry-core"
@@ -846,7 +846,7 @@ sha256 = "0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3"
 
 [[packages]]
 name = "virtualenv"
-version = "21.15.9"
+version = "21.15.12"
 requires-python = ">=3.9"
 dependencies = [
     { name = "distlib" },
@@ -858,22 +858,24 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "virtualenv-21.15.9-py3-none-any.whl"
-upload-time = 2026-11-18T18:12:21.088414+00:00
-url = "https://files.pythonhosted.org/packages/7a/97/b18afd39e22dcddb79656a7d3b69b7a6bfa2c3bc65159744f0c12a1bcb50/virtualenv-21.15.9-py3-none-any.whl"
-size = 5730190
+name = "virtualenv-21.15.12-py3-none-any.whl"
+upload-time = 2026-11-21T22:11:57.010950+00:00
+url = "https://files.pythonhosted.org/packages/46/5a/60bf6a5fffb842a8da051e9d7372b5bf2aa1e8630df9bf5ac50ad9f0d1d8/virtualenv-21.15.12-py3-none-any.whl"
+size = 5750413
 
 [packages.wheels.hashes]
-sha256 = "c0fbae7de061402e31897d96cfbe7dc35ce93cd464fe05f9bdbecf61313447bf"
+sha256 = "bbbf764388a18dee8c3532c77af7a29680cd8121911d6dcb3484335d76547323"
 
 [tool.nab]
 nab-version = "0.0.32.dev0"
-created-at = 2026-11-27T21:16:20.928830+00:00
+created-at = 2026-11-30T17:12:59.534891+00:00
 command-line = [
     "nab",
     "lock",
     "--output",
     ".github/requirements/native-locks/pylock.poetry.toml",
+    "--lock-policy",
+    "resolve",
     "--plan",
     "poetry",
     "--upgrade",
@@ -887,6 +889,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "3ae498ee701f8f617f3c76c6dd4a30157999f36db8d37522fdbd822f71127158"
-selection-inputs-sha256 = "e850be051368bb03a297302a2aae08ab18cae0c77b06061c814bf411fbe7e165"
-contents-sha256 = "9a6db4749ec2109b33e5f1cc5abcb061c44c5726dfdc4bd9cf42239b129e2e8d"
+all-inputs-sha256 = "8a60bc4842dc28711f92929496d969c974a39dade905ba032f109c3141e630ef"
+selection-inputs-sha256 = "7a0de59c28ba2a778d7a49e35a9022ea072b97744e64de4073bd087acbebcc72"
+contents-sha256 = "a97e155e44f29e6e9e8fe10801123f2820bd169bfb14a9cd6006f5786d62f377"

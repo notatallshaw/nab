@@ -2314,8 +2314,10 @@ def _finalize_parts(
             simplified = intersect_markers(simplified, part.condition)
 
         if not part.gate:
-            if simplified is None:
-                return None
+            # An unconditional alternative or a lone environment needs no assembly.
+            if simplified is None or len(parts) == 1:
+                return simplified
+
             assembled.append(simplified)
             continue
 
@@ -2325,9 +2327,6 @@ def _finalize_parts(
         condition = _factored_condition(conditions)
         assembled.append(intersect_markers(environment, condition))
 
-    # One ungated part is already what the second pass would return.
-    if len(parts) == 1 and not parts[0].gate:
-        return assembled[0]
     return _finalize_cached(
         union_markers(assembled),
         universe,

@@ -51,10 +51,6 @@ class Table(metaclass=_TableMeta):
     and no file declares the table.
     """
 
-    _on: tuple[str, ...] = ()
-    _scope: Scope | None = None
-    _docs = ""
-
     @override
     def __init_subclass__(
         cls,
@@ -67,9 +63,6 @@ class Table(metaclass=_TableMeta):
     ) -> None:
         """Apply the table's command set, scope, page and parent key to its rows."""
         super().__init_subclass__()
-        cls._on = on
-        cls._scope = scope
-        cls._docs = docs
 
         if needs and not under:
             msg = f"{cls.__name__} declares needs without under"

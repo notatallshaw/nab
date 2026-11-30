@@ -107,6 +107,20 @@ def test_package_selector_and_conflict_condition_both_apply(
         )
 
 
+def test_single_condition_is_finalized_with_its_environment() -> None:
+    within = MarkerSet.from_marker(
+        'python_version == "3.12" or python_version == "3.13"'
+    )
+    environment = Marker('python_version == "3.13"')
+    condition = Marker('"docs" in dependency_groups or "lint" in dependency_groups')
+    parts = [pylock._GatedMarker(environment, (), condition)]
+
+    emitted = pylock._finalize_parts(parts, within, "demo", {}, DecisionStore())
+
+    assert emitted is not None
+    assert str(emitted) == str(pylock.finalize_marker(emitted, within))
+
+
 def test_absent_marker_is_full_for_disjointness_with_a_handoff() -> None:
     packages = [
         Package(name=canonicalize_name("demo"), version=Version("1.0")),
