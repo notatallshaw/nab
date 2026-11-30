@@ -6383,7 +6383,7 @@ sha256 = "8a1513379d709975552d202d942d9837758905c8d01eb82b8bcc30918929e7b8"
 [[packages]]
 name = "pyyaml"
 version = "6.0.3"
-marker = "(python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\") and (\"docs\" in dependency_groups or \"docs-live\" in dependency_groups or \"pre-commit\" in dependency_groups)"
+marker = "(\"docs\" in dependency_groups or \"docs-live\" in dependency_groups or \"pre-commit\" in dependency_groups) and (python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")"
 requires-python = ">=3.8"
 index = "https://pypi.org/simple/"
 
@@ -9158,4 +9158,4 @@ package-metadata-overrides = [
 version = 1
 all-inputs-sha256 = "57c03b2b6eeb3b7893a40acbb53522c67e3a831df27911408e260cdc570fa2de"
 selection-inputs-sha256 = "3deff744b6296ae2a9f40d8c3c2b81542168804a518087d37814afc255e6eceb"
-contents-sha256 = "ef91edab1990707a9b5d3a907b9188894bfd45b3fc88ed0931e71fa503bf52e1"
+contents-sha256 = "e0eb7b1dc66f54c758275ab5396ea9e756c2b2b996ea58320226cf5fb1e63541"
