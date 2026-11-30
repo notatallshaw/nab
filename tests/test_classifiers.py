@@ -49,11 +49,9 @@ def _tested_versions(output: Path) -> set[str]:
     )
     versions = set()
     for job in json.loads(outputs["test-matrix"])["include"]:
-        for key in ("python", "second"):
-            if key in job:
-                found = _LANGUAGE_VERSION.search(job[key])
-                assert found is not None
-                versions.add(found.group())
+        found = _LANGUAGE_VERSION.search(job["python"])
+        assert found is not None
+        versions.add(found.group())
     return versions
 
 

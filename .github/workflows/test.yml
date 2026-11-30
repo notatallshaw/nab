@@ -52,9 +52,9 @@ jobs:
 
   test:
     needs: select
-    name: ${{ matrix.os }} / ${{ matrix.python }}${{ matrix.second && format(' and {0}', matrix.second) || '' }}
+    name: ${{ matrix.os }} / ${{ matrix.python }}
     runs-on: ${{ matrix.runner || format('{0}-latest', matrix.os) }}
-    timeout-minutes: ${{ matrix.second && 40 || 20 }}
+    timeout-minutes: 20
     env:
       WORKSPACES: ${{ needs.select.outputs.workspaces }}
     defaults:
@@ -75,13 +75,13 @@ jobs:
           python-version: ${{ matrix.python }}
           allow-prereleases: true
           cache: pip
-          cache-dependency-path: &test-locks |
+          cache-dependency-path: |
             pylock.dev.toml
             .github/requirements/pylock.build.toml
             .github/requirements/native-locks/pylock.*.toml
 
       - name: Install nox on Python ${{ matrix.python }}
-        run: &install-nox |
+        run: |
           python -m pip install "pip>=26.3"
           python -m pip install --group pylock.dev.toml:nox
 
@@ -92,28 +92,9 @@ jobs:
           echo "LOCKFILE_CONSUMER_ENVS=$RUNNER_TEMP/lock-consumers" >> "$GITHUB_ENV"
 
       - name: Test affected workspaces on Python ${{ matrix.python }}
-        run: &test-workspaces |
+        run: |
           read -r -a workspaces <<< "$WORKSPACES"
           python -m nox -s tests -- "${workspaces[@]}"
-
-      - name: Set up Python ${{ matrix.second }}
-        id: second-python
-        if: ${{ !cancelled() && matrix.second != '' }}
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: ${{ matrix.second }}
-          allow-prereleases: true
-          cache: pip
-          cache-dependency-path: *test-locks
-
-      - name: Install nox on Python ${{ matrix.second }}
-        id: second-nox
-        if: ${{ !cancelled() && steps.second-python.outcome == 'success' }}
-        run: *install-nox
-
-      - name: Test affected workspaces on Python ${{ matrix.second }}
-        if: ${{ !cancelled() && steps.second-nox.outcome == 'success' }}
-        run: *test-workspaces
 
   benchmarks:
     needs: select
