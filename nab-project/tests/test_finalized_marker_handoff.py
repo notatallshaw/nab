@@ -39,7 +39,7 @@ def test_finalizer_hands_off_the_emitted_and_fallback_sets(
     owner = PreparedMarkerSets()
     raw = Marker('sys_platform == "linux" and os_name == "posix"')
     within = MarkerSet.from_marker('os_name == "posix"')
-    emitted = pylock._finalize_marker(raw, within, prepared_sets=owner)
+    emitted = pylock.finalize_marker(raw, within, prepared_sets=owner)
     assert emitted is not None
     assert str(emitted) != str(raw)
     before = len(conversions)
@@ -50,7 +50,7 @@ def test_finalizer_hands_off_the_emitted_and_fallback_sets(
     assert len(conversions) == before
 
     raw = Marker('extras == "unused"')
-    assert pylock._finalize_marker(raw, MarkerSet.full(), prepared_sets=owner) is raw
+    assert pylock.finalize_marker(raw, MarkerSet.full(), prepared_sets=owner) is raw
     before = len(conversions)
     assert owner.convert(raw).is_empty()
     assert len(conversions) == before

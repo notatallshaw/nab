@@ -354,7 +354,13 @@ def test_uv_encodes_conflict_members_in_forked_edges(tmp_path: Path) -> None:
             ConflictMember(ConflictKind.EXTRA, "gpu"),
         )
     )
-    lock = LockInput(targets=targets, extras=("cpu", "gpu"), conflicts=(conflict,))
+    environment = Marker(base.environment_marker_string)
+    lock = LockInput(
+        targets=targets,
+        extras=("cpu", "gpu"),
+        conflicts=(conflict,),
+        environments=[environment],
+    )
 
     project = {
         "project": {
@@ -362,8 +368,11 @@ def test_uv_encodes_conflict_members_in_forked_edges(tmp_path: Path) -> None:
             "optional-dependencies": {"cpu": ["choice==1"], "gpu": ["choice==2"]},
         }
     }
-    rows = tomli.loads(write_uv_lock(lock, project, project_dir=tmp_path))["package"]
-    root = next(row for row in rows if row["name"] == "app")
+    document = tomli.loads(write_uv_lock(lock, project, project_dir=tmp_path))
+
+    assert document["supported-markers"] == [str(environment)]
+    assert "resolution-markers" not in document
+    root = next(row for row in document["package"] if row["name"] == "app")
     for name, version in (("cpu", "1"), ("gpu", "2")):
         (edge,) = root["optional-dependencies"][name]
         assert edge["version"] == version
@@ -544,13 +553,18 @@ def test_uv_edges_cover_each_selected_patch_and_platform(tmp_path: Path) -> None
             ],
         }
     }
-    rows = tomli.loads(write_uv_lock(lock, project, project_dir=tmp_path))["package"]
+    document = tomli.loads(write_uv_lock(lock, project, project_dir=tmp_path))
+    (resolution,) = document["resolution-markers"]
+    scope = Marker(resolution)
 
+    assert not scope.evaluate({"sys_platform": "win32"})
+    rows = document["package"]
     for name in ("app", "driver"):
         parent = next(row for row in rows if row["name"] == name)
         (edge,) = [edge for edge in parent["dependencies"] if edge["name"] == "leaf"]
         marker = Marker(edge["marker"])
+        assert "python_full_version" not in edge["marker"]
         for result in targets.values():
-            assert marker.evaluate(environment=dict(result.target.marker_env)) == (
-                "leaf" in result.pins
-            )
+            environment = dict(result.target.marker_env)
+            assert scope.evaluate(environment)
+            assert marker.evaluate(environment) == ("leaf" in result.pins)

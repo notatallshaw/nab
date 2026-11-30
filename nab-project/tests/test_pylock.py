@@ -43,10 +43,10 @@ from nab_project._lockfile.pylock import (
     _emission_scope,
     _env_disjunction,
     _finalize_cached,
-    _finalize_marker,
     _pinned_env_rows,
     _pinned_values,
     build_pylock,
+    finalize_marker,
     render_lock,
 )
 from nab_project.lockfile import (
@@ -333,16 +333,16 @@ class TestFailClosed:
         monkeypatch.setattr(MarkerSet, "simplify", collapse)
         raw = Marker('sys_platform == "linux"')
         with pytest.raises(UnsoundSimplificationError, match="foo"):
-            _finalize_marker(raw, _union(_ENVS), "foo")
+            finalize_marker(raw, _union(_ENVS), "foo")
 
 
 class TestFinalizeMarker:
     def test_none_marker_passes_through(self) -> None:
-        assert _finalize_marker(None, MarkerSet.full()) is None
+        assert finalize_marker(None, MarkerSet.full()) is None
 
     def test_full_over_universe_emits_none(self) -> None:
         tautology = Marker('python_version == "3.11" or python_version != "3.11"')
-        assert _finalize_marker(tautology, MarkerSet.full()) is None
+        assert finalize_marker(tautology, MarkerSet.full()) is None
 
     def test_intractable_emits_raw_byte_identical(
         self, monkeypatch: pytest.MonkeyPatch
@@ -354,7 +354,7 @@ class TestFinalizeMarker:
 
         monkeypatch.setattr(MarkerSet, "simplify", intractable)
         raw = Marker('sys_platform == "linux" and "gpu" not in extras')
-        result = _finalize_marker(raw, _union(_ENVS), "torch")
+        result = finalize_marker(raw, _union(_ENVS), "torch")
         assert result is not None
         assert str(result) == str(raw)
 
@@ -410,7 +410,7 @@ class TestNonCoveringEnvironments:
 
     def test_direct_empty_within_universe_ships_raw(self) -> None:
         raw = Marker('sys_platform == "aix"')
-        result = _finalize_marker(raw, _union(_ENVS), "aixonly")
+        result = finalize_marker(raw, _union(_ENVS), "aixonly")
         assert result is not None
         assert str(result) == str(raw)
 
@@ -419,12 +419,12 @@ class TestNonCoveringEnvironments:
             '(python_version < "3.10" and python_full_version >= "3.10.0")'
             ' or sys_platform == "linux"'
         )
-        result = _finalize_marker(raw, MarkerSet.full(), "foo")
+        result = finalize_marker(raw, MarkerSet.full(), "foo")
         assert str(result) == 'sys_platform == "linux"'
 
     def test_globally_contradictory_marker_ships_raw(self) -> None:
         raw = Marker('sys_platform == "linux" and sys_platform != "linux"')
-        result = _finalize_marker(raw, MarkerSet.full(), "never")
+        result = finalize_marker(raw, MarkerSet.full(), "never")
         assert result is not None
         assert str(result) == str(raw)
 
@@ -495,7 +495,7 @@ class TestEmissionScope:
         # The full set would drop a tautology; an undecidable universe decides
         # nothing, so the marker ships raw.
         tautology = Marker('python_version == "3.11" or python_version != "3.11"')
-        result = _finalize_marker(tautology, universe, "foo")
+        result = finalize_marker(tautology, universe, "foo")
         assert result is not None
         assert str(result) == str(tautology)
 
@@ -542,7 +542,7 @@ def _wide_linux_marker(minors: Sequence[str] | None = None) -> Marker:
 class TestWideMatrixEmission:
     def test_wide_matrix_simplifies_to_short_marker(self) -> None:
         raw = _wide_linux_marker()
-        result = _finalize_marker(raw, _union(_wide_rows()), "foo")
+        result = finalize_marker(raw, _union(_wide_rows()), "foo")
         assert result is not None
         assert str(result) == _WIDE_SHORT
 
@@ -555,8 +555,8 @@ class TestWideMatrixEmission:
         assert raw_set.equivalent_within(emitted, within) is True
 
     def test_determinism_under_shuffled_target_and_row_order(self) -> None:
-        forward = _finalize_marker(_wide_linux_marker(), _union(_wide_rows()), "foo")
-        back = _finalize_marker(
+        forward = finalize_marker(_wide_linux_marker(), _union(_wide_rows()), "foo")
+        back = finalize_marker(
             _wide_linux_marker(list(reversed(_WIDE_MINORS))),
             _union(_wide_rows(list(reversed(_wide_targets())))),
             "foo",
@@ -576,7 +576,7 @@ class TestWideMatrixFailClosed:
 
         monkeypatch.setattr(MarkerSet, "simplify", diverge)
         with pytest.raises(UnsoundSimplificationError, match="foo"):
-            _finalize_marker(_wide_linux_marker(), _union(_wide_rows()), "foo")
+            finalize_marker(_wide_linux_marker(), _union(_wide_rows()), "foo")
 
 
 class TestFreeMembershipFinalization:
@@ -599,10 +599,10 @@ class TestFreeMembershipFinalization:
                 for r in (_row(_target("3.11")), _row(_target("3.12")))
             )
         )
-        result = _finalize_marker(raw, within, "torch")
+        result = finalize_marker(raw, within, "torch")
         assert result is not None
         assert len(str(result)) < len(str(raw))
-        assert str(_finalize_marker(result, within, "torch")) == str(result)
+        assert str(finalize_marker(result, within, "torch")) == str(result)
 
         source = MarkerSet.from_marker(str(raw))
         emitted = MarkerSet.from_marker(str(result))
@@ -622,7 +622,7 @@ class TestFreeMembershipFinalization:
         raw = Marker(" and ".join(f'"n{index}" in extras' for index in range(16)))
         with pytest.raises(IntractableMarkerSet):
             MarkerSet.from_marker(str(raw)).simplify(within=within)
-        result = _finalize_marker(raw, within, "torch")
+        result = finalize_marker(raw, within, "torch")
         assert result is not None
         assert str(result) == str(raw)
 
@@ -639,9 +639,9 @@ class TestWorkBudget:
     ) -> None:
         raw = _wide_linux_marker()
         within = _union(_wide_rows())
-        assert str(_finalize_marker(raw, within, "foo")) != str(raw)
+        assert str(finalize_marker(raw, within, "foo")) != str(raw)
         monkeypatch.setattr(markersets, "_MAX_WORK", 1)
-        result = _finalize_marker(raw, within, "foo")
+        result = finalize_marker(raw, within, "foo")
         assert result is not None
         assert str(result) == str(raw)
 
@@ -657,7 +657,7 @@ class TestFinalizeMemo:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         calls: list[str] = []
-        real = pylock._finalize_marker
+        real = pylock.finalize_marker
 
         def counting(
             raw: Marker | None,
@@ -670,7 +670,7 @@ class TestFinalizeMemo:
             calls.append(name)
             return real(raw, within, name, store, prepared_sets=prepared_sets)
 
-        monkeypatch.setattr(pylock, "_finalize_marker", counting)
+        monkeypatch.setattr(pylock, "finalize_marker", counting)
         targets: dict[str, TargetLock] = {}
         for t in (*_LINUX, *_WIN):
             pins: dict[str, IndexPin] = {"bar": _index_pin("bar")}
@@ -821,7 +821,7 @@ class TestEightLockRegression:
             within = _fixture_universe(lock["environments"])
             for pkg in lock["packages"]:
                 raw = Marker(pkg["raw"])
-                finalized = _finalize_marker(raw, within, pkg["name"])
+                finalized = finalize_marker(raw, within, pkg["name"])
                 shown = str(finalized) if finalized is not None else ""
                 assert shown == pkg["golden"]
                 raw_total += len(pkg["raw"])
@@ -840,7 +840,7 @@ class TestEightLockRegression:
         count = 0
         for pkg in lock["packages"]:
             raw = Marker(pkg["raw"])
-            finalized = _finalize_marker(raw, within, pkg["name"])
+            finalized = finalize_marker(raw, within, pkg["name"])
             assert str(finalized) == pkg["raw"] == pkg["golden"]
             count += 1
         assert count == _DOCS_MARKER_COUNT
@@ -946,10 +946,10 @@ class TestEmissionStore:
         raws = [Marker(pkg["raw"]) for pkg in lock["packages"]]
 
         partitions = _partition_counter(monkeypatch)
-        alone = [_finalize_marker(raw, within, "pkg") for raw in raws]
+        alone = [finalize_marker(raw, within, "pkg") for raw in raws]
         cold = partitions()
         store = DecisionStore()
-        shared = [_finalize_marker(raw, within, "pkg", store) for raw in raws]
+        shared = [finalize_marker(raw, within, "pkg", store) for raw in raws]
         warm = partitions() - cold
 
         assert [str(m) for m in shared] == [str(m) for m in alone]
@@ -1150,7 +1150,7 @@ _SELECTION_TABLES = [
 class TestFactoringEquivalence:
     """Every collapse selects the environments its disjunction selects.
 
-    The factoring runs before :func:`_finalize_marker`, whose soundness check
+    The factoring runs before :func:`finalize_marker`, whose soundness check
     compares the emitted bytes against what it was handed, so a collapse that
     widened a marker would pass that check.  Each case selects every subset of
     a declared matrix and checks the collapse against the ``or`` it replaced.
@@ -1191,7 +1191,7 @@ class TestFactoringReachesEmission:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         handed: dict[str, str] = {}
-        real = pylock._finalize_marker
+        real = pylock.finalize_marker
 
         def capture(
             raw: Marker | None,
@@ -1205,7 +1205,7 @@ class TestFactoringReachesEmission:
                 handed[name] = str(raw)
             return real(raw, within, name, store, prepared_sets=prepared_sets)
 
-        monkeypatch.setattr(pylock, "_finalize_marker", capture)
+        monkeypatch.setattr(pylock, "finalize_marker", capture)
         assert _marker_of(_span_lock(), "foo") == 'sys_platform == "linux"'
 
         assert handed == {
