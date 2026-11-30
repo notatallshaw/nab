@@ -47,17 +47,19 @@ def _test_matrix(paths: list[str] | None, *, quick: bool) -> list[dict[str, str]
         # Main and manual runs also cover the older free-threaded and patch releases.
         versions.append("3.14t")
         patches.extend(("3.11.0", "3.12.0", "3.13.0", "3.14.0"))
-    matrix = [
+
+    return [
         *({"os": "ubuntu", "python": version} for version in versions),
         *(
             {"os": "ubuntu", "python": version, "runner": "ubuntu-24.04"}
             for version in patches
         ),
+        *(
+            {"os": os_name, "python": version}
+            for os_name in ("macos", "windows")
+            for version in (oldest, newest, free_threaded)
+        ),
     ]
-    for os_name in ("macos", "windows"):
-        matrix.append({"os": os_name, "python": oldest, "second": newest})
-        matrix.append({"os": os_name, "python": free_threaded})
-    return matrix
 
 
 def _benchmark_matrix(paths: list[str] | None) -> list[dict[str, str | bool]]:
