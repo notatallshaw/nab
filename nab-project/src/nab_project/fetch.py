@@ -386,6 +386,23 @@ def _wheel_origin(url: str) -> tuple[str, str]:
     return parsed.scheme, parsed.netloc
 
 
+def _resolve_indexes(indexes: list[IndexConfig] | None) -> list[IndexConfig]:
+    if indexes is None:
+        return [IndexConfig(DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL)]
+
+    if not indexes:
+        msg = "indexes must contain at least one IndexConfig"
+        raise ValueError(msg)
+
+    names = [idx.name for idx in indexes]
+    if len(names) != len(set(names)):
+        duplicates = sorted({n for n in names if names.count(n) > 1})
+        msg = f"duplicate index names: {duplicates}"
+        raise ValueError(msg)
+
+    return list(indexes)
+
+
 class FetchCoordinator:
     """Bridges the sync provider and the async fetcher.
 
@@ -419,6 +436,8 @@ class FetchCoordinator:
         on_fetch: Callable[[], None] | None = None,
         build_config: ResolveInputs | None = None,
         build_transport_factory: Callable[[], AsyncHttpTransport] | None = None,
+        prepared_metadata: OnDiskCache | None = None,
+        prepare_local_builds: bool = False,
     ) -> None:
         """Create a coordinator that wraps ``transport``.
 
@@ -446,20 +465,7 @@ class FetchCoordinator:
         """
         validate_max_concurrency(max_concurrency)
 
-        if indexes is None:
-            indexes = [IndexConfig(DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL)]
-
-        if not indexes:
-            msg = "indexes must contain at least one IndexConfig"
-            raise ValueError(msg)
-
-        names = [idx.name for idx in indexes]
-        if len(names) != len(set(names)):
-            duplicates = sorted({n for n in names if names.count(n) > 1})
-            msg = f"duplicate index names: {duplicates}"
-            raise ValueError(msg)
-
-        self.indexes = list(indexes)
+        self.indexes = _resolve_indexes(indexes)
         self._transport = transport
         self._max_concurrency = max_concurrency
         self.prefetch_settings = _resolve_prefetch_settings(
@@ -475,14 +481,19 @@ class FetchCoordinator:
         self._start_on_demand = start_on_demand
 
         self._cache = _coordinator_cache(
-            indexes, cache_backend=cache_backend, cache_dir=cache_dir
+            self.indexes, cache_backend=cache_backend, cache_dir=cache_dir
         )
 
         self._cache_dir = cache_dir
-        self._build_config = build_config
-        self._build_transport_factory = build_transport_factory
         self._index_routes = list(index_routes or [])
         self._index_cache_floors = dict(index_cache_floors or {})
+
+        self._build_config = build_config
+        self._build_transport_factory = build_transport_factory
+        self._prepared_metadata = prepared_metadata
+        self._prepare_local_builds = prepare_local_builds
+        self._holds_sdist_archives = builds_remote_sdists(build_config)
+        self._sdist_archive_hold: SdistArchiveHold | None = None
 
         self._sync_listing_enabled, self._sync_metadata_enabled, self._file_filters = (
             self._cache_reads(cache_backend, cache_file_filters=cache_file_filters)
@@ -494,10 +505,6 @@ class FetchCoordinator:
         # Share range capability decisions and cache counters across index clients.
         self._range_memo = RangeCapabilityMemo()
         self._parsed_cache_stats = ParsedCacheStats()
-
-        # Only remote builds need retained source archives.
-        self._holds_sdist_archives = builds_remote_sdists(build_config)
-        self._sdist_archive_hold: SdistArchiveHold | None = None
 
         self._warm_sync_stats = WarmSyncStats()
         self._warm_sync_min_blob_bytes = _WARM_SYNC_MIN_BLOB_BYTES
@@ -1104,6 +1111,13 @@ class FetchCoordinator:
             )
         return event
 
+    @property
+    def can_prepare_build_metadata(self) -> bool:
+        """Only the standard online build transport can run in the worker."""
+        return not self._offline and (
+            self._prepare_local_builds or self._build_transport_factory is None
+        )
+
     def materialize_source(self, request: SourceRequest) -> SourceMaterialization:
         """Return this source's result on the caller's thread.
 
@@ -1259,6 +1273,7 @@ class FetchCoordinator:
             cfg.url,
             offline=self._offline,
             range_memo=self._range_memo,
+            prepared_metadata=self._prepared_metadata,
             serialization=cfg.serialization,
             min_fresh_seconds=self._index_cache_floors.get(cfg.name),
             parsed_stats=self._parsed_cache_stats,

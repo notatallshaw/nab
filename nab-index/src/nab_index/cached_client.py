@@ -57,6 +57,7 @@ from .client import (
     _HTTP_NOT_FOUND,
     DEFAULT_INDEX,
     MalformedSimpleResponseError,
+    MetadataHashMismatchError,
     SdistFile,
     WheelFile,
     _extract_sdist_files_if_readable,
@@ -402,6 +403,21 @@ class _VersionSidecars:
         self.texts: dict[tuple[str, str], str] = {}
 
 
+def _read_prepared_metadata(
+    cache: OnDiskCache, package: str, url: str, digest: tuple[str, str]
+) -> str | None:
+    """Reuse prepared bytes only when the current listing authenticates them."""
+    text = cache.get_metadata(package, url)
+    if text is None:
+        return None
+
+    try:
+        _verify_metadata_hash(text.encode("utf-8"), digest)
+    except MetadataHashMismatchError:
+        return None
+    return text
+
+
 class CachedAsyncSimpleClient(ListingReports):
     """Async PyPI Simple API client with on-disk caching.
 
@@ -416,6 +432,7 @@ class CachedAsyncSimpleClient(ListingReports):
         index_url: str = DEFAULT_INDEX,
         *,
         offline: bool = False,
+        prepared_metadata: OnDiskCache | None = None,
         range_memo: RangeCapabilityMemo | None = None,
         serialization: SimpleSerialization = SimpleSerialization.NEGOTIATE,
         min_fresh_seconds: int | None = None,
@@ -457,6 +474,7 @@ class CachedAsyncSimpleClient(ListingReports):
         self._transport = transport
         self._owns_transport = owns_transport
         self._cache = cache
+        self._prepared_metadata = prepared_metadata
         self._index_url = index_url.rstrip("/") + "/"
         self._offline = offline
         self._serialization = serialization
@@ -1017,8 +1035,18 @@ class CachedAsyncSimpleClient(ListingReports):
             msg = f"No cached metadata for {package}=={version} (offline mode)"
             raise OfflineError(msg)
 
-        # Share only metadata verified for the same package version.
         reusable_hash = _reusable_metadata_hash(metadata_hash)
+        if self._prepared_metadata is not None and reusable_hash is not None:
+            staged = _read_prepared_metadata(
+                self._prepared_metadata, package, metadata_url, reusable_hash
+            )
+            if staged is not None:
+                await self._write_cache(
+                    self._cache.put_metadata, package, metadata_url, staged
+                )
+                return staged
+
+        # Share only metadata verified for the same package version.
         if reusable_hash is not None and not self._closed:
             shared = self._verified_sidecars.get(package)
             if shared is not None and shared.version == version:

@@ -36,6 +36,7 @@ from .response import ResponseBody
 from .retry import GET_RETRY, next_delay
 from .retry_limits import MAX_RETRIES
 from .transport import (
+    IDENTITY_HEADERS,
     ContentDecodingError,
     HttpError,
     accepts_gzip,
@@ -308,6 +309,38 @@ class Urllib3AsyncTransport:
             # A malformed IPv6 host in a redirect's Location makes urllib3's
             # urljoin re-parse raise a bare ValueError, outside its HTTPError
             # hierarchy.
+            msg = f"GET {url} failed: {exc}"
+            raise HttpError(msg) from exc
+
+    def _bounded_request(
+        self, url: str, headers: dict[str, str], limit: int
+    ) -> _Urllib3Response:
+        with self._pool().request(
+            "GET",
+            url,
+            headers=headers,
+            timeout=self._timeout,
+            retries=GET_RETRY,
+            preload_content=False,
+            decode_content=False,
+        ) as response:
+            content = response.read(limit + 1, decode_content=False)
+            if len(content) > limit:
+                msg = f"Response exceeds {limit} bytes for {url}"
+                raise HttpError(msg)
+
+            return _Urllib3Response(response, content, url)
+
+    async def get_bounded(
+        self, url: str, limit: int, *, headers: dict[str, str] | None = None
+    ) -> _Urllib3Response:
+        """Reject an identity-encoded response longer than `limit` bytes."""
+        request_headers = merge_request_headers({**(headers or {}), **IDENTITY_HEADERS})
+        try:
+            return await asyncio.to_thread(
+                self._bounded_request, url, request_headers, limit
+            )
+        except Exception as exc:
             msg = f"GET {url} failed: {exc}"
             raise HttpError(msg) from exc
 
