@@ -1332,6 +1332,35 @@ class TestConflictForkBaseDepDivergence:
         shared = next(p for p in pylock.packages if str(p.name) == "shared")
         assert '"cpu" in extras' in str(shared.marker)
 
+    def test_base_dep_missing_from_one_fork_with_multiple_rows(self) -> None:
+        original = self._lock_input(gpu_has_shared=False)
+        windows = _target(platform="windows_amd64")
+        windows_pins = {"shared": _index_pin(name="shared", version="2.0")}
+        windows_targets = _targets(
+            (windows.with_selection(self._CPU), windows_pins),
+            (windows.with_selection(self._GPU), windows_pins),
+        )
+        lock_input = replace(
+            original,
+            targets={**original.targets, **windows_targets},
+            env_base_names={
+                **original.env_base_names,
+                _env_signature(windows): frozenset({"shared"}),
+            },
+        )
+
+        pylock = build_pylock(lock_input)
+
+        markers = {str(package.version): package.marker for package in pylock.packages}
+        linux_marker = markers["1.0"]
+        windows_marker = markers["2.0"]
+        assert linux_marker is not None
+        assert windows_marker is not None
+        linux = self._LINUX.env_with_membership()
+        assert not linux_marker.evaluate(linux)
+        assert linux_marker.evaluate({**linux, "extras": frozenset({"cpu"})})
+        assert windows_marker.evaluate(windows.env_with_membership())
+
 
 class TestConflictForkBaseDepDivergentClosure:
     """A base dep is agreed across the conflict forks, but the forks pin
