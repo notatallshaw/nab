@@ -44,18 +44,18 @@ sha256 = "cb345dc4f76f6b37f768d7a0b3e9cf5c700dfcb7a6356af8ab46a11f666edbe7"
 
 [[packages]]
 name = "argcomplete"
-version = "3.7.2"
+version = "3.8.0"
 requires-python = ">=3.10"
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "argcomplete-3.7.2-py3-none-any.whl"
-upload-time = 2026-08-06T04:53:20.246664+00:00
-url = "https://files.pythonhosted.org/packages/46/bd/551ee6af426af84ca33e02622be722925c196608e9127d731ef17c47f06e/argcomplete-3.7.2-py3-none-any.whl"
-size = 43294
+name = "argcomplete-3.8.0-py3-none-any.whl"
+upload-time = 2026-11-22T04:11:02.931024+00:00
+url = "https://files.pythonhosted.org/packages/bb/4e/13adf25ba197e8b9abf9d99836e5346560b6467d9aa9cace98dddabd5450/argcomplete-3.8.0-py3-none-any.whl"
+size = 45456
 
 [packages.wheels.hashes]
-sha256 = "6029205678bdd9c1c728a155f5f9ecf5812393f969eef58807641a2bc2aa5b19"
+sha256 = "1fcc7b143e22a22b04629773a40751fb78976bc9cc0912f1fef6c70b51b48ef9"
 
 [[packages]]
 name = "blinker"
@@ -74,18 +74,18 @@ sha256 = "ba0efaa9080b619ff2f3459d1d500c57bddea4a6b424b60a91141db6fd2f08bc"
 
 [[packages]]
 name = "certifi"
-version = "2026.10.23"
+version = "2026.11.20"
 requires-python = ">=3.7"
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "certifi-2026.10.23-py3-none-any.whl"
-upload-time = 2026-10-23T11:36:14.763067+00:00
-url = "https://files.pythonhosted.org/packages/32/d1/a3652fe2c19134d0d15922177821d863cbd7e842d53a21bbe7e8e3a1b5ac/certifi-2026.10.23-py3-none-any.whl"
-size = 135082
+name = "certifi-2026.11.20-py3-none-any.whl"
+upload-time = 2026-11-20T23:37:48.117638+00:00
+url = "https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl"
+size = 127913
 
 [packages.wheels.hashes]
-sha256 = "e9b54de76e530bb6cf0ccd036787103acb58fd42ba930ea8bf948ddbaa2f61d1"
+sha256 = "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f"
 
 [[packages]]
 name = "dep-logic"
@@ -121,18 +121,18 @@ sha256 = "cf09d55b1e85a89576b036aeb71550bfd68320f3f21761ca329eadadad918638"
 
 [[packages]]
 name = "filelock"
-version = "4.2.12"
+version = "4.3.0"
 requires-python = ">=3.11"
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "filelock-4.2.12-py3-none-any.whl"
-upload-time = 2026-11-18T01:20:02.439621+00:00
-url = "https://files.pythonhosted.org/packages/8a/c9/eb6b6528c7edb958d4c24ac47a8b94113d9de36e4cfc6eecd599b1a4f349/filelock-4.2.12-py3-none-any.whl"
-size = 222442
+name = "filelock-4.3.0-py3-none-any.whl"
+upload-time = 2026-11-22T02:15:01.667618+00:00
+url = "https://files.pythonhosted.org/packages/68/66/870b527908a06c7ec0e91239bd2c4d0bb22921efd4f915428b4e47d461a6/filelock-4.3.0-py3-none-any.whl"
+size = 244553
 
 [packages.wheels.hashes]
-sha256 = "21decfec02f116ed4c954433cdb31f28c3b346b784543177b6d7059da2702ee9"
+sha256 = "f933f39f7e01249a4a49b9abab30edc6d4b874624c3de5dd0b0d137aa8adb979"
 
 [[packages]]
 name = "findpython"
@@ -344,7 +344,7 @@ sha256 = "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
 
 [[packages]]
 name = "pbs-installer"
-version = "2026.10.25"
+version = "2026.11.10"
 requires-python = ">=3.10"
 dependencies = [
     { name = "httpx2" },
@@ -352,13 +352,13 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "pbs_installer-2026.10.25-py3-none-any.whl"
-upload-time = 2026-10-25T11:18:23.600085+00:00
-url = "https://files.pythonhosted.org/packages/d5/13/e48327d9ec27ac821583258fd869e49170b9b3b22e893e366b0ece58cd92/pbs_installer-2026.10.25-py3-none-any.whl"
-size = 109933
+name = "pbs_installer-2026.11.10-py3-none-any.whl"
+upload-time = 2026-11-22T12:00:46.604610+00:00
+url = "https://files.pythonhosted.org/packages/4b/a0/1d5beb987e475ceb71120fba3fb647f15eae879cca0607e8040d8ba57b7f/pbs_installer-2026.11.10-py3-none-any.whl"
+size = 115627
 
 [packages.wheels.hashes]
-sha256 = "19158e6fe4c941a230fdd017e48562ccea8a1d9320d9ffb30b38826d516b375b"
+sha256 = "0e4bb609e1d3c2f74e4a76ec9fdbcf598c7817b720a50311125551eae0b990a1"
 
 [[packages]]
 name = "pdm"
@@ -622,7 +622,7 @@ sha256 = "0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3"
 
 [[packages]]
 name = "virtualenv"
-version = "21.15.9"
+version = "21.15.12"
 requires-python = ">=3.9"
 dependencies = [
     { name = "distlib" },
@@ -634,22 +634,24 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "virtualenv-21.15.9-py3-none-any.whl"
-upload-time = 2026-11-18T18:12:21.088414+00:00
-url = "https://files.pythonhosted.org/packages/7a/97/b18afd39e22dcddb79656a7d3b69b7a6bfa2c3bc65159744f0c12a1bcb50/virtualenv-21.15.9-py3-none-any.whl"
-size = 5730190
+name = "virtualenv-21.15.12-py3-none-any.whl"
+upload-time = 2026-11-21T22:11:57.010950+00:00
+url = "https://files.pythonhosted.org/packages/46/5a/60bf6a5fffb842a8da051e9d7372b5bf2aa1e8630df9bf5ac50ad9f0d1d8/virtualenv-21.15.12-py3-none-any.whl"
+size = 5750413
 
 [packages.wheels.hashes]
-sha256 = "c0fbae7de061402e31897d96cfbe7dc35ce93cd464fe05f9bdbecf61313447bf"
+sha256 = "bbbf764388a18dee8c3532c77af7a29680cd8121911d6dcb3484335d76547323"
 
 [tool.nab]
 nab-version = "0.0.32.dev0"
-created-at = 2026-11-27T21:16:19.723974+00:00
+created-at = 2026-11-30T17:12:59.534891+00:00
 command-line = [
     "nab",
     "lock",
     "--output",
     ".github/requirements/native-locks/pylock.pdm.toml",
+    "--lock-policy",
+    "resolve",
     "--plan",
     "pdm",
     "--upgrade",
@@ -663,6 +665,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "6e13944b683ff0488f065876aa72a9235bd4e3e39d76b06c424776f485ace831"
-selection-inputs-sha256 = "11d624d70ad80c9f01dda4f4242fcf38680ab1a9ce6c1fd3f3130b95fb0c81c5"
-contents-sha256 = "1df794238d50713390d63ce8fdecbd298c9e2c475538a4cb622f0a6fe662fd5c"
+all-inputs-sha256 = "c5a60518ce2ad8994c473bbac1f5c59128eb0f43ad00e219f07826879cad451d"
+selection-inputs-sha256 = "7bd21e5333ce06251052f5dc5b9e8a104b5a1abcda4170762a6f14dd699be62d"
+contents-sha256 = "a581e06c7b0bc53308dac3699fe3626059f3e4b564cdbb8b7f596b7d2b3cac7b"
