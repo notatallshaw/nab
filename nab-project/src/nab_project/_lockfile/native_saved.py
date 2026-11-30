@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import defaultdict
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import urlsplit
@@ -165,6 +166,23 @@ def uv_project_identity(document: Mapping[str, Any]) -> str:
     )
 
 
+def _inline_field(format_name: str, path: tuple[str, ...]) -> bool:
+    """Use each lockfile's native layout for compact records within a section."""
+    match path:
+        case ("package", "files"):
+            return format_name in {"pdm", "poetry"}
+        case (
+            ("package", "source" | "sdist" | "wheels")
+            | ("manifest", "requirements")
+            | ("package", "metadata", "requires-dist")
+            | ("package", "metadata", "requires-dev", _)
+            | ("package", "optional-dependencies" | "dev-dependencies", _)
+        ):
+            return format_name == "uv"
+        case _:
+            return False
+
+
 def write_native_document(
     data: dict[str, Any],
     lock: LockInput,
@@ -212,7 +230,7 @@ def write_native_document(
             producer.update(validation=record, solution=solution)
         data["tool"] = {"nab": producer}
 
-    text = toml_writer.dumps(data)
+    text = toml_writer.dumps(data, inline=partial(_inline_field, format_name))
     if output_path is not None:
         atomic_write_text(output_path, text)
     return text

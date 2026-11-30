@@ -102,7 +102,17 @@ def test_uv_sources_and_root_inputs(tmp_path: Path) -> None:
     destination = tmp_path / "uv.lock"
     write_uv_lock(locks, project, project_dir=tmp_path, output_path=destination)
 
-    rows = {p["name"]: p for p in tomli.loads(destination.read_text())["package"]}
+    text = destination.read_text()
+    rows = {p["name"]: p for p in tomli.loads(text)["package"]}
+
+    assert 'source = { registry = "https://example.org/simple" }\n' in text
+    assert 'sdist = { url = "https://example.org/lib-1.tar.gz", ' in text
+    assert 'wheels = [\n    { url = "https://example.org/lib.whl", ' in text
+    assert 'requires-dist = [\n    { name = "local" },\n' in text
+    assert '[package.dev-dependencies]\ntest = [\n    { name = "vcs" },\n' in text
+    assert '[package.optional-dependencies]\nfast = [\n    { name = "lib", ' in text
+    assert '[package.metadata.requires-dev]\ntest = [\n    { name = "vcs" },\n' in text
+
     assert rows["local"]["source"] == {"editable": "member/sub"}
     assert rows["local"]["dependencies"] == [{"name": "lib"}]
 
@@ -259,12 +269,12 @@ def test_uv_named_root_and_build_groups(tmp_path: Path) -> None:
     assert doc["conflicts"] == [
         [{"package": "app", "group": "runtime"}, {"package": "app", "group": "build"}]
     ]
-    script = tomli.loads(
-        write_uv_lock(
-            inputs, project, project_dir=tmp_path, build_requirements=True, script=True
-        )
+    text = write_uv_lock(
+        inputs, project, project_dir=tmp_path, build_requirements=True, script=True
     )
-    assert script["manifest"]["requirements"] == [{"name": "backend"}]
+
+    assert '[manifest]\nrequirements = [\n    { name = "backend" },\n]\n' in text
+    assert tomli.loads(text)["manifest"]["requirements"] == [{"name": "backend"}]
 
 
 def test_uv_rejects_unsupported_vcs(tmp_path: Path) -> None:

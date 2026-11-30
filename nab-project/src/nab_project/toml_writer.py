@@ -8,7 +8,7 @@ from json import JSONEncoder
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from typing import TypeGuard
 
 __all__ = ["dumps", "dumps_value"]
@@ -104,6 +104,7 @@ def _table(
     path: tuple[str, ...],
     output: list[str],
     *,
+    inline: Callable[[tuple[str, ...]], bool] | None,
     header: str = "",
 ) -> None:
     """Emit values and child tables, omitting implicit parent headers."""
@@ -112,32 +113,40 @@ def _table(
     ] = []
     # Emit values before child headers change the current table.
     for key, value in values.items():
-        if isinstance(value, Mapping) or (
-            key != "dependencies" and _table_array(value)
-        ):
+        if (
+            isinstance(value, Mapping)
+            or (key != "dependencies" and _table_array(value))
+        ) and (inline is None or not inline((*path, key))):
             children.append((key, value))
-        else:
-            if header:
-                output.append(header)
-                header = ""
-            _assignment(key, value, output)
+            continue
+
+        if header:
+            output.append(header)
+            header = ""
+        _assignment(key, value, output)
 
     if not values and header:
         output.append(header)
 
     for key, value in children:
-        nested_path = (*path, _key(key))
-        name = ".".join(nested_path)
+        nested_path = (*path, key)
+        name = ".".join(map(_key, nested_path))
         if isinstance(value, Mapping):
-            _table(value, nested_path, output, header="\n[" + name + "]\n")
+            _table(
+                value, nested_path, output, inline=inline, header="\n[" + name + "]\n"
+            )
         else:
             for row in value:
                 output.append("\n[[" + name + "]]\n")
-                _table(row, nested_path, output)
+                _table(row, nested_path, output, inline=inline)
 
 
-def dumps(document: Mapping[str, object]) -> str:
-    """Render a generated document with tables and arrays of tables."""
+def dumps(
+    document: Mapping[str, object],
+    *,
+    inline: Callable[[tuple[str, ...]], bool] | None = None,
+) -> str:
+    """Render a document, inlining table values at paths selected by the caller."""
     output: list[str] = []
-    _table(document, (), output)
+    _table(document, (), output, inline=inline)
     return "".join(output).lstrip("\n")
