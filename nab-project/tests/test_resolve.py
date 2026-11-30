@@ -923,6 +923,32 @@ class TestSpecificModeConflictValidation:
         }
 
 
+def test_revisiting_a_transitive_leaf_can_keep_the_newest_root() -> None:
+    port = make_release_coordinator(
+        [
+            ("app", "1", False, ["shared"]),
+            ("worker", "3", False, ["adapter"]),
+            ("worker", "2", False, []),
+            ("worker", "1", False, []),
+            ("adapter", "2", False, ["shared<2"]),
+            ("adapter", "1", False, ["missing"]),
+            ("shared", "2", False, []),
+            ("shared", "1", False, []),
+        ]
+    )
+
+    result = resolve_with_coordinator(
+        port, [ResolveTarget.for_host()], [Requirement("app"), Requirement("worker")]
+    )
+
+    assert _pins(result) == {
+        "app": Version("1"),
+        "worker": Version("3"),
+        "adapter": Version("2"),
+        "shared": Version("1"),
+    }
+
+
 class TestResolvePyproject:
     def test_resolves_simple_project(self, tmp_path: Path) -> None:
         """End-to-end with mocked PyPI: resolve a single dependency."""
@@ -4221,6 +4247,28 @@ class TestAugmentResolutionError:
         )
         assert _walk_no_versions_packages(clause) == [("cand", Range.full())]
 
+    def test_reported_gap_keeps_the_filtered_release_diagnosis(self) -> None:
+        provider = Provider(
+            make_coordinator(
+                listings={
+                    "leaf": [
+                        make_wheel("2", package="leaf", requires_python=">=3.13"),
+                        make_wheel("3", package="leaf"),
+                    ]
+                }
+            ),
+            target=ResolveTarget.for_host_python("3.12.0"),
+        )
+        missing = VersionRange.from_bounds(V("4"), None)
+        assert provider.choose_version("leaf", missing) is None
+        proof = self._no_versions_clause("leaf", missing)
+        gap = VersionRange.from_bounds(V("2"), V("3"), include_upper=False)
+        error = ResolutionError("base", proof, unavailable_ranges={"leaf": gap})
+
+        _augment_resolution_error(error, provider)
+
+        assert "2 requires >=3.13" in (error.verbose_message or "")
+
     def test_grouped_clause_hint_respects_failed_range(self) -> None:
         """A recorded mismatch applies only when the failure range excludes 1.0."""
         allowed = Requirement("cand>=3").specifier.to_range()
@@ -4451,7 +4499,10 @@ class TestAugmentResolutionError:
 
     @staticmethod
     def _self_dependency_result(
-        *, requires_python: str | None = ">=3.13", minimum: str = "2"
+        *,
+        requires_python: str | None = ">=3.13",
+        minimum: str = "2",
+        self_requirement: str = ">=4",
     ) -> ResolveResult:
         """Resolve a Python-filtered release beside an impossible self-dependency."""
         coordinator = make_coordinator(
@@ -4472,7 +4523,7 @@ class TestAugmentResolutionError:
                     "bridge", "1", f"leaf>={minimum}"
                 ),
                 "https://example.com/leaf-3-py3-none-any.whl.metadata": make_metadata(
-                    "leaf", "3", "leaf>=4"
+                    "leaf", "3", f"leaf{self_requirement}"
                 ),
                 "https://example.com/leaf-2-py3-none-any.whl.metadata": make_metadata(
                     "leaf", "2", requires_python=requires_python
@@ -4506,6 +4557,15 @@ class TestAugmentResolutionError:
         repaired = self._self_dependency_result(requires_python=None).target_results[0]
         assert repaired.success
         assert repaired.pins == {"app": V("1"), "bridge": V("1"), "leaf": V("2")}
+
+    def test_disjoint_self_requirement_preserves_the_filtered_release_reason(
+        self,
+    ) -> None:
+        failed = self._self_dependency_result(self_requirement="<2").target_results[0]
+
+        assert failed.error is not None
+        assert "leaf ==3 depends on leaf <2" in str(failed.error)
+        assert "leaf: no version in range supports Python 3.12" in str(failed.error)
 
     def test_filtered_release_outside_the_failure_domain_is_not_reported(self) -> None:
         failed = self._self_dependency_result(minimum="3").target_results[0]
@@ -6070,6 +6130,28 @@ class TestLockDeclaresItsEnvironment:
         )
         assert "tomli" not in _locked(lock_input)
         assert Marker(str(environment)).evaluate(_PY312_ENV)
+
+    def test_patch_slice_reuses_the_choice_from_its_representative(self) -> None:
+        port = make_release_coordinator(
+            [
+                ("app", "2", False, ["lib"]),
+                ("app", "1", False, []),
+                ("lib", "1", False, ["missing"]),
+                ("late", "1", False, []),
+            ]
+        )
+        requirements = [
+            Requirement("app"),
+            Requirement('late; python_full_version >= "3.12.4"'),
+        ]
+
+        result = resolve_with_coordinator(port, [_LINUX_312], requirements)
+        result.raise_for_failure()
+        below, above = result.target_results
+
+        assert below.pins == {"app": Version("1")}
+        assert below.conflicts == 0
+        assert above.pins == {"app": Version("1"), "late": Version("1")}
 
     def test_a_marker_that_splits_the_micros_resolves_each_side(
         self, tmp_path: Path

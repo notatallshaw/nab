@@ -592,7 +592,7 @@ _REFUSALS: tuple[tuple[str, list[str], str], ...] = (
     ),
     (
         "each-refusal-has-one-exact-wording",
-        ["cache", "dir", "extra"],
+        ["config", "get", "cache-dir", "extra"],
         "unexpected argument 'extra'",
     ),
 )

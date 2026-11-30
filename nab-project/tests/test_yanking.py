@@ -23,9 +23,11 @@ from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import IndexPin, build_pylock
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
 from nab_provider import yanked_resolution
+from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
 from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.overrides import PackageOverride
 from nab_provider.policy import BuildPolicy, DistPolicy, ExtrasMode, MetadataPolicy
+from nab_provider.preference import PreferenceScope
 from nab_provider.priority import CONFLICT_THRESHOLD, CULPRIT_DEMOTE_THRESHOLD
 from nab_provider.provider import Provider, ResolutionStrategy
 from nab_provider.records import SdistFile
@@ -264,9 +266,9 @@ def test_inactive_marker_does_not_admit_a_yank() -> None:
 
 @pytest.mark.parametrize(
     ("roots", "succeeds"),
-    [(("app",), False), (("app[x]",), False), (("app[x]", "dep==2"), True)],
+    [(("app",), False), (("app[x]",), True), (("app[x]", "dep==2"), True)],
 )
-def test_extra_pin_may_need_an_explicit_input_pin(
+def test_an_active_extra_can_supply_the_exact_pin(
     roots: Sequence[str], succeeds: bool
 ) -> None:
     results, _ = run_graph(
@@ -408,12 +410,182 @@ def test_inactive_constraint_does_not_admit() -> None:
     assert not results[0].success
 
 
+def test_unpinned_yank_keeps_the_requested_extra_error() -> None:
+    releases: list[ReleaseRow] = [
+        ("gate", "2", True, []),
+        ("gate", "1", False, []),
+        ("library", "1", False, []),
+        ("library", "2", False, []),
+        ("library", "3", False, []),
+    ]
+
+    with pytest.raises(MissingExtraError, match="does not provide extra 'absent'"):
+        run_graph(releases, ["gate", "library[absent]"])
+
+
+def test_withdrawn_alternative_can_wait_for_a_propagated_range() -> None:
+    port = make_release_coordinator(
+        [
+            ("adapter", "3", False, ["shared<2"]),
+            ("adapter", "2", False, ["shared<2"]),
+            ("adapter", "1", True, []),
+            ("shared", "2", False, []),
+            ("shared", "1", False, []),
+        ]
+    )
+    provider = Provider(port, defer_yanked=True)
+    provider.receive_partial_solution_hint(
+        {"shared": Requirement("shared>=2").specifier.to_range()},
+        {"parent": Version("1")},
+    )
+
+    selected = provider.choose_version("adapter", VersionRange.full())
+
+    assert selected == Version("3")
+    assert provider.get_dependencies("adapter", selected) == {
+        "shared": Requirement("shared<2").specifier.to_range()
+    }
+    assert not provider.consume_pending_clauses()
+    assert not _requested_metadata(port, "adapter", "1")
+
+
+def test_withdrawn_alternative_still_needs_admission_after_a_decision() -> None:
+    port = make_release_coordinator(
+        [
+            ("adapter", "2", False, ["shared<2"]),
+            ("adapter", "1", True, []),
+            ("shared", "2", False, []),
+        ]
+    )
+    provider = Provider(port, defer_yanked=True)
+    provider.receive_partial_solution_hint({}, {"shared": Version("2")})
+
+    with pytest.raises(YankAdmissionRequiredError) as raised:
+        provider.choose_version("adapter", VersionRange.full())
+
+    assert raised.value.package == "adapter"
+    assert raised.value.version == Version("1")
+    assert not _requested_metadata(port, "adapter", "1")
+
+
+def test_live_file_at_a_mixed_release_keeps_its_normal_preference() -> None:
+    (result,), port = run_graph(
+        [
+            ("app", "3", True, []),
+            ("app", "2", False, []),
+            ("app", "2", True, ["missing"]),
+            ("app", "1", False, []),
+        ],
+        ["app"],
+    )
+
+    assert result.success, result.error
+    assert result.pins == {"app": Version("2")}
+    assert not _requested_metadata(port, "app", "3")
+
+
+def _withdrawn_blocker_releases(*fallback_dependencies: str) -> list[ReleaseRow]:
+    releases: list[ReleaseRow] = [
+        ("app", "1", False, ["lib"]),
+        ("lib", "3", False, []),
+        ("lib", "2", True, []),
+        ("lib", "1", False, ["missing"]),
+        ("plugin", "1", False, list(fallback_dependencies)),
+    ]
+    releases.extend(("plugin", str(v), False, ["lib<3"]) for v in range(2, 6))
+    return releases
+
+
+def test_live_alternative_after_a_withdrawn_blocker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A live solution should need no rounds from the separate admission search.
+    monkeypatch.setattr(yanked_resolution, "_MAX_SOLVER_ROUNDS", 1)
+
+    releases = [
+        *_withdrawn_blocker_releases("other==1"),
+        ("other", "1", False, []),
+        ("other", "2", True, []),
+    ]
+    (result,), _ = run_graph(releases, ["app", "plugin"])
+
+    assert result.pins == {
+        "app": Version("1"),
+        "plugin": Version("1"),
+        "lib": Version("3"),
+        "other": Version("1"),
+    }
+
+
+def test_failed_live_search_retries_with_a_pin_from_an_older_parent() -> None:
+    (result,), _ = run_graph(_withdrawn_blocker_releases("lib==2"), ["app", "plugin"])
+
+    assert result.pins == {
+        "app": Version("1"),
+        "plugin": Version("1"),
+        "lib": Version("2"),
+    }
+
+
+def test_a_pin_from_another_parent_can_keep_the_newest_plugin() -> None:
+    releases = [
+        *_withdrawn_blocker_releases(),
+        ("grant", "1", False, []),
+        ("grant", "2", False, ["lib==2"]),
+        ("grant", "3", False, ["lib<3"]),
+    ]
+
+    (result,), _ = run_graph(releases, ["app", "plugin", "grant"])
+
+    assert result.pins == {
+        "app": Version("1"),
+        "plugin": Version("5"),
+        "grant": Version("2"),
+        "lib": Version("2"),
+    }
+
+
+@pytest.mark.parametrize("case", ["unread-parent", "declared-range", "mixed-release"])
+def test_withdrawn_choice_needs_evidence_for_a_live_alternative(case: str) -> None:
+    releases = [
+        *_withdrawn_blocker_releases(),
+        ("peer", "1", False, ["lib>=2,<3"]),
+        ("unrelated", "1", False, []),
+    ]
+    if case == "mixed-release":
+        releases.append(("lib", "2", False, []))
+    port = make_release_coordinator(releases)
+    full = VersionRange.full()
+    provider = Provider(
+        port, root_requirements={"app": full, "plugin": full}, defer_yanked=True
+    )
+    provider.get_dependencies("app", Version("1"))
+    provider.get_dependencies("lib", Version("3"))
+    provider.receive_partial_solution_hint({}, {"lib": Version("3")})
+    assert provider.choose_version("plugin", full) == Version("5")
+    assert provider.consume_force_backtrack_targets() == ["lib"]
+
+    if case != "unread-parent":
+        provider.get_dependencies("peer", Version("1"))
+    provider.get_dependencies("unrelated", Version("1"))
+    provider.receive_partial_solution_hint(
+        {}, dict.fromkeys(("app", "peer", "unrelated"), Version("1"))
+    )
+    with (
+        pytest.raises(YankAdmissionRequiredError),
+        provider.postpone_withdrawn_blockers(()),
+    ):
+        provider.choose_version("lib", VersionRange.singleton(Version("2")))
+
+    assert not _requested_metadata(port, "lib", "2")
+
+
 def test_search_limit_does_not_authorize_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(yanked_resolution, "_MAX_SOLVER_ROUNDS", 1)
     results, port = run_graph(
-        [("dep", "2+z", True, []), ("dep", "2+a", False, [])], ["dep==2"]
+        [("dep", "2+z", True, []), ("dep", "2+a", False, [])], ["dep==2+z"]
     )
     assert not results[0].success
     assert isinstance(results[0].error, ResolutionLimitError)
@@ -793,6 +965,16 @@ def graph_search(
     )
 
 
+def test_using_compact_tokens_keeps_the_public_metadata_dependency_exact() -> None:
+    search = graph_search([("app", "1", False, [])], ["app"])
+    selected = search.run_query(PreferenceScope(), live_trial=True)
+    token = search.identify(selected["app"])
+
+    dependencies = search.get_dependencies("app", token)
+
+    assert dependencies[MetadataProxy(token)] == Range.singleton(0)
+
+
 def test_requested_metadata_proxy_requires_a_prepared_candidate() -> None:
     search = graph_search([("dep", "2", True, [])], ["dep==2"])
     candidate = search.catalogue.choices("dep")[0]
@@ -839,6 +1021,26 @@ def test_root_listing_failure_cannot_certify_that_no_solution_exists(
             f"{expected}: {failure}" if str(failure) else expected
         )
         assert caught.value.__cause__ is failure
+
+
+def test_live_trial_uses_conflict_evidence_before_retrying_a_plugin() -> None:
+    search = graph_search(
+        [
+            ("app", "1", False, ["leaf==1"]),
+            ("app", "3", False, ["leaf"]),
+            ("plugin", "2", False, ["app<3"]),
+            ("plugin", "3", False, ["leaf>=2"]),
+            ("leaf", "1", False, []),
+        ],
+        ["app", "plugin"],
+    )
+    # Reading the implicated candidates' dependencies needs 20 rounds.
+    # Retrying plugin 3 after switching to app 1 would exhaust this budget.
+    search.preference.remaining = 20
+
+    pins, _ = search.resolve()
+
+    assert pins == {"app": Version("1"), "plugin": Version("2"), "leaf": Version("1")}
 
 
 @pytest.mark.parametrize("roots", list(permutations(("leaf", "app", "plugin"))))
@@ -938,6 +1140,34 @@ def test_trial_triggers_only_original_exact_declarations(
         expected == "2"
     )
     assert search.preference.remaining == 100 - search.stats.rounds
+
+
+def test_live_trial_revisits_shared_dependency_before_trying_old_prerelease() -> None:
+    search = graph_search(
+        [
+            ("app", "1", False, ["adapter", "shared"]),
+            ("shared", "2", False, []),
+            ("shared", "1", False, []),
+            ("adapter", "1rc1", False, ["shared<2"]),
+            *(
+                ("adapter", str(version), False, ["shared<2"])
+                for version in range(1, 13)
+            ),
+        ],
+        ["app"],
+    )
+
+    pins, _ = search.resolve()
+
+    assert pins == {
+        "app": Version("1"),
+        "adapter": Version("12"),
+        "shared": Version("1"),
+    }
+    assert not any(
+        candidate.package == "adapter" and candidate.version.is_prerelease
+        for candidate in search.catalogue.facts
+    )
 
 
 @pytest.mark.parametrize("counter", ["conflict", "culprit"])
@@ -1274,6 +1504,55 @@ def test_new_parent_can_require_a_different_known_dependency() -> None:
     assert pins == {"app": Version("1"), "dep": Version("2")}
 
 
+def test_live_dependencies_are_specific_to_the_release() -> None:
+    search = graph_search(
+        [
+            ("app", "2", False, ["new"]),
+            ("app", "1", False, ["old"]),
+            ("new", "1", False, []),
+            ("old", "1", False, []),
+        ],
+        ["app"],
+    )
+    search.live_trial = True
+    newest, oldest = search.catalogue.choices("app")
+    for candidate in (newest, oldest):
+        search.catalogue.prepare(candidate)
+
+    new = MetadataProxy(search.identify(newest))
+    old = MetadataProxy(search.identify(oldest))
+    search.get_dependencies(new, 0).clear()
+
+    assert set(search.get_dependencies(new, 0)) == {"new"}
+    assert set(search.get_dependencies(old, 0)) == {"old"}
+
+
+def test_live_dependencies_recheck_a_withdrawn_only_requirement() -> None:
+    search = graph_search(
+        [
+            ("app", "1", False, ["dep"]),
+            ("pin", "1", False, ["dep==2"]),
+            ("dep", "2", True, []),
+        ],
+        ["app", "pin"],
+    )
+    search.live_trial = True
+    app = search.catalogue.choices("app")[0]
+    pin = search.catalogue.choices("pin")[0]
+    search.catalogue.prepare(app)
+    app_token = search.identify(app)
+    proxy = MetadataProxy(app_token)
+    search.receive_decision_scan_hint({}, {"app": app_token})
+
+    assert search.get_dependencies(proxy, 0)["dep"].is_empty
+
+    search.receive_decision_scan_hint(
+        {}, {"app": app_token, "pin": search.identify(pin)}
+    )
+    with pytest.raises(yanked_resolution._AdmissionRequiredError):
+        search.get_dependencies(proxy, 0)
+
+
 def test_candidate_queries_do_not_prepare_or_conflate_artifacts() -> None:
     search = graph_search([("dep", "2", False, []), ("dep", "2", True, [])], ["dep==2"])
     allowed = search.encode_range("dep", VersionRange.full())
@@ -1343,6 +1622,54 @@ def test_closed_live_frontier_does_not_search_for_an_undiscovered_pin(
     assert results[0].success is pinned, results[0].error
     if pinned:
         assert results[0].pins == {"app": Version("2"), "dep": Version("2")}
+
+
+@pytest.mark.parametrize("roots", [("app", "parent==1"), ("parent==1", "app")])
+def test_selected_parent_can_supply_a_pin_in_either_root_order(
+    roots: tuple[str, str],
+) -> None:
+    results, port = run_graph(
+        [
+            ("app", "1", False, ["leaf"]),
+            ("parent", "1", False, ["leaf==2"]),
+            ("leaf", "3", True, []),
+            ("leaf", "2", True, []),
+        ],
+        roots,
+    )
+
+    assert results[0].success, results[0].error
+    assert results[0].pins == {
+        "app": Version("1"),
+        "parent": Version("1"),
+        "leaf": Version("2"),
+    }
+    assert not _requested_metadata(port, "leaf", "3")
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_unusable_selected_parent_metadata_does_not_grant_permission(
+    *, offline: bool
+) -> None:
+    search = graph_search(
+        [
+            ("app", "1", False, ["leaf"]),
+            ("parent", "1", False, ["leaf==2"]),
+            ("leaf", "2", True, []),
+        ],
+        ["app", "parent==1"],
+    )
+    index = search.catalogue.provider.coordinator.index
+    url = "https://example.test/parent-1-False.whl.metadata"
+    if offline:
+        index.record_offline_metadata_miss("parent", "1", url)
+    index.store_metadata("parent", "1", None, metadata_url=url)
+
+    with pytest.raises(ResolutionError) as caught:
+        search.resolve()
+
+    assert isinstance(caught.value, IncompletePreferenceError) is offline
+    assert not any(candidate.withdrawn for candidate in search.catalogue.facts)
 
 
 def test_rejected_witness_does_not_remove_an_independent_pin() -> None:

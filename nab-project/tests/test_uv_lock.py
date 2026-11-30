@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 import tomli
 from packaging.markers import Marker
+from packaging.version import Version
 
 from nab_project.conflicts import (
     ConflictKind,
@@ -28,7 +29,11 @@ from nab_project.lockfile import (
 )
 from nab_project.native_lock import write_uv_lock
 from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.target import (
+    ResolveTarget,
+    environment_declaration,
+    slices_from_points,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -400,12 +405,20 @@ def test_omitted_members_forward_only_activated_dependency_edges(
         required_for_parent_extras=("speed",),
     )
     activate = DependencyDeclaration(
-        "second[speed]",
+        "second[bundle]",
         "",
         parent_name="first",
         dependency_name="second",
-        dependency_extras=("speed",),
+        dependency_extras=("bundle",),
         required_for_parent_extras=("speed",),
+    )
+    nested = DependencyDeclaration(
+        "second[speed]",
+        "",
+        parent_name="second",
+        dependency_name="second",
+        dependency_extras=("speed",),
+        required_for_parent_extras=("bundle",),
     )
     target_lock = TargetLock(
         target,
@@ -415,6 +428,7 @@ def test_omitted_members_forward_only_activated_dependency_edges(
             "first": ("second",),
             "second": ("first", "leaf", "fast"),
         },
+        self_extra_requirements={"second": (nested,)},
         dependency_requirements={
             "first": {
                 "second": (
@@ -483,3 +497,60 @@ def test_target_specific_artifact_policy_cannot_overwrite_an_index_row(
             output_path=output,
         )
     assert output.read_text() == "existing"
+
+
+def test_uv_edges_cover_each_selected_patch_and_platform(tmp_path: Path) -> None:
+    driver = IndexPin("driver", "1", "https://pypi.org/simple")
+    leaf = IndexPin("leaf", "1", "https://pypi.org/simple")
+    consulted = [
+        Marker(f'{key} == "{value}"')
+        for key, value in (
+            ("implementation_name", "cpython"),
+            ("os_name", "posix"),
+            ("platform_python_implementation", "CPython"),
+            ("platform_system", "Linux"),
+        )
+    ]
+    targets = {}
+    declarations = {}
+    for minor in ("3.11", "3.12", "3.13", "3.14"):
+        for platform in ("linux_x86_64", "linux_aarch64"):
+            base = ResolveTarget.for_declared(
+                python_version=minor, spec=PlatformSpec(platform)
+            )
+            for target in slices_from_points(base, [Version(minor + ".0")]):
+                pins = {"driver": driver}
+                children: tuple[str, ...] = ()
+                if platform == "linux_x86_64" or minor == "3.11":
+                    pins["leaf"] = leaf
+                    children = ("leaf",)
+                targets[target.label] = TargetLock(
+                    target, pins, dependencies={"driver": children}
+                )
+                declarations[target.label] = environment_declaration(target, consulted)
+
+    lock = LockInput(
+        targets=targets,
+        environments=[Marker(m) for m in declarations.values()],
+        target_environments=declarations,
+    )
+    project = {
+        "project": {
+            "name": "app",
+            "dependencies": [
+                "driver",
+                'leaf; platform_machine == "x86_64"',
+                'leaf; python_version == "3.11"',
+            ],
+        }
+    }
+    rows = tomli.loads(write_uv_lock(lock, project, project_dir=tmp_path))["package"]
+
+    for name in ("app", "driver"):
+        parent = next(row for row in rows if row["name"] == name)
+        (edge,) = [edge for edge in parent["dependencies"] if edge["name"] == "leaf"]
+        marker = Marker(edge["marker"])
+        for result in targets.values():
+            assert marker.evaluate(environment=dict(result.target.marker_env)) == (
+                "leaf" in result.pins
+            )

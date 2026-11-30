@@ -11,6 +11,7 @@
 --project-metadata-policy
 --project-assume-universal-deps
 --project-assume-consistent-metadata
+--project-cache-built-metadata
 --project-allow-zip-sdists
 --project-build-policy
 --project-build-requires-depth

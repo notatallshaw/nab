@@ -428,6 +428,101 @@ class TestDecisionLookAhead:
         assert V("5.0") not in term.constraint
         assert clause.dependency_range == SpecifierSet("==5.0").to_range()
 
+    def test_self_requirement_selects_the_release_it_admits(self) -> None:
+        versions = ("4.0", "3.0", "2.0", "1.0")
+        coordinator = make_coordinator(
+            [make_wheel(v) for v in versions],
+            metadata_by_version={
+                v: make_metadata("foo", v, "foo==1.0") for v in versions
+            },
+            package="foo",
+        )
+        roots = {"foo": SpecifierSet(">=1").to_range()}
+        provider = Provider(coordinator, target=_PY312, root_requirements=roots)
+        resolver = Resolver(provider, range_type=VersionRange, root_version="0")
+
+        pins = resolver.resolve(roots)
+
+        assert pins == {"foo": V("1.0")}
+        assert resolver.stats.conflicts == 0
+
+    def test_self_rejections_leave_a_filtered_release_out_of_the_clause(self) -> None:
+        versions = ("5.0", "4.0", "3.0", "2.0", "1.0")
+        coordinator = make_coordinator(
+            [
+                make_wheel(v, requires_python=">=3.13" if v == "3.0" else None)
+                for v in versions
+            ],
+            metadata_by_version={
+                v: make_metadata("foo", v, "foo==1.0") for v in versions if v != "3.0"
+            },
+            package="foo",
+        )
+        requirement = SpecifierSet(">=1").to_range()
+        provider = Provider(
+            coordinator, target=_PY312, root_requirements={"foo": requirement}
+        )
+
+        assert provider.has_satisfying_version("foo", requirement)
+        chosen = provider.choose_version("foo", requirement)
+        assert chosen == V("1.0")
+        assert provider.consume_pending_clauses() == []
+
+        assert provider.choose_version("foo", SpecifierSet(">=2").to_range()) is None
+        (clause,) = provider.consume_pending_clauses()
+        (term,) = clause.terms
+
+        assert term.package == "foo"
+        assert {v for v in versions if V(v) in term.constraint} == {"5.0", "4.0", "2.0"}
+        assert V("4.5") in term.constraint
+        assert clause.dependency_range == SpecifierSet("==1.0").to_range()
+
+    def test_empty_rejection_group_excludes_no_release(self) -> None:
+        provider = Provider(make_coordinator([], package="foo"), target=_PY312)
+        required = SpecifierSet("==1").to_range()
+        provider.pending_self_blocks[("foo", required)] = []
+
+        provider._flush_pending_blocks()
+        (clause,) = provider.consume_pending_clauses()
+
+        assert clause.terms[0].constraint.is_empty
+
+    def test_alternating_self_requirements_keep_their_own_releases(self) -> None:
+        versions = tuple(str(v) for v in range(1, 8))
+        metadata = {
+            v: make_metadata("foo", v, "foo==1" if int(v) % 2 else "foo<=1")
+            for v in versions
+        }
+        coordinator = make_coordinator(
+            [make_wheel(v) for v in versions]
+            + [make_wheel(v, requires_python=">=3.13") for v in ("0.5", "3.5")],
+            metadata_by_version=metadata,
+            package="foo",
+        )
+        requirement = SpecifierSet(">=1").to_range()
+        provider = Provider(
+            coordinator, target=_PY312, root_requirements={"foo": requirement}
+        )
+
+        assert provider.choose_version("foo", requirement) == V("1")
+        assert provider.consume_pending_clauses() == []
+
+        chosen = provider.choose_version("foo", requirement)
+        clauses = provider.consume_pending_clauses()
+
+        assert chosen == V("1")
+        assert {
+            clause.dependency_range: {
+                v
+                for v in (*versions, "0.5", "3.5")
+                if V(v) in clause.terms[0].constraint
+            }
+            for clause in clauses
+        } == {
+            SpecifierSet("==1").to_range(): {"3", "5", "7"},
+            SpecifierSet("<=1").to_range(): {"2", "4", "6"},
+        }
+
     def test_self_dependency_report_names_the_edge(self) -> None:
         """The report names both versions in the self-dependency.
 
@@ -985,13 +1080,9 @@ class TestLookAheadAbort:
     def test_should_abort_none_when_self_block_present(self) -> None:
         provider = self._provider()
         provider.pending_blocks[("foo", "bar", V("1.0"))].append(V("0.9"))
-        provider.pending_self_blocks[
-            (
-                "foo",
-                SpecifierSet("==5.0").to_range(),
-                SpecifierSet(">=6.0").to_range(),
-            )
-        ].append(V("0.9"))
+        provider.pending_self_blocks[("foo", SpecifierSet("==5.0").to_range())].append(
+            V("0.9")
+        )
         assert provider._should_abort_lookahead("foo") is None
 
     def test_should_abort_none_when_root_block_present(self) -> None:
@@ -1385,6 +1476,32 @@ class TestPrioritizeMatchingFromIndex:
         demoted = provider.prioritize("foo", intervals, {}, {})
 
         assert demoted[0] == Provider.TIER_CULPRIT
+
+    def test_forced_backtrack_defers_choices_outside_the_conflict(self) -> None:
+        releases = [make_wheel(str(i), package="plugin") for i in range(1, 7)]
+        port = make_coordinator(
+            listings={"plugin": releases, "other": [make_wheel("1", package="other")]},
+            metadata_by_version={
+                wheel.version: make_metadata("plugin", wheel.version, "lib<2")
+                for wheel in releases
+            },
+        )
+        allowed = SpecifierSet("").to_range()
+        provider = Provider(port, target=_PY312, root_requirements={"plugin": allowed})
+        excluded = SpecifierSet(">1").to_range()
+        unavailable = provider.prioritize("other", excluded, {})
+        ordinary = provider.prioritize("other", allowed, {})
+
+        provider.receive_partial_solution_hint({}, {"lib": V("2")})
+        provider.choose_version("plugin", allowed)
+        assert provider.consume_force_backtrack_targets() == ["lib"]
+
+        deferred = provider.prioritize("other", allowed, {})
+        culprit = provider.prioritize("other", allowed, {}, {"other": 10})
+        assert ordinary < deferred < culprit
+        assert provider.prioritize("other", allowed, {"other": 1}) == ordinary
+        assert provider.prioritize("other", allowed, {}, {"other": 1}) == ordinary
+        assert provider.prioritize("other", excluded, {}) == unavailable
 
     def test_priority_cache_hit_yields_to_dominant_culprit(self) -> None:
         """A package that becomes the dominant culprit after caching still demotes."""

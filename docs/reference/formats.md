@@ -55,8 +55,10 @@ Wrote req-3.12-extra-cpu.txt (12 packages, tuple py312-linux_x86_64-extra-cpu)
 Wrote req-3.12-extra-gpu.txt (14 packages, tuple py312-linux_x86_64-extra-gpu)
 ```
 
-nab rejects a template when two targets would write to the same path. The error lists any template
-variables that distinguish them. If the templates cannot distinguish the targets, use pylock output.
+When a dependency marker splits a Python minor at a patch version, its slices can share a file if
+the rendered requirements are identical, including any hashes. Other path collisions fail. The error
+lists template variables that distinguish the targets. If no variable distinguishes them, use pylock
+output.
 
 ## Check and update a native lock
 

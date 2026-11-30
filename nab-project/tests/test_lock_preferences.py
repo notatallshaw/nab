@@ -21,6 +21,7 @@ from nab_project.inputs import ResolveInputs
 from nab_project.lock_preferences import LockPreferences, read_lock_preferences
 from nab_project.resolve import resolve_with_coordinator
 from nab_provider.environment import marker_environment
+from nab_provider.metadata import parse_metadata
 from nab_provider.policy import BuildPolicy, DecisionOrder
 from nab_provider.provider import Provider
 from nab_provider.records import IndexConfig, SdistFile, WheelFile
@@ -30,10 +31,14 @@ from nab_provider.testing import (
     FakeFetchPort,
     make_coordinator,
     make_metadata,
+    make_sdist,
     make_wheel,
 )
+from nab_provider.vcs_admission import UnsupportedVcsError
 from nab_provider.yanking import append_yanked_file
 from nab_resolver.errors import ResolutionTerminatedError
+
+from .yanked_releases import make_release_coordinator
 
 
 def wheel_package(
@@ -423,6 +428,83 @@ def test_changed_root_bounds_refuse_prior_preparation(
         {"a": Version("2")},
     ]
     assert prepared_modes == []
+
+
+@pytest.mark.parametrize("policy", [BuildPolicy.NEVER, BuildPolicy.BUILD_REMOTE])
+@pytest.mark.parametrize("required", ["1", "2"])
+def test_alignment_rechecks_an_unusable_wheel_in_ordinary_search(
+    policy: BuildPolicy, required: str
+) -> None:
+    windows = '; sys_platform == "win32"'
+    port = make_release_coordinator(
+        [
+            ("a", "1", False, ["lib"]),
+            ("b", "1", False, ["middle" + windows]),
+            ("middle", "1", False, ["lib==" + required]),
+            ("lib", "1", False, []),
+            (
+                "lib",
+                "2",
+                False,
+                ["unused @ https://example.test/unused.whl " + windows],
+            ),
+        ]
+    )
+    targets = [target(), target("windows_amd64")]
+    roots = [Requirement("a"), Requirement("b")]
+    inputs = ResolveInputs(build_policy=policy)
+
+    if required == "2":
+        with pytest.raises(UnsupportedVcsError):
+            resolve_with_coordinator(port, targets, roots, inputs=inputs)
+        return
+
+    result = resolve_with_coordinator(port, targets, roots, inputs=inputs)
+    result.raise_for_failure()
+
+    assert [row.pins["lib"] for row in result.target_results] == [
+        Version("2"),
+        Version("1"),
+    ]
+
+
+@pytest.mark.parametrize("required", ["1", "2"])
+def test_alignment_builds_only_the_release_needed_on_the_new_target(
+    required: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    windows = '; sys_platform == "win32"'
+    a = make_wheel("1", package="a")
+    b = make_wheel("1", package="b")
+    middle = make_wheel("1", package="middle")
+    wheel = make_wheel("1", package="lib")
+    source = make_sdist("2", package="lib")
+    port = make_coordinator(
+        listings={"a": [a], "b": [b], "middle": [middle], "lib": [wheel, source]},
+        metadata_by_url={
+            a.url + ".metadata": make_metadata("a", "1", "lib" + windows),
+            b.url + ".metadata": make_metadata("b", "1", "middle" + windows),
+            middle.url + ".metadata": make_metadata("middle", "1", "lib==" + required),
+            wheel.url + ".metadata": make_metadata("lib", "1"),
+        },
+        sdist_pkg_info="Metadata-Version: 2.2\nName: lib\nVersion: 2\nDynamic: Requires-Python\n",
+        build_sdist=lambda *_: parse_metadata(make_metadata("lib", "2")),
+    )
+
+    result = resolve_with_coordinator(
+        port,
+        [target(), target("windows_amd64")],
+        [Requirement("a"), Requirement("b")],
+        inputs=ResolveInputs(
+            build_policy=BuildPolicy.BUILD_REMOTE, assume_universal_deps=True
+        ),
+    )
+    result.raise_for_failure()
+
+    linux, win = result.target_results
+    assert "lib" not in linux.pins
+    assert win.pins["lib"] == Version(required)
+    assert len(port.calls_to("build_sdist_metadata")) == (1 if required == "2" else 0)
+    assert not caplog.records
 
 
 def test_alignment_without_a_previous_lock_can_change_a_root_version(

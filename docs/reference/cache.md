@@ -11,15 +11,17 @@ Each record nab writes is one file under a versioned bucket directory. Bumping a
 suffix retires the old records: the stale directory is harmless and `nab cache clear` reclaims it.
 Older `sdist-v2/` and `sdist-v1/` records are carried forward when the current bucket misses.
 
-| Bucket              | Holds                                                      |
-| ------------------- | ---------------------------------------------------------- |
-| `simple-v5/`        | the Simple-API listing body and a `.policy` sidecar        |
-| `simple-parsed-v2/` | the parsed listing, an accelerator for the body            |
-| `simple-neg-v1/`    | a short-lived record that a name returned a 404            |
-| `metadata-v2/`      | PEP 658 metadata and recovered wheel `METADATA`, immutable |
-| `sdist-v3/`         | an sdist's `PKG-INFO` and `pyproject.toml`, immutable      |
-| `sdist-v2/`         | the retired binary records                                 |
-| `sdist-v1/`         | the same records in the retired JSON format                |
+| Bucket               | Holds                                                      |
+| -------------------- | ---------------------------------------------------------- |
+| `simple-v5/`         | the Simple-API listing body and a `.policy` sidecar        |
+| `simple-parsed-v2/`  | the parsed listing and reusable target file filters        |
+| `simple-neg-v1/`     | a short-lived record that a name returned a 404            |
+| `metadata-v2/`       | PEP 658 metadata and recovered wheel `METADATA`, immutable |
+| `build-metadata-v1/` | generated metadata for opted-in source builds              |
+| `build-wheels-v1/`   | verified wheel downloads for isolated builds               |
+| `sdist-v3/`          | an sdist's `PKG-INFO` and `pyproject.toml`, immutable      |
+| `sdist-v2/`          | the retired binary records                                 |
+| `sdist-v1/`          | the same records in the retired JSON format                |
 
 Named lock plans that import dependency declarations from a source archive also use
 `dependency-inputs-v1/`. Each record holds one declaration file, keyed by the archive hash and the
@@ -36,7 +38,11 @@ buffered atomic replacement, and reads reject incomplete or changed records. Aft
 shutdown a cache entry may need rebuilding or refetching. Lockfile write synchronization is
 unchanged.
 
-Index response records are keyed per index, so two indexes never share an entry.
+Index response records are keyed per index, so two indexes never share an entry. Enabling
+[`cache-built-metadata`](package-policy.md#cache-built-metadata) also caches the backend's validated
+PEP 517 metadata for eligible hashed source archives. Declared
+[VCS and archive sources](dependency-sources.md#repeatable-source-builds) can opt into the same
+cache.
 
 For the same archive URL, equivalent versions such as `1` and `1.0` share an sdist record. Older
 artifact records are reused when the requested version text matches their stored key, then made
@@ -49,6 +55,13 @@ them. If an offline resolve reports missing source metadata, run the same comman
 A listing body is stored as PEP 691 JSON; when the index answers in PEP 503 HTML the stored body is
 nab's own JSON rendering of the page. An index pinned to one `serialization` gets its own listing
 directories, since the stored body records nothing about which form it came from.
+
+### Isolated builds
+
+Nab resolves build requirements using the configured indexes and the same index cache as the outer
+resolve. It verifies cached wheel bytes against the current artifact hash before installing them
+into a fresh build environment. The backend still runs. Local wheels are read from their declared
+paths. Use `--no-cache` to disable both index and wheel reuse.
 
 ### Source checkouts
 
@@ -104,6 +117,15 @@ The `simple-parsed-v2/` bucket stores those records so a warm hit rehydrates the
 the large raw body. A stale entry is served the same way once the original page answers
 `304 Not Modified`, since that confirms the body the blob is bound to.
 
+Nab can save a package’s file filters in a `.filters` record for the remote index that supplied its
+listing. Fresh locks reuse the candidate files for the same target, distribution policy, upload
+cutoff and release range. A different platform can reuse a filter when both platforms accept every
+wheel that passed the other filters. For wheels that differ between targets, nab can keep earlier
+target filters within a budget based on the number of files in the source listing. A changed page
+requires a fresh filter. The resolver still checks dependency metadata and chooses versions for the
+current project. An error report can read all the original files, including wheels that none of the
+targets can install.
+
 ### When a parsed listing is rebuilt
 
 Each parsed blob is bound to the exact body it came from by a `body_digest` that the `.policy` also
@@ -133,11 +155,30 @@ nab cache verify
 parse, including a parsed blob that is not decodable. It also lists any directories it could not
 read, checks the remaining directories and exits 1 if it found a problem.
 
+For build wheels it checks the stored checksum. The next build also checks the artifact hash in the
+current resolution before installing the wheel.
+
 It checks current record checksums and payload structure, not freshness: a stale-but-valid parsed
 blob is not corrupt, since the digest binding retires it at read time. Clones and extracted archives
 hold no nab records, so `verify` skips them.
 
-To delete cached records, clones and extracted archives:
+To rebuild dynamic source metadata on the next lock and keep downloaded index and wheel metadata:
+
+```bash
+nab cache clear build-metadata
+```
+
+You can also clear `simple` (index responses, parsed listings and misses), `metadata` (wheel
+metadata), `sdist` (source archive records), `dependency-inputs`, `vcs` or `archive`. Clearing a
+kind covers all its recognized bucket versions and indexes.
+
+To remove only the wheels downloaded for isolated builds:
+
+```bash
+nab cache clear build-wheels
+```
+
+To delete all cached records, clones and extracted archives:
 
 ```bash
 nab cache clear

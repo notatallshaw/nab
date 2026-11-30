@@ -11,6 +11,7 @@ __lazy_modules__ = (
     "functools",
     "nab_provider._provider.metadata_resolver",
     "nab_provider.errors",
+    "nab_provider.fetch_port",
     "nab_provider.iso8601",
     "nab_provider.metadata",
     "nab_provider.policy",
@@ -33,6 +34,7 @@ from ..errors import (
     IndexAccessError,
     InvalidUploadTimeError,
 )
+from ..fetch_port import RequiredWheelPrefetch
 from ..iso8601 import fast_iso_parser, parse_iso_datetime
 from ..metadata import intern_version as _intern_version
 from ..policy import DistPolicy, MetadataPolicy
@@ -41,6 +43,7 @@ from ..tags import TagSet
 from ..value import HashableRecord
 from ..vcs_admission import UnsupportedVcsError
 from .metadata_resolver import (
+    is_bare_remote_wheel,
     pick_dist_for_metadata,
     shared_wheel,
     version_dists,
@@ -159,14 +162,15 @@ def fetch_versions(provider: Provider, package: str) -> list[tuple[Version, Dist
         provider.versions_cache[normalized] = result
         return result
 
-    files = provider.coordinator.index.get_listing(normalized)
+    files = provider.coordinator.index.listing_source(normalized)
     if files is None:
         event = provider.coordinator.request_listing(normalized)
         event.wait()
         error = provider.coordinator.index.get_listing_error(normalized)
         if error is not None:
             raise error
-        files = provider.coordinator.index.get_listing(normalized)
+
+        files = provider.coordinator.index.listing_source(normalized)
         if files is None:
             msg = (
                 f"Listing request for {normalized!r} was marked complete before "
@@ -176,7 +180,7 @@ def fetch_versions(provider: Provider, package: str) -> list[tuple[Version, Dist
 
     # Routed through the method (not the module function) so a subclass
     # override still runs.
-    result = provider.filter_distributions(normalized, files)
+    result = provider.filter_listing_source(normalized, files)
     provider.versions_cache[normalized] = result
     provider.stats.listings_fetched += 1
 
@@ -229,6 +233,9 @@ def speculative_prefetch(
     so choose_version's look-ahead finds them cached. For
     transitive deps, just prefetch the single best candidate.
     """
+    if provider.checking_aligned_releases:
+        return
+
     root_range = provider.root_requirements.get(normalized)
     if root_range is not None and not (~root_range).is_empty:
         prefetch_root_batch(provider, normalized, versions, root_range)
@@ -262,7 +269,7 @@ def prefetch_root_batch(
     provider: Provider,
     normalized: str,
     versions: list[tuple[Version, DistFile]],
-    root_range: RangeProtocol[Version],
+    root_range: VersionRange,
 ) -> None:
     """Batch metadata fetch for the candidates inside ``root_range``.
 
@@ -275,8 +282,11 @@ def prefetch_root_batch(
     )
 
     items: list[tuple[str, str, str, tuple[str, str] | None]] = []
+    matches = 0
+    match: DistFile | None = None
     previous_version: Version | None = None
     in_root_range = False
+    constraint = provider.constraints.get(normalized)
     for version, dist in ordered:
         if len(items) >= PREFETCH_BATCH:
             break
@@ -284,13 +294,19 @@ def prefetch_root_batch(
         # Equal versions can retain different text for literal matching.
         if previous_version is None or version is not previous_version:
             previous_version = version
-            in_root_range = version in root_range
+            in_root_range = version in root_range and (
+                constraint is None or version in constraint
+            )
         if not in_root_range:
             continue
+
+        matches += 1
         if (normalized, version) in provider.deps_cache:
             continue
         if _has_metadata_override_or_representative(provider, normalized, version):
             continue
+
+        match = dist
         if (
             isinstance(dist, WheelFile)
             and not dist.yanked
@@ -300,6 +316,46 @@ def prefetch_root_batch(
 
     if items:
         provider.coordinator.request_metadata_batch(items)
+    elif matches == 1:
+        _prefetch_required_wheel(provider, normalized, versions, root_range, match)
+
+
+def _prefetch_required_wheel(
+    provider: Provider,
+    normalized: str,
+    versions: list[tuple[Version, DistFile]],
+    root_range: VersionRange,
+    dist: DistFile | None,
+) -> None:
+    """Start a range read when the root admits only this remote wheel."""
+    if (
+        not provider.automatic_prefetch_admission
+        or provider.coordinator.offline
+        or not is_bare_remote_wheel(dist)
+        or dist.yanked
+    ):
+        return
+
+    # Demand also checks the base range, prerelease admission and user constraints.
+    version = provider.first_matching_version(normalized, root_range, versions)
+    if version is None or (normalized, version) in provider.prefetched_range_urls:
+        return
+
+    # A literal bound can distinguish two file labels for the same version.
+    if (
+        pick_dist_for_metadata(versions, version, provider.wheel_tags, provider.target)
+        is not dist
+    ):
+        return
+
+    if provider.coordinator.index.has_metadata(normalized, str(version), dist.url):
+        return
+
+    if isinstance(provider.coordinator, RequiredWheelPrefetch):
+        provider.prefetched_range_urls[(normalized, version)] = dist.url
+        provider.coordinator.prefetch_required_wheel(
+            normalized, str(version), dist.url, dist.hashes
+        )
 
 
 def _metadata_prefetch_version(
@@ -347,6 +403,11 @@ def _prefetch_transitive_best(
     )
     if version is None:
         return
+
+    # A custom candidate-selection hook can propose a release outside the constraint.
+    constraint = provider.constraints.get(normalized)
+    if constraint is not None and version not in constraint:
+        return
     if (normalized, version) in provider.deps_cache:
         return
 
@@ -387,7 +448,10 @@ def pick_best_candidate(
     )
 
     version_range = provider.root_requirements.get(normalized)
+    constraint = provider.constraints.get(normalized)
     for version, dist in ordered:
+        if constraint is not None and version not in constraint:
+            continue
         if version_range is None or version in version_range:
             return (version, dist)
     return None
@@ -398,6 +462,8 @@ def filter_distributions(
     normalized: str,
     files: Sequence[WheelFile | SdistFile],
     cache: ListingFilterCache | None,
+    *,
+    snapshot: bool = False,
 ) -> list[tuple[Version, DistFile]]:
     """Return candidate listing records, newest version first.
 
@@ -409,7 +475,7 @@ def filter_distributions(
     installation. Those releases still require a surviving sdist.
     """
     base = base_distributions(provider, normalized, files, cache)
-    return _apply_wheel_tags(provider, normalized, base, cache)
+    return _apply_wheel_tags(provider, normalized, base, cache, snapshot=snapshot)
 
 
 def base_distributions(
@@ -478,14 +544,17 @@ class ListingPolicy(HashableRecord):
 def listing_policy(provider: Provider, normalized: str) -> ListingPolicy:
     """Return the policy answers for one listing, for its per-file loop to consult."""
     default_dist_policy = provider.dist_policy
+    index_name = provider.serving_index(normalized)
+    overridden = provider.has_listing_overrides(normalized, index_name)
     return ListingPolicy(
-        index_name=provider.serving_index(normalized),
-        overridden=provider.has_overrides,
+        index_name=index_name,
+        overridden=overridden,
         default_dist_policy=default_dist_policy,
         default_metadata_policy=provider.metadata_policy,
         default_cutoff=provider.uploaded_prior_to,
         time_filter_active=(
-            provider.uploaded_prior_to is not None or provider.overrides_set_time
+            provider.uploaded_prior_to is not None
+            or (overridden and provider.overrides_set_time)
         ),
         default_drops_sdists=default_dist_policy == DistPolicy.WHEEL_ONLY,
         default_allow_zip_sdists=provider.allow_zip_sdists,
@@ -530,6 +599,7 @@ def _filter_base(
         result,
         wheel_first=sort_with_wheel_first,
         zip_policy_active=provider.allow_zip_sdists or policy.overridden,
+        wheel_only=policy.default_drops_sdists and not policy.overridden,
     )
     return _canonicalize_equal_versions(result)
 
@@ -539,11 +609,17 @@ def _sort_listing(
     *,
     wheel_first: bool,
     zip_policy_active: bool,
+    wheel_only: bool,
 ) -> None:
     """Order candidates newest first, preferring gzip-tar to legacy ZIP ties."""
     if zip_policy_active:
         result.sort(key=lambda pair: pair[1].filename.endswith(".zip"))
-    if wheel_first:
+
+    if wheel_first and wheel_only:
+        # Tuple comparison skips equal interned versions by identity. Every file
+        # here is a wheel, so the artifact kind adds nothing to the key.
+        result.sort(key=lambda pair: (pair[0],), reverse=True)
+    elif wheel_first:
         result.sort(
             key=lambda pair: (pair[0], isinstance(pair[1], WheelFile)), reverse=True
         )
@@ -825,13 +901,18 @@ def _prepare_listing_defaults(
 
 
 def _prepared_tag_result(
-    provider: Provider, normalized: str, tags: TagSet, cache: ListingFilterCache | None
+    provider: Provider,
+    normalized: str,
+    tags: TagSet,
+    cache: ListingFilterCache | None,
+    *,
+    snapshot: bool,
 ) -> list[tuple[Version, DistFile]] | None:
     """Replay a shared projection only for unmodified native filter contracts."""
     if (
         cache is not None
         and provider.prepare_candidate_views
-        and not provider.release_refused_wheels
+        and (snapshot or (cache.shares_targets and not provider.release_refused_wheels))
         and type(tags) is TagSet
     ):
         prepared = cache.tagged(normalized, provider.python_version, tags)
@@ -871,6 +952,8 @@ def _apply_wheel_tags(
     normalized: str,
     base: list[tuple[Version, DistFile]],
     cache: ListingFilterCache | None,
+    *,
+    snapshot: bool,
 ) -> list[tuple[Version, DistFile]]:
     """Drop the wheels this target cannot install, and the versions they leave empty.
 
@@ -884,12 +967,15 @@ def _apply_wheel_tags(
     if tags is None:
         return base
 
-    prepared = _prepared_tag_result(provider, normalized, tags, cache)
+    prepared = _prepared_tag_result(
+        provider, normalized, tags, cache, snapshot=snapshot
+    )
     if prepared is not None:
         return prepared
 
     accepts = tags.accepts
-    release_refused = provider.release_refused_wheels
+    # A saved page can supply other policies and diagnostics after this read.
+    release_refused = provider.release_refused_wheels and not snapshot
 
     result: list[tuple[Version, DistFile]] = []
     tag_rejected_versions: set[Version] = set()
@@ -1064,28 +1150,29 @@ def dropped_release_in_range(
 ) -> bool:
     """Whether a file the filter dropped carries a version inside ``version_range``.
 
-    Callers ask only when no surviving version falls in the range, so a
-    dropped one that does is the release the requirement asked for.  A
-    dropped version equal to a survivor is represented by that survivor:
+    Failure reporting uses this to find a release the requirement asked for.
+    A dropped version equal to a survivor is represented by that survivor:
     :func:`filter_distributions` collapses equal versions onto one
     representative. ``===`` compares its string form. Filtering through
     ``version_range`` keeps the pre-release
     semantics candidate selection uses.
     """
+    return any(version_range.filter(dropped_versions(provider, normalized)))
+
+
+def dropped_versions(provider: Provider, normalized: str) -> Iterator[Version]:
+    """Yield listed versions with no surviving file."""
     files = provider.coordinator.index.get_listing(normalized)
     if not files:
-        return False
+        return
 
     surviving = {
         version for version, _dist in provider.versions_cache.get(normalized) or []
     }
-    dropped = (
-        version
-        for dist in files
-        if (version := parsed_version(dist.version)) is not None
-        and version not in surviving
-    )
-    return any(version_range.filter(dropped))
+    for dist in files:
+        version = parsed_version(dist.version)
+        if version is not None and version not in surviving:
+            yield version
 
 
 def sdist_required_wheel_only(

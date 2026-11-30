@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from .metadata import WheelMetadata
 
 __all__ = [
+    "ArchiveMaterializations",
     "ArchiveSource",
     "BuildPolicy",
     "DecisionOrder",
@@ -152,8 +153,14 @@ class LocalSource(SlottedValue):
     layouts, and ``editable`` records an editable install in the lockfile.
     """
 
-    __slots__ = ("editable", "name", "path", "subdirectory")
-    __match_args__ = ("name", "path", "editable", "subdirectory")
+    __slots__ = ("cache_built_metadata", "editable", "name", "path", "subdirectory")
+    __match_args__ = (
+        "name",
+        "path",
+        "editable",
+        "subdirectory",
+        "cache_built_metadata",
+    )
 
     def __init__(
         self,
@@ -162,12 +169,14 @@ class LocalSource(SlottedValue):
         *,
         editable: bool = False,
         subdirectory: str | None = None,
+        cache_built_metadata: bool = False,
     ) -> None:
         """Record the tree at ``path`` as the only candidate for ``name``."""
         self.name = name
         self.path = path
         self.editable = editable
         self.subdirectory = subdirectory
+        self.cache_built_metadata = cache_built_metadata
 
     @property
     def descriptor(self) -> str:
@@ -183,12 +192,15 @@ class VcsSource(SlottedValue):
     read for metadata as a :class:`LocalSource` is.
     """
 
-    __slots__ = __match_args__ = ("name", "url")
+    __slots__ = __match_args__ = ("name", "url", "cache_built_metadata")
 
-    def __init__(self, name: str, url: str) -> None:
+    def __init__(
+        self, name: str, url: str, *, cache_built_metadata: bool = False
+    ) -> None:
         """Record the repository at ``url`` as the only candidate for ``name``."""
         self.name = name
         self.url = url
+        self.cache_built_metadata = cache_built_metadata
 
     @property
     def descriptor(self) -> str:
@@ -205,12 +217,15 @@ class ArchiveSource(SlottedValue):
     :class:`LocalSource` is.
     """
 
-    __slots__ = __match_args__ = ("name", "url")
+    __slots__ = __match_args__ = ("name", "url", "cache_built_metadata")
 
-    def __init__(self, name: str, url: str) -> None:
+    def __init__(
+        self, name: str, url: str, *, cache_built_metadata: bool = False
+    ) -> None:
         """Record the archive at ``url`` as the only candidate for ``name``."""
         self.name = name
         self.url = url
+        self.cache_built_metadata = cache_built_metadata
 
     @property
     def descriptor(self) -> str:
@@ -280,3 +295,9 @@ class SourceMaterialization(SlottedValue):
         self.path = path
         self.metadata = metadata
         self.commit_sha = commit_sha
+
+
+# One resolve owns the mapping. The URL includes all digests and the subdirectory.
+ArchiveMaterializations = dict[
+    tuple[str, str, BuildPolicy, "Path | None", bool], SourceMaterialization
+]

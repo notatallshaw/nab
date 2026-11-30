@@ -32,7 +32,7 @@ embedding a component, pin the version you tested.
 | Distribution     | Owns                                                                                                         |
 | ---------------- | ------------------------------------------------------------------------------------------------------------ |
 | `nab-resolver`   | Generic PubGrub solving over abstract versions and ranges; standard library only                             |
-| `nab-markersets` | Marker parsing, algebra and bounded conversion reuse; callers own reuse lifetimes                            |
+| `nab-markersets` | Marker parsing, composition, algebra and bounded conversion reuse; callers own reuse lifetimes               |
 | `nab-provider`   | Candidate/dependency selection, targets, tags, extras, metadata parsing, policies and result storage; no I/O |
 | `nab-index`      | Simple API, HTTP cache, wheel range reads, archive/VCS fetches and local indexes                             |
 | `nab-project`    | Fetch coordination, workspaces, PEP 517 builds, locks, downloads and resolve orchestration                   |
@@ -133,7 +133,7 @@ result = resolve_for_targets(
 to zero to disable that prefetch. Nab still fetches metadata it needs to decide whether a candidate
 can be used. An omitted setting uses the transport's recommendation if it has one.
 
-The fetch coordinator can use four optional interfaces to decide what to prefetch.
+The fetch coordinator can use these optional interfaces to decide what to prefetch.
 
 - `MetadataPrefetchHints` limits requests for root packages to versions allowed by their root
   requirements.
@@ -147,10 +147,13 @@ The fetch coordinator can use four optional interfaces to decide what to prefetc
   prerelease. `first_matching_version` then applies the same selection rules as a required request,
   including explicit prerelease requests and prerelease-only fallback. `prefetch_in_range` requests
   metadata for that candidate. Later constraints can trigger ordinary fetches and lookahead.
+- `RequiredWheelPrefetch` lets the provider offer the only admissible remote wheel for a required
+  package when the index supplies no metadata sidecar. The coordinator overlaps these reads after
+  the origin has served a partial wheel read and there is spare fetch capacity.
 
-Custom fetch coordinators can implement just the interfaces they use. The last two optimizations
-apply to the default prefetch window and the built-in provider. Package overrides disable the
-Python-bound check. A version preference also postpones default prefetch for a transitive
+Custom fetch coordinators can implement just the interfaces they use. Automatic version deferral and
+admission apply to the default prefetch window and the built-in provider. Package overrides disable
+the Python-bound check. A version preference also postpones default prefetch for a transitive
 dependency, except when overrides or lowest-version ordering apply.
 
 ## Cache-only fetches
@@ -180,8 +183,10 @@ target tags -> admission answers -> candidate view -> resolver
 ```
 
 The provider shares a candidate view only when all tag groups have identical admission answers. Each
-target retains wheel ranking, metadata validation and marker evaluation. Views hold no learned
-clauses or pending rejections, and their cache lasts one project resolve.
+target retains wheel ranking, metadata validation and marker evaluation. The index can persist the
+ordered files and exclusion counts for an ordinary multi-target filter. The provider checks the
+scope of a saved view before applying it. The complete source page remains available for policy
+changes and failure diagnostics. Solver decisions and learned clauses belong to the current resolve.
 
 ## Previous-lock preferences
 

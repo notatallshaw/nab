@@ -2,8 +2,8 @@
 
 ``dir`` prints the resolved cache root, whether or not it exists.
 ``verify`` walks the record buckets read-only and lists corrupt entries
-by path and reason, exiting 1 when it found any. ``clear`` removes every
-bucket nab owns, including the cloned and extracted source trees.
+by path and reason, exiting 1 when it found any. ``clear`` removes one kind
+of cache or every owned bucket, including cloned and extracted source trees.
 
 A populated root must contain a recognized cache bucket. Both commands leave
 unrelated entries in that root alone.
@@ -29,12 +29,13 @@ from nab_index.cache import OnDiskCache, is_recognized_bucket
 
 from ._run import _default_cache_dir, _fail_config, effective_config
 from .config.values import SourceConfigError
-from .flagtypes import CacheAction
+from .flagtypes import CacheAction, CacheKind
 from .output import printer
 
 
 def cache_command(
     action: CacheAction,
+    kind: CacheKind = "all",
     *,
     cache_dir: Path | None = None,
 ) -> None:
@@ -42,15 +43,19 @@ def cache_command(
 
     ``nab cache dir`` prints the resolved cache root. ``nab cache verify``
     walks the cache read-only and lists corrupt entries. ``nab cache
-    clear`` removes every recognized bucket.
+    clear`` removes all recognized buckets or just the requested kind.
     """
+    if kind != "all" and action != "clear":
+        printer().error("a cache kind can only be selected with `nab cache clear`")
+        sys.exit(2)
+
     root = _cache_root(cache_dir)
     if action == "dir":
         printer().data(f"{root}\n")
     elif action == "verify":
         _verify(root)
     elif action == "clear":
-        _clear(root)
+        _clear(root, kind)
     else:
         choices = ", ".join(get_args(CacheAction))
         msg = f"unknown cache action {action!r} (choose from {choices})"
@@ -107,17 +112,22 @@ def _verify(root: Path) -> None:
         sys.exit(1)
 
 
-def _clear(root: Path) -> None:
+def _clear(root: Path, kind: CacheKind) -> None:
     _refuse_foreign_root(root)
     cache = OnDiskCache(root, "")
     try:
-        removed = cache.clear_cache()
+        removed = cache.clear_cache(kind=kind)
     except OSError as exc:
         printer().error(
             f"cannot clear cache: {exc.filename or root}: {exc.strerror or exc}"
         )
         raise SystemExit(1) from None
-    printer().done(f"Cleared {root} ({len(removed)} buckets)")
+
+    selected = str(root) if kind == "all" else f"{kind} cache in {root}"
+    count = len(removed)
+    printer().done(
+        f"Cleared {selected} ({count} {'bucket' if count == 1 else 'buckets'})"
+    )
 
 
 def _is_cache_bucket(path: Path) -> bool:

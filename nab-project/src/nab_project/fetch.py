@@ -18,6 +18,7 @@ __lazy_modules__ = (
     "nab_index.lazy_wheel",
     "nab_index.local_index",
     "nab_index.multi_index",
+    "nab_index.prepared_listing",
     "nab_index.transport",
     "nab_project._build_remote",
     "nab_project._sources",
@@ -38,7 +39,9 @@ __lazy_modules__ = (
 import asyncio
 import logging
 import threading
+from collections import defaultdict
 from functools import partial
+from itertools import islice
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -54,6 +57,7 @@ from nab_index.cached_client import (
 from nab_index.lazy_wheel import RangeCapabilityMemo
 from nab_index.local_index import LocalIndexClient, is_file_url, parse_file_url
 from nab_index.multi_index import MultiIndexClient
+from nab_index.prepared_listing import PreparedListing, PreparedListingCache
 from nab_index.transport import (
     IDENTITY_HEADERS,
     IdleClosableTransport,
@@ -69,6 +73,7 @@ from nab_provider.records import (
     DEFAULT_INDEX_NAME,
     DEFAULT_INDEX_URL,
     IndexConfig,
+    RangeOutcome,
     SdistFile,
     WheelFile,
 )
@@ -285,6 +290,11 @@ class WarmSyncStats(Record):
 _QueueItem = fetch_requests.FetchRequest | list[fetch_requests.FetchRequest] | None
 
 
+def _disk_index_cache(cache_dir: Path, index: IndexConfig) -> OnDiskCache:
+    """Use the same listing namespace for an index client and its file filters."""
+    return OnDiskCache(cache_dir, index.url, serialization=index.serialization)
+
+
 def _coordinator_cache(
     indexes: Sequence[IndexConfig],
     *,
@@ -318,9 +328,7 @@ def _coordinator_cache(
         return cache_backend
 
     if cache_dir is not None:
-        return OnDiskCache(
-            cache_dir, indexes[0].url, serialization=indexes[0].serialization
-        )
+        return _disk_index_cache(cache_dir, indexes[0])
 
     return NullCache()
 
@@ -341,6 +349,28 @@ def _metadata_prefetch_groups(
             newest[file.version] = group
         group.append(file)
     return newest
+
+
+def _listing_prefetch_window(
+    files: Sequence[WheelFile | SdistFile], wanted: int
+) -> list[WheelFile | SdistFile]:
+    """Keep every sidecar choice that the requested prefetch window can visit."""
+    groups = _metadata_prefetch_groups(files, wanted)
+    # Restore listing order for the fetcher, which groups files in reverse.
+    return [file for group in reversed(groups.values()) for file in reversed(group)]
+
+
+class _RangePrefetch:
+    """An origin's measured range support and the current target's mandatory wheels."""
+
+    def __init__(self) -> None:
+        self.confirmed = False
+        self.wheels: dict[tuple[str, str, str], tuple[tuple[str, str], ...]] = {}
+
+
+def _wheel_origin(url: str) -> tuple[str, str]:
+    parsed = urlsplit(url)
+    return parsed.scheme, parsed.netloc
 
 
 class FetchCoordinator:
@@ -370,6 +400,7 @@ class FetchCoordinator:
         cache_backend: CacheBackend | None = None,
         offline: bool = False,
         start_on_demand: bool = False,
+        cache_file_filters: bool = False,
         index_routes: list[IndexRoute] | None = None,
         index_cache_floors: Mapping[str, int] | None = None,
         on_fetch: Callable[[], None] | None = None,
@@ -440,17 +471,8 @@ class FetchCoordinator:
         self._index_routes = list(index_routes or [])
         self._index_cache_floors = dict(index_cache_floors or {})
 
-        # Inline listing reads require one unrouted remote index.
-        self._sync_listing_enabled = (
-            len(self.indexes) == 1
-            and not self._index_routes
-            and not is_file_url(self.indexes[0].url)
-            and isinstance(self._cache, OnDiskCache)
-        )
-        self._sync_metadata_enabled = (
-            self._sync_listing_enabled
-            and type(self._cache) is OnDiskCache
-            and not (cache_backend is not None and cache_dir is not None)
+        self._sync_listing_enabled, self._sync_metadata_enabled, self._file_filters = (
+            self._cache_reads(cache_backend, cache_file_filters=cache_file_filters)
         )
 
         self._on_fetch = on_fetch
@@ -469,6 +491,9 @@ class FetchCoordinator:
 
         self._start_lock = threading.Lock()
         self._submission_lock = threading.Lock()
+        self._range_prefetch: defaultdict[tuple[str, str], _RangePrefetch] = (
+            defaultdict(_RangePrefetch)
+        )
         # Requests are unhashable; retain the objects until their tasks finish.
         self._outstanding: dict[int, fetch_requests.FetchRequest] = {}
         self._stopping = False
@@ -480,6 +505,33 @@ class FetchCoordinator:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._async_q: asyncio.Queue[_QueueItem] | None = None
         self._queue_ready = threading.Event()
+
+    def _cache_reads(
+        self, cache_backend: CacheBackend | None, *, cache_file_filters: bool
+    ) -> tuple[bool, bool, dict[str, PreparedListingCache]]:
+        """Select cache reads whose routing matches this coordinator's index."""
+        # Inline listing reads require one unrouted remote index.
+        sync_listings = (
+            len(self.indexes) == 1
+            and not self._index_routes
+            and not is_file_url(self.indexes[0].url)
+            and isinstance(self._cache, OnDiskCache)
+        )
+        sync_metadata = (
+            sync_listings
+            and type(self._cache) is OnDiskCache
+            and not (cache_backend is not None and self._cache_dir is not None)
+        )
+
+        filters = {}
+        if cache_file_filters and cache_backend is None and self._cache_dir is not None:
+            for cfg in self.indexes:
+                if not is_file_url(cfg.url):
+                    disk = _disk_index_cache(self._cache_dir, cfg)
+                    filters[cfg.name] = PreparedListingCache(
+                        disk, self._prefetch_count, _listing_prefetch_window
+                    )
+        return sync_listings, sync_metadata, filters
 
     @property
     def offline(self) -> bool:
@@ -508,6 +560,9 @@ class FetchCoordinator:
     def __exit__(self, *args: object) -> None:
         """Shut the fetcher thread down on context exit."""
         self.shutdown()
+        if self._thread is None or not self._thread.is_alive():
+            for filters in self._file_filters.values():
+                filters.flush()
 
     @property
     def parsed_cache_stats(self) -> ParsedCacheStats:
@@ -541,6 +596,8 @@ class FetchCoordinator:
     def _begin_run(self) -> None:
         """Start fresh counters and leave any previous worker failure behind."""
         self._warm_sync_stats = WarmSyncStats()
+        with self._submission_lock:
+            self._range_prefetch.clear()
         self._crashed = False
         self._crash_error = None
 
@@ -710,7 +767,7 @@ class FetchCoordinator:
         msg = f"Fetcher thread crashed: {self._crash_error}"
         raise RuntimeError(msg)
 
-    def _try_listing_sync(self, package: str) -> ListingResult | None:
+    def _try_listing_sync(self, package: str) -> ListingResult | PreparedListing | None:
         """Read a fresh parsed listing on the caller's thread, or ``None``.
 
         ``read_fresh_listing`` never raises, so the caller's pending is
@@ -721,7 +778,13 @@ class FetchCoordinator:
         if not self._sync_listing_enabled:
             stats.declined_ineligible += 1
             return None
-        parsed = read_fresh_listing(self._cache, package, offline=self._offline)
+
+        filters = self._file_filters.get(self.indexes[0].name)
+        parsed = (
+            filters.read(package, offline=self._offline)
+            if filters is not None
+            else read_fresh_listing(self._cache, package, offline=self._offline)
+        )
         if parsed is not None:
             return parsed
         policy = self._cache.get_simple_policy(package)
@@ -768,7 +831,7 @@ class FetchCoordinator:
         if self._idle_transport is not None and not self._started:
             speculative = False
 
-        if self.index.get_listing(package) is not None:
+        if self.index.listing_source(package) is not None:
             done = threading.Event()
             done.set()
             return done
@@ -783,12 +846,18 @@ class FetchCoordinator:
             if self._overlap_gate_admits(package):
                 parsed = self._try_listing_sync(package)
                 if parsed is not None:
-                    records = parsed.files
+                    records = (
+                        parsed.prefetch
+                        if isinstance(parsed, PreparedListing)
+                        else parsed.files
+                    )
                     # Publish the serving index before waking waiters.
                     self.index.store_listing_index(package, self.indexes[0].name)
                     self.index.store_listing(
                         package,
-                        records,
+                        parsed.snapshot
+                        if isinstance(parsed, PreparedListing)
+                        else records,
                         zip_sdists=parsed.diagnostics.zip_sdists,
                         all_yanked=parsed.diagnostics.all_yanked,
                         has_yanked_files=bool(
@@ -847,6 +916,20 @@ class FetchCoordinator:
 
         return event
 
+    def _observe_range_read(self, url: str, outcome: RangeOutcome | None) -> None:
+        origin = _wheel_origin(url)
+        with self._submission_lock:
+            self._range_prefetch[origin].confirmed = outcome is RangeOutcome.PARTIAL
+
+    def prefetch_required_wheel(
+        self, package: str, version: str, url: str, hashes: tuple[tuple[str, str], ...]
+    ) -> None:
+        """Remember a mandatory root wheel until demand demonstrates range support."""
+        with self._submission_lock:
+            self._range_prefetch[_wheel_origin(url)].wheels[(package, version, url)] = (
+                hashes
+            )
+
     def request_range_metadata(
         self,
         package: str,
@@ -865,6 +948,34 @@ class FetchCoordinator:
         cache check here.  ``wheel_hashes`` are the wheel's published digests; a
         full-body read is verified against them before its METADATA is used.
         """
+        event = self._request_wheel_range(package, version, wheel_url, wheel_hashes)
+        origin = _wheel_origin(wheel_url)
+        with self._submission_lock:
+            state = self._range_prefetch.get(origin)
+            if state is None:
+                return event
+
+            waiting = state.wheels
+            waiting.pop((package, version, wheel_url), None)
+            if not state.confirmed:
+                return event
+
+            # Give demand the first slot and use spare capacity for mandatory roots.
+            spare = max(0, self._max_concurrency - max(1, len(self._outstanding)))
+            batch = [(key, waiting.pop(key)) for key in tuple(islice(waiting, spare))]
+
+        for (name, release, url), hashes in batch:
+            self._request_wheel_range(name, release, url, hashes)
+        return event
+
+    def _request_wheel_range(
+        self,
+        package: str,
+        version: str,
+        wheel_url: str,
+        wheel_hashes: tuple[tuple[str, str], ...],
+    ) -> threading.Event:
+        """Share one in-flight or completed read of the exact wheel."""
         self._check_alive()
         key = range_pending_key(package, version, wheel_url)
         event, existed = self.index.get_or_create_pending(key)
@@ -985,6 +1096,8 @@ class FetchCoordinator:
         version: str,
         url: str,
         sdist_hashes: tuple[tuple[str, str], ...],
+        *,
+        cache_built_metadata: bool = False,
     ) -> WheelMetadata:  # pragma: no cover (tar data filter)
         """Return the metadata produced by building the sdist at ``url``.
 
@@ -993,6 +1106,18 @@ class FetchCoordinator:
         serves.
         """
         self._check_alive()
+        cache = None
+        if (
+            cache_built_metadata
+            and self._build_config is not None
+            and self._cache_dir is not None
+        ):
+            serving_index = self.index.get_listing_index(package)
+            for cfg in self.indexes:
+                if cfg.name == serving_index and not is_file_url(cfg.url):
+                    cache = OnDiskCache(self._cache_dir, cfg.url)
+                    break
+
         return build_remote_sdist(
             self,
             package,
@@ -1001,6 +1126,7 @@ class FetchCoordinator:
             sdist_hashes,
             self._build_config,
             transport_factory=self._build_transport_factory,
+            metadata_cache=cache,
         )
 
     def request_metadata_batch(
@@ -1097,9 +1223,7 @@ class FetchCoordinator:
 
         backend: CacheBackend
         if self._cache_dir is not None:
-            backend = OnDiskCache(
-                self._cache_dir, cfg.url, serialization=cfg.serialization
-            )
+            backend = _disk_index_cache(self._cache_dir, cfg)
         else:
             backend = self._cache
         return CachedAsyncSimpleClient(
@@ -1111,6 +1235,7 @@ class FetchCoordinator:
             serialization=cfg.serialization,
             min_fresh_seconds=self._index_cache_floors.get(cfg.name),
             parsed_stats=self._parsed_cache_stats,
+            on_range_read=self._observe_range_read,
             sdist_archive_hold=self._sdist_archive_hold,
             owns_transport=False,
         )
@@ -1284,7 +1409,7 @@ class FetchCoordinator:
                 # pending event (see _fetch_listing).
                 self._record_serving_index(client, req.package)
                 self.index.store_listing(req.package, [], offline_miss=True)
-            elif self.index.get_listing(req.package) is None:
+            elif self.index.listing_source(req.package) is None:
                 self.index.store_listing_error(req.package, exc)
             return
 
@@ -1359,15 +1484,19 @@ class FetchCoordinator:
         client: CachedAsyncSimpleClient | LocalIndexClient | MultiIndexClient,
         req: fetch_requests.Listing,
     ) -> None:
-        files = await client.get_files(req.package)
-        # Record the serving index before store_listing fires the pending
-        # event: a waiter released by the event reads serving_index with no
-        # further synchronisation to apply per-index policy to the listing
-        # filter (mirrors the sdist pyproject store-before-fire ordering).
+        if self._file_filters and isinstance(client, MultiIndexClient):
+            files = await client.get_files(req.package, file_filters=self._file_filters)
+        elif self._file_filters and isinstance(client, CachedAsyncSimpleClient):
+            filters = self._file_filters.get(self.indexes[0].name)
+            files = await client.get_files(req.package, file_filters=filters)
+        else:
+            files = await client.get_files(req.package)
+
+        # Publish the serving index before waking a waiter that uses its policy.
         self._record_serving_index(client, req.package)
         self.index.store_listing(
             req.package,
-            files,
+            files.snapshot if isinstance(files, PreparedListing) else files,
             has_yanked_files=bool(getattr(files, "has_yanked_files", False)),
             unreadable_only=client.served_unreadable_only(req.package),
             unreachable_only=client.served_unreachable_only(req.package),
@@ -1375,6 +1504,10 @@ class FetchCoordinator:
             all_yanked=client.served_all_yanked(req.package),
             zip_sdists=client.served_zip_sdists(req.package),
         )
+        if isinstance(files, PreparedListing):
+            self._run_listing_tail(req.package, files.prefetch)
+            return
+
         logger.debug("fetched listing: %s (%d files)", req.package, len(files))
         if self._on_fetch is not None:
             self._on_fetch()
@@ -1385,6 +1518,10 @@ class FetchCoordinator:
     ) -> None:
         """Snapshot version filters for speculative metadata, leaving demand alone."""
         self._metadata_prefetch_filters = dict(filters)
+        # A new target supplies its own mandatory wheels for these origins.
+        with self._submission_lock:
+            for state in self._range_prefetch.values():
+                state.wheels.clear()
 
     def set_metadata_prefetch_selector(
         self, selector: Callable[[list[WheelFile]], WheelFile]
@@ -1409,6 +1546,11 @@ class FetchCoordinator:
             admit if self.prefetch_settings.metadata_versions is None else None
         )
 
+    @property
+    def _prefetch_count(self) -> int:
+        count = self.prefetch_settings.metadata_versions
+        return self.PREFETCH_METADATA_COUNT if count is None else count
+
     def _prefetch_metadata_after_listing(
         self, package: str, files: Sequence[WheelFile | SdistFile]
     ) -> None:
@@ -1425,10 +1567,7 @@ class FetchCoordinator:
         runs, so a wheel it releases mid-walk answers no metadata URL and
         is skipped (:func:`~nab_provider.records.release_wheel_payload`).
         """
-        wanted = self.prefetch_settings.metadata_versions
-        if wanted is None:
-            wanted = self.PREFETCH_METADATA_COUNT
-        newest = _metadata_prefetch_groups(files, wanted)
+        newest = _metadata_prefetch_groups(files, self._prefetch_count)
 
         version_filter = self._metadata_prefetch_filters.get(package)
         # Keep one target's ranking for this listing's speculative requests.

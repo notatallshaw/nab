@@ -13,13 +13,18 @@ from nab_index.multi_index import IndexConfig
 from nab_index.transport import HttpResponse
 from nab_project.declarations import DependencyDeclaration
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import LockInput, drop_workspace_pins
+from nab_project.lockfile import (
+    LockInput,
+    drop_workspace_pins,
+)
 from nab_project.resolve import TargetResult, resolve_for_targets
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import LocalSource
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
-from nab_provider.testing import pkg_override
+from nab_provider.testing import (
+    pkg_override,
+)
 from nab_provider.value import replace
 from nab_resolver.errors import ResolutionError
 
@@ -345,6 +350,16 @@ def test_rejected_parent_keeps_only_the_selected_declarations(
     values = data["parent"]["child-name"]
     assert len(values) == 1
     assert "<2" not in values[0]
+
+
+def test_self_extra_is_available_to_native_lock_writers(tmp_path: Path) -> None:
+    selected = _resolve(tmp_path, ("parent[all]",))
+    lock = selected.require_lock()
+
+    (record,) = lock.self_extra_requirements["parent"]
+    assert record.dependency_extras == ("feature",)
+    assert record.required_for_parent_extras == ("all",)
+    assert "parent" not in selected.dependency_requirements()["parent"]
 
 
 def test_local_source_keeps_its_effective_declarations(tmp_path: Path) -> None:

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 __lazy_modules__ = (
+    "collections",
     "nab_provider._provider.listing_diagnosis",
+    "nab_provider.candidate_tokens",
     "nab_provider.diagnostics",
     "nab_provider.extra_keys",
     "nab_provider.ranges",
@@ -14,12 +16,13 @@ __lazy_modules__ = (
     "packaging.utils",
 )
 
+from collections import deque
 from typing import TYPE_CHECKING, Final
 
 from packaging.utils import canonicalize_name
 
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
-from nab_resolver.priority import compute_tier
+from nab_resolver.priority import TIER_AFFECTED, compute_tier
 from nab_resolver.ranges import IntegerRangeMembership, Range
 from nab_resolver.resolver import (
     DEFAULT_MAX_ITERATIONS,
@@ -31,6 +34,7 @@ from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 
 from ._compat import override
 from ._provider.listing_diagnosis import MetadataBlock, metadata_diagnostic
+from .candidate_tokens import CandidateTokenRange
 from .diagnostics import ResolutionMessage
 from .extra_keys import split_extra
 from .ranges import VersionRange, require_version_range
@@ -180,6 +184,7 @@ class YankProxyProvider(BaseProvider[Package, int]):
         self.supports: dict[int, Support] = {}
         self.decisions: Mapping[Package, int] = {}
         self._dependency_parents: dict[str, set[str]] = {}
+        self._last_dependencies: dict[str, tuple[int, dict[str, Range[int]]]] = {}
         self.positive: Mapping[Package, RangeProtocol[int]] = {}
         self.pending: list[Incompatibility[Package, int]] = []
         self.incomplete = False
@@ -187,6 +192,8 @@ class YankProxyProvider(BaseProvider[Package, int]):
         self._trial_pins = self.input_pins
         self._full_version_range = VersionRange.full()
         self._full_integer_range: Range[int] = Range.full()
+        self._token_ranges: type[Range[int]] = Range
+        self._metadata_version = self._token_ranges.singleton(0)
         self._integer_membership = IntegerRangeMembership()
         self.stats: ResolverStats[Package] = preference.stats
 
@@ -204,7 +211,14 @@ class YankProxyProvider(BaseProvider[Package, int]):
         self.catalogue.choices(package)
         if package in self.catalogue.missing_listings:
             self.incomplete = True
-        allowed &= self.constraints.get(package, self._full_version_range)
+
+        # An extra requires its own base version. Root requirements and user
+        # constraints on that base apply even before the solver chooses it.
+        base, _extra = split_extra(package)
+        allowed &= self.constraints.get(base, self._full_version_range)
+        if base in self.roots:
+            allowed &= self.roots[base]
+
         choices = self.catalogue.ordered(package, allowed)
         if choices and package not in self._mixed_release_packages:
             first_is_prerelease = choices[0].version.is_prerelease
@@ -213,11 +227,51 @@ class YankProxyProvider(BaseProvider[Package, int]):
                 for choice in choices
             ):
                 self._mixed_release_packages.add(package)
-        return Range[int].from_versions(
+        encoded = self._token_ranges.from_versions(
             self.identify(candidate)
             for candidate in choices
             if self.eligible(candidate)
         )
+        if self.live_trial and encoded.is_empty and self.decisions:
+            withdrawn = [candidate for candidate in choices if candidate.withdrawn]
+            if withdrawn and self._selected_parent_declares_pin(withdrawn):
+                # The admission search checks the witness against the final choices.
+                raise _AdmissionRequiredError
+
+        return encoded
+
+    def _selected_parent_declares_pin(self, withdrawn: Sequence[Candidate]) -> bool:
+        """Whether a reachable live decision declares a pin for this empty domain."""
+        pending = deque(self.roots)
+        seen = set(pending)
+        while pending:
+            package = pending.popleft()
+            token = self.decisions.get(package)
+            if token is None:
+                continue
+
+            # Live trials select only non-yanked candidates. Their metadata may
+            # still be pending when another parent requires a withdrawn release.
+            candidate = self.items[token]
+            data = self.catalogue.prepare(candidate)
+            if data is None:
+                if candidate in self.catalogue.unavailable:
+                    self.incomplete = True
+                continue
+
+            if any(
+                self.catalogue.pin_allows(pin, choice)
+                for pin in data.pins
+                for choice in withdrawn
+            ):
+                return True
+
+            for child in data.dependencies:
+                if child not in seen:
+                    seen.add(child)
+                    pending.append(child)
+
+        return False
 
     def receive_decision_scan_hint(
         self,
@@ -315,7 +369,7 @@ class YankProxyProvider(BaseProvider[Package, int]):
         conflict_counts: Mapping[Package, int],
         culprit_counts: Mapping[Package, int] | None = None,
     ) -> tuple[int, int]:
-        """Choose real candidates using conflict evidence, then permitted metadata."""
+        """Propagate a conflicted live package's metadata before unrelated choices."""
         del version_range
         if isinstance(package, str):
             # Restarts must revise real-package order while permission stays lazy.
@@ -325,9 +379,24 @@ class YankProxyProvider(BaseProvider[Package, int]):
                 0 if culprit_counts is None else culprit_counts.get(package, 0),
                 culprit_counts,
             )
-            # Read parent requirements before ranking final and prerelease candidates.
+            # Revisit a repeatedly conflicting live package before trying more
+            # unrelated releases. Otherwise wait for parent prerelease requirements.
+            if self.live_trial and tier == TIER_AFFECTED:
+                return (0, tier)
             return (2 if package in self._mixed_release_packages else 0, tier)
-        return (1 if isinstance(package, MetadataProxy) else 3, 0)
+
+        if isinstance(package, MetadataProxy):
+            if self.live_trial and conflict_counts:
+                # A different release of a package involved in a conflict can
+                # narrow the choices that would otherwise be made next.
+                parent = self.items[package.candidate].package
+                if conflict_counts.get(parent, 0) or (
+                    culprit_counts is not None and culprit_counts.get(parent, 0)
+                ):
+                    return (-1, 0)
+            return (1, 0)
+
+        return (3, 0)
 
     def block_context(self, package: Package) -> None:
         """Reject selected choices without excluding a candidate globally."""
@@ -335,7 +404,7 @@ class YankProxyProvider(BaseProvider[Package, int]):
             Term(package, self._full_integer_range, positive=True)
         ]
         terms.extend(
-            Term(name, Range.singleton(value), positive=True)
+            Term(name, self._token_ranges.singleton(value), positive=True)
             for name, value in self.decisions.items()
             if isinstance(name, str)
         )
@@ -448,7 +517,7 @@ class YankProxyProvider(BaseProvider[Package, int]):
         if isinstance(package, str):
             candidate = self.items[version]
             result: dict[Package, Range[int]] = {
-                MetadataProxy(version): Range.singleton(0)
+                MetadataProxy(version): self._metadata_version
             }
             if candidate.withdrawn:
                 result[PermissionProxy(version)] = self._full_integer_range
@@ -457,26 +526,48 @@ class YankProxyProvider(BaseProvider[Package, int]):
                 underlying = Candidate(
                     base, candidate.version, withdrawn=candidate.withdrawn
                 )
-                result[base] = Range.singleton(self.identify(underlying))
+                result[base] = self._token_ranges.singleton(self.identify(underlying))
             return result
         if isinstance(package, PermissionProxy):
             support = next(s for s, v in self.proofs[package].items() if v == version)
-            return {self.items[i].package: Range.singleton(i) for i in support}
+            return {
+                self.items[i].package: self._token_ranges.singleton(i) for i in support
+            }
+
         token = package.candidate
         parent = self.items[token]
+        dependencies: dict[Package, Range[int]] = {}
+        for child, allowed in self._encode_dependencies(token, parent).items():
+            if child in self._mixed_release_packages:
+                self._dependency_parents.setdefault(child, set()).add(parent.package)
+            dependencies[child] = allowed
+        return dependencies
+
+    def _encode_dependencies(
+        self, token: int, parent: Candidate
+    ) -> dict[str, Range[int]]:
+        """Translate one candidate's prepared requirements for this query."""
+        cached = self._last_dependencies.get(parent.package)
+        if cached is not None and cached[0] == token:
+            return cached[1]
+
         data = self.catalogue.prepared_data(parent)
         self._trial_pins = (*self.input_pins, *data.pins)
         try:
-            encoded: dict[Package, Range[int]] = {}
-            for child, allowed in data.dependencies.items():
-                encoded[child] = self.encode_range(child, allowed)
-                if child in self._mixed_release_packages:
-                    self._dependency_parents.setdefault(child, set()).add(
-                        parent.package
-                    )
-            return encoded
+            encoded = {
+                child: self.encode_range(child, allowed)
+                for child, allowed in data.dependencies.items()
+            }
         finally:
             self._trial_pins = self.input_pins
+
+        # A newly selected parent can authorize a withdrawn release when a
+        # dependency has no live candidates. Recheck those domains on each visit.
+        if self.live_trial and all(
+            not allowed.is_empty for allowed in encoded.values()
+        ):
+            self._last_dependencies[parent.package] = token, encoded
+        return encoded
 
     def widen_decision(self, package: Package, version: int) -> None:
         """Keep incompatibilities specific to a candidate or permission reason."""
@@ -503,11 +594,17 @@ class YankProxyProvider(BaseProvider[Package, int]):
         self, scope: PreferenceScope, *, live_trial: bool = False
     ) -> dict[str, Candidate]:
         """Resolve under one set of restrictions with the shared work budget."""
-        query = self.new_query(scope)
+        query: YankProxyProvider = self.new_query(scope)
+        # The public provider exposes exact points. Only this solver and its
+        # private query exchange half-open cells, including the metadata token.
+        query._token_ranges = CandidateTokenRange
+        query._metadata_version = CandidateTokenRange.singleton(0)
         query.live_trial = live_trial
         roots = _query_roots(query)
         solver: Resolver[Package, int] = Resolver(
-            query, max_iterations=self.preference.remaining
+            query,
+            range_type=CandidateTokenRange,
+            max_iterations=self.preference.remaining,
         )
         try:
             selected = solver.resolve(roots)

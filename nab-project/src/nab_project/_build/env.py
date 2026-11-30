@@ -31,10 +31,12 @@ __lazy_modules__ = (
     "installer.sources",
     "installer.utils",
     "json",
+    "nab_index.cache",
     "nab_index.client",
     "nab_index.local_index",
     "nab_index.urllib3_async_transport",
     "nab_project._build.errors",
+    "nab_project._resolve.cache",
     "nab_project.download",
     "nab_project.lockfile",
     "nab_project.toml_writer",
@@ -88,6 +90,7 @@ from packaging.utils import (
 )
 from packaging.version import Version
 
+from nab_index.cache import BuildWheelCache
 from nab_index.client import extract_sdist_archive
 from nab_index.local_index import UnreadableLocalIndexError, read_wheel_metadata
 from nab_index.urllib3_async_transport import Urllib3AsyncTransport
@@ -111,6 +114,7 @@ from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 
 from .. import toml_writer
 from .._compat import override
+from .._resolve.cache import current_cache
 from ..download import DownloadError, download_lock
 from ..inputs import ResolveInputs
 from ..lockfile import IndexPin, strip_userinfo
@@ -389,6 +393,9 @@ class NabBuildEnv:
         chain: BuildChain = (),
     ) -> None:
         """Capture inputs; the venv and inner resolve happen in __enter__."""
+        scope = current_cache.get()
+        self._cache_dir = scope.directory if scope is not None else None
+
         self._requires = list(requires)
         self._config = config
         self._offline = offline
@@ -626,6 +633,7 @@ class NabBuildEnv:
                     transport,
                     targets=(ResolveTarget.for_host(),),
                     inputs=inputs,
+                    cache_dir=self._cache_dir,
                 )
                 result.raise_for_failure()
         except (
@@ -645,9 +653,15 @@ class NabBuildEnv:
         """Download and build one tentative solution without installing any of it."""
         lock_input, to_build = self._plan_install(lock_input)
 
+        wheel_cache = (
+            BuildWheelCache(self._cache_dir) if self._cache_dir is not None else None
+        )
         try:
             download_result = download_lock(
-                lock_input, self._transport_factory(), wheel_dir
+                lock_input,
+                self._transport_factory(),
+                wheel_dir,
+                build_wheel_cache=wheel_cache,
             )
         except DownloadError as exc:
             msg = f"build env download failed: {exc}"

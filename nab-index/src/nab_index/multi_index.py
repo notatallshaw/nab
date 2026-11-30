@@ -22,6 +22,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "asyncio",
     "nab_index.cache",
+    "nab_index.cached_client",
     "nab_provider.records",
     "packaging.utils",
     "threading",
@@ -29,13 +30,14 @@ __lazy_modules__ = (
 
 import asyncio
 import threading
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, overload
 
 from packaging.utils import canonicalize_name as _normalise_name
 
 from nab_provider.records import IndexConfig
 
 from .cache import OfflineError
+from .cached_client import CachedAsyncSimpleClient
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -45,6 +47,7 @@ if TYPE_CHECKING:
 
     from .client import SdistFile, WheelFile
     from .lazy_wheel import RangeMetadataResult
+    from .prepared_listing import PreparedListing, PreparedListingCache
 
 __all__ = [
     "IndexClient",
@@ -212,30 +215,42 @@ class MultiIndexClient:
         """
         return self._override_map.get(_normalise_name(package))
 
-    async def get_files(self, package: str) -> list[WheelFile | SdistFile]:
-        """Return the chosen index's listing for ``package``.
+    @overload
+    async def get_files(
+        self, package: str, *, file_filters: None = None
+    ) -> list[WheelFile | SdistFile]: ...
 
-        See module docstring for routing.  The chosen index name is
-        cached so subsequent metadata / sdist calls hit the same
-        client.  Raises :class:`~nab_index.cache.OfflineError` when no
-        index served a listing and at least one was skipped offline.
+    @overload
+    async def get_files(
+        self, package: str, *, file_filters: Mapping[str, PreparedListingCache]
+    ) -> list[WheelFile | SdistFile] | PreparedListing: ...
+
+    async def get_files(
+        self,
+        package: str,
+        *,
+        file_filters: Mapping[str, PreparedListingCache] | None = None,
+    ) -> list[WheelFile | SdistFile] | PreparedListing:
+        """Return the chosen index's listing and record its route for later fetches.
+
+        A remote index can use its own saved file filters. Routing still uses
+        the presence of files on the original page, before target filtering.
+        If every index misses and one was unavailable offline, its error propagates.
         """
         override = self.pinned_index(package)
         if override is not None:
-            client = self._clients[override]
-            files = await client.get_files(package)
+            files = await self._read_index_files(override, package, file_filters)
             self._record_route(package, override)
             return files
 
         cached = self._cached_route_name(package)
         if cached is not None:
-            return await self._clients[cached].get_files(package)
+            return await self._read_index_files(cached, package, file_filters)
 
         skipped_offline: OfflineError | None = None
         for index_name in self._order:
-            client = self._clients[index_name]
             try:
-                files = await client.get_files(package)
+                files = await self._read_index_files(index_name, package, file_filters)
             except OfflineError as exc:
                 skipped_offline = exc
                 continue
@@ -249,6 +264,19 @@ class MultiIndexClient:
 
         # No index served the package. A later lookup must check them all again.
         return []
+
+    async def _read_index_files(
+        self,
+        index_name: str,
+        package: str,
+        file_filters: Mapping[str, PreparedListingCache] | None,
+    ) -> list[WheelFile | SdistFile] | PreparedListing:
+        client = self._clients[index_name]
+        filters = file_filters.get(index_name) if file_filters is not None else None
+        if filters is not None and isinstance(client, CachedAsyncSimpleClient):
+            return await client.get_files(package, file_filters=filters)
+
+        return await client.get_files(package)
 
     def served_unreadable_only(self, package: str) -> bool:
         """Whether an index listed the package only in unreadable formats.

@@ -50,6 +50,17 @@ def test_cycle_and_unused_hints_preserve_reachable_pins() -> None:
         resolver.try_resolve_preferred({"a": Range.full()}, {"a": 1})
 
 
+def test_new_dependency_uses_the_providers_constrained_choice() -> None:
+    provider = GraphProvider(
+        {"a": {1: {"b": Range.full()}}, "b": {1: {}, 2: {}, 3: {}}}
+    )
+    result = Resolver(provider).try_resolve_preferred(
+        {"a": Range.full()}, {"a": 1}, {"b": Range.less_than(3)}, allow_new=True
+    )
+
+    assert result == {"a": 1, "b": 2}
+
+
 @pytest.mark.parametrize("hint", [{}, {"a": 1}])
 def test_missing_or_unpreferred_choice_refuses_without_notifications(
     hint: dict[str, int],

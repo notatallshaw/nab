@@ -26,7 +26,7 @@ from packaging.markers import (
 
 from nab_markersets.conversions import MarkerSetCache
 from nab_markersets.errors import IntractableMarkerSet
-from nab_markersets.markersets import MarkerSet, variable_names
+from nab_markersets.markersets import MarkerSet, intersect_markers, variable_names
 
 from .conflict_kind import EMPTY_MEMBERSHIP_SETS
 from .environment import (
@@ -45,6 +45,7 @@ __all__ = [
     "UnevaluableMarkerError",
     "dependency_marker_holds",
     "evaluate_prepared",
+    "intersect_markers",
     "intractable_as_error",
     "marker_set",
     "marker_uses_extra",

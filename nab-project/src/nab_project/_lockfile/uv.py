@@ -7,11 +7,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlencode, urlsplit
 
+from packaging.markers import Marker
 from packaging.utils import canonicalize_name
 
 from nab_index.file_urls import is_file_url, parse_file_url
-from nab_markersets.markersets import MarkerSet
-from nab_provider.marker_holds import intractable_as_error
+from nab_markersets.markersets import intersect_markers, union_markers
 from nab_provider.requirements_file import (
     expand_extra_requirements,
     iter_group_requirements,
@@ -175,6 +175,11 @@ def _requests(
     by_parent = target.dependency_requirements
     declarations = by_parent.get(parent) if by_parent is not None else None
 
+    # The package graph omits self edges. A request such as pkg[all] can
+    # activate pkg[test], including dependencies reachable only through test.
+    for record in target.self_extra_requirements.get(parent, ()):
+        yield parent, record.dependency_extras, record.required_for_parent_extras
+
     for child in target.dependencies.get(parent, ()):
         records = declarations.get(child, ()) if declarations is not None else ()
         if not records:
@@ -190,7 +195,7 @@ class _PackageGraph:
         self, lock: LockInput, directory: Path, project: str, excluded: frozenset[str]
     ) -> None:
         self.excluded = excluded
-        self.regions: dict[frozenset[str], str | None] = {}
+        self.regions: dict[frozenset[str], Marker | None] = {}
         self.lock = lock
         self.project = project
 
@@ -213,7 +218,7 @@ class _PackageGraph:
                 self.by_target[label, package.name] = i
 
     def reference(
-        self, index: int, extras: tuple[str, ...], marker: str | None
+        self, index: int, extras: tuple[str, ...], marker: Marker | None
     ) -> dict[str, Any]:
         """Qualify references only when the name identifies more than one row."""
         row = self.rows[index]
@@ -224,10 +229,10 @@ class _PackageGraph:
         if extras:
             ref["extra"] = list(extras)
         if marker is not None:
-            ref["marker"] = marker
+            ref["marker"] = str(marker)
         return ref
 
-    def target_marker(self, label: str) -> str:
+    def target_marker(self, label: str) -> Marker:
         """Include the uv conflict member when two forks share a platform."""
         target = self.lock.targets[label].target
         declarations = self.lock.target_environments
@@ -236,13 +241,15 @@ class _PackageGraph:
         else:
             text = target.environment_marker_string
 
+        marker = Marker(text)
+
         # uv encodes a selected conflict member in the extra marker variable.
         for kind, member in target.selection:
             token = f"{kind}-{len(self.project)}-{self.project}-{member}"
-            text = f'({text}) and extra == "{token}"'
-        return text
+            marker = intersect_markers(marker, Marker(f'extra == "{token}"'))
+        return marker
 
-    def environment(self, labels: set[str], all_labels: set[str]) -> str | None:
+    def environment(self, labels: set[str], all_labels: set[str]) -> Marker | None:
         """Choose the resolved environments in which an edge is traversable."""
         if labels == all_labels:
             return None
@@ -251,11 +258,9 @@ class _PackageGraph:
         if key in self.regions:
             return self.regions[key]
 
-        regions = MarkerSet.empty()
-        for label in sorted(labels):
-            regions |= MarkerSet.from_marker(self.target_marker(label))
-
-        marker = regions.to_marker_string()
+        # Each label already has an exact PEP 508 marker. Joining those
+        # markers preserves the edge without enumerating unrelated environments.
+        marker = union_markers(self.target_marker(label) for label in labels)
         self.regions[key] = marker
         return marker
 
@@ -333,25 +338,21 @@ class _PackageGraph:
         return choices
 
     def root_edges(self, requirements: Sequence[Requirement]) -> list[dict[str, Any]]:
-        edges: dict[tuple[int, tuple[str, ...], str | None], dict[str, Any]] = {}
+        guards: dict[tuple[int, tuple[str, ...]], set[Marker | None]] = defaultdict(set)
         all_labels = set(self.lock.targets)
-
         for requirement in requirements:
-            for (index, requested), labels in self._root_choices(requirement).items():
+            for key, labels in self._root_choices(requirement).items():
                 guard = self.environment(labels, all_labels)
                 if requirement.marker:
-                    marker = MarkerSet.from_marker(requirement.marker)
-                    if guard is not None:
-                        marker &= MarkerSet.from_marker(guard)
-                    if marker.is_empty():
-                        continue
+                    guard = intersect_markers(guard, requirement.marker)
+                guards[key].add(guard)
 
-                    guard = marker.to_marker_string()
-
-                key = (index, requested, guard)
-                if key not in edges:
-                    edges[key] = self.reference(*key)
-        return list(edges.values())
+        # Several workspace paths can lead to the same installed dependency.
+        # uv needs a single edge even if it simplifies two guards to the same marker.
+        return [
+            self.reference(i, extras, union_markers(markers))
+            for (i, extras), markers in guards.items()
+        ]
 
 
 def _group_inputs(
@@ -413,10 +414,8 @@ def _project_root(
         root.setdefault("optional-dependencies", {})[extra] = graph.root_edges(reqs)
         for req in reqs:
             value = _requirement(req)
-            marker = MarkerSet.from_marker(f'extra == "{extra}"')
-            if req.marker:
-                marker &= MarkerSet.from_marker(req.marker)
-            declarations.append({**value, "marker": marker.to_marker_string()})
+            marker = intersect_markers(req.marker, Marker(f'extra == "{extra}"'))
+            declarations.append({**value, "marker": str(marker)})
 
     if declarations:
         metadata["requires-dist"] = declarations
@@ -474,29 +473,28 @@ def write_uv_lock(
     if conflicts:
         result["conflicts"] = conflicts
 
-    with intractable_as_error():
-        retained: list[dict[str, Any]] = []
-        for package, row in zip(graph.packages, graph.rows, strict=True):
-            if package.name in excluded_workspace:
-                continue
+    retained: list[dict[str, Any]] = []
+    for package, row in zip(graph.packages, graph.rows, strict=True):
+        if package.name in excluded_workspace:
+            continue
 
-            retained.append(row)
-            graph.attach_edges(package, row)
-            if len(graph.by_name[package.name]) > 1:
-                row["resolution-markers"] = sorted(
-                    {graph.target_marker(label) for label in package.labels}
-                )
+        retained.append(row)
+        graph.attach_edges(package, row)
+        if len(graph.by_name[package.name]) > 1:
+            row["resolution-markers"] = sorted(
+                {str(graph.target_marker(label)) for label in package.labels}
+            )
 
-        # A script has manifest requirements instead of a root distribution.
-        main = (
-            build_system_requires(document, project_dir / "pyproject.toml")
-            if build_requirements
-            else project_dependencies(document)
-        )
-        if script:
-            result["manifest"] = {"requirements": [_requirement(req) for req in main]}
-        else:
-            retained.append(_project_root(graph, document, main))
+    # A script has manifest requirements instead of a root distribution.
+    main = (
+        build_system_requires(document, project_dir / "pyproject.toml")
+        if build_requirements
+        else project_dependencies(document)
+    )
+    if script:
+        result["manifest"] = {"requirements": [_requirement(req) for req in main]}
+    else:
+        retained.append(_project_root(graph, document, main))
 
     result["package"] = sorted(retained, key=lambda row: (row["name"], row["version"]))
     return write_native_document(

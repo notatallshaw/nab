@@ -498,8 +498,11 @@ class FakeFetchPort:
         version: str,
         url: str,
         sdist_hashes: tuple[tuple[str, str], ...],
+        *,
+        cache_built_metadata: bool = False,
     ) -> WheelMetadata:
-        """Build the sdist through the host's handler."""
+        """Build the sdist through the host's handler without a disk cache."""
+        del cache_built_metadata
         return self._handle(
             "build_sdist_metadata",
             (package, version, url, sdist_hashes),

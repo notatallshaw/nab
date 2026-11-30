@@ -253,12 +253,21 @@ def test_local_metadata_is_read_fresh_and_credentials_are_removed(
     ]
 
 
-def test_metadata_policy_changes_the_selection_fingerprint(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "inputs",
+    [
+        ResolveInputs(metadata_policy=MetadataPolicy.PREFER_WHEEL),
+        ResolveInputs(cache_built_metadata=True),
+    ],
+    ids=["metadata-policy", "cache-built-metadata"],
+)
+def test_policy_changes_the_selection_fingerprint(
+    tmp_path: Path, inputs: ResolveInputs
+) -> None:
     path = _project(tmp_path)
     first = snapshot_inputs(path, ResolveInputs(), _targets())
-    second = snapshot_inputs(
-        path, ResolveInputs(metadata_policy=MetadataPolicy.PREFER_WHEEL), _targets()
-    )
+    second = snapshot_inputs(path, inputs, _targets())
+
     assert selection_inputs_digest(first) != selection_inputs_digest(second)
 
 

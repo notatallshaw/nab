@@ -639,6 +639,7 @@ class TargetLock(HashableRecord):
         "base_dependencies",
         "package_gates",
         "dependency_requirements",
+        "self_extra_requirements",
     )
 
     __match_args__ = (
@@ -655,6 +656,7 @@ class TargetLock(HashableRecord):
     base_dependencies: Final[Mapping[str, tuple[str, ...]]]
     package_gates: Final[Mapping[str, tuple[tuple[str, str], ...]]]
 
+    self_extra_requirements: Final[Mapping[str, tuple[DependencyDeclaration, ...]]]
     dependency_requirements: Final[
         Mapping[str, Mapping[str, tuple[DependencyDeclaration, ...]]] | None
     ]
@@ -672,6 +674,8 @@ class TargetLock(HashableRecord):
             str, Mapping[str, tuple[DependencyDeclaration, ...]]
         ]
         | None = None,
+        self_extra_requirements: Mapping[str, tuple[DependencyDeclaration, ...]]
+        | FactoryDefault = FACTORY,
     ) -> None:
         """Retain a target's pins and normalize its package conditions."""
         self.target = target
@@ -680,6 +684,7 @@ class TargetLock(HashableRecord):
         self.base_dependencies = factory_value(base_dependencies, dict)
         self.package_gates = factory_value(package_gates, dict)
         self.dependency_requirements = dependency_requirements
+        self.self_extra_requirements = factory_value(self_extra_requirements, dict)
 
 
 class LockInput(Record):
@@ -843,6 +848,11 @@ def drop_workspace_pins(lock_input: LockInput, exclude: frozenset[str]) -> LockI
                 name: kept
                 for name, deps in lock.dependencies.items()
                 if keep(name) and (kept := tuple(dep for dep in deps if keep(dep)))
+            },
+            self_extra_requirements={
+                name: records
+                for name, records in lock.self_extra_requirements.items()
+                if keep(name)
             },
             dependency_requirements=(
                 None

@@ -77,6 +77,7 @@ _CLI_FLAG_CASES: tuple[tuple[str, str, str], ...] = (
     ("metadata-policy", "prefer-wheel", "prefer-wheel"),
     ("assume-universal-deps", "True", "true"),
     ("assume-consistent-metadata", "True", "true"),
+    ("cache-built-metadata", "True", "true"),
     ("allow-zip-sdists", "True", "true"),
     ("build-policy", "never", "never"),
     ("build-requires-depth", "3", "3"),
@@ -116,6 +117,7 @@ _DOWNLOAD_PROJECT_ARGV: tuple[tuple[str, str], ...] = (
     ("--project-metadata-policy", "prefer-wheel"),
     ("--project-assume-universal-deps", "True"),
     ("--project-assume-consistent-metadata", "True"),
+    ("--project-cache-built-metadata", "True"),
     ("--project-allow-zip-sdists", "True"),
     ("--project-build-policy", "never"),
     ("--project-build-requires-depth", "3"),
@@ -587,6 +589,20 @@ class TestConfigRefusalSeverity:
         assert "NAB_OFLINE" in listed
         assert "NAB_RESOLUTION" in named
         assert "NAB_OFLINE" not in unnamed
+
+
+def test_explain_source_shows_build_metadata_reuse(hermetic_roots: Path) -> None:
+    path = hermetic_roots / "pyproject.toml"
+    _write(
+        path,
+        '[[tool.nab.vcs-sources]]\nname="pkg"\nurl="git+https://example.com/pkg.git@main"\n'
+        "cache-built-metadata=true\n",
+    )
+
+    output = _run_config(["explain", "vcs-sources", "--path", str(path)])
+    assert (
+        "pkg@git+https://example.com/pkg.git@main cache-built-metadata=true" in output
+    )
 
 
 _STRUCTURED_PROJECT_TABLES = frozenset(
@@ -1339,6 +1355,24 @@ class TestProjectCliOverrides:
         assert inputs.build_policy is BuildPolicy.BUILD_LOCAL
         assert inputs.trust_unverified_sdist_deps is False
 
+    @pytest.mark.parametrize(
+        ("flag", "enabled"),
+        [
+            ("--project-cache-built-metadata", True),
+            ("--no-project-cache-built-metadata", False),
+        ],
+    )
+    def test_cache_built_metadata_flag_reaches_lock(
+        self, hermetic_roots: Path, flag: str, enabled: bool
+    ) -> None:
+        proj = _project(
+            hermetic_roots, f"cache-built-metadata = {str(not enabled).lower()}\n"
+        )
+
+        inputs = self._lock_inputs(proj, hermetic_roots / "pylock.toml", [flag])
+
+        assert inputs.cache_built_metadata is enabled
+
     def test_project_dist_policy_override_replaces_trust(
         self, hermetic_roots: Path
     ) -> None:
@@ -1662,6 +1696,7 @@ class TestDownloadCliOverrides:
         assert inputs.dist_policy is DistPolicy.SDIST_ONLY
         assert inputs.build_policy is BuildPolicy.NEVER
         assert inputs.allow_zip_sdists is True
+        assert inputs.cache_built_metadata is True
         assert inputs.build_requires_depth == 3
         assert inputs.assume_universal_deps is True
 

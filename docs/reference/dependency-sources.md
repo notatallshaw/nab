@@ -36,7 +36,19 @@ workspace members instead default to editable; see [Lock a workspace](../how-to/
 Reading static metadata from a local pyproject.toml works at every `build-policy` level. If that
 metadata is missing or dynamic, nab can invoke the checkout's backend only with
 `build-policy = "build-local"` or `"build-remote"`. See [Build policy](build-policy.md) for the
-metadata requirements.
+metadata requirements. Targets that permit a build of the same local checkout share its backend
+metadata for one resolve. Running the resolver again picks up changes to the checkout or its build
+environment by default.
+
+Set `cache-built-metadata = true` on a local source to reuse its dynamic metadata across online
+locks. Nab checks build permission and fingerprints the files below `path`, including ignored files
+and Git data stored there. Symlinks contribute their link text. If the backend reads files outside
+`path`, depends on file timestamps, or uses a different build environment, clear the result with
+`nab cache clear build-metadata`.
+
+Keep the cache outside `path`. For a monorepo, declare the checkout root as `path` and the package
+as `subdirectory`. Nab falls back to a build when it cannot fingerprint the tree or when the Git
+directory belongs to a linked worktree outside the tree.
 
 ## Pinned VCS sources
 
@@ -76,3 +88,18 @@ selects a package below the archive root. Static metadata works at every policy,
 The URL's own scheme applies: `file://` reads from disk and every other archive uses HTTP. The
 extracted tree is cached with its verified hashes and can be reused offline. A new hash triggers
 another download.
+
+For a standard source distribution, nab can read the package name, version, Python requirement,
+dependencies and extras from its top-level `PKG-INFO` when Core Metadata 2.2 or later marks none of
+those fields dynamic. This works with `build-policy = "never"`. A selected subdirectory uses its own
+project metadata.
+
+## Repeatable source builds
+
+Add `cache-built-metadata = true` to a VCS or archive source entry to reuse its generated metadata
+across locks. The default is `false`. Nab checks the resolved commit or archive hashes and the
+selected subdirectory before reuse. Dynamic metadata still requires `build-policy = "build-remote"`.
+
+Use this option when the backend produces the same package metadata on the same host Python. If a
+build requirement, environment variable or external file changes that result, run
+`nab cache clear build-metadata` before resolving again.

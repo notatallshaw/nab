@@ -224,6 +224,11 @@ marker, but `witness()` returning `None` does not prove emptiness.
 
 ## The supported API
 
+To emit a PEP 508 condition from markers you already have, use `union_markers` for alternatives and
+`intersect_markers(marker, *conditions)` to add conditions to an optional marker. An absent marker
+represents an unconditional alternative. These operations preserve the expression and need no search
+over possible environments.
+
 `factor_membership_marker` shortens a single set variable's disjunction of conjunctions without
 enumerating its truth table. It verifies the serialized clauses independently and returns the
 original text for other shapes or bounded refusals. Use `MarkerSet.simplify` for environment-aware
@@ -235,7 +240,9 @@ renamed or relocated in any release.
 ```text
 nab_markersets.conversions  MarkerSetCache, PreparedMarkerSets
 nab_markersets.errors       IntractableMarkerSet, UnserializableMarkerSet
-nab_markersets.markersets   DecisionStore, MarkerSet, factor_membership_marker, variable_names
+nab_markersets.marker_syntax  extra_equality_name, requires_named_extra
+nab_markersets.markersets   DecisionStore, MarkerSet, factor_membership_marker,
+                            intersect_markers, union_markers, variable_names
 ```
 
 The package root binds no names, so importing `nab_markersets` pulls in no submodules.

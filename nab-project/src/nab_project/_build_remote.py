@@ -11,26 +11,37 @@ Reached only through
 from __future__ import annotations
 
 __lazy_modules__ = (
+    "functools",
     "nab_index.client",
+    "nab_project._build.cache",
     "nab_provider.errors",
+    "nab_provider.records",
     "nab_provider.store",
     "nab_resolver.diagnostics",
+    "packaging.version",
     "pathlib",
     "tempfile",
 )
 
 import tempfile
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from nab_index.client import extract_sdist_archive
+from packaging.version import Version
+
+from nab_index.client import extract_sdist_archive, verify_sdist_hash
 from nab_provider.errors import UnsupportedSdistError
+from nab_provider.records import select_artifact_hash
 from nab_provider.store import sdist_artifact_key
 from nab_resolver.diagnostics import error_message
+
+from ._build.cache import BuildMetadataEntry
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from nab_index.cache import OnDiskCache
     from nab_index.transport import AsyncHttpTransport
     from nab_provider.fetch_port import FetchPort
     from nab_provider.metadata import WheelMetadata
@@ -47,6 +58,7 @@ def build_remote_sdist(
     build_config: ResolveInputs | None,
     *,
     transport_factory: Callable[[], AsyncHttpTransport] | None = None,
+    metadata_cache: OnDiskCache | None = None,
 ) -> WheelMetadata:
     """Download the sdist at ``url``, extract it, and build it.
 
@@ -59,6 +71,21 @@ def build_remote_sdist(
     # path of a resolve that never invokes a backend.
     from . import build_backend
     from .build_backend import BuildBackendError
+
+    extract = build_backend.extract_metadata
+    archive_hash = select_artifact_hash(sdist_hashes)
+    if metadata_cache is not None and archive_hash is not None:
+        entry = BuildMetadataEntry(
+            metadata_cache,
+            package,
+            (url, version, archive_hash),
+            version=Version(version),
+        )
+        cached = entry.read()
+        if cached is not None:
+            return cached
+
+        extract = partial(build_backend.extract_metadata, on_metadata=entry.store)
 
     event = port.request_sdist_archive(package, version, url, sdist_hashes)
     event.wait()
@@ -75,6 +102,10 @@ def build_remote_sdist(
             f" fetch from {url} failed"
         )
         raise UnsupportedSdistError(msg)
+
+    if metadata_cache is not None and archive_hash is not None:
+        # A coordinator can already hold archive bytes for this URL.
+        verify_sdist_hash(data, archive_hash)
 
     try:
         scratch = tempfile.TemporaryDirectory(
@@ -95,7 +126,7 @@ def build_remote_sdist(
             raise UnsupportedSdistError(msg) from exc
 
         try:
-            return build_backend.extract_metadata(
+            return extract(
                 source_dir,
                 config=build_config,
                 transport_factory=transport_factory,

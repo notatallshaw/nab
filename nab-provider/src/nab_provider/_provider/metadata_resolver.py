@@ -9,6 +9,7 @@ each ``Requires-Dist`` entry into base deps vs per-extra deps.
 from __future__ import annotations
 
 __lazy_modules__ = (
+    "nab_markersets.marker_syntax",
     "nab_provider.environment",
     "nab_provider.errors",
     "nab_provider.extra_keys",
@@ -36,6 +37,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
+from nab_markersets.marker_syntax import extra_equality_name
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from .._compat import override
@@ -222,7 +224,10 @@ def resolve_metadata(
     text, from_sdist = _resident_metadata(
         provider, normalized, version, dist, metadata_url
     )
+    prefetched_url = provider.prefetched_range_urls.pop((normalized, version), None)
     if text is not None:
+        if prefetched_url is not None and prefetched_url == metadata_url:
+            _record_range_outcome(provider, normalized, str(version), prefetched_url)
         return (text, from_sdist)
 
     if dist is None:
@@ -240,7 +245,7 @@ def resolve_metadata(
     # cannot serve is re-raised and fails the resolve, like an unserveable
     # sidecar, while a plain miss (including a host without usable ranges)
     # leaves ``metadata_text`` None and the ladder steps to the sdist rung.
-    if metadata_text is None and _is_bare_remote_wheel(dist):
+    if metadata_text is None and is_bare_remote_wheel(dist):
         metadata_text, from_sdist = _read_range_metadata(
             provider, normalized, ver_str, dist.url, dist.hashes
         )
@@ -391,7 +396,7 @@ def _read_direct_wheel_metadata(
     return text, from_sdist, None
 
 
-def _is_bare_remote_wheel(dist: DistFile | None) -> TypeGuard[WheelFile]:
+def is_bare_remote_wheel(dist: DistFile | None) -> TypeGuard[WheelFile]:
     """Whether ``dist`` is a sidecar-less remote wheel eligible for rung 4.
 
     A bare wheel has no PEP 658 sidecar (``metadata_url`` is ``None``) and no
@@ -999,7 +1004,7 @@ def _read_assumed_wheel(
     text, _, error = _read_direct_wheel_metadata(provider, wheel, package, version)
     if error is not None:
         raise error
-    if text is None and _is_bare_remote_wheel(wheel):
+    if text is None and is_bare_remote_wheel(wheel):
         text, _ = _read_range_metadata(
             provider, package, version, wheel.url, wheel.hashes
         )
@@ -1144,8 +1149,12 @@ def _requirement_gating(provider: Provider, req: Requirement) -> Gating:
     marker_id = id(marker)
     applies_to_base = provider.marker_base_cache.get(marker_id)
     if applies_to_base is None:
-        # Record each marker once for the lock's environments declaration.
-        provider.consulted_markers.add(marker)
+        # A patch constraint that requires an extra cannot affect the base.
+        # Record it when this release's optional dependencies are requested.
+        if provider.target is None or not provider.target.patch_marker_requires_extra(
+            marker
+        ):
+            provider.consulted_markers.add(marker)
         applies_to_base = evaluate_prepared(marker, provider.prepared_environment)
         provider.marker_base_cache[marker_id] = applies_to_base
     if applies_to_base:
@@ -1192,6 +1201,12 @@ def _marker_matched_extras(
     canonicalization ``prepare_environment`` does, so ``provided_extras`` must
     already be canonical.
     """
+    if (
+        provider.target is not None
+        and (extra := extra_equality_name(marker)) is not None
+    ):
+        return {extra} if extra in provided_extras else set()
+
     per_marker = provider.marker_extra_cache.get(marker_id)
     if per_marker is None:
         per_marker = {}
@@ -1401,8 +1416,8 @@ def cache_deps_from_metadata(
     ``metadata`` may have been parsed from METADATA text, declared by a
     materialised source, or built from a complete ``dependencies`` override.
 
-    Every marker is evaluated against the base environment here, so
-    ``consulted_markers`` sees them all.  Splitting the extra-gated
+    Every marker is evaluated against the base environment here. Patch
+    boundaries that require an extra are recorded on demand. Splitting the optional
     requirements across the extras that select them is left to
     :class:`ExtraDepsMap`.  Direct-URL requirements are the exception: whether
     one is refused now or deferred depends on which extras name it.
@@ -1444,6 +1459,8 @@ def _handle_url_dep(
     extras, record which extras select it so the URL is refused only when
     one of those extras is requested.
     """
+    if req.marker is not None:
+        provider.consulted_markers.add(req.marker)
     req_extras = classify_requirement(provider, req, provided_extras)
     if req_extras is None:
         return
@@ -1507,11 +1524,9 @@ def _build_extra_deps(
 ) -> dict[str, dict[str, VersionRange]]:
     """Split a parsed release's extra-gated requirements by the extras selecting them.
 
-    Re-reads the metadata :func:`cache_deps_from_metadata` cached.  Every
-    marker on it was evaluated there, so ``marker_base_cache`` answers
-    :func:`_requirement_gating` and nothing new reaches ``consulted_markers``.
-    Direct-URL requirements stay out: :func:`_handle_url_dep` settled them at
-    parse time.
+    Reuse the cached base marker results and record any patch boundaries
+    deferred until an extra is requested. :func:`_handle_url_dep` already
+    checked direct URL requirements when it read the metadata.
     """
     metadata = provider.metadata_cache[cache_key]
     provided_extras: set[str] = {canonicalize_name(e) for e in metadata.provides_extra}
@@ -1523,6 +1538,8 @@ def _build_extra_deps(
         marker = req.marker
         if req.url is not None or marker is None:
             continue
+
+        provider.consulted_markers.add(marker)
         if _requirement_gating(provider, req) != "extra":
             continue
 
@@ -1612,8 +1629,8 @@ def check_sibling_metadata_divergence(
     versions: Sequence[tuple[Version, DistFile]],
     package: str,
     version: Version,
-) -> None:
-    """Crash when a resident tie sibling's target deps diverge from the pick's.
+) -> bool:
+    """Return whether resident tie siblings were compared, raising on divergence.
 
     nab reads one version's dependencies from the wheel the target's tags rank
     most preferred and treats it as authoritative.  Two wheels the target's own
@@ -1634,18 +1651,18 @@ def check_sibling_metadata_divergence(
     indexed = version_dists(provider, normalized, versions)
     pick = indexed.picked.get(version)
     if not isinstance(pick, WheelFile):
-        return
+        return False
 
     ver_str = str(version)
     index = provider.coordinator.index
 
     pick_text = _resident_wheel_text(index, normalized, ver_str, pick)
     if pick_text is None:
-        return
+        return False
 
     wheels = _tie_candidate_wheels(provider, indexed, version, tags)
     if len(wheels) <= 1:
-        return
+        return False
 
     pick_key = None if tags is None else tags.wheel_rank(pick.filename)
     sig_key = (normalized, version)
@@ -1672,6 +1689,8 @@ def check_sibling_metadata_divergence(
             f" per-package dependencies override to resolve this version."
         )
         raise SiblingMetadataDivergenceError(msg)
+
+    return pick_sig is not None
 
 
 def _tie_candidate_wheels(
@@ -1775,7 +1794,7 @@ def _resident_wheel_text(
     own URL (rung 4), else its sidecar URL.  A local wheel keeps no text in the
     index and reads back None.  Sdist-origin text never stands in for a wheel.
     """
-    if _is_bare_remote_wheel(wheel):
+    if is_bare_remote_wheel(wheel):
         url = wheel.url
     elif wheel.metadata_url is not None:
         url = wheel.metadata_url

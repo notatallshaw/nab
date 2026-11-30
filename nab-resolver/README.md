@@ -37,7 +37,8 @@ Other module paths are internal and may change in any release.
 
 `try_resolve_preferred` checks a proposed assignment against the current provider's version choices,
 dependencies and emitted incompatibilities. It returns the reachable pins on success, or `None` when
-ordinary resolution is needed.
+ordinary resolution is needed. Pass `allow_new=True` to let the provider choose versions for
+packages absent from the proposed assignment.
 
 Requirements or constraints can force a different version from the preference. If the preferred
 version remains in range but the provider chooses another, the trial refuses and leaves the choice

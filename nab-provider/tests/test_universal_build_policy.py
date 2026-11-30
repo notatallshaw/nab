@@ -114,6 +114,24 @@ def test_assertion_conflicts_remain_errors_when_builds_are_requested() -> None:
         provider.effective_build_policy("pkg", _V1, "private")
 
 
+def test_conflicting_build_cache_overrides_stop_the_build() -> None:
+    port = _build_port()
+    port.index.store_listing_index("pkg", "private")
+    provider = Provider(
+        port,
+        _TARGET,
+        build_policy=BuildPolicy.BUILD_REMOTE,
+        assume_universal_deps=True,
+        package_overrides=(pkg_override("pkg<2", cache_built_metadata=True),),
+        index_overrides={"private": IndexOverride(cache_built_metadata=False)},
+    )
+
+    with pytest.raises(OverrideConflictError, match="cache-built-metadata"):
+        provider.get_dependencies("pkg", _V1)
+
+    assert not port.calls_to("build_sdist_metadata")
+
+
 @pytest.mark.parametrize("global_assumption", [False, True])
 def test_source_builds_ignore_version_scoped_assertions(
     *, global_assumption: bool

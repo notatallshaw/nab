@@ -8,6 +8,8 @@ from __future__ import annotations
 __lazy_modules__ = (
     "hashlib",
     "nab_provider.metadata",
+    "nab_provider.records",
+    "nab_provider.tags",
     "packaging.utils",
 )
 
@@ -19,15 +21,24 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from packaging.utils import canonicalize_version
 
 from .metadata import metadata_header_block, metadata_without_description
+from .records import WheelFile
+from .tags import parse_wheel_tag_set
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Mapping, Sequence
+    from collections.abc import Callable, Generator, Mapping, Sequence
+
+    from packaging.version import Version
 
     from .metadata import WheelMetadata
-    from .records import RangeOutcome, SdistFile, WheelFile
+    from .records import RangeOutcome, SdistFile
+    from .tags import TagSet
 
 __all__ = [
+    "FileFilterCounts",
+    "FileFilterKey",
+    "FileFilterResult",
     "InMemoryIndex",
+    "ListingSnapshot",
     "WheelMetadataContext",
     "metadata_pending_key",
     "range_pending_key",
@@ -75,10 +86,148 @@ class WheelMetadataContext:
     __slots__ = ()
 
 
+class FileFilterCounts(NamedTuple):
+    """Work and rejections attributed to one distribution filter."""
+
+    distributions_seen: int
+    wheels_seen: int
+    sdists_seen: int
+    excluded_by_dist_policy: int
+    excluded_by_python: int
+    excluded_by_time: int
+    excluded_zip_sdists: int
+    excluded_by_wheel_tags: int
+    excluded_versions_no_compatible_wheel: int
+
+
+class FileFilterKey(NamedTuple):
+    """Inputs to the native file filter for a single raw index page."""
+
+    python_version: str
+    wheel_tags: str
+    dist_policy: str
+    metadata_policy: str
+    allow_zip: bool
+    release: str | None
+    uploaded_prior_to: str | None = None
+
+
+class FileFilterResult(NamedTuple):
+    """Ordered candidates and the counts the filter reported for them."""
+
+    files: tuple[tuple[Version, WheelFile | SdistFile], ...]
+    counters: FileFilterCounts
+    tag_exclusions: tuple[tuple[Version, int], ...]
+
+    def wheels_fit(self, tags: TagSet) -> bool:
+        """Check whether this target accepts every wheel in the view."""
+        for _, file in self.files:
+            if isinstance(file, WheelFile):
+                group = parse_wheel_tag_set(file.filename)
+                if group is None or not tags.accepts_tags(group):
+                    return False
+
+        return True
+
+
+class ListingSnapshot:
+    """One immutable page whose complete file records can be decoded on demand."""
+
+    def __init__(
+        self,
+        load: Callable[[], list[WheelFile | SdistFile]],
+        *,
+        withdrawn_versions: frozenset[str] = frozenset(),
+        filters: dict[FileFilterKey, FileFilterResult] | None = None,
+    ) -> None:
+        """Bind the decoder to this page's bytes before publishing it."""
+        self._source: (
+            Callable[[], list[WheelFile | SdistFile]] | list[WheelFile | SdistFile]
+        ) = load
+        self._lock = threading.Lock()
+        self.withdrawn_versions = withdrawn_versions
+        self._filters: dict[FileFilterKey, FileFilterResult] = (
+            {} if filters is None else filters
+        )
+        self._used: dict[FileFilterKey, FileFilterResult] = {}
+        self.changed = False
+
+    def remember(self, key: FileFilterKey, result: FileFilterResult) -> None:
+        """Keep the completed filter with the page it describes."""
+        with self._lock:
+            self._used[key] = self._filters[key] = result
+            self.changed = True
+
+    def lookup(
+        self, key: FileFilterKey, *, tags: TagSet | None = None
+    ) -> FileFilterResult | None:
+        """Find a saved view with the same file admission and diagnostic counts."""
+        with self._lock:
+            if tags is not None and key not in self._filters:
+                for other, view in self._filters.items():
+                    retargeted = other._replace(wheel_tags=tags.cache_key)
+                    if view.tag_exclusions or retargeted != key:
+                        continue
+
+                    # Every such view contains the same complete pre-tag candidates.
+                    if view.wheels_fit(tags):
+                        key = other
+                    break
+
+            saved = self._filters.get(key)
+            if saved is not None:
+                self._used[key] = saved
+            return saved
+
+    def used_filters(self) -> dict[FileFilterKey, FileFilterResult]:
+        """Return the filters this operation used."""
+        with self._lock:
+            return self._used.copy()
+
+    def filters_for_storage(self) -> dict[FileFilterKey, FileFilterResult]:
+        """Keep the active filters and a bounded history for other targets."""
+        with self._lock:
+            if not isinstance(self._source, list):
+                return self._used.copy()
+
+            # Allow one source page's worth of extra rows. Each saved view
+            # has a header, its admitted files and its per-version rejections.
+            remaining = len(self._source)
+            policies = {
+                key._replace(python_version="", wheel_tags="") for key in self._used
+            }
+            older = {}
+            for key, view in reversed(self._filters.items()):
+                cost = 1 + len(view.files) + len(view.tag_exclusions)
+                if key in self._used or cost > remaining:
+                    continue
+                if key._replace(python_version="", wheel_tags="") in policies:
+                    older[key] = view
+                    remaining -= cost
+
+            # Write older scopes first so the next replacement prefers recent ones.
+            return dict(reversed(older.items())) | self._used
+
+    def complete(self) -> list[WheelFile | SdistFile]:
+        """Return one shared complete listing, including rejected artifacts."""
+        with self._lock:
+            source = self._source
+            if isinstance(source, list):
+                return source
+
+            files = source()
+            self._source = files
+            return files
+
+    def owns(self, files: Sequence[WheelFile | SdistFile] | ListingSnapshot) -> bool:
+        """Recognize the snapshot or its decoded file list without forcing a read."""
+        return files is self or files is self._source
+
+
 class _ListingResult(NamedTuple):
     """Files or a fetch error, with the diagnostics from that same lookup."""
 
-    files: list[WheelFile | SdistFile] | None = None
+    files: list[WheelFile | SdistFile] | ListingSnapshot | None = None
     error: BaseException | None = None
     offline_miss: bool = False
     unreadable_only: bool = False
@@ -170,13 +319,24 @@ class InMemoryIndex:
             pending.set()
 
     def get_listing(self, package: str) -> list[WheelFile | SdistFile] | None:
-        """Return the cached listing for ``package``, or ``None``."""
+        """Return the complete cached listing for ``package``, or ``None``."""
+        source = self._listings.get(package, _NO_LISTING).files
+        return source.complete() if isinstance(source, ListingSnapshot) else source
+
+    def listing_source(
+        self, package: str
+    ) -> list[WheelFile | SdistFile] | ListingSnapshot | None:
+        """Read the published page without demanding all of its file records."""
+        if type(self) is not InMemoryIndex:
+            # Hosts can supply or synchronize a listing in get_listing itself.
+            return self.get_listing(package)
+
         return self._listings.get(package, _NO_LISTING).files
 
     def store_listing(  # noqa: PLR0913 - independent diagnostics accompany one listing
         self,
         package: str,
-        data: Sequence[WheelFile | SdistFile],
+        data: Sequence[WheelFile | SdistFile] | ListingSnapshot,
         *,
         offline_miss: bool = False,
         unreadable_only: bool = False,
@@ -188,7 +348,7 @@ class InMemoryIndex:
     ) -> None:
         """Cache the listing for ``package`` and unblock any waiter.
 
-        ``data`` is a Sequence so callers can pass a ``list[WheelFile]``.
+        A snapshot supplies the original files and withdrawal records on demand.
 
         ``offline_miss`` marks an empty listing as an index skipped offline
         rather than one that served no files; ``unreadable_only`` marks it as
@@ -205,16 +365,20 @@ class InMemoryIndex:
         nothing in ``data`` records.  It replaces whatever a prior store left,
         so re-storing a listing without one clears it.
         """
-        materialised = list(data)
-        withdrawn = getattr(data, "withdrawn_versions", None)
-        if has_yanked_files is None:
-            withdrawn = {file.version for file in materialised if file.yanked}
-            has_yanked_files = bool(withdrawn)
-        if has_yanked_files or withdrawn:
-            # Ordinary listings do not need the withdrawal record classes.
-            from .yanking import YankedListing  # noqa: PLC0415
+        materialised: list[WheelFile | SdistFile] | ListingSnapshot
+        if isinstance(data, ListingSnapshot):
+            materialised = data
+        else:
+            materialised = list(data)
+            withdrawn = getattr(data, "withdrawn_versions", None)
+            if has_yanked_files is None:
+                withdrawn = {file.version for file in materialised if file.yanked}
+                has_yanked_files = bool(withdrawn)
+            if has_yanked_files or withdrawn:
+                # Ordinary listings do not need the withdrawal record classes.
+                from .yanking import YankedListing  # noqa: PLC0415
 
-            materialised = YankedListing(materialised, withdrawn_versions=withdrawn)
+                materialised = YankedListing(materialised, withdrawn_versions=withdrawn)
         result = _ListingResult(
             files=materialised,
             offline_miss=offline_miss,
@@ -363,11 +527,14 @@ class InMemoryIndex:
             return self._read_metadata(package, version, metadata_url)
 
     def consistent_metadata_context(
-        self, package: str, files: Sequence[WheelFile | SdistFile]
+        self, package: str, files: Sequence[WheelFile | SdistFile] | ListingSnapshot
     ) -> WheelMetadataContext | None:
         """Return the sharing token for this raw listing and its serving index."""
         with self._lock:
-            if self.get_listing(package) is not files:
+            source = self.listing_source(package)
+            if source is not files and not (
+                isinstance(source, ListingSnapshot) and source.owns(files)
+            ):
                 return None
 
             context = self._consistent_metadata_contexts.get(package)

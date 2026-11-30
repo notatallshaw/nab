@@ -20,6 +20,7 @@ report metadata for the target or for someone else.
 from __future__ import annotations
 
 __lazy_modules__ = (
+    "nab_markersets.marker_syntax",
     "nab_markersets.markersets",
     "nab_markersets.python_versions",
     "nab_provider.conflict_kind",
@@ -46,6 +47,7 @@ from packaging.specifiers import (
 )
 from packaging.version import InvalidVersion, Version
 
+from nab_markersets.marker_syntax import requires_named_extra
 from nab_markersets.markersets import variable_names
 from nab_markersets.python_versions import validate_python_version
 
@@ -1109,6 +1111,23 @@ class ResolveTarget(HashableRecord):
         if self.micro_clauses:
             return True
         return self.python_full_version == f"{self.python_version}.0"
+
+    def patch_marker_requires_extra(self, marker: Marker) -> bool:
+        """Whether this minor's patch boundary can wait for an optional dependency."""
+        text = str(marker)
+        return (
+            "extra" in text
+            and ("python_full_version" in text or "implementation_version" in text)
+            and self.is_minor_interval
+            and requires_named_extra(marker)
+        )
+
+    def file_filter_identity(self, tags: TagSet) -> tuple[str, str] | None:
+        """Identify native Python admission and wheel tag matching for a saved view."""
+        if type(self) is ResolveTarget and type(tags) is TagSet:
+            return self.python_version, tags.cache_key
+
+        return None
 
     def admits_requires_python(self, spec: SpecifierSet) -> bool:
         """Whether a candidate's ``Requires-Python`` admits this target.

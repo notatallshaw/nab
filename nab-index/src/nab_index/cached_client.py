@@ -19,6 +19,7 @@ __lazy_modules__ = (
     "nab_index.cache",
     "nab_index.lazy_wheel",
     "nab_index.parsed_listing",
+    "nab_index.prepared_listing",
     "nab_index.transport",
     "nab_provider.records",
     "nab_provider.store",
@@ -33,7 +34,7 @@ import re
 import threading
 import time
 from datetime import timezone
-from typing import TYPE_CHECKING, ParamSpec
+from typing import TYPE_CHECKING, ParamSpec, overload
 
 from packaging.utils import canonicalize_name
 
@@ -86,6 +87,7 @@ from .parsed_listing import (
 from .parsed_listing import (
     encode as _encode_parsed,
 )
+from .prepared_listing import PreparedListing, PreparedListingCache
 from .transport import IDENTITY_HEADERS, raise_unless_ok
 
 if TYPE_CHECKING:
@@ -418,6 +420,7 @@ class CachedAsyncSimpleClient(ListingReports):
         serialization: SimpleSerialization = SimpleSerialization.NEGOTIATE,
         min_fresh_seconds: int | None = None,
         parsed_stats: ParsedCacheStats | None = None,
+        on_range_read: Callable[[str, RangeOutcome | None], None] | None = None,
         sdist_archive_hold: SdistArchiveHold | None = None,
         owns_transport: bool = True,
     ) -> None:
@@ -443,6 +446,9 @@ class CachedAsyncSimpleClient(ListingReports):
         private sink is created when none is passed, so a stand-alone client
         still counts its own outcomes.
 
+        ``on_range_read`` receives the outcome of an actual wheel request, or
+        ``None`` if it failed. A disk cache hit does not call it.
+
         ``sdist_archive_hold`` is the run's :class:`SdistArchiveHold`; ``None``
         holds nothing, which is what a resolve that never builds a remote sdist
         wants.
@@ -457,6 +463,7 @@ class CachedAsyncSimpleClient(ListingReports):
         self._range_memo = (
             range_memo if range_memo is not None else RangeCapabilityMemo()
         )
+        self._on_range_read = on_range_read
         self._min_fresh_seconds = min_fresh_seconds
         self._parsed_stats = (
             parsed_stats if parsed_stats is not None else ParsedCacheStats()
@@ -494,12 +501,25 @@ class CachedAsyncSimpleClient(ListingReports):
         """Exit the async context manager and close the transport."""
         await self.aclose()
 
-    async def get_files(self, package: str) -> list[WheelFile | SdistFile]:
+    @overload
+    async def get_files(
+        self, package: str, *, file_filters: None = None
+    ) -> list[WheelFile | SdistFile]: ...
+
+    @overload
+    async def get_files(
+        self, package: str, *, file_filters: PreparedListingCache
+    ) -> list[WheelFile | SdistFile] | PreparedListing: ...
+
+    async def get_files(
+        self, package: str, *, file_filters: PreparedListingCache | None = None
+    ) -> list[WheelFile | SdistFile] | PreparedListing:
         """Return parsed Simple API file list for ``package``.
 
         A fresh, offline, or floor-covered positive entry serves its parsed blob.
         If that blob is absent, incompatible, or corrupt, the raw body rebuilds it.
-        A stale online entry is conditionally revalidated.
+        A stale online entry is conditionally revalidated. A caller supplying
+        file filters can reuse a prepared page while fresh or after a 304.
 
         A negative sentinel is checked only after a positive miss. It answers
         empty when fresh, offline, or covered by the read-time floor; otherwise
@@ -509,10 +529,17 @@ class CachedAsyncSimpleClient(ListingReports):
         :class:`OfflineError` offline. A cold offline cache also raises that
         error.
         """
-        listing = await self._read_listing(package)
-        return self._publish_listing(canonicalize_name(package), listing)
+        canonical = canonicalize_name(package)
+        listing = await self._read_listing(package, file_filters)
+        if isinstance(listing, PreparedListing):
+            self._diagnostics[canonical] = listing.diagnostics
+            return listing
 
-    async def _read_listing(self, package: str) -> ListingResult:
+        return self._publish_listing(canonical, listing)
+
+    async def _read_listing(
+        self, package: str, file_filters: PreparedListingCache | None
+    ) -> ListingResult | PreparedListing:
         """Read the records and their diagnostics from the same response."""
         policy = self._cache.get_simple_policy(package)
         corrupt_positive = False
@@ -523,9 +550,9 @@ class CachedAsyncSimpleClient(ListingReports):
                 or self._floor_keeps_fresh(policy, package, "listing")
             )
             if not serve_cached:
-                return await self._revalidate_simple(package, policy)
+                return await self._revalidate_simple(package, policy, file_filters)
 
-            hit = self._parsed_hit(package, policy)
+            hit = self._cached_listing(package, policy, file_filters)
             if hit is not None:
                 return hit
 
@@ -576,6 +603,21 @@ class CachedAsyncSimpleClient(ListingReports):
         )
         return True
 
+    def _cached_listing(
+        self,
+        package: str,
+        policy: CachePolicy,
+        file_filters: PreparedListingCache | None,
+    ) -> ListingResult | PreparedListing | None:
+        """Read a prepared page when requested, then try the ordinary parsed records."""
+        if file_filters is not None:
+            prepared = file_filters.read_confirmed(package, policy)
+            if prepared is not None:
+                self._parsed_stats.hit += 1
+                return prepared
+
+        return self._parsed_hit(package, policy)
+
     def _parsed_hit(self, package: str, policy: CachePolicy) -> ListingResult | None:
         """Rehydrate the parsed blob for ``package``, or ``None`` on any miss.
 
@@ -594,8 +636,7 @@ class CachedAsyncSimpleClient(ListingReports):
 
         A served blob also restores the ZIP releases and withdrawal report.
 
-        This is the one place that reads the blob, so it records the outcome: a
-        served blob counts a ``hit``, an absent one a ``miss``, and a
+        A served blob counts a ``hit``, an absent one a ``miss``, and a
         present-but-not-served one a ``rebuild``.
         """
         blob = self._cache.get_simple_parsed(package)
@@ -763,35 +804,43 @@ class CachedAsyncSimpleClient(ListingReports):
         return ListingResult(files, diagnostics)
 
     def _unmodified_records(
-        self, package: str, policy: CachePolicy
-    ) -> ListingResult | None:
-        """Return the records a 304 confirms, or ``None`` when nothing holds them.
-
-        The blob answers a 304 the same way it answers a fresh read, so the raw
-        body is read only on a blob miss, and a body that is gone or will not
-        decode leaves nothing to serve.
-        """
-        hit = self._parsed_hit(package, policy)
+        self,
+        package: str,
+        policy: CachePolicy,
+        file_filters: PreparedListingCache | None,
+    ) -> ListingResult | PreparedListing | None:
+        """Read saved filters, parsed records or the raw page confirmed by a 304."""
+        hit = self._cached_listing(package, policy, file_filters)
         if hit is not None:
             return hit
 
         cached = self._cache.get_simple(package)
         if cached is None:
             return None
-        body, _ = cached
+
+        # Another request can replace the page while the validator is in flight.
+        body, stored = cached
+        if (
+            stored.body_digest != policy.body_digest
+            or stored.page_url != policy.page_url
+        ):
+            return None
+
         data = self._decode_cached_listing(body, package)
         if data is None:
             return None
         return self._parse_body(data, package, page_url=policy.page_url)
 
     async def _revalidate_simple(
-        self, package: str, policy: CachePolicy
-    ) -> ListingResult:
+        self,
+        package: str,
+        policy: CachePolicy,
+        file_filters: PreparedListingCache | None,
+    ) -> ListingResult | PreparedListing:
         """Revalidate a stale cached listing and return the records to serve.
 
-        A 304 is answered from the parsed blob, falling back to the cached body
-        and then to a full fetch; a 200 serves the replacement body and a 404
-        serves nothing.
+        A 304 confirms the cached page. A 200 with the same bytes can also
+        reuse its records. A changed page is parsed again.
         """
         url = f"{self._index_url}{canonicalize_name(package)}/"
         headers = {"Accept": simple_accept_header(self._serialization)}
@@ -825,7 +874,9 @@ class CachedAsyncSimpleClient(ListingReports):
 
             # Find the records before refreshing the policy, so a body that
             # will not parse keeps its stale window.
-            unmodified = self._unmodified_records(package, refreshed_policy)
+            unmodified = self._unmodified_records(
+                package, refreshed_policy, file_filters
+            )
             if unmodified is None:
                 # The 304 confirmed a body the cache can no longer read.
                 return await self._fetch_simple(package)
@@ -842,7 +893,12 @@ class CachedAsyncSimpleClient(ListingReports):
             response, self._index_url, package, self._serialization
         )
 
-        reused_listing: ListingResult | None = None
+        new_policy = CachePolicy(
+            fetched_at=_freshness_start(response),
+            max_age=_freshness_lifetime(response),
+            etag=_header(response, "etag"),
+            page_url=response.url,
+        )
         if (
             policy.body_digest is not None
             and hashlib.sha256(new_body).hexdigest() == policy.body_digest
@@ -850,31 +906,16 @@ class CachedAsyncSimpleClient(ListingReports):
             # A 200 must still repair missing or corrupt cached representations.
             cached = self._cache.get_simple(package)
             if cached is not None and cached[1].body_digest == policy.body_digest:
-                reused_listing = self._parsed_hit(
-                    package, replace(policy, page_url=response.url)
-                )
+                confirmed = replace(new_policy, body_digest=policy.body_digest)
+                reused = self._cached_listing(package, confirmed, file_filters)
+                if reused is not None:
+                    await self._refresh_simple_policy(package, confirmed)
+                    return reused
 
         # Parse before caching so a bad body never poisons the cache.
-        listing = (
-            self._parse_listing(new_body, package, response.url)
-            if reused_listing is None
-            else reused_listing
-        )
-
-        new_policy = CachePolicy(
-            fetched_at=_freshness_start(response),
-            max_age=_freshness_lifetime(response),
-            etag=_header(response, "etag"),
-            page_url=response.url,
-        )
-        if reused_listing is not None:
-            await self._refresh_simple_policy(
-                package, replace(new_policy, body_digest=policy.body_digest)
-            )
-        else:
-            digest = self._cache.put_simple(package, new_body, new_policy)
-            self._store_parsed(package, digest, listing, page_url=new_policy.page_url)
-
+        listing = self._parse_listing(new_body, package, response.url)
+        digest = self._cache.put_simple(package, new_body, new_policy)
+        self._store_parsed(package, digest, listing, page_url=new_policy.page_url)
         return listing
 
     async def _refresh_simple_policy(self, package: str, policy: CachePolicy) -> None:
@@ -1101,13 +1142,20 @@ class CachedAsyncSimpleClient(ListingReports):
             msg = f"No cached range metadata for {package}=={version} (offline mode)"
             raise OfflineError(msg)
 
-        result = await read_wheel_metadata_over_range(
-            self._transport,
-            wheel_url,
-            canonical_name,
-            self._range_memo,
-            wheel_hash=select_artifact_hash(wheel_hashes),
-        )
+        outcome = None
+        try:
+            result = await read_wheel_metadata_over_range(
+                self._transport,
+                wheel_url,
+                canonical_name,
+                self._range_memo,
+                wheel_hash=select_artifact_hash(wheel_hashes),
+            )
+            outcome = result.outcome
+        finally:
+            # A cached result says nothing about the origin's current range support.
+            if self._on_range_read is not None:
+                self._on_range_read(wheel_url, outcome)
         if result.text is not None:
             await self._write_cache(
                 self._cache.put_metadata, package, wheel_url, result.text

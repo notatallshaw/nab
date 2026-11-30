@@ -97,8 +97,12 @@ def test_refused_model_cannot_carry_provisional_clauses_into_fallback(
         | Sequence[RootRequirement[str, Version]],
         preferred: Mapping[str, Version],
         constraints: Mapping[str, RangeProtocol[Version]] | None = None,
+        *,
+        allow_new: bool = False,
     ) -> dict[str, Version] | None:
-        result = original_trial(self, requirements, preferred, constraints)
+        result = original_trial(
+            self, requirements, preferred, constraints, allow_new=allow_new
+        )
         if result is None:
             provider = self.provider
             assert isinstance(provider, Provider)

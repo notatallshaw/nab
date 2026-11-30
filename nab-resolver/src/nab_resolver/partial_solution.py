@@ -16,6 +16,7 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "collections",
+    "itertools",
     "nab_resolver.errors",
     "operator",
     "weakref",
@@ -25,13 +26,14 @@ import operator
 from collections import defaultdict
 from collections.abc import Mapping
 from enum import Enum, auto
+from itertools import islice
 from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar, cast, overload
 from weakref import ref
 
 from ._compat import override
 from .errors import ResolutionInvariantError
 from .ranges import Range
-from .types import PackageType, RangeProtocol, VersionType
+from .types import PackageType, RangeFactory, RangeProtocol, VersionType
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -78,10 +80,11 @@ class _Snapshot(Mapping[PackageType, _ValueType]):
     which records the value this view has to keep.
     """
 
-    __slots__ = ("__weakref__", "_live", "_shadow")
+    __slots__ = ("__weakref__", "_live", "_shadow", "_size")
 
     def __init__(self, live: dict[PackageType, _ValueType]) -> None:
         self._live: dict[PackageType, _ValueType] = live
+        self._size = len(live)
         self._shadow: dict[
             PackageType, _ValueType | Literal[_SnapshotState.ABSENT]
         ] = {}
@@ -148,30 +151,14 @@ class _Snapshot(Mapping[PackageType, _ValueType]):
 
     @override
     def __iter__(self) -> Iterator[PackageType]:
-        """Yield the snapshot's packages, in the order the live map holds them.
-
-        Freezing leaves a package where it is, and the only path that removes
-        one is ``backtrack``, which detaches first, so the live map still holds
-        every key of the snapshot in the order it arrived.
-        """
-        shadow = self._shadow
-        for package in self._live:
-            if shadow.get(package, _UNSET) is not _ABSENT:
-                yield package
+        """Iterate over the keys present when the snapshot was taken."""
+        # New keys are appended until backtracking detaches the map. Copy its
+        # original prefix so the iterator can outlive the next assignment.
+        return iter(tuple(islice(self._live, self._size)))
 
     @override
     def __len__(self) -> int:
-        return sum(1 for _ in self)
-
-    def __bool__(self) -> bool:
-        """Return whether the snapshot contains any packages."""
-        shadow = self._shadow
-        if not shadow:
-            return bool(self._live)
-        for package in self._live:
-            if shadow.get(package, _UNSET) is not _ABSENT:
-                return True
-        return False
+        return self._size
 
 
 def _take_snapshot(
@@ -196,6 +183,9 @@ def _detach_snapshots(
         snapshot = holder()
         if snapshot is not None:
             snapshot.detach()
+
+    # Detached snapshots own their maps and need no further updates.
+    holders.clear()
 
 
 # Every field in declaration order.  ``__slots__`` holds the same names sorted,
@@ -317,7 +307,7 @@ class PartialSolution(Generic[PackageType, VersionType]):
 
     def __init__(
         self,
-        range_type: type[RangeProtocol[VersionType]] = Range,
+        range_type: type[RangeFactory[VersionType]] = Range,
         *,
         contradiction_epoch: int = 0,
     ) -> None:
@@ -337,6 +327,8 @@ class PartialSolution(Generic[PackageType, VersionType]):
 
         # Incrementally maintained as set(positive) - set(decided).
         self._undecided: set[PackageType] = set()
+        # The decision queue can visit this member directly on a one-key refresh.
+        self.last_required_package: PackageType | None = None
 
         # Packages whose effective range or decided state moved since the last
         # drain.
@@ -426,8 +418,18 @@ class PartialSolution(Generic[PackageType, VersionType]):
         self._range_op_operands.append(right)
         return result
 
-    def get(self, package: PackageType) -> RangeProtocol[VersionType] | None:
-        """Get the combined allowed range for a package, or None if unassigned.
+    @overload
+    def get(
+        self, package: PackageType, default: None = None
+    ) -> RangeProtocol[VersionType] | None: ...
+    @overload
+    def get(
+        self, package: PackageType, default: RangeProtocol[VersionType]
+    ) -> RangeProtocol[VersionType]: ...
+    def get(
+        self, package: PackageType, default: RangeProtocol[VersionType] | None = None
+    ) -> RangeProtocol[VersionType] | None:
+        """Get the combined allowed range for a package, or the default if unassigned.
 
         Computes ``positive - negative``, cached per package.
         """
@@ -438,7 +440,8 @@ class PartialSolution(Generic[PackageType, VersionType]):
         # Backtracking invalidates the cache but retains the surviving trail prefix.
         entries = self._assignments_by_package.get(package)
         if not entries:
-            return None
+            return default
+
         effective = self._range_at(entries[-1])
         self._effective_range_cache[package] = effective
         return effective
@@ -531,8 +534,9 @@ class PartialSolution(Generic[PackageType, VersionType]):
             )
             self._freeze_ranges(package)
             self._positive_ranges[package] = new_range
-            if package not in self._decided_versions:
+            if current is None:
                 self._undecided.add(package)
+                self.last_required_package = package
         else:
             # Negative derivation accumulates excluded versions.
             excluded = self._negative_ranges.get(package)
@@ -565,6 +569,7 @@ class PartialSolution(Generic[PackageType, VersionType]):
         ``cum_positive`` and ``cum_negative``.
         See: https://github.com/dart-lang/pub/blob/master/doc/solver.md#conflict-resolution
         """
+        self.last_required_package = None
         _detach_snapshots(self._range_snapshots)
         _detach_snapshots(self._decision_snapshots)
 

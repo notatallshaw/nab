@@ -58,6 +58,13 @@ Reading static metadata from the cloned tree works at any `build-policy` level. 
 usable static metadata, nab can invoke its backend only with `build-policy = "build-remote"`. Cloned
 sources count as remote even after downloading.
 
+When nab first uses a floating Git ref during a resolve, it selects a commit for that repository and
+ref. Every target in the resolve uses that commit, even if the branch or tag moves. A later resolve
+looks up the ref again.
+
+Targets that use the same checkout, subdirectory and build policy share its metadata within a
+resolve.
+
 See [build policy](../reference/build-policy.md) for the metadata requirements.
 
 ## Mercurial sources

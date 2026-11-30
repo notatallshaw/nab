@@ -9,7 +9,7 @@ packages.
 nab lock [OPTIONS] [PATH]
 nab download [OPTIONS] [PATH]
 nab config [OPTIONS] {list|get|explain} [KEY]
-nab cache [OPTIONS] {dir|verify|clear}
+nab cache [OPTIONS] {dir|verify|clear} [KIND]
 ```
 
 `PATH` defaults to `pyproject.toml`. `config get` and `config explain` require a `KEY`. Run
@@ -190,7 +190,8 @@ Inspect or clear the [on-disk cache](cache.md).
 
 - `dir`: print the cache directory, even if it does not exist.
 - `verify`: report corrupt cached records; exit `1` if any are found.
-- `clear`: remove cached records, including cloned repositories and extracted archives.
+- `clear [KIND]`: remove one cache kind, such as `build-metadata`. Omit the kind to clear all nab
+  caches, including cloned repositories and extracted archives.
 
 ## Global flags
 

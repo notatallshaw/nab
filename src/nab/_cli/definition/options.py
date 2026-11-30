@@ -35,6 +35,7 @@ from ...config.values import MatrixConfig
 from ...flagtypes import (
     BuildPolicyFlag,
     CacheAction,
+    CacheKind,
     ConfigAction,
     DecisionOrderFlag,
     DistPolicyFlag,
@@ -259,6 +260,14 @@ class ProjectKeys(
         ),
         help="assume all wheels of a release have identical metadata",
         docs="reference/distribution-policy.md",
+    )
+
+    cache_built_metadata = Tri(
+        key=Layer[bool](
+            rdefault=False, parse=values.parse_bool, render=hooks.render_bool
+        ),
+        help="reuse cached metadata from permitted index source builds",
+        docs="reference/package-policy.md",
     )
 
     allow_zip_sdists = Tri(
@@ -723,7 +732,7 @@ class ConfigWords(Table, on=("config",), docs="reference/cli.md"):
 
 
 class CacheWords(Table, on=("cache",), docs="reference/cache.md"):
-    """``nab cache``'s word, plus ``nab config``'s path and ``nab lock``'s output.
+    """``nab cache``'s operands, plus ``nab config``'s path and ``nab lock``'s output.
 
     Those two are second declarations of names ``ConfigWords`` and
     ``RunFlags`` have already bound, and a table binds each name once.
@@ -731,6 +740,11 @@ class CacheWords(Table, on=("cache",), docs="reference/cache.md"):
 
     action = Verb[CacheAction](
         help="what to do with the cache",
+    )
+
+    kind = Operand[CacheKind](
+        default="all",
+        help="which cache to clear (default: all)",
     )
 
     path = Value[Path](

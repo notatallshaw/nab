@@ -42,6 +42,24 @@ from .provider_fixtures import PYTHON_312 as _PY312
 V = Version
 
 
+def test_custom_file_policy_can_apply_outside_a_named_override() -> None:
+    class SourceOnly(Provider):
+        def effective_dist_policy(
+            self, canonical_name: str, version: Version, index_name: str | None = None
+        ) -> DistPolicy:
+            return DistPolicy.SDIST_ONLY
+
+    source = make_sdist("1")
+    port = make_coordinator([source, make_wheel("1")], package="pkg")
+    provider = SourceOnly(
+        port,
+        metadata_policy=MetadataPolicy.MATCH_ARTIFACT,
+        package_overrides=(pkg_override("other", dist_policy=DistPolicy.WHEEL_ONLY),),
+    )
+
+    assert provider.fetch_versions("pkg") == [(Version("1"), source)]
+
+
 class TestMetadataBlockerCount:
     """The metadata-error block lists versions, not look-ahead rejections."""
 

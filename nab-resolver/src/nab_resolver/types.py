@@ -27,6 +27,7 @@ __all__ = [
     "IncompatibilityCause",
     "IncompatibilityState",
     "PackageType",
+    "RangeFactory",
     "RangeProtocol",
     "RangeRelation",
     "RelationProtocol",
@@ -136,6 +137,27 @@ class RangeProtocol(Protocol[_ContravariantVersion]):
 
     # __eq__ and __hash__ come from object; redeclaring them in the
     # Protocol adds no constraint and mypy and zuban disagree on @override.
+
+
+class RangeFactory(Protocol[_ContravariantVersion]):
+    """Construct compatible ranges for the resolver's initial state and decisions."""
+
+    @classmethod
+    def full(cls) -> RangeProtocol[_ContravariantVersion]:
+        """Return the unrestricted range."""
+        ...
+
+    @classmethod
+    def empty(cls) -> RangeProtocol[_ContravariantVersion]:
+        """Return the empty range."""
+        ...
+
+    @classmethod
+    def singleton(
+        cls, version: _ContravariantVersion, /
+    ) -> RangeProtocol[_ContravariantVersion]:
+        """Return a range selecting exactly this version in the host's domain."""
+        ...
 
 
 class Term(Generic[PackageType, VersionType]):
@@ -495,3 +517,24 @@ class Incompatibility(Generic[PackageType, VersionType]):
         """Return a debug representation."""
         terms_str = ", ".join(repr(term) for term in self.terms)
         return f"Incompatibility([{terms_str}], {self.cause.name.lower()})"
+
+
+class SelfDependency(Incompatibility[PackageType, VersionType]):
+    """A self-rejection whose dependency was observed at a particular version."""
+
+    __slots__ = ("version",)
+
+    def __init__(
+        self,
+        package: PackageType,
+        version: VersionType,
+        excluded: RangeProtocol[VersionType],
+        required: RangeProtocol[VersionType],
+    ) -> None:
+        """Keep the observed version for explanations of a widened rejection."""
+        super().__init__(
+            [Term(package, excluded, positive=True)],
+            cause=IncompatibilityCause.DEPENDENCY,
+            dependency_range=required,
+        )
+        self.version = version

@@ -10,6 +10,7 @@ import hashlib
 import io
 import itertools
 import logging
+import shutil
 import subprocess
 import tarfile
 from datetime import datetime, timezone
@@ -48,6 +49,7 @@ from nab_project.lockfile import (
     LockValidationError,
     MissingHashError,
     TargetLock,
+    VcsPin,
     build_pylock,
     write_lock,
     write_requirements_with_hashes,
@@ -1718,6 +1720,85 @@ class TestVcsConfigPlumbing:
         with pytest.raises(ValueError, match="current policy is block"):
             _resolve_one_target(_linux_311(), _reqs("pkg"), (), settings, {})
 
+    @pytest.mark.skipif(shutil.which("git") is None, reason="Git is required")
+    def test_floating_ref_stays_at_one_commit_per_resolve(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        git = shutil.which("git")
+        assert git is not None
+
+        def run_git(*args: str) -> str:
+            return subprocess.run(  # noqa: S603 - real local Git repository
+                [git, *args], cwd=repo, check=True, capture_output=True, text=True
+            ).stdout.strip()
+
+        def commit_version(version: str) -> str:
+            (repo / "version").write_text(version, encoding="utf-8")
+            run_git("add", "pyproject.toml", "version")
+            run_git(
+                "-c",
+                "user.name=nab tests",
+                "-c",
+                "user.email=tests@example.invalid",
+                "commit",
+                "--no-gpg-sign",
+                "-m",
+                version,
+            )
+            return run_git("rev-parse", "HEAD")
+
+        run_git("init", "-b", "main")
+        (repo / "pyproject.toml").write_text(
+            '[project]\nname="pkg"\ndynamic=["version"]\n', encoding="utf-8"
+        )
+        first = commit_version("1")
+        builds: list[str] = []
+
+        def build(path: Path, **_kwargs: object) -> WheelMetadata:
+            version = (path / "version").read_text(encoding="utf-8")
+            builds.append(version)
+            if version == "1":
+                commit_version("2")
+            return WheelMetadata(
+                name="pkg", version=Version(version), requires_python=None
+            )
+
+        monkeypatch.setattr("nab_project.build_backend.extract_metadata", build)
+        coord = make_coordinator()
+        inputs = ResolveInputs(
+            vcs=VcsConfig(require_pin=False),
+            vcs_sources=(VcsSource("pkg", f"git+{repo.as_uri()}@main"),),
+            build_policy=BuildPolicy.BUILD_REMOTE,
+            assume_universal_deps=True,
+        )
+        targets = Matrix(
+            python=">=3.11,<3.14", platforms=(PlatformSpec("linux_x86_64"),)
+        ).expand()
+
+        def check_resolve(version: str, commit: str) -> None:
+            result = resolve_with_coordinator(
+                coord, targets, _reqs("pkg"), inputs=inputs, cache_dir=tmp_path
+            )
+
+            assert result.success
+            assert len(result.target_results) == len(targets) == 3
+            for target in result.target_results:
+                assert target.pins["pkg"] == Version(version)
+                assert target.lock is not None
+                pin = target.lock.pins["pkg"]
+                assert isinstance(pin, VcsPin)
+                assert pin.commit_id == commit
+                assert pin.requested_revision == "main"
+
+        check_resolve("1", first)
+        second = run_git("rev-parse", "HEAD")
+        assert second != first
+        check_resolve("2", second)
+
+        assert builds == ["1", "2"]
+
     def test_allow_policy_admits_vcs_source_via_one_target(
         self, tmp_path: Path
     ) -> None:
@@ -2875,6 +2956,42 @@ class TestArchiveSourceAcrossTargets:
             assert str(target_result.pins["foo"]) == "1.0"
             assert str(target_result.pins["bar"]) == "2.0"
 
+    def test_builds_dynamic_metadata_once_per_resolve(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        data = _archive_bytes(
+            "foo", "1", '[project]\nname="foo"\ndynamic=["version"]\n'
+        )
+        digest = hashlib.sha256(data).hexdigest()
+        source = ArchiveSource("foo", f"https://ex.com/foo.tar.gz#sha256={digest}")
+        coord = make_coordinator()
+        coord.index.store_sdist_archive("foo", digest, data)
+        inputs = ResolveInputs(
+            archive_sources=(source,),
+            build_policy=BuildPolicy.BUILD_REMOTE,
+            assume_universal_deps=True,
+        )
+        targets = Matrix(
+            python=">=3.11, <3.13", platforms=(PlatformSpec("linux_x86_64"),)
+        ).expand()
+        builds = iter([Version("1"), Version("2")])
+
+        def build(_path: Path, **_kwargs: object) -> WheelMetadata:
+            return WheelMetadata(name="foo", version=next(builds), requires_python=None)
+
+        monkeypatch.setattr("nab_project.build_backend.extract_metadata", build)
+
+        for expected in (Version("1"), Version("2")):
+            result = resolve_with_coordinator(
+                coord, targets, _reqs("foo"), inputs=inputs, cache_dir=tmp_path
+            )
+
+            assert result.success
+            assert [target.pins["foo"] for target in result.target_results] == [
+                expected,
+                expected,
+            ]
+
     @pytest.mark.parametrize("bucket", ["archive", "archive-v1"])
     def test_poisoned_legacy_cached_tree_is_not_reused(
         self, tmp_path: Path, bucket: str
@@ -3223,6 +3340,39 @@ class TestMicroBoundaryNarrowing:
     @staticmethod
     def _pins_by_label(result: ResolveResult) -> dict[str, set[str]]:
         return {tr.target.label: set(tr.pins) for tr in result.target_results}
+
+    @pytest.mark.parametrize("requirement", ["foo", "foo[dev]"])
+    def test_optional_dependency_splits_only_when_extras_are_requested(
+        self, requirement: str
+    ) -> None:
+        coordinator = self._coordinator(
+            {
+                "1.0": self._meta(
+                    "foo",
+                    "1.0",
+                    'mid ; python_full_version >= "3.10.4" and extra == "dev"',
+                )
+                + "Provides-Extra: dev\n",
+                "2.0": self._meta("mid", "2.0"),
+            }
+        )
+        targets = Matrix(
+            python="==3.10", platforms=(PlatformSpec("linux_x86_64"),)
+        ).expand()
+
+        result = resolve_with_coordinator(
+            coordinator, targets, _reqs(requirement), inputs=_no_build()
+        )
+
+        assert result.success
+        selections = [
+            (tr.target.python_full_version, set(tr.pins))
+            for tr in result.target_results
+        ]
+        if requirement == "foo":
+            assert selections == [("3.10.0", {"foo"})]
+        else:
+            assert selections == [("3.10.0", {"foo"}), ("3.10.4", {"foo", "mid"})]
 
     def test_only_split_targets_are_re_resolved(self) -> None:
         """An unsplit minor keeps its first-pass result; only the split one

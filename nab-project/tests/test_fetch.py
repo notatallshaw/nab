@@ -15,6 +15,7 @@ import time
 import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from types import CoroutineType
 from typing import Any, NoReturn
@@ -23,6 +24,7 @@ import httpx
 import httpx2
 import pytest
 import respx
+from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 from nab_index.cache import CachePolicy, NullCache, OfflineError, OnDiskCache
@@ -54,23 +56,28 @@ from nab_project.fetch import (
     builds_remote_sdists,
 )
 from nab_project.inputs import ResolveInputs
+from nab_project.resolve import resolve_for_targets
 from nab_provider.errors import IndexAccessError
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import (
     BuildPolicy,
+    DistPolicy,
     LocalSource,
     SourceMaterialization,
     SourceRequest,
 )
-from nab_provider.provider import Provider
+from nab_provider.provider import ListingFilterCache, Provider
 from nab_provider.serialization import SimpleSerialization
 from nab_provider.store import (
+    ListingSnapshot,
     metadata_pending_key,
     range_pending_key,
     sdist_artifact_key,
 )
-from nab_provider.testing import make_wheel, pkg_override
+from nab_provider.tags import PlatformSpec
+from nab_provider.target import ResolveTarget
+from nab_provider.testing import make_metadata, make_wheel, pkg_override
 from nab_provider.yanking import mark_yanked
 
 
@@ -195,7 +202,7 @@ class TestFetchCoordinator:
 
     @pytest.mark.parametrize("retry_shutdown", [False, True])
     def test_restart_waits_for_transport_cleanup(
-        self, monkeypatch: pytest.MonkeyPatch, *, retry_shutdown: bool
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, retry_shutdown: bool
     ) -> None:
         closing = threading.Event()
         release = threading.Event()
@@ -208,13 +215,20 @@ class TestFetchCoordinator:
                 assert release.wait(5)
                 await super().aclose()
 
-        coord = FetchCoordinator(SlowClose())
-        coord.start()
+        cache = OnDiskCache(tmp_path, _PYPI)
+        _warm_parsed(cache, "pkg", [make_wheel("1")])
+        coord = FetchCoordinator(
+            SlowClose(), cache_dir=tmp_path, offline=True, cache_file_filters=True
+        )
         try:
             with monkeypatch.context() as patch:
                 patch.setattr("nab_project.fetch._COORDINATOR_JOIN_TIMEOUT_SECONDS", 0)
-                coord.shutdown()
+                with coord:
+                    versions = _file_filter_provider(coord).fetch_versions("pkg")
+                    assert [v for v, _ in versions] == [Version("1")]
+
             assert closing.wait(5)
+            assert cache.get_file_filters("pkg") is None
             with pytest.raises(RuntimeError, match="still shutting down"):
                 coord.start()
             release.set()
@@ -1587,6 +1601,29 @@ class TestFetchCoordinator:
             )
 
     @respx.mock
+    def test_cached_build_checks_a_previously_fetched_archive(
+        self, tmp_path: Path
+    ) -> None:
+        url = "https://files.example.com/pkg-1.0.tar.gz"
+        respx.get(url).mock(
+            return_value=httpx.Response(200, content=b"previous archive")
+        )
+
+        with _coord(cache_dir=tmp_path, build_config=ResolveInputs()) as coord:
+            coord.index.store_listing_index("pkg", "pypi")
+            coord.request_sdist_archive("pkg", "1.0", url).wait()
+            new_digest = hashlib.sha256(b"updated archive").hexdigest()
+
+            with pytest.raises(SdistHashMismatchError):
+                coord.build_sdist_metadata(
+                    "pkg",
+                    "1.0",
+                    url,
+                    (("sha256", new_digest),),
+                    cache_built_metadata=True,
+                )
+
+    @respx.mock
     def test_request_sdist_archive_deduplicates(self) -> None:
         """Second request_sdist_archive for the same key reuses the pending."""
         respx.get(url__regex=r".*").mock(
@@ -2950,6 +2987,8 @@ class FakeRangeTransport:
             if kind == "suffix":
                 return self._partial(max(0, self.total - a), self.total - 1, gzip=True)
             return self._partial(a, b, gzip=True)
+        if self.mode == "ignore_range":
+            return _FakeRangeResponse(200, {}, self.wheel)
         if self.mode == "error_500":
             return _FakeRangeResponse(500, {}, b"")
         msg = f"unknown mode {self.mode}"
@@ -3026,6 +3065,71 @@ class TestRangeMetadataCoordinator:
             assert e1.wait(timeout=5)
             assert e2.wait(timeout=5)
             assert len(submitted) == 2
+
+    @pytest.mark.parametrize(
+        ("mode", "capacity", "prefetched"),
+        [
+            ("well_behaved", 4, True),
+            ("well_behaved", 1, False),
+            ("ignore_range", 4, False),
+        ],
+    )
+    def test_required_wheel_prefetch_follows_real_range_support(
+        self, mode: str, capacity: int, prefetched: bool
+    ) -> None:
+        transport = FakeRangeTransport(mode, _build_range_wheel())
+        first = _RANGE_URL + "?first"
+        second = _RANGE_URL + "?second"
+        queued = _RANGE_URL + "?queued"
+        stale = _RANGE_URL + "?stale"
+        other = queued.replace("https://", "http://")
+
+        with FetchCoordinator(transport=transport, max_concurrency=capacity) as coord:
+            coord.prefetch_required_wheel("widget", "1", stale, ())
+            coord.set_metadata_prefetch_filters({})
+            coord.prefetch_required_wheel("widget", "1", queued, ())
+            coord.prefetch_required_wheel("widget", "1", other, ())
+            assert not transport.requests
+
+            assert coord.request_range_metadata("widget", "1", first).wait(timeout=5)
+            assert coord.request_range_metadata("widget", "1", second).wait(timeout=5)
+
+        assert coord.index.has_metadata("widget", "1", queued) is prefetched
+        assert not coord.index.has_metadata("widget", "1", stale)
+        assert not coord.index.has_metadata("widget", "1", other)
+
+    @pytest.mark.parametrize("new_mode", ["ignore_range", "error_500"])
+    def test_changed_range_response_stops_prefetch(self, new_mode: str) -> None:
+        transport = FakeRangeTransport("well_behaved", _build_range_wheel())
+        first = _RANGE_URL + "?first"
+        queued = _RANGE_URL + "?queued"
+        with FetchCoordinator(transport=transport) as coord:
+            assert coord.request_range_metadata("widget", "1", first).wait(timeout=5)
+            transport.mode = new_mode
+            changed = coord.request_range_metadata("widget", "1", _RANGE_URL)
+            assert changed.wait(timeout=5)
+
+            coord.prefetch_required_wheel("widget", "1", queued, ())
+            assert coord.request_range_metadata("widget", "1", first).wait(timeout=5)
+
+        assert not coord.index.has_metadata("widget", "1", queued)
+
+    def test_cached_range_does_not_establish_network_support(
+        self, tmp_path: Path
+    ) -> None:
+        transport = FakeRangeTransport("well_behaved", _build_range_wheel())
+        cache = OnDiskCache(tmp_path, "https://pypi.org/simple/")
+        cached = _RANGE_URL + "?cached"
+        queued = _RANGE_URL + "?queued"
+        cache.put_metadata("widget", cached, _RANGE_META_HEADERS)
+
+        with FetchCoordinator(transport=transport, cache_dir=tmp_path) as coord:
+            coord.prefetch_required_wheel("widget", "1", queued, ())
+            assert coord.request_range_metadata("widget", "1", cached).wait(timeout=5)
+            assert coord.request_range_metadata("widget", "1", cached).wait(timeout=5)
+
+        assert not transport.requests
+        assert not coord.index.has_metadata("widget", "1", queued)
 
     def test_handler_stores_text(self) -> None:
         transport = FakeRangeTransport("well_behaved", _build_range_wheel())
@@ -3173,6 +3277,265 @@ def _warm_parsed(
     if blob:
         bound = digest_override if digest_override is not None else digest
         cache.put_simple_parsed(package, encode_parsed(list(files), bound, zip_sdists))
+
+
+def _file_filter_provider(
+    coord: FetchCoordinator, python: str = "3.12", platform: str = "linux_x86_64"
+) -> Provider:
+    return Provider(
+        coord,
+        target=ResolveTarget.for_declared(
+            python_version=python, spec=PlatformSpec(platform)
+        ),
+        listing_filter_cache=ListingFilterCache(target_count=2),
+        defer_yanked=True,
+        assume_consistent_metadata=True,
+        dist_policy=DistPolicy.WHEEL_ONLY,
+    )
+
+
+def _cached_filter_choices(
+    cache_dir: Path,
+    indexes: list[IndexConfig],
+    *,
+    index_routes: tuple[IndexRoute, ...] = (),
+) -> tuple[str | None, list[Version], bool]:
+    with _coord(
+        indexes=indexes,
+        index_routes=index_routes,
+        cache_dir=cache_dir,
+        offline=True,
+        cache_file_filters=True,
+    ) as coord:
+        versions = _file_filter_provider(coord).fetch_versions("pkg")
+        source = coord.index.listing_source("pkg")
+        assert isinstance(source, ListingSnapshot)
+        return (
+            coord.index.get_listing_index("pkg"),
+            [version for version, _ in versions],
+            source.changed,
+        )
+
+
+def test_cached_filters_follow_index_priority_and_package_pins(tmp_path: Path) -> None:
+    first = IndexConfig("first", _PYPI)
+    second = IndexConfig("second", "https://other.example/simple/")
+    indexes = [first, second]
+    _warm_parsed(OnDiskCache(tmp_path, second.url), "pkg", [make_wheel("2")])
+
+    assert _cached_filter_choices(tmp_path, indexes) == ("second", [Version("2")], True)
+    assert _cached_filter_choices(tmp_path, indexes) == (
+        "second",
+        [Version("2")],
+        False,
+    )
+
+    # The first index now has the package, even though Linux cannot use its wheel.
+    _warm_parsed(
+        OnDiskCache(tmp_path, first.url),
+        "pkg",
+        [make_wheel("1", tag="cp312-cp312-win_amd64")],
+    )
+    assert _cached_filter_choices(tmp_path, indexes) == ("first", [], True)
+    assert _cached_filter_choices(tmp_path, indexes) == ("first", [], False)
+
+    assert _cached_filter_choices(
+        tmp_path, indexes, index_routes=(IndexRoute("pkg", second.name),)
+    ) == ("second", [Version("2")], False)
+
+
+def test_prepared_routed_page_keeps_reports_from_skipped_indexes(
+    tmp_path: Path,
+) -> None:
+    first = IndexConfig("first", _PYPI)
+    second = IndexConfig("second", "https://other.example/simple/")
+    raw = json.dumps(
+        {"files": [{"filename": "pkg-3.zip", "url": "https://[bad"}]}
+    ).encode()
+    OnDiskCache(tmp_path, first.url).put_simple("pkg", raw, CachePolicy(0, 0, None))
+    _warm_parsed(OnDiskCache(tmp_path, second.url), "pkg", [make_wheel("2")])
+
+    with _coord(
+        indexes=[first, second],
+        cache_dir=tmp_path,
+        offline=True,
+        cache_file_filters=True,
+    ) as coord:
+        assert [v for v, _ in _file_filter_provider(coord).fetch_versions("pkg")] == [
+            Version("2")
+        ]
+        assert isinstance(coord.index.listing_source("pkg"), ListingSnapshot)
+        assert coord.index.is_unreachable_only_listing("pkg")
+        assert coord.index.zip_sdist_versions("pkg") == {"3"}
+
+
+@pytest.mark.parametrize("speculative", [False, True])
+def test_saved_filter_preserves_target_rejections_and_the_raw_page(
+    tmp_path: Path, *, speculative: bool
+) -> None:
+    cache = OnDiskCache(tmp_path, _PYPI)
+    files = [
+        make_wheel("1.0"),
+        make_wheel("1", tag="py2.py3-none-any"),
+        make_wheel("2", tag="cp312-cp312-win_amd64"),
+        make_wheel("2", tag="cp310-cp310-win32"),
+        make_wheel("3", requires_python=">=3.15"),
+        mark_yanked(make_wheel("4"), reason="withdrawn"),
+    ]
+    _warm_parsed(cache, "pkg", files)
+    for first in (True, False):
+        with FetchCoordinator(
+            _RaiseOnGetTransport(),
+            cache_dir=tmp_path,
+            offline=True,
+            cache_file_filters=True,
+        ) as coord:
+            coord._warm_sync_min_blob_bytes = 0
+            assert coord.request_listing("pkg", speculative=speculative).wait(5)
+            provider = _file_filter_provider(coord)
+            source = coord.index.listing_source("pkg")
+            assert isinstance(source, ListingSnapshot)
+
+            choices = provider.fetch_versions("pkg")
+            assert [str(version) for version, file in choices] == ["4", "1", "1"]
+            assert provider.yanked_versions == {("pkg", Version("4"))}
+            assert source.changed is first
+            assert provider.consistent_metadata_contexts is not None
+            assert provider.consistent_metadata_contexts[
+                "pkg"
+            ] is coord.index.consistent_metadata_context("pkg", source)
+            assert provider.stats.distributions_seen == len(files)
+            assert provider.stats.excluded_by_wheel_tags == 2
+            assert provider.stats.excluded_by_python == 1
+            assert provider.tag_excluded_wheels_by_version == {("pkg", Version("2")): 2}
+
+            assert (
+                provider.choose_version("pkg", SpecifierSet("==2").to_range()) is None
+            )
+            reason = provider.get_no_versions_reason("pkg")
+            assert reason is not None
+            assert "2 wheels rejected" in "\n".join(reason.lines(verbose=True))
+            assert coord.index.get_listing("pkg") == files
+
+    with FetchCoordinator(
+        _RaiseOnGetTransport(),
+        cache_dir=tmp_path,
+        offline=True,
+        cache_file_filters=True,
+    ) as coord:
+        provider = _file_filter_provider(coord, platform="windows_amd64")
+        assert Version("2") in {v for v, _ in provider.fetch_versions("pkg")}
+        source = coord.index.listing_source("pkg")
+        assert isinstance(source, ListingSnapshot)
+        assert source.changed
+
+    with _coord(cache_dir=tmp_path, offline=True, cache_file_filters=True) as coord:
+        provider = _file_filter_provider(coord)
+        assert [str(v) for v, _ in provider.fetch_versions("pkg")] == ["4", "1", "1"]
+        source = coord.index.listing_source("pkg")
+        assert isinstance(source, ListingSnapshot)
+        assert not source.changed
+        assert provider.tag_excluded_wheels_by_version == {("pkg", Version("2")): 2}
+
+
+@pytest.mark.parametrize("status", [200, 304])
+@respx.mock
+def test_revalidated_page_reuses_saved_target_filter(
+    tmp_path: Path, status: int
+) -> None:
+    cache = OnDiskCache(tmp_path, _PYPI)
+    url = _PYPI + "pkg/"
+    files = [
+        make_wheel("1", has_metadata=False),
+        make_wheel("2", tag="cp312-cp312-win_amd64", has_metadata=False),
+    ]
+    body = json.dumps(
+        {"files": [{"filename": file.filename, "url": file.url} for file in files]}
+    ).encode()
+    digest = cache.put_simple("pkg", body, CachePolicy(0, 0, "v1", url))
+    assert digest is not None
+    cache.put_simple_parsed("pkg", encode_parsed(files, digest, page_url=url))
+
+    with _coord(cache_dir=tmp_path, offline=True, cache_file_filters=True) as coord:
+        assert [v for v, _ in _file_filter_provider(coord).fetch_versions("pkg")] == [
+            Version("1")
+        ]
+
+    response = httpx.Response(
+        status, content=body if status == 200 else b"", headers={"etag": "v2"}
+    )
+    route = respx.get(url).mock(return_value=response)
+    fetched: list[int] = []
+    with _coord(
+        cache_dir=tmp_path, cache_file_filters=True, on_fetch=lambda: fetched.append(1)
+    ) as coord:
+        provider = _file_filter_provider(coord)
+        assert [v for v, _ in provider.fetch_versions("pkg")] == [Version("1")]
+        source = coord.index.listing_source("pkg")
+        assert isinstance(source, ListingSnapshot)
+        assert not source.changed
+        assert source.complete() == files
+
+    assert route.calls.last.request.headers["If-None-Match"] == "v1"
+    assert fetched == [1]
+
+
+def test_restricted_filter_cannot_hide_an_alternative_from_an_ordinary_solve(
+    tmp_path: Path,
+) -> None:
+    cache = OnDiskCache(tmp_path, _PYPI)
+    _warm_parsed(cache, "pkg", [make_wheel("1"), make_wheel("2")])
+    for preferred in (True, True, False):
+        with FetchCoordinator(
+            _RaiseOnGetTransport(),
+            cache_dir=tmp_path,
+            offline=True,
+            cache_file_filters=True,
+        ) as coord:
+            provider = _file_filter_provider(coord)
+            if preferred:
+                provider.prepare_preferred_releases({"pkg": Version("1")})
+
+            versions = [v for v, _ in provider.fetch_versions("pkg")]
+            assert versions == (
+                [Version("1")] if preferred else [Version("2"), Version("1")]
+            )
+
+
+def test_single_target_rechecks_the_upload_cutoff_on_a_saved_page(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "pyproject.toml"
+    project.write_text('[project]\nname = "project"\ndependencies = ["pkg"]\n')
+    cache_dir = tmp_path / "cache"
+    cache = OnDiskCache(cache_dir, _PYPI)
+    files = [
+        make_wheel("1", upload_time="2025-01-01T00:00:00Z"),
+        make_wheel("2", upload_time="2025-02-01T00:00:00Z"),
+    ]
+    _warm_parsed(cache, "pkg", files)
+    for wheel in files:
+        assert wheel.metadata_url is not None
+        cache.put_metadata(
+            "pkg", wheel.metadata_url, make_metadata("pkg", wheel.version)
+        )
+
+    # The February release arrived exactly at the first cutoff.
+    for month, expected in [(2, "1"), (3, "2"), (2, "1")]:
+        result = resolve_for_targets(
+            project,
+            _RaiseOnGetTransport(),
+            targets=[ResolveTarget.for_host()],
+            inputs=ResolveInputs(
+                uploaded_prior_to=datetime(2025, month, 1, tzinfo=timezone.utc)
+            ),
+            offline=True,
+            cache_dir=cache_dir,
+        )
+
+        result.raise_for_failure()
+        assert result.target_results[0].pins == {"pkg": Version(expected)}
+        assert cache.get_file_filters("pkg") is not None
 
 
 def _spy_submit(coord: FetchCoordinator) -> list[object]:
@@ -3387,12 +3750,13 @@ class TestWarmSyncListingPath:
             assert coord.warm_sync_stats.listing_hits == 0
 
     @respx.mock
-    def test_decline_no_policy_cold(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("prepare", [False, True])
+    def test_decline_no_policy_cold(self, tmp_path: Path, *, prepare: bool) -> None:
         """A cold cache has no policy: decline to async fetch."""
         respx.get(f"{_PYPI}pkg/").mock(
             return_value=httpx.Response(200, json=LISTING_JSON)
         )
-        with _coord(cache_dir=tmp_path) as coord:
+        with _coord(cache_dir=tmp_path, cache_file_filters=prepare) as coord:
             calls = _spy_submit(coord)
             coord.request_listing("pkg").wait(timeout=5)
 

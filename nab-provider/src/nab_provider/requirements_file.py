@@ -10,7 +10,6 @@ __lazy_modules__ = (
     "nab_provider.project_requirements",
     "nab_provider.resolver_inputs",
     "packaging.errors",
-    "packaging.markers",
     "packaging.utils",
 )
 
@@ -20,11 +19,11 @@ from typing import TYPE_CHECKING
 
 from packaging.dependency_groups import DependencyGroupResolver
 from packaging.errors import ExceptionGroup
-from packaging.markers import Marker
 from packaging.utils import canonicalize_name
 
 from .marker_holds import (
     dependency_marker_holds,
+    intersect_markers,
     intractable_as_error,
     marker_set,
     marker_uses_extra,
@@ -44,6 +43,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from types import CodeType
 
+    from packaging.markers import Marker
     from packaging.requirements import Requirement
 
 __all__ = [
@@ -192,13 +192,6 @@ def self_extra_markers(
     ]
 
 
-def _and_markers(marker: Marker | None, gates: frozenset[str]) -> Marker:
-    """AND a non-empty set of marker strings onto ``marker``."""
-    parts = [str(marker)] if marker is not None else []
-    parts.extend(sorted(gates))
-    return Marker(" and ".join(f"({p})" for p in parts))
-
-
 def _environment_residual(marker: Marker, extra: str) -> str | bool:
     """Reduce a self-ref activation marker against a bound ``extra``.
 
@@ -291,7 +284,7 @@ def expand_extra_requirements(
                 worklist.extend(_self_ref_edges(req, extra, conditions))
                 continue
             if conditions:
-                req.marker = _and_markers(req.marker, conditions)
+                req.marker = intersect_markers(req.marker, *conditions)
             out.append(req)
     return out
 
@@ -342,7 +335,7 @@ def expand_project_requirements(
             # Keep the caller's parsed requirements unchanged.
             emitted = parse_requirement(str(requirement))
             if gates:
-                emitted.marker = _and_markers(emitted.marker, gates)
+                emitted.marker = intersect_markers(emitted.marker, *gates)
             result.append(emitted)
             continue
         if requirement.url is not None:

@@ -42,8 +42,11 @@ url = "https://example.com/monorepo-1.0.tar.gz#sha256=<hex>&subdirectory=package
 
 ## Set the build policy
 
-nab reads static `[project]` metadata at every build-policy level. Missing or dynamic metadata needs
+Nab reads static `[project]` metadata at every build-policy level. Missing or dynamic metadata needs
 `build-policy = "build-remote"`.
+
+When a lock covers several targets, nab reads or builds the archive metadata once under the same
+build policy. A new resolve reads or builds it again.
 
 Under `never` or `build-local`, that dynamic source ends the resolve because no index candidate can
 replace it. See [Build policy](../reference/build-policy.md) for the metadata boundary and

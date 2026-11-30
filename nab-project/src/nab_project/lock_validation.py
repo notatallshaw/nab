@@ -19,11 +19,14 @@ from packaging.version import Version
 from nab_index.file_urls import is_local_file_authority, parse_file_url
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import (
+    ArchiveSource,
     BuildPolicy,
     DecisionOrder,
     DistPolicy,
+    LocalSource,
     MetadataPolicy,
     ResolutionStrategy,
+    VcsSource,
 )
 from nab_provider.requirements_file import (
     InvalidProjectTableError,
@@ -163,6 +166,14 @@ def _collection(value: object, base: Path) -> Any:
         fields = {
             name: getattr(value, name) for name in names if name not in _DERIVED_FIELDS
         }
+
+        # Keep existing source fingerprints when the new option is off.
+        if (
+            isinstance(value, (ArchiveSource, LocalSource, VcsSource))
+            and not value.cache_built_metadata
+        ):
+            del fields["cache_built_metadata"]
+
         if "path" in fields and isinstance(fields["path"], str):
             fields["path"] = _relative(Path(fields["path"]), base)
         return _value(fields, base)
@@ -353,6 +364,9 @@ def snapshot_inputs(  # noqa: PLR0913 - independently selectable project inputs 
         for name in inputs.__match_args__
         if name not in _PREFERENCES
     }
+    # Older locks already describe the behavior with project-wide caching off.
+    if not inputs.cache_built_metadata:
+        del policy["cache_built_metadata"]
     # Without declarations, both policies refuse every VCS URL.
     if inputs.vcs.policy is VcsPolicy.DECLARED and not inputs.vcs_sources:
         policy["vcs"] = replace(inputs.vcs, policy=VcsPolicy.BLOCK)

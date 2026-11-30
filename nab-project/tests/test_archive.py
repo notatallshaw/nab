@@ -13,6 +13,7 @@ import gzip
 import hashlib
 import io
 import os
+import shutil
 import sys
 import tarfile
 import threading
@@ -199,18 +200,19 @@ def _archive_provider(data: bytes, cache: Path) -> Provider:
     return provider
 
 
-def _warm_extracted_tree(cache: Path, digest: str) -> None:
+def _warm_extracted_tree(cache: Path, digest: str, root_name: str = "") -> Path:
     """Write the extracted tree a prior resolve of ``digest`` leaves behind.
 
     The hash record names the one sha256 that resolve verified.
     """
     target = cache / digest
-    tree = target / "tree"
+    tree = target / "tree" / root_name
     tree.mkdir(parents=True)
     (tree / "pyproject.toml").write_text(_PYPROJECT, encoding="utf-8")
     (target / ".nab-hashes").write_text(f"sha256={digest}", encoding="utf-8")
-    (target / ".nab-root").write_text("", encoding="ascii")
+    (target / ".nab-root").write_text(root_name.encode().hex(), encoding="ascii")
     (target / ".nab-complete").touch()
+    return tree
 
 
 def _warm_dynamic_archive_tree(cache: Path, digest: str) -> Path:
@@ -1575,6 +1577,125 @@ class TestExtractArchive:
         root = extract_sdist_archive(buf.getvalue(), out)
         assert root == out.resolve()
         assert (root / "foo-1.0.0" / "pyproject.toml").is_file()
+
+
+_SDIST_HEADERS = (
+    "Metadata-Version: 2.4\nName: foo\nVersion: 1.0.0\n"
+    "Requires-Python: >=3.10\nRequires-Dist: bar>=2\n"
+    'Provides-Extra: docs\nRequires-Dist: sphinx; extra == "docs"\n'
+)
+
+
+@pytest.fixture
+def sdist_root(tmp_path: Path) -> Path:
+    root = _warm_extracted_tree(tmp_path, "a" * 64, "foo-1.0.0")
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "foo"\ndynamic = ["version", "dependencies"]\n',
+        encoding="utf-8",
+    )
+    (root / "PKG-INFO").write_text(_SDIST_HEADERS, encoding="utf-8")
+    return root
+
+
+def _declared_sdist(
+    cache: Path, filename: str = "foo-1.0.0.tar.gz", subdir: str = ""
+) -> Provider:
+    url = f"https://example.com/{filename}#sha256={'a' * 64}"
+    if subdir:
+        url += f"&subdirectory={subdir}"
+    return _provider([ArchiveSource("foo", url)], cache)
+
+
+def test_declared_sdist_reads_final_fields(sdist_root: Path, tmp_path: Path) -> None:
+    (sdist_root / "PKG-INFO").write_text(
+        _SDIST_HEADERS + "Dynamic: Description\n", encoding="utf-8"
+    )
+    provider = _declared_sdist(tmp_path)
+    [(_, file)] = provider.fetch_versions("foo")
+    metadata = provider.metadata_cache["foo", Version("1.0.0")]
+
+    assert file.version == "1.0.0"
+    assert str(metadata.requires_python) == ">=3.10"
+    assert metadata.provides_extra == ["docs"]
+    assert metadata.requires_dist == [
+        Requirement("bar>=2"),
+        Requirement('sphinx; extra == "docs"'),
+    ]
+
+
+def test_static_project_fields_precede_sdist_metadata(
+    sdist_root: Path, tmp_path: Path
+) -> None:
+    (sdist_root / "pyproject.toml").write_text(
+        '[project]\nname="foo"\nversion="1.0.0"\ndependencies=["project-dep"]\n',
+        encoding="utf-8",
+    )
+    provider = _declared_sdist(tmp_path)
+    provider.fetch_versions("foo")
+
+    assert provider.metadata_cache["foo", Version("1.0.0")].requires_dist == [
+        Requirement("project-dep")
+    ]
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        _SDIST_HEADERS.replace("2.4", "2.1"),
+        _SDIST_HEADERS + "Dynamic: Requires-Dist\n",
+        _SDIST_HEADERS + "Dynamic: Provides-Extra\n",
+        _SDIST_HEADERS + "Dynamic: Requires-Python\n",
+        _SDIST_HEADERS + "Dynamic: Version\n",
+        _SDIST_HEADERS.replace("Name: foo", "Name: other"),
+        _SDIST_HEADERS.replace("Version: 1.0.0", "Version: 2"),
+        _SDIST_HEADERS.replace("Version: 1.0.0", "Version: 1"),
+        _SDIST_HEADERS.replace("bar>=2", "bar>=invalid"),
+    ],
+)
+def test_unusable_sdist_metadata_leaves_the_build_policy_in_force(
+    sdist_root: Path, tmp_path: Path, headers: str
+) -> None:
+    (sdist_root / "PKG-INFO").write_text(headers, encoding="utf-8")
+
+    with pytest.raises(UnsupportedSdistError, match="dynamic metadata"):
+        _declared_sdist(tmp_path).fetch_versions("foo")
+
+
+def test_sdist_filename_must_match_its_wrapping_directory(
+    sdist_root: Path, tmp_path: Path
+) -> None:
+    # The filename and header agree, but the directory still names foo-1.0.0.
+    headers = _SDIST_HEADERS.replace("Version: 1.0.0", "Version: 2.0")
+    (sdist_root / "PKG-INFO").write_text(headers, encoding="utf-8")
+
+    with pytest.raises(UnsupportedSdistError, match="dynamic metadata"):
+        _declared_sdist(tmp_path, filename="foo-2.0.tar.gz").fetch_versions("foo")
+
+
+def test_subproject_does_not_inherit_root_sdist_metadata(
+    sdist_root: Path, tmp_path: Path
+) -> None:
+    child = sdist_root / "subproject"
+    child.mkdir()
+    shutil.copyfile(sdist_root / "pyproject.toml", child / "pyproject.toml")
+    with pytest.raises(UnsupportedSdistError, match="dynamic metadata"):
+        _declared_sdist(tmp_path, subdir="subproject").fetch_versions("foo")
+
+
+def test_missing_sdist_files_leave_the_build_policy_in_force(
+    sdist_root: Path, tmp_path: Path
+) -> None:
+    (sdist_root / "PKG-INFO").unlink()
+    (sdist_root / "PKG-INFO").mkdir()
+    with pytest.raises(UnsupportedSdistError, match="dynamic metadata"):
+        _declared_sdist(tmp_path).fetch_versions("foo")
+
+    (sdist_root / "PKG-INFO").rmdir()
+    (sdist_root / "PKG-INFO").write_text(_SDIST_HEADERS, encoding="utf-8")
+    (sdist_root / "pyproject.toml").unlink()
+    (sdist_root / "setup.py").touch()
+    with pytest.raises(UnsupportedSdistError, match="dynamic metadata"):
+        _declared_sdist(tmp_path).fetch_versions("foo")
 
 
 class TestArchiveBuildPolicyLevels:

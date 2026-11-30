@@ -5,29 +5,37 @@ handing the tree to a :pep:`517` backend when the static read yields nothing
 and the policy permits it.  :mod:`nab_provider._provider.sources` validates the
 declarations and turns one materialised tree into a synthetic listing.
 
-Reached only through
+Sources are read through
 :meth:`~nab_provider.fetch_port.FetchPort.materialize_source`.
 """
 
 from __future__ import annotations
 
 __lazy_modules__ = (
+    "functools",
     "hashlib",
     "nab_index",
     "nab_index.atomic",
+    "nab_index.cache",
     "nab_index.client",
+    "nab_project._build.cache",
+    "nab_project._build.source_tree",
+    "nab_project._resolve.cache",
     "nab_project.paths",
     "nab_provider.archive",
     "nab_provider.errors",
+    "nab_provider.metadata",
     "nab_provider.policy",
     "nab_provider.records",
     "nab_provider.vcs_request",
     "nab_resolver.diagnostics",
     "os",
+    "packaging.utils",
     "pathlib",
     "shutil",
     "stat",
     "tempfile",
+    "urllib.parse",
 )
 
 import hashlib
@@ -36,14 +44,20 @@ import shutil
 import stat
 import tempfile
 from contextlib import contextmanager, suppress
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple, Protocol
+from urllib.parse import unquote, urlsplit
+
+from packaging.utils import canonicalize_name, parse_sdist_filename
 
 from nab_index import vcs
 from nab_index.atomic import atomic_write_text
+from nab_index.cache import OnDiskCache
 from nab_index.client import extract_sdist_archive, verify_sdist_hash
 from nab_provider.archive import ArchiveRequest
 from nab_provider.errors import SourceBuildPolicyError, UnsupportedSdistError
+from nab_provider.metadata import metadata_deps_are_static, parse_metadata
 from nab_provider.policy import (
     BuildPolicy,
     LocalSource,
@@ -51,10 +65,13 @@ from nab_provider.policy import (
     VcsSource,
 )
 from nab_provider.records import ACCEPTED_HASH_ALGORITHMS
-from nab_provider.vcs_request import VcsCloneError, VcsRequest
+from nab_provider.vcs_request import FULL_GIT_SHA_RE, VcsCloneError, VcsRequest
 from nab_resolver.diagnostics import error_message
 
-from .paths import PathState, path_state
+from ._build.cache import BuildMetadataEntry
+from ._build.source_tree import source_tree_digest
+from ._resolve.cache import current_cache
+from .paths import PathState, path_state, realpath
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -63,7 +80,9 @@ if TYPE_CHECKING:
     from nab_provider.fetch_port import FetchPort
     from nab_provider.metadata import WheelMetadata
     from nab_provider.policy import ArchiveSource, SourceRequest
+    from nab_provider.vcs_request import VcsClone
 
+    from ._resolve.cache import ResolveCache
     from .inputs import ResolveInputs
 
 # The archive names everything under _TREE_DIR, so the cache's own bookkeeping
@@ -72,6 +91,18 @@ _TREE_DIR = "tree"
 _COMPLETE_MARKER = ".nab-complete"
 _HASHES_MARKER = ".nab-hashes"
 _ROOT_MARKER = ".nab-root"
+
+
+class _BackendReader(Protocol):
+    """Read metadata and optionally capture the backend's original text."""
+
+    def __call__(
+        self,
+        path: Path,
+        /,
+        *,
+        on_metadata: Callable[[WheelMetadata, str], None] | None = None,
+    ) -> WheelMetadata: ...
 
 
 class _SourceCopyError(Exception):
@@ -193,9 +224,101 @@ def _materialize_local(
         kind="local",
         offline=port.offline,
         build_config=build_config,
+        tree=source,
         transport_factory=transport_factory,
     )
     return SourceMaterialization(path=path, metadata=metadata, commit_sha=None)
+
+
+def _prepare_vcs_clone(
+    cache_dir: Path,
+    request: VcsRequest,
+    *,
+    require_pin: bool,
+    offline: bool,
+    cache: ResolveCache | None,
+) -> VcsClone:
+    if (
+        cache is None
+        or request.scheme != "git"
+        or require_pin
+        or FULL_GIT_SHA_RE.fullmatch(request.ref)
+    ):
+        return vcs.prepare_clone(
+            cache_dir, request, require_pin=require_pin, offline=offline
+        )
+
+    # Projects in different subdirectories share the repository's ref selection.
+    key = (request.repo_url, request.ref or "HEAD")
+    if (sha := cache.git_refs.get(key)) is not None:
+        request = VcsRequest(
+            request.scheme, request.repo_url, sha, request.subdirectory
+        )
+    clone = vcs.prepare_clone(cache_dir, request, require_pin=False, offline=offline)
+    if sha is None:
+        cache.git_refs[key] = clone.commit_sha
+    return clone
+
+
+class _CachedSourceTree(NamedTuple):
+    """A verified checkout or archive whose backend must run on a copy."""
+
+    root: Path
+    build_entry: BuildMetadataEntry | None
+    archive: ArchiveRequest | None = None
+
+    def sdist_metadata(self) -> WheelMetadata | None:
+        """Read final resolution fields from the root of a standard sdist."""
+        if self.archive is None or self.archive.subdirectory:
+            return None
+
+        # A declared tarball can also be an arbitrary source tree. Match the
+        # sdist filename to the single directory returned by extraction.
+        info = self.root / "PKG-INFO"
+        try:
+            filename = unquote(urlsplit(self.archive.url).path.rsplit("/", 1)[-1])
+            if (
+                filename != f"{self.root.name}.tar.gz"
+                or filename.count("-") != 1
+                or not (self.root / "pyproject.toml").is_file()
+                or not stat.S_ISREG(info.lstat().st_mode)
+            ):
+                return None
+
+            name, version = parse_sdist_filename(filename)
+            metadata = parse_metadata(info.read_bytes())
+        except (OSError, ValueError):
+            return None
+
+        # Keep release components such as 1 and 1.0 distinct.
+        if (
+            canonicalize_name(metadata.name) != name
+            or str(metadata.version) != str(version)
+            or not metadata_deps_are_static(metadata)
+            or metadata.dynamic.intersection(
+                {"metadata-version", "name", "version", "requires-python"}
+            )
+        ):
+            return None
+        return metadata
+
+
+def _declared_build_entry(
+    source: VcsSource | ArchiveSource, *, commit: str | None = None
+) -> BuildMetadataEntry | None:
+    """Use the run's cache directory after the source identity has been verified."""
+    if not source.cache_built_metadata:
+        return None
+
+    scope = current_cache.get()
+    if scope is None or scope.directory is None:
+        return None
+
+    # The declared URL includes the subdirectory and any archive hashes.
+    identity = (source.url,) if commit is None else (source.url, commit)
+    return BuildMetadataEntry(
+        OnDiskCache(scope.directory, source.url), source.name, identity
+    )
 
 
 def _materialize_vcs(
@@ -213,13 +336,16 @@ def _materialize_vcs(
             f" vcs_cache_dir was supplied to Provider"
         )
         raise UnsupportedSdistError(msg)
+
+    cache = current_cache.get()
     try:
         parsed = VcsRequest.parse(source.url)
-        clone = vcs.prepare_clone(
+        clone = _prepare_vcs_clone(
             request.vcs_cache_dir,
             parsed,
             require_pin=request.require_pin,
             offline=port.offline,
+            cache=cache,
         )
     except VcsCloneError as exc:
         report = error_message(exc).prefixed(f"vcs source {source.name!r}: ")
@@ -238,16 +364,24 @@ def _materialize_vcs(
             msg = f"{source.descriptor}: source subdirectory leaves the checkout"
             raise UnsupportedSdistError(msg)
 
-    metadata = extract_source_metadata(
-        path,
-        descriptor=source.descriptor,
-        policy=request.build_policy,
-        kind="vcs",
-        offline=port.offline,
-        build_config=build_config,
-        transport_factory=transport_factory,
-        persistent_root=root,
-    )
+    key = (path, clone.commit_sha, request.build_policy, source.cache_built_metadata)
+    metadata = cache.vcs_metadata.get(key) if cache is not None else None
+    if metadata is None:
+        metadata = extract_source_metadata(
+            path,
+            descriptor=source.descriptor,
+            policy=request.build_policy,
+            kind="vcs",
+            offline=port.offline,
+            build_config=build_config,
+            transport_factory=transport_factory,
+            tree=_CachedSourceTree(
+                root, _declared_build_entry(source, commit=clone.commit_sha)
+            ),
+        )
+        if cache is not None:
+            cache.vcs_metadata[key] = metadata
+
     return SourceMaterialization(
         path=path, metadata=metadata, commit_sha=clone.commit_sha
     )
@@ -274,7 +408,7 @@ def extract_source_metadata(
     kind: str,
     offline: bool,
     build_config: ResolveInputs | None,
-    persistent_root: Path | None = None,
+    tree: _CachedSourceTree | LocalSource | None = None,
     transport_factory: Callable[[], AsyncHttpTransport] | None = None,
 ) -> WheelMetadata:
     """Read directory metadata under the backend ``policy``.
@@ -284,9 +418,10 @@ def extract_source_metadata(
     clones and ``"archive"`` for extracted :class:`ArchiveSource` trees both
     build only at :attr:`BuildPolicy.BUILD_REMOTE`, like a remote sdist.
 
-    ``persistent_root`` identifies the complete cached clone or archive tree.
-    Dynamic builds receive a disposable copy of that root; local-source builds
-    keep using the caller's path.
+    ``tree`` identifies the cached clone or extracted archive, or the declared
+    local source. A standard sdist can supply final core metadata. Dynamic
+    builds receive a disposable copy of a cached tree. Local-source builds
+    use the caller's path.
 
     An unreadable ``pyproject.toml`` is a read failure at every policy level,
     since the build path cannot read it either.  A tree holding neither a
@@ -305,6 +440,9 @@ def extract_source_metadata(
         report = error_message(exc).prefixed(f"{descriptor}: ")
         raise UnsupportedSdistError(report) from exc
 
+    remote = tree if isinstance(tree, _CachedSourceTree) else None
+    if metadata is None and remote is not None:
+        metadata = remote.sdist_metadata()
     if metadata is not None:
         return metadata
 
@@ -312,30 +450,106 @@ def extract_source_metadata(
         msg = f"{descriptor}: no pyproject.toml or setup.py at {path}"
         raise UnsupportedSdistError(msg)
 
-    if kind == "local":
-        allowed = {BuildPolicy.BUILD_LOCAL, BuildPolicy.BUILD_REMOTE}
-        minimum = BuildPolicy.BUILD_LOCAL
-    else:
-        allowed = {BuildPolicy.BUILD_REMOTE}
-        minimum = BuildPolicy.BUILD_REMOTE
-    if policy not in allowed:
+    minimum = BuildPolicy.BUILD_LOCAL if kind == "local" else BuildPolicy.BUILD_REMOTE
+    if policy not in (minimum, BuildPolicy.BUILD_REMOTE):
         msg = (
             f"{descriptor} at {path} has dynamic metadata; building requires"
             f" build-policy '{minimum.value}' but the effective policy is"
             f" '{policy.value}'"
         )
         raise SourceBuildPolicyError(msg)
+
     try:
-        with _source_for_build(path, persistent_root) as build_path:
-            return build_backend.extract_metadata(
-                build_path,
-                config=build_config,
-                transport_factory=transport_factory,
-                offline=offline,
-            )
+        extract = partial(
+            build_backend.extract_metadata,
+            config=build_config,
+            transport_factory=transport_factory,
+            offline=offline,
+        )
+        if kind == "local" and build_config is not None:
+            return _local_backend_metadata(path, extract, offline=offline, tree=tree)
+
+        if remote is not None and remote.build_entry is not None:
+            cached = remote.build_entry.read()
+            if cached is not None:
+                return cached
+
+            extract = partial(extract, on_metadata=remote.build_entry.store)
+
+        with _source_for_build(
+            path, remote.root if remote is not None else None
+        ) as build_path:
+            return extract(build_path)
     except (BuildBackendError, _SourceCopyError) as exc:
         report = error_message(exc).prefixed(f"{descriptor}: ")
         raise UnsupportedSdistError(report) from exc
+
+
+def _local_backend_metadata(
+    path: Path,
+    build: _BackendReader,
+    *,
+    offline: bool,
+    tree: _CachedSourceTree | LocalSource | None,
+) -> WheelMetadata:
+    """Build once per local checkout after the target has permitted the build."""
+    cache = current_cache.get()
+    if cache is None:
+        return build(path)
+
+    path = realpath(path)
+    try:
+        directory = path.stat()
+    except OSError:
+        # Let the backend report the normal error if the source has disappeared.
+        return build(path)
+
+    # A different checkout may have replaced the directory at the same path.
+    key = (path, directory.st_dev, directory.st_ino, offline)
+    metadata = cache.local_metadata.get(key)
+    if metadata is None:
+        if (
+            not offline
+            and cache.directory is not None
+            and isinstance(tree, LocalSource)
+            and tree.cache_built_metadata
+        ):
+            metadata = _cached_local_build(
+                path, source=tree, cache_dir=cache.directory, extract=build
+            )
+        else:
+            metadata = build(path)
+        cache.local_metadata[key] = metadata
+    return metadata
+
+
+def _cached_local_build(
+    path: Path, *, source: LocalSource, cache_dir: Path, extract: _BackendReader
+) -> WheelMetadata:
+    """Use cached metadata only while the declared source contents match."""
+    root = realpath(Path(source.path))
+    if not path.is_relative_to(root) or realpath(cache_dir).is_relative_to(root):
+        return extract(path)
+
+    digest = source_tree_digest(root)
+    if digest is None:
+        return extract(path)
+
+    uri = path.as_uri()
+    entry = BuildMetadataEntry(
+        OnDiskCache(cache_dir, uri),
+        source.name,
+        ("local-content-v1", uri, digest),
+    )
+    saved = entry.read()
+    if saved is not None:
+        return saved
+
+    def store(metadata: WheelMetadata, text: str) -> None:
+        if source_tree_digest(root) == digest:
+            entry.store(metadata, text)
+
+    return extract(path, on_metadata=store)
 
 
 def _fetch_archive_bytes(
@@ -512,7 +726,7 @@ def _materialize_archive(
         offline=port.offline,
         build_config=build_config,
         transport_factory=transport_factory,
-        persistent_root=root,
+        tree=_CachedSourceTree(root, _declared_build_entry(source), archive=parsed),
     )
     return SourceMaterialization(path=path, metadata=metadata, commit_sha=None)
 

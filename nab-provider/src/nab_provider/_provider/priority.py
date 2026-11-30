@@ -1,10 +1,8 @@
 """Priority computation for :class:`nab_provider.provider.Provider`.
 
-Owns the tier/matching/culprit logic that backs ``prioritize``.
-Affected packages with high conflict counts get tier 0 (decide
-first inside a conflict cluster); runaway top culprits get tier 2
-(uv's deprioritise-on-conflict); ordinary packages otherwise get tier 1.
-Retained fatal override conflicts get tier -1.
+The solver promotes packages whose choices repeatedly conflicted and defers
+dominant culprits. The provider also defers previously chosen transitive
+leaves. Fatal override conflicts precede all ordinary choices.
 """
 
 from __future__ import annotations
@@ -69,14 +67,10 @@ def compute_matching(
         or normalized in provider.archive_sources
     )
     if normalized not in provider.versions_cache and not has_local_source:
-        files = (
-            provider.settled_listing(normalized)
-            if provider.settle_listings
-            else provider.arrived_listing(normalized)
-        )
+        files = provider.listing_for_priority(normalized)
         if files is not None:
             try:
-                versions = provider.filter_distributions(normalized, files)
+                versions = provider.filter_listing_source(normalized, files)
             except OverrideConflictError as exc:
                 if not provider.settle_listings:
                     raise
@@ -161,6 +155,13 @@ def prioritize(
     if normalized in provider.priority_override_errors:
         # Fatal errors precede every ordinary decision, with no base/extra bias.
         return (TIER_FATAL, 0, False)
+    # Other decisions may narrow a leaf before we need to choose its version again.
+    if (
+        tier == provider.TIER_NORMAL
+        and matching
+        and package in provider.previous_leaf_choices
+    ):
+        tier = provider.TIER_CULPRIT
     priority = (tier, matching, extra is None)
 
     # Don't cache the in-flight placeholder; compute_matching's listing-arrival

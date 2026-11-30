@@ -20,9 +20,11 @@ __lazy_modules__ = (
     "nab_provider.extra_keys",
     "nab_provider.fetch_port",
     "nab_provider.metadata",
+    "nab_provider.preference",
     "nab_provider.ranges",
     "nab_provider.records",
     "nab_provider.vcs_admission",
+    "nab_provider.yank_candidates",
     "nab_resolver.diagnostics",
     "packaging.markers",
     "packaging.specifiers",
@@ -36,7 +38,7 @@ from collections import defaultdict, deque
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from enum import Enum
-from itertools import chain
+from itertools import chain, islice
 from types import MappingProxyType
 from typing import TYPE_CHECKING, TypeVar, cast
 
@@ -46,6 +48,7 @@ from packaging.utils import canonicalize_name
 
 from nab_resolver import priority as decision_priority
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
+from nab_resolver.root import ROOT
 from nab_resolver.types import IncompatibilityCause
 
 from ._provider import extras as _extras
@@ -99,18 +102,22 @@ from .policy import (
     SourceRequest,
     VcsSource,
 )
+from .preference import UnavailableMetadataError
 from .ranges import VersionRange, narrow_over_listing, require_version_range
 from .records import DistFile, SdistFile, WheelFile
+from .store import FileFilterCounts, FileFilterKey, FileFilterResult, ListingSnapshot
 from .value import Record, field_names
 from .vcs_admission import (
     UnsupportedVcsError,
     VcsConfig,
     VcsPolicy,
 )
+from .yank_candidates import is_pin
 
 if TYPE_CHECKING:
     from collections.abc import (
         Callable,
+        Collection,
         Generator,
         Iterable,
         Iterator,
@@ -130,6 +137,7 @@ if TYPE_CHECKING:
     from .diagnostics import Diagnostic
     from .fetch_port import FetchPort, Waitable
     from .overrides import IndexOverride, PackageOverride
+    from .policy import ArchiveMaterializations
     from .ranges import DisplayNarrowing
     from .store import WheelMetadataContext
     from .tags import TagSet
@@ -168,6 +176,23 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 _PolicyValue = TypeVar("_PolicyValue")
+
+
+def _candidate_errors(*additional: type[Exception]) -> tuple[type[Exception], ...]:
+    """Return the errors that can rule out a probed candidate."""
+    return (
+        MetadataHashMismatchError,
+        SdistHashMismatchError,
+        WheelHashMismatchError,
+        UnsupportedVcsError,
+        InvalidUploadTimeError,
+        OverrideConflictError,
+        SiblingMetadataDivergenceError,
+        NotImplementedError,
+        MalformedSimpleResponseError,
+        UnserveableUrlError,
+        *additional,
+    )
 
 
 class ProviderStats(Record):
@@ -283,11 +308,14 @@ _STAT_FIELDS = field_names(ProviderStats)
 
 # Every counter of a ProviderStats, in _STAT_FIELDS order.
 _counters = operator.attrgetter(*_STAT_FIELDS)
+_file_filter_counts = operator.attrgetter(*FileFilterCounts._fields)
 
 
-def _replay(stats: ProviderStats, delta: tuple[int, ...]) -> None:
+def _replay(
+    stats: ProviderStats, delta: tuple[int, ...], fields: tuple[str, ...] = _STAT_FIELDS
+) -> None:
     """Add the counters a memoised pass raised to ``stats``."""
-    for name, count in zip(_STAT_FIELDS, delta, strict=True):
+    for name, count in zip(fields, delta, strict=True):
         if count:
             setattr(stats, name, getattr(stats, name) + count)
 
@@ -580,6 +608,24 @@ class _PreferredReleaseTrial:
         has_withdrawals: bool,
     ) -> tuple[Sequence[DistFile], ListingFilterCache | None]:
         """Keep alternatives available when a withdrawal or a forced change matters."""
+        if self.needs_all_releases(provider, package, has_withdrawals=has_withdrawals):
+            return files, self.cache
+
+        preferred = self.releases.get(package)
+        if preferred is None:
+            # A complete preferred model cannot introduce an unknown package.
+            return (), None
+
+        release, restricted = self.cache.selected_release(package, files, preferred)
+        if self.unchanged_only and any(file.yanked for file in release):
+            return files, self.cache
+
+        return release, restricted
+
+    def needs_all_releases(
+        self, provider: Provider, package: str, *, has_withdrawals: bool
+    ) -> bool:
+        """Keep alternatives available for a withdrawal or a forced change."""
         preferred = self.releases.get(package)
         withdrawals_matter = has_withdrawals and (
             not self.unchanged_only or (package, preferred) in provider.yanked_versions
@@ -596,16 +642,7 @@ class _PreferredReleaseTrial:
                     name == package and required.contains(version, prereleases=True)
                     for name, version in provider.yanked_versions
                 )
-        if withdrawals_matter or package in self.unrestricted_packages:
-            return files, self.cache
-        if preferred is None:
-            # A complete preferred model cannot introduce an unknown package.
-            return (), None
-
-        release, restricted = self.cache.selected_release(package, files, preferred)
-        if self.unchanged_only and any(file.yanked for file in release):
-            return files, self.cache
-        return release, restricted
+        return withdrawals_matter or package in self.unrestricted_packages
 
 
 # Sentinel for "this override does not set the field".  Distinct from
@@ -672,6 +709,12 @@ def _assume_consistent_metadata_value(
     return _unset_if_none(override.assume_consistent_metadata)
 
 
+def _cache_built_metadata_value(
+    override: PackageOverride | IndexOverride,
+) -> bool | _Unset:
+    return _unset_if_none(override.cache_built_metadata)
+
+
 # What each field a remedy can name is read with, so the layer lookup and
 # the effective value read the same surfaces the same way.
 _SOURCE_VALUES: dict[str, Callable[[PackageOverride | IndexOverride], object]] = {
@@ -694,6 +737,14 @@ def _declared_ranges(
     not; a group that recorded no range falls back to its union.
     """
     return recorded.declared or (recorded.union,)
+
+
+def _prefetch_filter(ranges: list[VersionRange]) -> Callable[[str], bool]:
+    """Keep each declared range's admission policy in the listing callback."""
+    if len(ranges) == 1:
+        return ranges[0].__contains__
+
+    return lambda version: all(version in bounds for bounds in ranges)
 
 
 class Provider:
@@ -817,11 +868,13 @@ class Provider:
         preferences: Mapping[str, Version] | None = None,
         listing_filter_cache: ListingFilterCache | None = None,
         *,
+        archive_materializations: ArchiveMaterializations | None = None,
         constraints: Mapping[str, VersionRange] | None = None,
         defer_sdist_python_to_install: bool = False,
         trust_unverified_sdist_deps: bool = False,
         assume_universal_deps: bool = False,
         assume_consistent_metadata: bool = False,
+        cache_built_metadata: bool = False,
         allow_zip_sdists: bool = False,
         decision_order: DecisionOrder = DecisionOrder.STABLE,
         release_refused_wheels: bool = False,
@@ -856,6 +909,8 @@ class Provider:
 
         self.release_refused_wheels = release_refused_wheels
         self.defer_yanked = defer_yanked
+        self._searching_live_blockers = False
+        self._postponed_yank = False
 
         self.extras_mode = extras_mode
         self.root_extras = root_extras or set()
@@ -869,6 +924,7 @@ class Provider:
         self.trust_unverified_sdist_deps = trust_unverified_sdist_deps
         self.assume_universal_deps = assume_universal_deps
         self.assume_consistent_metadata = assume_consistent_metadata
+        self.cache_built_metadata = cache_built_metadata
 
         # Keep listing-context tracking off the default path.
         consistency_declared = (
@@ -924,6 +980,7 @@ class Provider:
         self.vcs_pins: dict[str, str] = {}
         self.vcs_sources = _sources.index_vcs_sources(self, vcs_sources or [])
         self.archive_cache_dir = archive_cache_dir
+        self._archive_materializations = archive_materializations
         self.archive_sources = _sources.index_archive_sources(
             self, archive_sources or []
         )
@@ -968,9 +1025,7 @@ class Provider:
         self.versions_cache: dict[str, list[tuple[Version, DistFile]]] = {}
         # Subclass filtering and priority hooks retain their own semantics.
         self.prepare_candidate_views = (
-            type(self) is Provider
-            and type(listing_filter_cache) is ListingFilterCache
-            and listing_filter_cache.shares_targets
+            type(self) is Provider and type(listing_filter_cache) is ListingFilterCache
         )
         self.prepared_listings: dict[str, CandidateView] = {}
         self.deps_cache: dict[tuple[str, Version], dict[str, VersionRange]] = {}
@@ -1045,6 +1100,8 @@ class Provider:
         # (base, extra, normalized_name) per input package string.
         self._package_parts: dict[str, tuple[str, str | None, str]] = {}
 
+        self.previous_leaf_choices: set[str] = set()
+
         # Fast-path priority cache: (Range, normalized name, affected count,
         # priority) per package string.  Range identity is sound because
         # solution.get returns the same object until it changes.
@@ -1057,6 +1114,7 @@ class Provider:
         # walked. A dep named by several parents reaches both once per parent.
         self.speculative_listings: set[str] = set()
         self.speculative_candidates: set[tuple[str, Version]] = set()
+        self.prefetched_range_urls: dict[tuple[str, Version], str] = {}
         # None awaits constraints; a version records the package's one guess.
         self.metadata_prefetch_decisions: dict[str, Version | None] = {}
 
@@ -1085,12 +1143,10 @@ class Provider:
             tuple[str, str, RangeProtocol[Version]], list[Version]
         ] = defaultdict(list)
 
-        # Self-dependency rejections, keyed by (candidate, the range it
-        # declared on itself, the positive range the solution holds).  The
-        # merged clause needs only the declared range; the positive range is
-        # carried for the no-versions reason line.
+        # Group inspected releases by the self requirement that excludes them.
+        self._deferred_self_rejections: set[str] = set()
         self.pending_self_blocks: defaultdict[
-            tuple[str, VersionRange, RangeProtocol[Version]], list[Version]
+            tuple[str, VersionRange], list[Version]
         ] = defaultdict(list)
 
         # The dep range each rejected candidate declared for the blocker,
@@ -1152,6 +1208,7 @@ class Provider:
         # the scan drops decision-checking.  Suppress both so the probe scans to
         # a real answer.
         self._probing_satisfiable = False
+        self.checking_aligned_releases = False
 
         self.stats = ProviderStats()
 
@@ -1178,8 +1235,7 @@ class Provider:
 
         self._configure_metadata_admission()
 
-        if self.root_requirements:
-            self._prefetch_root_listings()
+        self._prefetch_root_listings()
 
     def _configure_metadata_admission(self) -> None:
         """Publish pure target admission when the caller's policy permits it."""
@@ -1213,18 +1269,16 @@ class Provider:
             remote_roots.append((normalized, version_range))
 
         if isinstance(self.coordinator, MetadataPrefetchHints):
-            ranges: dict[str, VersionRange] = {}
+            # Constraints also apply to transitive listings when they arrive.
+            # Only roots start listing requests below.
+            bounds = {
+                name: [constraint] for name, constraint in self.constraints.items()
+            }
             for normalized, version_range in remote_roots:
-                previous = ranges.get(normalized)
-                ranges[normalized] = (
-                    version_range if previous is None else previous & version_range
-                )
-            # Keep callback lifetimes independent of provider caches.
+                bounds.setdefault(normalized, []).append(version_range)
+
             self.coordinator.set_metadata_prefetch_filters(
-                {
-                    name: version_range.__contains__
-                    for name, version_range in ranges.items()
-                }
+                {name: _prefetch_filter(ranges) for name, ranges in bounds.items()}
             )
 
         for normalized, _ in remote_roots:
@@ -1288,6 +1342,25 @@ class Provider:
             if provider is self and name == canonical_name:
                 return page.index_name
         return self.coordinator.index.get_listing_index(canonical_name)
+
+    def has_listing_overrides(self, package: str, index_name: str | None) -> bool:
+        """Whether a package or its serving index can change the listing filter."""
+        # A subclass can supply a policy for files outside the configured rules.
+        if type(self) is not Provider:
+            return self.has_overrides
+        if any(override.name == package for override in self._package_overrides):
+            return True
+
+        index = (
+            self._index_overrides.get(index_name) if index_name is not None else None
+        )
+        return index is not None and (
+            index.dist_policy is not None
+            or index.metadata_policy is not None
+            or index.allow_zip_sdists is not None
+            or index.uploaded_prior_to is not None
+            or index.uploaded_prior_to_disabled
+        )
 
     def effective_build_policy(
         self,
@@ -1479,6 +1552,19 @@ class Provider:
             field="assume-consistent-metadata",
             value=_assume_consistent_metadata_value,
             default=self.assume_consistent_metadata,
+        )
+
+    def effective_cache_built_metadata(
+        self, canonical_name: str, version: Version, index_name: str | None
+    ) -> bool:
+        """Whether a permitted build may reuse cached metadata for this release."""
+        return self._effective_field(
+            canonical_name,
+            version,
+            index_name,
+            field="cache-built-metadata",
+            value=_cache_built_metadata_value,
+            default=self.cache_built_metadata,
         )
 
     def effective_dependencies(
@@ -1700,11 +1786,27 @@ class Provider:
             require_pin=self.vcs_config.require_pin,
         )
 
-        try:
-            materialized = self.coordinator.materialize_source(request)
-        except SourceBuildPolicyError:
-            self.stats.excluded_by_build_policy += 1
-            raise
+        # The source declaration can be mutable. Snapshot its URL and policy
+        # before sharing a verified archive across this resolve's targets.
+        cache = self._archive_materializations
+        key = (
+            (
+                normalized,
+                source.url,
+                request.build_policy,
+                self.archive_cache_dir,
+                source.cache_built_metadata,
+            )
+            if isinstance(source, ArchiveSource)
+            else None
+        )
+        materialized = cache.get(key) if cache is not None and key is not None else None
+        if materialized is None:
+            try:
+                materialized = self.coordinator.materialize_source(request)
+            except SourceBuildPolicyError:
+                self.stats.excluded_by_build_policy += 1
+                raise
 
         if materialized.commit_sha is not None:
             self.vcs_pins[normalized] = materialized.commit_sha
@@ -1718,6 +1820,9 @@ class Provider:
             source.descriptor,
         ):
             result.append((version, sdist))
+
+        if cache is not None and key is not None:
+            cache[key] = materialized
         return result
 
     def versions_only(
@@ -1791,6 +1896,15 @@ class Provider:
         base_range = self.solution_ranges.get(normalized)
         if base_range is not None:
             version_range = version_range & base_range
+        constraint = self.constraints.get(normalized)
+        if constraint is not None:
+            try:
+                version_range &= constraint
+            except ValueError:
+                # Different configured prerelease policies cannot be combined.
+                # Demand can still fetch metadata when there is no safe guess.
+                return None
+
         ordered = self._ordered_candidates(
             normalized,
             version_range,
@@ -1820,6 +1934,25 @@ class Provider:
             if self._lookahead_versions is None
             else self._lookahead_versions,
         )
+
+    @contextmanager
+    def checking_preferred_metadata(
+        self, *, aligned: bool
+    ) -> Generator[None, None, None]:
+        """Defer a failed candidate read to ordinary resolution.
+
+        An alignment trial on full listings also defers speculative fetches and
+        any build whose metadata this resolution has yet to obtain.
+        """
+        previous = self.checking_aligned_releases
+        self.checking_aligned_releases = previous or aligned
+        try:
+            yield
+        except _candidate_errors(IndexAccessError) as exc:
+            # A different decision order may rule out the failing artifact.
+            raise UnavailableMetadataError(str(exc)) from exc
+        finally:
+            self.checking_aligned_releases = previous
 
     def prepare_preferred_releases(
         self, preferred: Mapping[str, Version], *, unchanged_only: bool = False
@@ -1871,33 +2004,122 @@ class Provider:
             nullcontext() if cache is None else cache.reading(self, normalized, files)
         )
 
+    def filter_listing_source(
+        self, normalized: str, source: list[DistFile] | ListingSnapshot
+    ) -> list[tuple[Version, DistFile]]:
+        """Select candidates from the exact page returned for this read."""
+        if not isinstance(source, ListingSnapshot):
+            return self.filter_distributions(normalized, source)
+        if not self.prepare_candidate_views:
+            return self.filter_distributions(normalized, source.complete())
+
+        self._observe_listing(normalized, source)
+        key = self._file_filter_key(normalized, source)
+        if key is None:
+            return self._filter_distributions(normalized, source)
+
+        saved = source.lookup(key, tags=self.wheel_tags)
+        if saved is not None:
+            self.prepared_listings[normalized] = CandidateView(
+                saved.files,
+                saved.tag_exclusions,
+                saved.counters.excluded_versions_no_compatible_wheel,
+            )
+            _replay(self.stats, saved.counters, FileFilterCounts._fields)
+            for version, count in saved.tag_exclusions:
+                tally = normalized, version
+                self.tag_excluded_wheels_by_version[tally] = (
+                    self.tag_excluded_wheels_by_version.get(tally, 0) + count
+                )
+            return list(saved.files)
+
+        before = _file_filter_counts(self.stats)
+        result = self._filter_distributions(normalized, source)
+        view = self.prepared_listings[normalized]
+        after = _file_filter_counts(self.stats)
+        delta = FileFilterCounts(
+            *(new - old for old, new in zip(before, after, strict=True))
+        )
+        source.remember(
+            key, FileFilterResult(view.distributions, delta, view.tag_exclusions)
+        )
+        return result
+
+    def _file_filter_key(
+        self, package: str, source: ListingSnapshot
+    ) -> FileFilterKey | None:
+        """Describe a whole-page or single-release filter with native policy."""
+        if (
+            not self.defer_yanked
+            or self.wheel_tags is None
+            or self.target is None
+            or self.has_listing_overrides(package, self.serving_index(package))
+        ):
+            return None
+
+        # A preferred-model trial may have prepared only one release.
+        selected = None
+        trial = self._preferred_trial
+        if trial is not None and not trial.needs_all_releases(
+            self, package, has_withdrawals=bool(source.withdrawn_versions)
+        ):
+            preferred = trial.releases.get(package)
+            if preferred is None:
+                return None
+
+            selected = str(preferred)
+
+        target_key = self.target.file_filter_identity(self.wheel_tags)
+        if target_key is None:
+            return None
+
+        return FileFilterKey(
+            *target_key,
+            self.dist_policy.value,
+            self.metadata_policy.value,
+            self.allow_zip_sdists,
+            selected,
+            self.uploaded_prior_to.isoformat() if self.uploaded_prior_to else None,
+        )
+
+    def _observe_listing(
+        self, package: str, source: Sequence[DistFile] | ListingSnapshot
+    ) -> bool:
+        """Bind wheel metadata sharing and withdrawal evidence to this raw page."""
+        if (
+            self.consistent_metadata_contexts is not None
+            and package not in self.versions_cache
+        ):
+            self.consistent_metadata_contexts[package] = (
+                self.coordinator.index.consistent_metadata_context(package, source)
+            )
+        raw_versions: Collection[str] = getattr(source, "withdrawn_versions", ())
+        if raw_versions:
+            self.yanked_versions = self.yanked_versions | {
+                (package, version)
+                for raw in raw_versions
+                if (version := _listing.parsed_version(raw)) is not None
+            }
+        return bool(raw_versions)
+
     def filter_distributions(
         self, normalized: str, files: Sequence[WheelFile | SdistFile]
     ) -> list[tuple[Version, DistFile]]:
         """See :func:`nab_provider._provider.listing.filter_distributions`."""
-        # Capture the raw listing context before filtering can publish candidates.
-        if (
-            self.consistent_metadata_contexts is not None
-            and normalized not in self.versions_cache
-        ):
-            self.consistent_metadata_contexts[normalized] = (
-                self.coordinator.index.consistent_metadata_context(normalized, files)
-            )
+        return self._filter_distributions(normalized, files)
 
+    def _filter_distributions(
+        self, normalized: str, source: Sequence[DistFile] | ListingSnapshot
+    ) -> list[tuple[Version, DistFile]]:
+        files = source.complete() if isinstance(source, ListingSnapshot) else source
+        has_withdrawals = self._observe_listing(normalized, files)
         self.prepared_listings.pop(normalized, None)
-
-        if raw_versions := getattr(files, "withdrawn_versions", ()):
-            self.yanked_versions = self.yanked_versions | {
-                (normalized, version)
-                for raw in raw_versions
-                if (version := _listing.parsed_version(raw)) is not None
-            }
 
         with self.reading_listing(normalized, files):
             cache = self.listing_filter_cache
             if self._preferred_trial is not None:
                 files, cache = self._preferred_trial.select(
-                    self, normalized, files, has_withdrawals=bool(raw_versions)
+                    self, normalized, files, has_withdrawals=has_withdrawals
                 )
 
             if not self.defer_yanked:
@@ -1914,7 +2136,13 @@ class Provider:
                     cache = None
                 files = admitted
 
-            return _listing.filter_distributions(self, normalized, files, cache)
+            return _listing.filter_distributions(
+                self,
+                normalized,
+                files,
+                cache,
+                snapshot=isinstance(source, ListingSnapshot),
+            )
 
     def pick_best_candidate(
         self,
@@ -1959,7 +2187,7 @@ class Provider:
             package, base, extra, normalized, version_range
         )
         if preferred is not None:
-            self._flush_pending_blocks()
+            self._flush_selection_blocks(normalized)
             return preferred
 
         if extra is not None:
@@ -1975,7 +2203,11 @@ class Provider:
             normalized, version_range, all_versions, version_list
         )
         first = next(candidates, None)
-        if first is None:
+        if first is None or (
+            self._searching_live_blockers
+            and (normalized, first) in self.yanked_versions
+            and self._postpone_withdrawn_blocker(normalized, first, version_list)
+        ):
             self._record_no_versions_reason(
                 package, all_versions, version_range=version_range
             )
@@ -1986,7 +2218,7 @@ class Provider:
             return first
 
         wheel_by_version = self._wheel_by_version(normalized, version_list)
-        return self._run_full_scan(
+        chosen = self._run_full_scan(
             normalized,
             first,
             candidates,
@@ -1995,6 +2227,29 @@ class Provider:
             all_versions,
             version_range,
         )
+        self._remember_transitive_leaf(package, normalized, chosen)
+        return chosen
+
+    def _remember_transitive_leaf(
+        self, package: str, normalized: str, chosen: Version | None
+    ) -> None:
+        """Track dependency-free choices from ordinary transitive release scans."""
+        if (
+            chosen is None
+            or self._probing_satisfiable
+            or self._resolution_strategy is not ResolutionStrategy.HIGHEST
+            or not self.root_requirements
+            or normalized in self.root_requirements
+            or normalized in self._direct_packages
+            or normalized in self._preferences
+        ):
+            return
+
+        self.priority_cache.pop(package, None)
+        if self.deps_cache.get((normalized, chosen)) == {}:
+            self.previous_leaf_choices.add(package)
+        else:
+            self.previous_leaf_choices.discard(package)
 
     def _fetch_versions_for_selection(
         self, package: str, normalized: str, version_range: VersionRange
@@ -2007,6 +2262,104 @@ class Provider:
         ):
             self.prefetch_in_range(normalized, versions, version_range)
         return versions
+
+    def _live_releases_first(
+        self,
+        package: str,
+        files: list[tuple[Version, DistFile]],
+        candidates: Iterator[Version],
+    ) -> Iterator[Version]:
+        """Keep releases with a live file ahead of wholly withdrawn releases."""
+        withdrawn: list[Version] = []
+        for version in candidates:
+            # A mixed release keeps its place because its live file may be usable.
+            if (package, version) in self.yanked_versions and all(
+                file.yanked
+                for file in _metadata_resolver.dists_at_version(files, version)
+            ):
+                withdrawn.append(version)
+            else:
+                yield version
+
+        yield from withdrawn
+
+    def _postpone_withdrawn_blocker(
+        self, package: str, first: Version, files: list[tuple[Version, DistFile]]
+    ) -> bool:
+        """Postpone a withdrawal if the selected parents still allow a live choice."""
+        if (
+            self._probing_satisfiable
+            or not self.force_backtrack_count(package)
+            or package in self.root_requirements
+            or package in self.constraints
+        ):
+            return False
+
+        # Live choices come first. A mixed release may still have a usable file.
+        if any(
+            not file.yanked
+            for file in _metadata_resolver.dists_at_version(files, first)
+        ):
+            return False
+
+        ranges = []
+        for parent, version in self.solution_decisions.items():
+            if parent is ROOT:
+                continue
+
+            dependencies = self.deps_cache.get((parent, version))
+            if dependencies is None:
+                return False
+
+            constraint = dependencies.get(package)
+            if constraint is not None:
+                ranges.append(constraint)
+
+        # Learned clauses may have narrowed the domain past all these releases.
+        if ranges and any(
+            not version.is_prerelease
+            and (package, version) in self.deps_cache
+            and (package, version) not in self.yanked_versions
+            and all(version in constraint for constraint in ranges)
+            for version in self.versions_only(package, files)
+        ):
+            self._postponed_yank = True
+            return True
+
+        return False
+
+    @contextmanager
+    def postpone_withdrawn_blockers(
+        self, requirements: Iterable[Requirement]
+    ) -> Generator[None, None, None]:
+        """Check for a pin before accepting a search that postponed a withdrawn file."""
+        self._searching_live_blockers = (
+            self._resolution_strategy is ResolutionStrategy.HIGHEST
+        )
+        self._postponed_yank = False
+        try:
+            yield
+        finally:
+            self._searching_live_blockers = False
+
+        if not self._postponed_yank:
+            return
+
+        # A different parent, including one explored later, may have supplied a pin.
+        withdrawn_names = {name for name, _ in self.yanked_versions}
+        declarations = chain.from_iterable(
+            meta.requires_dist for meta in self.metadata_cache.values()
+        )
+        for req in chain(requirements, declarations):
+            name = canonicalize_name(req.name)
+            if name not in withdrawn_names or not is_pin(req):
+                continue
+
+            for version, file in self.versions_cache.get(name, ()):
+                if file.yanked and req.specifier.contains(
+                    file.version, prereleases=True
+                ):
+                    raise YankAdmissionRequiredError(name, version)
 
     def _ordered_candidates(
         self,
@@ -2025,20 +2378,23 @@ class Provider:
         back to reversing the newest-first walk whenever its first match is
         a pre-release.
         """
-        if not self.wants_lowest(normalized):
-            return version_range.filter(all_versions)
+        if self.wants_lowest(normalized):
+            ascending = self._ascending_versions(normalized, version_list)
+            oldest_first = version_range.filter(ascending)
+            first = next(oldest_first, None)
+            if first is None:
+                return iter(())
 
-        ascending = self._ascending_versions(normalized, version_list)
-        oldest_first = version_range.filter(ascending)
-        first = next(oldest_first, None)
-        if first is None:
-            return iter(())
+            if first.is_prerelease:
+                candidates = reversed(list(version_range.filter(all_versions)))
+            else:
+                candidates = chain((first,), oldest_first)
+        else:
+            candidates = version_range.filter(all_versions)
 
-        if first.is_prerelease:
-            newest_first = version_range.filter(all_versions)
-            return reversed(list(newest_first))
-
-        return chain((first,), oldest_first)
+        if self.defer_yanked and self.yanked_versions:
+            return self._live_releases_first(normalized, version_list, candidates)
+        return candidates
 
     def _preferred_version(
         self,
@@ -2127,18 +2483,7 @@ class Provider:
         self._probing_satisfiable = True
         try:
             return self.choose_version(package, version_range) is not None
-        except (
-            MetadataHashMismatchError,
-            SdistHashMismatchError,
-            WheelHashMismatchError,
-            UnsupportedVcsError,
-            InvalidUploadTimeError,
-            OverrideConflictError,
-            SiblingMetadataDivergenceError,
-            NotImplementedError,
-            MalformedSimpleResponseError,
-            UnserveableUrlError,
-        ):
+        except _candidate_errors():
             return False
         finally:
             self._probing_satisfiable = False
@@ -2165,25 +2510,38 @@ class Provider:
     ) -> Version | None:
         """Run the decision-aware look-ahead scan over candidates.
 
-        ``rest`` is only drawn from once ``first`` has been rejected.
+        After the first rejection, draw only the batches needed for prefetch.
         """
         broad_rejections = 0
         if self._look_ahead_ok(normalized, first, check_decisions=True):
-            self._flush_pending_blocks()
+            self._flush_selection_blocks(normalized)
             return first
         self.stats.look_ahead_rejections += 1
         broad_rejections += 1
 
-        found = self._scan_candidates_pipelined(
-            normalized,
-            list(rest),
-            wheel_by_version,
-            broad_rejections,
-            version_range,
-            first_candidate=first,
-        )
+        try:
+            found = self._scan_candidates_pipelined(
+                normalized,
+                rest,
+                wheel_by_version,
+                broad_rejections,
+                version_range,
+                first_candidate=first,
+            )
+        except YankAdmissionRequiredError as exc:
+            if (
+                exc.package != normalized
+                or self._probing_satisfiable
+                or not self._discard_shared_range_block()
+            ):
+                raise
+
+            # Let the solver see the live candidate's real dependency before
+            # starting an admission search for a less preferred release.
+            found = first
+
         if found is not None:
-            self._flush_pending_blocks()
+            self._flush_selection_blocks(normalized)
             return found
 
         # Every candidate rejected. Flush so the resolver replaces the default
@@ -2198,7 +2556,7 @@ class Provider:
     def _scan_candidates_pipelined(
         self,
         normalized: str,
-        remaining: list[Version],
+        remaining: Iterator[Version],
         wheel_by_version: Mapping[Version, DistFile],
         broad_rejections: int,
         version_range: RangeProtocol[Version],
@@ -2225,24 +2583,22 @@ class Provider:
         # Front-load deep metadata so a walk past the first batch hits cache.
         self._prefetch_walk_ahead(normalized, version_range)
 
-        starts_iter = iter(range(0, len(remaining), self.PREFETCH_BATCH))
         in_flight: deque[
             tuple[list[Version], list[tuple[Version, str, str, Waitable]]]
         ] = deque()
         for _ in range(self.PREFETCH_DEPTH):
-            start = next(starts_iter, None)
-            if start is None:
+            batch = list(islice(remaining, self.PREFETCH_BATCH))
+            if not batch:
                 break
-            batch = remaining[start : start + self.PREFETCH_BATCH]
+
             submitted = self._prefetch_batch(normalized, batch, wheel_by_version)
             in_flight.append((batch, submitted))
 
         while in_flight:
             batch, submitted = in_flight.popleft()
             # Refill before awaiting so the next fetch overlaps the wait.
-            next_start = next(starts_iter, None)
-            if next_start is not None:
-                next_batch = remaining[next_start : next_start + self.PREFETCH_BATCH]
+            next_batch = list(islice(remaining, self.PREFETCH_BATCH))
+            if next_batch:
                 next_submitted = self._prefetch_batch(
                     normalized, next_batch, wheel_by_version
                 )
@@ -2289,6 +2645,22 @@ class Provider:
             if self._try_abort_lookahead(normalized):
                 return first_candidate, broad_rejections
         return None, broad_rejections
+
+    def _discard_shared_range_block(self) -> bool:
+        """Whether the first live candidate can expose the sole propagated blocker."""
+        if (
+            len(self.pending_range_blocks) != 1
+            or self.pending_blocks
+            or self.pending_root_blocks
+            or self.pending_metadata_blocks
+            or self.pending_self_blocks
+        ):
+            return False
+
+        # Each rejected candidate recorded a blocker, including the first.
+        key, _ = self.pending_range_blocks.popitem()
+        del self.pending_range_dep_ranges[key]
+        return True
 
     def _try_abort_lookahead(self, normalized: str) -> bool:
         """Run the monolithic-rejection abort. Return True when it fires.
@@ -2562,17 +2934,23 @@ class Provider:
                 )
             )
 
-        for cand, dep_range, pos_range in self.pending_self_blocks:
+        for cand, dep_range in self.pending_self_blocks:
             if cand != normalized:
                 continue
-            out.append(
-                _diagnosis.Blocker(
-                    _diagnosis.BlockerKind.HELD,
-                    cand,
-                    (dep_range,),
-                    pos_range,
+
+            # The proof names the rejected self requirements. Leave room for
+            # a listing diagnosis if a different release could repair the edge.
+            held = self.solution_ranges.get(cand)
+            if (
+                held is not None
+                and dep_range.is_disjoint(held)
+                and not _listing.dropped_release_in_range(self, cand, held)
+            ):
+                out.append(
+                    _diagnosis.Blocker(
+                        _diagnosis.BlockerKind.HELD, cand, (dep_range,), held
+                    )
                 )
-            )
 
         for (
             cand,
@@ -3022,6 +3400,21 @@ class Provider:
             self, package, version, check_decisions=check_decisions
         )
 
+    def _flush_selection_blocks(self, normalized: str) -> None:
+        """Postpone self-rejection clauses on the first successful scan."""
+        if self.pending_self_blocks and (
+            self._probing_satisfiable
+            or normalized not in self._deferred_self_rejections
+        ):
+            # Cached dependencies reproduce these rejections on a later scan.
+            # Publish them on that visit to bound repeated work during backtracking.
+            # An availability probe discards its clauses and does not count as a visit.
+            if not self._probing_satisfiable:
+                self._deferred_self_rejections.add(normalized)
+            self.pending_self_blocks.clear()
+
+        self._flush_pending_blocks()
+
     def _flush_pending_blocks(self) -> None:
         """See :func:`nab_provider._provider.lookahead.flush_pending_blocks`."""
         _lookahead.flush_pending_blocks(self)
@@ -3332,7 +3725,7 @@ class Provider:
             return self.deps_cache[cache_key]
 
         try:
-            _metadata_resolver.check_sibling_metadata_divergence(
+            compared = _metadata_resolver.check_sibling_metadata_divergence(
                 self, versions, package, version
             )
         except Exception:
@@ -3342,6 +3735,14 @@ class Provider:
             del self.deferred_url_extras[cache_key]
             del self.metadata_cache[cache_key]
             raise
+        if compared:
+            # Tied wheels must agree on the dependencies of all their extras.
+            self.consulted_markers.update(
+                req.marker
+                for req in self.metadata_cache[cache_key].requires_dist
+                if req.marker is not None
+            )
+
         return self.deps_cache[cache_key]
 
     def _parse_and_cache_metadata_guarded(
@@ -3368,6 +3769,7 @@ class Provider:
             self._invalid_metadata[cache_key] = _diagnosis.MetadataBlock.from_error(exc)
             raise
         except (
+            UnavailableMetadataError,
             SdistHashMismatchError,
             MetadataHashMismatchError,
             IndexAccessError,
@@ -3448,6 +3850,17 @@ class Provider:
         base, _, _ = self.split_and_normalize(package)
         return self.is_ready(base)
 
+    def _arrived_source(
+        self, normalized: str
+    ) -> list[DistFile] | ListingSnapshot | None:
+        if self._absent_listing_scan.get(normalized) == self._scan_generation:
+            return None
+
+        source = self.coordinator.index.listing_source(normalized)
+        if source is None:
+            self._absent_listing_scan[normalized] = self._scan_generation
+        return source
+
     def arrived_listing(self, normalized: str) -> list[DistFile] | None:
         """Return ``normalized``'s listing, or None while it is in flight.
 
@@ -3458,12 +3871,19 @@ class Provider:
         ``begin_decision_scan``, so one scan sorts against one view of what
         has landed.
         """
-        if self._absent_listing_scan.get(normalized) == self._scan_generation:
-            return None
-        listing = self.coordinator.index.get_listing(normalized)
-        if listing is None:
-            self._absent_listing_scan[normalized] = self._scan_generation
-        return listing
+        source = self._arrived_source(normalized)
+        return source.complete() if isinstance(source, ListingSnapshot) else source
+
+    def _settled_source(
+        self, normalized: str
+    ) -> list[DistFile] | ListingSnapshot | None:
+        index = self.coordinator.index
+        source = index.listing_source(normalized)
+        if source is not None or index.get_listing_error(normalized) is not None:
+            return source
+
+        self.coordinator.request_listing(normalized).wait()
+        return index.listing_source(normalized)
 
     def settled_listing(self, normalized: str) -> list[DistFile] | None:
         """Return ``normalized``'s listing, waiting once for it to land.
@@ -3478,13 +3898,25 @@ class Provider:
         ``None`` still means there is no listing to count, so a caller must
         not spin on it.
         """
-        listing = self.coordinator.index.get_listing(normalized)
-        if listing is not None:
-            return listing
-        if self.coordinator.index.get_listing_error(normalized) is not None:
-            return None
-        self.coordinator.request_listing(normalized).wait()
-        return self.coordinator.index.get_listing(normalized)
+        source = self._settled_source(normalized)
+        return source.complete() if isinstance(source, ListingSnapshot) else source
+
+    def listing_for_priority(
+        self, normalized: str
+    ) -> list[DistFile] | ListingSnapshot | None:
+        """Take the source whose file choices determine this package's priority."""
+        if type(self) is not Provider:
+            return (
+                self.settled_listing(normalized)
+                if self.settle_listings
+                else self.arrived_listing(normalized)
+            )
+
+        return (
+            self._settled_source(normalized)
+            if self.settle_listings
+            else self._arrived_source(normalized)
+        )
 
     def is_ready(self, package: str) -> bool:
         """Check if a package's listing is available without blocking.
@@ -3505,6 +3937,9 @@ class Provider:
             return normalized in self.versions_cache
         if normalized in self.versions_cache:
             return True
+        if type(self) is Provider:
+            return self._arrived_source(normalized) is not None
+
         return self.arrived_listing(normalized) is not None
 
     def prioritize(
@@ -3516,18 +3951,30 @@ class Provider:
     ) -> tuple[int, int, bool]:
         """Prioritize packages for resolution order.
 
-        Returns ``(tier, matching_count, is_base)``.  Affected packages
-        with high ``conflict_counts`` are promoted to tier 0 so they
-        decide first inside a conflict cluster; runaway culprits with
-        high ``culprit_counts`` are demoted to tier 2 (uv's
-        deprioritise-on-conflict). Ordinary packages otherwise get tier 1;
-        retained fatal override conflicts get tier -1.
+        Returns ``(tier, matching_count, is_base)``. Look-ahead can request a
+        backtrack when one decision blocks several releases. Once that happens,
+        ordinary packages involved in a conflict take precedence over unrelated
+        choices. A package with no matching files keeps its priority so the
+        solver can learn from its failure.
 
         See :mod:`nab_provider._provider.priority` for the implementation.
         """
-        return _priority.prioritize(
+        priority = _priority.prioritize(
             self, package, version_range, conflict_counts, culprit_counts
         )
+        tier, matching, is_base = priority
+
+        # Conflict evidence can change while the listing priority stays cached.
+        if (
+            self._force_backtrack_counts
+            and tier == self.TIER_NORMAL
+            and matching
+            and not conflict_counts.get(package)
+            and not (culprit_counts and culprit_counts.get(package))
+        ):
+            return decision_priority.TIER_UNRELATED, matching, is_base
+
+        return priority
 
     def local_source_for(self, canonical_name: str) -> LocalSource | None:
         """Return the local source registered under ``canonical_name`` or None."""
@@ -3551,6 +3998,9 @@ class Provider:
 
     def has_withdrawn_alternative(self) -> bool:
         """Check whether metadata or a version alias warrants a withdrawn-file trial."""
+        if self._postponed_yank:
+            return True
+
         for package, versions in self.versions_cache.items():
             checked_version_text = None
             for version, file in versions:

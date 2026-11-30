@@ -49,6 +49,7 @@ from nab_provider.iso8601 import parse_iso_datetime
 from nab_provider.metadata import parse_metadata, validate_specifier_versions
 from nab_provider.policy import DistPolicy
 from nab_provider.records import SdistFile, WheelFile
+from nab_provider.value import replace
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from .. import toml_io
@@ -90,6 +91,7 @@ __all__ = [
     "MissingHashError",
     "MissingSdistError",
     "MissingVcsCommitError",
+    "attach_dependency_requirements",
     "build_target_lock",
     "collect_dependency_requirements",
     "read_lockfile_anchor",
@@ -247,7 +249,9 @@ class MissingVcsCommitError(ValueError):
     """
 
 
-def read_lockfile_anchor(path: Path) -> datetime | None:
+def read_lockfile_anchor(
+    path: Path, *, cache: toml_io.ReadCache | None = None
+) -> datetime | None:
     """Return the ``[tool.nab].created-at`` timestamp from ``path`` if any.
 
     Returns ``None`` if TOML cannot be read or the timestamp is missing or invalid.
@@ -257,8 +261,7 @@ def read_lockfile_anchor(path: Path) -> datetime | None:
     if not path_state(path).should_read:
         return None
     try:
-        with path.open("rb") as f:
-            data = toml_io.load(f)
+        data = toml_io.load_path(path, cache=cache)
     except (OSError, UnicodeDecodeError, tomli.TOMLDecodeError):
         return None
     nab = toml_io.tool_nab_section(data)
@@ -414,6 +417,34 @@ def collect_dependency_requirements(
     return declarations
 
 
+def attach_dependency_requirements(
+    target: TargetLock,
+    provider: DependencyRequirementProvider,
+    pins: Mapping[str, Version],
+    resolved_keys: Iterable[str],
+) -> TargetLock:
+    """Retain child declarations and requests for another extra on the same package."""
+    # A parent can request another extra on itself. Ask for those declarations
+    # in the same metadata read as its installed child edges.
+    requested = {
+        parent: (*children, parent) for parent, children in target.dependencies.items()
+    }
+    declarations = collect_dependency_requirements(
+        provider, pins, resolved_keys, requested
+    )
+    self_extra_requirements = {}
+    for parent, edges in declarations.items():
+        nested = tuple(req for req in edges.pop(parent) if req.dependency_extras)
+        if nested:
+            self_extra_requirements[parent] = nested
+
+    return replace(
+        target,
+        dependency_requirements=declarations,
+        self_extra_requirements=self_extra_requirements,
+    )
+
+
 def _extras_by_package(resolved_keys: Iterable[str]) -> dict[str, frozenset[str]]:
     """Group extras from resolved keys by canonical package name."""
     extras: defaultdict[str, set[str]] = defaultdict(set)
@@ -428,14 +459,10 @@ def _declarations_by_child(
     requirements: Iterable[DependencyDeclaration], children: Sequence[str]
 ) -> dict[str, tuple[DependencyDeclaration, ...]]:
     """Keep and group declarations for the graph's child names."""
-    child_names = set(children)
     grouped: defaultdict[str, list[DependencyDeclaration]] = defaultdict(list)
 
     for requirement in requirements:
-        child = requirement.dependency_name
-        if child not in child_names:
-            continue
-        grouped[child].append(requirement)
+        grouped[requirement.dependency_name].append(requirement)
 
     return {child: tuple(grouped[child]) for child in sorted(children)}
 

@@ -26,6 +26,7 @@ __lazy_modules__ = (
     "concurrent.futures",
     "itertools",
     "nab_project",
+    "nab_project._resolve.cache",
     "nab_project._resolve.engine",
     "nab_project.conflicts",
     "nab_project.inputs",
@@ -96,6 +97,7 @@ from nab_resolver.errors import ResolutionError
 
 from . import pyproject_files
 from ._compat import override
+from ._resolve.cache import resolve_cache_scope
 from ._resolve.engine import (
     EnvSignature,
     InstallContexts,
@@ -291,6 +293,7 @@ def resolve_for_targets(  # noqa: PLR0913 - the knobs of a project resolve
                 cache_dir=cache_dir,
                 offline=offline,
                 start_on_demand=True,
+                cache_file_filters=not isinstance(transport, ResolveBatch),
                 index_routes=routes,
                 index_cache_floors=floors,
                 on_fetch=progress.on_fetch if progress is not None else None,
@@ -462,7 +465,7 @@ def resolve_with_coordinator(  # noqa: PLR0913 - the knobs of a bare resolve
     if lookahead_versions is None:
         lookahead_versions = coordinator.prefetch_settings.lookahead_versions
     inputs = ResolveInputs() if inputs is None else inputs
-    with _source_root(cache_dir, inputs) as source_root:
+    with _source_root(cache_dir, inputs) as source_root, resolve_cache_scope(cache_dir):
         settings = _EngineSettings(
             coordinator=coordinator,
             inputs=inputs,
