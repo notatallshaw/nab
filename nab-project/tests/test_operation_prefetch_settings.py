@@ -80,6 +80,19 @@ def test_backend_settings_without_an_override_are_snapshotted() -> None:
     assert coord.prefetch_settings.lookahead_versions == 12
 
 
+def test_root_window_prefers_operation_settings() -> None:
+    backend = PrefetchSettings(root_metadata_versions=2)
+    override = PrefetchSettings(root_metadata_versions=0)
+    default = FetchCoordinator(TunedTransport(backend))
+    bounded = FetchCoordinator(TunedTransport(backend), prefetch_settings=override)
+
+    backend.root_metadata_versions = 99
+    override.root_metadata_versions = 99
+
+    assert default.prefetch_settings.root_metadata_versions == 2
+    assert bounded.prefetch_settings.root_metadata_versions == 0
+
+
 @pytest.mark.parametrize("window", [None, 0, 2])
 def test_listing_tail_obeys_the_operation_metadata_window(
     monkeypatch: pytest.MonkeyPatch, window: int | None

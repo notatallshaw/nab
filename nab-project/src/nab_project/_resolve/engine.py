@@ -1025,6 +1025,7 @@ def _make_target_provider(
         release_refused_wheels=settings.release_refused_wheels,
         defer_yanked=True,
         lookahead_versions=settings.lookahead_versions,
+        root_metadata_versions=settings.coordinator.prefetch_settings.root_metadata_versions,
     )
 
 

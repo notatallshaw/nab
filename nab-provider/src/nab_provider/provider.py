@@ -880,6 +880,7 @@ class Provider:
         release_refused_wheels: bool = False,
         defer_yanked: bool = False,
         lookahead_versions: int | None = None,
+        root_metadata_versions: int | None = None,
     ) -> None:
         """Construct the provider; see the class docstring for parameters."""
         if isinstance(resolution_strategy, str):
@@ -896,7 +897,16 @@ class Provider:
         if lookahead_versions is not None and lookahead_versions < 0:
             msg = "lookahead_versions must be non-negative"
             raise ValueError(msg)
+        if root_metadata_versions is not None and root_metadata_versions < 0:
+            msg = "root_metadata_versions must be non-negative"
+            raise ValueError(msg)
+
         self._lookahead_versions = lookahead_versions
+        self.root_metadata_versions = (
+            _listing.PREFETCH_BATCH
+            if root_metadata_versions is None
+            else root_metadata_versions
+        )
 
         self.coordinator = coordinator
         self.target = target

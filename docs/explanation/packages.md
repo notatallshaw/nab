@@ -129,9 +129,10 @@ result = resolve_for_targets(
 ```
 
 `metadata_versions` sets how many of the newest versions to prefetch when an index listing arrives.
-`lookahead_versions` sets how many extra versions to prefetch before scanning candidates. Set either
-to zero to disable that prefetch. Nab still fetches metadata it needs to decide whether a candidate
-can be used. An omitted setting uses the transport's recommendation if it has one.
+`root_metadata_versions` limits the initial batch for a constrained root requirement.
+`lookahead_versions` sets how many extra versions to prefetch before scanning candidates. Set a
+window to zero to disable that prefetch. Nab still fetches metadata it needs to decide whether a
+candidate can be used. An omitted setting uses the transport's recommendation if it has one.
 
 The fetch coordinator can use these optional interfaces to decide what to prefetch.
 

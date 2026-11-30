@@ -155,12 +155,19 @@ def _resolve_prefetch_settings(
     )
     metadata = backend.metadata_versions
     lookahead = backend.lookahead_versions
+    root_metadata = backend.root_metadata_versions
     if override is not None:
         if override.metadata_versions is not None:
             metadata = override.metadata_versions
         if override.lookahead_versions is not None:
             lookahead = override.lookahead_versions
-    return PrefetchSettings(metadata_versions=metadata, lookahead_versions=lookahead)
+        if override.root_metadata_versions is not None:
+            root_metadata = override.root_metadata_versions
+    return PrefetchSettings(
+        metadata_versions=metadata,
+        lookahead_versions=lookahead,
+        root_metadata_versions=root_metadata,
+    )
 
 
 def _done_event() -> threading.Event:

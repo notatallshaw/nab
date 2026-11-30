@@ -16,17 +16,23 @@ def test_unspecified_windows_leave_defaults_to_the_consumer() -> None:
 
     assert settings.metadata_versions is None
     assert settings.lookahead_versions is None
+    assert settings.root_metadata_versions is None
 
 
 @pytest.mark.parametrize("count", [0, 1, 16, 64])
 def test_explicit_windows_are_preserved(count: int) -> None:
-    settings = PrefetchSettings(metadata_versions=count, lookahead_versions=count)
+    settings = PrefetchSettings(
+        metadata_versions=count, lookahead_versions=count, root_metadata_versions=count
+    )
 
     assert settings.metadata_versions == count
     assert settings.lookahead_versions == count
+    assert settings.root_metadata_versions == count
 
 
-@pytest.mark.parametrize("field", ["metadata_versions", "lookahead_versions"])
+@pytest.mark.parametrize(
+    "field", ["metadata_versions", "lookahead_versions", "root_metadata_versions"]
+)
 def test_negative_windows_are_refused(field: str) -> None:
     with pytest.raises(ValueError, match=field):
         PrefetchSettings(**{field: -1})
@@ -53,3 +59,8 @@ def test_provider_requests_only_its_lookahead_window(window: int) -> None:
 def test_provider_rejects_a_negative_explicit_window() -> None:
     with pytest.raises(ValueError, match="lookahead_versions"):
         Provider(make_coordinator(), lookahead_versions=-1)
+
+
+def test_provider_rejects_a_negative_root_window() -> None:
+    with pytest.raises(ValueError, match="root_metadata_versions"):
+        Provider(make_coordinator(), root_metadata_versions=-1)

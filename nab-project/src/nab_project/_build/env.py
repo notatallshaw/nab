@@ -41,6 +41,7 @@ __lazy_modules__ = (
     "nab_project.lockfile",
     "nab_project.toml_writer",
     "nab_provider.errors",
+    "nab_provider.fetch_port",
     "nab_provider.marker_holds",
     "nab_provider.metadata",
     "nab_provider.pep508",
@@ -95,6 +96,7 @@ from nab_index.client import extract_sdist_archive
 from nab_index.local_index import UnreadableLocalIndexError, read_wheel_metadata
 from nab_index.urllib3_async_transport import Urllib3AsyncTransport
 from nab_provider.errors import MissingExtraError, UnsupportedWheelError
+from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.marker_holds import (
     IntractableMarkerError,
     UnevaluableMarkerError,
@@ -595,11 +597,18 @@ class NabBuildEnv:
         synthetic.write_text(_render_synthetic_pyproject(requires), encoding="utf-8")
 
         inner_inputs = _inner_resolve_inputs(self._config)
+        # A lone root has no other root requirements to check the first
+        # candidate against. Demand can fetch later versions if it is rejected.
+        prefetch = (
+            PrefetchSettings(root_metadata_versions=1) if len(requires) == 1 else None
+        )
 
         last_rejection: _BuiltRequiresPythonError | None = None
         while True:
             try:
-                lock_input = self._resolve_requirements(synthetic, inner_inputs)
+                lock_input = self._resolve_requirements(
+                    synthetic, inner_inputs, prefetch=prefetch
+                )
             except ResolutionTerminatedError:
                 raise
             except ResolutionError as exc:
@@ -620,7 +629,11 @@ class NabBuildEnv:
                 )
 
     def _resolve_requirements(
-        self, synthetic: Path, inputs: ResolveInputs
+        self,
+        synthetic: Path,
+        inputs: ResolveInputs,
+        *,
+        prefetch: PrefetchSettings | None,
     ) -> LockInput:
         """Resolve build requirements with the Python restrictions learned so far."""
         # Late import: project resolution can itself open a build environment.
@@ -635,6 +648,7 @@ class NabBuildEnv:
                     targets=(ResolveTarget.for_host(),),
                     inputs=inputs,
                     cache_dir=self._cache_dir,
+                    prefetch_settings=prefetch,
                 )
                 result.raise_for_failure()
         except (

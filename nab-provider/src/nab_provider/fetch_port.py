@@ -48,23 +48,29 @@ __all__ = [
 class PrefetchSettings:
     """Version windows to prefetch; None leaves the caller's default in place."""
 
-    __slots__ = ("lookahead_versions", "metadata_versions")
+    __slots__ = ("lookahead_versions", "metadata_versions", "root_metadata_versions")
 
     def __init__(
         self,
         *,
         metadata_versions: int | None = None,
         lookahead_versions: int | None = None,
+        root_metadata_versions: int | None = None,
     ) -> None:
-        """Set listing and initial lookahead windows; zero disables that prefetch."""
+        """Set the listing, root and lookahead windows. Zero disables a window."""
         if metadata_versions is not None and metadata_versions < 0:
             msg = "metadata_versions must be non-negative"
             raise ValueError(msg)
         if lookahead_versions is not None and lookahead_versions < 0:
             msg = "lookahead_versions must be non-negative"
             raise ValueError(msg)
+        if root_metadata_versions is not None and root_metadata_versions < 0:
+            msg = "root_metadata_versions must be non-negative"
+            raise ValueError(msg)
+
         self.metadata_versions = metadata_versions
         self.lookahead_versions = lookahead_versions
+        self.root_metadata_versions = root_metadata_versions
 
 
 @runtime_checkable

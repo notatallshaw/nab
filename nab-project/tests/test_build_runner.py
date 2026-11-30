@@ -83,6 +83,7 @@ from nab_project.lockfile import (
 )
 from nab_project.resolve import ResolveResult, TargetResult, resolve_for_targets
 from nab_provider._provider.metadata_resolver import pick_dist
+from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.policy import MetadataPolicy
 from nab_provider.provider import (
@@ -4152,12 +4153,17 @@ class TestBuildRequirementPythonFallback:
         failure = ResolutionLimitError("resolution work budget exhausted")
         calls = 0
 
-        def limited_resolve(synthetic: Path, inputs: ResolveInputs) -> LockInput:
+        def limited_resolve(
+            synthetic: Path,
+            inputs: ResolveInputs,
+            *,
+            prefetch: PrefetchSettings | None,
+        ) -> LockInput:
             nonlocal calls
             if calls == completed_solves:
                 raise failure
             calls += 1
-            return real_resolve(synthetic, inputs)
+            return real_resolve(synthetic, inputs, prefetch=prefetch)
 
         monkeypatch.setattr(env, "_resolve_requirements", limited_resolve)
         with pytest.raises(ResolutionLimitError) as caught, env:
@@ -5630,6 +5636,50 @@ def test_isolated_builds_reuse_index_records_and_verified_wheels(
     assert any(url.endswith(".whl") for url in cold)
     assert warm == []
     assert any(url.endswith(".whl") for url in uncached)
+
+
+@pytest.mark.parametrize("additional_root", [False, True])
+def test_single_build_requirement_prefetches_one_root_sidecar(
+    build_index_url: str, tmp_path: Path, additional_root: bool
+) -> None:
+    index = tmp_path / "index"
+    directory = index / "basedep"
+    directory.mkdir(parents=True)
+    links = []
+    for version in ("1.0", "2.0", "3.0"):
+        filename = f"basedep-{version}-py3-none-any.whl"
+        wheel = directory / filename
+        _make_installable_wheel(wheel, "basedep", version)
+        with zipfile.ZipFile(wheel) as archive:
+            metadata = archive.read(f"basedep-{version}.dist-info/METADATA")
+        wheel.with_name(filename + ".metadata").write_bytes(metadata)
+        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        links.append(
+            f'<a data-core-metadata="true" href="{filename}#sha256={digest}">{filename}</a>'
+        )
+    (directory / "index.html").write_text(
+        "<!DOCTYPE html><html><body>" + "\n".join(links) + "</body></html>",
+        encoding="utf-8",
+    )
+    requires = ["basedep>=1"]
+    if additional_root:
+        _make_local_index(index, "extradep", "1.0")
+        requires.append("extradep")
+
+    config = ResolveInputs(indexes=(IndexConfig("fixture", build_index_url),))
+    factory = _BuildTransportFactory(Urllib3AsyncTransport)
+    with NabBuildEnv(requires, config=config, transport_factory=factory):
+        pass
+
+    resolve, download = factory.clients
+    expected = ("1.0", "2.0", "3.0") if additional_root else ("3.0",)
+    assert {url for url in resolve.requests if url.endswith(".metadata")} == {
+        f"{build_index_url}basedep/basedep-{version}-py3-none-any.whl.metadata"
+        for version in expected
+    }
+    assert any(
+        url.endswith("/basedep-3.0-py3-none-any.whl") for url in download.requests
+    )
 
 
 def test_explicit_build_transport_factory_reaches_nested_builds(
