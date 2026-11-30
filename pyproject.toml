@@ -144,7 +144,7 @@ ty = [
 ]
 pyrefly = [
     {include-group = "type-common"},
-    "pyrefly>=1.4.0",
+    "pyrefly>=1.5.0",
 ]
 zuban = [
     {include-group = "type-common"},
@@ -640,6 +640,7 @@ project-includes = [
 [tool.pyrefly.errors]
 # Dynamic generic APIs explicitly use Any; side effects need no discard assignment.
 explicit-any = "ignore"
+explicit-any-use = "ignore"
 no-any-return-explicit = "ignore"
 no-any-return-implicit = "ignore"
 unused-call-result = "ignore"
@@ -647,6 +648,9 @@ unused-call-result = "ignore"
 implicit-bool = "ignore"
 unknown-argument-type = "ignore"
 unknown-variable-type = "ignore"
+partially-unknown-type = "ignore"
+# Ruff checks private member access and owns the exceptions at each use.
+protected-access = "ignore"
 # Existing TypedDict inputs do not promise PEP 728 closed dictionaries on Python 3.10.
 open-unpacking = "ignore"
 # Internal signal exceptions retain their context without an unused super call.
