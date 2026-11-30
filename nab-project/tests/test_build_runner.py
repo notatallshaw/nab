@@ -83,6 +83,7 @@ from nab_project.lockfile import (
 )
 from nab_project.resolve import ResolveResult, TargetResult, resolve_for_targets
 from nab_provider._provider.metadata_resolver import pick_dist
+from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.policy import MetadataPolicy
 from nab_provider.provider import (
@@ -4152,12 +4153,23 @@ class TestBuildRequirementPythonFallback:
         failure = ResolutionLimitError("resolution work budget exhausted")
         calls = 0
 
-        def limited_resolve(synthetic: Path, inputs: ResolveInputs) -> LockInput:
+        def limited_resolve(
+            synthetic: Path,
+            inputs: ResolveInputs,
+            *,
+            prefetch: PrefetchSettings | None,
+            prepared_metadata: OnDiskCache | None = None,
+        ) -> LockInput:
             nonlocal calls
             if calls == completed_solves:
                 raise failure
             calls += 1
-            return real_resolve(synthetic, inputs)
+            return real_resolve(
+                synthetic,
+                inputs,
+                prefetch=prefetch,
+                prepared_metadata=prepared_metadata,
+            )
 
         monkeypatch.setattr(env, "_resolve_requirements", limited_resolve)
         with pytest.raises(ResolutionLimitError) as caught, env:
@@ -5630,6 +5642,117 @@ def test_isolated_builds_reuse_index_records_and_verified_wheels(
     assert any(url.endswith(".whl") for url in cold)
     assert warm == []
     assert any(url.endswith(".whl") for url in uncached)
+
+
+@pytest.mark.parametrize("additional_root", [False, True])
+def test_single_build_requirement_prefetches_one_root_sidecar(
+    build_index_url: str, tmp_path: Path, additional_root: bool
+) -> None:
+    index = tmp_path / "index"
+    directory = index / "basedep"
+    directory.mkdir(parents=True)
+    links = []
+    for version in ("1.0", "2.0", "3.0"):
+        filename = f"basedep-{version}-py3-none-any.whl"
+        wheel = directory / filename
+        _make_installable_wheel(wheel, "basedep", version)
+        with zipfile.ZipFile(wheel) as archive:
+            metadata = archive.read(f"basedep-{version}.dist-info/METADATA")
+        wheel.with_name(filename + ".metadata").write_bytes(metadata)
+        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        links.append(
+            f'<a data-core-metadata="true" href="{filename}#sha256={digest}">{filename}</a>'
+        )
+    (directory / "index.html").write_text(
+        "<!DOCTYPE html><html><body>" + "\n".join(links) + "</body></html>",
+        encoding="utf-8",
+    )
+    requires = ["basedep>=1"]
+    if additional_root:
+        _make_local_index(index, "extradep", "1.0")
+        requires.append("extradep")
+
+    config = ResolveInputs(indexes=(IndexConfig("fixture", build_index_url),))
+    factory = _BuildTransportFactory(Urllib3AsyncTransport)
+    with NabBuildEnv(requires, config=config, transport_factory=factory):
+        pass
+
+    resolve, download = factory.clients
+    expected = ("1.0", "2.0", "3.0") if additional_root else ("3.0",)
+    assert {url for url in resolve.requests if url.endswith(".metadata")} == {
+        f"{build_index_url}basedep/basedep-{version}-py3-none-any.whl.metadata"
+        for version in expected
+    }
+    assert any(
+        url.endswith("/basedep-3.0-py3-none-any.whl") for url in download.requests
+    )
+
+
+def test_local_builds_share_a_preparation_worker(
+    build_index_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nab_project._build.preparation import BuildInputPreparation
+
+    index = tmp_path / "index"
+    _make_local_index(index, "click", "8.0")
+    names = ("first", "later")
+    declarations = []
+    for name in names:
+        requirement = f"{name}builder"
+        _make_local_index(index, requirement, "1.0")
+        source = tmp_path / name
+        source.mkdir()
+        _write_fake_backend_project(source)
+        manifest = source / "pyproject.toml"
+        manifest.write_text(
+            manifest.read_text().replace(
+                "requires = []", f'requires = ["{requirement}>=1"]'
+            )
+        )
+        backend = source / "nab_test_backend.py"
+        backend.write_text(backend.read_text().replace("fake-pkg", name))
+        declarations.append(LocalSource(name, str(source)))
+
+    project = tmp_path / "pyproject.toml"
+    project.write_text(
+        '[project]\nname="root"\nversion="1"\ndependencies=["first","later"]\n'
+    )
+    workers = []
+    start = BuildInputPreparation._start
+
+    def observe(self: BuildInputPreparation, source: Path, requirement: str) -> None:
+        start(self, source, requirement)
+        if self._process is not None:
+            workers.append(self._process)
+
+    monkeypatch.setattr(BuildInputPreparation, "_start", observe)
+    inputs = ResolveInputs(
+        indexes=(IndexConfig("fixture", build_index_url),),
+        local_sources=tuple(declarations),
+    )
+    result = resolve_for_targets(
+        project,
+        Urllib3AsyncTransport(),
+        targets=(ResolveTarget.for_host(),),
+        inputs=inputs,
+        cache_dir=tmp_path / "cache",
+    )
+
+    result.raise_for_failure()
+    assert set(result.target_results[0].pins) == {"first", "later", "click"}
+    [worker] = workers
+    assert worker.poll() is not None
+
+    warm = resolve_for_targets(
+        project,
+        Urllib3AsyncTransport(),
+        targets=(ResolveTarget.for_host(),),
+        inputs=inputs,
+        cache_dir=tmp_path / "cache",
+    )
+    warm.raise_for_failure()
+    assert warm.target_results[0].pins == result.target_results[0].pins
+    assert workers == [worker]
 
 
 def test_explicit_build_transport_factory_reaches_nested_builds(

@@ -96,6 +96,22 @@ def test_audit_policy_can_refuse_creation(
     assert list(tmp_path.iterdir()) == [target]
 
 
+def test_text_write_can_be_refused_after_staging(tmp_path: Path) -> None:
+    target = tmp_path / "lock"
+    target.write_text("existing lock", encoding="utf-8")
+
+    def refuse() -> None:
+        [staged] = tmp_path.glob("*.tmp")
+        assert staged.read_text(encoding="utf-8") == "replacement"
+        raise TimeoutError
+
+    with pytest.raises(TimeoutError):
+        atomic.atomic_write_text(target, "replacement", before_replace=refuse)
+
+    assert target.read_text(encoding="utf-8") == "existing lock"
+    assert list(tmp_path.iterdir()) == [target]
+
+
 @pytest.mark.parametrize("platform", ["linux", "win32"])
 def test_access_denials_are_bounded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str

@@ -47,7 +47,13 @@ from urllib.parse import urlsplit
 
 from packaging.utils import canonicalize_name
 
-from nab_index.cache import CacheBackend, NullCache, OfflineError, OnDiskCache
+from nab_index.cache import (
+    CacheBackend,
+    NullCache,
+    OfflineError,
+    OnDiskCache,
+    invalidate_cache_reads,
+)
 from nab_index.cached_client import (
     CachedAsyncSimpleClient,
     ParsedCacheStats,
@@ -149,12 +155,19 @@ def _resolve_prefetch_settings(
     )
     metadata = backend.metadata_versions
     lookahead = backend.lookahead_versions
+    root_metadata = backend.root_metadata_versions
     if override is not None:
         if override.metadata_versions is not None:
             metadata = override.metadata_versions
         if override.lookahead_versions is not None:
             lookahead = override.lookahead_versions
-    return PrefetchSettings(metadata_versions=metadata, lookahead_versions=lookahead)
+        if override.root_metadata_versions is not None:
+            root_metadata = override.root_metadata_versions
+    return PrefetchSettings(
+        metadata_versions=metadata,
+        lookahead_versions=lookahead,
+        root_metadata_versions=root_metadata,
+    )
 
 
 def _done_event() -> threading.Event:
@@ -373,6 +386,23 @@ def _wheel_origin(url: str) -> tuple[str, str]:
     return parsed.scheme, parsed.netloc
 
 
+def _resolve_indexes(indexes: list[IndexConfig] | None) -> list[IndexConfig]:
+    if indexes is None:
+        return [IndexConfig(DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL)]
+
+    if not indexes:
+        msg = "indexes must contain at least one IndexConfig"
+        raise ValueError(msg)
+
+    names = [idx.name for idx in indexes]
+    if len(names) != len(set(names)):
+        duplicates = sorted({n for n in names if names.count(n) > 1})
+        msg = f"duplicate index names: {duplicates}"
+        raise ValueError(msg)
+
+    return list(indexes)
+
+
 class FetchCoordinator:
     """Bridges the sync provider and the async fetcher.
 
@@ -406,6 +436,8 @@ class FetchCoordinator:
         on_fetch: Callable[[], None] | None = None,
         build_config: ResolveInputs | None = None,
         build_transport_factory: Callable[[], AsyncHttpTransport] | None = None,
+        prepared_metadata: OnDiskCache | None = None,
+        prepare_local_builds: bool = False,
     ) -> None:
         """Create a coordinator that wraps ``transport``.
 
@@ -433,20 +465,7 @@ class FetchCoordinator:
         """
         validate_max_concurrency(max_concurrency)
 
-        if indexes is None:
-            indexes = [IndexConfig(DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL)]
-
-        if not indexes:
-            msg = "indexes must contain at least one IndexConfig"
-            raise ValueError(msg)
-
-        names = [idx.name for idx in indexes]
-        if len(names) != len(set(names)):
-            duplicates = sorted({n for n in names if names.count(n) > 1})
-            msg = f"duplicate index names: {duplicates}"
-            raise ValueError(msg)
-
-        self.indexes = list(indexes)
+        self.indexes = _resolve_indexes(indexes)
         self._transport = transport
         self._max_concurrency = max_concurrency
         self.prefetch_settings = _resolve_prefetch_settings(
@@ -462,14 +481,19 @@ class FetchCoordinator:
         self._start_on_demand = start_on_demand
 
         self._cache = _coordinator_cache(
-            indexes, cache_backend=cache_backend, cache_dir=cache_dir
+            self.indexes, cache_backend=cache_backend, cache_dir=cache_dir
         )
 
         self._cache_dir = cache_dir
-        self._build_config = build_config
-        self._build_transport_factory = build_transport_factory
         self._index_routes = list(index_routes or [])
         self._index_cache_floors = dict(index_cache_floors or {})
+
+        self._build_config = build_config
+        self._build_transport_factory = build_transport_factory
+        self._prepared_metadata = prepared_metadata
+        self._prepare_local_builds = prepare_local_builds
+        self._holds_sdist_archives = builds_remote_sdists(build_config)
+        self._sdist_archive_hold: SdistArchiveHold | None = None
 
         self._sync_listing_enabled, self._sync_metadata_enabled, self._file_filters = (
             self._cache_reads(cache_backend, cache_file_filters=cache_file_filters)
@@ -481,10 +505,6 @@ class FetchCoordinator:
         # Share range capability decisions and cache counters across index clients.
         self._range_memo = RangeCapabilityMemo()
         self._parsed_cache_stats = ParsedCacheStats()
-
-        # Only remote builds need retained source archives.
-        self._holds_sdist_archives = builds_remote_sdists(build_config)
-        self._sdist_archive_hold: SdistArchiveHold | None = None
 
         self._warm_sync_stats = WarmSyncStats()
         self._warm_sync_min_blob_bytes = _WARM_SYNC_MIN_BLOB_BYTES
@@ -603,6 +623,7 @@ class FetchCoordinator:
 
     def _start_worker(self) -> None:
         """Start and await one worker while the caller holds the startup lock."""
+        invalidate_cache_reads()
         self._started = True
         with self._submission_lock:
             # A previous bounded shutdown may have left a finished worker installed.
@@ -1006,9 +1027,10 @@ class FetchCoordinator:
         downloaded archive against ``sdist_hashes`` before extraction.
         """
         self._check_alive()
-        key = f"sdist:{package}:{sdist_artifact_key(version, url)}"
+        source_key = sdist_artifact_key(version, url)
+        key = f"sdist:{package}:{source_key}"
         event, existed = self.index.get_or_create_pending(key)
-        if not existed:
+        if not existed and not self._try_sdist_sync(package, source_key):
             self._submit(
                 fetch_requests.SdistMetadata(
                     package=package,
@@ -1019,6 +1041,18 @@ class FetchCoordinator:
                 )
             )
         return event
+
+    def _try_sdist_sync(self, package: str, source_key: str) -> bool:
+        """Read a saved sdist record without starting a deferred worker."""
+        if self._idle_transport is None or self._started:
+            return False
+
+        files = self._cache.get_sdist_files(package, source_key)
+        if files is None:
+            return False
+
+        self._publish_sdist_files(package, source_key, *files)
+        return True
 
     def request_sdist_archive(
         self,
@@ -1076,6 +1110,13 @@ class FetchCoordinator:
                 )
             )
         return event
+
+    @property
+    def can_prepare_build_metadata(self) -> bool:
+        """Only the standard online build transport can run in the worker."""
+        return not self._offline and (
+            self._prepare_local_builds or self._build_transport_factory is None
+        )
 
     def materialize_source(self, request: SourceRequest) -> SourceMaterialization:
         """Return this source's result on the caller's thread.
@@ -1232,6 +1273,7 @@ class FetchCoordinator:
             cfg.url,
             offline=self._offline,
             range_memo=self._range_memo,
+            prepared_metadata=self._prepared_metadata,
             serialization=cfg.serialization,
             min_fresh_seconds=self._index_cache_floors.get(cfg.name),
             parsed_stats=self._parsed_cache_stats,
@@ -1686,14 +1728,24 @@ class FetchCoordinator:
             req.package, req.version, req.url, req.hashes
         )
         source_key = sdist_artifact_key(req.version, req.url)
+        self._publish_sdist_files(req.package, source_key, pkg_info, pyproject)
+
+    def _publish_sdist_files(
+        self,
+        package: str,
+        source_key: str,
+        pkg_info: str | None,
+        pyproject: str | None,
+    ) -> None:
+        """Store the metadata pair before releasing its waiter."""
         # Store pyproject.toml first: store_sdist_metadata fires the
         # pending event, and a released waiter reads the pyproject slot
         # with no further synchronisation.
         if pyproject is not None:
             table = loads_if_valid(pyproject)
-            self.index.store_sdist_pyproject(req.package, source_key, table)
-            self._release_archive_if_metadata_is_static(req.package, source_key, table)
-        self.index.store_sdist_metadata(req.package, source_key, pkg_info)
+            self.index.store_sdist_pyproject(package, source_key, table)
+            self._release_archive_if_metadata_is_static(package, source_key, table)
+        self.index.store_sdist_metadata(package, source_key, pkg_info)
 
     def _release_archive_if_metadata_is_static(
         self, package: str, version: str, table: Mapping[str, Any] | None

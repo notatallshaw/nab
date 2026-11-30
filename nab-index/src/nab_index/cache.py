@@ -45,7 +45,6 @@ source trees:
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "contextlib",
     "hashlib",
     "json",
     "nab_index._json_decode",
@@ -67,7 +66,8 @@ import shutil
 import stat
 import threading
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
 
@@ -81,7 +81,7 @@ from .parsed_listing import corruption_reason as _parsed_corruption
 from .parsed_listing import parse_body_digest
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Generator, Iterator, Mapping
 
 logger = logging.getLogger(__name__)
 _STORE_FAILURE_LOCK = threading.Lock()
@@ -92,11 +92,16 @@ __all__ = [
     "BuildWheelCache",
     "CacheBackend",
     "CachePolicy",
+    "CacheReadEvidence",
+    "LockResultCache",
     "NullCache",
     "OfflineError",
     "OnDiskCache",
+    "capture_cache_reads",
+    "invalidate_cache_reads",
     "is_recognized_bucket",
     "is_sendable_etag",
+    "verify_cache_reads",
 ]
 
 
@@ -113,6 +118,7 @@ _CACHE_VERSION_SDIST_JSON = "v1"
 _CACHE_VERSION_SDIST_LEGACY_RECORD = "v2"
 CACHE_VERSION_VCS = "v1"
 CACHE_VERSION_ARCHIVE = "v2"
+_LOCK_RESULTS_BUCKET = "lock-results-v1"
 
 # Buckets of nab-written records. simple-neg-* is covered by the simple- prefix.
 ENTRY_BUCKET_PREFIXES = ("simple-", "metadata-", "sdist-")
@@ -145,8 +151,56 @@ _CHECKED_RECORD_BUCKETS = frozenset(
         f"build-metadata-{CACHE_VERSION_BUILD_METADATA}",
         f"build-wheels-{CACHE_VERSION_BUILD_WHEELS}",
         f"sdist-{CACHE_VERSION_SDIST}",
+        _LOCK_RESULTS_BUCKET,
     }
 )
+
+
+class CacheReadEvidence:
+    """The checked records and missing paths read during a synchronous resolve."""
+
+    def __init__(self, directory: Path) -> None:
+        """Start a proof scoped to one cache directory."""
+        self.directory = directory.absolute()
+        self.records: dict[str, str | None] = {}
+        self.reusable = True
+
+    def record(self, path: str | Path, digest: str | None) -> None:
+        """Remember the checked payload or absence of a record."""
+        if not self.reusable:
+            return
+
+        try:
+            relative = Path(path).absolute().relative_to(self.directory).as_posix()
+        except ValueError:
+            self.reusable = False
+            return
+
+        if self.records.setdefault(relative, digest) != digest:
+            self.reusable = False
+
+
+_cache_reads: ContextVar[CacheReadEvidence | None] = ContextVar(
+    "cache_reads", default=None
+)
+
+
+@contextmanager
+def capture_cache_reads(directory: Path) -> Generator[CacheReadEvidence, None, None]:
+    """Observe checked records for the lifetime of a read-only resolve."""
+    evidence = CacheReadEvidence(directory)
+    token = _cache_reads.set(evidence)
+    try:
+        yield evidence
+    finally:
+        _cache_reads.reset(token)
+
+
+def invalidate_cache_reads() -> None:
+    """Decline capture once the solve performs work outside the verified reads."""
+    evidence = _cache_reads.get()
+    if evidence is not None:
+        evidence.reusable = False
 
 
 def _record_payload(header: bytes, data: bytes) -> bytes | None:
@@ -162,16 +216,31 @@ def _record_payload(header: bytes, data: bytes) -> bytes | None:
 
 def _checked_record(path: str | Path) -> tuple[bytes, bytes] | None:
     """Read checked payload bytes without copying them out of a larger buffer."""
-    with open(path, "rb", buffering=0) as handle:  # noqa: PTH123 - whole payload read
-        header = handle.read(_CACHE_RECORD_HEADER_BYTES)
-        data = handle.read()
+    evidence = _cache_reads.get()
+    try:
+        with open(path, "rb", buffering=0) as handle:  # noqa: PTH123 - whole payload read
+            header = handle.read(_CACHE_RECORD_HEADER_BYTES)
+            data = handle.read()
+    except FileNotFoundError:
+        if evidence is not None:
+            evidence.record(path, None)
+        raise
+    except OSError:
+        if evidence is not None:
+            evidence.reusable = False
+        raise
+
     payload = _record_payload(header, data)
     if payload is None:
+        if evidence is not None:
+            evidence.reusable = False
         logger.warning(
             "Corrupt cache record %s: checksum invalid; treating as a miss", path
         )
         return None
 
+    if evidence is not None:
+        evidence.record(path, header[len(_CACHE_RECORD_MAGIC) :].hex())
     return payload, header
 
 
@@ -196,6 +265,7 @@ def _read_cache_record(
 
 def _atomic_write_record(path: Path, data: bytes) -> bytes:
     """Publish a checked cache record and return its SHA-256 bytes."""
+    invalidate_cache_reads()
     checksum = hashlib.sha256(data).digest()
     chunks = (_CACHE_RECORD_MAGIC, checksum, data)
     try:
@@ -282,6 +352,7 @@ def _is_entry_bucket(name: str) -> bool:
         dependency_input_cache.BUCKET,
         f"build-metadata-{CACHE_VERSION_BUILD_METADATA}",
         f"build-wheels-{CACHE_VERSION_BUILD_WHEELS}",
+        _LOCK_RESULTS_BUCKET,
     ) or name.startswith(ENTRY_BUCKET_PREFIXES)
 
 
@@ -365,12 +436,32 @@ class _RecordStore:
             return None
 
 
-def _verify_build_wheel(path: Path) -> str | None:
-    """Check a potentially large wheel record without loading it into memory."""
+class LockResultCache(_RecordStore):
+    """Store a completed lock and its evidence together as opaque bytes."""
+
+    def __init__(self, root: Path, target: Path) -> None:
+        """Bind one result slot to the intended output path."""
+        super().__init__(root)
+        key = hashlib.sha256(os.fsencode(target.absolute())).hexdigest()
+        self._path = root / _LOCK_RESULTS_BUCKET / key
+
+    def read(self) -> bytes | None:
+        """Return a checked result, if available."""
+        with suppress(OSError):
+            return _read_cache_record(self._path)
+        return None
+
+    def write(self, value: bytes) -> None:
+        """Replace the result with one atomic checked record."""
+        self._store(self._path, value)
+
+
+def _verify_opaque_record(path: Path) -> str | None:
+    """Check a stored record without loading its opaque payload into memory."""
     checksum = hashlib.sha256()
-    with path.open("rb") as wheel:
-        header = wheel.read(_CACHE_RECORD_HEADER_BYTES)
-        while chunk := wheel.read(io.DEFAULT_BUFFER_SIZE):
+    with path.open("rb") as record:
+        header = record.read(_CACHE_RECORD_HEADER_BYTES)
+        while chunk := record.read(io.DEFAULT_BUFFER_SIZE):
             checksum.update(chunk)
 
     if header != _CACHE_RECORD_MAGIC + checksum.digest():
@@ -854,7 +945,8 @@ class OnDiskCache(_RecordStore):
         ``.neg`` decode as a policy, ``.metadata`` as UTF-8, ``.record`` as an
         sdist record, ``.wheel`` as a checksummed build wheel, and ``.json``
         as JSON (including retired sdist records). A ``.parsed`` entry holds
-        a parsed-listing blob. Unknown suffixes are skipped.
+        a parsed-listing blob. Lock results are checked as opaque records.
+        Unknown suffixes are skipped.
         """
         suffix = path.suffix
         bucket = self._bucket_of(path)
@@ -862,12 +954,13 @@ class OnDiskCache(_RecordStore):
             bucket == f"build-wheels-{CACHE_VERSION_BUILD_WHEELS}"
             and suffix == ".wheel"
         )
-        if suffix not in _ENTRY_READERS and suffix != ".json" and not build_wheel:
+        opaque_record = build_wheel or bucket == _LOCK_RESULTS_BUCKET
+        if suffix not in _ENTRY_READERS and suffix != ".json" and not opaque_record:
             return None
 
         try:
-            if build_wheel:
-                return _verify_build_wheel(path)
+            if opaque_record:
+                return _verify_opaque_record(path)
 
             raw = path.read_bytes()
         except OSError as exc:
@@ -1150,6 +1243,41 @@ def _decode_policy(policy_bytes: bytes) -> CachePolicy | None:
         page_url=_policy_page_url(doc.get("page_url")),
         body_digest=parse_body_digest(doc.get("body_digest")),
     )
+
+
+def verify_cache_reads(
+    directory: Path, records: Mapping[str, str | None]
+) -> tuple[int, int] | None:
+    """Return the common freshness window while all recorded reads still match."""
+    start = 0
+    expires: int | None = None
+    now = int(time.time())
+    for name, expected in records.items():
+        relative = Path(name)
+        if not relative.parts or relative.anchor or ".." in relative.parts:
+            return None
+
+        try:
+            result = _checked_record(directory / relative)
+        except FileNotFoundError:
+            if expected is None:
+                continue
+            return None
+        except OSError:
+            return None
+        if result is None or result[1][len(_CACHE_RECORD_MAGIC) :].hex() != expected:
+            return None
+
+        if relative.suffix in (".policy", ".neg"):
+            policy = _decode_policy(result[0])
+            if policy is None or not policy.is_fresh(now):
+                return None
+
+            start = max(start, policy.fetched_at)
+            deadline = policy.fetched_at + policy.max_age
+            expires = deadline if expires is None else min(expires, deadline)
+
+    return None if expires is None else (start, expires)
 
 
 class CacheBackend(Protocol):

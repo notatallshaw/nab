@@ -135,6 +135,7 @@ if TYPE_CHECKING:
     from packaging.requirements import Requirement
     from packaging.version import Version
 
+    from nab_index.cache import OnDiskCache
     from nab_index.transport import AsyncHttpTransport
     from nab_provider.fetch_port import PrefetchSettings
     from nab_provider.provider import ResolutionStrategy
@@ -235,6 +236,8 @@ def resolve_for_targets(  # noqa: PLR0913 - the knobs of a project resolve
     prefetch_settings: PrefetchSettings | None = None,
     build_transport_factory: Callable[[], AsyncHttpTransport] | None = None,
     project_input: PreparedProjectInput | None = None,
+    prepared_metadata: OnDiskCache | None = None,
+    prepare_local_builds: bool = False,
 ) -> ResolveResult:
     """Resolve the project at ``path`` for each of ``targets``.
 
@@ -301,6 +304,8 @@ def resolve_for_targets(  # noqa: PLR0913 - the knobs of a project resolve
                 build_transport_factory=build_transport_factory,
                 max_concurrency=max_concurrency,
                 prefetch_settings=prefetch_settings,
+                prepared_metadata=prepared_metadata,
+                prepare_local_builds=prepare_local_builds,
             )
 
         coordinator_context: AbstractContextManager[FetchCoordinator]
@@ -315,6 +320,8 @@ def resolve_for_targets(  # noqa: PLR0913 - the knobs of a project resolve
                 offline,
                 max_concurrency,
                 prefetch_settings,
+                prepared_metadata,
+                prepare_local_builds,
                 progress,
                 (inputs, build_transport_factory)
                 if inputs.local_sources or builds_remote_sdists(inputs)
@@ -465,7 +472,10 @@ def resolve_with_coordinator(  # noqa: PLR0913 - the knobs of a bare resolve
     if lookahead_versions is None:
         lookahead_versions = coordinator.prefetch_settings.lookahead_versions
     inputs = ResolveInputs() if inputs is None else inputs
-    with _source_root(cache_dir, inputs) as source_root, resolve_cache_scope(cache_dir):
+    with (
+        _source_root(cache_dir, inputs) as source_root,
+        resolve_cache_scope(cache_dir) as cache,
+    ):
         settings = _EngineSettings(
             coordinator=coordinator,
             inputs=inputs,
@@ -500,6 +510,18 @@ def resolve_with_coordinator(  # noqa: PLR0913 - the knobs of a bare resolve
         fork_list = (
             list(forks) if forks is not None else [ResolveFork((), tuple(requirements))]
         )
+        if (
+            cache_dir is not None
+            and len(inputs.local_sources) > 1
+            and len(fork_list) == 1
+            and not fork_list[0].selection
+            and coordinator.can_prepare_build_metadata
+        ):
+            from ._build.preparation import plan_build_input_preparation  # noqa: PLC0415 - optional local-build path
+
+            cache.preparation = plan_build_input_preparation(
+                inputs, fork_list[0].requirements, cache_dir
+            )
         constraints = [parse_requirement(text) for text in inputs.constraints]
 
         return _resolve_with_micro_narrowing(

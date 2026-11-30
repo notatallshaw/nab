@@ -41,6 +41,7 @@ __lazy_modules__ = (
     "nab_project.lockfile",
     "nab_project.toml_writer",
     "nab_provider.errors",
+    "nab_provider.fetch_port",
     "nab_provider.marker_holds",
     "nab_provider.metadata",
     "nab_provider.pep508",
@@ -90,11 +91,12 @@ from packaging.utils import (
 )
 from packaging.version import Version
 
-from nab_index.cache import BuildWheelCache
+from nab_index.cache import BuildWheelCache, OnDiskCache, invalidate_cache_reads
 from nab_index.client import extract_sdist_archive
 from nab_index.local_index import UnreadableLocalIndexError, read_wheel_metadata
 from nab_index.urllib3_async_transport import Urllib3AsyncTransport
 from nab_provider.errors import MissingExtraError, UnsupportedWheelError
+from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.marker_holds import (
     IntractableMarkerError,
     UnevaluableMarkerError,
@@ -115,7 +117,7 @@ from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 from .. import toml_writer
 from .._compat import override
 from .._resolve.cache import current_cache
-from ..download import DownloadError, download_lock
+from ..download import DownloadError, download_lock, iter_artifacts
 from ..inputs import ResolveInputs
 from ..lockfile import IndexPin, strip_userinfo
 from .errors import BuildBackendError
@@ -132,7 +134,7 @@ if TYPE_CHECKING:
     from nab_index.transport import AsyncHttpTransport, HttpResponse
     from nab_provider.overrides import IndexOverride
 
-    from ..lockfile import LockInput, PinShape, SdistArtifact, TargetLock
+    from ..lockfile import LockInput, PinShape, SdistArtifact, TargetLock, WheelArtifact
 
 __all__ = [
     "NabBuildEnv",
@@ -389,6 +391,7 @@ class NabBuildEnv:
         *,
         config: ResolveInputs,
         offline: bool = False,
+        source_dir: Path | None = None,
         transport_factory: Callable[[], AsyncHttpTransport] | None = None,
         chain: BuildChain = (),
     ) -> None:
@@ -399,6 +402,7 @@ class NabBuildEnv:
         self._requires = list(requires)
         self._config = config
         self._offline = offline
+        self._source_dir = source_dir
         self._transport_factory = (
             Urllib3AsyncTransport if transport_factory is None else transport_factory
         )
@@ -416,6 +420,7 @@ class NabBuildEnv:
             msg = "NabBuildEnv is already active"
             raise BuildEnvError(msg)
 
+        invalidate_cache_reads()
         self._tmpdir = _build_tempdir("nab-build-env-")
         try:
             with _as_build_env_error("could not populate the build env"):
@@ -594,11 +599,28 @@ class NabBuildEnv:
         synthetic.write_text(_render_synthetic_pyproject(requires), encoding="utf-8")
 
         inner_inputs = _inner_resolve_inputs(self._config)
+        # A lone root has no other root requirements to check the first
+        # candidate against. Demand can fetch later versions if it is rejected.
+        prefetch = (
+            PrefetchSettings(root_metadata_versions=1) if len(requires) == 1 else None
+        )
+        prepared = self._prepared_cache(requires)
+        prepared_metadata = None
+        if prepared is not None:
+            index = self._config.indexes[0]
+            prepared_metadata = OnDiskCache(
+                prepared, index.url, serialization=index.serialization
+            )
 
         last_rejection: _BuiltRequiresPythonError | None = None
         while True:
             try:
-                lock_input = self._resolve_requirements(synthetic, inner_inputs)
+                lock_input = self._resolve_requirements(
+                    synthetic,
+                    inner_inputs,
+                    prefetch=prefetch,
+                    prepared_metadata=prepared_metadata,
+                )
             except ResolutionTerminatedError:
                 raise
             except ResolutionError as exc:
@@ -607,7 +629,9 @@ class NabBuildEnv:
                 raise
 
             try:
-                return self._download_build_wheels(lock_input, wheel_dir)
+                return self._download_build_wheels(
+                    lock_input, wheel_dir, prepared=prepared
+                )
             except _BuiltRequiresPythonError as exc:
                 # Accumulated restrictions prevent retrying rejected releases.
                 last_rejection = exc
@@ -618,8 +642,26 @@ class NabBuildEnv:
                     )
                 )
 
+    def _prepared_cache(self, requires: list[str]) -> Path | None:
+        """Locate this source's prepared inputs within the enclosing resolve."""
+        scope = current_cache.get()
+        if (
+            self._source_dir is None
+            or self._chain
+            or scope is None
+            or scope.preparation is None
+        ):
+            return None
+
+        return scope.preparation.cache_for(self._source_dir, tuple(requires))
+
     def _resolve_requirements(
-        self, synthetic: Path, inputs: ResolveInputs
+        self,
+        synthetic: Path,
+        inputs: ResolveInputs,
+        *,
+        prefetch: PrefetchSettings | None,
+        prepared_metadata: OnDiskCache | None = None,
     ) -> LockInput:
         """Resolve build requirements with the Python restrictions learned so far."""
         # Late import: project resolution can itself open a build environment.
@@ -634,6 +676,8 @@ class NabBuildEnv:
                     targets=(ResolveTarget.for_host(),),
                     inputs=inputs,
                     cache_dir=self._cache_dir,
+                    prefetch_settings=prefetch,
+                    prepared_metadata=prepared_metadata,
                 )
                 result.raise_for_failure()
         except (
@@ -647,8 +691,42 @@ class NabBuildEnv:
 
         return build_lock_input(result, inputs=inputs)
 
+    @classmethod
+    def prepare_requirement_metadata(
+        cls,
+        requirement: str,
+        inputs: ResolveInputs,
+        directory: Path,
+        transport_factory: Callable[[], AsyncHttpTransport],
+    ) -> WheelArtifact | None:
+        """Prepare sidecars and return a sole compatible wheel if one was selected."""
+        environment = cls(
+            [requirement], config=inputs, transport_factory=transport_factory
+        )
+        environment._cache_dir = directory / "cache"
+        synthetic = directory / "pyproject.toml"
+        synthetic.write_text(
+            _render_synthetic_pyproject([requirement]), encoding="utf-8"
+        )
+        lock = environment._resolve_requirements(
+            synthetic,
+            _inner_resolve_inputs(inputs).replace(dist_policy=DistPolicy.WHEEL_ONLY),
+            prefetch=PrefetchSettings(
+                metadata_versions=0, root_metadata_versions=1, lookahead_versions=0
+            ),
+        )
+        (target,) = lock.targets.values()
+        if len(target.pins) != 1:
+            return None
+
+        (pin,) = target.pins.values()
+        if not isinstance(pin, IndexPin):
+            return None
+
+        return target.target.tags.pick(pin.wheels)
+
     def _download_build_wheels(
-        self, lock_input: LockInput, wheel_dir: Path
+        self, lock_input: LockInput, wheel_dir: Path, *, prepared: Path | None = None
     ) -> list[Path]:
         """Download and build one tentative solution without installing any of it."""
         lock_input, to_build = self._plan_install(lock_input)
@@ -657,6 +735,10 @@ class NabBuildEnv:
             BuildWheelCache(self._cache_dir) if self._cache_dir is not None else None
         )
         try:
+            if prepared is not None and wheel_cache is not None:
+                _promote_prepared_wheels(
+                    lock_input, wheel_cache, BuildWheelCache(prepared)
+                )
             download_result = download_lock(
                 lock_input,
                 self._transport_factory(),
@@ -988,6 +1070,19 @@ def _without_build_permission(
     if override.build_policy in (None, BuildPolicy.NEVER):
         return override
     return override.replace(build_policy=None)
+
+
+def _promote_prepared_wheels(
+    lock: LockInput, destination: BuildWheelCache, prepared: BuildWheelCache
+) -> None:
+    """Promote only bytes that match an artifact chosen by the ordinary solve."""
+    for entry in iter_artifacts(lock):
+        if entry.local_path is not None or not entry.filename.endswith(".whl"):
+            continue
+
+        data = prepared.get(entry.url, entry.hash_algo, entry.digest)
+        if data is not None:
+            destination.put(entry.url, data)
 
 
 class _BuildRequirementInputs(ResolveInputs):

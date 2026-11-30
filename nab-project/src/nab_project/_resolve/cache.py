@@ -13,6 +13,8 @@ if TYPE_CHECKING:
     from nab_provider.metadata import WheelMetadata
     from nab_provider.policy import BuildPolicy
 
+    from .._build.preparation import BuildInputPreparation
+
 
 class ResolveCache:
     """Cache location and source metadata shared by one target matrix."""
@@ -22,6 +24,7 @@ class ResolveCache:
         self.git_refs: dict[tuple[str, str], str] = {}
         self.local_metadata: dict[tuple[Path, int, int, bool], WheelMetadata] = {}
         self.vcs_metadata: dict[tuple[Path, str, BuildPolicy, bool], WheelMetadata] = {}
+        self.preparation: BuildInputPreparation | None = None
 
 
 # Materialization runs on the caller's thread. The coordinator may outlive the resolve.
@@ -31,10 +34,13 @@ current_cache: ContextVar[ResolveCache | None] = ContextVar(
 
 
 @contextmanager
-def resolve_cache_scope(directory: Path | None) -> Generator[None, None, None]:
+def resolve_cache_scope(directory: Path | None) -> Generator[ResolveCache, None, None]:
     """Scope the cache directory, Git ref selections and metadata to one resolve."""
-    token = current_cache.set(ResolveCache(directory))
+    cache = ResolveCache(directory)
+    token = current_cache.set(cache)
     try:
-        yield
+        yield cache
     finally:
         current_cache.reset(token)
+        if cache.preparation is not None:
+            cache.preparation.close()

@@ -240,6 +240,7 @@ def _prepared_project(
             requires=list(requires),
             config=config,
             offline=offline,
+            source_dir=source_dir,
             chain=chain,
             transport_factory=transport_factory,
         ) as env:
@@ -262,6 +263,13 @@ def _prepared_project(
             f"build env setup for {backend!r} failed: "
         )
         raise BuildBackendError(report) from exc
+
+
+def read_build_requirements(source_dir: Path) -> tuple[str, ...]:
+    """Read the requirements of the declared backend without invoking it."""
+    _backend, requires, backend_path = _read_build_system(_read_pyproject(source_dir))
+    _validate_backend_path(source_dir, backend_path)
+    return requires
 
 
 def _install_extra_requires(

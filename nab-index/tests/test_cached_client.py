@@ -978,6 +978,37 @@ class TestFragmentedUrlSidecarFetch:
         assert transport.paths == [wheel_path + ".metadata"]
 
 
+@pytest.mark.parametrize("prepared", ["same", "different", "absent", "unhashed"])
+def test_prepared_sidecar_requires_the_current_digest(
+    tmp_path: Path, prepared: str
+) -> None:
+    current = "Metadata-Version: 2.2\nName: demo\nVersion: 1\nRequires-Dist: new\n"
+    old = current.replace("new", "old")
+    url = "https://files.example.com/demo-1-py3-none-any.whl.metadata"
+    path = urlsplit(url).path
+    cache = _make_cache(tmp_path / "actual")
+    staged = _make_cache(tmp_path / "staged")
+    if prepared != "absent":
+        staged.put_metadata("demo", url, current if prepared == "same" else old)
+    transport = _PathRoutingTransport({path: current.encode()})
+    digest = (
+        None
+        if prepared == "unhashed"
+        else ("sha256", hashlib.sha256(current.encode()).hexdigest())
+    )
+
+    async def fetch() -> str:
+        client = CachedAsyncSimpleClient(transport, cache, prepared_metadata=staged)
+        try:
+            return await client.get_metadata_text("demo", "1", url, digest)
+        finally:
+            await client.aclose()
+
+    assert asyncio.run(fetch()) == current
+    assert transport.paths == ([] if prepared == "same" else [path])
+    assert cache.get_metadata("demo", url) == current
+
+
 class TestCacheControlLifetime:
     def test_none_when_field_absent(self) -> None:
         assert _cache_control_lifetime(None) is None

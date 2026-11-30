@@ -359,6 +359,10 @@ def _resolve(  # noqa: PLR0913, PLR0912, C901 - one wrapper per resolve_for_targ
                         if isinstance(transport, ResolveBatch)
                         else partial(_make_transport, http_backend)
                     ),
+                    prepare_local_builds=(
+                        http_backend == "urllib3"
+                        and not isinstance(transport, ResolveBatch)
+                    ),
                     cache_dir=cache_dir,
                     offline=offline,
                     groups=groups,

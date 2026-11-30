@@ -282,13 +282,14 @@ def prefetch_root_batch(
     )
 
     items: list[tuple[str, str, str, tuple[str, str] | None]] = []
+    window = provider.root_metadata_versions
     matches = 0
     match: DistFile | None = None
     previous_version: Version | None = None
     in_root_range = False
     constraint = provider.constraints.get(normalized)
     for version, dist in ordered:
-        if len(items) >= PREFETCH_BATCH:
+        if len(items) >= window:
             break
 
         # Equal versions can retain different text for literal matching.
