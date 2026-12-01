@@ -14,12 +14,10 @@ from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NoReturn
-from unittest.mock import patch
 
 import httpx
 import pytest
 import respx
-from packaging.markers import Marker
 from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
@@ -32,7 +30,6 @@ from nab_index.client import (
     SdistFile,
     SdistHashMismatchError,
     WheelFile,
-    _parse_files,
 )
 from nab_index.httpx_async_transport import HttpxAsyncTransport
 from nab_index.lazy_wheel import RangeMetadataResult, RangeOutcome
@@ -40,7 +37,6 @@ from nab_index.local_index import LocalIndexClient, UnreadableLocalIndexError
 from nab_index.multi_index import IndexConfig
 from nab_index.transport import HttpError
 from nab_index.urllib3_async_transport import Urllib3AsyncTransport
-from nab_markersets._compat import get_int_max_str_digits
 from nab_project import _build_remote
 from nab_project._resolve.engine import _raise_for_source_python
 from nab_project.fetch import (
@@ -50,13 +46,10 @@ from nab_project.fetch import (
 )
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_with_coordinator
-from nab_provider._provider import build_remote, metadata_resolver
-from nab_provider._provider import listing as listing_mod
-from nab_provider._provider import listing_diagnosis as diagnosis_mod
 from nab_provider.errors import YankAdmissionRequiredError
 from nab_provider.marker_holds import UnevaluableMarkerError, dependency_marker_holds
 from nab_provider.metadata import WheelMetadata
-from nab_provider.overrides import IndexOverride, PackageOverride
+from nab_provider.overrides import IndexOverride
 from nab_provider.provider import (
     BuildPolicy,
     DistPolicy,
@@ -82,12 +75,14 @@ from nab_provider.testing import (
     make_wheel,
     pkg_override,
 )
-from nab_provider.yanking import mark_yanked
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import (
     RangeProtocol,
 )
+from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator
+
+from .simple_index import read_listing
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
@@ -113,11 +108,9 @@ _WINDOWS311 = ResolveTarget.for_declared(
 )
 
 
-def short_reason(
-    provider: Provider, package: str, failed_range: VersionRange | None = None
-) -> str | None:
+def short_reason(provider: Provider, package: str) -> str | None:
     """Return the one line ``package``'s diagnostic prints at default verbosity."""
-    diagnostic = provider.get_no_versions_reason(package, failed_range)
+    diagnostic = provider.get_no_versions_reason(package)
     return None if diagnostic is None else diagnostic.short
 
 
@@ -126,30 +119,6 @@ def rendered_reason(provider: Provider, package: str) -> str:
     diagnostic = provider.get_no_versions_reason(package)
     assert diagnostic is not None
     return "\n".join(diagnostic.lines(verbose=True))
-
-
-def metadata_blocks(**blocks: str) -> dict[Version, diagnosis_mod.MetadataBlock]:
-    """Build the per-version metadata failures a ban records."""
-    return {
-        V(version): diagnosis_mod.MetadataBlock(message)
-        for version, message in blocks.items()
-    }
-
-
-def _blocker_reason(
-    *blockers: diagnosis_mod.Blocker,
-) -> diagnosis_mod.NoVersionsReason:
-    """A look-ahead marker, the reason tests seed when one must name a cause."""
-    return diagnosis_mod.NoVersionsReason(
-        diagnosis_mod.ReasonKind.BLOCKERS, blockers=blockers
-    )
-
-
-def _prefetched_batch_versions(coordinator: FakeFetchPort) -> list[str]:
-    """Versions of the one batch metadata prefetch, in submission order."""
-    batches = coordinator.calls_to("request_metadata_batch")
-    assert len(batches) == 1
-    return [version for _package, version, _url, _hash in batches[0][0]]
 
 
 def _done_event() -> threading.Event:
@@ -289,7 +258,7 @@ class TestFetchVersions:
                 }
             ]
         }
-        files = _parse_files(data, "https://example.com/", "foo")
+        files = read_listing(data, "foo")
         assert files[0].requires_python is None
         coordinator = make_coordinator(files, package="foo")
         provider = Provider(coordinator, target=_PY312)
@@ -323,7 +292,7 @@ class TestFetchVersions:
             ]
         }
 
-        files = _parse_files(data, "https://example.com/", "foo")
+        files = read_listing(data, "foo")
         coordinator = make_coordinator(files, package="foo")
         provider = Provider(coordinator, target=target)
 
@@ -1384,303 +1353,6 @@ class TestNoVersionsReasons:
         assert "pre-release" not in reason
         assert "PEP 440" not in reason
 
-    def test_lookahead_blockers_filtered_by_package(self) -> None:
-        """``_capture_lookahead_blockers`` returns only blockers for the
-        given candidate.  Blockers stored against another candidate
-        (left over from a prior choose_version call) are skipped.
-        """
-        coordinator = make_coordinator([], package="foo")
-        provider = Provider(coordinator)
-        # Plant a blocker for a different candidate in each of the
-        # four pending stores so all the filter branches fire.
-        provider.pending_blocks[("other", "bar", V("1.0"))].append(V("1.0"))
-        provider.pending_range_blocks[
-            ("other", "baz", SpecifierSet("<2.0").to_range())
-        ].append(V("1.0"))
-        provider.pending_self_blocks[
-            ("other", SpecifierSet("==5.0").to_range())
-        ].append(V("1.0"))
-        provider.pending_root_blocks[
-            (
-                "other",
-                "qux",
-                SpecifierSet("==2.0").to_range(),
-                SpecifierSet("==1.0").to_range(),
-            )
-        ].append(V("1.0"))
-        assert provider._capture_lookahead_blockers("foo") == ([], ())
-
-    def test_metadata_ban_loses_to_a_reason_that_names_a_cause(self) -> None:
-        """A blocker line names a cause, so it outranks the metadata summary."""
-        coordinator = make_coordinator([], package="foo")
-        provider = Provider(coordinator)
-        provider._no_versions_reasons["foo"] = _blocker_reason(
-            diagnosis_mod.Blocker(
-                diagnosis_mod.BlockerKind.HELD,
-                "bar",
-                (SpecifierSet("==2.0").to_range(),),
-                SpecifierSet("<2.0").to_range(),
-            )
-        )
-
-        provider.record_metadata_ban(
-            "foo", metadata_blocks(**{"1.0": "No metadata for foo==1.0"})
-        )
-
-        assert short_reason(provider, "foo") == (
-            "every version in range needs bar in ==2.0, but the resolve holds bar in <2.0"
-        )
-
-    @pytest.mark.parametrize(
-        "recorded",
-        [
-            pytest.param(
-                diagnosis_mod.NoVersionsReason(diagnosis_mod.ReasonKind.NO_MATCH),
-                id="no-match",
-            ),
-            pytest.param(
-                diagnosis_mod.NoVersionsReason(
-                    diagnosis_mod.ReasonKind.NO_MATCH,
-                    version_range=SpecifierSet(">=2").to_range(),
-                ),
-                id="filtered-in-range",
-            ),
-        ],
-    )
-    def test_metadata_ban_outranks_a_generic_reason(
-        self, recorded: diagnosis_mod.NoVersionsReason
-    ) -> None:
-        """The ban wins over the lines that say only that nothing matched.
-
-        A sibling requirement over a range the ban emptied records one of
-        these first, so arrival order alone would bury the metadata cause.
-        """
-        coordinator = make_coordinator([], package="foo")
-        provider = Provider(coordinator)
-        provider._no_versions_reasons["foo"] = recorded
-
-        provider.record_metadata_ban(
-            "foo", metadata_blocks(**{"1.0": "No metadata for foo==1.0"})
-        )
-
-        assert short_reason(provider, "foo") == (
-            "every version in range was rejected on its metadata"
-        )
-
-    def test_metadata_ban_unions_the_blocks_of_every_scan(self) -> None:
-        """Versions banned by a later scan are counted with the earlier ones."""
-        coordinator = make_coordinator([], package="foo")
-        provider = Provider(coordinator)
-
-        provider.record_metadata_ban(
-            "foo", metadata_blocks(**{"5.0": "No metadata for foo==5.0"})
-        )
-        provider.record_metadata_ban(
-            "foo", metadata_blocks(**{"3.0": "No metadata for foo==3.0"})
-        )
-
-        assert rendered_reason(provider, "foo") == (
-            "every version in range was rejected on its metadata"
-            "\nNo metadata for foo==5.0"
-            "\nNo metadata for foo==3.0"
-        )
-
-    def test_root_ban_outranks_a_generic_reason(self) -> None:
-        """A root ban takes precedence over a generic no-match reason."""
-        coordinator = make_coordinator([], package="foo")
-        provider = Provider(coordinator)
-        provider._no_versions_reasons["foo"] = diagnosis_mod.NoVersionsReason(
-            diagnosis_mod.ReasonKind.NO_MATCH
-        )
-
-        provider.record_root_ban(
-            "foo",
-            "bar",
-            SpecifierSet("==2.0").to_range(),
-            SpecifierSet("==1.0").to_range(),
-            [V("5.0")],
-        )
-
-        assert short_reason(provider, "foo") == (
-            "5.0 needs bar in ==2.0, but your project requires bar ==1.0"
-        )
-
-    def test_root_ban_unions_the_versions_of_every_scan(self) -> None:
-        """Repeated records combine banned versions without duplicates."""
-        coordinator = make_coordinator([], package="foo")
-        provider = Provider(coordinator)
-        declared = SpecifierSet("==2.0").to_range()
-        root_range = SpecifierSet("==1.0").to_range()
-
-        provider.record_root_ban("foo", "bar", declared, root_range, [V("5.0")])
-        provider.record_root_ban(
-            "foo", "bar", declared, root_range, [V("5.0"), V("4.0")]
-        )
-
-        assert short_reason(provider, "foo") == (
-            "5.0 and 4.0 need bar in ==2.0, but your project requires bar ==1.0"
-        )
-
-    def test_two_root_bans_leave_their_ranges_to_the_detail(self) -> None:
-        """Multiple root constraints retain their ranges in Diagnostic.detail."""
-        coordinator = make_coordinator([], package="foo")
-        provider = Provider(coordinator)
-
-        provider.record_root_ban(
-            "foo",
-            "bar",
-            SpecifierSet("==2.0").to_range(),
-            SpecifierSet("==1.0").to_range(),
-            [V("5.0")],
-        )
-        provider.record_root_ban(
-            "foo",
-            "baz",
-            SpecifierSet(">=7.0").to_range(),
-            SpecifierSet("<7.0").to_range(),
-            [V("4.0")],
-        )
-
-        assert rendered_reason(provider, "foo") == (
-            "some versions are blocked by bar and baz"
-            "\n5.0 needs bar in ==2.0, but your project requires bar ==1.0"
-            "\n4.0 needs baz in >=7.0, but your project requires baz <7.0"
-        )
-
-    def test_a_root_ban_and_a_metadata_ban_are_reported_together(self) -> None:
-        """Root and metadata rejections appear in the same diagnostic."""
-        coordinator = make_coordinator([], package="foo")
-        provider = Provider(coordinator)
-
-        provider.record_root_ban(
-            "foo",
-            "bar",
-            SpecifierSet("==2.0").to_range(),
-            SpecifierSet("==1.0").to_range(),
-            [V("5.0")],
-        )
-        provider.record_metadata_ban(
-            "foo", metadata_blocks(**{"4.0": "No metadata for foo==4.0"})
-        )
-
-        assert rendered_reason(provider, "foo") == (
-            "some versions are blocked by bar or rejected on their metadata"
-            "\n5.0 needs bar in ==2.0, but your project requires bar ==1.0"
-            "\nNo metadata for foo==4.0"
-        )
-
-    def test_metadata_ban_outside_the_failed_clause_is_not_its_reason(self) -> None:
-        """Metadata failures outside the failed range are excluded."""
-        coordinator = make_coordinator([], package="foo")
-        provider = Provider(coordinator)
-        provider._no_versions_reasons["foo"] = diagnosis_mod.NoVersionsReason(
-            diagnosis_mod.ReasonKind.NO_MATCH,
-            version_range=SpecifierSet(">=2").to_range(),
-        )
-
-        provider.record_metadata_ban(
-            "foo", metadata_blocks(**{"1.0": "No metadata for foo==1.0"})
-        )
-
-        assert (
-            short_reason(provider, "foo", SpecifierSet(">=2").to_range())
-            == "no version matches the requirement"
-        )
-
-    def test_root_ban_outside_the_failed_clause_is_not_its_reason(self) -> None:
-        """Root bans are limited to versions in the failed range."""
-        coordinator = make_coordinator([], package="foo")
-        provider = Provider(coordinator)
-        provider._no_versions_reasons["foo"] = diagnosis_mod.NoVersionsReason(
-            diagnosis_mod.ReasonKind.NO_MATCH,
-            version_range=SpecifierSet(">=6.0").to_range(),
-        )
-
-        provider.record_root_ban(
-            "foo",
-            "bar",
-            SpecifierSet("==2.0").to_range(),
-            SpecifierSet("==1.0").to_range(),
-            [V("5.0")],
-        )
-
-        assert (
-            short_reason(provider, "foo", SpecifierSet(">=6.0").to_range())
-            == "no version matches the requirement"
-        )
-
-    def test_a_root_ban_names_only_the_versions_the_clause_named(self) -> None:
-        """A narrowed failure range restricts the reported banned versions."""
-        coordinator = make_coordinator([], package="foo")
-        provider = Provider(coordinator)
-
-        provider.record_root_ban(
-            "foo",
-            "bar",
-            SpecifierSet("==2.0").to_range(),
-            SpecifierSet("==1.0").to_range(),
-            [V("5.0"), V("4.0")],
-        )
-
-        assert short_reason(provider, "foo", SpecifierSet("<5.0").to_range()) == (
-            "4.0 needs bar in ==2.0, but your project requires bar ==1.0"
-        )
-
-    def test_a_ban_beside_a_filtered_sdist_keeps_the_filter_it_named(self) -> None:
-        """The metadata diagnosis retains the filter and its remedy."""
-        coordinator = make_coordinator(
-            [
-                make_wheel(
-                    "1.0", has_metadata=False, upload_time="2026-01-01T00:00:00Z"
-                ),
-                make_sdist("1.0", upload_time="2026-01-20T00:00:00Z"),
-            ]
-        )
-        provider = Provider(
-            coordinator,
-            target=_PY312,
-            uploaded_prior_to=datetime(2026, 1, 10, tzinfo=timezone.utc),
-        )
-
-        with pytest.raises(MetadataError) as excinfo:
-            provider.get_dependencies("pkg", V("1.0"))
-
-        provider.record_metadata_ban(
-            "pkg",
-            {
-                V("1.0"): diagnosis_mod.MetadataBlock(
-                    str(excinfo.value), excinfo.value.filtered_sdist_version
-                )
-            },
-        )
-        provider.record_root_ban(
-            "pkg",
-            "bar",
-            SpecifierSet("==2.0").to_range(),
-            SpecifierSet("==1.0").to_range(),
-            [V("2.0")],
-        )
-
-        diagnostic = provider.get_no_versions_reason("pkg")
-
-        assert diagnostic is not None
-        assert diagnostic.short == (
-            "some versions are blocked by bar or rejected on their metadata"
-        )
-        assert diagnostic.detail == (
-            "2.0 needs bar in ==2.0, but your project requires bar ==1.0",
-            "pkg 1.0 has no PEP 658 metadata on the index",
-            (
-                "the uploaded-prior-to cutoff 2026-01-10T00:00:00+00:00 excluded"
-                " pkg-1.0.tar.gz, uploaded at 2026-01-20T00:00:00Z"
-            ),
-        )
-        assert diagnostic.remedy == 'set packages."pkg".uploaded-prior-to = false'
-
-        assert diagnostic.suggestions[0].action == (
-            'set packages."pkg".uploaded-prior-to = false'
-        )
-
     def test_root_requirement_rejection_names_the_blocker(self) -> None:
         """When the rejection comes from the root-requirement check at
         the top of look_ahead_ok (``foo`` 1.0 requires ``bar==2.0``
@@ -2348,17 +2020,26 @@ class TestGetDependencies:
             "Version: 1.0\n"
             "Requires-Dist: pytz (>dev)\n"
         )
+        wheel = make_wheel("1.0", package="foo")
+        url = wheel.metadata_url
+        assert url is not None
         coordinator = make_coordinator(
-            [make_wheel("1.0")], metadata_text=bad_metadata, package="foo"
+            [wheel], metadata_text=bad_metadata, package="foo"
         )
         provider = Provider(coordinator, target=_PY312)
-        with pytest.raises(MetadataError, match="Invalid metadata"):
-            provider.get_dependencies("foo", V("1.0"))
-        # Make the underlying parse fail if reached again. The cached entry
-        # must short-circuit first.
-        coordinator.index._metadata[("foo", "1.0")] = "this is not METADATA"
-        with pytest.raises(MetadataError, match="Invalid metadata"):
-            provider.get_dependencies("foo", V("1.0"))
+        version = V("1.0")
+
+        with pytest.raises(MetadataError, match="Invalid metadata") as first:
+            provider.get_dependencies("foo", version)
+
+        # A fresh parse could succeed after the sidecar has been replaced.
+        coordinator.index.store_metadata(
+            "foo", "1.0", make_metadata("foo", "1.0", "fixed-dep"), metadata_url=url
+        )
+        with pytest.raises(MetadataError, match="Invalid metadata") as repeated:
+            provider.get_dependencies("foo", version)
+
+        assert str(repeated.value) == str(first.value)
 
     def test_invalid_metadata_warning_fires_once(
         self, caplog: pytest.LogCaptureFixture
@@ -2693,56 +2374,47 @@ class TestRangeMetadataRung:
         assert provider.stats.wheel_metadata_range_missing == 0
 
     def test_sibling_bare_wheels_isolated_across_targets(self) -> None:
-        """Two sibling sidecar-less wheels of one version keep separate deps.
-
-        In a matrix resolve two targets share one coordinator and pick different
-        bare wheels of the same ``(package, version)`` from their own
-        tag-filtered listings.  Each must read the deps of the wheel it picked,
-        not whichever sibling ranged first.
-        """
-        url_a = "https://example.com/foo-1.0-cp312-manylinux.whl"
-        url_b = "https://example.com/foo-1.0-cp312-macosx.whl"
-        wheel_a = WheelFile(
-            filename="foo-1.0-cp312-manylinux.whl",
-            url=url_a,
-            version="1.0",
-            requires_python=None,
+        """Each target reads the bare wheel it admits from the shared release."""
+        linux = make_wheel(
+            "1.0",
+            package="foo",
+            tag="cp312-cp312-manylinux_2_17_x86_64",
             has_metadata=False,
-            upload_time=None,
         )
-        wheel_b = WheelFile(
-            filename="foo-1.0-cp312-macosx.whl",
-            url=url_b,
-            version="1.0",
-            requires_python=None,
+        macos = make_wheel(
+            "1.0",
+            package="foo",
+            tag="cp312-cp312-macosx_11_0_arm64",
             has_metadata=False,
-            upload_time=None,
-        )
-        meta_a = (
-            "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\nRequires-Dist: linux-dep\n"
-        )
-        meta_b = (
-            "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\nRequires-Dist: macos-dep\n"
         )
         coordinator = make_coordinator(
-            [wheel_a, wheel_b],
+            [linux, macos],
             package="foo",
             range_by_url={
-                url_a: RangeMetadataResult(meta_a, RangeOutcome.PARTIAL),
-                url_b: RangeMetadataResult(meta_b, RangeOutcome.PARTIAL),
+                linux.url: RangeMetadataResult(
+                    make_metadata("foo", "1.0", "linux-dep"), RangeOutcome.PARTIAL
+                ),
+                macos.url: RangeMetadataResult(
+                    make_metadata("foo", "1.0", "macos-dep"), RangeOutcome.PARTIAL
+                ),
             },
         )
-        provider = Provider(coordinator, target=_PY312)
-        text_a, from_a = metadata_resolver.resolve_metadata(
-            provider, [(V("1.0"), wheel_a)], "foo", V("1.0")
+        linux_provider, macos_provider = (
+            Provider(
+                coordinator,
+                target=ResolveTarget.for_declared(
+                    python_version="3.12", spec=PlatformSpec(platform)
+                ),
+            )
+            for platform in ("linux_x86_64", "macos_arm64")
         )
-        text_b, from_b = metadata_resolver.resolve_metadata(
-            provider, [(V("1.0"), wheel_b)], "foo", V("1.0")
-        )
-        assert text_a == meta_a
-        assert text_b == meta_b
-        assert not from_a
-        assert not from_b
+
+        assert set(linux_provider.get_dependencies("foo", V("1.0"))) == {"linux-dep"}
+        assert set(macos_provider.get_dependencies("foo", V("1.0"))) == {"macos-dep"}
+        assert coordinator.calls_to("request_range_metadata") == [
+            ("foo", "1.0", linux.url, ()),
+            ("foo", "1.0", macos.url, ()),
+        ]
 
     def test_wheel_only_bare_wheel_resolves_over_range(self) -> None:
         """Under WHEEL_ONLY a sidecar-less wheel now resolves instead of skipping."""
@@ -3218,218 +2890,6 @@ class TestLocalSources:
         assert [str(v) for v, _ in versions] == ["3.3.0"]
 
 
-class TestSkipFetch:
-    """A complete ``dependencies`` override skips the metadata fetch/build."""
-
-    def test_fires_when_dependencies_present(self) -> None:
-        # No metadata is available, so a real fetch would raise; the
-        # override resolves the version from declared deps alone.
-        coordinator = make_coordinator([make_wheel("1.0")], package="foo")
-        provider = Provider(
-            coordinator,
-            target=_PY312,
-            package_overrides=(
-                pkg_override("foo", dependencies=(Requirement("dep-a>=1"),)),
-            ),
-        )
-        deps = provider.get_dependencies("foo", V("1.0"))
-        assert "dep-a" in deps
-
-    def test_fires_with_empty_dependencies(self) -> None:
-        coordinator = make_coordinator([make_wheel("1.0")], package="foo")
-        provider = Provider(
-            coordinator,
-            target=_PY312,
-            package_overrides=(pkg_override("foo", dependencies=()),),
-        )
-        assert provider.get_dependencies("foo", V("1.0")) == {}
-
-    def test_unevaluable_marker_names_the_marker(self) -> None:
-        """An override's undecidable marker stops the run, naming the marker."""
-        coordinator = make_coordinator([make_wheel("1.0")], package="foo")
-        provider = Provider(
-            coordinator,
-            target=_PY312,
-            package_overrides=(
-                pkg_override(
-                    "foo",
-                    dependencies=(Requirement('dep-a; sys_platform ~= "linux"'),),
-                ),
-            ),
-        )
-        with pytest.raises(UnevaluableMarkerError, match='sys_platform ~= "linux"'):
-            provider.get_dependencies("foo", V("1.0"))
-
-    def test_prefetches_override_dependencies(self) -> None:
-        # The override introduces dep-a, so its listing is background-fetched
-        # speculatively even though foo itself skips the metadata fetch.
-        coordinator = make_coordinator([make_wheel("1.0")], package="foo")
-        provider = Provider(
-            coordinator,
-            target=_PY312,
-            package_overrides=(
-                pkg_override("foo", dependencies=(Requirement("dep-a>=1"),)),
-            ),
-        )
-        provider.get_dependencies("foo", V("1.0"))
-        assert ("dep-a", True) in coordinator.calls_to("request_listing")
-
-    def test_does_not_fire_for_requires_python_only(self) -> None:
-        # A partial override (only requires-python) still needs the artifact
-        # for deps, so with no metadata available it raises.
-        coordinator = make_coordinator([make_wheel("1.0")], package="foo")
-        provider = Provider(
-            coordinator,
-            target=_PY312,
-            package_overrides=(pkg_override("foo", requires_python=">=3.0"),),
-        )
-        with pytest.raises(MetadataError):
-            provider.get_dependencies("foo", V("1.0"))
-
-    def test_sdist_only_under_never_resolves_via_scan(self) -> None:
-        # Strict PEP 643 x BuildPolicy.NEVER: dynamic-deps sdists are
-        # unresolvable without a build (see the no-override companion in
-        # TestNoVersionsReasons).  A complete override rescues them, reached
-        # through the look-ahead scan in choose_version.
-        coordinator = make_coordinator(
-            [make_sdist("1.0"), make_sdist("2.0")],
-            sdist_pkg_info=PKG_INFO_DYNAMIC_DEPS,
-            package="pkg",
-        )
-        provider = Provider(
-            coordinator,
-            target=_PY312,
-            dist_policy=DistPolicy.WHEEL_OR_SDIST,
-            build_policy=BuildPolicy.NEVER,
-            root_requirements={"pkg": VersionRange.full(admit_arbitrary=False)},
-            package_overrides=(
-                pkg_override("pkg", dependencies=(Requirement("dep-a>=1"),)),
-            ),
-        )
-        assert provider.choose_version("pkg", VersionRange.full()) == V("2.0")
-        assert "dep-a" in provider.deps_cache[("pkg", V("2.0"))]
-
-    def test_corrupt_wheel_resolves_via_scan(self) -> None:
-        # The complete override supplies the dependencies without reading the corrupt wheel.
-        coordinator = make_coordinator(
-            [make_wheel("3.0"), make_wheel("2.0")],
-            metadata_by_version={
-                "3.0": (
-                    "Metadata-Version: 2.1\nName: pkg\nVersion: 3.0\n"
-                    "Requires-Dist: bar==2.0\n"
-                ),
-            },
-            package="pkg",
-        )
-        coordinator.index.store_metadata_error(
-            "pkg", "2.0", MetadataHashMismatchError("metadata sha256 mismatch")
-        )
-        provider = Provider(
-            coordinator,
-            target=_PY312,
-            root_requirements={"pkg": VersionRange.full(admit_arbitrary=False)},
-            package_overrides=(
-                pkg_override("pkg == 2.0", dependencies=(Requirement("dep-a>=1"),)),
-            ),
-        )
-        # 3.0's real deps conflict with this decision, forcing the scan past
-        # 3.0 into the prefetch batch that would fetch the corrupt 2.0 wheel.
-        provider.solution_decisions["bar"] = V("1.0")
-        assert provider.choose_version("pkg", VersionRange.full()) == V("2.0")
-        assert "dep-a" in provider.deps_cache[("pkg", V("2.0"))]
-
-    def test_prefetch_batch_skips_complete_override(self) -> None:
-        # Direct check: prefetch_batch submits nothing for a version with a
-        # complete override, even though its wheel advertises PEP 658.
-        coordinator = make_coordinator(
-            [make_wheel("1.0"), make_wheel("2.0")], package="pkg"
-        )
-        provider = Provider(
-            coordinator,
-            target=_PY312,
-            package_overrides=(
-                pkg_override("pkg", dependencies=(Requirement("dep-a"),)),
-            ),
-        )
-        version_list = provider.fetch_versions("pkg")
-        wheel_by_version = provider._wheel_by_version("pkg", version_list)
-        submitted = provider._prefetch_batch(
-            "pkg", [V("2.0"), V("1.0")], wheel_by_version
-        )
-        assert submitted == []
-
-    def test_prefetch_root_batch_skips_complete_override(self) -> None:
-        # The root-range batch prefetch skips a version whose complete
-        # override replaces its metadata, but still submits the sibling.
-        coordinator = make_coordinator(
-            [make_wheel("2.0"), make_wheel("1.0")], package="pkg"
-        )
-        provider = Provider(
-            coordinator,
-            target=_PY312,
-            root_requirements={"pkg": SpecifierSet(">=1.0").to_range()},
-            package_overrides=(
-                pkg_override("pkg == 2.0", dependencies=(Requirement("dep-a"),)),
-            ),
-        )
-        provider.fetch_versions("pkg")
-        assert _prefetched_batch_versions(coordinator) == ["1.0"]
-
-    def test_prefetch_transitive_best_skips_complete_override(self) -> None:
-        # The single-best transitive prefetch submits nothing when the best
-        # candidate's metadata is replaced by a complete override.
-        coordinator = make_coordinator(
-            [make_wheel("2.0"), make_wheel("1.0")], package="pkg"
-        )
-        provider = Provider(
-            coordinator,
-            target=_PY312,
-            package_overrides=(
-                pkg_override("pkg", dependencies=(Requirement("dep-a"),)),
-            ),
-        )
-        provider.fetch_versions("pkg")
-        assert not coordinator.calls_to("request_metadata")
-        assert not coordinator.calls_to("request_metadata_batch")
-
-    def test_prefetch_transitive_best_skips_pick_for_cached_deps(self) -> None:
-        # The deps_cache guard runs before the artifact pick, so a candidate
-        # with cached deps never reaches pick_dist_for_metadata.
-        coordinator = make_coordinator(
-            [make_wheel("2.0"), make_wheel("1.0")], package="pkg"
-        )
-        provider = Provider(coordinator, target=_PY312)
-        provider.deps_cache[("pkg", V("2.0"))] = {}
-
-        with patch.object(
-            listing_mod,
-            "pick_dist_for_metadata",
-            wraps=listing_mod.pick_dist_for_metadata,
-        ) as pick:
-            provider.fetch_versions("pkg")
-
-        assert not pick.called
-        assert not coordinator.calls_to("request_metadata")
-
-    def test_prefetch_walk_ahead_skips_complete_override(self) -> None:
-        # The walk-ahead batch excludes a version whose complete override
-        # replaces its metadata, but keeps the un-overridden sibling.
-        coordinator = make_coordinator(
-            [make_wheel("2.0"), make_wheel("1.0")], package="pkg"
-        )
-        provider = Provider(
-            coordinator,
-            target=_PY312,
-            package_overrides=(
-                pkg_override("pkg == 2.0", dependencies=(Requirement("dep-a"),)),
-            ),
-        )
-        provider.fetch_versions("pkg")
-        coordinator.reset()
-        provider._prefetch_walk_ahead("pkg", _ANY_VERSION)
-        assert _prefetched_batch_versions(coordinator) == ["1.0"]
-
-
 class TestLocalVcsPythonGuardOverride:
     """Source Python overrides apply during admission and final-pin checks."""
 
@@ -3721,7 +3181,7 @@ class TestLadderSdistAvailability:
         assert "allow-zip-sdists" not in str(excinfo.value)
 
     def test_unusable_zip_url_does_not_suggest_permission(self) -> None:
-        files = _parse_files(
+        files = read_listing(
             {
                 "files": [
                     {
@@ -3731,7 +3191,6 @@ class TestLadderSdistAvailability:
                     {"filename": "pkg-1.0.zip", "url": "https://[broken/pkg-1.0.zip"},
                 ]
             },
-            "https://example.com/simple/pkg/",
             "pkg",
         )
 
@@ -3760,221 +3219,6 @@ class TestLadderSdistAvailability:
             provider.get_dependencies("pkg", V("1.0"))
 
         assert self._FILTERED in str(excinfo.value)
-
-
-# The sidecar of ``make_wheel("1.0")``: the batch path reads the metadata
-# back by the artifact it submitted.
-_SIDECAR_URL = "https://example.com/pkg-1.0-py3-none-any.whl.metadata"
-
-
-class TestAwaitMetadataBatchEdgeCases:
-    def test_skips_versions_already_in_deps_cache(self) -> None:
-        """Submitted entries already in ``deps_cache`` short-circuit the wait.
-
-        Pre-empting the walk-ahead deep prefetch can land metadata for a
-        version that the next pipelined batch also submits; by the time
-        ``_await_metadata_batch`` runs, that version's deps are cached
-        already and queuing it for another parse is wasted work.
-        """
-        wheels = [make_wheel("1.0")]
-        coordinator = make_coordinator(wheels, package="foo")
-        provider = Provider(coordinator)
-        provider.deps_cache[("foo", V("1.0"))] = {"bar": VersionRange.full()}
-        provider._await_metadata_batch(
-            "foo",
-            [(V("1.0"), "1.0", _SIDECAR_URL, _done_event())],
-        )
-
-        assert ("foo", V("1.0")) not in provider.pending_metadata_parses
-        assert provider.deps_cache[("foo", V("1.0"))] == {"bar": VersionRange.full()}
-
-    def test_batch_invalid_metadata_refuses_version(self) -> None:
-        """Malformed metadata in the batch path refuses the version.
-
-        v2.0 really depends on pytz but its metadata is unparseable.
-        Caching it as dependency-free would pin an under-constrained
-        lock, so the batch path leaves it un-cached and look-ahead's
-        get_dependencies refuses it. The scan falls through to v1.0.
-        """
-        # v3.0: valid metadata, conflicts with root (look-ahead fails).
-        # v2.0: garbage metadata, hit via batch processing.
-        # v1.0: valid, clean, passes look-ahead.
-        wheels = [make_wheel("3.0"), make_wheel("2.0"), make_wheel("1.0")]
-        coordinator = make_coordinator(
-            wheels,
-            metadata_by_version={
-                "3.0": "Metadata-Version: 2.1\nName: foo\nVersion: 3.0\nRequires-Dist: bar>=5.0\n",
-                "2.0": "Metadata-Version: 2.1\nName: foo\nVersion: 2.0\nRequires-Dist: pytz (>dev)\n",
-                "1.0": "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\n",
-            },
-            package="foo",
-        )
-        root_reqs = {"bar": SpecifierSet("<2.0").to_range()}
-        provider = Provider(coordinator, target=_PY312, root_requirements=root_reqs)
-        spec = SpecifierSet("")
-        result = provider.choose_version("foo", spec.to_range())
-        assert result == V("1.0")
-        assert ("foo", V("2.0")) not in provider.deps_cache
-        assert provider.has_invalid_metadata("foo", V("2.0"))
-
-    def test_batch_constants_only_marker_refuses_version(self) -> None:
-        """A marker comparing two literals in the batch path refuses the version.
-
-        A quoted left operand makes packaging read the right one as an
-        environment key, so the clause fails only when the decode evaluates
-        it. The batch leaves v2.0 un-cached and look-ahead's get_dependencies
-        refuses it instead of the failure aborting the resolve, so the scan
-        falls through to v1.0.
-        """
-        wheels = [make_wheel("3.0"), make_wheel("2.0"), make_wheel("1.0")]
-        coordinator = make_coordinator(
-            wheels,
-            metadata_by_version={
-                "3.0": "Metadata-Version: 2.1\nName: foo\nVersion: 3.0\nRequires-Dist: bar>=5.0\n",
-                "2.0": 'Metadata-Version: 2.1\nName: foo\nVersion: 2.0\nRequires-Dist: pytz>=1; "extra" == "gpu"\n',
-                "1.0": "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\n",
-            },
-            package="foo",
-        )
-        root_reqs = {"bar": SpecifierSet("<2.0").to_range()}
-        provider = Provider(coordinator, target=_PY312, root_requirements=root_reqs)
-
-        assert provider.choose_version("foo", SpecifierSet("").to_range()) == V("1.0")
-        assert ("foo", V("2.0")) not in provider.deps_cache
-        assert provider.has_invalid_metadata("foo", V("2.0"))
-
-    def test_batch_none_metadata_refuses_version(self) -> None:
-        """Missing metadata text in the batch path refuses the version.
-
-        A failed PEP 658 fetch (text is None) must not pin the version as
-        dependency-free; the batch leaves it un-cached and get_dependencies
-        refuses it after the sdist fallback finds nothing.
-        """
-        # v3.0: valid, conflicts with root (look-ahead fails).
-        # v2.0: metadata not provided (None), hit via batch processing.
-        # v1.0: valid, clean.
-        wheels = [make_wheel("3.0"), make_wheel("2.0"), make_wheel("1.0")]
-        coordinator = make_coordinator(
-            wheels,
-            metadata_by_version={
-                "3.0": "Metadata-Version: 2.1\nName: foo\nVersion: 3.0\nRequires-Dist: bar>=5.0\n",
-                # v2.0 intentionally omitted: get_metadata returns None
-                "1.0": "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\n",
-            },
-            package="foo",
-        )
-        root_reqs = {"bar": SpecifierSet("<2.0").to_range()}
-        provider = Provider(coordinator, target=_PY312, root_requirements=root_reqs)
-        spec = SpecifierSet("")
-        result = provider.choose_version("foo", spec.to_range())
-        assert result == V("1.0")
-        assert ("foo", V("2.0")) not in provider.deps_cache
-
-    def test_batch_metadata_hash_mismatch_defers_to_get_dependencies(self) -> None:
-        """A recorded integrity failure in the batch path leaves the version
-        un-cached without aborting; get_dependencies re-raises it when the
-        resolver actually selects this version."""
-        wheels = [make_wheel("1.0")]
-        coordinator = make_coordinator(wheels, package="foo")
-        coordinator.index.store_metadata_error(
-            "foo",
-            "1.0",
-            MetadataHashMismatchError("metadata sha256 mismatch"),
-            _SIDECAR_URL,
-        )
-        provider = Provider(coordinator, target=_PY312)
-        provider._await_metadata_batch(
-            "foo",
-            [(V("1.0"), "1.0", _SIDECAR_URL, _done_event())],
-        )
-        listing_mod.parse_prefetched_metadata(provider, ("foo", V("1.0")))
-
-        assert ("foo", V("1.0")) not in provider.deps_cache
-        with pytest.raises(MetadataHashMismatchError):
-            provider.get_dependencies("foo", V("1.0"))
-
-    def test_batch_hash_mismatch_on_non_selected_candidate_resolves(self) -> None:
-        """A corrupt sidecar on a candidate the scan never selects must not abort.
-
-        v3.0's deps conflict with a decision, so the scan prefetches the
-        [v2.0, v1.0] batch.  v2.0 is clean and selected first; v1.0's sidecar
-        is corrupt but never examined.  Integrity-checking it in the batch
-        would crash the resolve over a version not in the solution.
-        """
-        wheels = [make_wheel("3.0"), make_wheel("2.0"), make_wheel("1.0")]
-        coordinator = make_coordinator(
-            wheels,
-            metadata_by_version={
-                "3.0": "Metadata-Version: 2.1\nName: pkg\nVersion: 3.0\nRequires-Dist: bar==2.0\n",
-                "2.0": "Metadata-Version: 2.1\nName: pkg\nVersion: 2.0\n",
-            },
-            package="pkg",
-        )
-        corrupt = make_wheel("1.0")
-        assert corrupt.metadata_url is not None
-        coordinator.index.store_metadata_error(
-            "pkg",
-            "1.0",
-            MetadataHashMismatchError("metadata sha256 mismatch"),
-            corrupt.metadata_url,
-        )
-        provider = Provider(coordinator, target=_PY312)
-        provider.solution_decisions["bar"] = V("1.0")
-        assert provider.choose_version("pkg", VersionRange.full()) == V("2.0")
-        assert provider.deps_cache[("pkg", V("2.0"))] == {}
-        assert ("pkg", V("1.0")) not in provider.deps_cache
-
-    def test_batch_does_not_parse_sdist_pkg_info_as_wheel_metadata(self) -> None:
-        """Sdist PKG-INFO in the shared slot is not cached by the batch path.
-
-        When a wheel's PEP 658 fetch yields nothing, get_dependencies
-        falls back to the sdist, stores its PKG-INFO in the shared
-        metadata slot, and rejects the version under the strict PEP 643
-        default. A later batch await reads the same slot; caching that
-        text as wheel METADATA would bypass validation and resurrect the
-        rejected version with unverified deps.
-        """
-        dists = [make_sdist("1.0"), make_wheel("1.0")]
-        coordinator = make_coordinator(dists, sdist_pkg_info=PKG_INFO_PRE_PEP643_DEPS)
-        provider = Provider(coordinator, target=_PY312)
-        with pytest.raises(UnsupportedSdistError):
-            provider.get_dependencies("pkg", V("1.0"))
-
-        version_list = provider.fetch_versions("pkg")
-        wheel_map = provider._wheel_by_version("pkg", version_list)
-        submitted = provider._prefetch_batch("pkg", [V("1.0")], wheel_map)
-        provider._await_metadata_batch("pkg", submitted)
-        listing_mod.parse_prefetched_metadata(provider, ("pkg", V("1.0")))
-
-        assert ("pkg", V("1.0")) not in provider.deps_cache
-        with pytest.raises(UnsupportedSdistError):
-            provider.get_dependencies("pkg", V("1.0"))
-
-    def test_batch_leaves_an_empty_sidecar_on_the_sdists_terms(self) -> None:
-        """A sidecar with no text reads PKG-INFO and remains rejected.
-
-        The fetcher records a sidecar that served nothing as the ``None`` of
-        its own slot, so the batch read falls back to the sdist's PKG-INFO.
-        Caching that as wheel METADATA would bypass the PEP 643 check.
-        """
-        wheel = make_wheel("1.0")
-        assert wheel.metadata_url is not None
-        dists = [make_sdist("1.0"), wheel]
-        coordinator = make_coordinator(dists, sdist_pkg_info=PKG_INFO_PRE_PEP643_DEPS)
-        provider = Provider(coordinator, target=_PY312)
-        with pytest.raises(UnsupportedSdistError):
-            provider.get_dependencies("pkg", V("1.0"))
-        coordinator.index.store_metadata(
-            "pkg", "1.0", None, metadata_url=wheel.metadata_url
-        )
-
-        version_list = provider.fetch_versions("pkg")
-        wheel_map = provider._wheel_by_version("pkg", version_list)
-        submitted = provider._prefetch_batch("pkg", [V("1.0")], wheel_map)
-        provider._await_metadata_batch("pkg", submitted)
-        listing_mod.parse_prefetched_metadata(provider, ("pkg", V("1.0")))
-
-        assert ("pkg", V("1.0")) not in provider.deps_cache
 
 
 PKG_INFO_DYNAMIC_DEPS = (
@@ -4211,16 +3455,8 @@ class TestEffectiveBuildPolicy:
         monkeypatch: pytest.MonkeyPatch,
         offline: bool,
     ) -> None:
-        """``BUILD_REMOTE`` routes a dynamic-deps sdist through the build path.
-
-        Under ``BUILD_LOCAL`` (or no override at NEVER) the path raises
-        :class:`UnsupportedSdistError`; under the ``BUILD_REMOTE``
-        override the archive is fetched, extracted, and handed to the
-        build backend (mocked here) along with the run's ``--offline``
-        flag.
-        """
-        from packaging.version import Version as _Version
-
+        """A scoped override passes the archive and offline state to the backend."""
+        version = V("1.0")
         archive_bytes = b"sdist-archive-bytes"
         coordinator = make_coordinator(
             [make_sdist("1.0")],
@@ -4239,8 +3475,6 @@ class TestEffectiveBuildPolicy:
             ),
         )
 
-        provider.versions_cache["pkg"] = [(_Version("1.0"), make_sdist("1.0"))]
-
         captured: dict[str, object] = {}
 
         def fake_extract(data: bytes, target: object) -> object:
@@ -4249,9 +3483,8 @@ class TestEffectiveBuildPolicy:
 
         built_meta = WheelMetadata(
             name="pkg",
-            version=_Version("1.0"),
-            requires_python=None,
-            requires_dist=[],
+            version=version,
+            requires_dist=[Requirement("built-dep")],
             provides_extra=[],
         )
 
@@ -4262,18 +3495,9 @@ class TestEffectiveBuildPolicy:
         monkeypatch.setattr(_build_remote, "extract_sdist_archive", fake_extract)
         monkeypatch.setattr("nab_project.build_backend.extract_metadata", fake_build)
 
-        starting = WheelMetadata(
-            name="pkg",
-            version=_Version("1.0"),
-            requires_python=None,
-            requires_dist=[],
-            provides_extra=[],
-            dynamic=frozenset({"Requires-Dist"}),
-        )
-        out = metadata_resolver.resolve_dynamic_sdist(
-            provider, ("pkg", _Version("1.0")), starting
-        )
-        assert out is built_meta
+        dependencies = provider.get_dependencies("pkg", version)
+
+        assert set(dependencies) == {"built-dep"}
         assert captured["bytes"] == archive_bytes
         # The backend runs on the host interpreter, so the resolve
         # target's Python must not reach the build env.
@@ -4282,39 +3506,6 @@ class TestEffectiveBuildPolicy:
             "offline": offline,
             "transport_factory": None,
         }
-
-    def test_resolve_dynamic_sdist_reuses_cross_tuple_cache(self) -> None:
-        """A second call for the same sdist returns the cached metadata.
-
-        ``InMemoryIndex._resolved_sdist_metadata`` stops universal mode from
-        augmenting or rebuilding the same sdist for every tuple. The cache key
-        is the canonical name and version string.
-        """
-        from packaging.version import Version as _Version
-
-        coordinator = make_coordinator([make_sdist("1.0")], package="pkg")
-        provider = Provider(coordinator, target=_PY312)
-        cached_meta = WheelMetadata(
-            name="pkg",
-            version=_Version("1.0"),
-            requires_python=None,
-            requires_dist=[],
-            provides_extra=[],
-        )
-        coordinator.index.store_resolved_sdist_metadata("pkg", "1.0", cached_meta)
-
-        starting = WheelMetadata(
-            name="pkg",
-            version=_Version("1.0"),
-            requires_python=None,
-            requires_dist=[],
-            provides_extra=[],
-            dynamic=frozenset({"Requires-Dist"}),
-        )
-        out = metadata_resolver.resolve_dynamic_sdist(
-            provider, ("pkg", _Version("1.0")), starting
-        )
-        assert out is cached_meta
 
 
 class TestStaticSdistMetadata:
@@ -4752,7 +3943,7 @@ class TestStaticSdistMetadata:
         with pytest.raises(SdistHashMismatchError):
             provider.get_dependencies("pkg", V("1.0"))
         assert ("pkg", V("1.0")) not in provider.deps_cache
-        assert ("pkg", V("1.0")) not in provider._invalid_metadata
+        assert not provider.has_invalid_metadata("pkg", V("1.0"))
 
     def test_build_remote_archive_http_error_aborts_get_dependencies(
         self,
@@ -4773,7 +3964,7 @@ class TestStaticSdistMetadata:
         with pytest.raises(HttpError):
             provider.get_dependencies("pkg", V("1.0"))
         assert ("pkg", V("1.0")) not in provider.deps_cache
-        assert ("pkg", V("1.0")) not in provider._invalid_metadata
+        assert not provider.has_invalid_metadata("pkg", V("1.0"))
 
     def test_build_remote_archive_local_index_error_aborts_get_dependencies(
         self,
@@ -4802,7 +3993,7 @@ class TestStaticSdistMetadata:
         with pytest.raises(UnreadableLocalIndexError):
             provider.get_dependencies("pkg", V("1.0"))
         assert ("pkg", V("1.0")) not in provider.deps_cache
-        assert ("pkg", V("1.0")) not in provider._invalid_metadata
+        assert not provider.has_invalid_metadata("pkg", V("1.0"))
 
     def test_build_naive_upload_time_aborts_get_dependencies(
         self,
@@ -4836,7 +4027,7 @@ class TestStaticSdistMetadata:
         with pytest.raises(InvalidUploadTimeError, match="timezone-naive"):
             provider.get_dependencies("pkg", V("1.0"))
         assert ("pkg", V("1.0")) not in provider.deps_cache
-        assert ("pkg", V("1.0")) not in provider._invalid_metadata
+        assert not provider.has_invalid_metadata("pkg", V("1.0"))
 
     def test_look_ahead_skips_unsupported_sdist(self) -> None:
         """A dynamic sdist is rejected by look-ahead, not raised."""
@@ -4882,82 +4073,22 @@ class _CleanupErrorTemporaryDirectory:
 
 
 class TestBuildRemoteFailureModes:
-    """Failure paths in :func:`nab_provider._provider.build_remote.build_remote_sdist`.
+    """Exercise the host's archive fetch, extraction, and backend boundary."""
 
-    A skippable failure surfaces as :class:`UnsupportedSdistError`, which
-    look-ahead either skips or folds into the eventual no-versions
-    diagnostic. An integrity failure propagates instead.
-    """
-
-    def _provider(
-        self,
-        *,
-        with_sdist: bool,
-        overrides: tuple[PackageOverride, ...] = (),
-        target: ResolveTarget = _PY312,
-        build_config: ResolveInputs | None = None,
-        sdist_archive: bytes | None = None,
-        sdist_archive_error: BaseException | None = None,
-        offline: bool = False,
-    ) -> Provider:
-        """A ``BUILD_REMOTE`` provider whose port serves the archive it is given.
-
-        With neither archive keyword the port writes nothing.
-        """
-        files = [make_sdist("1.0")] if with_sdist else [make_wheel("1.0")]
-        coordinator = make_coordinator(
-            files,
-            package="pkg",
-            sdist_archive=sdist_archive,
-            sdist_archive_error=sdist_archive_error,
-            build_config=build_config,
-            offline=offline,
-        )
-        return Provider(
-            coordinator,
-            target=target,
-            dist_policy=DistPolicy.WHEEL_OR_SDIST,
-            build_policy=BuildPolicy.BUILD_REMOTE,
-            package_overrides=overrides,
-        )
-
-    def test_missing_sdist_in_listing_raises(self) -> None:
-        provider = self._provider(with_sdist=False)
-        # Listing only has a wheel; build_remote_sdist needs an sdist.
-        provider.versions_cache["pkg"] = [(V("1.0"), make_wheel("1.0"))]
-        with pytest.raises(UnsupportedSdistError, match="no sdist is available"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
+    def _build(self, coordinator: FakeFetchPort) -> WheelMetadata:
+        sdist = make_sdist("1.0")
+        return coordinator.build_sdist_metadata("pkg", "1.0", sdist.url, sdist.hashes)
 
     def test_archive_fetch_failure_raises(self) -> None:
         """A fetch that produced no bytes raises ``UnsupportedSdistError``."""
-        provider = self._provider(with_sdist=True)
-        provider.versions_cache["pkg"] = [(V("1.0"), make_sdist("1.0"))]
+        coordinator = make_coordinator()
 
         with pytest.raises(UnsupportedSdistError, match="archive.*fetch.*failed"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-
-    def test_archive_hash_mismatch_aborts(self) -> None:
-        """A tampered archive raises the integrity error from the build.
-
-        The error must propagate, not degrade to ``UnsupportedSdistError``,
-        which the resolve treats as a skippable version.
-        """
-        provider = self._provider(
-            with_sdist=True,
-            sdist_archive_error=SdistHashMismatchError("sdist sha256 mismatch"),
-        )
-        provider.versions_cache["pkg"] = [(V("1.0"), make_sdist("1.0"))]
-
-        with pytest.raises(SdistHashMismatchError):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
+            self._build(coordinator)
 
     @respx.mock
     def test_archive_hash_checked_over_real_fetch(self) -> None:
-        """A tampered archive is refused against the listing's published sha256.
-
-        Fetches for real, so the refusal only happens if the provider
-        forwards the listing's hashes.
-        """
+        """Reject a fetched archive that fails the hash from its listing."""
         sdist = make_sdist("1.0", hashes=(("sha256", "0" * 64),))
         respx.get(sdist.url).mock(
             return_value=httpx.Response(200, content=b"tampered bytes")
@@ -4970,9 +4101,10 @@ class TestBuildRemoteFailureModes:
                 dist_policy=DistPolicy.WHEEL_OR_SDIST,
                 build_policy=BuildPolicy.BUILD_REMOTE,
             )
-            provider.versions_cache["pkg"] = [(V("1.0"), sdist)]
+            coordinator.index.store_listing("pkg", [sdist])
+            coordinator.index.store_sdist_metadata("pkg", "1.0", PKG_INFO_DYNAMIC_DEPS)
             with pytest.raises(SdistHashMismatchError, match="0" * 64):
-                build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
+                provider.get_dependencies("pkg", V("1.0"))
 
     @pytest.mark.parametrize(
         "data",
@@ -4985,18 +4117,16 @@ class TestBuildRemoteFailureModes:
     )
     def test_unreadable_archive_raises(self, data: bytes) -> None:
         """An unreadable archive raises the skippable ``UnsupportedSdistError``."""
-        provider = self._provider(with_sdist=True, sdist_archive=data)
-        provider.versions_cache["pkg"] = [(V("1.0"), make_sdist("1.0"))]
+        coordinator = make_coordinator(sdist_archive=data)
 
         with pytest.raises(UnsupportedSdistError, match="could not be extracted"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
+            self._build(coordinator)
 
     def test_unwritable_temp_filesystem_raises(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A temp directory nab cannot create raises ``UnsupportedSdistError``."""
-        provider = self._provider(with_sdist=True, sdist_archive=b"data")
-        provider.versions_cache["pkg"] = [(V("1.0"), make_sdist("1.0"))]
+        coordinator = make_coordinator(sdist_archive=b"data")
 
         real = _build_remote.tempfile.TemporaryDirectory
 
@@ -5011,15 +4141,14 @@ class TestBuildRemoteFailureModes:
             UnsupportedSdistError,
             match="could not create a temporary build directory",
         ):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
+            self._build(coordinator)
 
     def test_build_backend_failure_raises(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from nab_project import build_backend
 
-        provider = self._provider(with_sdist=True, sdist_archive=b"data")
-        provider.versions_cache["pkg"] = [(V("1.0"), make_sdist("1.0"))]
+        coordinator = make_coordinator(sdist_archive=b"data")
 
         monkeypatch.setattr(
             _build_remote, "extract_sdist_archive", lambda _d, target: target
@@ -5030,7 +4159,7 @@ class TestBuildRemoteFailureModes:
 
         monkeypatch.setattr("nab_project.build_backend.extract_metadata", _boom)
         with pytest.raises(UnsupportedSdistError, match="backend explosion"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
+            self._build(coordinator)
 
     @requires_data_filter
     def test_offline_coordinator_refuses_build(
@@ -5043,80 +4172,14 @@ class TestBuildRemoteFailureModes:
 
         monkeypatch.setattr("nab_project.resolve.resolve_for_targets", _no_network)
 
-        provider = self._provider(
-            with_sdist=True,
+        coordinator = make_coordinator(
             build_config=ResolveInputs(),
             sdist_archive=_DYNAMIC_SDIST_TARGZ,
             offline=True,
         )
-        provider.versions_cache["pkg"] = [(V("1.0"), make_sdist("1.0"))]
 
         with pytest.raises(UnsupportedSdistError, match="offline mode"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-
-    def test_find_sdist_skips_non_matching_versions(self) -> None:
-        provider = self._provider(with_sdist=True, sdist_archive=b"data")
-        # Two versions, only 2.0 has an sdist.
-        provider.versions_cache["pkg"] = [
-            (V("1.0"), make_wheel("1.0")),
-            (V("2.0"), make_sdist("2.0")),
-        ]
-
-        # Asking for 1.0 (wheel-only) raises.
-        with pytest.raises(UnsupportedSdistError, match="no sdist is available"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-
-    def _build_into(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        built: object,
-        *,
-        overrides: tuple[PackageOverride, ...] = (),
-        target: ResolveTarget = _PY312,
-    ) -> Provider:
-        provider = self._provider(
-            with_sdist=True,
-            overrides=overrides,
-            target=target,
-            sdist_archive=b"data",
-        )
-        provider.versions_cache["pkg"] = [(V("1.0"), make_sdist("1.0"))]
-
-        monkeypatch.setattr(
-            _build_remote, "extract_sdist_archive", lambda _d, target: target
-        )
-        monkeypatch.setattr(
-            "nab_project.build_backend.extract_metadata", lambda *_a, **_k: built
-        )
-        return provider
-
-    def test_built_requires_python_excludes_target_raises(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        built = WheelMetadata(
-            name="pkg",
-            version=V("1.0"),
-            requires_python=SpecifierSet(">=3.13"),
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        provider = self._build_into(monkeypatch, built)
-        with pytest.raises(UnsupportedSdistError, match="requires Python"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-
-    def test_built_requires_python_compatible_accepted(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        built = WheelMetadata(
-            name="pkg",
-            version=V("1.0"),
-            requires_python=SpecifierSet(">=3.10"),
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        provider = self._build_into(monkeypatch, built)
-        result = build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-        assert result is built
+            self._build(coordinator)
 
     @pytest.mark.parametrize("cancel", [False, True], ids=["success", "cancel"])
     def test_cleanup_error_does_not_replace_result_or_cancellation(
@@ -5129,7 +4192,13 @@ class TestBuildRemoteFailureModes:
             requires_dist=[],
             provides_extra=[],
         )
-        provider = self._build_into(monkeypatch, built)
+        coordinator = make_coordinator(sdist_archive=b"data")
+        monkeypatch.setattr(
+            _build_remote, "extract_sdist_archive", lambda _d, target: target
+        )
+        monkeypatch.setattr(
+            "nab_project.build_backend.extract_metadata", lambda *_a, **_k: built
+        )
         monkeypatch.setattr(
             _build_remote.tempfile,
             "TemporaryDirectory",
@@ -5147,160 +4216,9 @@ class TestBuildRemoteFailureModes:
             )
 
             with pytest.raises(KeyboardInterrupt):
-                build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
+                self._build(coordinator)
         else:
-            assert build_remote.build_remote_sdist(provider, "pkg", V("1.0")) is built
-
-    def test_built_requires_python_no_target_skips_check(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        built = WheelMetadata(
-            name="pkg",
-            version=V("1.0"),
-            requires_python=SpecifierSet(">=3.13"),
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        provider = self._build_into(monkeypatch, built)
-        provider.target = None
-        result = build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-        assert result is built
-
-    def test_prerelease_target_admits_matching_requires_python(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        built = WheelMetadata(
-            name="pkg",
-            version=V("1.0"),
-            requires_python=SpecifierSet(">=3.14"),
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        provider = self._build_into(
-            monkeypatch, built, target=ResolveTarget.for_host_python("3.14.0rc1")
-        )
-        result = build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-        assert result is built
-
-    def test_bare_minor_target_admits_micro_floor_requires_python(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        built = WheelMetadata(
-            name="pkg",
-            version=V("1.0"),
-            requires_python=SpecifierSet(">=3.9.2"),
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        provider = self._build_into(
-            monkeypatch, built, target=ResolveTarget.for_host_python("3.9")
-        )
-        result = build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-        assert result is built
-
-    def test_override_widens_requires_python_accepts(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # The built value excludes the 3.12 target; a widening override
-        # admits it, matching the listing check.
-        built = WheelMetadata(
-            name="pkg",
-            version=V("1.0"),
-            requires_python=SpecifierSet(">=3.13"),
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        provider = self._build_into(
-            monkeypatch,
-            built,
-            overrides=(pkg_override("pkg", requires_python=">=3.9"),),
-        )
-        result = build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-        assert result is built
-
-    def test_override_narrows_requires_python_raises(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # The built value admits the 3.12 target; a narrowing override
-        # excludes it, so the build is rejected.
-        built = WheelMetadata(
-            name="pkg",
-            version=V("1.0"),
-            requires_python=SpecifierSet(">=3.10"),
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        provider = self._build_into(
-            monkeypatch,
-            built,
-            overrides=(pkg_override("pkg", requires_python=">=3.13"),),
-        )
-        with pytest.raises(UnsupportedSdistError, match="requires Python"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-
-    def test_built_name_mismatch_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        wrong = WheelMetadata(
-            name="other-pkg",
-            version=V("1.0"),
-            requires_python=None,
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        provider = self._build_into(monkeypatch, wrong)
-        with pytest.raises(UnsupportedSdistError, match="does not match"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-
-    def test_built_version_mismatch_raises(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        wrong = WheelMetadata(
-            name="pkg",
-            version=V("2.0"),
-            requires_python=None,
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        provider = self._build_into(monkeypatch, wrong)
-        with pytest.raises(UnsupportedSdistError, match="does not match"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-
-    def test_cached_rejection_repeats_original_message(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        coordinator = make_coordinator(
-            [make_sdist("1.0")],
-            sdist_pkg_info=PKG_INFO_DYNAMIC_DEPS,
-            sdist_archive=b"data",
-        )
-        provider = Provider(
-            coordinator,
-            target=_PY312,
-            dist_policy=DistPolicy.WHEEL_OR_SDIST,
-            build_policy=BuildPolicy.BUILD_REMOTE,
-        )
-
-        monkeypatch.setattr(
-            _build_remote, "extract_sdist_archive", lambda _d, target: target
-        )
-
-        built = WheelMetadata(
-            name="pkg",
-            version=V("1.0"),
-            requires_python=SpecifierSet(">=3.13"),
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        monkeypatch.setattr(
-            "nab_project.build_backend.extract_metadata", lambda *_a, **_k: built
-        )
-
-        with pytest.raises(UnsupportedSdistError) as first:
-            provider.get_dependencies("pkg", V("1.0"))
-        with pytest.raises(UnsupportedSdistError) as second:
-            provider.get_dependencies("pkg", V("1.0"))
-
-        assert "built sdist requires Python >=3.13" in str(first.value)
-        assert str(second.value) == str(first.value)
+            assert self._build(coordinator) is built
 
 
 class TestTagRefusedWheelPayload:
@@ -5456,58 +4374,6 @@ class TestSiblingMetadataDivergence:
 
     _V = V("1.0")
 
-    def test_open_pypy_abis_do_not_hide_resident_dependency_divergence(self) -> None:
-        """Native ABI siblings share preference when the target leaves its ABI open."""
-        wheels = [
-            _sib_wheel(f"pp311-pypy311_{abi}-win_amd64") for abi in ("pp73", "pp80")
-        ]
-        coordinator = make_coordinator(wheels, package="pkg")
-        for wheel, dep in zip(wheels, ("alpha>=1", "beta>=1"), strict=True):
-            coordinator.index.store_metadata(
-                "pkg", "1.0", _sib_meta(dep), metadata_url=wheel.metadata_url
-            )
-        target = ResolveTarget.for_declared(
-            python_version="3.11",
-            spec=PlatformSpec("windows_amd64"),
-            implementation="pypy",
-        )
-        provider = Provider(coordinator, target=target)
-        with pytest.raises(
-            SiblingMetadataDivergenceError, match="declare different dependencies"
-        ):
-            provider.get_dependencies("pkg", self._V)
-
-    def test_divergent_tie_siblings_crash(self) -> None:
-        """Two resident tie siblings with different deps crash naming both."""
-        wheel_a = _sib_wheel("py2.py3-none-any")
-        wheel_b = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([wheel_a, wheel_b], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _sib_meta("common>=1", "alpha>=1"),
-            metadata_url=wheel_a.metadata_url,
-        )
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _sib_meta("common>=1", "beta>=1"),
-            metadata_url=wheel_b.metadata_url,
-        )
-        provider = Provider(coordinator, target=_LINUX311)
-        with pytest.raises(SiblingMetadataDivergenceError) as exc:
-            provider.get_dependencies("pkg", self._V)
-        message = str(exc.value)
-        assert "pkg-1.0-py2.py3-none-any.whl" in message
-        assert "pkg-1.0-py3-none-any.whl" in message
-        assert "alpha" in message
-        assert "beta" in message
-        # A hard crash, not an invalid-metadata candidate drop.
-        assert ("pkg", self._V) not in provider._invalid_metadata
-
-        with pytest.raises(SiblingMetadataDivergenceError):
-            provider.get_dependencies("pkg", self._V)
-
     def test_rejected_newer_release_checks_the_prefetched_siblings(self) -> None:
         first = _sib_wheel("py2.py3-none-any")
         sibling = _sib_wheel("py3-none-any")
@@ -5529,132 +4395,6 @@ class TestSiblingMetadataDivergence:
             resolve_with_coordinator(
                 coordinator, [_LINUX311], [Requirement("bar==1"), Requirement("pkg")]
             )
-
-    def test_check_issues_no_fetch(self) -> None:
-        """The check reads stored text only; it never requests a fetch."""
-        wheel_a = _sib_wheel("py2.py3-none-any")
-        wheel_b = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([wheel_a, wheel_b], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("alpha>=1"), metadata_url=wheel_a.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("beta>=1"), metadata_url=wheel_b.metadata_url
-        )
-        provider = Provider(coordinator, target=_LINUX311)
-        with pytest.raises(SiblingMetadataDivergenceError):
-            metadata_resolver.check_sibling_metadata_divergence(
-                provider,
-                [(self._V, wheel_a), (self._V, wheel_b)],
-                "pkg",
-                self._V,
-            )
-        assert not coordinator.calls_to("request_metadata")
-        assert not coordinator.calls_to("request_range_metadata")
-
-    def test_agreeing_tie_siblings_no_crash(self) -> None:
-        """Reordered, whitespace-different siblings project equal, so no crash.
-
-        Three tie wheels (no tag axis) exercise the pick-signature reuse across
-        more than one resident sibling.
-        """
-        wheel_a = _sib_wheel("py3-none-any")
-        wheel_b = _sib_wheel("py2.py3-none-any")
-        wheel_c = _sib_wheel("cp311-cp311-manylinux_2_17_x86_64")
-        coordinator = make_coordinator([wheel_a, wheel_b, wheel_c], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _sib_meta("common>=1", "alpha>=1"),
-            metadata_url=wheel_a.metadata_url,
-        )
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _sib_meta("alpha>=1", "common>=1"),
-            metadata_url=wheel_b.metadata_url,
-        )
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _sib_meta("common >= 1", "alpha >= 1"),
-            metadata_url=wheel_c.metadata_url,
-        )
-        provider = Provider(coordinator, target=None)
-        deps = provider.get_dependencies("pkg", self._V)
-        assert "alpha" in deps
-        assert "common" in deps
-
-    def test_tie_comparison_observes_optional_patch_boundaries(self) -> None:
-        marker = Marker('extra == "dev" and python_full_version >= "3.11.4"')
-        first, second = _sib_wheel("py2.py3-none-any"), _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([first, second], package="pkg")
-        for wheel in (first, second):
-            coordinator.index.store_metadata(
-                "pkg",
-                "1.0",
-                _sib_meta(f"alpha; {marker}", provides_extra=("dev",)),
-                metadata_url=wheel.metadata_url,
-            )
-        provider = Provider(coordinator, target=_LINUX311)
-
-        assert provider.get_dependencies("pkg", self._V) == {}
-        assert marker in provider.consulted_markers
-
-    def test_benign_marker_variation_no_crash(self) -> None:
-        """Markers that both evaluate the same for the target do not diverge."""
-        wheel_a = _sib_wheel("py2.py3-none-any")
-        wheel_b = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([wheel_a, wheel_b], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _sib_meta('alpha; python_version >= "3"'),
-            metadata_url=wheel_a.metadata_url,
-        )
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _sib_meta('alpha; python_version >= "2"'),
-            metadata_url=wheel_b.metadata_url,
-        )
-        provider = Provider(coordinator, target=_LINUX311)
-        deps = provider.get_dependencies("pkg", self._V)
-        assert "alpha" in deps
-
-    def test_non_tie_multiwheel_no_crash(self) -> None:
-        """A specific wheel outranks the generic sibling, so divergence is fine."""
-        specific = _sib_wheel("cp311-cp311-manylinux_2_17_x86_64")
-        generic = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([specific, generic], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("mldep>=1"), metadata_url=specific.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("gendep>=1"), metadata_url=generic.metadata_url
-        )
-        provider = Provider(coordinator, target=_LINUX311)
-        deps = provider.get_dependencies("pkg", self._V)
-        assert "mldep" in deps
-        assert "gendep" not in deps
-
-    def test_one_wheel_version_returns_early(self) -> None:
-        """A version with a single wheel never reaches the sibling compare."""
-        wheel = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([wheel], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("alpha>=1"), metadata_url=wheel.metadata_url
-        )
-        provider = Provider(coordinator, target=_LINUX311)
-        deps = provider.get_dependencies("pkg", self._V)
-        assert "alpha" in deps
-
-    def test_sdist_pick_returns_early(self) -> None:
-        """An sdist pick is not a wheel, so the check returns without reading."""
-        provider = Provider(make_coordinator(package="pkg"), target=_LINUX311)
-        metadata_resolver.check_sibling_metadata_divergence(
-            provider, [(self._V, make_sdist("1.0"))], "pkg", self._V
-        )
 
     def test_local_wheel_pick_returns_early(self, tmp_path: Path) -> None:
         """A local wheel pick is skipped, so its divergent tie sibling is ignored.
@@ -5681,448 +4421,6 @@ class TestSiblingMetadataDivergence:
 
         assert "alpha" in deps
         assert "beta" not in deps
-
-    def test_no_tag_axis_divergent_siblings_crash(self) -> None:
-        """With no tag axis every resident sibling wheel is a real ambiguity."""
-        wheel_a = _sib_wheel("cp311-cp311-manylinux_2_17_x86_64")
-        wheel_b = _sib_wheel("cp311-cp311-macosx_11_0_arm64")
-        coordinator = make_coordinator([wheel_a, wheel_b], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("alpha>=1"), metadata_url=wheel_a.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("beta>=1"), metadata_url=wheel_b.metadata_url
-        )
-        provider = Provider(coordinator, target=None)
-        with pytest.raises(SiblingMetadataDivergenceError) as exc:
-            provider.get_dependencies("pkg", self._V)
-        message = str(exc.value)
-        assert "alpha" in message
-        assert "beta" in message
-
-    def test_foreign_named_sibling_skipped(self) -> None:
-        """A tie sibling declaring another project is not compared at all.
-
-        Its deps differ, but it is not a candidate for pkg 1.0, so the pick's
-        deps stand instead of aborting the resolve.
-        """
-        wheel_a = _sib_wheel("py2.py3-none-any")
-        wheel_b = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([wheel_a, wheel_b], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("alpha>=1"), metadata_url=wheel_a.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _sib_meta("beta>=1").replace("Name: pkg", "Name: other"),
-            metadata_url=wheel_b.metadata_url,
-        )
-        provider = Provider(coordinator, target=_LINUX311)
-        deps = provider.get_dependencies("pkg", self._V)
-        assert "alpha" in deps
-        assert "beta" not in deps
-
-    def test_absent_sibling_text_skipped(self) -> None:
-        """A tie sibling with no resident text is skipped, not fetched."""
-        wheel_a = _sib_wheel("py2.py3-none-any")
-        wheel_b = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([wheel_a, wheel_b], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("alpha>=1"), metadata_url=wheel_a.metadata_url
-        )
-        provider = Provider(coordinator, target=_LINUX311)
-        metadata_resolver.check_sibling_metadata_divergence(
-            provider, [(self._V, wheel_a), (self._V, wheel_b)], "pkg", self._V
-        )
-
-    def test_withdrawn_sibling_does_not_conflict_with_live_metadata(self) -> None:
-        live = _sib_wheel("py2.py3-none-any")
-        withdrawn = mark_yanked(_sib_wheel("py3-none-any"), reason="bad metadata")
-        coordinator = make_coordinator([live, withdrawn], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _sib_meta("alpha>=1"),
-            metadata_url=live.metadata_url,
-        )
-        assert isinstance(withdrawn, WheelFile)
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _sib_meta("beta>=1"),
-            metadata_url=withdrawn.metadata_url,
-        )
-        provider = Provider(coordinator, target=_LINUX311)
-        metadata_resolver.check_sibling_metadata_divergence(
-            provider,
-            [(self._V, live), (self._V, withdrawn)],
-            "pkg",
-            self._V,
-        )
-
-    def test_sibling_sdist_origin_skipped(self) -> None:
-        """Sdist PKG-INFO never stands in for a tie sibling wheel's own text."""
-        wheel_a = _sib_wheel("py2.py3-none-any")
-        wheel_b = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([wheel_a, wheel_b], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("alpha>=1"), metadata_url=wheel_a.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg", "1.0", None, metadata_url=wheel_b.metadata_url
-        )
-        coordinator.index.store_sdist_metadata("pkg", "1.0", _sib_meta("sdistdep>=1"))
-        provider = Provider(coordinator, target=_LINUX311)
-        metadata_resolver.check_sibling_metadata_divergence(
-            provider, [(self._V, wheel_a), (self._V, wheel_b)], "pkg", self._V
-        )
-
-    def test_incompatible_tag_sibling_skipped(self) -> None:
-        """A sibling the target cannot install has no rank, so it never ties."""
-        pick = _sib_wheel("py3-none-any")
-        incompatible = _sib_wheel("cp311-cp311-win_amd64")
-        coordinator = make_coordinator([pick, incompatible], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("alpha>=1"), metadata_url=pick.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("beta>=1"), metadata_url=incompatible.metadata_url
-        )
-        provider = Provider(coordinator, target=_LINUX311)
-        metadata_resolver.check_sibling_metadata_divergence(
-            provider, [(self._V, pick), (self._V, incompatible)], "pkg", self._V
-        )
-
-    def test_python_incompatible_sibling_skipped(self) -> None:
-        """A sibling the target's Python excludes never ties, so no false crash.
-
-        Two pure-python wheels tie on tags, but the py3 sibling's own METADATA
-        Requires-Python excludes the 3.9 target, so an installer would reject
-        it.  Comparing it would crash on a version an installer resolves fine.
-        """
-        target = ResolveTarget.for_declared(
-            python_version="3.9", spec=PlatformSpec("linux_x86_64")
-        )
-        pick = _sib_wheel("py2.py3-none-any")
-        incompatible = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([pick, incompatible], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n"
-            "Requires-Python: >=3.8\nRequires-Dist: alpha>=1\n\n",
-            metadata_url=pick.metadata_url,
-        )
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n"
-            "Requires-Python: >=3.11\nRequires-Dist: alpha>=1\n"
-            "Requires-Dist: beta>=1\n\n",
-            metadata_url=incompatible.metadata_url,
-        )
-        provider = Provider(coordinator, target=target)
-        deps = provider.get_dependencies("pkg", self._V)
-        assert "alpha" in deps
-        assert "beta" not in deps
-
-    def test_agreeing_siblings_record_no_markers(self) -> None:
-        """Projecting tie siblings touches no provider marker state."""
-        wheel_a = _sib_wheel("py2.py3-none-any")
-        wheel_b = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([wheel_a, wheel_b], package="pkg")
-        md = _sib_meta(
-            'alpha; python_version >= "3"',
-            'gamma; extra == "x"',
-            provides_extra=("x",),
-        )
-        coordinator.index.store_metadata(
-            "pkg", "1.0", md, metadata_url=wheel_a.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg", "1.0", md, metadata_url=wheel_b.metadata_url
-        )
-        provider = Provider(coordinator, target=_LINUX311)
-        metadata_resolver.check_sibling_metadata_divergence(
-            provider, [(self._V, wheel_a), (self._V, wheel_b)], "pkg", self._V
-        )
-        assert provider.consulted_markers == set()
-        assert provider.marker_base_cache == {}
-        assert provider.marker_extra_cache == {}
-
-    def test_sidecar_vs_range_recovered_sibling_crash(self) -> None:
-        """A sidecar pick and a bare rung-4 sibling are compared as equals."""
-        sidecar = _sib_wheel("py2.py3-none-any")
-        bare = _sib_wheel("py3-none-any", has_metadata=False)
-        coordinator = make_coordinator([sidecar, bare], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("alpha>=1"), metadata_url=sidecar.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("beta>=1"), metadata_url=bare.url
-        )
-        provider = Provider(coordinator, target=_LINUX311)
-        with pytest.raises(SiblingMetadataDivergenceError) as exc:
-            metadata_resolver.check_sibling_metadata_divergence(
-                provider, [(self._V, sidecar), (self._V, bare)], "pkg", self._V
-            )
-        message = str(exc.value)
-        assert "alpha" in message
-        assert "beta" in message
-
-    def test_extra_dep_divergence_crash(self) -> None:
-        """Divergence confined to an extra's deps still crashes."""
-        wheel_a = _sib_wheel("py2.py3-none-any")
-        wheel_b = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([wheel_a, wheel_b], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _sib_meta('alpha; extra == "x"', provides_extra=("x",)),
-            metadata_url=wheel_a.metadata_url,
-        )
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _sib_meta('beta; extra == "x"', provides_extra=("x",)),
-            metadata_url=wheel_b.metadata_url,
-        )
-        provider = Provider(coordinator, target=_LINUX311)
-        with pytest.raises(SiblingMetadataDivergenceError) as exc:
-            metadata_resolver.check_sibling_metadata_divergence(
-                provider, [(self._V, wheel_a), (self._V, wheel_b)], "pkg", self._V
-            )
-        assert "extra:x" in str(exc.value)
-
-    def test_url_dep_divergence_crash(self) -> None:
-        """A sibling's direct-URL dep is a divergence, bucketed not refused."""
-        wheel_a = _sib_wheel("py2.py3-none-any")
-        wheel_b = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([wheel_a, wheel_b], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("dep>=1"), metadata_url=wheel_a.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _sib_meta("dep @ https://example.com/dep-1.0-py3-none-any.whl"),
-            metadata_url=wheel_b.metadata_url,
-        )
-        provider = Provider(coordinator, target=_LINUX311)
-        with pytest.raises(SiblingMetadataDivergenceError) as exc:
-            metadata_resolver.check_sibling_metadata_divergence(
-                provider, [(self._V, wheel_a), (self._V, wheel_b)], "pkg", self._V
-            )
-        assert "dep" in str(exc.value)
-
-    def test_requires_python_floor_variation_no_crash(self) -> None:
-        """Siblings differing only on the Python floor do not diverge.
-
-        A universal py2.py3 wheel and a py3 wheel routinely ship different
-        Requires-Python floors while imposing the same dependencies.  Both
-        install identically on the target, so the version stays resolvable.
-        """
-        wheel_a = _sib_wheel("py2.py3-none-any")
-        wheel_b = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([wheel_a, wheel_b], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n"
-            "Requires-Python: >=2.7\nRequires-Dist: common>=1\n\n",
-            metadata_url=wheel_a.metadata_url,
-        )
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n"
-            "Requires-Python: >=3.6\nRequires-Dist: common>=1\n\n",
-            metadata_url=wheel_b.metadata_url,
-        )
-        provider = Provider(coordinator, target=_LINUX311)
-        deps = provider.get_dependencies("pkg", self._V)
-        assert "common" in deps
-
-    def test_unparseable_sibling_skipped(self) -> None:
-        """A tie sibling whose own METADATA does not parse is dropped, not raised.
-
-        A malformed sibling is an invalid candidate, so it is skipped like any
-        other; it must not escape as an uncaught parse error, nor stand in as a
-        divergence.
-        """
-        wheel_a = _sib_wheel("py2.py3-none-any")
-        wheel_b = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([wheel_a, wheel_b], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("alpha>=1"), metadata_url=wheel_a.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            "Metadata-Version: 2.1\nName: pkg\n\n",
-            metadata_url=wheel_b.metadata_url,
-        )
-        provider = Provider(coordinator, target=_LINUX311)
-        deps = provider.get_dependencies("pkg", self._V)
-        assert "alpha" in deps
-
-    @requires_int_limit
-    @pytest.mark.parametrize(
-        "sibling_fields",
-        [
-            pytest.param(
-                "Requires-Python: >=3.{oversized}\nRequires-Dist: beta>=1\n",
-                id="requires-python",
-            ),
-            pytest.param("Requires-Dist: beta>=1.{oversized}\n", id="requires-dist"),
-            pytest.param(
-                'Requires-Dist: beta>=1; python_full_version >= "3.{oversized}"\n',
-                id="marker",
-            ),
-        ],
-    )
-    def test_oversized_sibling_clause_version_skipped(
-        self, sibling_fields: str
-    ) -> None:
-        """A tie sibling whose clause version will not convert is skipped too.
-
-        A digit run past the int-from-string limit gets past the specifier and
-        marker constructors alike and raises only when something compares it,
-        which for a marker is during the sibling's projection.  The sibling is
-        dropped like any other invalid candidate instead of aborting the
-        resolve.
-        """
-        oversized = "9" * ((get_int_max_str_digits() or 4300) + 1)
-        wheel_a = _sib_wheel("py2.py3-none-any")
-        wheel_b = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([wheel_a, wheel_b], package="pkg")
-
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("alpha>=1"), metadata_url=wheel_a.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n"
-            + sibling_fields.format(oversized=oversized)
-            + "\n",
-            metadata_url=wheel_b.metadata_url,
-        )
-
-        provider = Provider(coordinator, target=_LINUX311)
-        assert sorted(provider.get_dependencies("pkg", self._V)) == ["alpha"]
-
-    def test_sibling_signature_conversion_failure_skips_sibling(self) -> None:
-        wheel = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([wheel], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("beta>=1"), metadata_url=wheel.metadata_url
-        )
-        provider = Provider(coordinator, target=_LINUX311)
-
-        with patch.object(
-            metadata_resolver, "target_dep_signature", side_effect=ValueError
-        ):
-            signature = metadata_resolver._tie_sibling_signature(
-                provider, coordinator.index, ("pkg", self._V), wheel
-            )
-
-        assert signature is None
-
-    def test_unevaluable_sibling_marker_stops_the_run(self) -> None:
-        """A tie sibling with an undecidable marker stops the run.
-
-        A quoted left operand makes packaging read the right one as an
-        environment key, so the clause fails only when the sibling is
-        projected.  Skipping the sibling there would pin the pick's
-        ``common`` and lose the ``gamma`` the sibling also declares.
-        """
-        wheel_a = _sib_wheel("py2.py3-none-any")
-        wheel_b = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([wheel_a, wheel_b], package="pkg")
-
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("common>=1"), metadata_url=wheel_a.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _sib_meta("common>=1", "gamma>=1", 'beta>=1; "extra" == "gpu"'),
-            metadata_url=wheel_b.metadata_url,
-        )
-
-        provider = Provider(coordinator, target=_LINUX311)
-        with pytest.raises(UnevaluableMarkerError, match='"extra" == "gpu"'):
-            provider.get_dependencies("pkg", self._V)
-
-    def test_provides_extra_override_folds_divergence(self) -> None:
-        """A provides-extra override is applied to both siblings before compare.
-
-        Two tie wheels share a base dep but declare different Provides-Extra.
-        Raw, the extra maps differ and the version crashes; an override that
-        normalizes both to the same declared extras reconciles them, matching
-        the overridden view the resolver actually pins from.
-        """
-        wheel_a = _sib_wheel("py2.py3-none-any")
-        wheel_b = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([wheel_a, wheel_b], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _sib_meta("alpha>=1", provides_extra=("x",)),
-            metadata_url=wheel_a.metadata_url,
-        )
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _sib_meta("alpha>=1", provides_extra=("y",)),
-            metadata_url=wheel_b.metadata_url,
-        )
-        provider = Provider(
-            coordinator,
-            target=_LINUX311,
-            package_overrides=(pkg_override("pkg", provides_extra=()),),
-        )
-        deps = provider.get_dependencies("pkg", self._V)
-        assert "alpha" in deps
-
-    def test_requires_python_override_admits_sibling(self) -> None:
-        """The sibling admission check uses the effective Requires-Python.
-
-        A sibling whose parsed Requires-Python excludes the target would be
-        skipped, missing its divergence; a Requires-Python override that admits
-        the target puts it back in play, so the divergence crashes.
-        """
-        target = ResolveTarget.for_declared(
-            python_version="3.9", spec=PlatformSpec("linux_x86_64")
-        )
-        pick = _sib_wheel("py2.py3-none-any")
-        sibling = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([pick, sibling], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n"
-            "Requires-Python: >=3.8\nRequires-Dist: alpha>=1\n\n",
-            metadata_url=pick.metadata_url,
-        )
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n"
-            "Requires-Python: >=3.11\nRequires-Dist: alpha>=1\n"
-            "Requires-Dist: beta>=1\n\n",
-            metadata_url=sibling.metadata_url,
-        )
-        provider = Provider(
-            coordinator,
-            target=target,
-            package_overrides=(pkg_override("pkg", requires_python=">=3.8"),),
-        )
-        with pytest.raises(SiblingMetadataDivergenceError) as exc:
-            provider.get_dependencies("pkg", self._V)
-        assert "beta" in str(exc.value)
 
     def test_resolve_aborts_on_lone_divergent_version(self) -> None:
         """A full resolve over a diverging version aborts, never silently fails.
@@ -6232,86 +4530,6 @@ class TestNoTagAxisPythonNarrowing:
 
     _V = V("1.0")
 
-    def test_other_interpreter_siblings_never_tie(self) -> None:
-        """A release split across interpreters resolves under an overlay.
-
-        The divergent wheel is built for another interpreter, so it is no
-        ambiguity for this target and the version stays resolvable.
-        """
-        cp27 = _split_wheel("cp27-cp27m-manylinux1_x86_64")
-        cp35 = _split_wheel("cp35-cp35m-manylinux1_x86_64")
-        cp37 = _split_wheel("cp37-cp37m-manylinux1_x86_64")
-        coordinator = make_coordinator([cp27, cp35, cp37], package="pkg")
-        for wheel in (cp27, cp37):
-            coordinator.index.store_metadata(
-                "pkg", "1.0", _split_meta("common>=1"), metadata_url=wheel.metadata_url
-            )
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _split_meta("common>=1", "numpy"),
-            metadata_url=cp35.metadata_url,
-        )
-        provider = Provider(coordinator, target=_overlay_target())
-        deps = provider.get_dependencies("pkg", self._V)
-        assert "common" in deps
-        assert "numpy" not in deps
-
-    def test_same_interpreter_divergence_still_crashes(self) -> None:
-        """Two wheels for the target's own interpreter remain a real ambiguity.
-
-        Only the platform separates them, and the platform is the axis the
-        overlay disowned, so nothing can rank them and the crash must stand.
-        """
-        linux = _split_wheel("cp37-cp37m-manylinux1_x86_64")
-        macos = _split_wheel("cp37-none-macosx_10_9_x86_64")
-        coordinator = make_coordinator([linux, macos], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _split_meta("common>=1"), metadata_url=linux.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _split_meta("common>=1", "numpy"),
-            metadata_url=macos.metadata_url,
-        )
-        provider = Provider(coordinator, target=_overlay_target())
-        with pytest.raises(SiblingMetadataDivergenceError) as exc:
-            provider.get_dependencies("pkg", self._V)
-        assert "numpy" in str(exc.value)
-
-    def test_the_pick_reads_a_wheel_the_target_could_install(self) -> None:
-        """Listing order does not decide which wheel a version's deps come from.
-
-        The interpreter wheels are listed oldest first, as an index serves
-        them, so an order-driven pick would read this target's dependencies
-        out of a wheel built for another Python.
-        """
-        cp27 = _split_wheel("cp27-cp27m-manylinux1_x86_64")
-        cp35 = _split_wheel("cp35-cp35m-manylinux1_x86_64")
-        cp37 = _split_wheel("cp37-cp37m-manylinux1_x86_64")
-        coordinator = make_coordinator([cp27, cp35, cp37], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _split_meta("py27dep>=1"), metadata_url=cp27.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _split_meta("py35dep>=1"), metadata_url=cp35.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _split_meta("py37dep>=1"), metadata_url=cp37.metadata_url
-        )
-        provider = Provider(coordinator, target=_overlay_target())
-        assert (
-            metadata_resolver.pick_dist_for_metadata(
-                [(self._V, cp27), (self._V, cp35), (self._V, cp37)],
-                self._V,
-                provider.wheel_tags,
-                provider.target,
-            )
-            is cp37
-        )
-        assert "py37dep" in provider.get_dependencies("pkg", self._V)
-
     def test_a_split_release_resolves_end_to_end_under_an_overlay(self) -> None:
         """The whole resolve completes, rather than aborting on the ambiguity.
 
@@ -6339,61 +4557,3 @@ class TestNoTagAxisPythonNarrowing:
         )
         assert result.success
         assert result.target_results[0].pins == {"pkg": self._V}
-
-    def test_a_version_built_for_no_admitted_interpreter_keeps_listing_order(
-        self,
-    ) -> None:
-        """Narrowing to no wheel at all decides nothing, so listing order stands."""
-        cp27 = _split_wheel("cp27-cp27m-manylinux1_x86_64")
-        cp35 = _split_wheel("cp35-cp35m-manylinux1_x86_64")
-        assert (
-            metadata_resolver.pick_dist_for_metadata(
-                [(self._V, cp27), (self._V, cp35)],
-                self._V,
-                None,
-                _overlay_target(),
-            )
-            is cp27
-        )
-
-    def test_a_version_admitting_no_wheel_still_crashes_on_divergence(self) -> None:
-        """A pick the target cannot install either leaves every sibling a tie.
-
-        Narrowing to nothing decides nothing, so the pick falls back to listing
-        order and the divergence it would read past has to stay loud.
-        """
-        cp27 = _split_wheel("cp27-cp27m-manylinux1_x86_64")
-        cp35 = _split_wheel("cp35-cp35m-manylinux1_x86_64")
-        coordinator = make_coordinator([cp27, cp35], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _split_meta("common>=1"), metadata_url=cp27.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _split_meta("common>=1", "numpy"),
-            metadata_url=cp35.metadata_url,
-        )
-        provider = Provider(coordinator, target=_overlay_target())
-        with pytest.raises(SiblingMetadataDivergenceError) as exc:
-            provider.get_dependencies("pkg", self._V)
-        assert "numpy" in str(exc.value)
-
-    def test_abi3_sibling_of_an_older_interpreter_still_ties(self) -> None:
-        """An abi3 wheel below the target's interpreter is installable, so it ties."""
-        pick = _split_wheel("cp37-cp37m-manylinux1_x86_64")
-        abi3 = _split_wheel("cp35-abi3-manylinux1_x86_64")
-        coordinator = make_coordinator([pick, abi3], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _split_meta("common>=1"), metadata_url=pick.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg",
-            "1.0",
-            _split_meta("common>=1", "numpy"),
-            metadata_url=abi3.metadata_url,
-        )
-        provider = Provider(coordinator, target=_overlay_target())
-        with pytest.raises(SiblingMetadataDivergenceError) as exc:
-            provider.get_dependencies("pkg", self._V)
-        assert "numpy" in str(exc.value)

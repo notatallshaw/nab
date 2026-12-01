@@ -7,9 +7,13 @@ from functools import partial
 import pytest
 from packaging.version import Version
 
+from nab_provider._provider.listing import parse_prefetched_metadata
+from nab_provider._provider.metadata_resolver import fetch_sdist_metadata, pick_dist
+from nab_provider.errors import YankAdmissionRequiredError
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import DistPolicy, MetadataPolicy
 from nab_provider.provider import Provider
+from nab_provider.records import SdistFile
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import (
@@ -25,6 +29,58 @@ from nab_provider.yanking import mark_yanked
 _TARGET = ResolveTarget.for_declared(
     python_version="3.12", spec=PlatformSpec("linux_x86_64")
 )
+
+
+def test_metadata_prefers_a_sidecar_when_wheel_ranks_tie() -> None:
+    plain = make_wheel(tag="py2.py3-none-any", has_metadata=False)
+    sidecar = make_wheel(tag="py3-none-any")
+    tags = _TARGET.tags
+    assert tags.wheel_rank(plain.filename) == tags.wheel_rank(sidecar.filename)
+
+    assert pick_dist([plain, sidecar], tags) is sidecar
+
+
+def test_metadata_can_come_from_an_off_target_wheel() -> None:
+    mac = make_wheel(tag="cp312-cp312-macosx_11_0_arm64", has_metadata=False)
+    windows = make_wheel(tag="cp312-cp312-win_amd64")
+    tags = _TARGET.tags
+    assert not tags.accepts(mac.filename)
+    assert not tags.accepts(windows.filename)
+
+    assert pick_dist([mac, windows], tags) is windows
+
+
+def test_sdist_metadata_fetch_requires_yank_admission() -> None:
+    sdist = mark_yanked(make_sdist("2", package="dep"), reason="broken release")
+    assert isinstance(sdist, SdistFile)
+    port = make_coordinator(listings={"dep": [sdist]})
+    provider = Provider(port, defer_yanked=True)
+
+    with pytest.raises(YankAdmissionRequiredError):
+        fetch_sdist_metadata(provider, "dep", "2", sdist)
+
+    assert not port.calls_to("request_sdist")
+
+
+def test_prefetch_keeps_legacy_sdist_metadata_out_of_the_wheel_cache() -> None:
+    wheel = make_wheel("2", package="dep")
+    url = wheel.metadata_url
+    assert url is not None
+    port = make_coordinator(listings={"dep": [wheel]})
+    port.index.store_metadata("dep", "2", None, metadata_url=url)
+    port.index.store_sdist_metadata(
+        "dep",
+        "2",
+        "Metadata-Version: 2.2\nName: dep\nVersion: 2\nDynamic: Requires-Dist\n\n",
+    )
+    provider = Provider(port, defer_yanked=True)
+    key = ("dep", Version("2"))
+    provider.pending_metadata_parses[key] = ("2", url)
+
+    parse_prefetched_metadata(provider, key)
+
+    assert key not in provider.metadata_cache
+    assert key not in provider.deps_cache
 
 
 @pytest.mark.parametrize(

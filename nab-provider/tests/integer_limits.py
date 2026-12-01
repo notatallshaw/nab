@@ -2,7 +2,7 @@
 
 import pytest
 
-from nab_markersets._compat import get_int_max_str_digits
+from nab_test_support import get_int_max_str_digits
 
 _DIGIT_LIMIT = get_int_max_str_digits()
 requires_int_limit = pytest.mark.skipif(

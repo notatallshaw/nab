@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+import sys
 from collections.abc import Sequence
 
 import pytest
@@ -113,15 +115,15 @@ def test_ordinary_construction_does_not_collect_names(
 
 
 def test_joint_construction_parses_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    original = _markersets.parse_marker
     calls: list[str] = []
 
-    def parse(source: str) -> Sequence[_markersets.MarkerNode]:
+    def parse(source: str) -> Marker:
         calls.append(source)
-        return original(source)
+        return Marker(source)
 
-    monkeypatch.setattr(_markersets, "parse_marker", parse)
+    monkeypatch.setattr(_markersets, "Marker", parse)
     converted, names = MarkerSet.from_marker_with_variables('python_version >= "3.9"')
+
     assert calls == ['python_version >= "3.9"']
     assert names == frozenset({"python_version"})
     assert converted.evaluate({"python_full_version": "3.10"})
@@ -143,21 +145,34 @@ def test_joint_constructor_failure_precedes_name_collection(
     assert calls == []
 
 
-def test_joint_constructor_translates_parser_stack_refusal(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def refuse(_source: str) -> Sequence[_markersets.MarkerNode]:
-        raise RecursionError
+def test_joint_constructor_translates_parser_stack_refusal() -> None:
+    source = "(" * 100 + 'sys_platform == "linux"' + ")" * 100
+    depth = len(inspect.stack(context=0))
+    previous = sys.getrecursionlimit()
 
-    monkeypatch.setattr(_markersets, "parse_marker", refuse)
-    with pytest.raises(IntractableMarkerSet):
-        MarkerSet.from_marker_with_variables('sys_platform == "linux"')
+    try:
+        # The parser enters two frames per group before its nesting cap.
+        sys.setrecursionlimit(depth + 75)
+        with pytest.raises(IntractableMarkerSet):
+            MarkerSet.from_marker_with_variables(source)
+    finally:
+        sys.setrecursionlimit(previous)
 
 
 @pytest.mark.parametrize("source", ["not a marker", 42])
 def test_joint_constructor_rejects_invalid_input(source: str | int) -> None:
     with pytest.raises((InvalidMarker, TypeError)):
         MarkerSet.from_marker_with_variables(source)  # type: ignore[arg-type]
+
+
+def test_joint_constructor_preserves_marker_error_location() -> None:
+    source = "python_version =="
+
+    with pytest.raises(InvalidMarker) as caught:
+        MarkerSet.from_marker_with_variables(source)
+
+    assert caught.value.source == source
+    assert caught.value.span == (len(source), len(source))
 
 
 @pytest.mark.parametrize(

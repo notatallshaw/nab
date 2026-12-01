@@ -31,7 +31,7 @@ from .rows import (
     Verb,
 )
 from .tables import Table, rows
-from .types import Shape, shape, type_argument
+from .types import Shape, shape
 
 # What a row with no value at all reads as: a flag, a counter or a key.
 _NO_VALUE = Shape("", (), "", nullable=False)
@@ -184,7 +184,7 @@ def _read(row: Row) -> Shape:
     if isinstance(row, Tri):
         return Shape("bool", (), "bool", nullable=True)
 
-    argument = type_argument(row)
+    argument = row.argument_type
     read = _NO_VALUE if argument is None else shape(argument, row.name)
     if isinstance(row, Verb):
         return Shape("str", read.choices, read.label, nullable=False)

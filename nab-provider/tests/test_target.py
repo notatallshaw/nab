@@ -19,7 +19,6 @@ from packaging.specifiers import Specifier, SpecifierSet
 from packaging.tags import Tag
 from packaging.version import InvalidVersion, Version
 
-from nab_markersets._compat import get_int_max_str_digits
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import (
     IMPLEMENTATION_MARKERS,
@@ -42,6 +41,7 @@ from nab_provider.target import (
     slices_from_points,
     unboundable_variables,
 )
+from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
@@ -1464,6 +1464,23 @@ class TestMicroBoundarySplitting:
             "platform_machine": "x86_64",
             "implementation_name": "cpython",
         }
+
+    @pytest.mark.parametrize(
+        "consulted",
+        [
+            'python_full_version < "3.12.4"',
+            'python_full_version > "3.12.4rc1"',
+            'python_full_version > "3.12.4.dev1"',
+        ],
+    )
+    def test_emitted_slices_recover_the_same_boundaries(self, consulted: str) -> None:
+        target = self._target()
+        markers = [Marker(consulted)]
+        points = micro_boundary_points(target, markers)
+        slices = slices_from_points(target, points)
+        emitted = [Marker(environment_declaration(part, markers)) for part in slices]
+
+        assert micro_boundary_points(target, emitted) == points
 
     @pytest.mark.parametrize(
         ("marker", "points"),

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from itertools import accumulate
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from packaging.ranges import VersionRange
 
@@ -12,8 +12,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
 
     from packaging.version import Version
-
-_VersionKey = tuple[Any, ...]
 
 
 class RecordCounter:
@@ -25,7 +23,7 @@ class RecordCounter:
         """Keep the distinct versions and their positive record counts."""
         self.versions = versions
         self._counts = counts
-        self._index: tuple[list[_VersionKey], list[int] | None] | None = None
+        self._index: tuple[list[Version], list[int] | None] | None = None
 
     def count(self, version_range: VersionRange) -> int:
         """Count matching records, including prereleases."""
@@ -43,7 +41,7 @@ class RecordCounter:
         )
 
     def _count_bounds(self, version_range: VersionRange) -> int:
-        """Sum weights within packaging's half-open version-key intervals."""
+        """Sum weights within packaging's version intervals."""
         bounds = version_range._bounds  # noqa: SLF001
         if not bounds:
             return 0
@@ -57,33 +55,32 @@ class RecordCounter:
             index = self._build_index()
             self._index = index
 
-        keys, prefix = index
-        size = len(keys)
+        versions, prefix = index
+        size = len(versions)
         total = 0
         for lower, upper in bounds:
-            low = 0 if lower.version is None else bisect_left(keys, lower.filter_key())
-            high = (
-                size if upper.version is None else bisect_left(keys, upper.filter_key())
-            )
+            start = bisect_left if lower.inclusive else bisect_right
+            stop = bisect_right if upper.inclusive else bisect_left
+            low = 0 if lower.version is None else start(versions, lower.version)
+            high = size if upper.version is None else stop(versions, upper.version)
             if high > low:
                 total += high - low if prefix is None else prefix[high] - prefix[low]
         return total
 
-    def _build_index(self) -> tuple[list[_VersionKey], list[int] | None]:
-        """Sort keys and build cumulative weights only for multi-record versions."""
+    def _build_index(self) -> tuple[list[Version], list[int] | None]:
+        """Sort versions and build cumulative weights for multi-record versions."""
         counts = self._counts
-        # Native listings group counts newest first. Reversal preserves key and
+        # Native listings group counts newest first. Reversal preserves version and
         # weight alignment and lets the sort reuse the existing ascending run.
-        keys = [
-            version._key_cache or version._key  # noqa: SLF001
-            for version in reversed(counts)
-        ]
-        if len(keys) == sum(counts.values()):
-            keys.sort()
-            return keys, None
+        versions = list(reversed(counts))
+        if len(versions) == sum(counts.values()):
+            versions.sort()
+            return versions, None
 
-        ordered = sorted(keys)
+        ordered = sorted(versions)
         weights: Iterator[int] = reversed(counts.values())
-        if keys != ordered:
-            weights = (count for _, count in sorted(zip(keys, weights, strict=True)))
+        if versions != ordered:
+            weights = (
+                count for _, count in sorted(zip(versions, weights, strict=True))
+            )
         return ordered, [0, *accumulate(weights)]

@@ -24,8 +24,9 @@ from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 from nab_resolver.resolver import Resolver
+from nab_test_support.conflicts import resolve_or_prove_conflict
 
-from ..packaging_provider import PackagingProvider, resolve_or_prove_conflict
+from ..packaging_provider import PackagingProvider
 from .strategies import PROPERTY_SETTINGS
 
 pytestmark = pytest.mark.property

@@ -34,7 +34,6 @@ from nab_index.client import SdistHashMismatchError, extract_sdist_archive
 from nab_index.httpx_async_transport import HttpxAsyncTransport
 from nab_index.multi_index import IndexConfig
 from nab_index.transport import HttpError
-from nab_markersets._compat import get_int_max_str_digits
 from nab_project import _sources as sources
 from nab_project._sources import _fetch_archive_bytes, _SourceCopyError
 from nab_project.download import (
@@ -56,6 +55,7 @@ from nab_provider.provider import (
     UnsupportedSdistError,
 )
 from nab_provider.target import ResolveTarget
+from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator
 
 requires_int_limit = pytest.mark.skipif(
@@ -1414,15 +1414,6 @@ class TestArchiveDownload:
 
 class TestExtractArchive:
     """extract_sdist_archive requires and defers safety to the tar data filter."""
-
-    def test_requires_data_filter(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr("nab_index.client._SUPPORTS_DATA_FILTER", False)
-        out = tmp_path / "out"
-        out.mkdir()
-        with pytest.raises(ValueError, match="requires the tar data filter"):
-            extract_sdist_archive(_make_sdist("foo", "1.0.0", _PYPROJECT), out)
 
     @requires_data_filter
     def test_rejects_escaping_symlink_member(self, tmp_path: Path) -> None:

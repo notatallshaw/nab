@@ -33,15 +33,13 @@ from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from nab_index.client import WheelFile
 from nab_provider.provider import Provider
+from nab_provider.records import WheelFile
 from nab_provider.target import ResolveTarget
-from nab_provider.testing import make_metadata
+from nab_provider.testing import make_coordinator, make_metadata
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility
-from nab_test_support.coordinator import make_coordinator
-
-from .packaging_provider import resolve_or_prove_conflict
+from nab_test_support.conflicts import resolve_or_prove_conflict
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

@@ -29,7 +29,7 @@ dependencies = [
     # toml_io builds TOMLDecodeError(msg, doc, pos), a signature 2.2 added.
     "tomli>=2.2",
     "build>=1.2",
-    "installer>=1.0",
+    "installer>=1.1",
     "pyproject_hooks>=1.2",
     "typing_extensions>=4.6",
 ]
@@ -45,9 +45,14 @@ Changelog = "https://github.com/notatallshaw/nab/releases"
 requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
 
-# The benchmark harness and the tests that need it run from the checkout.
+# Benchmarks and tests that read repository fixtures run from the checkout.
 [tool.hatch.build.targets.sdist]
-exclude = ["/benchmarks", "/tests/benchmark", "/tests/test_deterministic_smoke_core.py"]
+exclude = [
+    "/benchmarks",
+    "/tests/benchmark",
+    "/tests/test_deterministic_smoke_core.py",
+    "/tests/test_repository_lock_markers.py",
+]
 
 # Put the shared pytest plugin and test helpers beside the archived tests.
 [tool.hatch.build.targets.sdist.sources]

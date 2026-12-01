@@ -25,7 +25,7 @@ from nab_index.lazy_wheel import (
     read_wheel_metadata_over_range,
 )
 from nab_index.transport import HttpError
-from nab_markersets._compat import get_int_max_str_digits
+from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
@@ -110,9 +110,7 @@ def build_wheel_big_directory() -> bytes:
 def build_wheel_member_last(metadata: bytes) -> bytes:
     """Build a wheel whose METADATA is the last member by offset.
 
-    A stored blob and WHEEL precede METADATA, so METADATA has the largest
-    header offset and _member_span bounds it with the central-directory start
-    rather than a following entry.
+    A stored blob and WHEEL precede METADATA, so no member follows it.
     """
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
@@ -787,6 +785,20 @@ def test_absolute_tail_error_raises(error_headers: dict[str, str]) -> None:
     assert memo.capability("files.example.org") is RangeCapability.UNKNOWN
 
 
+def test_short_absolute_tail_is_unusable() -> None:
+    def script(t: _ScriptedTransport, kind: str, a: int, b: int) -> _FakeResponse:
+        if kind == "suffix":
+            return _FakeResponse(501, {}, b"")
+
+        return t.partial(a, b if a == b else b - 1)
+
+    memo = RangeCapabilityMemo()
+    result = _run_scripted(script, wheel=build_wheel_member_front(), memo=memo)
+
+    assert result.outcome is RangeOutcome.UNSUPPORTED
+    assert memo.capability("files.example.org") is RangeCapability.UNKNOWN
+
+
 def test_growth_200_full_body_recovers() -> None:
     def script(t: _ScriptedTransport, kind: str, a: int, b: int) -> _FakeResponse:
         if kind == "suffix":
@@ -795,6 +807,20 @@ def test_growth_200_full_body_recovers() -> None:
 
     result = _run_scripted(script, wheel=build_wheel(padding=4000), tail_size=64)
     assert result.text == _META.decode("utf-8")
+
+
+def test_short_growth_response_does_not_fill_the_tail() -> None:
+    def script(t: _ScriptedTransport, kind: str, a: int, b: int) -> _FakeResponse:
+        if kind == "suffix":
+            return t.partial(t.total - a, t.total - 1)
+
+        return t.partial(a, b - 1)
+
+    transport = _ScriptedTransport(build_wheel_member_front(), script)
+    result = _read(transport, tail_size=64)
+
+    assert result.outcome is RangeOutcome.MISSING
+    assert len(transport.requests) == 2
 
 
 def test_growth_200_full_body_matching_hash_is_consumed() -> None:
@@ -970,7 +996,7 @@ def test_mid_read_404_raises(build: Callable[[], bytes]) -> None:
         _run_scripted(script, wheel=build(), tail_size=64)
 
 
-def test_member_last_uses_directory_upper_bound() -> None:
+def test_member_last_fetches_only_bytes_before_the_grown_tail() -> None:
     big_meta = (
         b"Metadata-Version: 2.1\nName: widget\nVersion: 1.0\n\n"
         + b"filler line\n" * 400
@@ -978,15 +1004,18 @@ def test_member_last_uses_directory_upper_bound() -> None:
     wheel = build_wheel_member_last(big_meta)
     with zipfile.ZipFile(io.BytesIO(wheel)) as zf:
         meta_offset = zf.getinfo("widget-1.0.dist-info/METADATA").header_offset
-        directory_start = zf.start_dir
     transport = FakeRangeTransport("well_behaved", wheel)
+
     result = _read(transport, tail_size=64)
+
     assert result.outcome is RangeOutcome.PARTIAL
     assert result.text == big_meta.decode("utf-8")
-    assert any(
-        rng == f"bytes={meta_offset}-{directory_start - 1}"
-        for rng, _ in transport.requests
-    )
+    assert [rng for rng, _ in transport.requests] == [
+        "bytes=-64",
+        f"bytes={len(wheel) - 128}-{len(wheel) - 65}",
+        f"bytes={len(wheel) - 256}-{len(wheel) - 129}",
+        f"bytes={meta_offset}-{len(wheel) - 257}",
+    ]
 
 
 def test_suffix_206_unparseable_content_range_downgrades() -> None:

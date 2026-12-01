@@ -12,6 +12,7 @@ import sys
 
 from packaging.markers import Marker
 
+from .marker_syntax import NATIVE_MARKER_STR
 from .markersets import MarkerSet
 
 __all__ = ["MarkerSetCache", "PreparedMarkerSets"]
@@ -23,16 +24,15 @@ _PREPARED_MAX_ENTRIES = 32
 _PREPARED_MAX_TOTAL_SOURCE_CHARS = 65_536
 _PREPARED_MAX_LITERAL_CHARS = 64
 _QUOTED_LITERAL = re.compile(r"""(?:"[^"]*"|'[^']*')""")
-_NATIVE_MARKER_STR: object = Marker.__str__
 
 
 def _native_marker_text(marker: str | Marker) -> str | None:
     """Read an unchanged packaging marker renderer, leaving other inputs fresh."""
-    if type(marker) is not Marker or Marker.__str__ is not _NATIVE_MARKER_STR:
+    if type(marker) is not Marker or Marker.__str__ is not NATIVE_MARKER_STR:
         return None
     try:
         return str(marker)
-    except RecursionError:
+    except (RecursionError, ValueError):
         return None
 
 
@@ -64,7 +64,7 @@ class MarkerSetCache:
             cached = self._sets.get(key)
             if cached is not None:
                 return cached
-        parsed = MarkerSet.from_marker(text)
+        parsed = MarkerSet.from_marker(marker)
         if (
             key is not None
             and key[1] == sys.getrecursionlimit()
@@ -91,7 +91,7 @@ class PreparedMarkerSets:
         """Convert afresh, retaining eligible successful results for the consumer."""
         text = _native_marker_text(marker)
         limit = sys.getrecursionlimit()
-        converted = MarkerSet.from_marker(marker if text is None else text)
+        converted = MarkerSet.from_marker(marker)
         if text is not None and limit == sys.getrecursionlimit():
             self._remember(text, converted, limit)
         return converted
@@ -122,4 +122,4 @@ class PreparedMarkerSets:
         if text is None:
             return MarkerSet.from_marker(marker)
         converted = self._sets.get((text, sys.getrecursionlimit()))
-        return MarkerSet.from_marker(text) if converted is None else converted
+        return MarkerSet.from_marker(marker) if converted is None else converted

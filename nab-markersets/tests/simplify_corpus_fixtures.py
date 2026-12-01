@@ -14,9 +14,11 @@ clause, so it bounds the minimal size from above rather than reaching it.
 from __future__ import annotations
 
 import itertools
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
 from packaging.markers import Marker
+
+from nab_markersets.marker_syntax import marker_terms
 
 # The tiers the oracle reaches on FIXTURES, in marker-string characters.
 TOTAL_CHARS = 9742
@@ -45,19 +47,11 @@ VERSION_SENTINEL = "3.99"
 
 
 def env_dict_from_marker(marker_str: str) -> dict[str, str]:
-    m = Marker(marker_str)
     env: dict[str, str] = {}
+    for var, op, val in _iter_atoms(marker_terms(Marker(marker_str))):
+        if str(op) == "==":
+            env[str(var)] = str(val)
 
-    def walk(markers: object) -> None:
-        for node in markers:  # type: ignore[attr-defined]
-            if isinstance(node, list):
-                walk(node)
-            elif isinstance(node, tuple):
-                var, op, val = node
-                if str(op) == "==":
-                    env[str(var)] = str(val)
-
-    walk(m._markers)
     pv = env.get("python_version")
     if pv and "python_full_version" not in env:
         env["python_full_version"] = pv + ".0"
@@ -177,7 +171,7 @@ def build_grid_universe(
 def marker_vars_of(marker_strings: list[str]) -> list[str]:
     used: set[str] = set()
     for mk in marker_strings:
-        for node in _iter_atoms(Marker(mk)._markers):
+        for node in _iter_atoms(marker_terms(Marker(mk))):
             used.add(str(node[0]))
     return [v for v in MARKER_VARS_ORDER if v in used] or list(used)
 
@@ -193,15 +187,15 @@ def observed_values(
             if v in env:
                 observed[v].add(env[v])
     for mk in marker_strings:
-        for node in _iter_atoms(Marker(mk)._markers):
+        for node in _iter_atoms(marker_terms(Marker(mk))):
             var, op, val = node
             if str(op) == "==" and str(var) in observed:
                 observed[str(var)].add(str(val))
     return observed
 
 
-def _iter_atoms(markers: object) -> Iterator[tuple]:
-    for node in markers:  # type: ignore[attr-defined]
+def _iter_atoms(markers: Iterable[object]) -> Iterator[tuple]:
+    for node in markers:
         if isinstance(node, list):
             yield from _iter_atoms(node)
         elif isinstance(node, tuple):

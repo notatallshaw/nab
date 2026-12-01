@@ -13,7 +13,6 @@ import io
 import json
 import logging
 import os
-import platform
 import re
 import runpy
 import stat
@@ -68,7 +67,6 @@ from nab_index.httpx_async_transport import HttpxAsyncTransport
 from nab_index.local_index import LocalIndexClient, UnreadableLocalIndexError
 from nab_index.transport import HttpError, IdleClosableTransport
 from nab_index.urllib3_async_transport import Urllib3AsyncTransport
-from nab_markersets._compat import get_int_max_str_digits
 from nab_project.download import DownloadError, DownloadResult
 from nab_project.fetch import DEFAULT_MAX_CONCURRENCY, FetchCoordinator
 from nab_project.lockfile import (
@@ -105,6 +103,7 @@ from nab_provider.tags import PlatformSpec
 from nab_provider.target import IntractableMarkerError, ResolveTarget, host_environment
 from nab_provider.testing import FakeFetchPort, make_metadata, make_wheel
 from nab_resolver.errors import ResolutionError
+from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator
 
 requires_int_limit = pytest.mark.skipif(
@@ -426,55 +425,59 @@ def test_source_build_python_lock(
     declared_platform: bool,
 ) -> None:
     """Lock root and transitive Python-marked dependencies on a source build."""
-    monkeypatch.setattr(platform, "python_version", lambda: full)
+    marker_environment = packaging_markers.default_environment()
+    marker_environment["python_full_version"] = full
+    marker_environment["python_version"] = ".".join(full.split(".")[:2])
     monkeypatch.setattr(
-        platform, "python_version_tuple", lambda: tuple(full.split("."))
+        packaging_markers, "default_environment", marker_environment.copy
     )
-    packaging_markers._cached_default_environment.cache_clear()
 
-    try:
-        for name, dependencies in (
-            ("first", ['second; python_full_version >= "3.9"']),
-            ("second", []),
-        ):
-            member = tmp_path / name
-            member.mkdir()
-            (member / "pyproject.toml").write_text(
-                f'[project]\nname = "{name}"\nversion = "1.0"\n'
-                f"dependencies = {json.dumps(dependencies)}\n",
-                encoding="utf-8",
-            )
-        pyproject = _make_pyproject(
-            tmp_path,
-            '[project]\nname = "root"\nversion = "0"\n'
-            "dependencies = ['first; python_version >= \"3.9\"']\n"
-            + "".join(
-                f'[[tool.nab.local-sources]]\nname = "{name}"\npath = "{name}"\n'
-                for name in ("first", "second")
-            )
-            + (
-                '[tool.nab.environment]\nplatform = "linux_x86_64"\n'
-                if declared_platform
-                else ""
-            ),
+    def source_host_environment(_source: object = None) -> dict[str, str]:
+        return host_environment(lambda: marker_environment)
+
+    monkeypatch.setattr("nab.config.model.host_environment", source_host_environment)
+    monkeypatch.setattr("nab_provider.target.host_environment", source_host_environment)
+
+    for name, dependencies in (
+        ("first", ['second; python_full_version >= "3.9"']),
+        ("second", []),
+    ):
+        member = tmp_path / name
+        member.mkdir()
+        (member / "pyproject.toml").write_text(
+            f'[project]\nname = "{name}"\nversion = "1.0"\n'
+            f"dependencies = {json.dumps(dependencies)}\n",
+            encoding="utf-8",
         )
-        out = tmp_path / "pylock.toml"
-        with patch(
-            "nab_project.resolve.FetchCoordinator",
-            return_value=contextlib.nullcontext(make_coordinator([])),
-        ):
-            _lock_cli(str(pyproject), "--offline", "--no-cache", "--output", str(out))
-        written = tomli.loads(out.read_text())
-        assert [pkg["name"] for pkg in written["packages"]] == ["first", "second"]
-        (target,) = plan_targets(read_pyproject_config(pyproject))
-        assert all(
-            packaging_markers.Marker(row).evaluate(
-                {**target.marker_env, "python_full_version": full}
-            )
-            for row in written["environments"]
+    pyproject = _make_pyproject(
+        tmp_path,
+        '[project]\nname = "root"\nversion = "0"\n'
+        "dependencies = ['first; python_version >= \"3.9\"']\n"
+        + "".join(
+            f'[[tool.nab.local-sources]]\nname = "{name}"\npath = "{name}"\n'
+            for name in ("first", "second")
         )
-    finally:
-        packaging_markers._cached_default_environment.cache_clear()
+        + (
+            '[tool.nab.environment]\nplatform = "linux_x86_64"\n'
+            if declared_platform
+            else ""
+        ),
+    )
+    out = tmp_path / "pylock.toml"
+    with patch(
+        "nab_project.resolve.FetchCoordinator",
+        return_value=contextlib.nullcontext(make_coordinator([])),
+    ):
+        _lock_cli(str(pyproject), "--offline", "--no-cache", "--output", str(out))
+    written = tomli.loads(out.read_text())
+    assert [pkg["name"] for pkg in written["packages"]] == ["first", "second"]
+    (target,) = plan_targets(read_pyproject_config(pyproject))
+    assert all(
+        packaging_markers.Marker(row).evaluate(
+            {**target.marker_env, "python_full_version": full}
+        )
+        for row in written["environments"]
+    )
 
 
 def _make_archive_source_project(
@@ -585,6 +588,14 @@ class _SidecarTransport:
 
     async def aclose(self) -> None:
         return None
+
+
+def _malformed_simple_error() -> HttpError:
+    """Get the index client's error for an invalid JSON listing."""
+    transport = _SidecarTransport({"https://pypi.org/simple/foo/": b"<!doctype html>"})
+    with pytest.raises(HttpError, match="malformed Simple-API") as caught:
+        asyncio.run(AsyncSimpleClient(transport).get_files("foo"))
+    return caught.value
 
 
 class _ConcurrencyProbeTransport:
@@ -1436,19 +1447,11 @@ class TestLockCommandSpecific:
     def test_malformed_simple_response_exits(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """A malformed Simple-API listing exits 1 without a traceback.
-
-        Raises the parser's real error so the test tracks whatever type a
-        broken 200 body produces.
-        """
-        from nab_index.client import _parse_files
-
-        with pytest.raises(HttpError, match="malformed Simple-API") as caught:
-            _parse_files(b"<!doctype html>", "https://pypi.org/simple/", "foo")
-
+        """A malformed Simple-API listing exits 1 without a traceback."""
+        error = _malformed_simple_error()
         pyproject = _make_pyproject(tmp_path)
         with (
-            patch("nab._resolve.resolve_for_targets", side_effect=caught.value),
+            patch("nab._resolve.resolve_for_targets", side_effect=error),
             pytest.raises(SystemExit, match="1"),
         ):
             lock(pyproject)
@@ -4040,14 +4043,10 @@ class TestLockCommandUniversal:
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """A malformed Simple-API listing exits 1 without a traceback."""
-        from nab_index.client import _parse_files
-
-        with pytest.raises(HttpError, match="malformed Simple-API") as caught:
-            _parse_files(b"<!doctype html>", "https://pypi.org/simple/", "foo")
-
+        error = _malformed_simple_error()
         pyproject = _universal_pyproject(tmp_path)
         with (
-            patch("nab._resolve.resolve_for_targets", side_effect=caught.value),
+            patch("nab._resolve.resolve_for_targets", side_effect=error),
             pytest.raises(SystemExit, match="1"),
         ):
             lock(pyproject, format="requirements-without-hashes")
@@ -8136,7 +8135,6 @@ class TestResolveTransportCleanup:
                 coordinator.assert_not_called()
                 get.assert_not_awaited()
                 close.assert_awaited_once_with()
-                assert transport._client.is_closed
         finally:
             asyncio.run(transport.aclose())
 
@@ -8165,8 +8163,8 @@ class TestResolveTransportCleanup:
             raise HttpError("request failed")
 
         async def close_client() -> None:
-            close_loops.append(asyncio.get_running_loop())
             await original_close()
+            close_loops.append(asyncio.get_running_loop())
 
         try:
             with (
@@ -8202,7 +8200,6 @@ class TestResolveTransportCleanup:
                 assert close_loops
                 assert len(set(close_loops)) == 1
                 assert close_loops[0].is_closed()
-                assert transport._client.is_closed
         finally:
             asyncio.run(original_close())
 

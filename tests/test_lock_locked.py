@@ -22,7 +22,6 @@ from nab import _resolve
 from nab._lock import _join_command, _join_for_cmd, _quote_for_cmd
 from nab.cli import run
 from nab_index.client import WheelFile
-from nab_markersets._compat import get_int_max_str_digits
 from nab_project.lockfile import (
     IndexPin,
     SdistArtifact,
@@ -31,6 +30,7 @@ from nab_project.lockfile import (
 )
 from nab_project.resolve import ResolveResult, TargetResult
 from nab_provider.target import ResolveTarget
+from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator
 
 from .lock_registry import Registry
@@ -347,6 +347,33 @@ def test_a_build_requirements_lock_ignores_the_project_group_names(
 
     assert f"Lockfile {out} is up to date." in capsys.readouterr().err
     mock.assert_called_once()
+
+
+def test_saved_build_lock_rechecks_only_the_build_requirements(
+    tmp_path: Path,
+) -> None:
+    member = tmp_path / "member"
+    member.mkdir()
+    member_project = member / "pyproject.toml"
+    member_project.write_text(
+        '[project]\nname = "member"\nversion = "0.1"\ndependencies = ["runtime"]\n',
+        encoding="utf-8",
+    )
+    body = (
+        '[project]\nname = "root"\nversion = "0.1"\n'
+        '[build-system]\nrequires = ["foo"]\n'
+        '[tool.nab.workspace]\nmembers = ["member"]\n'
+    )
+    pyproject = _write_pyproject(tmp_path, body)
+    out = tmp_path / "pylock.build.toml"
+    selection = ("--build-requirements", "--no-emit-workspace")
+    _write_lock(pyproject, out, _result({"foo": "1.0"}), *selection)
+
+    pyproject.write_text(body.replace('["foo"]', '["foo>=1"]'), encoding="utf-8")
+    _lock_cli(str(pyproject), "--output", str(out), "--locked", *selection)
+
+    pyproject.write_text(body.replace('["foo"]', '["foo>=2"]'), encoding="utf-8")
+    _lock_cli(str(pyproject), "--output", str(out), "--locked", *selection, status=1)
 
 
 def test_tightened_constraint_fires_without_resolving(

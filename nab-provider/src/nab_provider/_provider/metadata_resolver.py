@@ -1048,7 +1048,7 @@ def _augment_from_pyproject(
         msg = "[project].optional-dependencies must be a table"
         raise InvalidProjectRequirementError(msg)
 
-    requires_dist = list(parse_pyproject_deps(deps))
+    requires_dist = parse_requirements(deps, "[project].dependencies")
     provides_extra = extend_with_extras(requires_dist, optional)
 
     provider.stats.sdist_pyproject_fallbacks += 1
@@ -1082,17 +1082,6 @@ def extend_with_extras(
             for dep_str in require_string_list(extra_deps, source)
         )
     return provides_extra
-
-
-def parse_pyproject_deps(deps: list[str]) -> list[Requirement]:
-    """Parse a ``project.dependencies`` list, raising on a malformed entry.
-
-    Entries are already validated as strings by :func:`require_string_list`;
-    a string that is not valid PEP 508 raises
-    :class:`InvalidProjectRequirementError`, so the whole version is rejected
-    rather than resolved with the dependency dropped.
-    """
-    return parse_requirements(deps, "[project].dependencies")
 
 
 def find_sdist(

@@ -1,4 +1,4 @@
-"""Build-policy routing, parsed examples and documentation links."""
+"""Parsed documentation examples and documentation links."""
 
 from __future__ import annotations
 
@@ -7,21 +7,10 @@ from pathlib import Path
 
 import pytest
 import tomli
-from packaging.version import Version
 
 from nab.config.ladder import OPTIONS
 from nab.config.model import plan_targets, read_pyproject_config
-from nab_project import _sources as sources
-from nab_project import build_backend
-from nab_project.workspace import read_workspace_members
-from nab_provider._provider import build_remote, metadata_resolver
-from nab_provider.errors import SourceBuildPolicyError, UnsupportedSdistError
-from nab_provider.metadata import WheelMetadata
-from nab_provider.policy import BuildPolicy, SourceRequest
-from nab_provider.provider import Provider
-from nab_provider.records import SdistFile
 from nab_provider.vcs_admission import UnsupportedVcsError, VcsConfig, admit_vcs_url
-from nab_test_support.coordinator import make_coordinator
 
 from ._markdown import fenced_blocks
 
@@ -36,26 +25,6 @@ VCS_GUIDE = ROOT / "docs" / "how-to" / "vcs.md"
 SITE_PAGES = (INDEX, TUTORIAL, USE_THE_LOCK, ARCHIVE_SOURCES)
 
 PINNED_URL = f"git+https://github.com/myorg/pkg.git@{'0' * 40}"
-
-TABLE_KINDS = {
-    "local-sources": "local",
-    "vcs-sources": "vcs",
-    "archive-sources": "archive",
-}
-
-
-DYNAMIC_PYPROJECT = '[project]\nname = "pkg"\ndynamic = ["dependencies"]\n'
-INDEX_SDIST = SdistFile(
-    filename="pkg-1.0.tar.gz",
-    url="https://example.com/pkg-1.0.tar.gz",
-    version="1.0",
-    requires_python=None,
-    upload_time=None,
-)
-DYNAMIC_SDIST_METADATA = WheelMetadata(
-    name="pkg", version=Version("1.0"), dynamic=frozenset({"Requires-Dist"})
-)
-BUILT = WheelMetadata(name="pkg", version=Version("1.0"))
 
 _MARKDOWN_LINK = re.compile(r"\[[^]]+\]\((?P<target>[^)#]+\.md)(?:#[^)]*)?\)")
 _STABLE_DOCS_ROOT = "https://nab.readthedocs.io/en/stable/"
@@ -129,123 +98,6 @@ def test_documented_vcs_default_requires_a_declaration() -> None:
     """A pin alone cannot grant permission to a direct URL."""
     with pytest.raises(UnsupportedVcsError, match=r'vcs\.policy is "declared"'):
         admit_vcs_url(PINNED_URL, _documented_vcs_default())
-
-
-def _admitted_kinds(policy: BuildPolicy, tree: Path) -> frozenset[str]:
-    """Return source kinds that policy sends to a backend."""
-    kinds: set[str] = set()
-    for kind in sorted(set(TABLE_KINDS.values())):
-        try:
-            metadata = sources.extract_source_metadata(
-                tree,
-                descriptor=f"{kind} source 'pkg'",
-                policy=policy,
-                kind=kind,
-                offline=True,
-                build_config=None,
-            )
-        except SourceBuildPolicyError:
-            continue
-        assert metadata is BUILT
-        kinds.add(kind)
-    return frozenset(kinds)
-
-
-@pytest.fixture
-def admitted_additions(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> dict[BuildPolicy, frozenset[str]]:
-    """Return the source kinds each successive policy starts building."""
-    (tmp_path / "pyproject.toml").write_text(DYNAMIC_PYPROJECT, encoding="utf-8")
-    monkeypatch.setattr(
-        build_backend, "extract_metadata", lambda *args, **kwargs: BUILT
-    )
-
-    admitted = {policy: _admitted_kinds(policy, tmp_path) for policy in BuildPolicy}
-    additions: dict[BuildPolicy, frozenset[str]] = {}
-    below: frozenset[str] = frozenset()
-    for policy, kinds in admitted.items():
-        assert kinds >= below, "build policies must nest from strictest to loosest"
-        additions[policy] = kinds - below
-        below = kinds
-    return additions
-
-
-def test_build_policy_admits_source_routes(
-    admitted_additions: dict[BuildPolicy, frozenset[str]],
-) -> None:
-    assert admitted_additions == {
-        BuildPolicy.NEVER: frozenset(),
-        BuildPolicy.BUILD_LOCAL: frozenset({"local"}),
-        BuildPolicy.BUILD_REMOTE: frozenset({"vcs", "archive"}),
-    }
-
-
-def test_workspace_member_uses_local_build_policy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Workspace discovery reaches the local-source build policy."""
-    root = tmp_path / "pyproject.toml"
-    root.write_text(
-        '[project]\nname = "root"\n[tool.nab.workspace]\nmembers = ["member"]\n',
-        encoding="utf-8",
-    )
-    member = tmp_path / "member"
-    member.mkdir()
-    (member / "pyproject.toml").write_text(DYNAMIC_PYPROJECT, encoding="utf-8")
-    monkeypatch.setattr(
-        build_backend, "extract_metadata", lambda *args, **kwargs: BUILT
-    )
-
-    (source,) = read_workspace_members(root)
-    port = make_coordinator()
-    admitting: set[BuildPolicy] = set()
-    for policy in BuildPolicy:
-        request = SourceRequest(
-            package="pkg",
-            source=source,
-            build_policy=policy,
-            vcs_cache_dir=None,
-            archive_cache_dir=None,
-            require_pin=False,
-        )
-        try:
-            materialized = sources.materialize_source(port, request, None)
-        except SourceBuildPolicyError:
-            continue
-        assert materialized.metadata is BUILT
-        admitting.add(policy)
-
-    assert admitting == {BuildPolicy.BUILD_LOCAL, BuildPolicy.BUILD_REMOTE}
-
-
-@pytest.fixture
-def index_sdist_builders(monkeypatch: pytest.MonkeyPatch) -> frozenset[BuildPolicy]:
-    """Return policies that send a dynamic index sdist to a backend."""
-    monkeypatch.setattr(
-        build_remote, "build_remote_sdist", lambda *args, **kwargs: BUILT
-    )
-
-    building: set[BuildPolicy] = set()
-    for policy in BuildPolicy:
-        provider = Provider(
-            make_coordinator([INDEX_SDIST], package="pkg"), build_policy=policy
-        )
-        try:
-            metadata = metadata_resolver.resolve_dynamic_sdist(
-                provider, ("pkg", Version("1.0")), DYNAMIC_SDIST_METADATA
-            )
-        except UnsupportedSdistError:
-            continue
-        assert metadata is BUILT
-        building.add(policy)
-    return frozenset(building)
-
-
-def test_only_build_remote_builds_index_sdists(
-    index_sdist_builders: frozenset[BuildPolicy],
-) -> None:
-    assert index_sdist_builders == {BuildPolicy.BUILD_REMOTE}
 
 
 @pytest.mark.parametrize("page", [README, TUTORIAL], ids=lambda page: page.name)

@@ -20,7 +20,7 @@ __lazy_modules__ = (
     "packaging.markers",
 )
 
-from functools import wraps
+from functools import reduce, wraps
 from typing import TYPE_CHECKING, ParamSpec, TypeVar, overload
 
 from packaging.markers import Marker
@@ -101,6 +101,16 @@ class DecisionStore(_markersets.Memo):
     __slots__ = ()
 
 
+def _composition_text(marker: Marker) -> str | None:
+    """Return text that can be reparsed without changing literal operands."""
+    try:
+        text = str(marker)
+    except ValueError:
+        return None
+
+    return text if "\\" not in text and text.isprintable() else None
+
+
 def intersect_markers(
     marker: Marker | None, condition: str | Marker, /, *more: str | Marker
 ) -> Marker:
@@ -108,9 +118,34 @@ def intersect_markers(
     if not more and isinstance(condition, Marker):
         return condition if marker is None else marker & condition
 
-    parts = [str(marker)] if marker is not None else []
-    parts.extend(sorted(map(str, (condition, *more))))
-    return Marker(" and ".join(f"({part})" for part in parts))
+    conditions = (condition, *more)
+    initial = _composition_text(marker) if marker is not None else ""
+    if initial is not None:
+        parts = []
+        for operand in conditions:
+            text = (
+                _composition_text(operand) if isinstance(operand, Marker) else operand
+            )
+            if text is None:
+                break
+
+            parts.append(text)
+        else:
+            parts.sort()
+            if marker is not None:
+                parts.insert(0, initial)
+            return Marker(" and ".join(f"({part})" for part in parts))
+
+    # Combine parsed operands directly when rendering would change a literal.
+    operands = (
+        operand if isinstance(operand, Marker) else Marker(operand)
+        for operand in conditions
+    )
+    return (
+        reduce(Marker.__and__, operands)
+        if marker is None
+        else reduce(Marker.__and__, operands, marker)
+    )
 
 
 @overload
@@ -127,22 +162,32 @@ def union_markers(markers: Iterable[Marker | None]) -> Marker | None:
     An unconditional alternative makes the result unconditional. An empty
     collection has no marker to emit.
     """
-    conditions = set()
+    by_text: dict[str, Marker] = {}
+    parsed_only: list[Marker] = []
     for marker in markers:
         if marker is None:
             return None
 
-        conditions.add(marker)
+        text = _composition_text(marker)
+        if text is None:
+            parsed_only.append(marker)
+        else:
+            by_text.setdefault(text, marker)
 
-    if not conditions:
+    if not by_text:
+        if parsed_only:
+            return reduce(Marker.__or__, parsed_only)
+
         msg = "union_markers requires at least one marker"
         raise ValueError(msg)
 
-    if len(conditions) == 1:
-        return conditions.pop()
-
     # Parse once. Folding binary unions would copy an ever-growing marker list.
-    return Marker(" or ".join(f"({part})" for part in sorted(map(str, conditions))))
+    joined = (
+        next(iter(by_text.values()))
+        if len(by_text) == 1
+        else Marker(" or ".join(f"({text})" for text in sorted(by_text)))
+    )
+    return reduce(Marker.__or__, parsed_only, joined) if parsed_only else joined
 
 
 def factor_membership_marker(marker: str | Marker) -> str:

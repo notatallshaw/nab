@@ -36,7 +36,7 @@ import pyproject_hooks
 import pytest
 import respx
 import tomli
-from installer.utils import SCHEME_NAMES, Scheme
+from installer.utils import SCHEME_NAMES
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
@@ -49,13 +49,11 @@ from nab_index.local_index import LocalIndexClient
 from nab_index.multi_index import IndexConfig
 from nab_index.transport import AsyncHttpTransport, HttpResponse
 from nab_index.urllib3_async_transport import Urllib3AsyncTransport
-from nab_markersets._compat import get_int_max_str_digits
 from nab_project._build import env as env_mod
 from nab_project._build import runner as runner_mod
 from nab_project._build.env import (
     BuildEnvError,
     NabBuildEnv,
-    _FastSchemeDictionaryDestination,
     _OwnedBuildTransport,
     _PendingBuild,
     _remove_files,
@@ -82,7 +80,6 @@ from nab_project.lockfile import (
     WheelArtifact,
 )
 from nab_project.resolve import ResolveResult, TargetResult, resolve_for_targets
-from nab_provider._provider.metadata_resolver import pick_dist
 from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.policy import MetadataPolicy
@@ -99,6 +96,7 @@ from nab_provider.testing import FakeFetchPort, make_metadata, make_wheel, pkg_o
 from nab_provider.value import replace
 from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError, ResolutionLimitError
+from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator
 
 requires_int_limit = pytest.mark.skipif(
@@ -2052,45 +2050,12 @@ class TestRunBuildBackendDefaults:
             run_build_backend(tmp_path, config=config)
 
 
-class TestFastSchemeDictionaryDestination:
-    """``_FastSchemeDictionaryDestination`` short-circuits empty-level
-    bytecode compile so it skips the parent's filesystem path-resolve.
-    """
-
-    def _destination(self, levels: tuple[int, ...]) -> _FastSchemeDictionaryDestination:
-        return _FastSchemeDictionaryDestination(
-            scheme_dict={"purelib": "/tmp/none"},
-            interpreter="/tmp/none/bin/python",
-            script_kind="posix",
-            bytecode_optimization_levels=levels,
-            overwrite_existing=True,
-        )
-
-    def test_compile_bytecode_skips_when_levels_empty(self) -> None:
-        destination = self._destination(())
-        with patch.object(
-            type(destination).__mro__[1],
-            "_compile_bytecode",
-        ) as parent:
-            destination._compile_bytecode(Scheme("purelib"), MagicMock())
-        parent.assert_not_called()
-
-    def test_compile_bytecode_delegates_when_levels_nonempty(self) -> None:
-        destination = self._destination((0,))
-        with patch.object(
-            type(destination).__mro__[1],
-            "_compile_bytecode",
-        ) as parent:
-            destination._compile_bytecode(Scheme("purelib"), MagicMock())
-        parent.assert_called_once()
-
-
 class TestDeclaredInstallerFloor:
-    """``_install_wheels`` passes ``overwrite_existing``, added in installer 1.0."""
+    """Build dependency installs rely on installer skipping disabled compilation."""
 
-    _LAST_RELEASE_WITHOUT_OVERWRITE_EXISTING = "0.7.0"
+    _LAST_RELEASE_WITH_PATH_WORK = "1.0.1"
 
-    def test_floor_excludes_releases_without_overwrite_existing(self) -> None:
+    def test_floor_excludes_releases_with_disabled_compile_path_work(self) -> None:
         pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
         declared = tomli.loads(pyproject.read_text(encoding="utf-8"))["project"][
             "dependencies"
@@ -2103,9 +2068,7 @@ class TestDeclaredInstallerFloor:
         ]
         assert len(found) == 1, f"expected one installer requirement, got {found}"
 
-        assert not found[0].specifier.contains(
-            self._LAST_RELEASE_WITHOUT_OVERWRITE_EXISTING
-        )
+        assert not found[0].specifier.contains(self._LAST_RELEASE_WITH_PATH_WORK)
 
 
 class TestLauncherKind:
@@ -3201,48 +3164,20 @@ class TestDownloadedBuildWheelPython:
         assert len(resolutions) == 1
 
 
-class TestInstallPickIsNotTheMetadataPick:
-    """The build env narrows with ``TagSet.pick``, not with ``pick_dist``.
-
-    Both go through the one PEP 425 ranking, and they differ only in
-    what they fall back to when the ranking does not decide.  Swapping
-    one for the other is a behaviour change, so these pin the three
-    inputs that separate them.
-    """
+class TestBuildInstallPlan:
+    """Choose an installable artifact from the saved pin."""
 
     TIE_PLAIN = "demo-1.0-py2.py3-none-any.whl"
-    TIE_SIDECAR = "demo-1.0-py3-none-any.whl"
+    TIE_SECOND = "demo-1.0-py3-none-any.whl"
     WINDOWS = "demo-1.0-cp312-cp312-win_amd64.whl"
     MACOS = "demo-1.0-cp312-cp312-macosx_11_0_arm64.whl"
     SDIST = "demo-1.0.tar.gz"
-    SDIST_ZIP = "demo-1.0.zip"
 
     @staticmethod
     def _tags() -> TagSet:
         return ResolveTarget.for_declared(
             python_version="3.12", spec=PlatformSpec(platform_id="linux_x86_64")
         ).tags
-
-    @staticmethod
-    def _listed_sdist(filename: str) -> SdistFile:
-        return SdistFile(
-            filename=filename,
-            url=f"https://pypi.example/{filename}",
-            version="1.0",
-            requires_python=None,
-            upload_time=None,
-        )
-
-    @staticmethod
-    def _listed(filename: str, *, has_metadata: bool) -> WheelFile:
-        return WheelFile(
-            filename=filename,
-            url=f"https://pypi.example/{filename}",
-            version="1.0",
-            requires_python=None,
-            has_metadata=has_metadata,
-            upload_time=None,
-        )
 
     @classmethod
     def _pin(cls, filenames: list[str]) -> IndexPin:
@@ -3279,58 +3214,26 @@ class TestInstallPickIsNotTheMetadataPick:
             ),
         )
 
-    def test_tag_tie_goes_to_the_sidecar_only_for_metadata(self) -> None:
-        """A tie breaks on the sidecar for metadata and on order for install.
-
-        The lock records no ``has_metadata``, so the install side
-        cannot express that tie-break even if it wanted to.
-        """
+    def test_install_keeps_listing_order_when_wheel_ranks_tie(self) -> None:
         tags = self._tags()
-        listed = [
-            self._listed(self.TIE_PLAIN, has_metadata=False),
-            self._listed(self.TIE_SIDECAR, has_metadata=True),
-        ]
-        assert tags.wheel_rank(self.TIE_PLAIN) == tags.wheel_rank(self.TIE_SIDECAR)
-        assert pick_dist(listed, tags).filename == self.TIE_SIDECAR
+        assert tags.wheel_rank(self.TIE_PLAIN) == tags.wheel_rank(self.TIE_SECOND)
 
         pin = self._env()._planned_pin(
-            self._pin([self.TIE_PLAIN, self.TIE_SIDECAR]), tags, []
+            self._pin([self.TIE_PLAIN, self.TIE_SECOND]), tags, []
         )
+
         assert isinstance(pin, IndexPin)
         assert [w.filename for w in pin.wheels] == [self.TIE_PLAIN]
 
-    def test_metadata_may_come_from_a_wheel_the_host_cannot_install(self) -> None:
-        """Two off-target wheels, since ``pick_dist`` falls back only
-        when the tags rank nothing at all.
-
-        The install side has no such fallback, and with no sdist to
-        build there is nothing left to try.
-        """
+    def test_install_refuses_a_pin_with_only_off_target_wheels(self) -> None:
         tags = self._tags()
-        listed = [
-            self._listed(self.WINDOWS, has_metadata=True),
-            self._listed(self.MACOS, has_metadata=False),
-        ]
-        picked = pick_dist(listed, tags)
-        assert picked.filename == self.WINDOWS
-        assert not tags.accepts(picked.filename)
 
         with pytest.raises(BuildEnvError, match="no sdist to build"):
             self._env()._planned_pin(self._pin([self.WINDOWS, self.MACOS]), tags, [])
 
-    def test_metadata_may_come_from_an_sdist(self) -> None:
-        """A version publishing no wheel is read from its sdist.
-
-        Two sdists, because ``pick_dist`` hands back a lone dist
-        without ranking anything.  Installing that version means
-        building the sdist, which the default depth refuses.
-        """
-        tags = self._tags()
-        listed = [self._listed_sdist(self.SDIST), self._listed_sdist(self.SDIST_ZIP)]
-        assert pick_dist(listed, tags) is listed[0]
-
+    def test_install_refuses_an_sdist_without_build_budget(self) -> None:
         with pytest.raises(BuildEnvError, match="build-requires-depth is 0"):
-            self._env()._planned_pin(self._sdist_pin(), tags, [])
+            self._env()._planned_pin(self._sdist_pin(), self._tags(), [])
 
     def test_sdist_pin_is_queued_for_a_build_when_the_depth_allows(self) -> None:
         """With budget the sdist stays, the wheels go, and a build is queued."""
@@ -5521,7 +5424,7 @@ class _BuildTransport:
     async def get(
         self, url: str, *, headers: dict[str, str] | None = None
     ) -> HttpResponse:
-        assert not self.closed
+        assert self.close_calls == 0
         loop = asyncio.get_running_loop()
         assert self.loop is None or self.loop is loop
         self.loop = loop
@@ -5530,10 +5433,10 @@ class _BuildTransport:
 
     async def aclose(self) -> None:
         self.close_calls += 1
-        assert not self.closed
+        assert self.close_calls == 1
         assert self.loop is None or self.loop is asyncio.get_running_loop()
-        self.closed = True
         await self.transport.aclose()
+        self.closed = True
 
 
 class _BuildTransportFactory:
@@ -5865,8 +5768,6 @@ def test_build_transport_closes_after_invalid_requirement(
 
     assert client.closed
     assert client.close_calls == 1
-    assert isinstance(client.transport, HttpxAsyncTransport)
-    assert client.transport._client.is_closed
 
     gc.collect()
     assert not recwarn

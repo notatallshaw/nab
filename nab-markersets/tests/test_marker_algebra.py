@@ -16,9 +16,7 @@ import weakref
 from collections.abc import Iterable
 
 import pytest
-from packaging._parser import Op, Value, Variable, parse_marker
-from packaging._tokenizer import ParserSyntaxError
-from packaging.markers import InvalidMarker, Marker, UndefinedEnvironmentName, _eval_op
+from packaging.markers import InvalidMarker, Marker, UndefinedEnvironmentName
 from packaging.version import Version
 
 from nab_markersets import errors, markersets
@@ -1875,27 +1873,6 @@ def test_serialise_absorbs_constant_false_atom() -> None:
     assert marker.equivalent(ms('os_name != "posix"'))
 
 
-# ------------------------------------------------ the private packaging reach
-
-
-def test_the_private_packaging_names_the_engine_reaches() -> None:
-    # None of the six the manifest lists has a public replacement, so packaging
-    # may rename one or reshape the parse tree in any release. That breaks every
-    # import of nab_markersets, and this is where it shows.
-    parsed = parse_marker('sys_platform == "linux"')
-    lhs, op, rhs = parsed[0]
-    assert isinstance(lhs, Variable)
-    assert isinstance(rhs, Value)
-    assert (lhs.value, op.value, rhs.value) == ("sys_platform", "==", "linux")
-
-    with pytest.raises(ParserSyntaxError):
-        parse_marker("sys_platform ==")
-
-    # Called exactly as the engine calls it, keyword and all.
-    assert _eval_op("linux", Op("=="), "linux", key="sys_platform") is True
-    assert _eval_op("linux", Op("=="), "win32", key="sys_platform") is False
-
-
 def test_marker_composition_preserves_install_conditions() -> None:
     linux = Marker('sys_platform == "linux"')
     windows = Marker('sys_platform == "win32"')
@@ -1907,6 +1884,7 @@ def test_marker_composition_preserves_install_conditions() -> None:
     assert union_markers([linux, None]) is None
     assert intersect_markers(None, linux) is linux
     linux_newer = intersect_markers(None, str(linux), str(newer))
+    with_initial = intersect_markers(linux, str(newer))
     with pytest.raises(ValueError, match="at least one marker"):
         union_markers([])
 
@@ -1916,6 +1894,41 @@ def test_marker_composition_preserves_install_conditions() -> None:
             assert linux_newer.evaluate(env) == (
                 platform == "linux" and python == "3.12"
             )
+            assert with_initial.evaluate(env) == linux_newer.evaluate(env)
             assert selected.evaluate(env) == (
                 platform in ("linux", "win32") and python == "3.12"
             )
+
+
+@pytest.mark.parametrize(
+    ("source", "platform"),
+    [
+        (r'sys_platform == "x\x5cn"', "x\\n"),
+        (r'sys_platform == "x\x0a"', "x\n"),
+        (r'sys_platform == "x\x22\x27"', "x\"'"),
+    ],
+)
+def test_marker_composition_preserves_escaped_literals(
+    source: str, platform: str
+) -> None:
+    escaped = Marker(source)
+    other = Marker('sys_platform == "other"')
+    python = 'python_version >= "3.12"'
+
+    joined = union_markers([escaped, other])
+    limited = intersect_markers(escaped, python, Marker('os_name == "posix"'))
+    limited_without_initial = intersect_markers(None, escaped, python)
+    assert union_markers([escaped]) is escaped
+    assert union_markers([escaped, None]) is None
+
+    for value in (platform, "other", "neither"):
+        for version in ("3.11", "3.12"):
+            environment = {
+                "sys_platform": value,
+                "python_version": version,
+                "os_name": "posix",
+            }
+            assert joined.evaluate(environment) == (value in {platform, "other"})
+            matches = value == platform and version == "3.12"
+            assert limited.evaluate(environment) == matches
+            assert limited_without_initial.evaluate(environment) == matches

@@ -26,8 +26,9 @@ from packaging.version import Version
 
 from nab_resolver.errors import ResolutionLimitError
 from nab_resolver.resolver import Resolver
+from nab_test_support.conflicts import resolve_or_prove_conflict
 
-from ..packaging_provider import PackagingProvider, resolve_or_prove_conflict
+from ..packaging_provider import PackagingProvider
 from .strategies import (
     BRUTE_FORCE_SETTINGS,
     MAX_BRUTE_FORCE_COMBINATIONS,

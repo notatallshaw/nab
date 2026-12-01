@@ -1,9 +1,8 @@
 """Marker algebra engine behind :class:`~nab_markersets.markersets.MarkerSet`.
 
-A marker parses into a normalised op-tree over typed atoms, and a value atom's
-denotation is packaging's own ``_eval_op``, so a marker means here what it means
-there. A decision partitions each axis the tree names into cells on which every
-atom is constant and evaluates the tree over their bounded product.
+A marker parses into a normalised op-tree over typed atoms. A decision
+partitions each axis the tree names into cells on which every atom is constant
+and evaluates the tree over their bounded product.
 """
 
 from __future__ import annotations
@@ -25,14 +24,11 @@ from itertools import islice, pairwise, product
 from math import prod
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, cast
 
-from packaging._parser import Op, Value, Variable, parse_marker
-from packaging._tokenizer import ParserSyntaxError
+from packaging._parser import Value, Variable
 from packaging.markers import (
-    InvalidMarker,
     Marker,
     UndefinedComparison,
     UndefinedEnvironmentName,
-    _eval_op,  # Reuse packaging's marker evaluation semantics.
 )
 from packaging.specifiers import InvalidSpecifier, Specifier
 from packaging.utils import canonicalize_name
@@ -40,6 +36,7 @@ from packaging.version import InvalidVersion, Version
 
 from ._compat import get_int_max_str_digits
 from .errors import IntractableMarkerSet, UnserializableMarkerSet
+from .marker_syntax import NATIVE_MARKER_STR, marker_terms
 from .python_versions import supports_python_version, validate_python_environment
 
 if TYPE_CHECKING:
@@ -54,7 +51,7 @@ if TYPE_CHECKING:
     from collections.abc import Set as AbstractSet
     from typing import TypeAlias
 
-    from packaging._parser import MarkerAtom, MarkerList
+    from packaging._parser import MarkerAtom, MarkerList, Op
 
     MarkerValue: TypeAlias = "str | AbstractSet[str]"
     MarkerEnvironment: TypeAlias = "Mapping[str, MarkerValue]"
@@ -158,7 +155,28 @@ def _is_pure_version(variable: str) -> bool:
 @lru_cache(maxsize=8192)
 def _apply_memoised(lhs: str, op: str, rhs: str, key: str, _limit: int) -> bool:
     """Bounded memo behind :func:`_apply`; ``_limit`` only widens the cache key."""
-    return _eval_op(lhs, Op(op), rhs, key=key)
+    if op in _MEMBERSHIP:
+        return (lhs in rhs) == (op == "in")
+
+    if key and _is_version_dispatch(key):
+        try:
+            spec = Specifier(f"{op}{rhs}")
+        except InvalidSpecifier:
+            # Version-valued fields can fall back to string comparison.
+            pass
+        else:
+            return spec.contains(lhs, prereleases=True)
+
+    # Inclusive string comparisons accept only equality.
+    if op in ("==", "<=", ">="):
+        return lhs == rhs
+    if op == "!=":
+        return lhs != rhs
+    if op in ("<", ">"):
+        return False
+
+    msg = f"Undefined {op!r} on {lhs!r} and {rhs!r}."
+    raise UndefinedComparison(msg)
 
 
 def _apply(lhs: str, op: str, rhs: str, key: str) -> bool:
@@ -515,6 +533,9 @@ def make_not(node: Formula) -> Formula:
 def _parse_ast(source: object) -> Sequence[MarkerNode] | None:
     """Parse a marker with packaging; None for an empty marker."""
     if type(source) is Marker:
+        if Marker.__str__ is NATIVE_MARKER_STR:
+            return marker_terms(source)
+
         source = str(source)
     elif not isinstance(source, str):
         kind = type(source)
@@ -525,11 +546,8 @@ def _parse_ast(source: object) -> Sequence[MarkerNode] | None:
         raise TypeError(msg)
     if not source.strip():
         return None
-    try:
-        return parse_marker(source)
-    except ParserSyntaxError as exc:
-        # Match packaging: a malformed marker raises InvalidMarker.
-        raise InvalidMarker(str(exc)) from exc
+
+    return marker_terms(Marker(source))
 
 
 def parse(source: str | Marker) -> Formula:

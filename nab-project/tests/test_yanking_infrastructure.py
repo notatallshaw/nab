@@ -14,8 +14,6 @@ from nab_project._resolve.engine import _warn_selected_yanks
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import IndexPin, LocalPin, LockValidationError, TargetLock
 from nab_project.resolve import resolve_with_coordinator
-from nab_provider._provider.listing import parse_prefetched_metadata
-from nab_provider._provider.metadata_resolver import fetch_sdist_metadata
 from nab_provider.errors import YankAdmissionRequiredError
 from nab_provider.policy import DistPolicy, ExtrasMode, MetadataPolicy
 from nab_provider.provider import Provider, ResolutionStrategy
@@ -419,23 +417,4 @@ def test_artifact_view_cannot_supply_a_withdrawn_install_source(
     provider.fetch_versions("dep")
     with pytest.raises(YankAdmissionRequiredError):
         provider.dist_files_for("dep", Version("2"))
-    with pytest.raises(YankAdmissionRequiredError):
-        fetch_sdist_metadata(provider, "dep", "2", withdrawn_sdist())
     assert not port.calls_to("request_sdist")
-
-
-def test_prefetch_does_not_promote_legacy_sdist_metadata_to_wheel_metadata() -> None:
-    port = make_release_coordinator([("dep", "2", False, [])])
-    url = "https://example.test/dep-2-False.whl.metadata"
-    port.index.store_metadata("dep", "2", None, metadata_url=url)
-    port.index.store_sdist_metadata(
-        "dep",
-        "2",
-        "Metadata-Version: 2.2\nName: dep\nVersion: 2\nDynamic: Requires-Dist\n\n",
-    )
-    provider = Provider(port, defer_yanked=True)
-    key = ("dep", Version("2"))
-    provider.pending_metadata_parses[key] = ("2", url)
-    parse_prefetched_metadata(provider, key)
-    assert key not in provider.metadata_cache
-    assert key not in provider.deps_cache

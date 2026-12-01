@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import bisect
 from functools import reduce
+from itertools import pairwise
 
 import pytest
 from hypothesis import given
@@ -94,12 +95,25 @@ def test_union_of_adjacent_gaps_coalesces(
     universe, indexes = pair
     gaps = [_gap(universe, universe[index]) for index in indexes]
     union = reduce(lambda left, right: left | right, gaps)
-    runs = sum(
-        1
-        for position, index in enumerate(indexes)
-        if position == 0 or index != indexes[position - 1] + 1
-    )
-    assert len(union._bounds) == runs
+
+    # An unselected release separates two runs of selected releases.
+    breaks = [
+        position
+        for position, (left, right) in enumerate(pairwise(indexes), start=1)
+        if right != left + 1
+    ]
+    expected_runs = []
+    for start, stop in pairwise([0, *breaks, len(indexes)]):
+        first, last = indexes[start], indexes[stop - 1]
+        lower = universe[first - 1] if first else None
+        upper = universe[last + 1] if last + 1 < len(universe) else None
+        expected_runs.append(
+            VersionRange.from_bounds(
+                lower, upper, include_lower=False, include_upper=False
+            )
+        )
+
+    assert union == reduce(lambda left, right: left | right, expected_runs)
 
 
 @PROPERTY_SETTINGS

@@ -582,12 +582,9 @@ class TestDecisionLookAhead:
         assert len(clauses) == 1
         candidate, blocker = clauses[0].terms
         assert candidate.package == "foo"
-        assert isinstance(candidate.constraint, VersionRange)
-        assert len(candidate.constraint._bounds) == 1
-        assert V("1.0") in candidate.constraint
-        assert V("2.0") in candidate.constraint
-        assert V("3.0") in candidate.constraint
-        assert V("0.5") not in candidate.constraint
+        assert candidate.constraint == VersionRange.from_bounds(
+            "0.5", include_lower=False
+        )
         assert blocker.package == "bar"
         assert V("3.0") in blocker.constraint
         assert V("4.0") in blocker.constraint
@@ -617,12 +614,11 @@ class TestDecisionLookAhead:
         assert len(clauses) == 1
         candidate = clauses[0].terms[0]
         assert candidate.package == "foo"
-        assert isinstance(candidate.constraint, VersionRange)
-        assert len(candidate.constraint._bounds) == 2
-        assert V("1.0") in candidate.constraint
-        assert V("3.0") in candidate.constraint
-        assert V("2.0") not in candidate.constraint
-        assert V("0.5") not in candidate.constraint
+        below = VersionRange.from_bounds(
+            "0.5", "2.0", include_lower=False, include_upper=False
+        )
+        above = VersionRange.from_bounds("2.0", include_lower=False)
+        assert candidate.constraint == below | above
 
     def test_flush_widens_range_block_candidates_only(self) -> None:
         """Range-keyed flush widens the candidate union; the blocker term
@@ -639,11 +635,9 @@ class TestDecisionLookAhead:
         clauses = provider.consume_pending_clauses()
         assert len(clauses) == 1
         candidate, blocker = clauses[0].terms
-        assert isinstance(candidate.constraint, VersionRange)
-        assert len(candidate.constraint._bounds) == 1
-        assert V("2.0") in candidate.constraint
-        assert V("3.0") in candidate.constraint
-        assert V("1.0") not in candidate.constraint
+        assert candidate.constraint == VersionRange.from_bounds(
+            "1.0", include_lower=False
+        )
         assert blocker.constraint is blocker_range
 
     def test_flush_keeps_singletons_when_widening_unavailable(self) -> None:
@@ -712,17 +706,13 @@ class TestDecisionLookAhead:
         assert provider.choose_version("foo", SpecifierSet(">=1.0").to_range()) is None
         clauses = provider.consume_pending_clauses()
         blocker = clauses[0].terms[1]
-        assert isinstance(blocker.constraint, VersionRange)
-        assert len(blocker.constraint._bounds) == 1
-        assert V("2.0") in blocker.constraint
-        assert V("4.0") in blocker.constraint
-        assert V("0.1") not in blocker.constraint
-        assert V("9.0") not in blocker.constraint
+        assert blocker.constraint == VersionRange.from_bounds(
+            "1.0.dev0", "9.0", include_upper=False
+        )
 
     def test_blocker_membership_opens_no_admission_surface(self) -> None:
         """The complement inherits no arbitrary-string admission and drops the
         recorded ranges' pre-release opt-in region."""
-        assert SpecifierSet(">=9.0rc1").to_range()._pre_region != ()
         coordinator = make_coordinator(
             listings={
                 "foo": [make_wheel(v) for v in ("11.0", "10.0")],
@@ -739,11 +729,9 @@ class TestDecisionLookAhead:
         assert provider.choose_version("foo", SpecifierSet(">=1.0").to_range()) is None
         clauses = provider.consume_pending_clauses()
         blocker = clauses[0].terms[1]
-        assert isinstance(blocker.constraint, VersionRange)
-        assert V("2.0") in blocker.constraint
-        assert blocker.constraint._pre_region == ()
-        assert blocker.constraint._admit_arbitrary is False
-        assert "wat" not in blocker.constraint
+        assert blocker.constraint == VersionRange.from_bounds(
+            upper="9.0rc1", include_upper=False
+        )
 
     def test_blocker_keeps_the_gap_without_recorded_dep_ranges(self) -> None:
         """A producer that queues versions without dependency ranges (the

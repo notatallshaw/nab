@@ -26,7 +26,7 @@ from packaging.utils import (
 )
 
 from nab_index.client import _parse_sdist_filename, _parse_wheel_filename
-from nab_markersets._compat import get_int_max_str_digits
+from nab_test_support import get_int_max_str_digits
 
 from .settings import DEEP_SETTINGS
 

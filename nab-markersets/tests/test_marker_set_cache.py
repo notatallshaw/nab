@@ -16,7 +16,7 @@ from packaging.markers import (
 )
 
 from nab_markersets import conversions as conversion_module
-from nab_markersets.conversions import MarkerSetCache
+from nab_markersets.conversions import MarkerSetCache, PreparedMarkerSets
 from nab_markersets.errors import IntractableMarkerSet
 from nab_markersets.markersets import MarkerSet
 
@@ -132,14 +132,36 @@ def test_custom_native_rendering_stays_on_the_original_path(
     assert rendered == [marker, marker]
 
 
-def test_native_escaped_rendering_keeps_the_reparsed_value(
+def test_backslash_literal_is_converted_without_caching(
     conversions: list[str | Marker],
 ) -> None:
     evaluator = MarkerSetCache()
     marker = Marker('os_name == "\\\\x41"')
-    assert evaluator.from_marker(marker).evaluate({"os_name": "A"})
-    assert not evaluator.from_marker(marker).evaluate({"os_name": "\\x41"})
+
+    assert evaluator.from_marker(marker).evaluate({"os_name": "\\x41"})
+    assert not evaluator.from_marker(marker).evaluate({"os_name": "A"})
     assert len(conversions) == 2
+
+
+@pytest.mark.parametrize(
+    ("source", "value"),
+    [
+        (r"os_name == 'a\\nb'", r"a\nb"),
+        (r"os_name == 'a\nb'", "a\nb"),
+        (r"os_name == 'a\x22\x27b'", "a\"'b"),
+    ],
+    ids=["backslash", "newline", "both-quotes"],
+)
+def test_converters_preserve_parsed_literals(source: str, value: str) -> None:
+    marker = Marker(source)
+    environment = {"os_name": value}
+    prepared = PreparedMarkerSets()
+
+    assert marker.evaluate_prepared(environment)
+    assert MarkerSet.from_marker(marker).evaluate(environment)
+    assert MarkerSetCache().from_marker(marker).evaluate(environment)
+    assert prepared.prepare(marker).evaluate(environment)
+    assert prepared.convert(marker).evaluate(environment)
 
 
 def test_recursion_limit_changes_start_a_new_conversion_context(

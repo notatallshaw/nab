@@ -68,8 +68,6 @@ from nab_project.resolve import (
     build_lock_input,
     resolve_with_coordinator,
 )
-from nab_provider._provider import listing as listing_mod
-from nab_provider._provider import metadata_resolver
 from nab_provider.errors import ConfigError
 from nab_provider.marker_holds import DependencyMarkerEvaluator, dependency_marker_holds
 from nab_provider.metadata import WheelMetadata
@@ -83,7 +81,7 @@ from nab_provider.provider import (
     ListingFilterCache,
     LocalSource,
     MissingExtraError,
-    Provider,
+    ProviderStats,
     ResolutionStrategy,
     UnsupportedSdistError,
     UnsupportedVcsError,
@@ -100,8 +98,10 @@ from nab_resolver.errors import ResolutionError, ResolutionLimitError
 from nab_resolver.resolver import Resolver
 from nab_test_support.coordinator import make_coordinator
 
+from .vcs_fixtures import cached_git_checkout
+
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping
     from collections.abc import Set as AbstractSet
 
     from nab_index.vcs import VcsClone, VcsRequest
@@ -1203,9 +1203,7 @@ class TestMatrixMetadataReadGranularity:
 
         assert len(coordinator.calls_to("request_sdist")) == 1
 
-    def test_a_wheel_text_is_parsed_once_across_pythons(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_wheel_text_is_parsed_once_across_pythons(self) -> None:
         """Parse each platform's wheel text once across Python targets."""
         linux = self._wheel("py3-none-manylinux_2_17_x86_64")
         windows = self._wheel("py3-none-win_amd64")
@@ -1223,15 +1221,6 @@ class TestMatrixMetadataReadGranularity:
             },
         )
 
-        parsed: list[str] = []
-        real_parse = metadata_resolver.parse_metadata
-
-        def counting_parse(text: str) -> WheelMetadata:
-            parsed.append(text)
-            return real_parse(text)
-
-        monkeypatch.setattr(metadata_resolver, "parse_metadata", counting_parse)
-
         targets = Matrix(
             python=">=3.11,<3.13",
             platforms=(PlatformSpec("linux_x86_64"), PlatformSpec("windows_amd64")),
@@ -1243,11 +1232,17 @@ class TestMatrixMetadataReadGranularity:
             "py312-windows_amd64",
         ]
 
-        result = resolve_with_coordinator(
-            coordinator, targets, _reqs("pkg"), inputs=_no_build()
-        )
+        with patch.object(
+            coordinator.index,
+            "store_parsed_metadata",
+            wraps=coordinator.index.store_parsed_metadata,
+        ) as store_parse:
+            result = resolve_with_coordinator(
+                coordinator, targets, _reqs("pkg"), inputs=_no_build()
+            )
 
         assert result.success
+        parsed = [call.args[3] for call in store_parse.call_args_list]
         assert len(parsed) == len(set(parsed)) == 2
 
 
@@ -1945,10 +1940,9 @@ class TestVcsConfigPlumbing:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A clone written before source-cache isolation cannot affect a resolve."""
-        repo_key = "repo-key"
-        legacy = tmp_path / "vcs" / "vcs" / repo_key / _FORTY_SHA
-        (legacy / ".git").mkdir(parents=True)
-        (legacy / ".git" / "nab-complete").touch()
+        old_bucket = tmp_path / "vcs"
+        request = vcs_mod.VcsRequest.parse(self._source().url)
+        legacy = cached_git_checkout(old_bucket, request.repo_url, _FORTY_SHA)
         legacy_pyproject = legacy / "pyproject.toml"
         legacy_pyproject.write_text(
             '[project]\nname = "pkg"\nversion = "99.0"\n', encoding="utf-8"
@@ -1967,7 +1961,6 @@ class TestVcsConfigPlumbing:
                 )
             return subprocess.CompletedProcess(cmd, 0)
 
-        monkeypatch.setattr(vcs_mod, "_repo_key", lambda _url: repo_key)
         monkeypatch.setattr(subprocess, "run", fake_run)
 
         result = resolve_with_coordinator(
@@ -1978,11 +1971,10 @@ class TestVcsConfigPlumbing:
             cache_dir=tmp_path,
         )
 
-        current = tmp_path / VCS_BUCKET / "vcs" / repo_key / _FORTY_SHA
+        current = tmp_path / VCS_BUCKET / legacy.relative_to(old_bucket)
         assert result.success
         assert result.target_results[0].pins == {"pkg": Version("1.0")}
         assert git_commands == ["init", "fetch", "checkout"]
-        assert (current / ".git" / "nab-complete").is_file()
         assert 'version = "1.0"' in (current / "pyproject.toml").read_text(
             encoding="utf-8"
         )
@@ -3113,27 +3105,38 @@ class TestSharedListingFilter:
 
     def _count_base_filters(self) -> tuple[list[str], object]:
         calls: list[str] = []
-        real = listing_mod._filter_base
+        filtered = ListingFilterCache.filtered
 
         def counting(
-            provider: Provider,
-            normalized: str,
-            files: Sequence[DistFile],
-            cache: ListingFilterCache | None,
+            cache: ListingFilterCache,
+            package: str,
+            python: str | None,
+            stats: ProviderStats,
+            compute: Callable[[], list[tuple[Version, DistFile]]],
         ) -> list[tuple[Version, DistFile]]:
-            calls.append(f"{normalized}@{provider.python_version}")
-            return real(provider, normalized, files, cache)
+            def on_miss() -> list[tuple[Version, DistFile]]:
+                calls.append(f"{package}@{python}")
+                return compute()
+
+            return filtered(cache, package, python, stats, on_miss)
 
         return calls, counting
 
-    def _record_parse_passes(self) -> tuple[list[bool], object]:
-        """Return recorded ``target_drops`` values and their patch."""
-        passes: list[bool] = []
-        real = listing_mod._prepare_listing
+    def _count_preparations(self) -> tuple[list[str], object]:
+        passes: list[str] = []
+        prepared = ListingFilterCache.prepared
 
-        def recording(*args: Any, **kwargs: Any) -> Any:
-            passes.append(bool(kwargs["target_drops"]))
-            return real(*args, **kwargs)
+        def recording(
+            cache: ListingFilterCache,
+            package: str,
+            stats: ProviderStats,
+            compute: Callable[[], Any],
+        ) -> Any:
+            def on_miss() -> Any:
+                passes.append(package)
+                return compute()
+
+            return prepared(cache, package, stats, on_miss)
 
         return passes, recording
 
@@ -3142,7 +3145,7 @@ class TestSharedListingFilter:
         wheels = [self._wheel("1.0"), self._wheel("2.0")]
         calls, counting = self._count_base_filters()
 
-        with patch.object(listing_mod, "_filter_base", counting):
+        with patch.object(ListingFilterCache, "filtered", counting):
             result = resolve_with_coordinator(
                 self._coordinator(wheels),
                 self._targets("==3.11"),
@@ -3203,7 +3206,7 @@ class TestSharedListingFilter:
         ]
         calls, counting = self._count_base_filters()
 
-        with patch.object(listing_mod, "_filter_base", counting):
+        with patch.object(ListingFilterCache, "filtered", counting):
             result = resolve_with_coordinator(
                 self._coordinator(wheels),
                 self._targets("==3.11"),
@@ -3226,7 +3229,7 @@ class TestSharedListingFilter:
         wheels = [self._wheel("1.0"), self._wheel("2.0", requires_python=">=3.12")]
         calls, counting = self._count_base_filters()
 
-        with patch.object(listing_mod, "_filter_base", counting):
+        with patch.object(ListingFilterCache, "filtered", counting):
             result = resolve_with_coordinator(
                 self._coordinator(wheels),
                 self._targets(">=3.11,<3.13"),
@@ -3248,11 +3251,11 @@ class TestSharedListingFilter:
         """The Pythons filter separately over one shared parse-and-policy pass."""
         wheels = [self._wheel("1.0"), self._wheel("2.0", requires_python=">=3.12")]
         calls, counting = self._count_base_filters()
-        passes, recording = self._record_parse_passes()
+        passes, recording = self._count_preparations()
 
         with (
-            patch.object(listing_mod, "_filter_base", counting),
-            patch.object(listing_mod, "_prepare_listing", recording),
+            patch.object(ListingFilterCache, "filtered", counting),
+            patch.object(ListingFilterCache, "prepared", recording),
         ):
             result = resolve_with_coordinator(
                 self._coordinator(wheels),
@@ -3264,17 +3267,17 @@ class TestSharedListingFilter:
 
         assert result.success
         assert sorted(calls) == ["pkg@3.11.0", "pkg@3.12.0"]
-        assert passes == [False]
+        assert passes == ["pkg"]
 
     def test_two_micros_of_one_minor_are_two_pythons(self) -> None:
         """Sharing follows the release the memo keys on, not the PEP 508 minor."""
         wheels = [self._wheel("1.0"), self._wheel("2.0")]
         calls, counting = self._count_base_filters()
-        passes, recording = self._record_parse_passes()
+        passes, recording = self._count_preparations()
 
         with (
-            patch.object(listing_mod, "_filter_base", counting),
-            patch.object(listing_mod, "_prepare_listing", recording),
+            patch.object(ListingFilterCache, "filtered", counting),
+            patch.object(ListingFilterCache, "prepared", recording),
         ):
             result = resolve_with_coordinator(
                 self._coordinator(wheels),
@@ -3296,7 +3299,7 @@ class TestSharedListingFilter:
 
         assert result.success
         assert sorted(calls) == ["pkg@3.11.2", "pkg@3.11.5"]
-        assert passes == [False]
+        assert passes == ["pkg"]
 
     def test_reused_filter_still_counts_distributions_per_target(self) -> None:
         """Every target reports the files it saw, memo hit or not."""

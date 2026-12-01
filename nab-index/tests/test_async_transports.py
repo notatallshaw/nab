@@ -60,7 +60,7 @@ from nab_index.urllib3_async_transport import (
     _SSLContext,
     _Urllib3Response,
 )
-from nab_markersets._compat import get_int_max_str_digits
+from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
@@ -629,6 +629,18 @@ class TestAcceptsGzip:
 
 
 class TestHttpxAsyncTransport:
+    def test_close_releases_the_httpx_client(self) -> None:
+        client = httpx.AsyncClient()
+        with patch.object(httpx, "AsyncClient", return_value=client):
+            transport = HttpxAsyncTransport()
+
+        try:
+            asyncio.run(transport.aclose())
+            assert client.is_closed
+        finally:
+            if not client.is_closed:
+                asyncio.run(client.aclose())
+
     @respx.mock
     def test_get_returns_response_adapter(self) -> None:
         respx.get("https://example.com/").mock(

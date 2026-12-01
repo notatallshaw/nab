@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import CoroutineType
 from typing import Any, NoReturn
+from unittest.mock import patch
 
 import httpx
 import httpx2
@@ -912,17 +913,19 @@ class TestFetchCoordinator:
             transport, index_routes=[IndexRoute(name="foo", index="missing")]
         )
 
-        coord.start()
-        assert coord._thread is not None
-        coord._thread.join(timeout=5)
-        assert coord._crashed
+        with patch.object(transport, "aclose", wraps=transport.aclose) as close:
+            coord.start()
+            assert coord._thread is not None
+            coord._thread.join(timeout=5)
+            assert coord._crashed
 
-        coord.shutdown()
+            coord.shutdown()
+
         assert coord._thread is None
         assert not coord._started
         assert coord._loop is None
         assert coord._async_q is None
-        assert transport._client.is_closed
+        close.assert_awaited_once()
 
     def test_startup_crash_surfaces_from_with_block(self) -> None:
         """The with form raises the crash error, not a teardown error."""
@@ -2525,25 +2528,6 @@ class TestMultiIndexCoordinator:
             assert coord.index.is_unreachable_only_listing("foo")
             assert not coord.index.is_unreadable_only_listing("foo")
 
-    def test_local_index(self, tmp_path: Path) -> None:
-        """A file:// index uses LocalIndexClient."""
-        wheelhouse = tmp_path / "wheelhouse"
-        wheelhouse.mkdir()
-        (wheelhouse / "foo-1.0-py3-none-any.whl").write_bytes(b"")
-        coord = FetchCoordinator(
-            transport=HttpxAsyncTransport(),
-            indexes=[
-                IndexConfig("pypi", "https://pypi.org/simple/"),
-                IndexConfig("local", wheelhouse.as_uri()),
-            ],
-        )
-        try:
-            client = coord._build_client()
-            assert isinstance(client, MultiIndexClient)
-            assert isinstance(client._clients["local"], LocalIndexClient)
-        finally:
-            coord.shutdown()
-
     def test_local_index_without_authority(self, tmp_path: Path) -> None:
         """A file:/path index URL without an authority is still a local index."""
         wheelhouse = tmp_path / "wheelhouse"
@@ -2614,56 +2598,90 @@ class TestMultiIndexCoordinator:
         finally:
             coord.shutdown()
 
-    def test_pin_reaches_the_client_and_its_cache(self, tmp_path: Path) -> None:
-        coord = FetchCoordinator(
-            transport=HttpxAsyncTransport(),
-            cache_dir=tmp_path,
-            indexes=[
-                IndexConfig(
-                    "custom",
-                    "https://custom.example/",
-                    serialization=SimpleSerialization.JSON,
-                )
-            ],
-        )
-        try:
-            client = coord._build_client()
-            assert isinstance(client, CachedAsyncSimpleClient)
-            assert client._serialization is SimpleSerialization.JSON
-            backend = client._cache
-            assert isinstance(backend, OnDiskCache)
-            assert backend._simple_dir.name.endswith("-json")
-        finally:
-            coord.shutdown()
+    @staticmethod
+    def _single_wheel_page(package: str, version: str) -> bytes:
+        filename = f"{package}-{version}-py3-none-any.whl"
+        return json.dumps(
+            {
+                "meta": {"api-version": "1.0"},
+                "name": package,
+                "files": [
+                    {"filename": filename, "url": f"https://files.example/{filename}"}
+                ],
+            }
+        ).encode()
 
-    def test_each_index_keeps_its_own_pin(self, tmp_path: Path) -> None:
-        coord = FetchCoordinator(
-            transport=HttpxAsyncTransport(),
+    @staticmethod
+    def _versions_from_index(coord: FetchCoordinator, package: str) -> list[str]:
+        assert coord.request_listing(package).wait(timeout=5)
+        assert coord.index.get_listing_error(package) is None
+        files = coord.index.get_listing(package)
+        assert files is not None
+        return [file.version for file in files]
+
+    @pytest.mark.parametrize("mixed_indexes", [False, True])
+    @respx.mock
+    def test_pins_reach_listing_requests_and_caches(
+        self, tmp_path: Path, *, mixed_indexes: bool
+    ) -> None:
+        json_type = "application/vnd.pypi.simple.v1+json"
+        html_type = "application/vnd.pypi.simple.v1+html"
+        pages = [
+            (
+                IndexConfig(
+                    "json",
+                    "https://json.example/simple/",
+                    serialization=SimpleSerialization.JSON,
+                ),
+                "foo",
+                self._single_wheel_page("foo", "1.0"),
+                json_type,
+                json_type,
+            ),
+        ]
+        if mixed_indexes:
+            pages.append(
+                (
+                    IndexConfig(
+                        "html",
+                        "https://html.example/simple/",
+                        serialization=SimpleSerialization.HTML,
+                    ),
+                    "bar",
+                    b'<a href="https://files.example/bar-1.0-py3-none-any.whl">bar-1.0</a>',
+                    html_type,
+                    f"{html_type}, text/html;q=0.01",
+                )
+            )
+
+        for index, package, body, content_type, accept in pages:
+            respx.get(index.url + package + "/", headers={"Accept": accept}).respond(
+                200,
+                content=body,
+                headers={"Content-Type": content_type, "Cache-Control": "max-age=3600"},
+            )
+
+        with _coord(
             cache_dir=tmp_path,
-            indexes=[
-                IndexConfig(
-                    "a", "https://a.example/", serialization=SimpleSerialization.JSON
-                ),
-                IndexConfig(
-                    "b", "https://b.example/", serialization=SimpleSerialization.HTML
-                ),
-            ],
-        )
-        try:
-            client = coord._build_client()
-            assert isinstance(client, MultiIndexClient)
-            first, second = client._clients["a"], client._clients["b"]
-            assert isinstance(first, CachedAsyncSimpleClient)
-            assert isinstance(second, CachedAsyncSimpleClient)
-            assert first._serialization is SimpleSerialization.JSON
-            assert second._serialization is SimpleSerialization.HTML
-            first_cache, second_cache = first._cache, second._cache
-            assert isinstance(first_cache, OnDiskCache)
-            assert isinstance(second_cache, OnDiskCache)
-            assert first_cache._simple_dir.name.endswith("-json")
-            assert second_cache._simple_dir.name.endswith("-html")
-        finally:
-            coord.shutdown()
+            indexes=[index for index, *_ in pages],
+            index_routes=[
+                IndexRoute(package, index.name) for index, package, *_ in pages
+            ]
+            if mixed_indexes
+            else [],
+        ) as coord:
+            for _index, package, *_ in pages:
+                assert self._versions_from_index(coord, package) == ["1.0"]
+
+        for index, package, *_ in pages:
+            pinned = OnDiskCache(tmp_path, index.url, serialization=index.serialization)
+            entry = pinned.get_simple(package)
+            assert entry is not None
+            stored = json.loads(entry[0])
+            assert [file["filename"] for file in stored["files"]] == [
+                f"{package}-1.0-py3-none-any.whl"
+            ]
+            assert OnDiskCache(tmp_path, index.url).get_simple(package) is None
 
     def test_override_targets_unknown_index_raises(self, tmp_path: Path) -> None:
         """Override referencing an undeclared index is rejected."""
@@ -2679,133 +2697,111 @@ class TestMultiIndexCoordinator:
         finally:
             coord.shutdown()
 
-    def test_cache_floor_single_index(self, tmp_path: Path) -> None:
-        """A floor keyed by the single index sets the client's window."""
-        coord = FetchCoordinator(
-            transport=HttpxAsyncTransport(),
-            cache_dir=tmp_path,
-            indexes=[IndexConfig("custom", "https://custom.example/")],
-            index_cache_floors={"custom": 42},
+    @pytest.mark.parametrize(
+        ("floors", "expected"),
+        [({"custom": 3600}, "1.0"), ({"other": 3600}, "2.0"), ({}, "2.0")],
+    )
+    @respx.mock
+    def test_cache_floor_single_index(
+        self, tmp_path: Path, floors: dict[str, int], expected: str
+    ) -> None:
+        index = IndexConfig("custom", "https://custom.example/simple/")
+        cache = OnDiskCache(tmp_path, index.url)
+        cache.put_simple(
+            "foo",
+            self._single_wheel_page("foo", "1.0"),
+            CachePolicy(fetched_at=int(time.time()), max_age=0, etag=None),
         )
-        try:
-            client = coord._build_client()
-            assert isinstance(client, CachedAsyncSimpleClient)
-            assert client._min_fresh_seconds == 42
-        finally:
-            coord.shutdown()
-
-    def test_cache_floor_single_index_absent(self, tmp_path: Path) -> None:
-        """A floor keyed by another index leaves this client's window None."""
-        coord = FetchCoordinator(
-            transport=HttpxAsyncTransport(),
-            cache_dir=tmp_path,
-            indexes=[IndexConfig("custom", "https://custom.example/")],
-            index_cache_floors={"other": 42},
+        remote = respx.get(index.url + "foo/").respond(
+            200, content=self._single_wheel_page("foo", "2.0")
         )
-        try:
-            client = coord._build_client()
-            assert isinstance(client, CachedAsyncSimpleClient)
-            assert client._min_fresh_seconds is None
-        finally:
-            coord.shutdown()
 
+        with _coord(
+            cache_dir=tmp_path, indexes=[index], index_cache_floors=floors
+        ) as coord:
+            assert self._versions_from_index(coord, "foo") == [expected]
+
+        assert remote.call_count == (0 if expected == "1.0" else 1)
+
+    @respx.mock
     def test_cache_floor_multi_index(self, tmp_path: Path) -> None:
-        """Each index's client gets its own floor by name; absent means None."""
-        coord = FetchCoordinator(
-            transport=HttpxAsyncTransport(),
-            cache_dir=tmp_path,
-            indexes=[
-                IndexConfig("pypi", "https://pypi.org/simple/"),
-                IndexConfig("torch-cpu", "https://torch.example/cpu/"),
-            ],
-            index_cache_floors={"pypi": 99},
+        pypi = IndexConfig("pypi", "https://pypi.org/simple/")
+        other = IndexConfig("other", "https://other.example/simple/")
+        stale = CachePolicy(fetched_at=int(time.time()), max_age=0, etag=None)
+        for index, package in ((pypi, "foo"), (other, "bar")):
+            OnDiskCache(tmp_path, index.url).put_simple(
+                package, self._single_wheel_page(package, "1.0"), stale
+            )
+        refreshed = respx.get(other.url + "bar/").respond(
+            200, content=self._single_wheel_page("bar", "2.0")
         )
-        try:
-            client = coord._build_client()
-            assert isinstance(client, MultiIndexClient)
-            pypi = client._clients["pypi"]
-            torch = client._clients["torch-cpu"]
-            assert isinstance(pypi, CachedAsyncSimpleClient)
-            assert isinstance(torch, CachedAsyncSimpleClient)
-            assert pypi._min_fresh_seconds == 99
-            assert torch._min_fresh_seconds is None
-        finally:
-            coord.shutdown()
 
-    def test_cache_floor_default_none(self, tmp_path: Path) -> None:
-        """Without index_cache_floors the client's window is None."""
-        coord = FetchCoordinator(
-            transport=HttpxAsyncTransport(),
+        with _coord(
             cache_dir=tmp_path,
-            indexes=[IndexConfig("custom", "https://custom.example/")],
-        )
-        try:
-            client = coord._build_client()
-            assert isinstance(client, CachedAsyncSimpleClient)
-            assert client._min_fresh_seconds is None
-        finally:
-            coord.shutdown()
+            indexes=[pypi, other],
+            index_routes=[IndexRoute("bar", other.name)],
+            index_cache_floors={"pypi": 3600},
+        ) as coord:
+            assert self._versions_from_index(coord, "foo") == ["1.0"]
+            assert self._versions_from_index(coord, "bar") == ["2.0"]
 
-    def test_cache_floor_local_index_inert(self, tmp_path: Path) -> None:
-        """A floor on a file:// index builds a LocalIndexClient unaffected."""
+        assert refreshed.call_count == 1
+
+    @pytest.mark.parametrize("floor", [None, 3600])
+    def test_routed_local_index_keeps_serving_with_a_cache_floor(
+        self, tmp_path: Path, floor: int | None
+    ) -> None:
         wheelhouse = tmp_path / "wheelhouse"
         wheelhouse.mkdir()
-        (wheelhouse / "foo-1.0-py3-none-any.whl").write_bytes(b"")
-        coord = FetchCoordinator(
-            transport=HttpxAsyncTransport(),
+        (wheelhouse / "foo-1.0-py3-none-any.whl").touch()
+
+        with _coord(
+            cache_dir=tmp_path,
             indexes=[
                 IndexConfig("pypi", "https://pypi.org/simple/"),
                 IndexConfig("local", wheelhouse.as_uri()),
             ],
-            index_cache_floors={"local": 3600},
-        )
-        try:
-            client = coord._build_client()
-            assert isinstance(client, MultiIndexClient)
-            assert isinstance(client._clients["local"], LocalIndexClient)
-        finally:
-            coord.shutdown()
+            index_routes=[IndexRoute("foo", "local")],
+            index_cache_floors={} if floor is None else {"local": floor},
+            offline=True,
+        ) as coord:
+            assert self._versions_from_index(coord, "foo") == ["1.0"]
+            assert coord.index.get_listing_index("foo") == "local"
 
-    def test_parsed_cache_stats_shared_across_index_clients(
-        self, tmp_path: Path
+    @pytest.mark.parametrize("multiple_indexes", [False, True])
+    def test_parsed_cache_stats_report_index_work(
+        self, tmp_path: Path, *, multiple_indexes: bool
     ) -> None:
-        """Every per-index client shares the coordinator's parsed-cache sink."""
-        coord = FetchCoordinator(
-            transport=HttpxAsyncTransport(),
-            cache_dir=tmp_path / "cache",
-            indexes=[
-                IndexConfig("pypi", "https://pypi.org/simple/"),
-                IndexConfig("alt", "https://alt.example/"),
-            ],
-        )
-        try:
-            client = coord._build_client()
-            assert isinstance(client, MultiIndexClient)
-            stats = coord.parsed_cache_stats
-            subclients = list(client._clients.values())
-            for sub in subclients:
-                assert isinstance(sub, CachedAsyncSimpleClient)
-                assert sub._parsed_stats is stats
-            # Increments through the separate index clients total on one sink.
-            subclients[0]._parsed_stats.hit += 1
-            subclients[1]._parsed_stats.miss += 1
-            assert (stats.hit, stats.miss, stats.rebuild) == (1, 1, 0)
-        finally:
-            coord.shutdown()
+        indexes = [IndexConfig("first", "https://first.example/simple/")]
+        packages = ["foo"]
+        if multiple_indexes:
+            indexes.append(IndexConfig("second", "https://second.example/simple/"))
+            packages.append("bar")
 
-    def test_parsed_cache_stats_shared_on_single_index(self, tmp_path: Path) -> None:
-        """A single-index client shares the coordinator's sink too."""
-        coord = FetchCoordinator(
-            transport=HttpxAsyncTransport(),
+        for index, package in zip(indexes, packages, strict=True):
+            _warm_parsed(
+                OnDiskCache(tmp_path, index.url),
+                package,
+                [make_wheel("1.0", package=package, has_metadata=False)],
+                body=self._single_wheel_page(package, "1.0"),
+                blob=package == "bar",
+            )
+
+        with _coord(
             cache_dir=tmp_path,
-            indexes=[IndexConfig("custom", "https://custom.example/")],
-        )
-        try:
-            client = coord._build_client()
-            assert isinstance(client, CachedAsyncSimpleClient)
-            assert client._parsed_stats is coord.parsed_cache_stats
-        finally:
-            coord.shutdown()
+            indexes=indexes,
+            index_routes=[IndexRoute("bar", "second")] if multiple_indexes else [],
+            offline=True,
+        ) as coord:
+            for package in packages:
+                assert self._versions_from_index(coord, package) == ["1.0"]
+
+            stats = coord.parsed_cache_stats
+            assert (stats.hit, stats.miss, stats.rebuild) == (
+                int(multiple_indexes),
+                1,
+                0,
+            )
 
 
 _SIBLING_LINUX = "foo-1.0-cp311-cp311-manylinux_2_17_x86_64.whl"
@@ -4587,7 +4583,8 @@ class TestSyncMetadata:
         cache = OnDiskCache(tmp_path, "https://pypi.org/simple/")
         url = "https://f.com/pkg.whl.metadata"
         cache.put_metadata("pkg", url, "old text")
-        Path(cache._metadata_file("pkg", url)).write_bytes(b"\xff")
+        (record,) = (path for path in tmp_path.rglob("*") if path.is_file())
+        record.write_bytes(b"\xff")
         route = respx.get(url).respond(200, text="fresh text")
         with _coord(cache_backend=cache) as coord:
             if batch:

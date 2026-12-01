@@ -12,13 +12,20 @@ if TYPE_CHECKING:
 
 __all__ = ["extra_equality_name", "requires_named_extra"]
 
+NATIVE_MARKER_STR: object = Marker.__str__
+
+
+def marker_terms(marker: Marker) -> MarkerList:
+    """Read the parsed comparison operands without serializing them."""
+    return marker._markers  # noqa: SLF001
+
 
 def extra_equality_name(marker: Marker) -> str | None:
     """Return the normalized name for ``extra == "name"`` or its reverse."""
     if type(marker) is not Marker:
         return None
 
-    terms = marker._markers  # noqa: SLF001
+    terms = marker_terms(marker)
     if len(terms) == 1 and isinstance(terms[0], tuple):
         return _extra_equality(terms[0])
     return None
@@ -50,7 +57,7 @@ def requires_named_extra(marker: Marker) -> bool:
 
     # Read the parsed operands: a quote inside a literal can look like another
     # comparison if the marker is formatted and parsed a second time.
-    return _requires_named_extra(marker._markers)  # noqa: SLF001
+    return _requires_named_extra(marker_terms(marker))
 
 
 def _requires_named_extra(node: MarkerList) -> bool:

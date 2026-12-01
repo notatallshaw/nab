@@ -11,11 +11,19 @@ from packaging.requirements import Requirement
 from packaging.version import Version
 
 from nab_provider.provider import Provider
-from nab_provider.testing import make_coordinator
+from nab_provider.testing import make_coordinator, make_metadata, make_wheel
 from nab_provider.yank_candidates import Candidate
 from nab_provider.yank_preference import PreferenceScope
-from nab_provider.yanked_resolution import PermissionProxy, YankProxyProvider
+from nab_provider.yanked_resolution import (
+    MetadataProxy,
+    PermissionProxy,
+    YankProxyProvider,
+    _AdmissionRequiredError,
+)
+from nab_provider.yanking import mark_yanked
+from nab_resolver.errors import ResolutionLimitError
 from nab_resolver.ranges import Range
+from nab_resolver.types import RootRequirement
 
 
 def proxy(*, scope: PreferenceScope | None = None) -> YankProxyProvider:
@@ -99,3 +107,76 @@ def test_narrowing_returned_proof_choices_does_not_change_defaults() -> None:
     assert 2 not in dependencies[package]
     assert 1 in again[package]
     assert 2 in again[package]
+
+
+def test_search_limit_does_not_authorize_fallback() -> None:
+    port = make_coordinator(
+        [
+            mark_yanked(make_wheel("2+z", package="dep"), reason="withdrawn"),
+            make_wheel("2+a", package="dep"),
+        ],
+        package="dep",
+        auto_metadata=True,
+    )
+    requirement = Requirement("dep==2+z")
+    allowed = requirement.specifier.to_range()
+    factory = partial(
+        Provider, port, root_requirements={"dep": allowed}, defer_yanked=True
+    )
+    search = YankProxyProvider(
+        factory(),
+        factory,
+        [RootRequirement("dep", allowed)],
+        [requirement],
+        {},
+        preferences={},
+    )
+    search.preference.remaining = 1
+
+    with pytest.raises(ResolutionLimitError):
+        search.resolve()
+
+    assert not port.calls_to("request_metadata")
+    assert not port.calls_to("request_metadata_batch")
+
+
+def test_live_dependencies_recheck_a_withdrawn_only_requirement() -> None:
+    app_wheel = make_wheel("1", package="app")
+    pin_wheel = make_wheel("1", package="pin")
+    app_url = app_wheel.metadata_url
+    pin_url = pin_wheel.metadata_url
+    assert app_url is not None
+    assert pin_url is not None
+    port = make_coordinator(
+        listings={
+            "app": [app_wheel],
+            "pin": [pin_wheel],
+            "dep": [mark_yanked(make_wheel("2", package="dep"), reason="withdrawn")],
+        },
+        metadata_by_url={
+            app_url: make_metadata("app", "1", "dep"),
+            pin_url: make_metadata("pin", "1", "dep==2"),
+        },
+    )
+    requirements = [Requirement("app"), Requirement("pin")]
+    ranges = {req.name: req.specifier.to_range() for req in requirements}
+    roots = [RootRequirement(name, allowed) for name, allowed in ranges.items()]
+    factory = partial(Provider, port, root_requirements=ranges, defer_yanked=True)
+    search = YankProxyProvider(
+        factory(), factory, roots, requirements, {}, preferences={}
+    )
+    search.live_trial = True
+    app = search.catalogue.choices("app")[0]
+    pin = search.catalogue.choices("pin")[0]
+    search.catalogue.prepare(app)
+    app_token = search.identify(app)
+    proxy = MetadataProxy(app_token)
+
+    search.receive_decision_scan_hint({}, {"app": app_token})
+    assert search.get_dependencies(proxy, 0)["dep"].is_empty
+
+    search.receive_decision_scan_hint(
+        {}, {"app": app_token, "pin": search.identify(pin)}
+    )
+    with pytest.raises(_AdmissionRequiredError):
+        search.get_dependencies(proxy, 0)

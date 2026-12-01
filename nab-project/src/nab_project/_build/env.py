@@ -123,7 +123,7 @@ from ..lockfile import IndexPin, strip_userinfo
 from .errors import BuildBackendError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Generator, Iterable, Mapping
+    from collections.abc import Callable, Generator, Iterable, Mapping
     from typing import overload
 
     from installer.records import RecordEntry
@@ -141,19 +141,8 @@ __all__ = [
 ]
 
 
-class _FastSchemeDictionaryDestination(SchemeDictionaryDestination):
-    """``SchemeDictionaryDestination`` that skips bytecode-compile work.
-
-    The stock ``_compile_bytecode`` always resolves the target file's
-    real path before checking ``bytecode_optimization_levels``; with
-    an empty levels tuple, the loop body never runs but the resolve
-    still hits the filesystem twice per record.  Skipping the early
-    work when the levels tuple is empty is safe because the body
-    would have been a no-op.
-
-    ``written`` records ``(scheme root, path within it)`` for every
-    file the install writes, so a later install can remove them.
-    """
+class _RecordingDestination(SchemeDictionaryDestination):
+    """Track each installed file so a later build can remove it."""
 
     written: list[tuple[Path, Path]]
 
@@ -162,28 +151,14 @@ class _FastSchemeDictionaryDestination(SchemeDictionaryDestination):
         scheme_dict: dict[str, str],
         interpreter: str,
         script_kind: LauncherKind,
-        hash_algorithm: str = "sha256",
-        bytecode_optimization_levels: Collection[int] = (),
-        destdir: str | None = None,
-        *,
-        overwrite_existing: bool = False,
     ) -> None:
         super().__init__(
             scheme_dict,
             interpreter,
             script_kind,
-            hash_algorithm,
-            bytecode_optimization_levels,
-            destdir,
-            overwrite_existing,
+            overwrite_existing=True,
         )
         self.written: list[tuple[Path, Path]] = []
-
-    @override
-    def _compile_bytecode(self, scheme: Scheme, record: RecordEntry) -> None:
-        if not self.bytecode_optimization_levels:
-            return
-        super()._compile_bytecode(scheme, record)
 
     @override
     def finalize_installation(
@@ -480,14 +455,12 @@ class NabBuildEnv:
             logger.debug("installing %s", wheel_path.name)
             try:
                 with WheelFile.open(wheel_path) as source:
-                    destination = _FastSchemeDictionaryDestination(
+                    destination = _RecordingDestination(
                         scheme_dict=_dist_scheme_paths(
                             scheme_paths, source.distribution
                         ),
                         interpreter=str(self._python_executable),
                         script_kind=_LAUNCHER_KIND,
-                        bytecode_optimization_levels=(),
-                        overwrite_existing=True,
                     )
                     installer_install(
                         source=source,

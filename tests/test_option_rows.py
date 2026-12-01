@@ -37,7 +37,7 @@ from nab._cli.definition.rows import (
     Verb,
 )
 from nab._cli.definition.tables import Table, rows
-from nab._cli.definition.types import enum_label, shape, type_argument
+from nab._cli.definition.types import enum_label, shape
 
 
 def _parse(value: object, _where: str) -> object:
@@ -163,7 +163,7 @@ class TestWhatTheTypeParameterSays:
         assert read.nullable
 
     def test_a_row_with_no_value_has_no_type_parameter(self) -> None:
-        assert type_argument(Count(help="how loud")) is None
+        assert Count(help="how loud").argument_type is None
 
     def test_the_printed_label_joins_the_tokens(self) -> None:
         assert enum_label(("dir", "verify")) == "enum(dir|verify)"

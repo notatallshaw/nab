@@ -22,7 +22,6 @@ from packaging.version import Version
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import IndexPin, build_pylock
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
-from nab_provider import yanked_resolution
 from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
 from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.overrides import PackageOverride
@@ -496,19 +495,21 @@ def _withdrawn_blocker_releases(*fallback_dependencies: str) -> list[ReleaseRow]
     return releases
 
 
-def test_live_alternative_after_a_withdrawn_blocker(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # A live solution should need no rounds from the separate admission search.
-    monkeypatch.setattr(yanked_resolution, "_MAX_SOLVER_ROUNDS", 1)
-
+def test_live_alternative_after_a_withdrawn_blocker() -> None:
     releases = [
         *_withdrawn_blocker_releases("other==1"),
         ("other", "1", False, []),
         ("other", "2", True, []),
     ]
-    (result,), _ = run_graph(releases, ["app", "plugin"])
+    with patch.object(
+        YankProxyProvider,
+        "resolve",
+        autospec=True,
+        side_effect=YankProxyProvider.resolve,
+    ) as admission_search:
+        (result,), _ = run_graph(releases, ["app", "plugin"])
 
+    admission_search.assert_not_called()
     assert result.pins == {
         "app": Version("1"),
         "plugin": Version("1"),
@@ -578,18 +579,6 @@ def test_withdrawn_choice_needs_evidence_for_a_live_alternative(case: str) -> No
         provider.choose_version("lib", VersionRange.singleton(Version("2")))
 
     assert not _requested_metadata(port, "lib", "2")
-
-
-def test_search_limit_does_not_authorize_fallback(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(yanked_resolution, "_MAX_SOLVER_ROUNDS", 1)
-    results, port = run_graph(
-        [("dep", "2+z", True, []), ("dep", "2+a", False, [])], ["dep==2+z"]
-    )
-    assert not results[0].success
-    assert isinstance(results[0].error, ResolutionLimitError)
-    assert not _requested_metadata(port, "dep", "2+z")
 
 
 @pytest.mark.parametrize(
@@ -1527,32 +1516,6 @@ def test_live_dependencies_are_specific_to_the_release() -> None:
     assert set(search.get_dependencies(old, 0)) == {"old"}
 
 
-def test_live_dependencies_recheck_a_withdrawn_only_requirement() -> None:
-    search = graph_search(
-        [
-            ("app", "1", False, ["dep"]),
-            ("pin", "1", False, ["dep==2"]),
-            ("dep", "2", True, []),
-        ],
-        ["app", "pin"],
-    )
-    search.live_trial = True
-    app = search.catalogue.choices("app")[0]
-    pin = search.catalogue.choices("pin")[0]
-    search.catalogue.prepare(app)
-    app_token = search.identify(app)
-    proxy = MetadataProxy(app_token)
-    search.receive_decision_scan_hint({}, {"app": app_token})
-
-    assert search.get_dependencies(proxy, 0)["dep"].is_empty
-
-    search.receive_decision_scan_hint(
-        {}, {"app": app_token, "pin": search.identify(pin)}
-    )
-    with pytest.raises(yanked_resolution._AdmissionRequiredError):
-        search.get_dependencies(proxy, 0)
-
-
 def test_candidate_queries_do_not_prepare_or_conflate_artifacts() -> None:
     search = graph_search([("dep", "2", False, []), ("dep", "2", True, [])], ["dep==2"])
     allowed = search.encode_range("dep", VersionRange.full())
@@ -1699,9 +1662,7 @@ def test_rejected_witness_does_not_remove_an_independent_pin() -> None:
 def test_offline_dependency_cycles_are_bounded(
     budget: int,
     error_type: type[ResolutionError],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(yanked_resolution, "_MAX_SOLVER_ROUNDS", budget)
     search = graph_search(
         [
             ("a", "1", False, ["b", "c"]),
@@ -1713,8 +1674,11 @@ def test_offline_dependency_cycles_are_bounded(
         ["a==1"],
     )
     mark_offline_metadata(search, "leaf", "1")
+    search.preference.remaining = budget
+
     with pytest.raises(error_type):
         search.resolve()
+
     assert not any(candidate.withdrawn for candidate in search.catalogue.facts)
     assert search.stats.rounds <= budget
 

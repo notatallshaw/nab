@@ -61,10 +61,10 @@ def declared_members(protocol: type) -> frozenset[str]:
 
 def parameter_shape(
     func: Callable[..., object],
-) -> list[tuple[str, inspect._ParameterKind, object]]:
-    """The name, kind and default of each parameter, in declaration order."""
+) -> list[tuple[str, str, object]]:
+    """The name, kind name and default of each parameter, in declaration order."""
     return [
-        (param.name, param.kind, param.default)
+        (param.name, param.kind.name, param.default)
         for param in inspect.signature(func).parameters.values()
     ]
 
@@ -343,7 +343,11 @@ class TestPortDeclaration:
         assert declared_members(Waitable) == {"wait"}
 
         assert parameter_shape(Waitable.wait) == [
-            ("self", inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.empty)
+            (
+                "self",
+                inspect.Parameter.POSITIONAL_OR_KEYWORD.name,
+                inspect.Parameter.empty,
+            )
         ]
 
     def test_a_threading_event_is_waitable(self) -> None:

@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from nab_markersets._compat import get_int_max_str_digits
 from nab_project.pyproject_files import (
     MissingProjectTableError,
     build_system_requires,
@@ -20,6 +19,7 @@ from nab_provider.requirements_file import (
     InvalidProjectRequirementError,
     InvalidProjectTableError,
 )
+from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"

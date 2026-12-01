@@ -87,6 +87,28 @@ class TestAddExtraMarker:
             )
 
 
+def test_sdist_extra_names_are_normalized_in_markers() -> None:
+    requirements: list[Requirement] = []
+
+    extend_with_extras(requirements, {"My.Extra": ["click>=8"]})
+
+    (click,) = requirements
+    assert click.name == "click"
+    assert click.marker is not None
+    assert click.marker.evaluate({"extra": "my-extra"})
+    assert not click.marker.evaluate({"extra": "other"})
+
+
+def test_sdist_extra_keeps_semicolon_in_dependency_url() -> None:
+    requirements: list[Requirement] = []
+
+    extend_with_extras(requirements, {"net": ["bar @ https://h/a;b/p.tar.gz"]})
+
+    (bar,) = requirements
+    assert bar.url == "https://h/a;b/p.tar.gz"
+    assert str(bar.marker) == 'extra == "net"'
+
+
 def test_invalid_sdist_extra_without_dependencies_is_rejected() -> None:
     with pytest.raises(InvalidProjectRequirementError, match="bad name"):
         extend_with_extras([], {"bad name": []})

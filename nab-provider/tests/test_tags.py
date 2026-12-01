@@ -15,13 +15,13 @@ Pins:
 from __future__ import annotations
 
 import pickle
-from contextlib import AbstractContextManager
-from unittest.mock import MagicMock, patch
+from collections.abc import Generator
+from contextlib import contextmanager
+from unittest.mock import patch
 
 import pytest
 from packaging.tags import Tag
 
-from nab_markersets._compat import get_int_max_str_digits
 from nab_provider.records import WheelFile
 from nab_provider.tags import (
     _PLATFORM_ARCH,
@@ -32,12 +32,14 @@ from nab_provider.tags import (
     _packaging_tags,
     _parse_tag_str,
     _platform_tags_for_spec,
+    _tag_order_template,
     _tags_in_order,
     parse_wheel_tag_set,
     python_axis_accepts,
     wheel_tag_set,
 )
 from nab_provider.target import PLATFORM_MARKERS
+from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
@@ -65,12 +67,18 @@ NUMPY_FREETHREADED = (
 CRYPTOGRAPHY_ABI3 = "cryptography-44.0.0-cp37-abi3-manylinux_2_28_x86_64.whl"
 
 
-def _free_threaded_host() -> AbstractContextManager[MagicMock]:
-    """Patch the config vars packaging reads to fake a free-threaded host."""
-    return patch(
-        "nab_provider.tags.ptags._get_config_var",
-        side_effect=lambda name, warn=False: 1 if name == "Py_GIL_DISABLED" else None,
-    )
+@contextmanager
+def _free_threaded_host() -> Generator[None, None, None]:
+    """Generate fresh declared tags while Python reports a free-threaded build."""
+    _tag_order_template.cache_clear()
+    try:
+        with patch(
+            "sysconfig.get_config_var",
+            side_effect=lambda name: 1 if name == "Py_GIL_DISABLED" else None,
+        ):
+            yield
+    finally:
+        _tag_order_template.cache_clear()
 
 
 def _compatible(
