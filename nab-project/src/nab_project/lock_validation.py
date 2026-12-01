@@ -272,7 +272,9 @@ def _local_optional_dependencies(value: object, path: Path) -> dict[str, list[st
     }
 
 
-def _project_inputs(path: Path) -> dict[str, object]:
+def _project_inputs(
+    path: Path, *, workspace_root_member: bool = False
+) -> dict[str, object]:
     """Read local dependency inputs without executing a backend."""
     try:
         data = toml_io.load_path(path)
@@ -296,6 +298,9 @@ def _project_inputs(path: Path) -> dict[str, object]:
         fields["optional-dependencies"] = _local_optional_dependencies(
             project["optional-dependencies"], path
         )
+
+    if workspace_root_member:
+        fields["has-build-system"] = "build-system" in data
 
     declared = require_string_list(
         project.get("dynamic", []), f"{path}: [project].dynamic"
@@ -337,12 +342,19 @@ def snapshot_inputs(  # noqa: PLR0913 - independently selectable project inputs 
     data = read_input_document(
         path, input_format=input_format, project_input=project_input
     )
+    workspace_members = (
+        inputs.workspace_root_members
+        if "project" not in data and not build_requirements
+        else ()
+    )
     roots: dict[str, list[str]] = {}
     if build_requirements:
         roots["build"] = _requirements(build_system_requires(data, path), base)
     else:
         roots["base"] = (
-            _requirements(project_dependencies(data), base) if "project" in data else []
+            _requirements(project_dependencies(data), base)
+            if "project" in data
+            else list(workspace_members)
         )
         optional = project_optional_dependencies(data, require_static=bool(extras))
         for extra in sorted(extras):
@@ -381,6 +393,8 @@ def snapshot_inputs(  # noqa: PLR0913 - independently selectable project inputs 
     # Older locks already describe the behavior with project-wide caching off.
     if not inputs.cache_built_metadata:
         del policy["cache_built_metadata"]
+    # Workspace roots are recorded in the base requirements above.
+    del policy["workspace_root_members"]
     # Without declarations, both policies refuse every VCS URL.
     if inputs.vcs.policy is VcsPolicy.DECLARED and not inputs.vcs_sources:
         policy["vcs"] = replace(inputs.vcs, policy=VcsPolicy.BLOCK)
@@ -390,8 +404,10 @@ def snapshot_inputs(  # noqa: PLR0913 - independently selectable project inputs 
         directory = Path(source.path)
         if source.subdirectory is not None:
             directory /= source.subdirectory
-        local[canonicalize_name(source.name)] = _project_inputs(
-            directory / "pyproject.toml"
+        name = canonicalize_name(source.name)
+        local[name] = _project_inputs(
+            directory / "pyproject.toml",
+            workspace_root_member=name in workspace_members,
         )
     snapshot = {
         "roots": roots,

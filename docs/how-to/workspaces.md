@@ -58,6 +58,19 @@ nab lock examples/demo/pyproject.toml --no-workspace-discovery
 
 Explicit `[[tool.nab.local-sources]]` entries in the example project still apply.
 
+## Lock a uv workspace without a root project
+
+To lock a uv workspace whose root has no `[project]` table, declare its members in nab's workspace
+settings and select the root dependency groups you want. For example, run
+`nab lock --format uv --groups docs`. The lock includes the declared workspace members and that root
+group. Use `uv sync --frozen --only-group docs` to install the group's dependencies.
+
+Nab writes an editable source for each member that declares a build system and a virtual source for
+each other member. Override that choice by listing the member's package name in
+[`[tool.nab.uv-packages]`](../reference/formats.md#choose-which-local-packages-uv-installs).
+When uv syncs the generated lock, it installs a virtual member's dependencies and skips installing the
+member itself.
+
 ## Members lock as editable installs
 
 Each member is recorded as an editable install by default, matching uv. Its pin renders as a PEP 660

@@ -742,6 +742,7 @@ class LockInput(Record):
         "validation_inputs",
         "workspace_version_overrides",
         "uv_packages",
+        "workspace_members",
         "target_environments",
     )
 
@@ -770,6 +771,7 @@ class LockInput(Record):
 
     workspace_version_overrides: frozenset[str] | None
     uv_packages: Mapping[str, bool]
+    workspace_members: tuple[str, ...]
 
     def __init__(  # noqa: PLR0913 - One argument per record field.
         self,
@@ -777,6 +779,7 @@ class LockInput(Record):
         targets: Mapping[str, TargetLock] | FactoryDefault = FACTORY,
         workspace_version_overrides: frozenset[str] | None = None,
         uv_packages: Mapping[str, bool] | FactoryDefault = FACTORY,
+        workspace_members: tuple[str, ...] = (),
         env_base_names: Mapping[tuple[tuple[str, str], ...], frozenset[str]]
         | FactoryDefault = FACTORY,
         environments: list[Marker] | FactoryDefault = FACTORY,
@@ -808,6 +811,7 @@ class LockInput(Record):
         self.validation_inputs = validation_inputs
         self.workspace_version_overrides = workspace_version_overrides
         self.uv_packages = factory_value(uv_packages, dict)
+        self.workspace_members = workspace_members
         self.target_environments = target_environments
 
     @property

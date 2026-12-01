@@ -72,6 +72,7 @@ class ResolveInputs(ValueType):
         "vcs_sources",
         "workspace_version_overrides",
         "uv_packages",
+        "workspace_root_members",
     )
 
     archive_sources: tuple[ArchiveSource, ...]
@@ -106,6 +107,8 @@ class ResolveInputs(ValueType):
     but has no opted-in members. None keeps the root requirements strict.
     """
     uv_packages: Mapping[str, bool]
+    workspace_root_members: tuple[str, ...]
+    """Members to lock when the workspace root has no project of its own."""
 
     def __init__(  # noqa: PLR0913 - one keyword per setting a resolve reads
         self,
@@ -137,6 +140,7 @@ class ResolveInputs(ValueType):
         vcs_sources: tuple[VcsSource, ...] = (),
         workspace_version_overrides: frozenset[str] | None = None,
         uv_packages: Mapping[str, bool] | FactoryDefault = FACTORY,
+        workspace_root_members: tuple[str, ...] = (),
     ) -> None:
         """Record the settings, each defaulting to what a bare project gets."""
         self.archive_sources = archive_sources
@@ -166,6 +170,7 @@ class ResolveInputs(ValueType):
         self.vcs_sources = vcs_sources
         self.workspace_version_overrides = workspace_version_overrides
         self.uv_packages = factory_value(uv_packages, dict)
+        self.workspace_root_members = workspace_root_members
 
     @property
     def local_workspace_versions(self) -> frozenset[str] | None:

@@ -270,3 +270,97 @@ def test_uv_installs_dependencies_of_omitted_workspace_members(
         check=True,
         timeout=60,
     )
+
+
+@pytest.mark.parametrize("format_name", ["uv"])
+def test_uv_sync_reads_groups_of_a_projectless_workspace(
+    native_project: Path, format_name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uv = _consumer(format_name)
+    root = native_project.parent
+    member = root / "member"
+    member.mkdir()
+    (member / "pyproject.toml").write_text(
+        '[project]\nname="member"\nversion="1"\nrequires-python=">=3.10"\n'
+        'dependencies=["nativeleaf"]\n[tool.uv]\npackage=true\n',
+        encoding="utf-8",
+    )
+    native_project.write_text(
+        '[dependency-groups]\ndocs=["nativeroot"]\n'
+        '[tool.uv]\ndefault-groups=["docs"]\n'
+        '[tool.uv.workspace]\nmembers=["member"]\n'
+        '[tool.nab]\ndefault-groups=["docs"]\n'
+        '[tool.nab.workspace]\nmembers=["member"]\n'
+        '[tool.nab.uv-packages]\nmember=false\n'
+        f'[[tool.nab.indexes]]\nname="local"\nurl="{(root / "wheels").as_uri()}"\n',
+        encoding="utf-8",
+    )
+    output = root / "uv.lock"
+    args = (
+        "lock",
+        str(native_project),
+        "--format",
+        "uv",
+        "--groups",
+        "docs",
+        "--project-requires-python",
+        ">=3.10",
+        "--output",
+        str(output),
+        "--no-cache",
+        "--offline",
+    )
+
+    assert run(args) == 0
+    assert run((*args, "--locked")) == 0
+
+    monkeypatch.setenv("UV_CACHE_DIR", str(root / "uv-cache"))
+    monkeypatch.setenv("UV_PYTHON_DOWNLOADS", "never")
+    python = (
+        root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    )
+    selections = (
+        (("--only-group", "docs"), {"nativeroot", "nativeleaf"}),
+        (("--no-default-groups",), {"nativeleaf"}),
+    )
+    for selection, packages in selections:
+        subprocess.run(  # noqa: S603 - sync only the local fixture wheels.
+            [
+                uv,
+                "sync",
+                "--frozen",
+                "--offline",
+                "--python",
+                sys.executable,
+                *selection,
+            ],
+            cwd=root,
+            check=True,
+            timeout=60,
+        )
+        subprocess.run(  # noqa: S603 - inspect the fixture environment.
+            [
+                python,
+                "-c",
+                (
+                    "from importlib.metadata import distributions; "
+                    f"assert {{dist.name for dist in distributions()}} == {packages!r}"
+                ),
+            ],
+            cwd=root,
+            check=True,
+            timeout=20,
+        )
+
+    member_project = member / "pyproject.toml"
+    text = member_project.read_text(encoding="utf-8")
+    member_project.write_text(
+        text.replace("package=true", "package=false"), encoding="utf-8"
+    )
+
+    assert run((*args, "--locked")) == 0
+
+    text = native_project.read_text(encoding="utf-8")
+    native_project.write_text(text.replace("member=false", "member=true"), encoding="utf-8")
+
+    assert run((*args, "--locked")) == 1

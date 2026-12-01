@@ -23,6 +23,7 @@ from nab_provider.requirements_file import (
     iter_group_requirements,
 )
 
+from .. import toml_io
 from ..conflicts import ConflictPolicy
 from ..lockfile import drop_workspace_pins
 from ..paths import relative_lock_path
@@ -405,6 +406,21 @@ class _PackageGraph:
             for (i, extras), markers in guards.items()
         ]
 
+    def locked_rows(self) -> list[dict[str, Any]]:
+        """Emit resolved packages with their install edges and fork markers."""
+        retained = []
+        for package, row in zip(self.packages, self.rows, strict=True):
+            if package.name in self.excluded:
+                continue
+
+            self.attach_edges(package, row)
+            if len(self.by_name[package.name]) > 1:
+                row["resolution-markers"] = sorted(
+                    {str(self.target_marker(label)) for label in package.labels}
+                )
+            retained.append(row)
+        return retained
+
 
 def _group_inputs(
     lock: LockInput, document: Mapping[str, Any], main: Sequence[Requirement]
@@ -427,12 +443,49 @@ def _group_inputs(
 
 
 def _root_source(
-    document: Mapping[str, Any], *, package: bool | None
+    document: Mapping[str, Any], *, package: bool | None, path: str = "."
 ) -> dict[str, str]:
     """Use Nab's override when set, or infer the root type from the build system."""
     if package is None:
         package = "build-system" in document
-    return {"editable" if package else "virtual": "."}
+    return {"editable" if package else "virtual": path}
+
+
+def _workspace_manifest(
+    graph: _PackageGraph, document: Mapping[str, Any], directory: Path
+) -> dict[str, Any]:
+    """Use native manifest roots for a workspace without a root project."""
+    members = graph.lock.workspace_members
+    for name in members:
+        indices = graph.by_name.get(name, [])
+        if name in graph.excluded or len(indices) != 1:
+            msg = f"uv needs exactly one row for workspace member {name!r}"
+            raise LockValidationError(msg)
+
+        row = graph.rows[indices[0]]
+        source = row["source"]
+        path = source.get("editable", source.get("virtual"))
+        if path is None:
+            msg = f"uv needs a local workspace source for {name!r}"
+            raise LockValidationError(msg)
+
+        member = toml_io.load_path(directory / path / "pyproject.toml")
+        row["source"] = _root_source(
+            member, package=graph.lock.uv_packages.get(name), path=path
+        )
+        if name in graph.workspace_sources:
+            graph.workspace_sources[name] = row["source"]
+
+    manifest: dict[str, Any] = {"members": list(members)}
+    groups = _group_inputs(graph.lock, document, ())
+    if groups:
+        manifest["dependency-groups"] = {
+            group: [graph.root_declaration(req) for req in requirements]
+            for group, requirements in groups.items()
+        }
+    if graph.lock.default_groups:
+        manifest["default-groups"] = list(graph.lock.default_groups)
+    return manifest
 
 
 def _project_root(
@@ -529,32 +582,32 @@ def write_uv_lock(
     if conflicts:
         result["conflicts"] = conflicts
 
-    retained: list[dict[str, Any]] = []
-    for package, row in zip(graph.packages, graph.rows, strict=True):
-        if package.name in excluded_workspace:
-            continue
-
-        retained.append(row)
-        graph.attach_edges(package, row)
-        if len(graph.by_name[package.name]) > 1:
-            row["resolution-markers"] = sorted(
-                {str(graph.target_marker(label)) for label in package.labels}
-            )
-
     original_document = document
     if graph.workspace_sources and not script:
         document = workspace_document(document, frozenset(graph.workspace_sources))
 
-    # A script has manifest requirements instead of a root distribution.
-    main = (
-        build_system_requires(document, project_dir / "pyproject.toml")
-        if build_requirements
-        else project_dependencies(document)
+    workspace_root = (
+        not script
+        and not build_requirements
+        and "project" not in document
+        and bool(lock_input.workspace_members)
     )
-    if script:
-        result["manifest"] = {"requirements": [_requirement(req) for req in main]}
-    else:
-        retained.append(_project_root(graph, document, main))
+    if workspace_root:
+        result["manifest"] = _workspace_manifest(graph, document, directory)
+
+    retained = graph.locked_rows()
+
+    # A script has manifest requirements instead of a root distribution.
+    if not workspace_root:
+        main = (
+            build_system_requires(document, project_dir / "pyproject.toml")
+            if build_requirements
+            else project_dependencies(document)
+        )
+        if script:
+            result["manifest"] = {"requirements": [_requirement(req) for req in main]}
+        else:
+            retained.append(_project_root(graph, document, main))
 
     result["package"] = sorted(retained, key=lambda row: (row["name"], row["version"]))
     return write_native_document(

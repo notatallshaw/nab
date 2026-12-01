@@ -338,6 +338,46 @@ def test_uv_can_omit_unselected_dynamic_extras(tmp_path: Path) -> None:
     assert "optional-dependencies" not in root
 
 
+def test_projectless_uv_export_requires_a_local_row_for_each_member(
+    tmp_path: Path,
+) -> None:
+    target = ResolveTarget.for_host()
+    pins = {"member": IndexPin("member", "1", "https://pypi.org/simple")}
+    lock = LockInput(
+        targets={target.label: TargetLock(target, pins)},
+        workspace_members=("member",),
+    )
+
+    with pytest.raises(LockValidationError, match="local workspace source"):
+        write_uv_lock(lock, {}, project_dir=tmp_path)
+    with pytest.raises(LockValidationError, match="exactly one row"):
+        write_uv_lock(
+            lock,
+            {},
+            project_dir=tmp_path,
+            excluded_workspace=frozenset({"member"}),
+        )
+
+
+def test_projectless_uv_export_can_lock_only_workspace_members(tmp_path: Path) -> None:
+    member = tmp_path / "member"
+    member.mkdir()
+    (member / "pyproject.toml").write_text(
+        '[project]\nname = "member"\nversion = "1"\n', encoding="utf-8"
+    )
+    target = ResolveTarget.for_host()
+    pin = LocalPin("member", "1", str(member), editable=True)
+    lock = LockInput(
+        targets={target.label: TargetLock(target, {"member": pin})},
+        workspace_members=("member",),
+    )
+
+    emitted = tomli.loads(write_uv_lock(lock, {}, project_dir=tmp_path))
+
+    assert emitted["manifest"] == {"members": ["member"]}
+    assert emitted["package"][0]["source"] == {"virtual": "member"}
+
+
 def test_uv_registry_paths_use_the_serving_index(tmp_path: Path) -> None:
     target = ResolveTarget.for_host()
     index_dir = tmp_path / "index"

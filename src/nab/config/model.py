@@ -206,6 +206,7 @@ class NabProjectConfig(ValueType):
         "workspace_member_names",
         "workspace_version_overrides",
         "uv_packages",
+        "workspace_root_members",
     )
 
     mode: ResolveMode
@@ -265,6 +266,7 @@ class NabProjectConfig(ValueType):
     workspace_member_names: frozenset[str]
     workspace_version_overrides: frozenset[str] | None
     uv_packages: Mapping[str, bool]
+    workspace_root_members: tuple[str, ...]
 
     def __init__(  # noqa: PLR0913 - one keyword per [tool.nab] key
         self,
@@ -303,6 +305,7 @@ class NabProjectConfig(ValueType):
         workspace_member_names: frozenset[str] = frozenset(),
         workspace_version_overrides: frozenset[str] | None = None,
         uv_packages: Mapping[str, bool] | FactoryDefault = FACTORY,
+        workspace_root_members: tuple[str, ...] = (),
     ) -> None:
         """Record the settings, each defaulting to what a bare project gets."""
         self.mode = mode
@@ -339,6 +342,7 @@ class NabProjectConfig(ValueType):
         self.workspace_member_names = workspace_member_names
         self.workspace_version_overrides = workspace_version_overrides
         self.uv_packages = factory_value(uv_packages, dict)
+        self.workspace_root_members = workspace_root_members
 
     def replace(self, **changes: object) -> NabProjectConfig:
         """Return a copy with ``changes`` applied, as ``dataclasses.replace`` would."""
@@ -448,7 +452,10 @@ def read_pyproject_config(
         )
     elif discover_workspace:
         config = _apply_workspace_discovery(
-            path, config, declared_in=effective["workspace"].origin.label
+            path,
+            config,
+            declared_in=effective["workspace"].origin.label,
+            projectless="project" not in document,
         )
     if project_input is not None and config.workspace_version_overrides is not None:
         # Plan preparation already substituted the workspace declarations before
@@ -783,7 +790,7 @@ _logger = logging.getLogger(__name__)
 
 
 def _apply_workspace_discovery(
-    path: Path, config: NabProjectConfig, *, declared_in: str
+    path: Path, config: NabProjectConfig, *, declared_in: str, projectless: bool
 ) -> NabProjectConfig:
     """Materialise the workspace members as local sources.
 
@@ -837,6 +844,11 @@ def _apply_workspace_discovery(
         local_sources=merged,
         workspace_member_names=member_names,
         workspace_version_overrides=root_overrides,
+        workspace_root_members=(
+            tuple(sorted(canonicalize_name(src.name) for src in discovered))
+            if projectless and directory == root
+            else ()
+        ),
     )
 
 
