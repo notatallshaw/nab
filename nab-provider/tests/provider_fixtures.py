@@ -8,6 +8,8 @@ from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_metadata
 
 if TYPE_CHECKING:
+    from packaging.ranges import VersionRange
+
     from nab_provider.provider import Provider
 
 PYTHON_312 = ResolveTarget.for_host_python("3.12.0")
@@ -20,7 +22,9 @@ SECURITY_EXTRA_METADATA = make_metadata(
 )
 
 
-def short_reason(provider: Provider, package: str) -> str | None:
+def short_reason(
+    provider: Provider, package: str, failed_range: VersionRange | None = None
+) -> str | None:
     """Return the one line ``package``'s diagnostic prints at default verbosity."""
-    diagnostic = provider.get_no_versions_reason(package)
+    diagnostic = provider.get_no_versions_reason(package, failed_range)
     return None if diagnostic is None else diagnostic.short
