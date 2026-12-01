@@ -154,17 +154,17 @@ For whole settings, see the [project keys and flags](configuration.md#project-se
 
 The following flags change one field in a target declaration:
 
-| Flag                                   | Value                                                    | Setting                                               |
-| -------------------------------------- | -------------------------------------------------------- | ----------------------------------------------------- |
-| `--project-matrix-python`              | Python version specifier                                 | [`matrix.python`](target-matrix.md)                   |
-| `--project-matrix-platforms`           | [Platform IDs and tag settings](platform-tags.md)        | [`matrix.platforms`](target-matrix.md)                |
-| `--project-matrix-implementations`     | `cpython`, `pypy`, or both                               | [`matrix.implementations`](target-matrix.md)          |
-| `--project-matrix-free-threaded`       | `false`, `true`, or both                                 | [`matrix.free-threaded`](target-matrix.md)            |
-| `--project-matrix-python-order`        | `asc`, `desc`                                            | [`matrix.python-order`](target-matrix.md)             |
-| `--project-matrix-python-patches`      | One or more `MINOR=FULL` pairs                           | [`matrix.python-patches`](target-matrix.md)           |
-| `--project-environment-python`         | Python version                                           | [`environment.python`](target-environment.md)         |
-| `--project-environment-platform`       | One [platform ID and its tag settings](platform-tags.md) | [`environment.platform`](target-environment.md)       |
-| `--project-environment-implementation` | `cpython`, `pypy`                                        | [`environment.implementation`](target-environment.md) |
+| Target override                                                 | Value                                                    |
+| --------------------------------------------------------------- | -------------------------------------------------------- |
+| [`--project-matrix-python`](target-matrix.md)                   | Python version specifier                                 |
+| [`--project-matrix-platforms`](target-matrix.md)                | [Platform IDs and tag settings](platform-tags.md)        |
+| [`--project-matrix-implementations`](target-matrix.md)          | `cpython`, `pypy`, or both                               |
+| [`--project-matrix-free-threaded`](target-matrix.md)            | `false`, `true`, or both                                 |
+| [`--project-matrix-python-order`](target-matrix.md)             | `asc`, `desc`                                            |
+| [`--project-matrix-python-patches`](target-matrix.md)           | One or more `MINOR=FULL` pairs                           |
+| [`--project-environment-python`](target-environment.md)         | Python version                                           |
+| [`--project-environment-platform`](target-environment.md)       | One [platform ID and its tag settings](platform-tags.md) |
+| [`--project-environment-implementation`](target-environment.md) | `cpython`, `pypy`                                        |
 
 For a boolean project flag, pass `True`, `False` or `None`. The flag alone enables the setting. For
 example, `--no-project-allow-zip-sdists` disables ZIP sdists.

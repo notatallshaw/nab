@@ -32,16 +32,16 @@ them.
 Declare plans in `[tool.nab.plans.NAME]` in `pyproject.toml`, or `[plans.NAME]` in `nab.toml`.
 Inspect them with `nab config get plans`.
 
-| Key                  | Value                                   | Effect                                                                                              |
-| -------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `dependencies`       | Boolean                                 | Include runtime dependencies. Defaults to true unless `build-requirements` is true.                 |
-| `build-requirements` | Boolean                                 | Include static `[build-system].requires`. Defaults to false.                                        |
-| `groups`             | Array of names                          | Select local dependency groups.                                                                     |
-| `extras`             | Array of names                          | Select project extras.                                                                              |
-| `inputs`             | Table keyed by source name              | [Import requirements](#import-requirements-from-another-project) from other projects.               |
-| `settings`           | Table of resolution settings            | Override inherited settings for this plan. Explicit CLI settings take precedence.                   |
-| `format`             | An [output format](formats.md#--format) | Override the workflow's file setting. `--format` and `NAB_FORMAT` take precedence.                  |
-| `output`             | File path                               | Override the [default filename](formats.md#--output). Relative paths start beside the project file. |
+| Key                  | Accepted value and effect                                                                                                   |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `dependencies`       | Boolean. Include runtime dependencies. Defaults to true unless `build-requirements` is true.                                |
+| `build-requirements` | Boolean. Include static `[build-system].requires`. Defaults to false.                                                       |
+| `groups`             | Array of names. Select local dependency groups.                                                                             |
+| `extras`             | Array of names. Select project extras.                                                                                      |
+| `inputs`             | Table keyed by source name. [Import requirements](#import-requirements-from-another-project) from other projects.           |
+| `settings`           | Table of resolution settings. Override inherited settings for this plan. Explicit CLI settings take precedence.             |
+| `format`             | An [output format](formats.md#--format). Override the workflow's file setting. `--format` and `NAB_FORMAT` take precedence. |
+| `output`             | File path. Override the [default filename](formats.md#--output). Relative paths start beside the project file.              |
 
 Each plan selects its own groups, extras and build inputs. To change a named lock's selection, edit
 the plan. Project default groups apply to ordinary locks.

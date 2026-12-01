@@ -4,10 +4,12 @@
 
 A setting's scope determines where Nab reads it:
 
-| Scope   | Settings                                                                                       | Accepted sources                                                                                 |
-| ------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Project | Project policy and target declarations, such as `dist-policy`, `metadata-policy` and `matrix`  | Project files, named `--project-*` flags and `--setting project.KEY=TOML`                        |
-| User    | Transport/cache controls and workflow defaults, including format, selections and `lock-policy` | System, user or project `nab.toml`, `NAB_*` variables, named flags and `--setting user.KEY=TOML` |
+- **Project settings.** Project policy and target declarations, such as `dist-policy`,
+  `metadata-policy` and `matrix`. Use project files, named `--project-*` flags and
+  `--setting project.KEY=TOML`.
+- **User settings.** Transport/cache controls and workflow defaults, including format, selections
+  and `lock-policy`. Use system, user or project `nab.toml`, `NAB_*` variables, named flags and
+  `--setting user.KEY=TOML`.
 
 `pyproject.toml` accepts project settings under `[tool.nab]`. Standalone `nab.toml` files use keys
 at the top level. For example, a user file can set machine and workflow defaults:
@@ -59,23 +61,33 @@ Directory-level `nab.toml` discovery uses the directory containing `pyproject.to
 
 Only user settings have `NAB_*` bindings:
 
-| Variable                  | Option                | Value                                         |
-| ------------------------- | --------------------- | --------------------------------------------- |
-| `NAB_OFFLINE`             | `offline`             | `1`, `0`, `true` or `false`                   |
-| `NAB_CACHE_DIR`           | `cache-dir`           | Cache path                                    |
-| `NAB_HTTP_BACKEND`        | `http-backend`        | `urllib3`, `httpx` or `httpx2`                |
-| `NAB_LOCK_POLICY`         | `lock-policy`         | `resolve`, `prefer-existing` or `reuse`       |
-| `NAB_MAX_CONCURRENCY`     | `max-concurrency`     | Positive integer                              |
-| `NAB_FORMAT`              | `format`              | Any [lock output format](formats.md#--format) |
-| `NAB_CACHE`               | `cache`               | `1`, `0`, `true` or `false`                   |
-| `NAB_PLAN`                | `plan`                | Name of a declared lock plan, such as `ci`    |
-| `NAB_GROUPS`              | `groups`              | TOML array, such as `["dev"]`                 |
-| `NAB_ALL_GROUPS`          | `all-groups`          | `1`, `0`, `true` or `false`                   |
-| `NAB_EXTRAS`              | `extras`              | TOML array, such as `["test"]`                |
-| `NAB_ALL_EXTRAS`          | `all-extras`          | `1`, `0`, `true` or `false`                   |
-| `NAB_WORKSPACE_DISCOVERY` | `workspace-discovery` | `1`, `0`, `true` or `false`                   |
-| `NAB_BUILD_REQUIREMENTS`  | `build-requirements`  | `1`, `0`, `true` or `false`                   |
-| `NAB_NO_EMIT_WORKSPACE`   | `no-emit-workspace`   | `1`, `0`, `true` or `false`                   |
+Boolean variables accept `1`, `0`, `true` and `false`. For a list of names, use a TOML array such as
+`["dev"]`.
+
+### Network, cache and lock defaults
+
+| Environment variable and key               | Value                                         |
+| ------------------------------------------ | --------------------------------------------- |
+| `NAB_OFFLINE`<br>`offline`                 | `0` or `1`                                    |
+| `NAB_CACHE_DIR`<br>`cache-dir`             | Cache path                                    |
+| `NAB_HTTP_BACKEND`<br>`http-backend`       | `urllib3`, `httpx` or `httpx2`                |
+| `NAB_LOCK_POLICY`<br>`lock-policy`         | `resolve`, `prefer-existing` or `reuse`       |
+| `NAB_MAX_CONCURRENCY`<br>`max-concurrency` | Positive integer                              |
+| `NAB_FORMAT`<br>`format`                   | Any [lock output format](formats.md#--format) |
+| `NAB_CACHE`<br>`cache`                     | `0` or `1`                                    |
+| `NAB_PLAN`<br>`plan`                       | Name of a declared lock plan, such as `ci`    |
+
+### Dependency selection
+
+| Environment variable and key                       | Value      |
+| -------------------------------------------------- | ---------- |
+| `NAB_GROUPS`<br>`groups`                           | Name list  |
+| `NAB_ALL_GROUPS`<br>`all-groups`                   | `0` or `1` |
+| `NAB_EXTRAS`<br>`extras`                           | Name list  |
+| `NAB_ALL_EXTRAS`<br>`all-extras`                   | `0` or `1` |
+| `NAB_WORKSPACE_DISCOVERY`<br>`workspace-discovery` | `0` or `1` |
+| `NAB_BUILD_REQUIREMENTS`<br>`build-requirements`   | `0` or `1` |
+| `NAB_NO_EMIT_WORKSPACE`<br>`no-emit-workspace`     | `0` or `1` |
 
 Unknown `NAB_*` names produce a warning. `-qq` and `NAB_VERBOSITY=silent` suppress it.
 `NAB_VERBOSITY` and `NAB_NO_PROGRESS` are [output settings](cli.md).

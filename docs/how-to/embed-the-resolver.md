@@ -12,13 +12,13 @@ Install it with `pip install nab-resolver`.
 
 A provider answers eleven methods. `BaseProvider` supplies six of them, which leaves five to write:
 
-| Method                   | What to return                                                                                 |
-| ------------------------ | ---------------------------------------------------------------------------------------------- |
-| `choose_version`         | A version inside the range, or `None` if none fits.                                            |
-| `has_satisfying_version` | Whether a version fits. The check must preserve subsequent version choices.                    |
-| `get_dependencies`       | The dependency range for each package required by this version.                                |
-| `prioritize`             | A sort key for an undecided package. Lower keys go first.                                      |
-| `widen_decision`         | A range that can replace the selected version in clauses, or `None` to keep the version alone. |
+- `choose_version` returns a version inside the range, or `None` if none fits.
+- `has_satisfying_version` returns whether a version fits. The check must preserve subsequent
+  version choices.
+- `get_dependencies` returns the dependency range for each package required by this version.
+- `prioritize` returns a sort key for an undecided package. Lower keys go first.
+- `widen_decision` returns a range that can replace the selected version in clauses, or `None` to
+  keep the version alone.
 
 Widen a decision only when the clause applies throughout the wider range. Returning `Range.full()`
 for versions with different dependencies can make a solvable graph fail. If you widen decisions,
@@ -207,16 +207,19 @@ For hosts that prefer non-yanked files, see
 Import these names from the modules listed below. Import paths and APIs can change between 0.0.x
 releases, so pin the version you tested.
 
-| Module                     | Supported names                                                                                                              |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `nab_resolver.resolver`    | `Resolver`, `ResolverProvider`, `BaseProvider`, `ResolverObserver`, `Solution`, `DEFAULT_MAX_ITERATIONS`                     |
-| `nab_resolver.root`        | `ROOT`                                                                                                                       |
-| `nab_resolver.priority`    | `compute_tier`                                                                                                               |
-| `nab_resolver.ranges`      | `Range`, `IntegerRangeMembership`                                                                                            |
-| `nab_resolver.types`       | `RootRequirement`, `Term`, `Incompatibility`, `IncompatibilityCause`, `RangeProtocol`, `RangeFactory`                        |
-| `nab_resolver.errors`      | `ResolutionError`, `ResolutionTerminatedError`, `ResolutionLimitError`, `ResolutionInvariantError`, `ResolutionStalledError` |
-| `nab_resolver.diagnostics` | `DiagnosticMessage`, `Suggestion`, `error_message`, `suggestion_lines`                                                       |
-| `nab_resolver.testing`     | `ProviderScenario`, `ProviderConformanceError`, `check_provider`, `check_provider_scenarios`                                 |
+- `nab_resolver.resolver` exports `Resolver`, `ResolverProvider`, `BaseProvider`,
+  `ResolverObserver`, `Solution`, `DEFAULT_MAX_ITERATIONS`.
+- `nab_resolver.root` exports `ROOT`.
+- `nab_resolver.priority` exports `compute_tier`.
+- `nab_resolver.ranges` exports `Range`, `IntegerRangeMembership`.
+- `nab_resolver.types` exports `RootRequirement`, `Term`, `Incompatibility`, `IncompatibilityCause`,
+  `RangeProtocol`, `RangeFactory`.
+- `nab_resolver.errors` exports `ResolutionError`, `ResolutionTerminatedError`,
+  `ResolutionLimitError`, `ResolutionInvariantError`, `ResolutionStalledError`.
+- `nab_resolver.diagnostics` exports `DiagnosticMessage`, `Suggestion`, `error_message`,
+  `suggestion_lines`.
+- `nab_resolver.testing` exports `ProviderScenario`, `ProviderConformanceError`, `check_provider`,
+  `check_provider_scenarios`.
 
 ## Checking a provider
 

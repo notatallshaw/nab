@@ -167,16 +167,16 @@ targets at the same precedence; a higher-precedence CLI flag suppresses the file
 
 ## Settings
 
-| Key               | Default           | Meaning                                                    |
-| ----------------- | ----------------- | ---------------------------------------------------------- |
-| `python`          | required          | PEP 440 range over known Python minors                     |
-| `platforms`       | required          | Platform ids or [compatibility tables](platform-tags.md)   |
-| `implementations` | `["cpython"]`     | `"cpython"`, `"pypy"`, or both                             |
-| `free-threaded`   | platform settings | ABI values to include: `false`, `true`, or `[false, true]` |
-| `include`         | `[]`              | Additional groups inheriting omitted settings              |
-| `overrides`       | none              | Conditional replacements under `implementations.<name>`    |
-| `python-order`    | `"asc"`           | Older minors first; `"desc"` means newer first             |
-| `python-patches`  | none              | Map a minor to one full Python version                     |
+| Key               | Accepted values and defaults                                                                       |
+| ----------------- | -------------------------------------------------------------------------------------------------- |
+| `python`          | Required PEP 440 range over known Python minors.                                                   |
+| `platforms`       | Required list of platform IDs or [compatibility tables](platform-tags.md).                         |
+| `implementations` | A list containing `"cpython"`, `"pypy"`, or both. Defaults to `["cpython"]`.                       |
+| `free-threaded`   | `false`, `true`, or a list containing either or both. Inherits the platform settings when omitted. |
+| `include`         | List of additional target groups. Defaults to an empty list.                                       |
+| `overrides`       | Optional [settings for one implementation](#specialize-selected-implementations-with-overrides).   |
+| `python-order`    | `"asc"` (default) resolves older minors first. `"desc"` resolves newer minors first.               |
+| `python-patches`  | Optional map from a minor to one full Python version.                                              |
 
 Ranges select language minors: use `==3.11`, not `==3.11.4`. Put patch pins in `python-patches`.
 Full Python versions accept up to three release components and prerelease, development and local

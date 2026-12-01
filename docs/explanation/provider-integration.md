@@ -150,15 +150,13 @@ resolution error. If declarations were never collected, resolve with
 For a single target, `target_result.require_lock()` returns its lock or raises its resolution error.
 Use the optional `lock` attribute when collecting just the successful targets.
 
-| Record field                     | Contains                                                                |
-| -------------------------------- | ----------------------------------------------------------------------- |
-| `requirement_text`               | Full declaration with normalized formatting and markers                 |
-| `dependency_specifier`           | Parent's version restriction, preserving `~=`; empty means unrestricted |
-| `parent_name`, `dependency_name` | Canonical package names                                                 |
-| `dependency_extras`              | Requested dependency features, such as `socks` in `requests[socks]`     |
-| `requirement_condition`          | Condition text, or `None`                                               |
-| `required_for_parent_extras`     | Parent extras activating the requirement                                |
-| `required_without_parent_extras` | Whether the requirement applies without a parent extra                  |
+- `requirement_text`: Full declaration with normalized formatting and markers.
+- `dependency_specifier`: Parent's version restriction, preserving `~=`; empty means unrestricted.
+- `parent_name`, `dependency_name`: Canonical package names.
+- `dependency_extras`: Requested dependency features, such as `socks` in `requests[socks]`.
+- `requirement_condition`: Condition text, or `None`.
+- `required_for_parent_extras`: Parent extras activating the requirement.
+- `required_without_parent_extras`: Whether the requirement applies without a parent extra.
 
 Declarations reflect the target, activated extras and metadata overrides. The underlying
 `lock.dependency_requirements` is `None` when collection is disabled.

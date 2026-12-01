@@ -26,17 +26,26 @@ below. Pyright enables strict inference and strict diagnostics individually beca
 mode does not allow diagnostic exceptions. Nox owns the full source scope for both local Hatch
 commands and CI; ty receives explicit filenames so its directory exclusions cannot omit `_build`.
 
-| Exception                                             | Reason                                                                                                                                                                                                                                            |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Dynamic `Any` and unknown-container diagnostics       | Generic resolver interfaces and JSON/TOML adapters validate dynamic values at their existing boundaries. Blanket casts or repeated assertions would restate those contracts. Mypy still rejects untyped definitions and accidental `Any` returns. |
-| Truthiness diagnostics                                | Empty strings, containers, and `None` intentionally share branches. Explicit `bool()` wrappers would obscure ordinary Python conditions.                                                                                                          |
-| Unused call results                                   | Calls that write files, parse for validation, or update state need no artificial `_ =` assignment. Unawaited coroutines remain errors.                                                                                                            |
-| Static reachability and redundant `isinstance` guards | Public entry points also reject values outside their annotations. These checks remain in the runtime code.                                                                                                                                        |
-| Private usage and unused helpers                      | Internal compatibility helpers have callers outside the selected source trees. Import boundaries are checked by `tasks/check_boundaries.py`.                                                                                                      |
-| TypedDict open unpacking                              | The Python 3.10 API does not require PEP 728 closed dictionaries. Known internal records are unpacked without casts or an additional runtime dependency floor.                                                                                    |
-| Exception superclass calls                            | Internal signal exceptions retain context without a redundant superclass call.                                                                                                                                                                    |
-| Cross-checker casts                                   | Pyrefly can narrow checked `Literal` conversions that Mypy and ty still require. Zuban's recursive marker-alias narrowing has one documented line exception.                                                                                      |
-| Test annotation completeness                          | Pyright keeps checking resolver tests while allowing unannotated fixtures and generic strategy annotations. Production definitions retain completeness checks.                                                                                    |
+- **Dynamic `Any` and unknown-container diagnostics.** Generic resolver interfaces and JSON/TOML
+  adapters validate dynamic values at their existing boundaries. Blanket casts or repeated
+  assertions would restate those contracts. Mypy still rejects untyped definitions and accidental
+  `Any` returns.
+- **Truthiness diagnostics.** Empty strings, containers, and `None` intentionally share branches.
+  Explicit `bool()` wrappers would obscure ordinary Python conditions.
+- **Unused call results.** Calls that write files, parse for validation, or update state need no
+  artificial `_ =` assignment. Unawaited coroutines remain errors.
+- **Static reachability and redundant `isinstance` guards.** Public entry points also reject values
+  outside their annotations. These checks remain in the runtime code.
+- **Private usage and unused helpers.** Internal compatibility helpers have callers outside the
+  selected source trees. Import boundaries are checked by `tasks/check_boundaries.py`.
+- **TypedDict open unpacking.** The Python 3.10 API does not require PEP 728 closed dictionaries.
+  Known internal records are unpacked without casts or an additional runtime dependency floor.
+- **Exception superclass calls.** Internal signal exceptions retain context without a redundant
+  superclass call.
+- **Cross-checker casts.** Pyrefly can narrow checked `Literal` conversions that Mypy and ty still
+  require. Zuban's recursive marker-alias narrowing has one documented line exception.
+- **Test annotation completeness.** Pyright keeps checking resolver tests while allowing unannotated
+  fixtures and generic strategy annotations. Production definitions retain completeness checks.
 
 ## Diagnostic suggestions
 

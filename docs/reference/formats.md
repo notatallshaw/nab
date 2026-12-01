@@ -6,14 +6,14 @@ represents its targets. See the [CLI](cli.md) for the command and
 
 ## `--format`
 
-| Value                         | File contents                                                                                            |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `pylock` (default)            | [PEP 751] lockfile                                                                                       |
-| `uv`                          | uv project or script lock                                                                                |
-| `pdm`                         | PDM lock                                                                                                 |
-| `poetry`                      | Poetry lock                                                                                              |
-| `requirements`                | pip requirements sorted by name, with hash lines for index pins and URLs for local, VCS and archive pins |
-| `requirements-without-hashes` | The same pins without separate hash lines. Archive URLs retain their digest.                             |
+| Value                         | Default project output                                                                              |
+| ----------------------------- | --------------------------------------------------------------------------------------------------- |
+| `pylock` (default)            | `pylock.toml`, a [PEP 751] lockfile                                                                 |
+| `pdm`                         | `pdm.lock` for PDM                                                                                  |
+| `poetry`                      | `poetry.lock` for Poetry                                                                            |
+| `uv`                          | `uv.lock` for uv                                                                                    |
+| `requirements`                | `requirements.txt` for one target. Index pins include hashes. Local, VCS and archive pins use URLs. |
+| `requirements-without-hashes` | The same pins, sorted by name, without separate hash lines. Archive URLs keep their digest.         |
 
 For native locks, select the groups and extras your installer needs. Configure custom indexes in
 both nab and Poetry when Poetry must choose between files. Poetry builds archives from their root.
@@ -23,26 +23,37 @@ For a package in an archive subdirectory, use PDM or give uv an HTTP or HTTPS ar
 
 ## `--output`
 
-Pass `--output PATH` to choose a destination, or `--output -` for stdout. These are the default
-filenames for a project and a script named `app.py`. Script outputs are written beside the script.
+Pass `--output PATH` to choose a destination, or `--output -` for stdout. Scripts, build
+requirements and [named plans](lock-plans.md) have their own defaults.
 
-| Format                                  | Project            | Script                    |
-| --------------------------------------- | ------------------ | ------------------------- |
-| `pylock`                                | `pylock.toml`      | `pylock.app.toml`         |
-| `pdm`                                   | `pdm.lock`         | `app.py.pdm.lock`         |
-| `poetry`                                | `poetry.lock`      | `app.py.poetry.lock`      |
-| `uv`                                    | `uv.lock`          | `app.py.lock`             |
-| Either requirements format (one target) | `requirements.txt` | `app.py.requirements.txt` |
+### Scripts
 
-A build lock or [named plan](lock-plans.md) has its own default filename. For example:
+For a script named `app.py`, nab writes these files beside the script. For either requirements
+format, a single target produces `app.py.requirements.txt`.
 
-| Format                     | `--build-requirements`   | `--plan ci`           |
-| -------------------------- | ------------------------ | --------------------- |
-| `pylock`                   | `pylock.build.toml`      | `pylock.ci.toml`      |
-| `pdm`                      | `build.pdm.lock`         | `ci.pdm.lock`         |
-| `poetry`                   | `build.poetry.lock`      | `ci.poetry.lock`      |
-| `uv`                       | `build.uv.lock`          | `ci.uv.lock`          |
-| Either requirements format | `build-requirements.txt` | `ci.requirements.txt` |
+| Format   | Script filename      |
+| -------- | -------------------- |
+| `pylock` | `pylock.app.toml`    |
+| `pdm`    | `app.py.pdm.lock`    |
+| `poetry` | `app.py.poetry.lock` |
+| `uv`     | `app.py.lock`        |
+
+### Build requirements and named plans
+
+A build lock uses `build` in its filename. A named plan uses the plan name. The examples below show
+the defaults for `--build-requirements` and `--plan ci`, respectively.
+
+| Format   | Build lock and named lock                |
+| -------- | ---------------------------------------- |
+| `pylock` | `pylock.build.toml` and `pylock.ci.toml` |
+| `pdm`    | `build.pdm.lock` and `ci.pdm.lock`       |
+| `poetry` | `build.poetry.lock` and `ci.poetry.lock` |
+| `uv`     | `build.uv.lock` and `ci.uv.lock`         |
+
+Both requirements formats use `build-requirements.txt` for a build lock and `ci.requirements.txt`
+for the named plan.
+
+### Requirements for several targets
 
 When a project or script resolves for multiple targets, both requirements formats print one block
 per target to stdout by default. Use an output template to get a separate file for each target.
