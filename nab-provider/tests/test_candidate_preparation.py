@@ -37,6 +37,11 @@ from nab_provider.testing import (
 from .declared_target import target
 
 
+class _RejectingTags(TagSet):
+    def accepts(self, wheel_filename: str) -> bool:
+        return False
+
+
 def version_range(text: str) -> VersionRange:
     return SpecifierSet(text).to_range()
 
@@ -344,17 +349,13 @@ def test_custom_cache_can_filter_without_populating_native_entries() -> None:
 
 
 def test_custom_tag_admission_and_payload_release_use_normal_filter() -> None:
-    class RejectingTags(TagSet):
-        def accepts(self, wheel_filename: str) -> bool:
-            return False
-
     files = [make_wheel("1")]
     provider = Provider(
         make_coordinator(files),
         target(),
         listing_filter_cache=ListingFilterCache(target_count=2),
     )
-    provider.wheel_tags = RejectingTags((("py3", "none", "any"),))
+    provider.wheel_tags = _RejectingTags((("py3", "none", "any"),))
 
     assert provider.filter_distributions("pkg", files) == []
     assert provider.stats.excluded_by_wheel_tags == 1
@@ -599,10 +600,6 @@ def test_saved_platform_filters_fit_the_source_page(
 
 
 def test_snapshot_filter_rechecks_custom_tags_and_unknown_preferences() -> None:
-    class RejectingTags(TagSet):
-        def accepts(self, wheel_filename: str) -> bool:
-            return False
-
     wheel = make_wheel("1")
     snapshot = ListingSnapshot(lambda: [wheel])
     port = make_coordinator([], package="pkg")
@@ -618,7 +615,7 @@ def test_snapshot_filter_rechecks_custom_tags_and_unknown_preferences() -> None:
         listing_filter_cache=ListingFilterCache(),
         release_refused_wheels=True,
     )
-    custom.wheel_tags = RejectingTags((("py3", "none", "any"),))
+    custom.wheel_tags = _RejectingTags((("py3", "none", "any"),))
     original_url = wheel.url
 
     assert custom.fetch_versions("pkg") == []

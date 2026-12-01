@@ -38,6 +38,7 @@ from collections import defaultdict, deque
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from enum import Enum
+from functools import partial
 from itertools import chain, islice
 from types import MappingProxyType
 from typing import TYPE_CHECKING, TypeVar, cast
@@ -1250,20 +1251,15 @@ class Provider:
     def _configure_metadata_admission(self) -> None:
         """Publish pure target admission when the caller's policy permits it."""
         if isinstance(self.coordinator, MetadataPrefetchAdmission):
-            metadata_target = self.target
-            if (
-                type(self) is Provider
+            target = self.target
+            admission = (
+                partial(_listing.metadata_prefetch_admitted, target=target)
+                if type(self) is Provider
                 and not self.has_overrides
-                and metadata_target is not None
-            ):
-
-                def admit(wheels: list[WheelFile]) -> bool:
-                    """Keep target admission independent of provider state."""
-                    return _listing.metadata_prefetch_admitted(wheels, metadata_target)
-
-                self.coordinator.set_metadata_prefetch_admission(admit)
-            else:
-                self.coordinator.set_metadata_prefetch_admission(None)
+                and target is not None
+                else None
+            )
+            self.coordinator.set_metadata_prefetch_admission(admission)
 
     def _prefetch_root_listings(self) -> None:
         """Request remote roots after publishing their speculative version filters."""

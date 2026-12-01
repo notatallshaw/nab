@@ -113,36 +113,41 @@ def is_table(value: object) -> TypeGuard[dict[str, object]]:
     return isinstance(value, dict) and all(isinstance(key, str) for key in value)
 
 
+def _copy_value(
+    value: object,
+    memo: dict[int, object],
+    pending: list[dict[str, object] | list[object]],
+) -> object:
+    if id(value) in memo:
+        return memo[id(value)]
+
+    # Copy the container now and fill its nested values on the work list.
+    child: dict[str, object] | list[object]
+    if type(value) is dict:
+        child = dict(value)
+    elif type(value) is list:
+        child = list(value)
+    else:
+        return copy.deepcopy(value, memo)
+    memo[id(value)] = child
+    pending.append(child)
+    return child
+
+
 def copy_table(document: Mapping[str, object]) -> dict[str, object]:
     """Copy a parsed TOML table without using one Python frame per nested value."""
     result = dict(document)
     pending: list[dict[str, object] | list[object]] = [result]
     memo: dict[int, object] = {id(document): result}
 
-    def copy_value(value: object) -> object:
-        if id(value) in memo:
-            return memo[id(value)]
-
-        # Copy the container now and fill its nested values on the work list.
-        child: dict[str, object] | list[object]
-        if type(value) is dict:
-            child = dict(value)
-        elif type(value) is list:
-            child = list(value)
-        else:
-            return copy.deepcopy(value, memo)
-        memo[id(value)] = child
-        pending.append(child)
-        return child
-
     while pending:
         container = pending.pop()
         if isinstance(container, dict):
             for key, value in container.items():
-                container[key] = copy_value(value)
+                container[key] = _copy_value(value, memo, pending)
         else:
             for index, value in enumerate(container):
-                container[index] = copy_value(value)
+                container[index] = _copy_value(value, memo, pending)
     return result
 
 

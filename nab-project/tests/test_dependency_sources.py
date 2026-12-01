@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from nab_project.dependency_sources import DependencySourceReader
+from nab_project.input_source import InputChangedError
 from nab_provider.errors import SdistHashMismatchError
 
 
@@ -256,6 +257,19 @@ def test_read_two_group_selections_from_one_source(tmp_path: Path) -> None:
     source = {"path": "."}
     for group, expected in [("test", "pytest"), ("docs", "sphinx")]:
         assert reader.requirements(source, {"groups": [group]}) == [expected]
+
+
+def test_repeated_local_input_rejects_changed_declarations(tmp_path: Path) -> None:
+    path = tmp_path / "pyproject.toml"
+    path.write_text('[dependency-groups]\ntest=["pytest"]\ndocs=["sphinx"]\n')
+    reader = DependencySourceReader(tmp_path, None, lambda url: b"", offline=True)
+    source = {"path": "."}
+    assert reader.requirements(source, {"groups": ["test"]}) == ["pytest"]
+
+    path.write_text('[dependency-groups]\ntest=["pytest"]\ndocs=["mkdocs"]\n')
+
+    with pytest.raises(InputChangedError, match="pyproject"):
+        reader.requirements(source, {"groups": ["docs"]})
 
 
 @pytest.mark.parametrize(
