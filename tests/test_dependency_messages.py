@@ -5,7 +5,6 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
@@ -23,9 +22,6 @@ from nab_provider.testing import make_metadata
 from nab_resolver.errors import ResolutionError
 
 from ._local_artifacts import make_wheel_archive
-
-if TYPE_CHECKING:
-    from _pytest.capture import CaptureFixture
 
 
 def _project(directory: Path) -> Path:
@@ -59,7 +55,7 @@ def _project(directory: Path) -> Path:
 
 @pytest.mark.parametrize("verbosity", [[], ["-v"], ["-vv"], ["-q"], ["-qq"]])
 def test_only_debug_output_shows_active_requirements(
-    tmp_path: Path, capsys: CaptureFixture[str], verbosity: list[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], verbosity: list[str]
 ) -> None:
     path = _project(tmp_path)
     result = main(
