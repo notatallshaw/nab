@@ -684,12 +684,14 @@ class _ProjectTables(Record):
         "optional",
         "project_name",
         "build_requires",
+        "dynamic_extras",
     )
 
     dependencies: list[Requirement]
     groups: Mapping[str, object]
     optional: Mapping[str, object]
     project_name: str | None
+    dynamic_extras: bool
     build_requires: list[Requirement]
     """``[build-system].requires``, read only when ``[tool.nab].build-group``
     names a group for them.  A ``--build-requirements`` resolve carries them
@@ -702,12 +704,15 @@ class _ProjectTables(Record):
         optional: Mapping[str, object],
         project_name: str | None,
         build_requires: list[Requirement] | FactoryDefault = FACTORY,
+        *,
+        dynamic_extras: bool = False,
     ) -> None:
         self.dependencies = dependencies
         self.groups = groups
         self.optional = optional
         self.project_name = project_name
         self.build_requires = factory_value(build_requires, list)
+        self.dynamic_extras = dynamic_extras
 
 
 def _carried_by(
@@ -755,6 +760,8 @@ def _project_tables(
             document, require_static=require_static_extras
         ),
         project_name=pyproject_files.project_name(document),
+        dynamic_extras="optional-dependencies"
+        in pyproject_files.project_dynamic_fields(document),
         build_requires=(
             pyproject_files.build_system_requires(document, path)
             if build_group is not None
@@ -798,7 +805,12 @@ def complete_project_requirements(
         bound[canonicalize_name(extra)] = [str(req) for req in selected]
 
     tables = _ProjectTables(
-        roots, pyproject_files.dependency_groups(document), bound, name
+        roots,
+        pyproject_files.dependency_groups(document),
+        bound,
+        name,
+        dynamic_extras="optional-dependencies"
+        in pyproject_files.project_dynamic_fields(document),
     )
     forks, _ = _plan_forks(path, tables, inputs, targets, extras=extras, groups=groups)
     if len(forks) > 1:
@@ -903,7 +915,9 @@ def _plan_forks(
         ):
             scanned_group_selections.add(fork.active_groups)
             _check_group_disjointness(
-                _group_requirements_by_group(tables.groups, fork.active_groups, path),
+                _group_requirements_by_group(
+                    tables.groups, fork.active_groups, path, project=tables
+                ),
                 targets,
             )
 
@@ -969,7 +983,9 @@ def _selector_requirements(
         member = (ConflictKind.EXTRA.value, str(canonicalize_name(extra)))
         selectors[member] = tuple(_extra_requirements(tables, [extra], path))
 
-    per_group = _group_requirements_by_group(tables.groups, fork.active_groups, path)
+    per_group = _group_requirements_by_group(
+        tables.groups, fork.active_groups, path, project=tables
+    )
     for group, requirements in per_group.items():
         member = (ConflictKind.GROUP.value, str(canonicalize_name(group)))
         selectors[member] = tuple(requirements)
@@ -992,7 +1008,9 @@ def _fork_requirements(
     requirements = list(project)
     for group_requirements in selectors.values():
         requirements.extend(group_requirements)
-    requirements.extend(_group_requirements(tables.groups, fork.active_groups, path))
+    requirements.extend(
+        _group_requirements(tables.groups, fork.active_groups, path, project=tables)
+    )
     requirements.extend(_extra_requirements(tables, fork.active_extras, path))
     return requirements
 
@@ -1031,9 +1049,11 @@ def _group_requirements(
     groups: Mapping[str, object],
     selected: Sequence[str],
     path: Path,
+    *,
+    project: _ProjectTables | None = None,
 ) -> list[Requirement]:
     """Combine all selected groups in selection order."""
-    per_group = _group_requirements_by_group(groups, selected, path)
+    per_group = _group_requirements_by_group(groups, selected, path, project=project)
     return [requirement for group in selected for requirement in per_group[group]]
 
 
@@ -1041,6 +1061,8 @@ def _group_requirements_by_group(
     groups: Mapping[str, object],
     selected: Sequence[str],
     path: Path,
+    *,
+    project: _ProjectTables | None = None,
 ) -> dict[str, list[Requirement]]:
     """Read all selected groups from the same dependency table."""
     if selected and not groups:
@@ -1050,7 +1072,17 @@ def _group_requirements_by_group(
         )
         raise LookupError(msg)
 
-    return dict(iter_group_requirements(groups, selected))
+    requirements = iter_group_requirements(groups, selected)
+    if project is None:
+        return dict(requirements)
+
+    optional = None if project.dynamic_extras else project.optional
+    return {
+        group: pyproject_files.expand_group_extras(
+            roots, project.project_name, optional
+        )
+        for group, roots in requirements
+    }
 
 
 def _extra_requirements(
@@ -1112,6 +1144,7 @@ def _conflict_check_targets(
     tables: _ProjectTables,
     selected_extras: Sequence[str],
     targets: Sequence[ResolveTarget],
+    group_refs: Sequence[Requirement],
 ) -> list[ResolveTarget]:
     """Return ``targets`` split at the micro boundaries a self-ref marker cuts.
 
@@ -1120,12 +1153,48 @@ def _conflict_check_targets(
     >= "3.10.4"`` answers for the whole minor from that floor and a member
     reached only above the boundary is never seen.
     """
-    markers = self_extra_markers(tables.optional, tables.project_name, selected_extras)
+    extras = list(selected_extras)
+    extras.extend(extra for req in group_refs for extra in sorted(req.extras))
+    markers = self_extra_markers(tables.optional, tables.project_name, extras)
+    markers.extend(req.marker for req in group_refs if req.marker is not None)
     return [
         sliced
         for target in targets
         for sliced in _tileable_boundaries(target, markers).slices(target)
     ]
+
+
+def _group_extra_references(
+    tables: _ProjectTables, groups: Sequence[str]
+) -> list[Requirement]:
+    """Read selected groups' extra aliases, before evaluating their markers."""
+    declared = {canonicalize_name(name) for name in tables.groups}
+    selected = [name for name in groups if canonicalize_name(name) in declared]
+    return [
+        requirement
+        for _, roots in iter_group_requirements(tables.groups, selected)
+        for requirement in roots
+        if pyproject_files.is_group_extra_reference(requirement, tables.project_name)
+    ]
+
+
+def _conflict_active_extras(
+    tables: _ProjectTables,
+    selected: Sequence[str],
+    group_refs: Sequence[Requirement],
+    target: ResolveTarget,
+) -> list[str]:
+    """Include extras enabled by the selected groups in this environment."""
+    extras = list(selected)
+    for requirement in group_refs:
+        if requirement.marker is None or dependency_marker_holds(
+            requirement.marker, target.marker_env
+        ):
+            extras.extend(sorted(requirement.extras))
+
+    return expand_self_extras(
+        tables.optional, tables.project_name, extras, target.marker_env
+    )
 
 
 def _tileable_boundaries(
@@ -1159,10 +1228,11 @@ def _check_conflict_minimums(
     :func:`_conflict_check_targets`).  An environment on which no member is
     active fails even when another environment satisfies the policy.
     """
-    targets = _conflict_check_targets(tables, selected_extras, planned)
+    group_refs = _group_extra_references(tables, active_groups)
+    targets = _conflict_check_targets(tables, selected_extras, planned, group_refs)
     for target in targets:
-        active_extras = expand_self_extras(
-            tables.optional, tables.project_name, selected_extras, target.marker_env
+        active_extras = _conflict_active_extras(
+            tables, selected_extras, group_refs, target
         )
         try:
             validate_conflict_minimums(conflicts, active_extras, active_groups)
@@ -1189,10 +1259,11 @@ def _check_conflict_exclusions(
     a fork, and leaves it in the shared base where two of them meet.
     """
     expanded_groups = expand_group_includes(tables.groups, active_groups)
-    targets = _conflict_check_targets(tables, active_extras, planned)
+    group_refs = _group_extra_references(tables, active_groups)
+    targets = _conflict_check_targets(tables, active_extras, planned, group_refs)
     for target in targets:
-        expanded_extras = expand_self_extras(
-            tables.optional, tables.project_name, active_extras, target.marker_env
+        expanded_extras = _conflict_active_extras(
+            tables, active_extras, group_refs, target
         )
         try:
             validate_conflict_exclusions(conflicts, expanded_extras, expanded_groups)

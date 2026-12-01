@@ -45,7 +45,9 @@ from .input_source import InputFormat, read_input_document
 from .pyproject_files import (
     build_system_requires,
     dependency_groups,
+    expand_group_extras,
     project_dependencies,
+    project_dynamic_fields,
     project_name,
     project_optional_dependencies,
 )
@@ -353,9 +355,15 @@ def snapshot_inputs(  # noqa: PLR0913 - independently selectable project inputs 
             (set(groups) | set(inputs.default_groups))
             - {inputs.base_group, inputs.build_group}
         )
+        group_extras = (
+            None
+            if "optional-dependencies" in project_dynamic_fields(data)
+            else optional
+        )
         for group, requirements in iter_group_requirements(table, selected_groups):
             roots["group:" + canonicalize_name(group)] = _requirements(
-                requirements, base
+                expand_group_extras(requirements, project_name(data), group_extras),
+                base,
             )
         if inputs.build_group is not None:
             roots["build"] = _requirements(build_system_requires(data, path), base)

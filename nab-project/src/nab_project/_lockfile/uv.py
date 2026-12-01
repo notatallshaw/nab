@@ -29,6 +29,7 @@ from ..paths import relative_lock_path
 from ..pyproject_files import (
     build_system_requires,
     dependency_groups,
+    expand_group_extras,
     project_dependencies,
     project_name,
     project_optional_dependencies,
@@ -449,7 +450,12 @@ def _project_root(
         metadata["provides-extras"] = list(graph.lock.extras)
 
     for group, reqs in _group_inputs(graph.lock, document, main).items():
-        root.setdefault("dev-dependencies", {})[group] = graph.root_edges(reqs)
+        group_roots = (
+            reqs
+            if group in (graph.lock.base_group, graph.lock.build_group)
+            else expand_group_extras(reqs, graph.project, optional)
+        )
+        root.setdefault("dev-dependencies", {})[group] = graph.root_edges(group_roots)
         metadata.setdefault("requires-dev", {})[group] = [
             _requirement(req) for req in reqs
         ]
