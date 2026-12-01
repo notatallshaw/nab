@@ -319,6 +319,17 @@ def test_uv_empty_project_and_minimal_registry_rows(tmp_path: Path) -> None:
     assert root == {"name": "app", "version": "0", "source": {"virtual": "."}}
 
 
+def test_uv_can_omit_unselected_dynamic_extras(tmp_path: Path) -> None:
+    target = ResolveTarget.for_host()
+    lock = LockInput(targets={target.label: TargetLock(target, {})})
+    project = {"project": {"name": "app", "dynamic": ["optional-dependencies"]}}
+
+    root = tomli.loads(write_uv_lock(lock, project, project_dir=tmp_path))["package"][0]
+
+    assert root["name"] == "app"
+    assert "optional-dependencies" not in root
+
+
 def test_uv_registry_paths_use_the_serving_index(tmp_path: Path) -> None:
     target = ResolveTarget.for_host()
     index_dir = tmp_path / "index"
