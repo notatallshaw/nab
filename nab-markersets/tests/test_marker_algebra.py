@@ -16,9 +16,7 @@ import weakref
 from collections.abc import Iterable
 
 import pytest
-from packaging._parser import Op, Value, Variable, parse_marker
-from packaging._tokenizer import ParserSyntaxError
-from packaging.markers import InvalidMarker, Marker, UndefinedEnvironmentName, _eval_op
+from packaging.markers import InvalidMarker, Marker, UndefinedEnvironmentName
 from packaging.version import Version
 
 from nab_markersets import errors, markersets
@@ -1873,27 +1871,6 @@ def test_serialise_absorbs_constant_false_atom() -> None:
     assert text is not None
     assert marker.equivalent(ms(text))
     assert marker.equivalent(ms('os_name != "posix"'))
-
-
-# ------------------------------------------------ the private packaging reach
-
-
-def test_the_private_packaging_names_the_engine_reaches() -> None:
-    # None of the six the manifest lists has a public replacement, so packaging
-    # may rename one or reshape the parse tree in any release. That breaks every
-    # import of nab_markersets, and this is where it shows.
-    parsed = parse_marker('sys_platform == "linux"')
-    lhs, op, rhs = parsed[0]
-    assert isinstance(lhs, Variable)
-    assert isinstance(rhs, Value)
-    assert (lhs.value, op.value, rhs.value) == ("sys_platform", "==", "linux")
-
-    with pytest.raises(ParserSyntaxError):
-        parse_marker("sys_platform ==")
-
-    # Called exactly as the engine calls it, keyword and all.
-    assert _eval_op("linux", Op("=="), "linux", key="sys_platform") is True
-    assert _eval_op("linux", Op("=="), "win32", key="sys_platform") is False
 
 
 def test_marker_composition_preserves_install_conditions() -> None:

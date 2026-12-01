@@ -25,10 +25,8 @@ from itertools import islice, pairwise, product
 from math import prod
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, cast
 
-from packaging._parser import Op, Value, Variable, parse_marker
-from packaging._tokenizer import ParserSyntaxError
+from packaging._parser import Op, Value, Variable
 from packaging.markers import (
-    InvalidMarker,
     Marker,
     UndefinedComparison,
     UndefinedEnvironmentName,
@@ -40,6 +38,7 @@ from packaging.version import InvalidVersion, Version
 
 from ._compat import get_int_max_str_digits
 from .errors import IntractableMarkerSet, UnserializableMarkerSet
+from .marker_syntax import NATIVE_MARKER_STR, marker_terms
 from .python_versions import supports_python_version, validate_python_environment
 
 if TYPE_CHECKING:
@@ -515,6 +514,9 @@ def make_not(node: Formula) -> Formula:
 def _parse_ast(source: object) -> Sequence[MarkerNode] | None:
     """Parse a marker with packaging; None for an empty marker."""
     if type(source) is Marker:
+        if Marker.__str__ is NATIVE_MARKER_STR:
+            return marker_terms(source)
+
         source = str(source)
     elif not isinstance(source, str):
         kind = type(source)
@@ -525,11 +527,8 @@ def _parse_ast(source: object) -> Sequence[MarkerNode] | None:
         raise TypeError(msg)
     if not source.strip():
         return None
-    try:
-        return parse_marker(source)
-    except ParserSyntaxError as exc:
-        # Match packaging: a malformed marker raises InvalidMarker.
-        raise InvalidMarker(str(exc)) from exc
+
+    return marker_terms(Marker(source))
 
 
 def parse(source: str | Marker) -> Formula:
