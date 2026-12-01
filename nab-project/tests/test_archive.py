@@ -27,7 +27,6 @@ import httpx
 import pytest
 import respx
 from packaging.requirements import Requirement
-from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
@@ -1582,7 +1581,8 @@ _SDIST_HEADERS = (
 def sdist_root(tmp_path: Path) -> Path:
     root = _warm_extracted_tree(tmp_path, "a" * 64, "foo-1.0.0")
     (root / "pyproject.toml").write_text(
-        '[project]\nname = "foo"\ndynamic = ["version", "dependencies"]\n',
+        '[project]\nname = "foo"\n'
+        'dynamic = ["version", "dependencies", "optional-dependencies"]\n',
         encoding="utf-8",
     )
     (root / "PKG-INFO").write_text(_SDIST_HEADERS, encoding="utf-8")
@@ -1632,23 +1632,65 @@ def test_static_project_fields_precede_sdist_metadata(
 
 @pytest.mark.parametrize(
     ("declaration", "expected"),
-    [('requires-python=">=3.9"', SpecifierSet(">=3.9")), ("", None)],
+    [('requires-python=">=3.9"', ">=3.9"), ("", None)],
 )
 def test_declared_sdist_combines_static_dependencies_and_python_requirement(
-    sdist_root: Path, tmp_path: Path, declaration: str, expected: SpecifierSet | None
+    sdist_root: Path, tmp_path: Path, declaration: str, expected: str | None
 ) -> None:
     (sdist_root / "PKG-INFO").write_text(_SDIST_HEADERS + "Dynamic: Requires-Python\n")
     (sdist_root / "pyproject.toml").write_text(
-        '[project]\nname="foo"\ndynamic=["version","dependencies"]\n' + declaration
+        '[project]\nname="foo"\ndynamic=["version","dependencies","optional-dependencies"]\n'
+        + declaration
     )
     provider = _declared_sdist(tmp_path)
 
-    provider.fetch_versions("foo")
-    metadata = provider.metadata_cache["foo", Version("1.0.0")]
+    [(version, file)] = provider.fetch_versions("foo")
+    dependencies = provider.dependency_requirements_for(
+        "foo", version, frozenset({"docs"})
+    )
 
-    assert metadata.requires_python == expected
-    assert Requirement("bar>=2") in metadata.requires_dist
-    assert metadata.provides_extra == ["docs"]
+    assert file.requires_python == expected
+    assert {dep.requirement_text for dep in dependencies} == {
+        "bar>=2",
+        'sphinx; extra == "docs"',
+    }
+
+
+def test_declared_sdist_accepts_matching_static_version(
+    sdist_root: Path, tmp_path: Path
+) -> None:
+    (sdist_root / "PKG-INFO").write_text(_SDIST_HEADERS + "Dynamic: Requires-Python\n")
+    (sdist_root / "pyproject.toml").write_text(
+        '[project]\nname="foo"\nversion="1.0.0"\n'
+        'dynamic=["dependencies","optional-dependencies"]\nrequires-python=">=3.9"\n'
+    )
+    provider = _declared_sdist(tmp_path)
+
+    [(version, file)] = provider.fetch_versions("foo")
+
+    assert version == Version("1.0.0")
+    assert file.requires_python == ">=3.9"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        'dynamic=["version","optional-dependencies"]',
+        'version="2"\ndynamic=["dependencies","optional-dependencies"]',
+        'dynamic=["version","optional-dependencies"]\ndependencies=["project-dep"]',
+        'dynamic=["version","dependencies","optional-dependencies"]\ndependencies=["project-dep"]',
+        'dynamic=["version","dependencies"]',
+        'dynamic=["version","dependencies","optional-dependencies"]\noptional-dependencies.docs=["project-dep"]',
+    ],
+)
+def test_declared_sdist_respects_other_project_fields(
+    sdist_root: Path, tmp_path: Path, fields: str
+) -> None:
+    (sdist_root / "PKG-INFO").write_text(_SDIST_HEADERS + "Dynamic: Requires-Python\n")
+    (sdist_root / "pyproject.toml").write_text(f'[project]\nname="foo"\n{fields}\n')
+
+    with pytest.raises(UnsupportedSdistError, match="dynamic metadata"):
+        _declared_sdist(tmp_path).fetch_versions("foo")
 
 
 def test_declared_sdist_needs_build_when_both_python_requirements_are_dynamic(

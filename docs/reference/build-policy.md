@@ -41,11 +41,12 @@ A global `build-policy = "never"` can still be overridden per package or index. 
 
 Nab reads these sources before considering a backend:
 
-| Source                                                        | Static metadata                                                                                                   |
-| ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Wheel                                                         | `METADATA`, from a sidecar, range request or full download                                                        |
-| Index sdist                                                   | PEP 643 static dependency fields in `PKG-INFO`, or static dependency declarations in the bundled `pyproject.toml` |
-| Local checkout, workspace member, VCS clone or direct archive | Static `[project]` fields in `pyproject.toml`                                                                     |
+| Source                                        | Static metadata                                                                                                   |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Wheel                                         | `METADATA`, from a sidecar, range request or full download                                                        |
+| Index sdist                                   | PEP 643 static dependency fields in `PKG-INFO`, or static dependency declarations in the bundled `pyproject.toml` |
+| Local checkout, workspace member or VCS clone | Static `[project]` fields in `pyproject.toml`                                                                     |
+| Direct archive                                | Static `[project]` fields or [metadata from a standard sdist](dependency-sources.md#archive-sources)              |
 
 Nab reads Core Metadata through version 2.6. When it encounters a later 2.x version in `METADATA` or
 `PKG-INFO`, it warns and reads the fields it recognizes. It rejects a higher major version.
@@ -58,9 +59,6 @@ explicitly. Borrowing another wheel’s dependencies does not supply this value.
 
 Pre-PEP-643 `PKG-INFO` dependencies need
 [an explicit trust setting](distribution-policy.md#trusting-older-source-metadata).
-
-The same Python requirement fallback applies to a
-[direct archive in standard sdist format](dependency-sources.md).
 
 Local and declared-source metadata may need a backend when `[project]` is missing or when `version`,
 `requires-python`, `dependencies` or `optional-dependencies` are dynamic.

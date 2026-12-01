@@ -68,6 +68,7 @@ from nab_provider.policy import (
 from nab_provider.project_requirements import (
     parse_project_requires_python,
     project_with_static_requires_python,
+    require_string_list,
 )
 from nab_provider.records import ACCEPTED_HASH_ALGORITHMS
 from nab_provider.vcs_request import FULL_GIT_SHA_RE, VcsCloneError, VcsRequest
@@ -306,13 +307,32 @@ class _CachedSourceTree(NamedTuple):
 
         if "requires-python" in metadata.dynamic:
             project = project_with_static_requires_python(document, name)
-            if project is None:
+            if project is None or not _matches_archive_fields(project, metadata):
                 return None
 
             metadata.requires_python = parse_project_requires_python(
                 project.get("requires-python")
             )
         return metadata
+
+
+def _matches_archive_fields(
+    project: Mapping[str, object], metadata: WheelMetadata
+) -> bool:
+    """Check the identity and dependency fields taken from PKG-INFO."""
+    dynamic = require_string_list(project.get("dynamic", []), "[project].dynamic")
+    expected_version = None if "version" in dynamic else str(metadata.version)
+    if "name" in dynamic or project.get("version") != expected_version:
+        return False
+
+    # Even dynamic dependency tables can contain static entries. Let the build
+    # policy handle those instead of reconciling two requirement lists here.
+    return (
+        project.get("dependencies", []) == []
+        and project.get("optional-dependencies", {}) == {}
+        and (not metadata.requires_dist or "dependencies" in dynamic)
+        and (not metadata.provides_extra or "optional-dependencies" in dynamic)
+    )
 
 
 def _declared_build_entry(

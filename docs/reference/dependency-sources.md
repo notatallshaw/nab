@@ -93,8 +93,9 @@ For a standard source distribution, nab can read the package name, version, Pyth
 dependencies and extras from its top-level `PKG-INFO` when Core Metadata 2.2 or later marks none of
 those fields dynamic. If only `Requires-Python` is dynamic, the bundled `[project]` table can supply
 its static `requires-python`. Omitting the field there allows any Python version unless the project
-marks it dynamic. Both cases work with `build-policy = "never"`. A selected subdirectory uses its
-own project metadata.
+marks it dynamic. To combine these sources, the project must delegate or match the archive version
+and leave any nonempty dependency and extra lists to the backend. Otherwise the configured build
+policy applies. A selected subdirectory uses its own project metadata.
 
 ## Repeatable source builds
 
