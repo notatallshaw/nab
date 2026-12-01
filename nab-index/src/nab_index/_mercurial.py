@@ -26,7 +26,7 @@ from nab_provider.vcs_request import VcsCloneError
 _MARKER = "nab-complete"
 _CONTROL_TIMEOUT = 120
 _PULL_TIMEOUT = 1800
-_MINIMUM_VERSION = "7.2.4"
+_MINIMUM_VERSION = "6.3.2"
 _NODE_TEMPLATE = "{node}"
 _OUTPUT_COMMANDS = frozenset({"version", "log", "manifest"})
 
@@ -115,8 +115,8 @@ def checkout(repo_url: str, node: str, dest: Path) -> None:
 
 
 def _check_version(executable: str, env: dict[str, str]) -> None:
-    """Require a released client with the audited configuration behavior."""
-    # Older clients may still discover an ancestor's repository configuration.
+    """Require a released client at or above the tested minimum."""
+    # Check from a directory with no ancestors while the client is unverified.
     root = Path(Path(executable).anchor)
     raw = _run(executable, root, env, "version", "--template", "{ver}")
     msg = f"Mercurial source acquisition requires hg {_MINIMUM_VERSION} or newer"

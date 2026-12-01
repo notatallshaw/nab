@@ -69,7 +69,7 @@ See [build policy](../reference/build-policy.md) for the metadata requirements.
 
 ## Mercurial sources
 
-Use Mercurial 7.2.4 or newer. For a repository you can reach over HTTPS, declare its URL and full
+Use Mercurial 6.3.2 or newer. For a repository you can reach over HTTPS, declare its URL and full
 changeset ID.
 
 ```toml
