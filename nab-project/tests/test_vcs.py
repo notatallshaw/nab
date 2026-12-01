@@ -4,17 +4,14 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
 from nab_index.httpx_async_transport import HttpxAsyncTransport
-from nab_index.vcs import (
-    _COMPLETE_MARKER,
-    VcsClone,
-    VcsCloneError,
-)
+from nab_index.vcs import VcsClone, VcsCloneError, VcsRequest
 from nab_project._resolve.cache import resolve_cache_scope
 from nab_project.fetch import FetchCoordinator
 from nab_project.inputs import ResolveInputs
@@ -34,17 +31,19 @@ from nab_provider.target import ResolveTarget
 from nab_provider.testing import FakeFetchPort
 from nab_test_support.coordinator import make_coordinator
 
+from .vcs_fixtures import cached_git_checkout
 
-def _mark_complete(clone_dir: Path) -> None:
-    """Fabricate a finished cached clone the way ``prepare_clone`` leaves one."""
-    (clone_dir / ".git").mkdir(parents=True, exist_ok=True)
-    (clone_dir / ".git" / _COMPLETE_MARKER).touch()
+_GIT_REPO = "https://example.com/foo.git"
+_RUN = subprocess.run
 
 
-def _refuse_git(*_args: object, **_kwargs: object) -> object:
-    """Stand in for git on a path that must not shell out at all."""
-    msg = "offline mode must not invoke git"
-    raise AssertionError(msg)
+def _refuse_git(args: list[str], **kwargs: Any) -> object:
+    """Refuse Git commands while allowing the build interpreter to run."""
+    if args[0] == "git":
+        msg = "cached and offline sources must not invoke git"
+        raise AssertionError(msg)
+
+    return _RUN(args, **kwargs)
 
 
 class TestProviderVcsIntegration:
@@ -88,13 +87,12 @@ class TestProviderVcsIntegration:
     ) -> None:
         """End-to-end: provider materialises a VCS source via the cache."""
         sha = "a" * 40
-        clone_dir = tmp_path / "cache" / "vcs" / "k" / sha
-        _mark_complete(clone_dir)
+        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, sha)
         (clone_dir / "pyproject.toml").write_text(
             '[project]\nname = "foo"\nversion = "1.0.0"\n',
             encoding="utf-8",
         )
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: "k")
+        monkeypatch.setattr(subprocess, "run", _refuse_git)
 
         provider = Provider(
             self.coordinator(),
@@ -131,13 +129,12 @@ class TestProviderVcsIntegration:
         """
         sha = "a" * 40
         monkeypatch.chdir(tmp_path)
-        clone_dir = tmp_path / "cache" / "vcs" / "k" / sha
-        _mark_complete(clone_dir)
+        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, sha)
         (clone_dir / "pyproject.toml").write_text(
             '[project]\nname = "foo"\nversion = "1.0.0"\n',
             encoding="utf-8",
         )
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: "k")
+        monkeypatch.setattr(subprocess, "run", _refuse_git)
 
         provider = Provider(
             self.coordinator(),
@@ -162,16 +159,22 @@ class TestProviderVcsIntegration:
     ) -> None:
         node = "a" * 40
         cache = tmp_path / "cache"
-        checkout = cache / "vcs" / "hg-key" / node
+        checkout = cache / "checkout"
         project = checkout / "packages" / "foo"
         project.mkdir(parents=True)
-        (checkout / ".hg").mkdir()
-        (checkout / ".hg" / "nab-complete").touch()
         (project / "pyproject.toml").write_text(
             '[project]\nname="foo"\nversion="1.0.0"\n', encoding="utf-8"
         )
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: "hg-key")
         repo = "https://example.com/foo"
+
+        def prepare_clone(
+            cache_root: Path, request: VcsRequest, **_kwargs: object
+        ) -> VcsClone:
+            assert cache_root == cache
+            assert request == VcsRequest("hg", repo, node.upper(), "packages/foo")
+            return VcsClone(checkout, node, request.subdirectory)
+
+        monkeypatch.setattr("nab_index.vcs.prepare_clone", prepare_clone)
         provider = Provider(
             self.coordinator(),
             vcs_sources=[
@@ -262,13 +265,11 @@ class TestProviderVcsIntegration:
         could otherwise emit a branch name as the commit id.
         """
         sha = "b" * 40
-        clone_dir = tmp_path / "cache" / "vcs" / "k" / sha
-        _mark_complete(clone_dir)
+        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, sha)
         (clone_dir / "pyproject.toml").write_text(
             '[project]\nname = "foo"\nversion = "1.0.0"\n',
             encoding="utf-8",
         )
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: "k")
 
         def fake_run(cmd: list[str], **_kwargs: object) -> object:
             assert cmd[:2] == ["git", "ls-remote"]
@@ -306,14 +307,13 @@ class TestProviderVcsIntegration:
     ) -> None:
         """A cloned repo whose [project].name differs from the source name aborts."""
         sha = "a" * 40
-        clone_dir = tmp_path / "cache" / "vcs" / "k" / sha
-        _mark_complete(clone_dir)
+        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, sha)
         (clone_dir / "pyproject.toml").write_text(
             '[project]\nname = "bar"\nversion = "9.9.9"\n'
             'dependencies = ["unrelated-dep==6.6.6"]\n',
             encoding="utf-8",
         )
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: "k")
+        monkeypatch.setattr(subprocess, "run", _refuse_git)
 
         provider = Provider(
             self.coordinator(),
@@ -407,13 +407,12 @@ class TestProviderVcsIntegration:
         covers user-declared local checkouts.
         """
         sha = "a" * 40
-        clone_dir = tmp_path / "cache" / "vcs" / "k" / sha
-        _mark_complete(clone_dir)
+        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, sha)
         (clone_dir / "pyproject.toml").write_text(
             '[project]\nname = "foo"\nversion = "1.0"\ndynamic = ["dependencies"]\n',
             encoding="utf-8",
         )
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: "k")
+        monkeypatch.setattr(subprocess, "run", _refuse_git)
 
         built = WheelMetadata(name="foo", version=Version("1.0"), requires_python=None)
         monkeypatch.setattr(
@@ -451,15 +450,14 @@ class TestProviderVcsIntegration:
     ) -> None:
         """A warm clone needs no fetch, so the refusal comes from its build env."""
         sha = "a" * 40
-        clone_dir = tmp_path / "cache" / "vcs" / "k" / sha
-        _mark_complete(clone_dir)
+        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, sha)
         (clone_dir / "pyproject.toml").write_text(
             '[project]\nname = "foo"\nversion = "1.0"\ndynamic = ["dependencies"]\n'
             '\n[build-system]\nrequires = ["hatchling"]\n'
             'build-backend = "hatchling.build"\n',
             encoding="utf-8",
         )
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: "k")
+        monkeypatch.setattr(subprocess, "run", _refuse_git)
 
         def _boom(*_args: object, **_kwargs: object) -> object:
             raise AssertionError("offline must not reach the network")
@@ -492,8 +490,7 @@ class TestProviderVcsIntegration:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         sha = "a" * 40
-        clone_dir = tmp_path / "cache" / "vcs" / "k" / sha
-        _mark_complete(clone_dir)
+        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, sha)
         project = clone_dir / "pkg"
         project.mkdir()
         (project / "pyproject.toml").write_text(
@@ -504,7 +501,6 @@ class TestProviderVcsIntegration:
         dependency.write_text("dep-one==1", encoding="utf-8")
         (clone_dir / "shared.txt").write_text("parent context", encoding="utf-8")
 
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: "k")
         monkeypatch.setattr(subprocess, "run", _refuse_git)
 
         def mutating_backend(path: Path, **_kwargs: object) -> WheelMetadata:
@@ -512,7 +508,7 @@ class TestProviderVcsIntegration:
             assert (path.parent / "shared.txt").read_text(encoding="utf-8") == (
                 "parent context"
             )
-            assert (path.parent / ".git" / _COMPLETE_MARKER).is_file()
+            assert (path.parent / ".git").is_dir()
             backend_input = path / "dependency.txt"
             requires_dist = [Requirement(backend_input.read_text(encoding="utf-8"))]
             backend_input.write_text("dep-two==2", encoding="utf-8")

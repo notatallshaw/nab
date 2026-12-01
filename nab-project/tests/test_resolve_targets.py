@@ -100,6 +100,8 @@ from nab_resolver.errors import ResolutionError, ResolutionLimitError
 from nab_resolver.resolver import Resolver
 from nab_test_support.coordinator import make_coordinator
 
+from .vcs_fixtures import cached_git_checkout
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from collections.abc import Set as AbstractSet
@@ -1945,10 +1947,9 @@ class TestVcsConfigPlumbing:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A clone written before source-cache isolation cannot affect a resolve."""
-        repo_key = "repo-key"
-        legacy = tmp_path / "vcs" / "vcs" / repo_key / _FORTY_SHA
-        (legacy / ".git").mkdir(parents=True)
-        (legacy / ".git" / "nab-complete").touch()
+        old_bucket = tmp_path / "vcs"
+        request = vcs_mod.VcsRequest.parse(self._source().url)
+        legacy = cached_git_checkout(old_bucket, request.repo_url, _FORTY_SHA)
         legacy_pyproject = legacy / "pyproject.toml"
         legacy_pyproject.write_text(
             '[project]\nname = "pkg"\nversion = "99.0"\n', encoding="utf-8"
@@ -1967,7 +1968,6 @@ class TestVcsConfigPlumbing:
                 )
             return subprocess.CompletedProcess(cmd, 0)
 
-        monkeypatch.setattr(vcs_mod, "_repo_key", lambda _url: repo_key)
         monkeypatch.setattr(subprocess, "run", fake_run)
 
         result = resolve_with_coordinator(
@@ -1978,11 +1978,10 @@ class TestVcsConfigPlumbing:
             cache_dir=tmp_path,
         )
 
-        current = tmp_path / VCS_BUCKET / "vcs" / repo_key / _FORTY_SHA
+        current = tmp_path / VCS_BUCKET / legacy.relative_to(old_bucket)
         assert result.success
         assert result.target_results[0].pins == {"pkg": Version("1.0")}
         assert git_commands == ["init", "fetch", "checkout"]
-        assert (current / ".git" / "nab-complete").is_file()
         assert 'version = "1.0"' in (current / "pyproject.toml").read_text(
             encoding="utf-8"
         )
