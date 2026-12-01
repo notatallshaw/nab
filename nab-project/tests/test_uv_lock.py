@@ -359,7 +359,10 @@ def test_projectless_uv_export_requires_a_local_row_for_each_member(
         )
 
 
-def test_projectless_uv_export_can_lock_only_workspace_members(tmp_path: Path) -> None:
+@pytest.mark.parametrize("default_groups", [(), ("dev",)])
+def test_projectless_uv_export_records_members_and_default_groups(
+    tmp_path: Path, default_groups: tuple[str, ...]
+) -> None:
     member = tmp_path / "member"
     member.mkdir()
     (member / "pyproject.toml").write_text(
@@ -370,11 +373,23 @@ def test_projectless_uv_export_can_lock_only_workspace_members(tmp_path: Path) -
     lock = LockInput(
         targets={target.label: TargetLock(target, {"member": pin})},
         workspace_members=("member",),
+        default_groups=default_groups,
+        workspace_version_overrides=frozenset({"member"}) if default_groups else None,
     )
 
-    emitted = tomli.loads(write_uv_lock(lock, {}, project_dir=tmp_path))
+    project = {"dependency-groups": {"dev": ["member"]}}
+    emitted = tomli.loads(write_uv_lock(lock, project, project_dir=tmp_path))
 
-    assert emitted["manifest"] == {"members": ["member"]}
+    manifest = emitted["manifest"]
+    assert manifest["members"] == ["member"]
+    if default_groups:
+        assert manifest["dependency-groups"] == {
+            "dev": [{"name": "member", "virtual": "member"}]
+        }
+        assert manifest["default-groups"] == ["dev"]
+    else:
+        assert "dependency-groups" not in manifest
+        assert "default-groups" not in manifest
     assert emitted["package"][0]["source"] == {"virtual": "member"}
 
 

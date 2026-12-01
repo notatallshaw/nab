@@ -206,6 +206,31 @@ def test_input_snapshot_ignores_formatting_and_search_preferences(
     assert snapshot_inputs(path, ResolveInputs(), _targets()) != first
 
 
+def test_workspace_root_snapshot_captures_a_members_build_system(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "pyproject.toml"
+    path.write_text("[dependency-groups]\n", encoding="utf-8")
+    member = tmp_path / "member"
+    member.mkdir()
+    member_path = member / "pyproject.toml"
+    project = '[project]\nname="member"\nversion="1"\n'
+    member_path.write_text(project, encoding="utf-8")
+    inputs = ResolveInputs(
+        local_sources=(LocalSource("member", str(member), editable=True),),
+        workspace_root_members=("member",),
+    )
+
+    virtual = snapshot_inputs(path, inputs, _targets())
+    member_path.write_text(
+        project + "\n[build-system]\nrequires=[]\n", encoding="utf-8"
+    )
+    editable = snapshot_inputs(path, inputs, _targets())
+
+    assert virtual["roots"]["base"] == editable["roots"]["base"] == ["member"]
+    assert virtual != editable
+
+
 def test_declared_default_keeps_the_fingerprint_without_vcs_sources(
     tmp_path: Path,
 ) -> None:

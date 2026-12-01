@@ -291,7 +291,7 @@ def test_uv_sync_reads_groups_of_a_projectless_workspace(
         '[tool.uv.workspace]\nmembers=["member"]\n'
         '[tool.nab]\ndefault-groups=["docs"]\n'
         '[tool.nab.workspace]\nmembers=["member"]\n'
-        '[tool.nab.uv-packages]\nmember=false\n'
+        "[tool.nab.uv-packages]\nmember=false\n"
         f'[[tool.nab.indexes]]\nname="local"\nurl="{(root / "wheels").as_uri()}"\n',
         encoding="utf-8",
     )
@@ -361,6 +361,8 @@ def test_uv_sync_reads_groups_of_a_projectless_workspace(
     assert run((*args, "--locked")) == 0
 
     text = native_project.read_text(encoding="utf-8")
-    native_project.write_text(text.replace("member=false", "member=true"), encoding="utf-8")
+    native_project.write_text(
+        text.replace("member=false", "member=true"), encoding="utf-8"
+    )
 
     assert run((*args, "--locked")) == 1
