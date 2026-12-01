@@ -46,7 +46,6 @@ from nab_project.fetch import (
 )
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_with_coordinator
-from nab_provider._provider import metadata_resolver
 from nab_provider.errors import YankAdmissionRequiredError
 from nab_provider.marker_holds import UnevaluableMarkerError, dependency_marker_holds
 from nab_provider.metadata import WheelMetadata
@@ -2366,56 +2365,47 @@ class TestRangeMetadataRung:
         assert provider.stats.wheel_metadata_range_missing == 0
 
     def test_sibling_bare_wheels_isolated_across_targets(self) -> None:
-        """Two sibling sidecar-less wheels of one version keep separate deps.
-
-        In a matrix resolve two targets share one coordinator and pick different
-        bare wheels of the same ``(package, version)`` from their own
-        tag-filtered listings.  Each must read the deps of the wheel it picked,
-        not whichever sibling ranged first.
-        """
-        url_a = "https://example.com/foo-1.0-cp312-manylinux.whl"
-        url_b = "https://example.com/foo-1.0-cp312-macosx.whl"
-        wheel_a = WheelFile(
-            filename="foo-1.0-cp312-manylinux.whl",
-            url=url_a,
-            version="1.0",
-            requires_python=None,
+        """Each target reads the bare wheel it admits from the shared release."""
+        linux = make_wheel(
+            "1.0",
+            package="foo",
+            tag="cp312-cp312-manylinux_2_17_x86_64",
             has_metadata=False,
-            upload_time=None,
         )
-        wheel_b = WheelFile(
-            filename="foo-1.0-cp312-macosx.whl",
-            url=url_b,
-            version="1.0",
-            requires_python=None,
+        macos = make_wheel(
+            "1.0",
+            package="foo",
+            tag="cp312-cp312-macosx_11_0_arm64",
             has_metadata=False,
-            upload_time=None,
-        )
-        meta_a = (
-            "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\nRequires-Dist: linux-dep\n"
-        )
-        meta_b = (
-            "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\nRequires-Dist: macos-dep\n"
         )
         coordinator = make_coordinator(
-            [wheel_a, wheel_b],
+            [linux, macos],
             package="foo",
             range_by_url={
-                url_a: RangeMetadataResult(meta_a, RangeOutcome.PARTIAL),
-                url_b: RangeMetadataResult(meta_b, RangeOutcome.PARTIAL),
+                linux.url: RangeMetadataResult(
+                    make_metadata("foo", "1.0", "linux-dep"), RangeOutcome.PARTIAL
+                ),
+                macos.url: RangeMetadataResult(
+                    make_metadata("foo", "1.0", "macos-dep"), RangeOutcome.PARTIAL
+                ),
             },
         )
-        provider = Provider(coordinator, target=_PY312)
-        text_a, from_a = metadata_resolver.resolve_metadata(
-            provider, [(V("1.0"), wheel_a)], "foo", V("1.0")
+        linux_provider, macos_provider = (
+            Provider(
+                coordinator,
+                target=ResolveTarget.for_declared(
+                    python_version="3.12", spec=PlatformSpec(platform)
+                ),
+            )
+            for platform in ("linux_x86_64", "macos_arm64")
         )
-        text_b, from_b = metadata_resolver.resolve_metadata(
-            provider, [(V("1.0"), wheel_b)], "foo", V("1.0")
-        )
-        assert text_a == meta_a
-        assert text_b == meta_b
-        assert not from_a
-        assert not from_b
+
+        assert set(linux_provider.get_dependencies("foo", V("1.0"))) == {"linux-dep"}
+        assert set(macos_provider.get_dependencies("foo", V("1.0"))) == {"macos-dep"}
+        assert coordinator.calls_to("request_range_metadata") == [
+            ("foo", "1.0", linux.url, ()),
+            ("foo", "1.0", macos.url, ()),
+        ]
 
     def test_wheel_only_bare_wheel_resolves_over_range(self) -> None:
         """Under WHEEL_ONLY a sidecar-less wheel now resolves instead of skipping."""
@@ -3456,16 +3446,8 @@ class TestEffectiveBuildPolicy:
         monkeypatch: pytest.MonkeyPatch,
         offline: bool,
     ) -> None:
-        """``BUILD_REMOTE`` routes a dynamic-deps sdist through the build path.
-
-        Under ``BUILD_LOCAL`` (or no override at NEVER) the path raises
-        :class:`UnsupportedSdistError`; under the ``BUILD_REMOTE``
-        override the archive is fetched, extracted, and handed to the
-        build backend (mocked here) along with the run's ``--offline``
-        flag.
-        """
-        from packaging.version import Version as _Version
-
+        """A scoped override passes the archive and offline state to the backend."""
+        version = V("1.0")
         archive_bytes = b"sdist-archive-bytes"
         coordinator = make_coordinator(
             [make_sdist("1.0")],
@@ -3484,8 +3466,6 @@ class TestEffectiveBuildPolicy:
             ),
         )
 
-        provider.versions_cache["pkg"] = [(_Version("1.0"), make_sdist("1.0"))]
-
         captured: dict[str, object] = {}
 
         def fake_extract(data: bytes, target: object) -> object:
@@ -3494,9 +3474,8 @@ class TestEffectiveBuildPolicy:
 
         built_meta = WheelMetadata(
             name="pkg",
-            version=_Version("1.0"),
-            requires_python=None,
-            requires_dist=[],
+            version=version,
+            requires_dist=[Requirement("built-dep")],
             provides_extra=[],
         )
 
@@ -3507,18 +3486,9 @@ class TestEffectiveBuildPolicy:
         monkeypatch.setattr(_build_remote, "extract_sdist_archive", fake_extract)
         monkeypatch.setattr("nab_project.build_backend.extract_metadata", fake_build)
 
-        starting = WheelMetadata(
-            name="pkg",
-            version=_Version("1.0"),
-            requires_python=None,
-            requires_dist=[],
-            provides_extra=[],
-            dynamic=frozenset({"Requires-Dist"}),
-        )
-        out = metadata_resolver.resolve_dynamic_sdist(
-            provider, ("pkg", _Version("1.0")), starting
-        )
-        assert out is built_meta
+        dependencies = provider.get_dependencies("pkg", version)
+
+        assert set(dependencies) == {"built-dep"}
         assert captured["bytes"] == archive_bytes
         # The backend runs on the host interpreter, so the resolve
         # target's Python must not reach the build env.
@@ -3527,39 +3497,6 @@ class TestEffectiveBuildPolicy:
             "offline": offline,
             "transport_factory": None,
         }
-
-    def test_resolve_dynamic_sdist_reuses_cross_tuple_cache(self) -> None:
-        """A second call for the same sdist returns the cached metadata.
-
-        ``InMemoryIndex._resolved_sdist_metadata`` stops universal mode from
-        augmenting or rebuilding the same sdist for every tuple. The cache key
-        is the canonical name and version string.
-        """
-        from packaging.version import Version as _Version
-
-        coordinator = make_coordinator([make_sdist("1.0")], package="pkg")
-        provider = Provider(coordinator, target=_PY312)
-        cached_meta = WheelMetadata(
-            name="pkg",
-            version=_Version("1.0"),
-            requires_python=None,
-            requires_dist=[],
-            provides_extra=[],
-        )
-        coordinator.index.store_resolved_sdist_metadata("pkg", "1.0", cached_meta)
-
-        starting = WheelMetadata(
-            name="pkg",
-            version=_Version("1.0"),
-            requires_python=None,
-            requires_dist=[],
-            provides_extra=[],
-            dynamic=frozenset({"Requires-Dist"}),
-        )
-        out = metadata_resolver.resolve_dynamic_sdist(
-            provider, ("pkg", _Version("1.0")), starting
-        )
-        assert out is cached_meta
 
 
 class TestStaticSdistMetadata:

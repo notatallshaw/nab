@@ -5,6 +5,7 @@ from __future__ import annotations
 from unittest.mock import Mock
 
 import pytest
+from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
@@ -14,11 +15,16 @@ from nab_provider.metadata import WheelMetadata
 from nab_provider.policy import BuildPolicy
 from nab_provider.provider import Provider
 from nab_provider.records import DistFile
+from nab_provider.store import sdist_artifact_key
+from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_coordinator, make_sdist, make_wheel, pkg_override
 
 DYNAMIC_SDIST_METADATA = WheelMetadata(
     name="pkg", version=Version("1.0"), dynamic=frozenset({"Requires-Dist"})
+)
+DYNAMIC_PKG_INFO = (
+    "Metadata-Version: 2.2\nName: pkg\nVersion: 1.0\nDynamic: Requires-Dist\n"
 )
 BUILT = WheelMetadata(name="pkg", version=Version("1.0"))
 
@@ -137,9 +143,7 @@ def test_cached_build_rejection_preserves_the_original_error() -> None:
     )
     port = make_coordinator(
         [make_sdist()],
-        sdist_pkg_info=(
-            "Metadata-Version: 2.2\nName: pkg\nVersion: 1.0\nDynamic: Requires-Dist\n"
-        ),
+        sdist_pkg_info=DYNAMIC_PKG_INFO,
         build_sdist=lambda *_: built,
     )
     provider = Provider(
@@ -156,3 +160,26 @@ def test_cached_build_rejection_preserves_the_original_error() -> None:
         provider.get_dependencies("pkg", version)
 
     assert str(second.value) == str(first.value)
+
+
+def test_reconciled_sdist_dependencies_are_reused_across_targets() -> None:
+    version = Version("1.0")
+    sdist = make_sdist()
+    port = make_coordinator([sdist])
+    reconciled = WheelMetadata(
+        name="pkg", version=version, requires_dist=[Requirement("shared-dep")]
+    )
+    key = sdist_artifact_key(str(version), sdist.url)
+    # New raw metadata invalidates the reconciled record.
+    port.index.store_sdist_metadata("pkg", key, DYNAMIC_PKG_INFO)
+    port.index.store_resolved_sdist_metadata("pkg", key, reconciled)
+
+    for platform in ("linux_x86_64", "windows_amd64"):
+        target = ResolveTarget.for_declared(
+            python_version="3.12", spec=PlatformSpec(platform)
+        )
+        provider = Provider(port, target=target, build_policy=BuildPolicy.NEVER)
+
+        assert set(provider.get_dependencies("pkg", version)) == {"shared-dep"}
+
+    assert not port.calls_to("request_sdist")
