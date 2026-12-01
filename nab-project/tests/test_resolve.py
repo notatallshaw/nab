@@ -60,7 +60,6 @@ from nab_project.resolve import (
     resolve_for_targets,
     resolve_with_coordinator,
 )
-from nab_provider._provider import listing_diagnosis
 from nab_provider.errors import ConfigError
 from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.metadata import WheelMetadata
@@ -5068,7 +5067,7 @@ class TestAugmentResolutionError:
         assert coordinator.calls_to("request_sdist") == []
 
     def test_a_resolve_that_survives_the_ladder_never_walks_the_listing(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path
     ) -> None:
         """The listing walk is a failure-path cost and stays off a resolve that works.
 
@@ -5114,16 +5113,15 @@ class TestAugmentResolutionError:
             metadata_by_version={"1.0": make_metadata("foo", "1.0")},
         )
 
-        walks: list[str] = []
-        real_walk = listing_diagnosis.walk_listing
-
-        def counted_walk(provider: Provider, normalized: str) -> object:
-            walks.append(normalized)
-            return real_walk(provider, normalized)
-
-        monkeypatch.setattr(listing_diagnosis, "walk_listing", counted_walk)
-
-        with patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls:
+        with (
+            patch.object(
+                Provider,
+                "diagnose_listing",
+                autospec=True,
+                side_effect=Provider.diagnose_listing,
+            ) as diagnose_listing,
+            patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls,
+        ):
             mock_coord_cls.return_value.__enter__ = lambda _self: coordinator
             mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
             result = _resolved(
@@ -5136,7 +5134,7 @@ class TestAugmentResolutionError:
             )
 
         assert _pins(result) == {"foo": Version("1.0")}
-        assert walks == []
+        diagnose_listing.assert_not_called()
 
     def test_blocker_diagnostics_render_readable_ranges(self, tmp_path: Path) -> None:
         """Blocker diagnostics render declared ranges, not the debug repr.
