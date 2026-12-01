@@ -87,7 +87,9 @@ across isolated environments. A requirement available only as an sdist needs its
 
 The backend can request additional requirements after it starts. Nab resolves those together with
 the original requirements and replaces the installed wheels. If the hook returns only requirements
-already listed in `[build-system].requires`, the environment is ready to use.
+already listed in `[build-system].requires`, the environment is ready to use. For index requirements
+with only host environment markers, nab skips the inner resolve and install when every bootstrap
+requirement or every additional hook requirement excludes the host.
 
 Nab asks the backend for wheel metadata. If the backend lacks that hook, nab builds the wheel and
 reads its `.dist-info/METADATA` file. Hatchling projects with dynamic dependencies or extras also

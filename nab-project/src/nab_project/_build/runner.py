@@ -70,7 +70,7 @@ from nab_resolver.diagnostics import DiagnosticMessage, Suggestion, error_messag
 from nab_resolver.errors import ResolutionError
 
 from ..paths import path_state
-from .env import BuildChain, BuildEnvError, NabBuildEnv
+from .env import BuildChain, BuildEnvError, NabBuildEnv, needs_build_install
 from .errors import BuildBackendError
 from .pyproject import build_system, read_build_pyproject
 
@@ -313,7 +313,7 @@ def _install_extra_requires(
 
     _validate_extra_requires(requested, backend=backend)
     extra = sorted(set(requested).difference(requires))
-    if not extra:
+    if not needs_build_install(extra):
         return
 
     logger.debug("build backend asked for extras: %s", extra)

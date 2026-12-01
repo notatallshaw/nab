@@ -5399,6 +5399,65 @@ def test_isolated_builds_reuse_index_records_and_verified_wheels(
     assert any(url.endswith(".whl") for url in uncached)
 
 
+@pytest.mark.parametrize("stage", ["bootstrap", "hook"])
+def test_build_skips_requirements_excluded_on_the_host(
+    stage: str, tmp_path: Path
+) -> None:
+    source = _write_fake_backend_project(tmp_path)
+    excluded = 'oldpython; python_version < "3"'
+    if stage == "bootstrap":
+        manifest = source / "pyproject.toml"
+        manifest.write_text(
+            manifest.read_text().replace("requires = []", f"requires = [{excluded!r}]")
+        )
+    else:
+        backend = source / "nab_test_backend.py"
+        backend.write_text(
+            backend.read_text().replace("return []", f"return [{excluded!r}]")
+        )
+    factory = _BuildTransportFactory(Urllib3AsyncTransport)
+
+    metadata = run_build_backend(
+        source, config=ResolveInputs(), transport_factory=factory
+    )
+
+    assert metadata.name == "fake-pkg"
+    assert factory.clients == []
+
+
+@requires_int_limit
+def test_excluded_build_requirement_still_validates_its_specifier(
+    tmp_path: Path,
+) -> None:
+    source = _write_fake_backend_project(tmp_path)
+    version = "1" * (get_int_max_str_digits() + 1)
+    requirement = f'backport>={version}; python_version < "3"'
+    manifest = source / "pyproject.toml"
+    manifest.write_text(
+        manifest.read_text().replace("requires = []", f"requires = [{requirement!r}]")
+    )
+
+    with pytest.raises(BuildBackendError, match="invalid requirement"):
+        run_build_backend(source, config=ResolveInputs())
+
+
+def test_dropped_build_requirement_still_reports_root_membership(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    source = _write_fake_backend_project(tmp_path)
+    manifest = source / "pyproject.toml"
+    manifest.write_text(
+        manifest.read_text().replace(
+            "requires = []", """requires = ['backport; extra == "docs"']"""
+        )
+    )
+
+    metadata = run_build_backend(source, config=ResolveInputs())
+
+    assert metadata.name == "fake-pkg"
+    assert "membership marker sees no extras" in caplog.text
+
+
 def test_backend_repeats_bootstrap_requirement(
     build_index_url: str, tmp_path: Path
 ) -> None:

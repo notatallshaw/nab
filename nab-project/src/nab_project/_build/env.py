@@ -30,6 +30,7 @@ __lazy_modules__ = (
     "nab_index.client",
     "nab_index.local_index",
     "nab_index.urllib3_async_transport",
+    "nab_markersets.markersets",
     "nab_project._build.errors",
     "nab_project._build.wheel_image",
     "nab_project._resolve.cache",
@@ -48,7 +49,6 @@ __lazy_modules__ = (
     "nab_provider.vcs_admission",
     "nab_resolver.diagnostics",
     "os",
-    "packaging.requirements",
     "packaging.specifiers",
     "packaging.utils",
     "packaging.version",
@@ -81,7 +81,6 @@ from installer.destinations import SchemeDictionaryDestination
 from installer.sources import WheelFile
 from installer.utils import get_launcher_kind
 from packaging.ranges import VersionRange
-from packaging.requirements import InvalidRequirement
 from packaging.specifiers import SpecifierSet
 from packaging.utils import (
     canonicalize_name,
@@ -93,6 +92,7 @@ from nab_index.cache import BuildWheelCache, OnDiskCache, invalidate_cache_reads
 from nab_index.client import extract_sdist_archive
 from nab_index.local_index import UnreadableLocalIndexError, read_wheel_metadata
 from nab_index.urllib3_async_transport import Urllib3AsyncTransport
+from nab_markersets.markersets import variable_names
 from nab_provider.errors import MissingExtraError, UnsupportedWheelError
 from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.marker_holds import (
@@ -422,7 +422,7 @@ class NabBuildEnv:
         self._python_executable = _venv_python(self._venv_path)
         self._scripts_dir = self._python_executable.parent
 
-        if not self._requires:
+        if not needs_build_install(self._requires):
             return
 
         scheme_paths = _venv_scheme_paths(self._python_executable)
@@ -1191,6 +1191,22 @@ def _supports_symlinks() -> bool:
     return sys.platform != "win32"
 
 
+def needs_build_install(requires: list[str]) -> bool:
+    """Whether bootstrap or hook requirements need the inner resolver."""
+    if not requires:
+        return False
+
+    # An unconditional requirement makes checking the other markers unnecessary.
+    if any(";" not in requirement for requirement in requires):
+        return True
+
+    environment = host_environment()
+    return any(
+        _requirement_applies(requirement, environment, keep_root_checks=True)
+        for requirement in requires
+    )
+
+
 def _applicable_requirements(requires: list[str]) -> list[str]:
     """Return the entries of ``requires`` the host has to install.
 
@@ -1205,7 +1221,9 @@ def _applicable_requirements(requires: list[str]) -> list[str]:
     ]
 
 
-def _requirement_applies(requirement: str, environment: Mapping[str, str]) -> bool:
+def _requirement_applies(
+    requirement: str, environment: Mapping[str, str], *, keep_root_checks: bool = False
+) -> bool:
     """Whether ``requirement`` applies under the ``environment`` marker values.
 
     An unparseable string and a marker nothing decides both count as
@@ -1213,13 +1231,22 @@ def _requirement_applies(requirement: str, environment: Mapping[str, str]) -> bo
     """
     try:
         parsed = parse_requirement(requirement)
-    except InvalidRequirement:
+        if keep_root_checks:
+            validate_specifier_versions(parsed.specifier)
+    except ValueError:
         return True
 
     if parsed.marker is None:
         return True
 
     try:
+        # Direct sources and extra/group markers have additional root diagnostics.
+        if keep_root_checks and (
+            parsed.url is not None
+            or not variable_names(parsed.marker) <= environment.keys()
+        ):
+            return True
+
         return dependency_marker_holds(parsed.marker, environment)
     except (UnevaluableMarkerError, IntractableMarkerError):
         return True
