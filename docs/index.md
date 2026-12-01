@@ -1,43 +1,19 @@
 # nab
 
-nab generates universal lockfiles for Python projects. Declare the Python versions and platforms you
-support, then use one PEP 751 `pylock.toml` to share dependency selections across those
-environments.
+Nab resolves Python dependencies and writes lockfiles. One lock can cover several Python versions
+and platforms. An installer such as pip selects the dependencies for its environment.
 
-```toml
-[tool.nab.matrix]
-python = ">=3.12,<3.16"
-platforms = ["linux_x86_64", "macos_arm64"]
-```
+- **New to nab?** [Make your first universal lock](tutorial/getting-started.md).
+- **Working on a project?** [Find a guide](how-to/index.md) for choosing dependencies, declaring
+  sources, updating a lock or installing it.
+- **Looking up an option?** See the [CLI](reference/cli.md) or
+  [configuration settings](reference/configuration.md).
+- **Trying to understand a result?** Read
+  [how nab chooses targets and versions](explanation/locking.md) or
+  [diagnose a failed resolve](reference/diagnostics.md).
 
-nab resolves eight CPython targets from this matrix. It includes other platforms or interpreter
-implementations only when you configure them; see
-[how nab chooses coverage](explanation/locking.md#how-nab-chooses-the-locks-coverage).
-
-An installer such as pip uses the lock to install packages for its current environment. nab resolves
-and records dependencies; it does not install them or manage virtual environments. Both nab and its
-multi-target lockfile support are experimental.
-
-Start with [What nab locks](explanation/locking.md), then
-[make your first universal lock](tutorial/getting-started.md).
-
-For an existing project, [browse the guides](how-to/index.md) to choose dependencies and targets,
-use other package sources, or install from a lock. Use the
-[configuration reference](reference/configuration.md) to look up settings.
-
-## Status
-
-nab is experimental. The table below states the current boundary; feature pages carry their own
-stability warnings.
-
-| Area                  | Current boundary                                                                                                               |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| Runtime               | CPython 3.10 and newer. Other interpreters are not tested.                                                                     |
-| Commands              | `nab lock` resolves and writes a lock. `nab download` resolves again and fetches artifacts. Neither command installs packages. |
-| Sources               | Simple indexes, local checkouts, declared Git and Mercurial sources, hash-pinned `.tar.gz` archives, and workspace members.    |
-| Output                | PEP 751 `pylock.toml`, requirements with recorded index hashes, and requirements without those hashes.                         |
-| Experimental features | Universal locks, multiple indexes, and workspaces. Their feature pages state the current boundary.                             |
-| Embedding             | Component APIs can change between 0.0.x releases. Pin the version your tool supports.                                          |
+Nab runs on CPython 3.10 and newer. The tool and its multi-target locking support are experimental.
+If you [embed nab](explanation/packages.md), pin the version your tool supports.
 
 ```{toctree}
 ---

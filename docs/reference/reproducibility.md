@@ -39,9 +39,11 @@ without `created-at` anchors to the run time.
 
 ## Checking the lock in CI
 
-`nab lock --locked` checks current project inputs against the saved Pylock selections. Compact input
-fingerprints provide an unchanged-input fast path. New releases and index availability do not affect
-this check. See [Use a lock](../how-to/use-the-lock.md) for CI setup and limitations.
+`nab lock --locked` checks current project inputs against the saved selections. New index releases
+do not affect the check. Nab checks saved versions against changed bounds and verifies local
+artifact hashes and static project metadata. Changes that need a new resolve, such as different
+targets or dynamic metadata, require regenerating the lock. See
+[Check or refresh a lock](../how-to/maintain-a-lock.md).
 
 To check whether a fresh resolve still produces the same result, use:
 

@@ -1,11 +1,9 @@
 # Use a lock
 
-`nab lock` writes `pylock.toml` by default, or requirements files with `--format requirements`. An
-installer reads those files to install the selected dependencies.
-
-Run installation commands in the project's virtual environment, using a Python and platform covered
-by the lock. See [Getting started](../tutorial/getting-started.md#install-the-locked-dependencies)
-for environment setup.
+Use a Python version and platform covered by the lock. For pip, activate the project's virtual
+environment first. See
+[Getting started](../tutorial/getting-started.md#install-the-locked-dependencies) for environment
+setup.
 
 ## Install from `pylock.toml`
 
@@ -36,6 +34,21 @@ commands install the project's locked dependencies. See
 [Selecting what to lock](../reference/selection.md) before using extras, non-default groups, or
 workspace members.
 
+## Install from a native lock
+
+Run the pair of commands for your project from its root. Each sync uses the lock that nab just
+wrote.
+
+| Tool   | Write the lock             | Install                 |
+| ------ | -------------------------- | ----------------------- |
+| uv     | `nab lock --format uv`     | `uv sync --frozen`      |
+| Poetry | `nab lock --format poetry` | `poetry sync --no-root` |
+| PDM    | `nab lock --format pdm`    | `pdm sync --no-self`    |
+
+The Poetry and PDM commands install dependencies only. Select matching groups or extras when locking
+and syncing. For a uv script, run `nab lock --script fetch.py --format uv`, then
+`uv run --frozen --script fetch.py`.
+
 ## Install from hashed requirements
 
 If you want requirements output, resolve directly to that format and require every selected file to
@@ -54,13 +67,19 @@ package from the same index nab used.
 
 ### Hash-checking limits
 
-Use this path only when every requirement is hash-checkable. nab refuses the format if a recorded
+Use this path only when every requirement is hash-checkable. Nab refuses the format if a recorded
 index file lacks an accepted hash; archive pins carry their digest in the URL. Local and VCS pins
 are not hashable.
 
-For mixed sources, `requirements-without-hashes` removes hash lines from index pins and cannot use
-pip's `--require-hashes` mode. See [Output formats](../reference/formats.md) for the exact line
-shapes.
+For local or VCS dependencies, omit hash checking:
+
+```bash
+nab lock --format requirements-without-hashes
+python -m pip install -r requirements.txt
+```
+
+For several targets, use an [output template](../reference/formats.md#--output) and install the file
+for your environment.
 
 ## Build an offline wheelhouse
 
@@ -90,20 +109,7 @@ directly rather than selecting a wheel from `wheelhouse`.
 
 ## Check a committed lock in CI
 
-Generate the lock locally, then check it in CI with the same targets and selections:
-
-```bash
-nab lock --locked pyproject.toml
-```
-
-The check validates the saved solution without resolving, writing, or contacting indexes. Compatible
-bound changes are checked against saved versions. Changed sources, targets or dependency selections
-need a new lock.
-
-Local artifact sizes and hashes and static local metadata are checked afresh. Locks without
-supported fingerprints and changed inputs needing dynamic metadata, local metadata overrides or
-unavailable source versions require regeneration. Use `--reproduce` for a fresh resolve and
-comparison; see [Reproducible locks](../reference/reproducibility.md).
+See [Check or refresh a lock](maintain-a-lock.md) for the CI command and how to update the file.
 
 ## Download after a fresh resolve
 

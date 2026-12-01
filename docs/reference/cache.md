@@ -162,29 +162,20 @@ It checks current record checksums and payload structure, not freshness: a stale
 blob is not corrupt, since the digest binding retires it at read time. Clones and extracted archives
 hold no nab records, so `verify` skips them.
 
-To rebuild dynamic source metadata on the next lock and keep downloaded index and wheel metadata:
+Use `nab cache clear KIND` to remove one kind of cached data, including its older bucket versions.
 
-```bash
-nab cache clear build-metadata
-```
+| Kind                | Data removed                                             |
+| ------------------- | -------------------------------------------------------- |
+| `all` (default)     | All cached data, including clones and extracted archives |
+| `archive`           | Extracted direct archives                                |
+| `build-metadata`    | Metadata from source builds                              |
+| `build-wheels`      | Wheel downloads for isolated builds                      |
+| `dependency-inputs` | Cached dependency declarations from source archives      |
+| `metadata`          | Wheel metadata                                           |
+| `sdist`             | Source distribution records                              |
+| `simple`            | Raw and parsed index listings and cached misses          |
+| `vcs`               | Repository clones                                        |
 
-You can also clear `simple` (index responses, parsed listings and misses), `metadata` (wheel
-metadata), `sdist` (source archive records), `dependency-inputs`, `vcs` or `archive`. Clearing a
-kind covers all its recognized bucket versions and indexes.
-
-To remove only the wheels downloaded for isolated builds:
-
-```bash
-nab cache clear build-wheels
-```
-
-To delete all cached records, clones and extracted archives:
-
-```bash
-nab cache clear
-```
-
-`nab cache clear` removes every bucket, clones and archives included, returning the cache to cold.
 `verify` and `clear` both refuse a root that does not look like a nab cache and never follow a
 symlink out of it.
 

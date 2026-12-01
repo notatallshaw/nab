@@ -98,10 +98,15 @@ Selected sets normally resolve together, so their requirements must be compatibl
 [conflicting extras or groups](../explanation/conflicts.md) when they are alternatives that need
 separate pins in one lock.
 
-The lock can offer extras and groups at installation time. With pip 26.3 or newer, use
-`-r 'pylock.toml[cli]'` to include the locked `cli` extra. See [Use a lock](use-the-lock.md) for
-group selection. [Lockfile extras and groups](../reference/lockfile-groups.md) explains those
-conditions and how `base-group` and `build-group` separate runtime and build dependencies.
+To install these selections, see
+[Install from pylock.toml](use-the-lock.md#install-from-pylocktoml). To separate runtime and build
+dependencies, see [lockfile extras and groups](../reference/lockfile-groups.md).
+
+## Check the lowest supported versions
+
+Run `nab lock --project-resolution lowest-direct` to prefer the oldest allowed versions of your
+direct dependencies. To apply that preference to transitive dependencies too, use `lowest`. See
+[resolution settings](../reference/resolution-settings.md#version-preference) for the default.
 
 ## Constrain versions without adding a dependency
 

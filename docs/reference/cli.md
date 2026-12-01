@@ -22,15 +22,16 @@ Resolve dependencies and write a lockfile or requirements file.
 
 ### `--format FORMAT`
 
-Choose `pylock` (default), `requirements`, or `requirements-without-hashes`. See
-[Output formats](formats.md) for what each includes.
+Choose an [output format](formats.md#--format). The default is `pylock`.
 
 ### `--output PATH`
 
-Write to `PATH`, or stdout with `-`. The default lockfile is `pylock.toml`, or `pylock.<stem>.toml`
-beside a script. For a single target, requirements go to `requirements.txt` or
-`<script>.requirements.txt`. With multiple targets, requirements go to stdout unless you provide an
-[output template](formats.md#--output).
+Write to `PATH`, or stdout with `-`. See
+[default filenames and output templates](formats.md#--output).
+
+### Lock plans
+
+Use `--plan NAME` to write one [named lock](lock-plans.md) or `--all-plans` to write every plan.
 
 ### `--locked`
 
@@ -137,43 +138,45 @@ Select the HTTP transport. Default: `urllib3`. The other backends require their
 Enable or disable cache reads and writes for `lock` and `download`. Enabled by default. With
 `--no-cache --offline`, all inputs must be local and builds must need no installation step.
 
+## Script input
+
+Use `--script PATH` with `lock`, `download` or `config` to read a
+[Python script](../how-to/scripts.md).
+
 ## Project overrides
 
 These flags override `[tool.nab]` settings for one `lock`, `download`, or `config` invocation.
 Scalar and list flags replace the configured value; matrix and environment flags replace only their
-named key. See [Configuration](configuration-sources.md#cli-overrides) for accepted values and
-examples.
+named key.
 
-- `--project-resolution`: prefer highest, lowest, or lowest-direct versions.
-- `--project-decision-order`: use arrival or stable decision order.
-- `--project-mode`: set `specific` or `universal` instead of inferring mode from the matrix.
-- `--project-requires-python`: set the supported Python version range.
-- `--project-uploaded-prior-to`: exclude files uploaded at or after the cutoff. Accepts a timestamp
-  or a relative duration.
-- `--project-dist-policy`: select allowed distribution types.
-- `--project-build-policy`: select which source distributions may be built.
-- `--project-build-requires-depth`: limit nested build environments.
-- `--project-constraint`: constrain a package's versions. Repeat to replace the configured
-  constraint list.
-- `--project-default-group`: select a group on every resolve. Repeat for multiple groups.
-- `--project-base-group`: assign a group name to project dependencies.
-- `--project-build-group`: assign a group name to build requirements.
-- `--project-matrix-python`: set the matrix's Python version range.
-- `--project-matrix-platforms`: set platform IDs and optional `KEY=VALUE` tag settings.
-- `--project-matrix-implementations`: select interpreter implementations.
-- `--project-matrix-python-order`: resolve Python versions in ascending or descending order.
-- `--project-matrix-python-patches`: pin minor versions using `MINOR=FULL` pairs.
-- `--project-environment-python`: set one target Python version.
-- `--project-environment-platform`: set one target platform and optional tag settings.
-- `--project-environment-implementation`: set one target interpreter implementation.
+The [project settings table](configuration.md#project-settings) lists the flags for whole settings
+and their accepted values. Use [`--setting`](configuration-sources.md#cli-overrides) for a
+namespaced TOML assignment. The flags below change individual fields in a target declaration.
+
+| Flag                                   | Value                                                    | Setting                                               |
+| -------------------------------------- | -------------------------------------------------------- | ----------------------------------------------------- |
+| `--project-matrix-python`              | Python version specifier                                 | [`matrix.python`](target-matrix.md)                   |
+| `--project-matrix-platforms`           | [Platform IDs and tag settings](platform-tags.md)        | [`matrix.platforms`](target-matrix.md)                |
+| `--project-matrix-implementations`     | `cpython`, `pypy`, or both                               | [`matrix.implementations`](target-matrix.md)          |
+| `--project-matrix-free-threaded`       | `false`, `true`, or both                                 | [`matrix.free-threaded`](target-matrix.md)            |
+| `--project-matrix-python-order`        | `asc`, `desc`                                            | [`matrix.python-order`](target-matrix.md)             |
+| `--project-matrix-python-patches`      | One or more `MINOR=FULL` pairs                           | [`matrix.python-patches`](target-matrix.md)           |
+| `--project-environment-python`         | Python version                                           | [`environment.python`](target-environment.md)         |
+| `--project-environment-platform`       | One [platform ID and its tag settings](platform-tags.md) | [`environment.platform`](target-environment.md)       |
+| `--project-environment-implementation` | `cpython`, `pypy`                                        | [`environment.implementation`](target-environment.md) |
+
+For a boolean project flag, pass `True`, `False` or `None`. The flag alone enables the setting. For
+example, `--no-project-allow-zip-sdists` disables ZIP sdists.
 
 ## `nab config`
 
 Inspect effective settings and their sources without changing them.
 
-- `list`: print every setting and its source.
-- `get KEY`: print one value.
-- `explain KEY`: show the value and the sources considered for it.
+| Action        | Output                                      |
+| ------------- | ------------------------------------------- |
+| `list`        | Every effective setting and its source      |
+| `get KEY`     | One effective value                         |
+| `explain KEY` | The value and the sources considered for it |
 
 ### `--path PATH`
 
@@ -188,10 +191,11 @@ those for its key. `get` still prints only the value. Use `list` to inspect unkn
 
 Inspect or clear the [on-disk cache](cache.md).
 
-- `dir`: print the cache directory, even if it does not exist.
-- `verify`: report corrupt cached records; exit `1` if any are found.
-- `clear [KIND]`: remove one cache kind, such as `build-metadata`. Omit the kind to clear all nab
-  caches, including cloned repositories and extracted archives.
+| Action         | Result                                                                                    |
+| -------------- | ----------------------------------------------------------------------------------------- |
+| `dir`          | Print the cache directory, even if it does not exist.                                     |
+| `verify`       | Report corrupt records. Exit `1` if any are found.                                        |
+| `clear [KIND]` | Remove one [cache kind](cache.md#verifying-and-clearing), or the entire cache if omitted. |
 
 ## Global flags
 
@@ -212,7 +216,12 @@ Inspect or clear the [on-disk cache](cache.md).
 At `-vv`, successful resolves show dependency requirements on stderr, including which parent extras
 contributed them.
 
-`--color` accepts `auto` (default), `always`, or `never`. `auto` decides separately for each stream.
+| `--color`        | Effect                                                                      |
+| ---------------- | --------------------------------------------------------------------------- |
+| `auto` (default) | Decide separately for stdout and stderr using the terminal and environment. |
+| `always`         | Emit colour on both streams.                                                |
+| `never`          | Disable colour on both streams.                                             |
+
 Verbose and quiet flags combine as the number of `-v` flags minus `-q` flags. Progress appears on
 stderr only at normal verbosity in a terminal:
 

@@ -6,22 +6,18 @@ represents its targets. See the [CLI](cli.md) for the command and
 
 ## `--format`
 
-Choose the file type with `--format`:
+| Value                         | File contents                                                                                            |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `pylock` (default)            | [PEP 751] lockfile                                                                                       |
+| `uv`                          | uv project or script lock                                                                                |
+| `pdm`                         | PDM project lock                                                                                         |
+| `poetry`                      | Poetry project lock                                                                                      |
+| `requirements`                | pip requirements sorted by name, with hash lines for index pins and URLs for local, VCS and archive pins |
+| `requirements-without-hashes` | The same pins without separate hash lines. Archive URLs retain their digest.                             |
 
-- `--format pylock` (default) writes a [PEP 751] `pylock.toml`.
-- `--format uv` writes `uv.lock` for `uv sync --frozen`. For a script, nab writes `SCRIPT.lock`
-  beside the script, ready for `uv run --frozen --script SCRIPT`. For a package in an archive
-  subdirectory, uv needs an HTTP or HTTPS archive URL.
-- `--format pdm` writes `pdm.lock` for `pdm sync`. Pass the same groups and extras to nab that you
-  want available to PDM.
-- `--format poetry` writes `poetry.lock` for `poetry sync`. Configure custom package indexes in both
-  nab and Poetry when Poetry needs to choose between distribution files. Poetry builds source
-  archives from their root. For a package in an archive subdirectory, use PDM or publish an archive
-  rooted at the package.
-- `--format requirements` writes a pip-compatible `requirements.txt`, sorted by name. An index pin
-  is `name==version` with recorded `--hash` lines; local, VCS, and archive pins render as URLs.
-- `--format requirements-without-hashes` writes the same output without separate `--hash` lines. An
-  index pin is bare `name==version`; an archive URL still carries its digest.
+For native locks, select the groups and extras your installer needs. Configure custom indexes in
+both nab and Poetry when Poetry must choose between files. Poetry builds archives from their root.
+For a package in an archive subdirectory, use PDM or give uv an HTTP or HTTPS archive URL.
 
 <a name="output"></a>
 
@@ -37,8 +33,9 @@ Choose the file type with `--format`:
 
 Pass `--output -` for stdout.
 
-With `--script path/to/example.py`, the default lockfile is `path/to/pylock.example.toml`. For a
-single target, the default requirements file is `path/to/example.py.requirements.txt`.
+For `--script path/to/example.py`, pylock output defaults to `path/to/pylock.example.toml` and uv
+output to `path/to/example.py.lock`. For a single target, requirements go to
+`path/to/example.py.requirements.txt`.
 
 When a project or script resolves for multiple targets, both requirements formats print one block
 per target to stdout by default. Use an output template to get a separate file for each target.

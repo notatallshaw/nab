@@ -20,14 +20,8 @@ members = [
 ]
 ```
 
-`workspace` is a project-scope key like any other, so the same table can be written at the top level
-of the project-directory `nab.toml` instead:
-
-```toml
-# /repo/nab.toml
-[workspace]
-members = ["packages/core", "packages/extras", "tools/cli"]
-```
+For a project-directory `nab.toml`, use `[workspace]` instead. Run `nab lock` from the root to
+resolve dependencies against these checkouts.
 
 List each member's directory in `members`. Relative paths start at the workspace root. Nab rejects
 globs such as `packages/*`.
@@ -111,48 +105,6 @@ constraints: a root-level constraint table does not constrain a member resolve.
 `base-group` follows the same rule. It names the locked project's own dependencies and everything
 they pull in, including workspace members and other local sources. A project with no dependencies
 has nothing to name.
-
-## Example layout
-
-```
-/repo
-├── pyproject.toml          # carries [tool.nab.workspace]
-├── packages/
-│   ├── core/
-│   │   ├── pyproject.toml  # [project].name = "myorg-core"
-│   │   └── src/...
-│   └── extras/
-│       ├── pyproject.toml  # [project].name = "myorg-extras"
-│       └── src/...
-└── tools/
-    └── cli/
-        ├── pyproject.toml  # [project].name = "myorg-cli"
-        └── src/...
-```
-
-```toml
-# /repo/pyproject.toml
-[project]
-name = "myorg"
-version = "0.1.0"
-requires-python = ">=3.10"
-dependencies = [
-    "myorg-core",
-    "myorg-extras",
-    "myorg-cli",
-]
-
-[tool.nab.workspace]
-members = [
-    "packages/core",
-    "packages/extras",
-    "tools/cli",
-]
-```
-
-`nab lock /repo/pyproject.toml` resolves the three workspace dependencies against the in-tree
-directories rather than fetching them from PyPI. Transitive dependencies of each member are still
-resolved through the configured indexes.
 
 ## Depending on an unreleased workspace member
 

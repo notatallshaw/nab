@@ -59,23 +59,23 @@ Directory-level `nab.toml` discovery uses the directory containing `pyproject.to
 
 Only user settings have `NAB_*` bindings:
 
-| Variable                  | Option                | Value                                                     |
-| ------------------------- | --------------------- | --------------------------------------------------------- |
-| `NAB_OFFLINE`             | `offline`             | `1`, `0`, `true` or `false`                               |
-| `NAB_CACHE_DIR`           | `cache-dir`           | Cache path                                                |
-| `NAB_HTTP_BACKEND`        | `http-backend`        | `urllib3`, `httpx` or `httpx2`                            |
-| `NAB_LOCK_POLICY`         | `lock-policy`         | `resolve`, `prefer-existing` or `reuse`                   |
-| `NAB_MAX_CONCURRENCY`     | `max-concurrency`     | Positive integer                                          |
-| `NAB_FORMAT`              | `format`              | `pylock`, `requirements` or `requirements-without-hashes` |
-| `NAB_CACHE`               | `cache`               | `1`, `0`, `true` or `false`                               |
-| `NAB_PLAN`                | `plan`                | Name of a declared lock plan, such as `ci`                |
-| `NAB_GROUPS`              | `groups`              | TOML array, such as `["dev"]`                             |
-| `NAB_ALL_GROUPS`          | `all-groups`          | `1`, `0`, `true` or `false`                               |
-| `NAB_EXTRAS`              | `extras`              | TOML array, such as `["test"]`                            |
-| `NAB_ALL_EXTRAS`          | `all-extras`          | `1`, `0`, `true` or `false`                               |
-| `NAB_WORKSPACE_DISCOVERY` | `workspace-discovery` | `1`, `0`, `true` or `false`                               |
-| `NAB_BUILD_REQUIREMENTS`  | `build-requirements`  | `1`, `0`, `true` or `false`                               |
-| `NAB_NO_EMIT_WORKSPACE`   | `no-emit-workspace`   | `1`, `0`, `true` or `false`                               |
+| Variable                  | Option                | Value                                         |
+| ------------------------- | --------------------- | --------------------------------------------- |
+| `NAB_OFFLINE`             | `offline`             | `1`, `0`, `true` or `false`                   |
+| `NAB_CACHE_DIR`           | `cache-dir`           | Cache path                                    |
+| `NAB_HTTP_BACKEND`        | `http-backend`        | `urllib3`, `httpx` or `httpx2`                |
+| `NAB_LOCK_POLICY`         | `lock-policy`         | `resolve`, `prefer-existing` or `reuse`       |
+| `NAB_MAX_CONCURRENCY`     | `max-concurrency`     | Positive integer                              |
+| `NAB_FORMAT`              | `format`              | Any [lock output format](formats.md#--format) |
+| `NAB_CACHE`               | `cache`               | `1`, `0`, `true` or `false`                   |
+| `NAB_PLAN`                | `plan`                | Name of a declared lock plan, such as `ci`    |
+| `NAB_GROUPS`              | `groups`              | TOML array, such as `["dev"]`                 |
+| `NAB_ALL_GROUPS`          | `all-groups`          | `1`, `0`, `true` or `false`                   |
+| `NAB_EXTRAS`              | `extras`              | TOML array, such as `["test"]`                |
+| `NAB_ALL_EXTRAS`          | `all-extras`          | `1`, `0`, `true` or `false`                   |
+| `NAB_WORKSPACE_DISCOVERY` | `workspace-discovery` | `1`, `0`, `true` or `false`                   |
+| `NAB_BUILD_REQUIREMENTS`  | `build-requirements`  | `1`, `0`, `true` or `false`                   |
+| `NAB_NO_EMIT_WORKSPACE`   | `no-emit-workspace`   | `1`, `0`, `true` or `false`                   |
 
 Unknown `NAB_*` names produce a warning. `-qq` and `NAB_VERBOSITY=silent` suppress it.
 `NAB_VERBOSITY` and `NAB_NO_PROGRESS` are [output settings](cli.md).
@@ -105,12 +105,14 @@ tables use ordinary TOML syntax.
 - Assignments replace whole values. Repeating a key keeps its last value.
 - Recorded overrides omit embedded URL credentials. Supply authentication separately.
 
-Named scalar/list flags remain available. The `--project-matrix-*` and `--project-environment-*`
-families change one table key and retain the other file-supplied keys. A whole-value assignment
-cannot be combined with a dedicated flag for that same key.
+The [project settings table](configuration.md#project-settings) lists the named flags. The
+`--project-matrix-*` and `--project-environment-*` families change one table key and retain the
+other file-supplied keys. A whole-value assignment cannot be combined with a dedicated flag for that
+same key.
 
 A project-scope override prints a notice and is recorded in the lock. The [CLI reference](cli.md)
-lists the flags; [Selecting what to lock](selection.md) covers groups, extras and workspaces.
+lists the target-field flags; [Selecting what to lock](selection.md) covers groups, extras and
+workspaces.
 
 `--project-dist-policy` replaces the whole `dist-policy` value, including resetting
 `trust-unverified-deps`. Use the file's table form to keep that flag. `--project-metadata-policy`
