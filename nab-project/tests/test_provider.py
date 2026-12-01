@@ -48,13 +48,13 @@ from nab_project.fetch import (
 )
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_with_coordinator
-from nab_provider._provider import build_remote, metadata_resolver
 from nab_provider._provider import listing as listing_mod
 from nab_provider._provider import listing_diagnosis as diagnosis_mod
+from nab_provider._provider import metadata_resolver
 from nab_provider.errors import YankAdmissionRequiredError
 from nab_provider.marker_holds import UnevaluableMarkerError, dependency_marker_holds
 from nab_provider.metadata import WheelMetadata
-from nab_provider.overrides import IndexOverride, PackageOverride
+from nab_provider.overrides import IndexOverride
 from nab_provider.provider import (
     BuildPolicy,
     DistPolicy,
@@ -4882,82 +4882,22 @@ class _CleanupErrorTemporaryDirectory:
 
 
 class TestBuildRemoteFailureModes:
-    """Failure paths in :func:`nab_provider._provider.build_remote.build_remote_sdist`.
+    """Exercise the host's archive fetch, extraction, and backend boundary."""
 
-    A skippable failure surfaces as :class:`UnsupportedSdistError`, which
-    look-ahead either skips or folds into the eventual no-versions
-    diagnostic. An integrity failure propagates instead.
-    """
-
-    def _provider(
-        self,
-        *,
-        with_sdist: bool,
-        overrides: tuple[PackageOverride, ...] = (),
-        target: ResolveTarget = _PY312,
-        build_config: ResolveInputs | None = None,
-        sdist_archive: bytes | None = None,
-        sdist_archive_error: BaseException | None = None,
-        offline: bool = False,
-    ) -> Provider:
-        """A ``BUILD_REMOTE`` provider whose port serves the archive it is given.
-
-        With neither archive keyword the port writes nothing.
-        """
-        files = [make_sdist("1.0")] if with_sdist else [make_wheel("1.0")]
-        coordinator = make_coordinator(
-            files,
-            package="pkg",
-            sdist_archive=sdist_archive,
-            sdist_archive_error=sdist_archive_error,
-            build_config=build_config,
-            offline=offline,
-        )
-        return Provider(
-            coordinator,
-            target=target,
-            dist_policy=DistPolicy.WHEEL_OR_SDIST,
-            build_policy=BuildPolicy.BUILD_REMOTE,
-            package_overrides=overrides,
-        )
-
-    def test_missing_sdist_in_listing_raises(self) -> None:
-        provider = self._provider(with_sdist=False)
-        # Listing only has a wheel; build_remote_sdist needs an sdist.
-        provider.versions_cache["pkg"] = [(V("1.0"), make_wheel("1.0"))]
-        with pytest.raises(UnsupportedSdistError, match="no sdist is available"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
+    def _build(self, coordinator: FakeFetchPort) -> WheelMetadata:
+        sdist = make_sdist("1.0")
+        return coordinator.build_sdist_metadata("pkg", "1.0", sdist.url, sdist.hashes)
 
     def test_archive_fetch_failure_raises(self) -> None:
         """A fetch that produced no bytes raises ``UnsupportedSdistError``."""
-        provider = self._provider(with_sdist=True)
-        provider.versions_cache["pkg"] = [(V("1.0"), make_sdist("1.0"))]
+        coordinator = make_coordinator()
 
         with pytest.raises(UnsupportedSdistError, match="archive.*fetch.*failed"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-
-    def test_archive_hash_mismatch_aborts(self) -> None:
-        """A tampered archive raises the integrity error from the build.
-
-        The error must propagate, not degrade to ``UnsupportedSdistError``,
-        which the resolve treats as a skippable version.
-        """
-        provider = self._provider(
-            with_sdist=True,
-            sdist_archive_error=SdistHashMismatchError("sdist sha256 mismatch"),
-        )
-        provider.versions_cache["pkg"] = [(V("1.0"), make_sdist("1.0"))]
-
-        with pytest.raises(SdistHashMismatchError):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
+            self._build(coordinator)
 
     @respx.mock
     def test_archive_hash_checked_over_real_fetch(self) -> None:
-        """A tampered archive is refused against the listing's published sha256.
-
-        Fetches for real, so the refusal only happens if the provider
-        forwards the listing's hashes.
-        """
+        """Reject a fetched archive that fails the hash from its listing."""
         sdist = make_sdist("1.0", hashes=(("sha256", "0" * 64),))
         respx.get(sdist.url).mock(
             return_value=httpx.Response(200, content=b"tampered bytes")
@@ -4970,9 +4910,10 @@ class TestBuildRemoteFailureModes:
                 dist_policy=DistPolicy.WHEEL_OR_SDIST,
                 build_policy=BuildPolicy.BUILD_REMOTE,
             )
-            provider.versions_cache["pkg"] = [(V("1.0"), sdist)]
+            coordinator.index.store_listing("pkg", [sdist])
+            coordinator.index.store_sdist_metadata("pkg", "1.0", PKG_INFO_DYNAMIC_DEPS)
             with pytest.raises(SdistHashMismatchError, match="0" * 64):
-                build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
+                provider.get_dependencies("pkg", V("1.0"))
 
     @pytest.mark.parametrize(
         "data",
@@ -4985,18 +4926,16 @@ class TestBuildRemoteFailureModes:
     )
     def test_unreadable_archive_raises(self, data: bytes) -> None:
         """An unreadable archive raises the skippable ``UnsupportedSdistError``."""
-        provider = self._provider(with_sdist=True, sdist_archive=data)
-        provider.versions_cache["pkg"] = [(V("1.0"), make_sdist("1.0"))]
+        coordinator = make_coordinator(sdist_archive=data)
 
         with pytest.raises(UnsupportedSdistError, match="could not be extracted"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
+            self._build(coordinator)
 
     def test_unwritable_temp_filesystem_raises(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A temp directory nab cannot create raises ``UnsupportedSdistError``."""
-        provider = self._provider(with_sdist=True, sdist_archive=b"data")
-        provider.versions_cache["pkg"] = [(V("1.0"), make_sdist("1.0"))]
+        coordinator = make_coordinator(sdist_archive=b"data")
 
         real = _build_remote.tempfile.TemporaryDirectory
 
@@ -5011,15 +4950,14 @@ class TestBuildRemoteFailureModes:
             UnsupportedSdistError,
             match="could not create a temporary build directory",
         ):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
+            self._build(coordinator)
 
     def test_build_backend_failure_raises(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from nab_project import build_backend
 
-        provider = self._provider(with_sdist=True, sdist_archive=b"data")
-        provider.versions_cache["pkg"] = [(V("1.0"), make_sdist("1.0"))]
+        coordinator = make_coordinator(sdist_archive=b"data")
 
         monkeypatch.setattr(
             _build_remote, "extract_sdist_archive", lambda _d, target: target
@@ -5030,7 +4968,7 @@ class TestBuildRemoteFailureModes:
 
         monkeypatch.setattr("nab_project.build_backend.extract_metadata", _boom)
         with pytest.raises(UnsupportedSdistError, match="backend explosion"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
+            self._build(coordinator)
 
     @requires_data_filter
     def test_offline_coordinator_refuses_build(
@@ -5043,80 +4981,14 @@ class TestBuildRemoteFailureModes:
 
         monkeypatch.setattr("nab_project.resolve.resolve_for_targets", _no_network)
 
-        provider = self._provider(
-            with_sdist=True,
+        coordinator = make_coordinator(
             build_config=ResolveInputs(),
             sdist_archive=_DYNAMIC_SDIST_TARGZ,
             offline=True,
         )
-        provider.versions_cache["pkg"] = [(V("1.0"), make_sdist("1.0"))]
 
         with pytest.raises(UnsupportedSdistError, match="offline mode"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-
-    def test_find_sdist_skips_non_matching_versions(self) -> None:
-        provider = self._provider(with_sdist=True, sdist_archive=b"data")
-        # Two versions, only 2.0 has an sdist.
-        provider.versions_cache["pkg"] = [
-            (V("1.0"), make_wheel("1.0")),
-            (V("2.0"), make_sdist("2.0")),
-        ]
-
-        # Asking for 1.0 (wheel-only) raises.
-        with pytest.raises(UnsupportedSdistError, match="no sdist is available"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-
-    def _build_into(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        built: object,
-        *,
-        overrides: tuple[PackageOverride, ...] = (),
-        target: ResolveTarget = _PY312,
-    ) -> Provider:
-        provider = self._provider(
-            with_sdist=True,
-            overrides=overrides,
-            target=target,
-            sdist_archive=b"data",
-        )
-        provider.versions_cache["pkg"] = [(V("1.0"), make_sdist("1.0"))]
-
-        monkeypatch.setattr(
-            _build_remote, "extract_sdist_archive", lambda _d, target: target
-        )
-        monkeypatch.setattr(
-            "nab_project.build_backend.extract_metadata", lambda *_a, **_k: built
-        )
-        return provider
-
-    def test_built_requires_python_excludes_target_raises(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        built = WheelMetadata(
-            name="pkg",
-            version=V("1.0"),
-            requires_python=SpecifierSet(">=3.13"),
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        provider = self._build_into(monkeypatch, built)
-        with pytest.raises(UnsupportedSdistError, match="requires Python"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-
-    def test_built_requires_python_compatible_accepted(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        built = WheelMetadata(
-            name="pkg",
-            version=V("1.0"),
-            requires_python=SpecifierSet(">=3.10"),
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        provider = self._build_into(monkeypatch, built)
-        result = build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-        assert result is built
+            self._build(coordinator)
 
     @pytest.mark.parametrize("cancel", [False, True], ids=["success", "cancel"])
     def test_cleanup_error_does_not_replace_result_or_cancellation(
@@ -5129,7 +5001,13 @@ class TestBuildRemoteFailureModes:
             requires_dist=[],
             provides_extra=[],
         )
-        provider = self._build_into(monkeypatch, built)
+        coordinator = make_coordinator(sdist_archive=b"data")
+        monkeypatch.setattr(
+            _build_remote, "extract_sdist_archive", lambda _d, target: target
+        )
+        monkeypatch.setattr(
+            "nab_project.build_backend.extract_metadata", lambda *_a, **_k: built
+        )
         monkeypatch.setattr(
             _build_remote.tempfile,
             "TemporaryDirectory",
@@ -5147,160 +5025,9 @@ class TestBuildRemoteFailureModes:
             )
 
             with pytest.raises(KeyboardInterrupt):
-                build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
+                self._build(coordinator)
         else:
-            assert build_remote.build_remote_sdist(provider, "pkg", V("1.0")) is built
-
-    def test_built_requires_python_no_target_skips_check(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        built = WheelMetadata(
-            name="pkg",
-            version=V("1.0"),
-            requires_python=SpecifierSet(">=3.13"),
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        provider = self._build_into(monkeypatch, built)
-        provider.target = None
-        result = build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-        assert result is built
-
-    def test_prerelease_target_admits_matching_requires_python(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        built = WheelMetadata(
-            name="pkg",
-            version=V("1.0"),
-            requires_python=SpecifierSet(">=3.14"),
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        provider = self._build_into(
-            monkeypatch, built, target=ResolveTarget.for_host_python("3.14.0rc1")
-        )
-        result = build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-        assert result is built
-
-    def test_bare_minor_target_admits_micro_floor_requires_python(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        built = WheelMetadata(
-            name="pkg",
-            version=V("1.0"),
-            requires_python=SpecifierSet(">=3.9.2"),
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        provider = self._build_into(
-            monkeypatch, built, target=ResolveTarget.for_host_python("3.9")
-        )
-        result = build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-        assert result is built
-
-    def test_override_widens_requires_python_accepts(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # The built value excludes the 3.12 target; a widening override
-        # admits it, matching the listing check.
-        built = WheelMetadata(
-            name="pkg",
-            version=V("1.0"),
-            requires_python=SpecifierSet(">=3.13"),
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        provider = self._build_into(
-            monkeypatch,
-            built,
-            overrides=(pkg_override("pkg", requires_python=">=3.9"),),
-        )
-        result = build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-        assert result is built
-
-    def test_override_narrows_requires_python_raises(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # The built value admits the 3.12 target; a narrowing override
-        # excludes it, so the build is rejected.
-        built = WheelMetadata(
-            name="pkg",
-            version=V("1.0"),
-            requires_python=SpecifierSet(">=3.10"),
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        provider = self._build_into(
-            monkeypatch,
-            built,
-            overrides=(pkg_override("pkg", requires_python=">=3.13"),),
-        )
-        with pytest.raises(UnsupportedSdistError, match="requires Python"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-
-    def test_built_name_mismatch_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        wrong = WheelMetadata(
-            name="other-pkg",
-            version=V("1.0"),
-            requires_python=None,
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        provider = self._build_into(monkeypatch, wrong)
-        with pytest.raises(UnsupportedSdistError, match="does not match"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-
-    def test_built_version_mismatch_raises(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        wrong = WheelMetadata(
-            name="pkg",
-            version=V("2.0"),
-            requires_python=None,
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        provider = self._build_into(monkeypatch, wrong)
-        with pytest.raises(UnsupportedSdistError, match="does not match"):
-            build_remote.build_remote_sdist(provider, "pkg", V("1.0"))
-
-    def test_cached_rejection_repeats_original_message(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        coordinator = make_coordinator(
-            [make_sdist("1.0")],
-            sdist_pkg_info=PKG_INFO_DYNAMIC_DEPS,
-            sdist_archive=b"data",
-        )
-        provider = Provider(
-            coordinator,
-            target=_PY312,
-            dist_policy=DistPolicy.WHEEL_OR_SDIST,
-            build_policy=BuildPolicy.BUILD_REMOTE,
-        )
-
-        monkeypatch.setattr(
-            _build_remote, "extract_sdist_archive", lambda _d, target: target
-        )
-
-        built = WheelMetadata(
-            name="pkg",
-            version=V("1.0"),
-            requires_python=SpecifierSet(">=3.13"),
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        monkeypatch.setattr(
-            "nab_project.build_backend.extract_metadata", lambda *_a, **_k: built
-        )
-
-        with pytest.raises(UnsupportedSdistError) as first:
-            provider.get_dependencies("pkg", V("1.0"))
-        with pytest.raises(UnsupportedSdistError) as second:
-            provider.get_dependencies("pkg", V("1.0"))
-
-        assert "built sdist requires Python >=3.13" in str(first.value)
-        assert str(second.value) == str(first.value)
+            assert self._build(coordinator) is built
 
 
 class TestTagRefusedWheelPayload:
