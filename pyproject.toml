@@ -659,12 +659,6 @@ missing-super-call = "ignore"
 redundant-cast = "ignore"
 
 [[tool.pyrefly.sub-config]]
-matches = "nab-project/src/nab_project/build_backend.py"
-[tool.pyrefly.sub-config.errors]
-# Normalize strings at the caller-supplied project metadata boundary.
-unnecessary-type-conversion = "ignore"
-
-[[tool.pyrefly.sub-config]]
 matches = "nab-markersets/src/nab_markersets/_markersets.py"
 [tool.pyrefly.sub-config.errors]
 # Atom initializes its interned instances in __new__.
