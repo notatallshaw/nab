@@ -62,6 +62,10 @@ output.
 
 ## Check and update a native lock
 
+For uv, Poetry and PDM output, nab warns when requirements in the tool's legacy `dev-dependencies`
+declaration are missing from the corresponding `[dependency-groups]` group. Move them to that group
+as PEP 508 requirements and select it when locking.
+
 Locks written by nab retain the target and input information needed by `--locked`, `--reproduce`,
 `--lock-policy` and `--upgrade-package`. For example:
 
