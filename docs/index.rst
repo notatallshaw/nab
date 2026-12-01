@@ -35,6 +35,7 @@
 
    explanation/packages
    how-to/embed-the-resolver
+   how-to/resolve-package-files
    how-to/dependency-inputs
    how-to/reason-about-markers
    explanation/provider-integration

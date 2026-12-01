@@ -163,22 +163,19 @@ Declarations reflect the target, activated extras and metadata overrides. The un
 
 ## Reuse scoped artifact preference
 
-`nab-provider` supplies `nab_provider.preference.PreferenceSearch` for hosts that prefer working
-non-yanked artifacts before admitting a permitted yanked artifact. It shares the ancestor proofs,
-scoped queries and known-metadata checks used by nab's Python provider. The module's runtime imports
-require only the standard library and `nab-resolver`; the host retains metadata preparation and
-acquisition policy.
+Use the lower-level `nab_candidates.preference.PreferenceSearch` if you already run the resolver
+yourself and need to check yanked files. For example, a selected version of `app` might require
+exactly `lib==2.0`. If the file for that version of `lib` is yanked, the search can report `app`'s
+dependency as the reason it was allowed.
 
-Implement `PreferenceCatalogue` for your candidate identities, dependency facts, version ranges and
-original pin declarations. Candidate listings and identities stay fixed during a search. Prepared
-facts are immutable and the cache may only gain entries. With `refresh_incomplete=True`, a larger
-cache permits rechecking an incomplete proof. Record missing listings before returning their
-queries.
+Implement `PreferenceCatalogue` to expose your candidates, their known dependencies, version ranges
+and original pins. Subclass `PreferenceSearch` to provide the catalogue. Call `run()` with a
+callback that resolves one `PreferenceScope`: the scope specifies which earlier choices must stay
+fixed and which packages need a non-yanked file. The searches share one work limit.
 
-Subclass `PreferenceSearch` to expose your catalogue and retain solver statistics, then call `run`
-with a callback that resolves one `PreferenceScope`. Before preparing a yanked artifact, call
-`check` with that candidate and the selected assignment. Its result either allows preparation, rules
-out that assignment, or reports an incomplete proof. `run` schedules prerequisite queries and shares
-their work budget. Terminal resolver errors retain their classification. After resolution, `explain`
-identifies the selected input or dependency pins permitting each yank; the host constructs its own
-final result and diagnostics.
+Before reading a yanked file's metadata, call `check()` with the candidate, current selection and
+scope. It can allow the read, rule out that selection, or report that the available metadata is
+insufficient. Record missing listings in `missing_listings` before returning from the listing query.
+Keep previously cached facts unchanged. With `refresh_incomplete=True`, adding facts allows the
+search to revisit an inconclusive result. After a successful search, `explain()` returns the source
+of the pin for each selected yanked file.

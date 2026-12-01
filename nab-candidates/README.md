@@ -6,10 +6,11 @@ library requests their dependency metadata as needed and chooses a compatible se
 can then fetch and install the selected files.
 
 Nab uses this search when locking a project that may need a yanked file. The standalone library
-requires Python 3.10 or later and depends on `nab-resolver` and `packaging`.
+requires Python 3.10 or later and depends on `nab-resolver` and `packaging`. Install it from a nab
+checkout with
 
 ```sh
-python -m pip install nab-candidates
+python -m pip install ./nab-resolver ./nab-candidates
 ```
 
 ## Two installs from the same index
@@ -28,5 +29,7 @@ An exact pin from the user or a selected dependency can permit a yanked file. He
 `viewer` explains which dependency supplied that pin. A request for `renderer>=2` alone would have
 no eligible file.
 
-Follow [Resolve Python package files](https://nab.readthedocs.io/en/latest/how-to/resolve-package-files.html)
-to supply a catalogue and read the selected files, dependencies and reasons for allowing a yanked file.
+Follow
+[Resolve Python package files](https://nab.readthedocs.io/en/latest/how-to/resolve-package-files.html)
+to supply a catalogue and read the selected files, dependencies and reasons for allowing a yanked
+file.
