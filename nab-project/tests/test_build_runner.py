@@ -5547,6 +5547,31 @@ def test_isolated_builds_reuse_index_records_and_verified_wheels(
     assert any(url.endswith(".whl") for url in uncached)
 
 
+def test_backend_repeats_bootstrap_requirement(
+    build_index_url: str, tmp_path: Path
+) -> None:
+    _make_local_index(tmp_path / "index", "basedep", "1.0")
+    source = _write_fake_backend_project(tmp_path)
+    manifest = source / "pyproject.toml"
+    manifest.write_text(
+        manifest.read_text().replace("requires = []", 'requires = ["basedep"]')
+    )
+    backend = source / "nab_test_backend.py"
+    backend.write_text(
+        backend.read_text().replace(
+            "return []", 'import basedep\n    return ["basedep"]'
+        )
+    )
+    config = ResolveInputs(indexes=(IndexConfig("fixture", build_index_url),))
+    factory = _BuildTransportFactory(Urllib3AsyncTransport)
+
+    metadata = run_build_backend(source, config=config, transport_factory=factory)
+
+    assert metadata.name == "fake-pkg"
+    requests = [url for client in factory.clients for url in client.requests]
+    assert requests.count(f"{build_index_url}basedep/") == 1
+
+
 @pytest.mark.parametrize("additional_root", [False, True])
 def test_single_build_requirement_prefetches_one_root_sidecar(
     build_index_url: str, tmp_path: Path, additional_root: bool

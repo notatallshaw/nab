@@ -249,7 +249,7 @@ def _prepared_project(
                 source_dir=str(source_dir),
                 runner=pyproject_hooks.quiet_subprocess_runner,
             )
-            _install_extra_requires(project, env, backend=backend)
+            _install_extra_requires(project, env, requires, backend=backend)
             yield project, backend
     except (
         build.BuildException,
@@ -273,12 +273,17 @@ def read_build_requirements(source_dir: Path) -> tuple[str, ...]:
 
 
 def _install_extra_requires(
-    project: build.ProjectBuilder, env: NabBuildEnv, *, backend: str
+    project: build.ProjectBuilder,
+    env: NabBuildEnv,
+    requires: tuple[str, ...],
+    *,
+    backend: str,
 ) -> None:
-    """Install whatever ``get_requires_for_build_wheel`` asks for on top."""
+    """Install hook requirements that were absent from the bootstrap resolve."""
     # build returns the hook's result as a set, so sort for a stable
     # order. key=str keeps a non-string item from raising here.
-    extra = sorted(project.get_requires_for_build("wheel"), key=str)
+    requested = project.get_requires_for_build("wheel")
+    extra = sorted((item for item in requested if item not in requires), key=str)
     if not extra:
         return
 
