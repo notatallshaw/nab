@@ -27,6 +27,7 @@ import httpx
 import pytest
 import respx
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
@@ -1630,12 +1631,44 @@ def test_static_project_fields_precede_sdist_metadata(
 
 
 @pytest.mark.parametrize(
+    ("declaration", "expected"),
+    [('requires-python=">=3.9"', SpecifierSet(">=3.9")), ("", None)],
+)
+def test_declared_sdist_combines_static_dependencies_and_python_requirement(
+    sdist_root: Path, tmp_path: Path, declaration: str, expected: SpecifierSet | None
+) -> None:
+    (sdist_root / "PKG-INFO").write_text(_SDIST_HEADERS + "Dynamic: Requires-Python\n")
+    (sdist_root / "pyproject.toml").write_text(
+        '[project]\nname="foo"\ndynamic=["version","dependencies"]\n' + declaration
+    )
+    provider = _declared_sdist(tmp_path)
+
+    provider.fetch_versions("foo")
+    metadata = provider.metadata_cache["foo", Version("1.0.0")]
+
+    assert metadata.requires_python == expected
+    assert Requirement("bar>=2") in metadata.requires_dist
+    assert metadata.provides_extra == ["docs"]
+
+
+def test_declared_sdist_needs_build_when_both_python_requirements_are_dynamic(
+    sdist_root: Path, tmp_path: Path
+) -> None:
+    (sdist_root / "PKG-INFO").write_text(_SDIST_HEADERS + "Dynamic: Requires-Python\n")
+    (sdist_root / "pyproject.toml").write_text(
+        '[project]\nname="foo"\ndynamic=["version","requires-python"]\n'
+    )
+
+    with pytest.raises(UnsupportedSdistError, match="dynamic metadata"):
+        _declared_sdist(tmp_path).fetch_versions("foo")
+
+
+@pytest.mark.parametrize(
     "headers",
     [
         _SDIST_HEADERS.replace("2.4", "2.1"),
         _SDIST_HEADERS + "Dynamic: Requires-Dist\n",
         _SDIST_HEADERS + "Dynamic: Provides-Extra\n",
-        _SDIST_HEADERS + "Dynamic: Requires-Python\n",
         _SDIST_HEADERS + "Dynamic: Version\n",
         _SDIST_HEADERS.replace("Name: foo", "Name: other"),
         _SDIST_HEADERS.replace("Version: 1.0.0", "Version: 2"),

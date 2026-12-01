@@ -78,27 +78,36 @@ def extract_static_metadata(source_dir: Path) -> WheelMetadata | None:
 
     Reads the current file on each call; a source directory is mutable.
     """
+    return static_metadata_from_document(read_source_pyproject(source_dir))
+
+
+def read_source_pyproject(source_dir: Path) -> dict[str, object]:
+    """Read the current source manifest. A legacy source tree has no project table."""
     pyproject = source_dir / "pyproject.toml"
     state = path_state(pyproject)
     if state is PathState.ABSENT:
-        return None
+        return {}
 
     if not state.should_read:
         msg = f"{pyproject} exists but is not a regular file"
         raise BuildBackendError(msg)
 
     try:
-        data = toml_io.loads(pyproject.read_text(encoding="utf-8"))
+        return toml_io.loads(pyproject.read_text(encoding="utf-8"))
     except OSError as exc:
         if is_absent_error(exc):
             # The presence check is racy: the file may vanish before the read.
-            return None
+            return {}
+
         msg = f"could not read pyproject.toml at {source_dir}: {exc}"
         raise BuildBackendError(msg) from exc
     except (UnicodeDecodeError, tomli.TOMLDecodeError) as exc:
         msg = f"could not read pyproject.toml at {source_dir}: {exc}"
         raise BuildBackendError(msg) from exc
 
+
+def static_metadata_from_document(data: Mapping[str, object]) -> WheelMetadata | None:
+    """Read the resolution fields a source manifest fixes before a build."""
     project = static_project_from_table(data)
     if project is None:
         return None

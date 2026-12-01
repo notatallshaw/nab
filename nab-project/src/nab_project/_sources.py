@@ -26,6 +26,7 @@ __lazy_modules__ = (
     "nab_provider.errors",
     "nab_provider.metadata",
     "nab_provider.policy",
+    "nab_provider.project_requirements",
     "nab_provider.records",
     "nab_provider.vcs_request",
     "nab_resolver.diagnostics",
@@ -64,6 +65,10 @@ from nab_provider.policy import (
     SourceMaterialization,
     VcsSource,
 )
+from nab_provider.project_requirements import (
+    parse_project_requires_python,
+    project_with_static_requires_python,
+)
 from nab_provider.records import ACCEPTED_HASH_ALGORITHMS
 from nab_provider.vcs_request import FULL_GIT_SHA_RE, VcsCloneError, VcsRequest
 from nab_resolver.diagnostics import error_message
@@ -74,7 +79,7 @@ from ._resolve.cache import current_cache
 from .paths import PathState, path_state, realpath
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable, Generator, Mapping
 
     from nab_index.transport import AsyncHttpTransport
     from nab_provider.fetch_port import FetchPort
@@ -267,7 +272,7 @@ class _CachedSourceTree(NamedTuple):
     build_entry: BuildMetadataEntry | None
     archive: ArchiveRequest | None = None
 
-    def sdist_metadata(self) -> WheelMetadata | None:
+    def sdist_metadata(self, document: Mapping[str, object]) -> WheelMetadata | None:
         """Read final resolution fields from the root of a standard sdist."""
         if self.archive is None or self.archive.subdirectory:
             return None
@@ -295,11 +300,18 @@ class _CachedSourceTree(NamedTuple):
             canonicalize_name(metadata.name) != name
             or str(metadata.version) != str(version)
             or not metadata_deps_are_static(metadata)
-            or metadata.dynamic.intersection(
-                {"metadata-version", "name", "version", "requires-python"}
-            )
+            or metadata.dynamic.intersection({"metadata-version", "name", "version"})
         ):
             return None
+
+        if "requires-python" in metadata.dynamic:
+            project = project_with_static_requires_python(document, name)
+            if project is None:
+                return None
+
+            metadata.requires_python = parse_project_requires_python(
+                project.get("requires-python")
+            )
         return metadata
 
 
@@ -432,17 +444,18 @@ def extract_source_metadata(
     # the hook runner and wheel installer off the import
     # path of a resolve that never invokes a backend.
     from . import build_backend
-    from .build_backend import BuildBackendError, extract_static_metadata
+    from .build_backend import BuildBackendError
 
     try:
-        metadata = extract_static_metadata(path)
+        document = build_backend.read_source_pyproject(path)
     except BuildBackendError as exc:
         report = error_message(exc).prefixed(f"{descriptor}: ")
         raise UnsupportedSdistError(report) from exc
 
+    metadata = build_backend.static_metadata_from_document(document)
     remote = tree if isinstance(tree, _CachedSourceTree) else None
     if metadata is None and remote is not None:
-        metadata = remote.sdist_metadata()
+        metadata = remote.sdist_metadata(document)
     if metadata is not None:
         return metadata
 
