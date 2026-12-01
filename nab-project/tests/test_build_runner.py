@@ -36,7 +36,7 @@ import pyproject_hooks
 import pytest
 import respx
 import tomli
-from installer.utils import SCHEME_NAMES, Scheme
+from installer.utils import SCHEME_NAMES
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
@@ -54,7 +54,6 @@ from nab_project._build import runner as runner_mod
 from nab_project._build.env import (
     BuildEnvError,
     NabBuildEnv,
-    _FastSchemeDictionaryDestination,
     _OwnedBuildTransport,
     _PendingBuild,
     _remove_files,
@@ -2052,45 +2051,12 @@ class TestRunBuildBackendDefaults:
             run_build_backend(tmp_path, config=config)
 
 
-class TestFastSchemeDictionaryDestination:
-    """``_FastSchemeDictionaryDestination`` short-circuits empty-level
-    bytecode compile so it skips the parent's filesystem path-resolve.
-    """
-
-    def _destination(self, levels: tuple[int, ...]) -> _FastSchemeDictionaryDestination:
-        return _FastSchemeDictionaryDestination(
-            scheme_dict={"purelib": "/tmp/none"},
-            interpreter="/tmp/none/bin/python",
-            script_kind="posix",
-            bytecode_optimization_levels=levels,
-            overwrite_existing=True,
-        )
-
-    def test_compile_bytecode_skips_when_levels_empty(self) -> None:
-        destination = self._destination(())
-        with patch.object(
-            type(destination).__mro__[1],
-            "_compile_bytecode",
-        ) as parent:
-            destination._compile_bytecode(Scheme("purelib"), MagicMock())
-        parent.assert_not_called()
-
-    def test_compile_bytecode_delegates_when_levels_nonempty(self) -> None:
-        destination = self._destination((0,))
-        with patch.object(
-            type(destination).__mro__[1],
-            "_compile_bytecode",
-        ) as parent:
-            destination._compile_bytecode(Scheme("purelib"), MagicMock())
-        parent.assert_called_once()
-
-
 class TestDeclaredInstallerFloor:
-    """``_install_wheels`` passes ``overwrite_existing``, added in installer 1.0."""
+    """Build dependency installs rely on installer skipping disabled compilation."""
 
-    _LAST_RELEASE_WITHOUT_OVERWRITE_EXISTING = "0.7.0"
+    _LAST_RELEASE_WITH_PATH_WORK = "1.0.1"
 
-    def test_floor_excludes_releases_without_overwrite_existing(self) -> None:
+    def test_floor_excludes_releases_with_disabled_compile_path_work(self) -> None:
         pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
         declared = tomli.loads(pyproject.read_text(encoding="utf-8"))["project"][
             "dependencies"
@@ -2103,9 +2069,7 @@ class TestDeclaredInstallerFloor:
         ]
         assert len(found) == 1, f"expected one installer requirement, got {found}"
 
-        assert not found[0].specifier.contains(
-            self._LAST_RELEASE_WITHOUT_OVERWRITE_EXISTING
-        )
+        assert not found[0].specifier.contains(self._LAST_RELEASE_WITH_PATH_WORK)
 
 
 class TestLauncherKind:
