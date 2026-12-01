@@ -6,21 +6,15 @@ from typing import TYPE_CHECKING
 
 from packaging.ranges import VersionRange
 
-from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
-
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from packaging.specifiers import SpecifierSet
     from packaging.version import Version
 
-    from nab_resolver.resolver import Resolver
     from nab_resolver.types import Incompatibility, RangeProtocol
 
-__all__ = [
-    "PackagingProvider",
-    "resolve_or_prove_conflict",
-]
+__all__ = ["PackagingProvider"]
 
 
 class PackagingProvider:
@@ -125,16 +119,3 @@ class PackagingProvider:
         """Identity: constraints render as stored."""
         del package
         return constraint
-
-
-def resolve_or_prove_conflict(
-    resolver: Resolver[str, Version], requirements: Mapping[str, VersionRange]
-) -> dict[str, Version] | None:
-    """Return the selected versions or None for a proved dependency conflict."""
-    try:
-        return resolver.resolve(requirements)
-    except ResolutionTerminatedError:
-        raise
-    except ResolutionError as error:
-        assert error.incompatibility is not None, error
-        return None
