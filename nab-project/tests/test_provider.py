@@ -2020,17 +2020,26 @@ class TestGetDependencies:
             "Version: 1.0\n"
             "Requires-Dist: pytz (>dev)\n"
         )
+        wheel = make_wheel("1.0", package="foo")
+        url = wheel.metadata_url
+        assert url is not None
         coordinator = make_coordinator(
-            [make_wheel("1.0")], metadata_text=bad_metadata, package="foo"
+            [wheel], metadata_text=bad_metadata, package="foo"
         )
         provider = Provider(coordinator, target=_PY312)
-        with pytest.raises(MetadataError, match="Invalid metadata"):
-            provider.get_dependencies("foo", V("1.0"))
-        # Make the underlying parse fail if reached again. The cached entry
-        # must short-circuit first.
-        coordinator.index._metadata[("foo", "1.0")] = "this is not METADATA"
-        with pytest.raises(MetadataError, match="Invalid metadata"):
-            provider.get_dependencies("foo", V("1.0"))
+        version = V("1.0")
+
+        with pytest.raises(MetadataError, match="Invalid metadata") as first:
+            provider.get_dependencies("foo", version)
+
+        # A fresh parse could succeed after the sidecar has been replaced.
+        coordinator.index.store_metadata(
+            "foo", "1.0", make_metadata("foo", "1.0", "fixed-dep"), metadata_url=url
+        )
+        with pytest.raises(MetadataError, match="Invalid metadata") as repeated:
+            provider.get_dependencies("foo", version)
+
+        assert str(repeated.value) == str(first.value)
 
     def test_invalid_metadata_warning_fires_once(
         self, caplog: pytest.LogCaptureFixture

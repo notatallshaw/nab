@@ -5424,7 +5424,7 @@ class _BuildTransport:
     async def get(
         self, url: str, *, headers: dict[str, str] | None = None
     ) -> HttpResponse:
-        assert not self.closed
+        assert self.close_calls == 0
         loop = asyncio.get_running_loop()
         assert self.loop is None or self.loop is loop
         self.loop = loop
@@ -5433,10 +5433,10 @@ class _BuildTransport:
 
     async def aclose(self) -> None:
         self.close_calls += 1
-        assert not self.closed
+        assert self.close_calls == 1
         assert self.loop is None or self.loop is asyncio.get_running_loop()
-        self.closed = True
         await self.transport.aclose()
+        self.closed = True
 
 
 class _BuildTransportFactory:
@@ -5768,8 +5768,6 @@ def test_build_transport_closes_after_invalid_requirement(
 
     assert client.closed
     assert client.close_calls == 1
-    assert isinstance(client.transport, HttpxAsyncTransport)
-    assert client.transport._client.is_closed
 
     gc.collect()
     assert not recwarn

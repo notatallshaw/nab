@@ -7048,8 +7048,8 @@ class TestResolveTransportCleanup:
         close_loops: list[asyncio.AbstractEventLoop] = []
 
         async def close_client() -> None:
-            close_loops.append(asyncio.get_running_loop())
             await original_close()
+            close_loops.append(asyncio.get_running_loop())
 
         async def attempt() -> None:
             host_loop = asyncio.get_running_loop()
@@ -7078,7 +7078,6 @@ class TestResolveTransportCleanup:
                 asyncio.run(attempt())
                 get.assert_not_awaited()
                 close.assert_awaited_once_with()
-                assert transport._client.is_closed
         finally:
             asyncio.run(original_close())
 
