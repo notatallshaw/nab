@@ -23,7 +23,6 @@ from nab_index.cache import (
     CACHE_VERSION_SIMPLE_PARSED,
     CachePolicy,
     OnDiskCache,
-    _atomic_write_record,
 )
 from nab_index.parsed_listing import encode as _encode_parsed
 
@@ -315,12 +314,12 @@ class TestCacheVerify:
         root = tmp_path / "cache"
         _populate(root)
         policy_path = root / SIMPLE_BUCKET / "pypi" / "foo.policy"
-        _atomic_write_record(policy_path, b"not json")
+        policy_path.write_bytes(b"damaged policy")
         _run_cache(["verify", "--cache-dir", str(root)], status=1)
         captured = capsys.readouterr()
 
         assert str(policy_path) in captured.out
-        assert "decodable" in captured.out
+        assert "cache record checksum invalid" in captured.out
         assert captured.err == ""
 
     def test_the_listing_survives_quiet_and_the_status_reports_it(
@@ -354,9 +353,9 @@ class TestCacheVerify:
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         root = tmp_path / "cache"
-        _populate(root)
+        cache = _populate(root)
         parsed_path = root / PARSED_BUCKET / "pypi" / "foo.parsed"
-        _atomic_write_record(parsed_path, b"not json data")
+        cache.put_simple_parsed("foo", b"not json data")
         _run_cache(["verify", "--cache-dir", str(root)], status=1)
         out = capsys.readouterr().out
 
@@ -370,9 +369,9 @@ class TestCacheVerify:
         refuse_over_nested: Callable[[bytes], AbstractContextManager[None]],
     ) -> None:
         root = tmp_path / "cache"
-        _populate(root)
+        cache = _populate(root)
         parsed_path = root / PARSED_BUCKET / "pypi" / "foo.parsed"
-        _atomic_write_record(parsed_path, _OVER_NESTED)
+        cache.put_simple_parsed("foo", _OVER_NESTED)
         with refuse_over_nested(_OVER_NESTED):
             _run_cache(["verify", "--cache-dir", str(root)], status=1)
         out = capsys.readouterr().out
