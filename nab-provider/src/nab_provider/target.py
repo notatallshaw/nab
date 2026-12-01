@@ -437,11 +437,9 @@ def _clause_parts(atom: re.Match[str]) -> tuple[str, str, str]:
 # consulted marker using one on a minor interval is a loud crash.
 _NON_INTERVAL_OPERATORS = frozenset({"===", "in", "not in"})
 
-# The operators whose boundary lands at the literal.  A prerelease literal there
-# carves a slice whose release-floor representative sits outside it, so a
-# prerelease literal on one of these, strictly inside the minor, is not
-# renderable and crashes.  ``<=``/``>`` land after the literal at a real
-# release, so a prerelease there maps cleanly to that release.
+# The operators whose boundary lands at the literal. Interior prereleases
+# need a representable cut. The development bounds emitted by the lock
+# writer are handled in _clause_boundary_points.
 _AT_LITERAL_OPERATORS = frozenset({"<", ">=", "==", "!=", "~="})
 
 # ``<`` is dropped: a post-release sorts just above its release, so
@@ -667,11 +665,20 @@ def _clause_boundary_points(
         return set()
     op, specifier, version = parsed
 
-    if _in_minor(version, minor_release, floor) and (
-        (version.is_prerelease and op in _AT_LITERAL_OPERATORS)
-        or (version.is_postrelease and op in _POST_AT_LITERAL_OPERATORS)
-    ):
-        raise _non_interval(parts, target)
+    if _in_minor(version, minor_release, floor):
+        # A slice can use this exact development version as its boundary.
+        rendered_dev_cut = (
+            version.dev is not None
+            and version.post is None
+            and parts[0] in scanned
+            and op in ("<", ">=")
+        )
+        if (
+            version.is_prerelease
+            and op in _AT_LITERAL_OPERATORS
+            and not rendered_dev_cut
+        ) or (version.is_postrelease and op in _POST_AT_LITERAL_OPERATORS):
+            raise _non_interval(parts, target)
 
     release = (*version.release, 0, 0)[:_PYTHON_FULL_VERSION_PARTS]
     if version.epoch != floor.epoch or release[:_PYTHON_VERSION_PARTS] != minor_release:

@@ -1466,6 +1466,23 @@ class TestMicroBoundarySplitting:
         }
 
     @pytest.mark.parametrize(
+        "consulted",
+        [
+            'python_full_version < "3.12.4"',
+            'python_full_version > "3.12.4rc1"',
+            'python_full_version > "3.12.4.dev1"',
+        ],
+    )
+    def test_emitted_slices_recover_the_same_boundaries(self, consulted: str) -> None:
+        target = self._target()
+        markers = [Marker(consulted)]
+        points = micro_boundary_points(target, markers)
+        slices = slices_from_points(target, points)
+        emitted = [Marker(environment_declaration(part, markers)) for part in slices]
+
+        assert micro_boundary_points(target, emitted) == points
+
+    @pytest.mark.parametrize(
         ("marker", "points"),
         [
             ('python_full_version < "3.12.4"', ["3.12.4.dev0"]),
