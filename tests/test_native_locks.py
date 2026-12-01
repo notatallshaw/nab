@@ -273,25 +273,33 @@ def test_uv_installs_dependencies_of_omitted_workspace_members(
 
 
 @pytest.mark.parametrize("format_name", ["uv"])
+@pytest.mark.parametrize("import_packages", [False, True])
 def test_uv_sync_reads_groups_of_a_projectless_workspace(
-    native_project: Path, format_name: str, monkeypatch: pytest.MonkeyPatch
+    native_project: Path,
+    format_name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    import_packages: bool,
 ) -> None:
     uv = _consumer(format_name)
     root = native_project.parent
     member = root / "member"
     member.mkdir()
+    member_package = "false" if import_packages else "true"
     (member / "pyproject.toml").write_text(
         '[project]\nname="member"\nversion="1"\nrequires-python=">=3.10"\n'
-        'dependencies=["nativeleaf"]\n[tool.uv]\npackage=true\n',
+        f'dependencies=["nativeleaf"]\n[tool.uv]\npackage={member_package}\n',
         encoding="utf-8",
     )
+    import_setting = "import-uv-packages=true\n" if import_packages else ""
+    manual = "" if import_packages else "[tool.nab.uv-packages]\nmember=false\n"
     native_project.write_text(
         '[dependency-groups]\ndocs=["nativeroot"]\n'
         '[tool.uv]\ndefault-groups=["docs"]\n'
         '[tool.uv.workspace]\nmembers=["member"]\n'
         '[tool.nab]\ndefault-groups=["docs"]\n'
+        f"{import_setting}"
         '[tool.nab.workspace]\nmembers=["member"]\n'
-        "[tool.nab.uv-packages]\nmember=false\n"
+        f"{manual}"
         f'[[tool.nab.indexes]]\nname="local"\nurl="{(root / "wheels").as_uri()}"\n',
         encoding="utf-8",
     )
@@ -354,9 +362,15 @@ def test_uv_sync_reads_groups_of_a_projectless_workspace(
 
     member_project = member / "pyproject.toml"
     text = member_project.read_text(encoding="utf-8")
+    updated_package = "true" if import_packages else "false"
     member_project.write_text(
-        text.replace("package=true", "package=false"), encoding="utf-8"
+        text.replace(f"package={member_package}", f"package={updated_package}"),
+        encoding="utf-8",
     )
+
+    if import_packages:
+        assert run((*args, "--locked")) == 1
+        return
 
     assert run((*args, "--locked")) == 0
 

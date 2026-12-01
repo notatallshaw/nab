@@ -29,7 +29,7 @@ from nab_provider.errors import ConfigError
 
 from .lock_registry import Registry
 
-_STRUCTURED = (
+_FILE_ONLY_SETTINGS = (
     ("plans", '{dev={groups=["test"]}}'),
     ("input-sources", '{test={path="../source"}}'),
     ("environment", '{python="3.12", platform="linux_x86_64"}'),
@@ -37,6 +37,7 @@ _STRUCTURED = (
     ("vcs", '{policy="block"}'),
     ("workspace", "{members=[]}"),
     ("uv-packages", "{demo=false}"),
+    ("import-uv-packages", "true"),
     ("indexes", '[{name="test",url="https://example.com/simple/"}]'),
     ("local-sources", '[{name="a",path="/source/a"}]'),
     ("vcs-sources", '[{name="a",url="git+https://example.com/a.git"}]'),
@@ -60,15 +61,15 @@ def project(directory: Path) -> Path:
     return path
 
 
-def test_every_structured_setting_has_a_roundtrip_case() -> None:
-    assert {key for key, _value in _STRUCTURED} == {
+def test_every_file_only_setting_has_a_roundtrip_case() -> None:
+    assert {key for key, _value in _FILE_ONLY_SETTINGS} == {
         row.name
         for row in OPTIONS
         if row.scope is Scope.PROJECT and row.cli_flag is None
     }
 
 
-@pytest.mark.parametrize(("key", "value"), _STRUCTURED)
+@pytest.mark.parametrize(("key", "value"), _FILE_ONLY_SETTINGS)
 def test_structured_cli_value_matches_file_value(
     hermetic_roots: Path,
     capsys: pytest.CaptureFixture[str],

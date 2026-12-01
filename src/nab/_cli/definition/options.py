@@ -356,6 +356,12 @@ class ProjectKeys(
         docs="reference/formats.md",
     )
 
+    import_uv_packages = Key(
+        Layer[bool](rdefault=False, parse=values.parse_bool, render=hooks.render_bool),
+        help="read uv's package choices when writing a uv lock",
+        docs="reference/formats.md",
+    )
+
     plans = Key(
         Layer[Mapping[str, Mapping[str, object]]](
             rdefault=_EMPTY_MAPPING,

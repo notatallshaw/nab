@@ -379,6 +379,16 @@ OPTIONS: tuple[Opt, ...] = (
         generated=True,
     ),
     Opt(
+        "import-uv-packages",
+        scope=Scope.PROJECT,
+        rdefault=False,
+        parse=values.parse_bool,
+        render=hooks.render_bool,
+        help="read uv's package choices when writing a uv lock",
+        docs="reference/formats.md",
+        generated=True,
+    ),
+    Opt(
         "plans",
         scope=Scope.PROJECT,
         rdefault=MappingProxyType({}),

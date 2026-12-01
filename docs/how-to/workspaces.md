@@ -67,7 +67,9 @@ group. Use `uv sync --frozen --only-group docs` to install the group's dependenc
 
 Nab writes an editable source for each member that declares a build system and a virtual source for
 each other member. Override that choice by listing the member's package name in
-[`[tool.nab.uv-packages]`](../reference/formats.md#choose-which-local-packages-uv-installs). When uv
+[`[tool.nab.uv-packages]`](../reference/formats.md#choose-which-local-packages-uv-installs). If uv
+already declares package choices in the members' project files, use
+[`import-uv-packages`](../reference/formats.md#import-uvs-package-choices) to reuse them. When uv
 syncs the generated lock, it installs a virtual member's dependencies and skips installing the
 member itself.
 

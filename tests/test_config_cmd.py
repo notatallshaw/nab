@@ -627,7 +627,7 @@ def test_explain_source_shows_build_metadata_reuse(hermetic_roots: Path) -> None
     )
 
 
-_STRUCTURED_PROJECT_TABLES = frozenset(
+_PROJECT_SETTINGS_WITHOUT_FLAGS = frozenset(
     {
         "plans",
         "input-sources",
@@ -642,6 +642,7 @@ _STRUCTURED_PROJECT_TABLES = frozenset(
         "package-rules",
         "packages",
         "uv-packages",
+        "import-uv-packages",
         "vcs",
         "vcs-sources",
         "workspace",
@@ -649,8 +650,8 @@ _STRUCTURED_PROJECT_TABLES = frozenset(
 )
 
 
-def test_only_structured_tables_lack_a_project_flag() -> None:
-    """The tables carry no flag of their own, and two of them are spelled by rows.
+def test_project_settings_without_a_dedicated_flag() -> None:
+    """List project settings that have no flag of their own.
 
     The keys are listed rather than derived from ``type_label`` so that a
     new file-only option has to be added here deliberately.
@@ -660,7 +661,7 @@ def test_only_structured_tables_lack_a_project_flag() -> None:
         for spec in OPTIONS
         if spec.scope is Scope.PROJECT and spec.cli_flag is None
     }
-    assert file_only == _STRUCTURED_PROJECT_TABLES
+    assert file_only == _PROJECT_SETTINGS_WITHOUT_FLAGS
     assert set(BY_PARENT) == {"matrix", "environment"}
 
 

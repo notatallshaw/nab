@@ -72,9 +72,23 @@ example-app = true
 example-docs = false
 ```
 
-Without an explicit override, Nab uses the presence of `[build-system]` to classify the root
-project. Other resolved local sources retain their editable or directory type. If you also generate
-locks directly with uv, configure its package settings separately.
+Without an explicit override, Nab uses the presence of `[build-system]` to classify the root project
+and members of a
+[workspace without a root project](../how-to/workspaces.md#lock-a-uv-workspace-without-a-root-project).
+Other resolved local sources retain their editable or directory type.
+
+## Import uv's package choices
+
+To reuse uv's package choices in a Nab-generated uv lock, set `import-uv-packages = true` in
+`[tool.nab]` or at the top level of `nab.toml`. For a single run, pass
+`--setting project.import-uv-packages=true`.
+
+Nab reads `[tool.uv].package` from the root project and the local projects it already knows about
+from its workspace and local-source settings. It uses the usual source defaults where no choice is
+declared.
+
+Choose the import or the manual `uv-packages` table. An enabled import and a manual table cannot be
+used together.
 
 ## Check and update a native lock
 

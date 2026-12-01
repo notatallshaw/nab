@@ -206,6 +206,7 @@ class NabProjectConfig(ValueType):
         "workspace_member_names",
         "workspace_version_overrides",
         "uv_packages",
+        "import_uv_packages",
         "workspace_root_members",
     )
 
@@ -266,6 +267,7 @@ class NabProjectConfig(ValueType):
     workspace_member_names: frozenset[str]
     workspace_version_overrides: frozenset[str] | None
     uv_packages: Mapping[str, bool]
+    import_uv_packages: bool
     workspace_root_members: tuple[str, ...]
 
     def __init__(  # noqa: PLR0913 - one keyword per [tool.nab] key
@@ -305,6 +307,7 @@ class NabProjectConfig(ValueType):
         workspace_member_names: frozenset[str] = frozenset(),
         workspace_version_overrides: frozenset[str] | None = None,
         uv_packages: Mapping[str, bool] | FactoryDefault = FACTORY,
+        import_uv_packages: bool = False,
         workspace_root_members: tuple[str, ...] = (),
     ) -> None:
         """Record the settings, each defaulting to what a bare project gets."""
@@ -342,6 +345,7 @@ class NabProjectConfig(ValueType):
         self.workspace_member_names = workspace_member_names
         self.workspace_version_overrides = workspace_version_overrides
         self.uv_packages = factory_value(uv_packages, dict)
+        self.import_uv_packages = import_uv_packages
         self.workspace_root_members = workspace_root_members
 
     def replace(self, **changes: object) -> NabProjectConfig:
@@ -446,6 +450,7 @@ def read_pyproject_config(
     _validate_configured_groups(
         effective["base-group"], effective["build-group"], document
     )
+    _validate_uv_package_mode(effective["import-uv-packages"], effective["uv-packages"])
     if input_format is InputFormat.SCRIPT:
         config = _script_python_bounds(
             config, path, project_requires_python, effective["requires-python"].value
@@ -612,6 +617,7 @@ def _config_from_effective(
         decision_order=effective["decision-order"].value,
         workspace=effective["workspace"].value,
         uv_packages=effective["uv-packages"].value,
+        import_uv_packages=effective["import-uv-packages"].value,
         conflicts=conflicts,
         package_overrides=package_overrides,
         index_overrides=index_overrides,
@@ -1131,6 +1137,15 @@ def _reject_declared_group_collision(
         " the same name; one marker cannot mean both"
     )
     raise ConfigError(msg)
+
+
+def _validate_uv_package_mode(
+    import_setting: EffectiveValue, manual: EffectiveValue
+) -> None:
+    """Require one package policy when importing settings from uv."""
+    if import_setting.value and manual.origin.kind is not SourceKind.DEFAULT:
+        msg = "choose import-uv-packages or uv-packages"
+        raise ConfigError(msg)
 
 
 def _validate_configured_groups(

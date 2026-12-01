@@ -67,6 +67,7 @@ _PAGES = (
     ("vcs", "how-to/vcs.md"),
     ("workspace", "how-to/workspaces.md"),
     ("uv-packages", "reference/formats.md"),
+    ("import-uv-packages", "reference/formats.md"),
     ("plans", "reference/lock-plans.md"),
     ("input-sources", "reference/lock-plans.md"),
     ("indexes", "how-to/multi-index.md"),
@@ -199,14 +200,14 @@ class TestTheDeclaredTable:
         command = [row for row in ALL if row.commands and not row.is_global]
         file_only = [row for row in ALL if not row.commands]
 
-        assert (len(root), len(command), len(file_only)) == (7, 58, 16)
-        assert len(root) + len(command) + len(file_only) == len(ALL) == 81
+        assert (len(root), len(command), len(file_only)) == (7, 58, 17)
+        assert len(root) + len(command) + len(file_only) == len(ALL) == 82
 
         keyed = [row for row in ALL if row.key]
 
-        assert len(keyed) == 48
+        assert len(keyed) == 49
         assert sum(1 for row in keyed if row.cli_flag) == 32
-        assert sum(1 for row in keyed if not row.commands) == 16
+        assert sum(1 for row in keyed if not row.commands) == 17
 
     def test_the_sub_rows_spell_the_two_tables(self) -> None:
         """A sub-row carries no key, so only ``under`` says which one it spells."""
@@ -233,7 +234,7 @@ class TestTheDeclaredTable:
     def test_the_layered_rows_split_by_scope_as_the_registry_does(self) -> None:
         keyed = [row for row in ALL if row.key]
 
-        assert sum(row.scope is Scope.PROJECT for row in keyed) == 33
+        assert sum(row.scope is Scope.PROJECT for row in keyed) == 34
         assert sum(row.scope is Scope.USER for row in keyed) == 15
 
     def test_the_environment_names_are_the_user_keys(self) -> None:

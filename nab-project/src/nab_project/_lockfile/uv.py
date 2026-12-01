@@ -25,6 +25,7 @@ from nab_provider.requirements_file import (
 
 from .. import toml_io
 from ..conflicts import ConflictPolicy
+from ..input_source import InputFormat, read_input_document
 from ..lockfile import drop_workspace_pins
 from ..paths import relative_lock_path
 from ..pyproject_files import (
@@ -46,8 +47,58 @@ if TYPE_CHECKING:
     from packaging.pylock import Package, PackageArchive, PackageSdist, PackageWheel
     from packaging.requirements import Requirement
 
+    from nab_provider.policy import LocalSource
+
     from ..lockfile import LockInput, TargetLock
     from .pylock import ProjectedPackage
+
+
+def _uv_package_setting(document: Mapping[str, Any], path: Path) -> bool | None:
+    """Return an explicit package choice from one uv project declaration."""
+    tool = document.get("tool", {})
+    settings: object = tool.get("uv", {}) if isinstance(tool, dict) else {}
+    if not isinstance(settings, dict):
+        msg = f"{path}: [tool.uv] must be a table"
+        raise LockValidationError(msg)
+
+    package = settings.get("package")
+    if package is not None and not isinstance(package, bool):
+        msg = f"{path}: tool.uv.package must be a boolean"
+        raise LockValidationError(msg)
+
+    return package
+
+
+def read_uv_packages(
+    path: Path,
+    local_sources: Sequence[LocalSource],
+    *,
+    input_format: InputFormat = InputFormat.PROJECT,
+) -> dict[str, bool]:
+    """Import uv's package choices for the root and configured local sources."""
+    root = read_input_document(path, input_format=input_format)
+    root_path = path.resolve()
+    packages: dict[str, bool] = {}
+    for source in local_sources:
+        directory = Path(source.path)
+        if source.subdirectory is not None:
+            directory /= source.subdirectory
+
+        member_path = directory / "pyproject.toml"
+        if member_path.resolve() == root_path:
+            member = root
+        else:
+            try:
+                member = toml_io.load_path(member_path)
+            except FileNotFoundError:
+                continue
+        if (setting := _uv_package_setting(member, member_path)) is not None:
+            packages[canonicalize_name(source.name)] = setting
+
+    name = project_name(root)
+    if name and (setting := _uv_package_setting(root, path)) is not None:
+        packages[canonicalize_name(name)] = setting
+    return packages
 
 
 def _artifact(

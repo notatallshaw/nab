@@ -28,7 +28,8 @@ from nab_project.lockfile import (
     VcsPin,
     WheelArtifact,
 )
-from nab_project.native_lock import write_uv_lock
+from nab_project.native_lock import read_uv_packages, write_uv_lock
+from nab_provider.policy import LocalSource
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import (
     ResolveTarget,
@@ -181,6 +182,66 @@ def test_uv_lock_ignores_other_tools_package_settings(
     ]
 
     assert root["source"] == {"virtual": "."}
+
+
+def test_import_uv_packages_reads_only_explicit_choices(tmp_path: Path) -> None:
+    root = tmp_path / "pyproject.toml"
+    root.write_text(
+        '[project]\nname = "root"\n[tool.uv]\npackage = false\n',
+        encoding="utf-8",
+    )
+    member = tmp_path / "source" / "member"
+    member.mkdir(parents=True)
+    (member / "pyproject.toml").write_text(
+        '[project]\nname = "member"\n[tool.uv]\npackage = true\n',
+        encoding="utf-8",
+    )
+    default = tmp_path / "default"
+    default.mkdir()
+    (default / "pyproject.toml").write_text(
+        '[project]\nname="default"\n', encoding="utf-8"
+    )
+    sources = (
+        LocalSource("root", str(tmp_path)),
+        LocalSource("member", str(member.parent), subdirectory="member"),
+        LocalSource("default", str(default)),
+        LocalSource("legacy", str(tmp_path / "legacy")),
+    )
+
+    assert read_uv_packages(root, sources) == {"root": False, "member": True}
+
+    root.write_text('[project]\nname="root"\n', encoding="utf-8")
+
+    assert read_uv_packages(root, sources) == {"member": True}
+
+
+def test_import_uv_packages_reads_members_without_a_root_project(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "pyproject.toml"
+    root.write_text("[tool.uv]\npackage = true\n", encoding="utf-8")
+    member = tmp_path / "member"
+    member.mkdir()
+    (member / "pyproject.toml").write_text(
+        '[project]\nname = "member"\n[tool.uv]\npackage = false\n', encoding="utf-8"
+    )
+
+    assert read_uv_packages(root, (LocalSource("member", str(member)),)) == {
+        "member": False
+    }
+
+
+@pytest.mark.parametrize(
+    "settings", ['[tool]\nuv="invalid"\n', '[tool.uv]\npackage="false"\n']
+)
+def test_import_uv_packages_validates_a_requested_choice(
+    tmp_path: Path, settings: str
+) -> None:
+    root = tmp_path / "pyproject.toml"
+    root.write_text('[project]\nname="app"\n' + settings, encoding="utf-8")
+
+    with pytest.raises(LockValidationError, match="tool.uv"):
+        read_uv_packages(root, ())
 
 
 def test_uv_refuses_a_subdirectory_in_a_local_archive(tmp_path: Path) -> None:

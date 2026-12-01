@@ -386,6 +386,7 @@ CASES = [
             "workspace_member_names": frozenset({"alpha"}),
             "workspace_version_overrides": frozenset({"alpha"}),
             "uv_packages": {"alpha": True},
+            "import_uv_packages": True,
             "workspace_root_members": ("alpha",),
         },
         {
@@ -423,6 +424,7 @@ CASES = [
             "workspace_member_names": frozenset(),
             "workspace_version_overrides": None,
             "uv_packages": {},
+            "import_uv_packages": False,
             "workspace_root_members": (),
         },
         hashable=False,
@@ -655,6 +657,7 @@ DEFAULTS = [
             "workspace_member_names": frozenset(),
             "workspace_version_overrides": None,
             "uv_packages": {},
+            "import_uv_packages": False,
             "workspace_root_members": (),
         },
     ),

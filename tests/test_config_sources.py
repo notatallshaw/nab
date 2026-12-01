@@ -1574,6 +1574,7 @@ class TestParserFoldHelpers:
                 "vcs",
                 "workspace",
                 "uv-packages",
+                "import-uv-packages",
                 "indexes",
                 "local-sources",
                 "vcs-sources",

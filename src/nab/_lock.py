@@ -571,6 +571,28 @@ def _prepare_lock_configuration(
     )
 
 
+def _lock_inputs_for_format(
+    path: Path, config: NabProjectConfig, format_name: str, input_format: InputFormat
+) -> ResolveInputs:
+    """Resolve the renderer's package settings from the chosen configuration."""
+    inputs = config.resolve_inputs()
+    if format_name != "uv":
+        return inputs.replace(uv_packages={}) if inputs.uv_packages else inputs
+    if not config.import_uv_packages:
+        return inputs
+
+    from nab_project.native_lock import read_uv_packages  # noqa: PLC0415 - opt-in uv import
+
+    try:
+        packages = read_uv_packages(
+            path, inputs.local_sources, input_format=input_format
+        )
+    except (OSError, UnicodeError, tomli.TOMLDecodeError, LockValidationError) as exc:
+        printer().error(exc, prefix="cannot import uv packages: ")
+        raise SystemExit(1) from None
+    return inputs.replace(uv_packages=packages)
+
+
 def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
     path: Path,
     overrides: Mapping[str, object],
@@ -653,12 +675,7 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
         project_input=project_input,
         plan_settings=source.anchored_settings(path, anchor),
     )
-    inputs = config.resolve_inputs()
-    inputs = (
-        inputs.replace(uv_packages={})
-        if settings.format != "uv" and inputs.uv_packages
-        else inputs
-    )
+    inputs = _lock_inputs_for_format(path, config, settings.format, input_format)
 
     if settings.build_requirements:
         inputs = inputs_for_build_requirements(inputs)
