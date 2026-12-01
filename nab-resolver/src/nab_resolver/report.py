@@ -10,6 +10,7 @@ __lazy_modules__ = ("nab_resolver.errors", "nab_resolver.root")
 from typing import TYPE_CHECKING, TypeAlias
 
 from .errors import ResolutionError
+from .proofs import dependency_terms
 from .root import ROOT
 from .types import IncompatibilityCause, SelfDependency, Term
 
@@ -38,9 +39,9 @@ def format_error(
     """Format a human-readable error from an incompatibility derivation tree.
 
     ``narrow`` maps ``(package, constraint)`` to a display constraint and is
-    applied to positive terms except on a ``NO_VERSIONS`` line, whose stored
-    range keeps the sentence true. Negative terms are not narrowed. Rendering
-    never mutates the derivation tree.
+    applied to positive terms except on lines describing unavailable versions,
+    where the stored range keeps the sentence true. Negative terms are not
+    narrowed. Rendering never mutates the derivation tree.
 
     When narrowing leaves a line ruling out versions its causes do not account
     for, the dropped range is stated once for that package.
@@ -154,13 +155,17 @@ def _shown_terms(
     changed: set[PackageType],
 ) -> dict[PackageType, Term[PackageType, VersionType]]:
     """Index the displayed terms and record which packages were narrowed."""
+    if incompatibility.cause in (
+        IncompatibilityCause.NO_VERSIONS,
+        IncompatibilityCause.CONTEXTUAL_NO_VERSIONS,
+    ):
+        return {term.package: term for term in incompatibility.terms}
+
     shown = {}
     for term in incompatibility.terms:
-        displayed = term
-        if incompatibility.cause is not IncompatibilityCause.NO_VERSIONS:
-            displayed = _narrow_positive(term, narrow)
-            if displayed is not term:
-                changed.add(term.package)
+        displayed = _narrow_positive(term, narrow)
+        if displayed is not term:
+            changed.add(term.package)
         shown[term.package] = displayed
     return shown
 
@@ -280,32 +285,6 @@ def _narrowed_away(
     return found
 
 
-def _dependency_pair(
-    incompatibility: Incompatibility[PackageType, VersionType],
-    terms: Sequence[Term[PackageType, VersionType]],
-) -> tuple[Term[PackageType, VersionType], Term[PackageType, VersionType]] | None:
-    """Return the parent and dependency terms of a DEPENDENCY clause, else None.
-
-    ``terms`` are the clause's terms as the line renders them, which is not
-    ``incompatibility.terms`` once narrowing has been applied.  A package
-    depending on itself merges the two terms into one, so the dependency side
-    is rebuilt from the range the clause carries.
-    """
-    if incompatibility.cause is not IncompatibilityCause.DEPENDENCY:
-        return None
-
-    if len(terms) == _ATTRIBUTION_CLAUSE_TERMS:
-        parent, dependency = terms
-        return parent, dependency
-
-    dependency_range = incompatibility.dependency_range
-    if len(terms) != 1 or dependency_range is None:
-        return None
-
-    (parent,) = terms
-    return parent, Term(parent.package, dependency_range, positive=False)
-
-
 def _render_line(
     incompatibility: Incompatibility[PackageType, VersionType],
     narrow: _NarrowRange[PackageType, VersionType] | None,
@@ -316,35 +295,19 @@ def _render_line(
     terms = incompatibility.terms
     # An availability line renders its own range: narrowing it onto the listing
     # is what let it stop covering the requirement it closes against.
-    if narrow is not None and cause is not IncompatibilityCause.NO_VERSIONS:
+    if narrow is not None and cause not in {
+        IncompatibilityCause.NO_VERSIONS,
+        IncompatibilityCause.CONTEXTUAL_NO_VERSIONS,
+    }:
         terms = [_narrow_positive(term, narrow) for term in terms]
 
-    attributed = _dependency_pair(incompatibility, terms)
+    if cause is IncompatibilityCause.CONTEXTUAL_NO_VERSIONS:
+        return _render_contextual_no_versions(incompatibility, format_range)
+
+    attributed = dependency_terms(incompatibility, terms)
     if attributed is not None:
         parent, dep = attributed
-        plural = _is_full(parent)
-        # A negative dep term holds the parent's required range (negate to
-        # show it); a positive dep term holds a version the parent forbids.
-        if dep.is_positive():
-            verb = "are" if plural else "is"
-            return (
-                f"because {format_term(parent, format_range)} {verb} "
-                f"incompatible with {format_term(dep, format_range)}"
-            )
-        verb = "depend on" if plural else "depends on"
-        requirement = _format_requirement(dep.negate(), format_range)
-        subject = format_term(parent, format_range)
-        if isinstance(incompatibility, SelfDependency):
-            version = incompatibility.version
-            observed = parent.constraint.singleton(version)
-            if narrow is not None:
-                observed = narrow(parent.package, observed)
-            if plural or parent.constraint != observed:
-                return (
-                    f"because {parent.package} {version} depends on {requirement} "
-                    f"(as do all selectable releases in {subject})"
-                )
-        return f"because {subject} {verb} {requirement}"
+        return _render_dependency(incompatibility, parent, dep, narrow, format_range)
 
     if cause is IncompatibilityCause.ROOT and len(terms) == _ATTRIBUTION_CLAUSE_TERMS:
         _, dep = terms
@@ -366,6 +329,58 @@ def _render_line(
         return f"because the user constrained {subject}"
 
     return _render_prefix_line(cause, terms, format_range)
+
+
+def _render_dependency(
+    incompatibility: Incompatibility[PackageType, VersionType],
+    parent: Term[PackageType, VersionType],
+    dependency: Term[PackageType, VersionType],
+    narrow: _NarrowRange[PackageType, VersionType] | None,
+    format_range: _FormatRange[VersionType],
+) -> str:
+    """Render the relationship behind a dependency clause."""
+    subject = format_term(parent, format_range)
+    plural = _is_full(parent)
+
+    # A positive dependency term describes the releases the parent rules out.
+    if dependency.is_positive():
+        verb = "are" if plural else "is"
+        return (
+            f"because {subject} {verb} incompatible with "
+            f"{format_term(dependency, format_range)}"
+        )
+
+    requirement = _format_requirement(dependency.negate(), format_range)
+    if isinstance(incompatibility, SelfDependency):
+        version = incompatibility.version
+        observed = parent.constraint.singleton(version)
+        if narrow is not None:
+            observed = narrow(parent.package, observed)
+
+        if plural or parent.constraint != observed:
+            return (
+                f"because {parent.package} {version} depends on {requirement} "
+                f"(as do all selectable releases in {subject})"
+            )
+
+    verb = "depend on" if plural else "depends on"
+    return f"because {subject} {verb} {requirement}"
+
+
+def _render_contextual_no_versions(
+    incompatibility: Incompatibility[PackageType, VersionType],
+    format_range: _FormatRange[VersionType],
+) -> str:
+    """Render an absence with its supporting decisions."""
+    unavailable, *guards = incompatibility.terms
+    context = " and ".join(format_term(term, format_range) for term in guards)
+    if incompatibility.constraint_range is not None:
+        requirement = _with_range(
+            str(unavailable.package), format_range(incompatibility.constraint_range)
+        )
+        return f"because the user constrained {requirement} with {context} selected"
+    requirement = _format_requirement(unavailable, format_range)
+    return f"because no versions of {requirement} are available with {context} selected"
 
 
 def _render_prefix_line(
