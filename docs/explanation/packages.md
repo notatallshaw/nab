@@ -112,9 +112,8 @@ owning package -> DiagnosticMessage / Suggestion
 rendering. Policy decisions stay with their owning packages. Candidate rejections retain suggestions
 for terminal-error reporting.
 
-The CLI owns verbosity and output lifetime. Each command prints an identical suggestion once while
-retaining every cause. Library hosts can use their own emission state or render errors
-independently.
+If several failures suggest the same fix, the CLI prints the suggestion once per command and reports
+each cause. A library can track which suggestions it has shown or format the errors itself.
 
 For prefetch controls, saved-version preferences and an offline provider example, see
 [using the provider and fetch coordinator](provider-integration.md).

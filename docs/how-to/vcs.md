@@ -42,9 +42,12 @@ To restrict the schemes and repository URLs available to a project, set
 [`vcs.policy` and its allowlists](../reference/dependency-sources.md#vcs-policy). To refuse VCS
 sources altogether, set `policy = "block"` in `[tool.nab.vcs]`.
 
-## Default posture
+<a name="default-posture"></a>
 
-To restore pinned, explicitly declared sources after using an allowlist, use the defaults:
+## Default VCS policy
+
+These are the defaults when you omit `[tool.nab.vcs]`. Each source must name its repository and
+revision:
 
 ```toml
 [tool.nab.vcs]
@@ -56,13 +59,11 @@ require-pin = true
 
 ## Offline runs
 
-`--offline` stops nab from cloning. A commit already in the clone cache is served from there;
-anything else fails instead of reaching the remote. An unpinned ref fails even with a warm cache,
-because resolving a branch or tag to a commit needs `git ls-remote`.
+For a remote repository, `nab lock --offline` needs the pinned commit in the clone cache. A branch
+or tag still needs a remote lookup, even if a previous lock cached its commit.
 
-A `git+file` or `hg+file` repo is reached through the filesystem and still clones offline. Git also
-resolves floating refs for `git+file`. Where that path leads is left to the operating system,
-exactly as it is for a `file:` index: a `git+file` URL under an NFS or SMB mount clones offline too.
+For a `git+file` or `hg+file` URL, nab can clone from the filesystem while offline. Git can also
+resolve a local branch or tag. This includes paths on mounted network drives.
 
 For dynamic metadata, check [build permissions](../reference/build-policy.md#build-permissions). The
 lock records the repository and resolved revision. `nab download` skips VCS entries.

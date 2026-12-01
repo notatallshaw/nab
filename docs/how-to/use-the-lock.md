@@ -29,15 +29,18 @@ Use `--group` to select a named group in place of the lock’s default groups.
 python -m pip install --group pylock.toml:dev
 ```
 
-Use both options in one command to install the extra, default groups and named group together. These
-commands install the project's locked dependencies. See
-[Selecting what to lock](../reference/selection.md) before using extras, non-default groups, or
+To install the `cli` extra, the default groups and the `dev` group together, use both options:
+
+```bash
+python -m pip install -r 'pylock.toml[cli]' --group pylock.toml:dev
+```
+
+See [Selecting what to lock](../reference/selection.md) before using extras, non-default groups, or
 workspace members.
 
 ## Install from a native lock
 
-Run the pair of commands for your project from its root. Each sync uses the lock that nab just
-wrote.
+From the project directory, write the lock for your installer, then sync from it.
 
 | Tool   | Write the lock             | Install                 |
 | ------ | -------------------------- | ----------------------- |

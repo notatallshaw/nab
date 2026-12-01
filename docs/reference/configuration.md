@@ -10,14 +10,15 @@ nab config list
 nab config explain resolution
 ```
 
-`list` shows each option's value and winning source. `explain` also shows sources that lost. See
+`list` shows the value nab uses for each option and where it came from. Use `explain resolution` to
+see which other sources set `resolution` and why nab chose that value. See
 [Configuration sources](configuration-sources.md) for file locations, precedence and environment
 variables.
 
 ## Project settings
 
-Follow a key for defaults and examples. Its named flag, where available, appears below the key.
-Every key also accepts a
+Each key links to its defaults and examples. If the key has a dedicated CLI flag, the table lists it
+below the key. Every key also accepts a
 [`--setting project.KEY=TOML` assignment](configuration-sources.md#cli-overrides). Repeat
 `--project-constraint` or `--project-default-group` for multiple entries. For individual matrix and
 environment fields, see [target overrides](cli.md#project-overrides).

@@ -101,9 +101,50 @@ By default, Nab checks dependencies and artifact compatibility for every environ
 
 - [Choose dependencies, extras and groups](https://nab.readthedocs.io/en/stable/how-to/choose-dependencies.html).
 - [Use a workspace, package index or direct source](https://nab.readthedocs.io/en/stable/how-to/index.html#use-other-package-sources).
-- [Set a cooldown exception for one release or index](https://nab.readthedocs.io/en/stable/reference/package-policy.html#cooldown-exceptions).
 - [Choose a lock format](https://nab.readthedocs.io/en/stable/reference/formats.html) for pip, uv,
   Poetry or PDM.
+
+## Policy overrides
+
+Nab uses dependency requirements to select which releases a policy overrides.
+
+### Allow a reviewed update during a cooldown
+
+Keep a seven-day cooldown, with an exception for reviewed files of `certifi` 2026.10.19:
+
+```toml
+[tool.nab]
+uploaded-prior-to = "P7D"
+
+[tool.nab.packages."certifi==2026.10.19"]
+uploaded-prior-to = "2026-10-20T02:24:17Z"
+```
+
+The fixed cutoff excludes later uploads of the same version. Other versions keep the global
+cooldown.
+
+### Use an index without upload times
+
+Disable the cutoff only for an internal index that does not publish upload times:
+
+```toml
+[tool.nab]
+uploaded-prior-to = "P7D"
+
+[[tool.nab.indexes]]
+name = "pypi"
+url = "https://pypi.org/simple/"
+
+[[tool.nab.indexes]]
+name = "internal"
+url = "https://packages.example.com/simple/"
+
+[tool.nab.index.internal]
+uploaded-prior-to = false
+```
+
+See
+[package and index policies](https://nab.readthedocs.io/en/stable/reference/package-policy.html).
 
 ## Performance
 

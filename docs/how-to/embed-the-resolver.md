@@ -1,16 +1,11 @@
 # Embed the resolver in your own tool
 
-`nab-resolver` is the PubGrub core nab drives, published on its own and with no dependencies. It
-knows nothing about Python packaging: package identity, version ordering and dependency metadata all
-come from you, through a provider.
-
-This page builds a provider over an in-memory graph, resolves with it, and reads the failure report.
-
-Install it with `pip install nab-resolver`.
+Install the PubGrub resolver with `pip install nab-resolver`. It has no dependencies. Your tool
+supplies a provider that names packages, orders versions and reports dependencies.
 
 ## What you supply
 
-A provider answers eleven methods. `BaseProvider` supplies six of them, which leaves five to write:
+If you subclass `BaseProvider`, implement these five methods:
 
 - `choose_version` returns a version inside the range, or `None` if none fits.
 - `has_satisfying_version` returns whether a version fits. The check must preserve subsequent

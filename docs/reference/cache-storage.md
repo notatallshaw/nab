@@ -92,9 +92,9 @@ listing body + policy digest
      warm resolve input
 ```
 
-The `simple-parsed-v2/` bucket stores those records so a warm hit rehydrates them and never reads
-the large raw body. A stale entry is served the same way once the original page answers
-`304 Not Modified`, since that confirms the body the blob is bound to.
+On a cache hit, nab reads the parsed listing from `simple-parsed-v2/` without opening the raw
+response body. If the entry has expired, a `304 Not Modified` response from the original page lets
+nab reuse those records.
 
 Nab can save a package’s file filters in a `.filters` record for the remote index that supplied its
 listing. Fresh locks reuse the candidate files for the same target, distribution policy, upload
@@ -107,18 +107,15 @@ targets can install.
 
 ### When a parsed listing is rebuilt
 
-Each parsed blob is bound to the exact body it came from by a `body_digest` that the `.policy` also
-carries. On a hit the digests and response page URLs are compared. A body or page change invalidates
-the blob and forces a rebuild from the raw body.
+Nab compares the parsed listing's `body_digest` and response URL with the raw listing's `.policy`
+record. If the body changes, nab parses it again. A redirect also requires a new listing because
+relative file URLs now resolve against a different page.
 
-A redirect to a different page requires a new listing. Its relative file URLs resolve against the
-new page. A blob is also rebuilt when it was written by a different nab build, or is corrupt.
-
-The raw body remains authoritative. The accelerator is a derived copy, and a rebuild reparses the
-body on disk.
+Nab rebuilds corrupt parsed records and records written by a different nab build from the raw body
+on disk.
 
 ### Sharing across interpreters
 
-Blobs are stored as JSON, so one entry serves every interpreter sharing the cache. A listing nab
-reads no files from gets no blob, since an empty one could never be served: only the raw body
-records whether the page held formats nab cannot read.
+Python interpreters that share a cache can read the same JSON records. When nab reads no files from
+a listing, it keeps only the raw response. An empty parsed record would lose information about file
+formats nab could not read.

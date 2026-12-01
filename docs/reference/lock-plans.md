@@ -17,7 +17,7 @@ nab lock --plan ci
 python -m pip install -r pylock.ci.toml
 ```
 
-Add another plan for a different selection. For example, lock the build requirements on their own:
+To lock just the build requirements, add a second plan:
 
 ```toml
 [tool.nab.plans.build]
@@ -55,12 +55,11 @@ upload cutoffs can require separate resolves. Plans that resolve separately stil
 listings and package metadata when the index routes and build settings allow it. This sharing lasts
 for one invocation and also works with `--no-cache`.
 
-Use `nab lock --all-plans` to refresh every declared plan and `nab lock --all-plans --locked` to
-check the files. A batch checks the option names and values in every plan’s `settings` table,
-verifies that its input sources are declared and checks for duplicate output paths before writing
-the first lock. Both the individual and batch commands support `--upgrade` and `--reproduce`. To
-select a default plan in user configuration, set `plan = "ci"` or `NAB_PLAN=ci`. `--all-plans`
-overrides that default. On the command line, choose either `--all-plans` or a single plan.
+`--all-plans` validates every plan's settings and input sources and checks that the output paths are
+distinct before writing the first file. Both the individual and batch commands support `--upgrade`
+and `--reproduce`. To select a default plan in user configuration, set `plan = "ci"` or
+`NAB_PLAN=ci`. `--all-plans` overrides that default. On the command line, choose either
+`--all-plans` or a single plan.
 
 ## Import requirements from another project
 

@@ -84,41 +84,37 @@ install together.
 
 ### Shared and base dependencies
 
-A dependency required by every member of a set but not by the base keeps its membership marker, so
-it does not install when no member is selected (relevant under `at-most-one`, which permits
-selecting none). A base resolve names the deps that install regardless of the selection, which is
-how the writer tells the two apart.
+Suppose `cpu` and `gpu` are mutually exclusive extras and both require NumPy. If the project also
+requires NumPy without extras, a plain install includes it. If only the extras require it, NumPy's
+lock entry keeps an extra marker. Selecting neither extra skips NumPy.
 
-When the forks of one environment pin a base dependency at different versions, no single entry can
-serve the no-member context; nab stops with `DivergentBaseDependencyError`.
+Nab also resolves the base dependencies without the conflicting members. If the alternatives pin a
+base dependency to different versions for the same environment, nab stops with
+`DivergentBaseDependencyError`. There would be no single pin to install when neither is selected.
 
 ### Combining conflict sets
 
-With two or more sets engaged, each entry names only the sets its package varies over.
+A package marker includes only the choices that affect it. For example, if the `cpu` extra selects
+the same NumPy version with every choice of formatter, its marker needs only `cpu`. If either of two
+extras independently requires the package, selecting either extra installs it.
 
-If one set pulls a dependency at the same version in every fork of the other sets, its entry has no
-clause for those sets. Selecting that member alone installs it. A dependency reached by members of
-two sets is selected by either member alone.
-
-A package whose version does depend on the combination keeps the conjunction, and so does anything
-that requires it: an entry never fires where one of its own dependencies would not.
+If a package version depends on a particular combination, its marker requires that combination.
+Packages that depend on that version must require the same combination wherever they need it.
 
 ### Unselected and shared members
 
-An exclusive set forks only over the members the selection activates. The rest of its declared
-members are absent from the lock's `extras` and `dependency-groups` arrays and from every marker, so
-a set with an unselected member excludes an entry exactly as one without it would.
+When locking an exclusive set, nab resolves only the selected members. It omits the others from the
+lock's `extras` and `dependency-groups` lists and from the package markers.
 
-A dependency a member shares with a selection outside the set names both in its marker
-(`"cpu" in extras or "docs" in extras`), so selecting the member on its own still installs it.
+A dependency shared with an extra outside the set can have a marker such as
+`"cpu" in extras or "docs" in extras`. Selecting either extra installs it.
 
 ### Installer compatibility
 
-The lockfile stays within PEP 751: the membership markers use the standard `extras` and
-`dependency_groups` variables, and each fork's marker negates the other members it was forked
-against (`"cpu" in extras and "gpu" not in extras`), so the forks are mutually exclusive in the
-markers themselves.
+PEP 751 installers evaluate standard `extras` and `dependency_groups` markers. For example, the CPU
+entry can require `"cpu" in extras and "gpu" not in extras`, while the GPU entry requires the
+reverse. An installer can select at most one of those entries without reading
+`[tool.nab].conflicts`.
 
-A PEP 751 consumer that never reads `[tool.nab].conflicts` still installs at most one fork; the two
-entries cannot collide for a reader. A collision that is *not* covered by a declared conflict still
-raises a `DisjointnessError`, with a hint pointing at the `conflicts` key.
+If package entries overlap outside a declared conflict, nab raises `DisjointnessError` and points to
+the `conflicts` setting.

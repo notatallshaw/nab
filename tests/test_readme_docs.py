@@ -79,7 +79,7 @@ def _documented_vcs_default() -> VcsConfig:
     """Parse the default VCS block through nab's configuration registry."""
     blocks = [
         body
-        for lang, body in fenced_blocks(_section(VCS_GUIDE, "Default posture"))
+        for lang, body in fenced_blocks(_section(VCS_GUIDE, "Default VCS policy"))
         if lang == "toml"
     ]
     assert len(blocks) == 1, "the default VCS section must contain one TOML block"
