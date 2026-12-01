@@ -26,7 +26,7 @@ class Client:
     def __init__(self, executable: Path) -> None:
         self.executable = str(executable)
         self.calls: list[tuple[str, ...]] = []
-        self.version = b"7.2.4"
+        self.version = b"6.3.2"
         self.node = _NODE.encode()
         self.checked_node = self.node
         self.manifest = b"\0pyproject.toml\0"
@@ -190,14 +190,14 @@ def test_hg_requires_an_absolute_executable_on_path(
     assert client.calls == []
 
 
-@pytest.mark.parametrize("version", [b"7.2.3", b"7.3rc1", b"unknown", b"\xff"])
+@pytest.mark.parametrize("version", [b"6.3.1", b"7.3rc1", b"unknown", b"\xff"])
 def test_hg_refuses_unverified_client_versions(
     tmp_path: Path, client: Client, version: bytes
 ) -> None:
     client.version = version
     request = VcsRequest("hg", "file:///tmp/demo", _NODE, "")
 
-    with pytest.raises(VcsCloneError, match="requires hg 7.2.4 or newer"):
+    with pytest.raises(VcsCloneError, match="requires hg 6.3.2 or newer"):
         prepare_clone(tmp_path, request, require_pin=True)
 
     assert len(client.calls) == 1
