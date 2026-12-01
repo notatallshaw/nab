@@ -24,7 +24,6 @@ __lazy_modules__ = (
     "nab_provider.ranges",
     "nab_provider.resolver_inputs",
     "nab_provider.target",
-    "nab_provider.yanked_resolution",
     "nab_resolver.diagnostics",
     "nab_resolver.errors",
     "nab_resolver.types",
@@ -54,7 +53,6 @@ from nab_provider.ranges import VersionRange
 from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
 from nab_provider.target import MicroBoundaries, micro_boundaries
 from nab_provider.value import FACTORY, FactoryDefault, Record, factory_value, replace
-from nab_provider.yanked_resolution import YankProxyProvider
 from nab_resolver.diagnostics import Suggestion
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 from nab_resolver.resolver import Resolver, ResolverObserver
@@ -1301,9 +1299,9 @@ def _resolve_one_target(
                 root_requirements,
                 constraint_inputs.roots,
                 (*requirements, *constraints),
-                resolver_constraints,
                 preferences,
                 resolver.stats,
+                withdrawal=exc if isinstance(exc, YankAdmissionRequiredError) else None,
             )
             artifacts = ArtifactMemo()
 
@@ -1382,11 +1380,15 @@ def _resolve_yanked_target(
     roots: Sequence[RootRequirement[str, Version]],
     constraint_roots: Sequence[RootRequirement[str, Version]],
     requirements: Sequence[Requirement],
-    constraint_ranges: Mapping[str, VersionRange],
     preferences: Mapping[str, Version],
     stats: ResolverStats[str],
+    *,
+    withdrawal: YankAdmissionRequiredError | None,
 ) -> tuple[dict[str, Version], Provider]:
     """Preserve the caller's active declarations when restarting with admission."""
+    # Load the exact-file proof engine only for resolves that need admission.
+    from nab_provider.yanked_resolution import YankProxyProvider  # noqa: PLC0415
+
     active = {root.origin for root in (*roots, *constraint_roots)}
     declarations = [req for req in requirements if str(req) in active]
     search = YankProxyProvider(
@@ -1394,11 +1396,11 @@ def _resolve_yanked_target(
         factory,
         roots,
         declarations,
-        constraint_ranges,
+        provider.constraints,
         preferences=preferences,
     )
     try:
-        return search.resolve()
+        return search.resolve(withdrawal=withdrawal)
     finally:
         stats.rounds += search.stats.rounds
         stats.decisions += search.stats.decisions

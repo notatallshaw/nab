@@ -15,11 +15,18 @@ __lazy_modules__ = (
 )
 
 from types import MappingProxyType
-from typing import TYPE_CHECKING, ClassVar, Final
+from typing import TYPE_CHECKING
 
 from packaging.ranges import VersionRange
 from packaging.utils import canonicalize_name
 
+from nab_candidates.preference import UnavailableMetadataError
+from nab_candidates.versions import (
+    PreparedVersionCatalogue,
+    VersionCandidate,
+    VersionCandidateData,
+    is_pin,
+)
 from nab_resolver.errors import ResolutionInvariantError
 
 from ._compat import override
@@ -30,9 +37,17 @@ from .errors import MetadataError, MissingExtraError
 from .extra_keys import split_extra
 from .metadata import intern_version
 from .policy import DistPolicy, ExtrasMode, MetadataPolicy
-from .preference import UnavailableMetadataError
 from .records import SdistFile, WheelFile
-from .value import HashableRecord, Record, field_names
+from .value import field_names
+
+__all__ = [
+    "Candidate",
+    "CandidateData",
+    "YankCandidates",
+    "add_range",
+    "is_pin",
+    "merge_stats",
+]
 
 _UNRESTRICTED_RANGE = VersionRange.full()
 
@@ -45,32 +60,10 @@ if TYPE_CHECKING:
     from .provider import DistFile, Provider, ProviderStats
 
 
-class Candidate(HashableRecord):
+class Candidate(VersionCandidate):
     """A package version restricted to its yanked or non-yanked files."""
 
-    __record_fields__: ClassVar[tuple[str, ...] | None]
-
-    __slots__ = __record_fields__ = ("package", "version", "withdrawn", "label")
-
-    __record_init_fields__: ClassVar[tuple[str, ...] | None] = (
-        "package",
-        "version",
-        "withdrawn",
-    )
-
-    __match_args__ = ("package", "version", "withdrawn")
-
-    package: Final[str]
-    version: Final[Version]
-    withdrawn: Final[bool]
-    label: Final[str]
-
-    def __init__(self, package: str, version: Version, *, withdrawn: bool) -> None:
-        """Select a version's withdrawn or non-withdrawn files."""
-        self.package = package
-        self.version = version
-        self.withdrawn = withdrawn
-        self.label = str(version)
+    __slots__ = ()
 
     @override
     def _comparison_values(self) -> tuple[object, ...]:
@@ -81,6 +74,7 @@ class Candidate(HashableRecord):
         return self.package, self.version, self.withdrawn, self.label
 
     @property
+    @override
     def base(self) -> str:
         """Return the package name without an extra proxy."""
         return split_extra(self.package)[0]
@@ -143,14 +137,13 @@ class _CandidateOrder:
         self.result = result
 
 
-class CandidateData(Record):
+class CandidateData(VersionCandidateData):
     """Dependencies and the provider selecting the candidate's files."""
 
-    __slots__ = __match_args__ = ("provider", "dependencies", "pins")
+    __slots__ = ("provider",)
+    __match_args__ = ("provider", "dependencies", "pins")
 
     provider: Provider
-    dependencies: dict[str, VersionRange]
-    pins: tuple[Requirement, ...]
 
     def __init__(
         self,
@@ -159,18 +152,8 @@ class CandidateData(Record):
         pins: tuple[Requirement, ...],
     ) -> None:
         """Retain candidate dependencies and independent selected pins."""
+        super().__init__(dependencies, pins)
         self.provider = provider
-        self.dependencies = dependencies
-        self.pins = pins
-
-
-def is_pin(requirement: Requirement) -> bool:
-    """Recognize original exact equality syntax, including redundant conjuncts."""
-    return any(
-        spec.operator == "==="
-        or (spec.operator == "==" and not spec.version.endswith(".*"))
-        for spec in requirement.specifier
-    )
 
 
 def add_range(ranges: dict[str, VersionRange], name: str, value: VersionRange) -> None:
@@ -179,62 +162,25 @@ def add_range(ranges: dict[str, VersionRange], name: str, value: VersionRange) -
     ranges[name] = value if previous is None else previous & value
 
 
-class YankCandidates:
+class YankCandidates(PreparedVersionCatalogue[Candidate, CandidateData]):
     """Cache candidates and metadata without granting permission to use yanked files."""
 
-    @staticmethod
-    def candidate_package(candidate: Candidate) -> str:
-        """Return the candidate's package."""
-        return candidate.package
+    range_type = VersionRange
 
     @staticmethod
-    def candidate_base(candidate: Candidate) -> str:
-        """Return the candidate's base."""
-        return candidate.base
-
-    @staticmethod
-    def candidate_label(candidate: Candidate) -> str:
-        """Return the candidate's label."""
-        return candidate.label
-
-    @staticmethod
-    def candidate_withdrawn(candidate: Candidate) -> bool:
-        """Return whether the candidate is yanked."""
-        return candidate.withdrawn
-
-    @staticmethod
-    def full_range() -> VersionRange:
-        """Return the identity for version-range intersection."""
-        return VersionRange.full()
-
-    @staticmethod
-    def intersect_ranges(left: VersionRange, right: VersionRange) -> VersionRange:
-        """Intersect two ranges using the native version algebra."""
-        return left & right
-
-    @staticmethod
-    def range_contains(candidate: Candidate, allowed: VersionRange) -> bool:
-        """Test a candidate version against native bounds."""
-        return candidate.version in allowed
-
-    @staticmethod
-    def pin_allows(pin: Requirement, candidate: Candidate) -> bool:
-        """Check whether an original pin permits this withdrawn candidate."""
-        return canonicalize_name(pin.name) == candidate.base and pin.specifier.contains(
-            candidate.version, prereleases=True
-        )
-
-    @staticmethod
+    @override
     def pin_project(pin: Requirement) -> str:
         """Return the normalized project named by an original pin."""
         return canonicalize_name(pin.name)
 
     @staticmethod
+    @override
     def base_name(package: str) -> str:
         """Remove an extras proxy from a package identifier."""
         return split_extra(package)[0]
 
     @staticmethod
+    @override
     def base_candidate(candidate: Candidate) -> Candidate:
         """Return the matching base identity for an extra candidate."""
         return Candidate(
@@ -249,24 +195,19 @@ class YankCandidates:
         preferences: Mapping[str, Version],
     ) -> None:
         """Start one target snapshot with the caller's preparation policy."""
+        super().__init__(unavailable_reason="required metadata is unavailable")
         self.provider = provider
         self.factory = factory
         self.preferences = preferences
-        self.candidates: dict[str, tuple[Candidate, ...]] = {}
         self._default_orders: dict[tuple[str, bool], _CandidateOrder] = {}
         self._candidate_groups: dict[str, _CandidateGroups] = {}
-        self.facts: dict[Candidate, CandidateData | None] = {}
-        self.unavailable: set[Candidate] = set()
-        self.missing_listings: set[str] = set()
-        self.unavailable_reason = "required metadata is unavailable"
         self.rejections: dict[Candidate, MetadataBlock] = {}
+        self._root_extra_absence: dict[tuple[str, str], bool] = {}
         self.child_stats: ProviderStats = type(provider.stats)()
 
-    def choices(self, package: str) -> tuple[Candidate, ...]:
+    @override
+    def read_choices(self, package: str) -> tuple[Candidate, ...]:
         """List compatible candidates without preparing their metadata."""
-        cached = self.candidates.get(package)
-        if cached is not None:
-            return cached
         versions = self.provider.fetch_versions(package)
         if self.provider.coordinator.index.is_offline_listing_miss(
             split_extra(package)[0]
@@ -277,7 +218,6 @@ class YankCandidates:
             )
             self.unavailable_reason = msg
             self.missing_listings.add(package)
-            self.candidates[package] = ()
             return ()
         result = dict.fromkeys(
             Candidate(
@@ -285,13 +225,38 @@ class YankCandidates:
             )
             for _version, file in versions
         )
-        cached = tuple(
+        return tuple(
             candidate
             for candidate in result
             if self.installable(candidate, versions, assume_sorted=True)
         )
-        self.candidates[package] = cached
-        return cached
+
+    def preferred_candidate(self, package: str) -> Candidate | None:
+        """Offer cached live preferences without reading another listing."""
+        base = self.base_name(package)
+        version = self.preferences.get(base)
+        versions = self.provider.versions_cache.get(base)
+        if (
+            version is None
+            or version.is_prerelease
+            or versions is None
+            or self.provider.wants_lowest(base)
+        ):
+            return None
+
+        candidate = Candidate(package, version, withdrawn=False)
+        # Equal versions share a listing key but can have separately yanked files.
+        if not any(
+            not file.yanked and str(intern_version(file.version)) == candidate.label
+            for file in dists_at_version(versions, version)
+        ):
+            return None
+
+        return (
+            candidate
+            if self.installable(candidate, versions, assume_sorted=True)
+            else None
+        )
 
     def installable(
         self,
@@ -367,15 +332,12 @@ class YankCandidates:
             )
         return provider
 
-    def prepare(self, candidate: Candidate) -> CandidateData | None:
+    @override
+    def read_candidate(self, candidate: Candidate) -> CandidateData | None:
         """Prepare a candidate after the caller has checked permission to use it."""
-        if candidate in self.facts:
-            return self.facts[candidate]
-        if candidate in self.unavailable:
-            return None
         provider = self.preparation_provider(candidate)
         try:
-            data = self.read_metadata(provider, candidate)
+            return self.read_metadata(provider, candidate)
         except UnavailableMetadataError as exc:
             self.unavailable.add(candidate)
             self.unavailable_reason = str(exc)
@@ -384,14 +346,12 @@ class YankCandidates:
             if provider is not self.provider:
                 merge_stats(self.child_stats, provider.stats)
                 self.provider.consulted_markers.update(provider.consulted_markers)
-        self.facts[candidate] = data
-        return data
 
     def read_metadata(
         self, provider: Provider, candidate: Candidate
     ) -> CandidateData | None:
         """Read dependencies and their original pin declarations for one candidate."""
-        base = candidate.base
+        base, extra = split_extra(candidate.package)
         try:
             dependencies = _candidate_dependencies(provider, candidate)
         except (MetadataError, MissingExtraError) as exc:
@@ -411,9 +371,14 @@ class YankCandidates:
                     )
                     raise UnavailableMetadataError(msg) from exc
             self.rejections[candidate] = MetadataBlock.from_error(exc)
+            if isinstance(exc, MissingExtraError) and self._root_extra_is_absent(
+                base, extra
+            ):
+                raise
+
             return None
+
         metadata = provider.metadata_cache[(base, candidate.version)]
-        extra = split_extra(candidate.package)[1]
         provided: set[str] = {
             canonicalize_name(value) for value in metadata.provides_extra
         }
@@ -427,6 +392,44 @@ class YankCandidates:
             ):
                 pins.append(req)
         return CandidateData(provider, dict(dependencies), tuple(pins))
+
+    def _root_extra_is_absent(self, base: str, extra: str | None) -> bool:
+        """Check a missing user-requested extra against the original target bounds."""
+        if extra is None or (base, extra) not in self.provider.root_extras:
+            return False
+
+        key = base, extra
+        if key not in self._root_extra_absence:
+            self._root_extra_absence[key] = self._check_root_extra(base, extra)
+        return self._root_extra_absence[key]
+
+    def _check_root_extra(self, base: str, extra: str) -> bool:
+        """Return true only if every eligible file can be ruled out."""
+        allowed = self.provider.root_requirements.get(base, VersionRange.full())
+        constraint = self.provider.constraints.get(base)
+        if constraint is not None:
+            allowed &= constraint
+        choices = self.ordered(base, allowed)
+
+        # A missing listing or an unexamined withdrawn file leaves the answer open.
+        if base in self.missing_listings or any(file.withdrawn for file in choices):
+            return False
+
+        for file in choices:
+            data = self.prepare(file)
+            if data is None:
+                if file not in self.facts:
+                    return False
+                continue
+
+            metadata = data.provider.metadata_cache[base, file.version]
+            if any(
+                canonicalize_name(declared) == extra
+                for declared in metadata.provides_extra
+            ):
+                return False
+
+        return True
 
     def _sorted_groups(
         self,
@@ -456,6 +459,7 @@ class YankCandidates:
             self._candidate_groups[package] = _CandidateGroups(available, result)
         return result
 
+    @override
     def ordered(
         self,
         package: str,

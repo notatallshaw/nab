@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from packaging.ranges import VersionRange
 from packaging.utils import canonicalize_name
 
+from nab_candidates.lookahead import DecisionConflict, find_dependency_conflict
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 
 from ..errors import MetadataError
@@ -47,7 +48,7 @@ from .listing import dropped_versions
 from .listing_diagnosis import MetadataBlock
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable
 
     from packaging.version import Version
 
@@ -120,69 +121,38 @@ def look_ahead_ok(
     deps = provider.deps_cache.get(cache_key, {})
     decisions = provider.solution_decisions if check_decisions else None
 
-    for dep_name, dep_range in deps.items():
-        dep_normalized = canonicalize_name(dep_name)
-
-        if dep_normalized == package:
-            if version not in dep_range:
-                provider.pending_self_blocks[(package, dep_range)].append(version)
-                return False
-
-            continue
-
-        if dep_normalized in provider.root_requirements:
-            root_range = provider.root_requirements[dep_normalized]
-            if dep_range.is_disjoint(root_range):
-                provider.pending_root_blocks[
-                    (package, dep_normalized, dep_range, root_range)
-                ].append(version)
-                return False
-
-        if decisions is not None and _blocked_by_solution(
-            provider, package, version, dep_normalized, dep_range, decisions
-        ):
-            return False
-
-    return True
-
-
-def _blocked_by_solution(
-    provider: Provider,
-    package: str,
-    version: Version,
-    dep_normalized: str,
-    dep_range: VersionRange,
-    decisions: Mapping[str, Version],
-) -> bool:
-    """Whether the partial solution already rules ``dep_range`` out.
-
-    Queues the rejection it finds: against the decision that contradicts the
-    range or against the positive range disjoint from it.
-    """
-    decided_version = decisions.get(dep_normalized)
-    if decided_version is not None:
-        if decided_version in dep_range:
-            return False
-
-        decision_key = (package, dep_normalized, decided_version)
-        provider.pending_blocks[decision_key].append(version)
-        provider.pending_decision_dep_ranges[decision_key] = (
-            provider.pending_decision_dep_ranges[decision_key].record(dep_range)
-        )
+    conflict = find_dependency_conflict(
+        deps,
+        provider.root_requirements,
+        decisions,
+        provider.solution_ranges,
+        candidate=(package, version),
+        normalize=canonicalize_name,
+    )
+    if conflict is None:
         return True
 
-    # The candidate conflicts with the dependency's positive range. Reverting
-    # that range's derivation leaves the corresponding clause term undetermined.
-    positive_range = provider.solution_ranges.get(dep_normalized)
-    if positive_range is None or not dep_range.is_disjoint(positive_range):
-        return False
-
-    range_block_key = (package, dep_normalized, positive_range)
-    provider.pending_range_blocks[range_block_key].append(version)
-    provider.pending_range_dep_ranges[range_block_key] = (
-        provider.pending_range_dep_ranges[range_block_key].record(dep_range)
-    )
-    return True
+    child = conflict.package
+    required = conflict.required
+    if isinstance(conflict, DecisionConflict):
+        decision_key = (package, child, conflict.version)
+        provider.pending_blocks[decision_key].append(version)
+        provider.pending_decision_dep_ranges[decision_key] = (
+            provider.pending_decision_dep_ranges[decision_key].record(required)
+        )
+    elif conflict.root:
+        provider.pending_root_blocks[
+            (package, child, required, conflict.allowed)
+        ].append(version)
+    elif child == package:
+        provider.pending_self_blocks[(package, required)].append(version)
+    else:
+        range_key = (package, child, conflict.allowed)
+        provider.pending_range_blocks[range_key].append(version)
+        provider.pending_range_dep_ranges[range_key] = (
+            provider.pending_range_dep_ranges[range_key].record(required)
+        )
+    return False
 
 
 # The two range builders below are typed as the resolver's range rather than

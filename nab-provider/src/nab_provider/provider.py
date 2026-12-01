@@ -24,7 +24,6 @@ __lazy_modules__ = (
     "nab_provider.ranges",
     "nab_provider.records",
     "nab_provider.vcs_admission",
-    "nab_provider.yank_candidates",
     "nab_resolver.diagnostics",
     "packaging.markers",
     "packaging.specifiers",
@@ -47,6 +46,12 @@ from packaging.markers import prepare_environment
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
+from nab_candidates.lookahead import (
+    LOOKAHEAD_ABORT_THRESHOLD,
+    MAX_FORCE_BACKTRACKS_PER_PACKAGE,
+    queue_blocker,
+    scan_release_batch,
+)
 from nab_resolver import priority as decision_priority
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 from nab_resolver.root import ROOT
@@ -113,7 +118,6 @@ from .vcs_admission import (
     VcsConfig,
     VcsPolicy,
 )
-from .yank_candidates import is_pin
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -825,12 +829,12 @@ class Provider:
     # Set low because the trigger is conservative: a unique
     # ``(blocker_pkg, blocker_version)`` repeating across every rejection
     # is already a strong signal.
-    _LOOKAHEAD_ABORT_THRESHOLD = 4
+    _LOOKAHEAD_ABORT_THRESHOLD = LOOKAHEAD_ABORT_THRESHOLD
 
     # Max force-backtracks one blocker can drive per resolution.
     # One-shot misses sustained culprits; unlimited oscillates on
     # blockers that are also the right pin.
-    _MAX_FORCE_BACKTRACKS_PER_PKG = 3
+    _MAX_FORCE_BACKTRACKS_PER_PKG = MAX_FORCE_BACKTRACKS_PER_PACKAGE
 
     TIER_AFFECTED = decision_priority.TIER_AFFECTED
     TIER_NORMAL = decision_priority.TIER_NORMAL
@@ -2354,6 +2358,9 @@ class Provider:
         if not self._postponed_yank:
             return
 
+        # The admission predicate is needed only after a release was postponed.
+        from nab_candidates.versions import is_pin  # noqa: PLC0415
+
         # A different parent, including one explored later, may have supplied a pin.
         withdrawn_names = {name for name, _ in self.yanked_versions}
         declarations = chain.from_iterable(
@@ -2632,28 +2639,24 @@ class Provider:
         Winner is the first compatible candidate, or ``first_candidate``
         when the abort fires, or None to keep scanning further batches.
         """
-        for version in batch:
-            check_decisions = (
-                self._probing_satisfiable
-                or broad_rejections < self._BROAD_LA_REJECT_CAP
-            )
-            if self._look_ahead_ok(
-                normalized, version, check_decisions=check_decisions
-            ):
-                return version, broad_rejections
-            self.stats.look_ahead_rejections += 1
-            if not check_decisions:
-                continue
-            broad_rejections += 1
-            if first_candidate is None:
-                continue
-            if broad_rejections < self._LOOKAHEAD_ABORT_THRESHOLD:
-                continue
-            if self._probing_satisfiable:
-                continue
-            if self._try_abort_lookahead(normalized):
-                return first_candidate, broad_rejections
-        return None, broad_rejections
+        selected, broad_rejections, reconsidered = scan_release_batch(
+            normalized,
+            batch,
+            self._look_ahead_ok,
+            decision_rejections=broad_rejections,
+            decision_limit=None
+            if self._probing_satisfiable
+            else self._BROAD_LA_REJECT_CAP,
+            reconsider_after=self._LOOKAHEAD_ABORT_THRESHOLD,
+            reconsider=(
+                None
+                if first_candidate is None or self._probing_satisfiable
+                else self._try_abort_lookahead
+            ),
+            stats=self.stats,
+        )
+
+        return (first_candidate if reconsidered else selected), broad_rejections
 
     def _discard_shared_range_block(self) -> bool:
         """Whether the first live candidate can expose the sole propagated blocker."""
@@ -2682,13 +2685,12 @@ class Provider:
             return False
         self._discard_pending_decision_blocks(normalized)
         blocker_pkg, _ = blocker
-        prior_fires = self._force_backtrack_counts.get(blocker_pkg, 0)
-        if (
-            blocker_pkg not in self._force_backtrack_targets
-            and prior_fires < self._MAX_FORCE_BACKTRACKS_PER_PKG
-        ):
-            self._force_backtrack_targets.append(blocker_pkg)
-            self._force_backtrack_counts[blocker_pkg] = prior_fires + 1
+        queue_blocker(
+            blocker_pkg,
+            self._force_backtrack_counts,
+            self._force_backtrack_targets,
+            limit=self._MAX_FORCE_BACKTRACKS_PER_PKG,
+        )
         return True
 
     def _should_abort_lookahead(self, normalized: str) -> tuple[str, Version] | None:
