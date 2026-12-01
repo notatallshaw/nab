@@ -1012,10 +1012,11 @@ class TestRunBuildBackend:
             ('build-backend = "not-a-backend"\n', "requires is required by PEP 518"),
             ('requires = "hatchling"\n', "requires.*array of strings"),
             ('requires = ["hatchling", 42]\n', "requires.*array of strings"),
+            ('requires = []\nbackend-path = ["missing"]\n', "not a directory"),
             ('requires = {a = "b"}\n', "requires.*array of strings"),
         ],
     )
-    def test_bad_requires_fails_before_the_build_env(
+    def test_invalid_build_system_fails_before_the_build_env(
         self,
         tmp_path: Path,
         config: ResolveInputs,
@@ -1023,7 +1024,7 @@ class TestRunBuildBackend:
         table: str,
         message: str,
     ) -> None:
-        """An absent or malformed ``requires`` fails before an env is opened."""
+        """Invalid build settings fail before opening the environment."""
         (tmp_path / "pyproject.toml").write_text(
             "[build-system]\n" + table, encoding="utf-8"
         )
@@ -1707,6 +1708,27 @@ class TestRunBuildBackendCorruptBuiltWheel:
         """An absent prepare hook falls back to building and reading a wheel."""
         self._pyproject(tmp_path)
         self._run(tmp_path, config, "foo-1.0-py3-none-any.whl")
+
+    def test_wheel_without_metadata_reports_the_missing_member(
+        self, tmp_path: Path, config: ResolveInputs
+    ) -> None:
+        self._pyproject(tmp_path)
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as wheel:
+            wheel.writestr("foo.py", "")
+        with (
+            patch.object(
+                pyproject_hooks,
+                "quiet_subprocess_runner",
+                partial(
+                    _run_corrupt_wheel_hook,
+                    wheel_name="foo-1.0-py3-none-any.whl",
+                    data=data.getvalue(),
+                ),
+            ),
+            pytest.raises(BuildBackendError, match="no .dist-info/METADATA"),
+        ):
+            run_build_backend(tmp_path, config=config)
 
     def test_invalid_wheel_name_wrapped(
         self, tmp_path: Path, config: ResolveInputs
@@ -4291,32 +4313,33 @@ class TestBuildRequirementBuildFailures:
         else:
             assert self._env()._build_requirement(self.PENDING, tmp_path) == wheel
 
-    def test_non_string_wheel_path(self, tmp_path: Path) -> None:
-        """A backend returning something other than a wheel's basename.
-
-        ``build`` joins the hook's result onto the output directory
-        without checking it, so the ``TypeError`` is nab's to report.
-        """
-        source_dir = tmp_path / "src"
-        source_dir.mkdir()
-        (source_dir / "nab_test_backend.py").write_text(
-            "def get_requires_for_build_wheel(config_settings=None):\n"
-            "    return []\n\n"
-            "def build_wheel(wheel_directory, config_settings=None,"
-            " metadata_directory=None):\n"
-            "    return 42\n",
-            encoding="utf-8",
-        )
-        (source_dir / "pyproject.toml").write_text(
-            "[build-system]\nrequires = []\n"
-            'build-backend = "nab_test_backend"\nbackend-path = ["."]\n',
-            encoding="utf-8",
+    @pytest.mark.parametrize(
+        ("result", "message"),
+        [("42", "non-string path"), ("''", "invalid output name")],
+    )
+    def test_invalid_wheel_path(
+        self, tmp_path: Path, result: str, message: str
+    ) -> None:
+        source = _write_fake_backend_project(tmp_path)
+        backend = source / "nab_test_backend.py"
+        backend.write_text(
+            backend.read_text().replace("return wheel_name", f"return {result}")
         )
 
-        with pytest.raises(BuildBackendError, match="non-string path"):
+        with pytest.raises(BuildBackendError, match=message):
             build_wheel_for_install(
-                source_dir, output_dir=tmp_path / "out", config=ResolveInputs()
+                source, output_dir=tmp_path / "out", config=ResolveInputs()
             )
+
+    def test_wheel_output_directory_is_a_file(self, tmp_path: Path) -> None:
+        source = _write_fake_backend_project(tmp_path)
+        output = tmp_path / "out"
+        output.touch()
+
+        with pytest.raises(
+            BuildBackendError, match="could not create wheel output directory"
+        ):
+            build_wheel_for_install(source, output_dir=output, config=ResolveInputs())
 
 
 class TestBuiltWheelValidation:
