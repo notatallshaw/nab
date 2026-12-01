@@ -115,15 +115,6 @@ installation set. Skipped sources still need their original locations, and an sd
 requirements not present there. See [Use a lock](../how-to/use-the-lock.md) for an exact
 one-environment offline workflow and the [CLI reference](cli.md) for download options.
 
-```{toctree}
----
-hidden:
----
-lockfile-groups
-lockfile-environments
-reproducibility
-```
-
 ## Validation record
 
 `tool.nab.validation` records compact input fingerprints bound to the standard lock contents.

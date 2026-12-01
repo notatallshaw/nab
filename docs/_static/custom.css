@@ -6,3 +6,22 @@ body {
   --sidebar-caption-font-size: var(--font-size--normal);
   --sidebar-caption-space-above: 2rem;
 }
+
+/* Keep option names and values in the same view on small screens. Furo's
+   literal spans otherwise keep even long, hyphenated flags on one line. */
+@media (max-width: 48rem) {
+  article table code.literal .pre {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* A key and its CLI flag share this column. Give long names room to wrap. */
+  #project-settings table {
+    width: 100%;
+    table-layout: fixed;
+  }
+
+  #project-settings th:first-child {
+    width: 45%;
+  }
+}

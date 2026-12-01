@@ -10,8 +10,8 @@ represents its targets. See the [CLI](cli.md) for the command and
 | ----------------------------- | -------------------------------------------------------------------------------------------------------- |
 | `pylock` (default)            | [PEP 751] lockfile                                                                                       |
 | `uv`                          | uv project or script lock                                                                                |
-| `pdm`                         | PDM project lock                                                                                         |
-| `poetry`                      | Poetry project lock                                                                                      |
+| `pdm`                         | PDM lock                                                                                                 |
+| `poetry`                      | Poetry lock                                                                                              |
 | `requirements`                | pip requirements sorted by name, with hash lines for index pins and URLs for local, VCS and archive pins |
 | `requirements-without-hashes` | The same pins without separate hash lines. Archive URLs retain their digest.                             |
 
@@ -23,19 +23,26 @@ For a package in an archive subdirectory, use PDM or give uv an HTTP or HTTPS ar
 
 ## `--output`
 
-| Format                     | Project            | Build requirements       | Named plan              |
-| -------------------------- | ------------------ | ------------------------ | ----------------------- |
-| `pylock`                   | `pylock.toml`      | `pylock.build.toml`      | `pylock.NAME.toml`      |
-| `pdm`                      | `pdm.lock`         | `build.pdm.lock`         | `NAME.pdm.lock`         |
-| `poetry`                   | `poetry.lock`      | `build.poetry.lock`      | `NAME.poetry.lock`      |
-| `uv`                       | `uv.lock`          | `build.uv.lock`          | `NAME.uv.lock`          |
-| Either requirements format | `requirements.txt` | `build-requirements.txt` | `NAME.requirements.txt` |
+Pass `--output PATH` to choose a destination, or `--output -` for stdout. These are the default
+filenames for a project and a script named `app.py`. Script outputs are written beside the script.
 
-Pass `--output -` for stdout.
+| Format                                  | Project            | Script                    |
+| --------------------------------------- | ------------------ | ------------------------- |
+| `pylock`                                | `pylock.toml`      | `pylock.app.toml`         |
+| `pdm`                                   | `pdm.lock`         | `app.py.pdm.lock`         |
+| `poetry`                                | `poetry.lock`      | `app.py.poetry.lock`      |
+| `uv`                                    | `uv.lock`          | `app.py.lock`             |
+| Either requirements format (one target) | `requirements.txt` | `app.py.requirements.txt` |
 
-For `--script path/to/example.py`, pylock output defaults to `path/to/pylock.example.toml` and uv
-output to `path/to/example.py.lock`. For a single target, requirements go to
-`path/to/example.py.requirements.txt`.
+A build lock or [named plan](lock-plans.md) has its own default filename. For example:
+
+| Format                     | `--build-requirements`   | `--plan ci`           |
+| -------------------------- | ------------------------ | --------------------- |
+| `pylock`                   | `pylock.build.toml`      | `pylock.ci.toml`      |
+| `pdm`                      | `build.pdm.lock`         | `ci.pdm.lock`         |
+| `poetry`                   | `build.poetry.lock`      | `ci.poetry.lock`      |
+| `uv`                       | `build.uv.lock`          | `ci.uv.lock`          |
+| Either requirements format | `build-requirements.txt` | `ci.requirements.txt` |
 
 When a project or script resolves for multiple targets, both requirements formats print one block
 per target to stdout by default. Use an output template to get a separate file for each target.

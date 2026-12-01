@@ -16,7 +16,7 @@ from ._markdown import fenced_blocks
 
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
-INDEX = ROOT / "docs" / "index.md"
+INDEX = ROOT / "docs" / "README.md"
 TUTORIAL = ROOT / "docs" / "tutorial" / "getting-started.md"
 USE_THE_LOCK = ROOT / "docs" / "how-to" / "use-the-lock.md"
 ARCHIVE_SOURCES = ROOT / "docs" / "how-to" / "archive-sources.md"

@@ -10,6 +10,7 @@ project.
 - [Change Python versions and platforms](lock-multiple-environments.md).
 - [Lock incompatible extras and groups](../explanation/conflicts.md).
 - [Check the lowest supported versions](choose-dependencies.md#check-the-lowest-supported-versions).
+- [Choose wheels or allow a metadata build](choose-dependencies.md#choose-wheels-or-allow-a-metadata-build).
 
 ## Use other package sources
 
@@ -21,13 +22,15 @@ project.
 
 ## Use and maintain a lock
 
-- [Update one package or refresh a lock](maintain-a-lock.md).
+- [Update one package or refresh a lock](use-the-lock.md#check-or-refresh-a-lock).
 - [Install with pip, uv, Poetry or PDM](use-the-lock.md).
 - [Prepare an offline wheelhouse](use-the-lock.md#build-an-offline-wheelhouse).
 - [Write requirements for each target](lock-multiple-environments.md#inspect-or-write-per-target-requirements).
-- [Save several dependency selections as named locks](named-locks.md).
-- [Choose wheels or allow a metadata build](choose-artifacts.md).
+- [Save several dependency selections as named locks](../reference/lock-plans.md#create-named-locks).
 - [Keep lock generation repeatable](../reference/reproducibility.md).
+
+## Diagnose a lock or configuration problem
+
 - [Find where a setting came from](../reference/configuration.md#find-the-effective-value).
 - [Check or clear cached files](../reference/cache.md#verifying-and-clearing).
 - [Troubleshoot a failed resolve](../reference/diagnostics.md).
@@ -41,25 +44,3 @@ project.
 
 For installation options, see [Install nab](install.md). For flags and settings, use the
 [CLI](../reference/cli.md) and [configuration reference](../reference/configuration.md).
-
-```{toctree}
----
-hidden:
----
-install
-choose-dependencies
-scripts
-lock-multiple-environments
-multi-index
-local-sources
-vcs
-archive-sources
-workspaces
-use-the-lock
-maintain-a-lock
-named-locks
-choose-artifacts
-embed-the-resolver
-dependency-inputs
-reason-about-markers
-```

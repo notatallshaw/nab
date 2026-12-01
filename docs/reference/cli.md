@@ -149,9 +149,10 @@ These flags override `[tool.nab]` settings for one `lock`, `download`, or `confi
 Scalar and list flags replace the configured value; matrix and environment flags replace only their
 named key.
 
-The [project settings table](configuration.md#project-settings) lists the flags for whole settings
-and their accepted values. Use [`--setting`](configuration-sources.md#cli-overrides) for a
-namespaced TOML assignment. The flags below change individual fields in a target declaration.
+For whole settings, see the [project keys and flags](configuration.md#project-settings). Use
+[`--setting`](configuration-sources.md#cli-overrides) for a namespaced TOML assignment.
+
+The following flags change one field in a target declaration:
 
 | Flag                                   | Value                                                    | Setting                                               |
 | -------------------------------------- | -------------------------------------------------------- | ----------------------------------------------------- |

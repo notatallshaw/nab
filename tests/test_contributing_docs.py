@@ -1,4 +1,4 @@
-"""Check the contributing page's commands against this check-out.
+"""Check the contributor guides' commands against this check-out.
 
 A contributor pastes these into a shell, so a documented pytest flag has to be
 one the installed pytest accepts. A tool the page runs out of the development
@@ -12,6 +12,7 @@ import os
 import shlex
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -24,7 +25,10 @@ from ._markdown import commands
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-CONTRIBUTING = REPO_ROOT / "docs" / "contributing.md"
+CONTRIBUTOR_PAGES = (
+    REPO_ROOT / "docs" / "contributing.md",
+    REPO_ROOT / "docs" / "contributor-guidelines.md",
+)
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 HATCH_TOML = REPO_ROOT / "hatch.toml"
 
@@ -50,10 +54,16 @@ def _invocation(command: str) -> tuple[str, tuple[str, ...]] | None:
     return PurePosixPath(tokens[0]).name, tuple(tokens[1:])
 
 
+def _documented_commands() -> Iterator[str]:
+    """Read shell examples from both parts of the contributor guide."""
+    for page in CONTRIBUTOR_PAGES:
+        yield from commands(page.read_text(encoding="utf-8"))
+
+
 def _documented_pytest_arguments() -> set[tuple[str, ...]]:
-    """Argument lists the page passes to pytest."""
+    """Argument lists the guides pass to pytest."""
     found = set()
-    for command in commands(CONTRIBUTING.read_text(encoding="utf-8")):
+    for command in _documented_commands():
         invocation = _invocation(command)
         if invocation is None:
             continue
@@ -127,9 +137,9 @@ def _pre_install_editables(env: dict[str, Any]) -> set[str]:
 
 
 def _venv_tools() -> set[str]:
-    """The tools the page runs out of the development environment."""
+    """The tools the guides run out of the development environment."""
     tools = set()
-    for command in commands(CONTRIBUTING.read_text(encoding="utf-8")):
+    for command in _documented_commands():
         if not command.startswith(_VENV_BIN):
             continue
         invocation = _invocation(command)
@@ -139,9 +149,9 @@ def _venv_tools() -> set[str]:
 
 
 def _documented_hatch_scripts() -> set[tuple[str, str]]:
-    """The `hatch run <env>:<script>` targets the page prints."""
+    """The `hatch run <env>:<script>` targets the guides use."""
     targets = set()
-    for command in commands(CONTRIBUTING.read_text(encoding="utf-8")):
+    for command in _documented_commands():
         invocation = _invocation(command)
         if invocation is None:
             continue

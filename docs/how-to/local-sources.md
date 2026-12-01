@@ -23,6 +23,23 @@ Run `nab lock` after editing the checkout. If its dependency metadata is dynamic
 [permission to run its build backend](../reference/build-policy.md#build-permissions). To install
 the checkout in editable mode, set `editable = true` in its source entry.
 
+## Use a package inside a monorepo
+
+Point `path` at the checkout and `subdirectory` at the package containing `pyproject.toml`. For
+example, to work on `my-fork` in a sibling repository:
+
+```toml
+[[tool.nab.local-sources]]
+name = "my-fork"
+path = "../libraries"
+subdirectory = "packages/my-fork"
+editable = true
+```
+
+Replace the previous source entry for `my-fork` with this one. Check which source declaration won
+with `nab config get local-sources`, then run `nab lock`. For several projects maintained together,
+[declare workspace members](workspaces.md) to discover their names from their project files.
+
 ## What nab records in the lock
 
 The lock records the checkout's path with POSIX separators, relative to the lockfile's own

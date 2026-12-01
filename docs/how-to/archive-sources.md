@@ -19,6 +19,24 @@ Replace `<hex>` with the archive's digest, then run `nab lock`. A digest mismatc
 See [archive sources](../reference/dependency-sources.md#archive-sources) for supported hashes and
 offline use.
 
+## Lock a local archive offline
+
+For an archive already on disk, get its absolute file URL and digest. Run this where you saved
+`my-fork-1.0.tar.gz`:
+
+```python
+from hashlib import sha256
+from pathlib import Path
+
+archive = Path("my-fork-1.0.tar.gz").resolve()
+digest = sha256(archive.read_bytes()).hexdigest()
+print(f"{archive.as_uri()}#sha256={digest}")
+```
+
+Use the printed URL in the source entry. Run `nab lock --offline` when all other dependencies are
+also local or cached. The lock keeps the absolute archive URL. To share the lock with machines that
+use different paths, publish the archive at a shared HTTPS URL and regenerate the lock.
+
 ## Select a subdirectory
 
 For a package below the archive root, add `subdirectory` to the same fragment:

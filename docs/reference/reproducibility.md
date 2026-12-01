@@ -43,7 +43,7 @@ without `created-at` anchors to the run time.
 do not affect the check. Nab checks saved versions against changed bounds and verifies local
 artifact hashes and static project metadata. Changes that need a new resolve, such as different
 targets or dynamic metadata, require regenerating the lock. See
-[Check or refresh a lock](../how-to/maintain-a-lock.md).
+[Check or refresh a lock](../how-to/use-the-lock.md#check-or-refresh-a-lock).
 
 To check whether a fresh resolve still produces the same result, use:
 

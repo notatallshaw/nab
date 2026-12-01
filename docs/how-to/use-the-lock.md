@@ -46,8 +46,7 @@ wrote.
 | PDM    | `nab lock --format pdm`    | `pdm sync --no-self`    |
 
 The Poetry and PDM commands install dependencies only. Select matching groups or extras when locking
-and syncing. For a uv script, run `nab lock --script fetch.py --format uv`, then
-`uv run --frozen --script fetch.py`.
+and syncing. For a standalone script, follow the [script guide](scripts.md).
 
 ## Install from hashed requirements
 
@@ -107,9 +106,25 @@ python -m pip install --no-index --find-links wheelhouse \
 This workflow does not cover local, VCS, or direct archive lines. Those lines name their source
 directly rather than selecting a wheel from `wheelhouse`.
 
-## Check a committed lock in CI
+## Check or refresh a lock
 
-See [Check or refresh a lock](maintain-a-lock.md) for the CI command and how to update the file.
+Run these commands from the project directory. They use `pylock.toml` by default. For a uv, Poetry
+or PDM lock written by nab, pass its [format](../reference/formats.md#--format) each time.
+
+| Task                                                             | Command                                  |
+| ---------------------------------------------------------------- | ---------------------------------------- |
+| Check the committed solution in CI without changing it           | `nab lock --locked`                      |
+| Resolve again and check that the result matches                  | `nab lock --reproduce`                   |
+| Update one dependency while preferring the other locked versions | `nab lock --upgrade-package urllib3`     |
+| Refresh the lock while preferring versions already in it         | `nab lock --lock-policy prefer-existing` |
+| Resolve without preferring locked versions                       | `nab lock --lock-policy resolve`         |
+
+Use the same targets, groups and extras that produced the file. Selective upgrades require
+`resolution = "highest"`. With a relative upload cutoff such as `P7D`, add `--upgrade` when updating
+to admit releases that have since aged past the cutoff.
+
+See [lock policies](../reference/lock-policy.md) for when nab can reuse a file and
+[reproducible locks](../reference/reproducibility.md) for what each check verifies.
 
 ## Download after a fresh resolve
 

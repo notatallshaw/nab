@@ -32,8 +32,13 @@ conflicts = [
 ]
 ```
 
-The table form selects a policy: `at-most-one` permits zero or one member, `exactly-one` requires
-one, and `at-least-one` permits one or more:
+| Conflict policy         | Allowed selection   |
+| ----------------------- | ------------------- |
+| `at-most-one` (default) | Zero or one member  |
+| `exactly-one`           | One member          |
+| `at-least-one`          | One or more members |
+
+Set `policy` on a table with a `members` list:
 
 ```toml
 [tool.nab]
@@ -193,47 +198,8 @@ A default install activates every default group at once. The emit-time disjointn
 context that activates two members of an exclusive set, so that install is never checked against the
 declared conflict. `at-least-one` permits co-selection, so all of its members may be defaults.
 
-### Shared and base dependencies
-
-A dependency required by every member of a set but not by the base keeps its membership marker, so
-it does not install when no member is selected (relevant under `at-most-one`, which permits
-selecting none). A base resolve names the deps that install regardless of the selection, which is
-how the writer tells the two apart.
-
-When the forks of one environment pin a base dependency at different versions, no single entry can
-serve the no-member context; the writer raises a `DivergentBaseDependencyError` rather than emit a
-lock that silently skips the dependency.
-
-### Combining conflict sets
-
-With two or more sets engaged, each entry names only the sets its package varies over.
-
-If one set pulls a dependency at the same version in every fork of the other sets, its entry has no
-clause for those sets. Selecting that member alone installs it. A dependency reached by members of
-two sets is selected by either member alone.
-
-A package whose version does depend on the combination keeps the conjunction, and so does anything
-that requires it: an entry never fires where one of its own dependencies would not.
-
-### Unselected and shared members
-
-An exclusive set forks only over the members the selection activates. The rest of its declared
-members are absent from the lock's `extras` and `dependency-groups` arrays and from every marker, so
-a set with an unselected member excludes an entry exactly as one without it would.
-
-A dependency a member shares with a selection outside the set names both in its marker
-(`"cpu" in extras or "docs" in extras`), so selecting the member on its own still installs it.
-
-### Installer compatibility
-
-The lockfile stays within PEP 751: the membership markers use the standard `extras` and
-`dependency_groups` variables, and each fork's marker negates the other members it was forked
-against (`"cpu" in extras and "gpu" not in extras`), so the forks are mutually exclusive in the
-markers themselves.
-
-A PEP 751 consumer that never reads `[tool.nab].conflicts` still installs at most one fork; the two
-entries cannot collide for a reader. A collision that is *not* covered by a declared conflict still
-raises a `DisjointnessError`, with a hint pointing at the `conflicts` key.
+For the markers written for shared dependencies and unselected members, see
+[conflict selections in the lockfile](../reference/lockfile-groups.md#conflict-selections).
 
 ## Trade-offs
 
