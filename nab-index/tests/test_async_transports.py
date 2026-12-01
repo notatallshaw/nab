@@ -629,6 +629,18 @@ class TestAcceptsGzip:
 
 
 class TestHttpxAsyncTransport:
+    def test_close_releases_the_httpx_client(self) -> None:
+        client = httpx.AsyncClient()
+        with patch.object(httpx, "AsyncClient", return_value=client):
+            transport = HttpxAsyncTransport()
+
+        try:
+            asyncio.run(transport.aclose())
+            assert client.is_closed
+        finally:
+            if not client.is_closed:
+                asyncio.run(client.aclose())
+
     @respx.mock
     def test_get_returns_response_adapter(self) -> None:
         respx.get("https://example.com/").mock(

@@ -8135,7 +8135,6 @@ class TestResolveTransportCleanup:
                 coordinator.assert_not_called()
                 get.assert_not_awaited()
                 close.assert_awaited_once_with()
-                assert transport._client.is_closed
         finally:
             asyncio.run(transport.aclose())
 
@@ -8164,8 +8163,8 @@ class TestResolveTransportCleanup:
             raise HttpError("request failed")
 
         async def close_client() -> None:
-            close_loops.append(asyncio.get_running_loop())
             await original_close()
+            close_loops.append(asyncio.get_running_loop())
 
         try:
             with (
@@ -8201,7 +8200,6 @@ class TestResolveTransportCleanup:
                 assert close_loops
                 assert len(set(close_loops)) == 1
                 assert close_loops[0].is_closed()
-                assert transport._client.is_closed
         finally:
             asyncio.run(original_close())
 
