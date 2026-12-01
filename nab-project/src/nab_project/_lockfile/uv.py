@@ -454,7 +454,9 @@ def _project_root(
     # uv uses declared requirements to check freshness and resolved edges to install.
     metadata: dict[str, Any] = {}
     declarations = [graph.root_declaration(req) for req in main]
-    optional = project_optional_dependencies(document)
+    optional = project_optional_dependencies(
+        document, require_static=bool(graph.lock.extras)
+    )
     for extra in graph.lock.extras:
         reqs = expand_extra_requirements(
             optional, graph.project, [extra], bind_extra_markers=True
