@@ -58,6 +58,7 @@ from nab_project._build.env import (
     _remove_files,
     _venv_scheme_paths,
 )
+from nab_project._build.pyproject import _read_build_system
 from nab_project._build.runner import (
     BuildBackendError,
     _extract_wheel_metadata,
@@ -1259,8 +1260,6 @@ class TestReadBuildSystem:
 
     def test_no_build_system_table_returns_defaults(self) -> None:
         """The defaults are spelled out here, so changing one fails this test."""
-        from nab_project._build.runner import _read_build_system
-
         assert _read_build_system({}) == (
             "setuptools.build_meta:__legacy__",
             ("setuptools >= 40.8.0",),
@@ -1270,15 +1269,11 @@ class TestReadBuildSystem:
     @pytest.mark.parametrize("value", ["hatchling.build", ["setuptools>=61"], 1])
     def test_build_system_not_a_table_raises(self, value: object) -> None:
         """PEP 518 defines build-system as a table."""
-        from nab_project._build.runner import _read_build_system
-
         with pytest.raises(BuildBackendError, match="must be a table"):
             _read_build_system({"build-system": value})
 
     def test_absent_optional_keys_take_their_defaults(self) -> None:
         """Only ``requires`` is mandatory; PEP 517 supplies the backend."""
-        from nab_project._build.runner import _read_build_system
-
         assert _read_build_system({"build-system": {"requires": ["hatchling"]}}) == (
             "setuptools.build_meta:__legacy__",
             ("hatchling",),
@@ -1286,8 +1281,6 @@ class TestReadBuildSystem:
         )
 
     def test_build_backend_wrong_type_raises(self) -> None:
-        from nab_project._build.runner import _read_build_system
-
         with pytest.raises(BuildBackendError, match="build-backend.*must be a string"):
             _read_build_system(
                 {"build-system": {"build-backend": 1234, "requires": []}}
@@ -1295,8 +1288,6 @@ class TestReadBuildSystem:
 
     def test_requires_absent_raises(self) -> None:
         """PEP 518 makes ``requires`` mandatory once the table is there."""
-        from nab_project._build.runner import _read_build_system
-
         with pytest.raises(BuildBackendError, match="requires is required by PEP 518"):
             _read_build_system({"build-system": {"build-backend": "x"}})
 
@@ -1304,16 +1295,12 @@ class TestReadBuildSystem:
         "value", ["not-a-list", ["hatchling", 42], {"a": "b"}, 1234]
     )
     def test_requires_wrong_type_raises(self, value: object) -> None:
-        from nab_project._build.runner import _read_build_system
-
         with pytest.raises(BuildBackendError, match="requires.*array of strings"):
             _read_build_system(
                 {"build-system": {"build-backend": "x", "requires": value}}
             )
 
     def test_backend_path_returns_tuple_when_strings(self) -> None:
-        from nab_project._build.runner import _read_build_system
-
         _, _, backend_path = _read_build_system(
             {
                 "build-system": {
@@ -1326,8 +1313,6 @@ class TestReadBuildSystem:
         assert backend_path == ("src", "vendor")
 
     def test_backend_path_wrong_type_raises(self) -> None:
-        from nab_project._build.runner import _read_build_system
-
         with pytest.raises(BuildBackendError, match="backend-path.*array of strings"):
             _read_build_system(
                 {
@@ -3626,7 +3611,7 @@ def test_index_sdist_failure_preserves_build_requirement_diagnostics(
             member.size = len(data)
             archive.addfile(member, io.BytesIO(data))
     monkeypatch.setattr(
-        "nab_project._build_remote.extract_sdist_archive",
+        "nab_project._build.remote.extract_sdist_archive",
         lambda _data, _target: source,
     )
 
@@ -4635,7 +4620,7 @@ class TestNabBuildEnvLifecycle:
             "TemporaryDirectory",
             _CleanupErrorTemporaryDirectory,
         )
-        monkeypatch.setattr(runner_mod, "_read_pyproject", lambda _source: {})
+        monkeypatch.setattr(runner_mod, "read_build_pyproject", lambda _source: {})
         monkeypatch.setattr(
             runner_mod,
             "_prepared_project",

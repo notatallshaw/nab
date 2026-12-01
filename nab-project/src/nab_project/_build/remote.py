@@ -14,6 +14,7 @@ __lazy_modules__ = (
     "functools",
     "nab_index.client",
     "nab_project._build.cache",
+    "nab_project._build.errors",
     "nab_provider.errors",
     "nab_provider.records",
     "nab_provider.store",
@@ -36,7 +37,8 @@ from nab_provider.records import select_artifact_hash
 from nab_provider.store import sdist_artifact_key
 from nab_resolver.diagnostics import error_message
 
-from ._build.cache import BuildMetadataEntry
+from .cache import BuildMetadataEntry
+from .errors import BuildBackendError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -46,7 +48,7 @@ if TYPE_CHECKING:
     from nab_provider.fetch_port import FetchPort
     from nab_provider.metadata import WheelMetadata
 
-    from .inputs import ResolveInputs
+    from ..inputs import ResolveInputs
 
 
 def build_remote_sdist(
@@ -66,11 +68,8 @@ def build_remote_sdist(
     recorded by the fetch propagates; other build failures raise
     :class:`~nab_provider.errors.UnsupportedSdistError`.
     """
-    # Imported in-function so tests can patch the module attribute, and to keep
-    # ``_build.runner`` (and the ``build`` package behind it) off the import
-    # path of a resolve that never invokes a backend.
-    from . import build_backend
-    from .build_backend import BuildBackendError
+    # Fetching an index listing does not need the source metadata reader.
+    from .. import build_backend
 
     extract = build_backend.extract_metadata
     archive_hash = select_artifact_hash(sdist_hashes)

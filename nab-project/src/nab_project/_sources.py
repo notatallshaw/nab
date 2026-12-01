@@ -419,19 +419,6 @@ def _materialize_vcs(
     )
 
 
-def _has_no_project_file(path: Path) -> bool:
-    """Whether ``path`` gives a :pep:`517` backend nothing to invoke.
-
-    Tests the same states as ``_build.runner._read_pyproject``, so a tree
-    refused here and one the build path gives up on are described in the
-    same words.
-    """
-    return (
-        path_state(path / "pyproject.toml") is PathState.ABSENT
-        and not path_state(path / "setup.py").should_read
-    )
-
-
 def extract_source_metadata(
     path: Path,
     *,
@@ -464,22 +451,23 @@ def extract_source_metadata(
     # the hook runner and wheel installer off the import
     # path of a resolve that never invokes a backend.
     from . import build_backend
+    from ._build.pyproject import read_source_pyproject, static_metadata_from_document
     from .build_backend import BuildBackendError
 
     try:
-        document = build_backend.read_source_pyproject(path)
+        document = read_source_pyproject(path)
     except BuildBackendError as exc:
         report = error_message(exc).prefixed(f"{descriptor}: ")
         raise UnsupportedSdistError(report) from exc
 
-    metadata = build_backend.static_metadata_from_document(document)
+    metadata = static_metadata_from_document(document or {})
     remote = tree if isinstance(tree, _CachedSourceTree) else None
     if metadata is None and remote is not None:
-        metadata = remote.sdist_metadata(document)
+        metadata = remote.sdist_metadata(document or {})
     if metadata is not None:
         return metadata
 
-    if _has_no_project_file(path):
+    if document is None and not path_state(path / "setup.py").should_read:
         msg = f"{descriptor}: no pyproject.toml or setup.py at {path}"
         raise UnsupportedSdistError(msg)
 

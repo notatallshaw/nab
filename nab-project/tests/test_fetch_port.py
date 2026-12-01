@@ -38,7 +38,7 @@ PROVIDER_SOURCES = (
 A module outside this list can read the handle unseen, so the list is part of
 what the census asserts."""
 
-HOST_SOURCES = (PROJECT_SRC / "_build_remote.py", PROJECT_SRC / "_sources.py")
+HOST_SOURCES = (PROJECT_SRC / "_build" / "remote.py", PROJECT_SRC / "_sources.py")
 """The host-side halves of source materialisation and the remote build.
 
 They hold the port under the name ``port``, so the census walks them for that

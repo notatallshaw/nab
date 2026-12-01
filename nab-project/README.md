@@ -41,3 +41,13 @@ To read Nab's configuration files, also install the matching `nab` distribution.
 
 For the requirements behind the selected versions, pass `include_dependency_requirements=True`. Each
 successful target result then exposes them through `dependency_requirements()`.
+
+## Read source metadata
+
+Use `nab_project.build_backend.extract_static_metadata(path)` to read the dependencies, extras,
+version and Python requirement of a local project. It returns `None` when those fields need a
+backend. To allow a backend run, call `extract_metadata(path, config=inputs)` with the project's
+`ResolveInputs`. The backend runs with its own build requirements in a temporary environment.
+
+See the [source build modules](src/nab_project/_build/README.md) for the hook sequence and the
+modules that implement it.

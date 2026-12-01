@@ -29,6 +29,7 @@ from nab_provider.serialization import SimpleSerialization
 
 from ..inputs import ResolveInputs
 from .errors import BuildBackendError
+from .pyproject import build_system, read_build_pyproject, static_metadata_from_document
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -127,10 +128,6 @@ class BuildInputPreparation:
         return path / "cache"
 
     def _plans(self, source: Path, current: str) -> list[str]:
-        # Both readers also serve the actual backend path, which reports failures.
-        from ..build_backend import extract_static_metadata
-        from .runner import read_build_requirements
-
         cache = OnDiskCache(
             self.directory, self.index.url, serialization=self.index.serialization
         )
@@ -141,10 +138,11 @@ class BuildInputPreparation:
                 continue
 
             try:
-                if extract_static_metadata(path) is not None:
+                data = read_build_pyproject(path)
+                if static_metadata_from_document(data) is not None:
                     continue
 
-                declared = read_build_requirements(path)
+                _, declared, _ = build_system(path, data)
                 if (
                     len(declared) != 1
                     or declared[0] == current

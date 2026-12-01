@@ -37,7 +37,7 @@ from nab_index.local_index import LocalIndexClient, UnreadableLocalIndexError
 from nab_index.multi_index import IndexConfig
 from nab_index.transport import HttpError
 from nab_index.urllib3_async_transport import Urllib3AsyncTransport
-from nab_project import _build_remote
+from nab_project._build import remote as project_remote_build
 from nab_project._resolve.engine import _raise_for_source_python
 from nab_project.fetch import (
     DEFAULT_INDEX_URL,
@@ -3492,7 +3492,7 @@ class TestEffectiveBuildPolicy:
             captured["kwargs"] = kwargs
             return built_meta
 
-        monkeypatch.setattr(_build_remote, "extract_sdist_archive", fake_extract)
+        monkeypatch.setattr(project_remote_build, "extract_sdist_archive", fake_extract)
         monkeypatch.setattr("nab_project.build_backend.extract_metadata", fake_build)
 
         dependencies = provider.get_dependencies("pkg", version)
@@ -3908,7 +3908,7 @@ class TestStaticSdistMetadata:
             provides_extra=[],
         )
         monkeypatch.setattr(
-            _build_remote, "extract_sdist_archive", lambda _data, target: target
+            project_remote_build, "extract_sdist_archive", lambda _data, target: target
         )
         monkeypatch.setattr(
             "nab_project.build_backend.extract_metadata", lambda *_a, **_k: built
@@ -4014,7 +4014,7 @@ class TestStaticSdistMetadata:
             )
 
         monkeypatch.setattr(
-            _build_remote, "extract_sdist_archive", lambda data, target: target
+            project_remote_build, "extract_sdist_archive", lambda data, target: target
         )
         monkeypatch.setattr("nab_project.build_backend.extract_metadata", _naive_build)
 
@@ -4128,14 +4128,16 @@ class TestBuildRemoteFailureModes:
         """A temp directory nab cannot create raises ``UnsupportedSdistError``."""
         coordinator = make_coordinator(sdist_archive=b"data")
 
-        real = _build_remote.tempfile.TemporaryDirectory
+        real = project_remote_build.tempfile.TemporaryDirectory
 
         def _no_space(*args: Any, **kwargs: Any) -> object:
             if kwargs.get("prefix") == "nab-build-remote-":
                 raise OSError(28, "No space left on device")
             return real(*args, **kwargs)
 
-        monkeypatch.setattr(_build_remote.tempfile, "TemporaryDirectory", _no_space)
+        monkeypatch.setattr(
+            project_remote_build.tempfile, "TemporaryDirectory", _no_space
+        )
 
         with pytest.raises(
             UnsupportedSdistError,
@@ -4151,7 +4153,7 @@ class TestBuildRemoteFailureModes:
         coordinator = make_coordinator(sdist_archive=b"data")
 
         monkeypatch.setattr(
-            _build_remote, "extract_sdist_archive", lambda _d, target: target
+            project_remote_build, "extract_sdist_archive", lambda _d, target: target
         )
 
         def _boom(*_a: object, **_k: object) -> None:
@@ -4194,13 +4196,13 @@ class TestBuildRemoteFailureModes:
         )
         coordinator = make_coordinator(sdist_archive=b"data")
         monkeypatch.setattr(
-            _build_remote, "extract_sdist_archive", lambda _d, target: target
+            project_remote_build, "extract_sdist_archive", lambda _d, target: target
         )
         monkeypatch.setattr(
             "nab_project.build_backend.extract_metadata", lambda *_a, **_k: built
         )
         monkeypatch.setattr(
-            _build_remote.tempfile,
+            project_remote_build.tempfile,
             "TemporaryDirectory",
             _CleanupErrorTemporaryDirectory,
         )

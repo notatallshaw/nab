@@ -24,17 +24,15 @@ from __future__ import annotations
 __lazy_modules__ = (
     "email",
     "nab_index.local_index",
-    "nab_project",
     "nab_project._build.env",
     "nab_project._build.errors",
+    "nab_project._build.pyproject",
     "nab_project.paths",
     "nab_provider.errors",
     "nab_provider.metadata",
     "nab_provider.pep508",
-    "nab_provider.requirements_file",
     "nab_resolver.diagnostics",
     "nab_resolver.errors",
-    "os",
     "packaging.specifiers",
     "packaging.utils",
     "packaging.version",
@@ -42,12 +40,10 @@ __lazy_modules__ = (
     "pyproject_hooks",
     "subprocess",
     "tempfile",
-    "tomli",
     "zipfile",
 )
 
 import logging
-import os
 import subprocess
 import tempfile
 import zipfile
@@ -58,7 +54,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pyproject_hooks
-import tomli
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
@@ -71,17 +66,13 @@ from nab_provider.metadata import (
     validate_specifier_versions,
 )
 from nab_provider.pep508 import parse_requirement
-from nab_provider.requirements_file import (
-    InvalidProjectRequirementError,
-    require_string_list,
-)
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion, error_message
 from nab_resolver.errors import ResolutionError
 
-from .. import toml_io
-from ..paths import PathState, path_state
+from ..paths import path_state
 from .env import BuildChain, BuildEnvError, NabBuildEnv
 from .errors import BuildBackendError
+from .pyproject import build_system, read_build_pyproject
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Mapping, Sequence
@@ -99,10 +90,6 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
-
-
-_DEFAULT_BACKEND = "setuptools.build_meta:__legacy__"
-_DEFAULT_REQUIRES = ("setuptools >= 40.8.0",)
 
 
 def run_build_backend(
@@ -134,7 +121,7 @@ def run_build_backend(
     ``chain`` names the builds this one is nested inside; see
     :data:`~nab_project._build.env.BuildChain`.
     """
-    data = _read_pyproject(source_dir)
+    data = read_build_pyproject(source_dir)
 
     with (
         _prepared_project(
@@ -177,7 +164,7 @@ def build_wheel_for_install(
     Raises :class:`BuildBackendError` on any failure, like
     :func:`run_build_backend`.
     """
-    data = _read_pyproject(source_dir)
+    data = read_build_pyproject(source_dir)
 
     with _prepared_project(
         source_dir,
@@ -213,7 +200,7 @@ def _metadata_output_dir(backend: str) -> tempfile.TemporaryDirectory[str]:
 @contextmanager
 def _prepared_project(
     source_dir: Path,
-    data: dict[str, Any],
+    data: Mapping[str, object],
     *,
     config: ResolveInputs,
     offline: bool,
@@ -232,8 +219,7 @@ def _prepared_project(
             )
         )
 
-    backend, requires, backend_path = _read_build_system(data)
-    _validate_backend_path(source_dir, backend_path)
+    backend, requires, backend_path = build_system(source_dir, data)
 
     try:
         with NabBuildEnv(
@@ -307,13 +293,6 @@ def _run_hook(
     )
 
 
-def read_build_requirements(source_dir: Path) -> tuple[str, ...]:
-    """Read the requirements of the declared backend without invoking it."""
-    _backend, requires, backend_path = _read_build_system(_read_pyproject(source_dir))
-    _validate_backend_path(source_dir, backend_path)
-    return requires
-
-
 def _install_extra_requires(
     project: pyproject_hooks.BuildBackendHookCaller,
     env: NabBuildEnv,
@@ -367,122 +346,7 @@ def _validate_extra_requires(extra: list[Any], *, backend: str) -> None:
             raise BuildBackendError(msg) from exc
 
 
-def _read_pyproject(source_dir: Path) -> dict[str, Any]:
-    """Return the parsed ``pyproject.toml``, or ``{}`` for a legacy setup.py tree."""
-    pyproject = source_dir / "pyproject.toml"
-    state = path_state(pyproject)
-
-    if state.should_read:
-        try:
-            return toml_io.loads(pyproject.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, tomli.TOMLDecodeError) as exc:
-            msg = f"could not read pyproject.toml at {source_dir}: {exc}"
-            raise BuildBackendError(msg) from exc
-    if state is not PathState.ABSENT:
-        # The file is there, so the tree is not the legacy setup.py case.
-        msg = f"{pyproject} exists but is not a regular file"
-        raise BuildBackendError(msg)
-    if path_state(source_dir / "setup.py").should_read:
-        # PEP 517 fallback for legacy setup.py projects: treat the
-        # missing ``[build-system]`` as the documented default
-        # (setuptools.build_meta:__legacy__).
-        return {}
-
-    msg = f"no pyproject.toml or setup.py at {source_dir}"
-    raise BuildBackendError(msg)
-
-
-def _read_build_system(
-    data: dict[str, Any],
-) -> tuple[str, tuple[str, ...], tuple[str, ...] | None]:
-    """Return ``(backend, requires, backend_path)`` per PEP 517 / 518.
-
-    A missing ``[build-system]`` takes the PEP 517 defaults; a
-    ``build-system`` that is not a table is malformed, not absent.
-    Inside the table a default stands in only for a key the file omits,
-    never for one it declares with the wrong shape.
-    """
-    if "build-system" not in data:
-        return _DEFAULT_BACKEND, _DEFAULT_REQUIRES, None
-
-    table = data["build-system"]
-    if not isinstance(table, dict):
-        msg = (
-            "[build-system] in pyproject.toml must be a table,"
-            f" not {type(table).__name__}"
-        )
-        raise BuildBackendError(msg)
-
-    if "requires" not in table:
-        msg = (
-            "[build-system].requires is required by PEP 518 and"
-            " pyproject.toml does not declare it"
-        )
-        raise BuildBackendError(msg)
-
-    requires = _read_string_array(table["requires"], "requires")
-
-    backend = table.get("build-backend", _DEFAULT_BACKEND)
-    if not isinstance(backend, str):
-        msg = (
-            "[build-system].build-backend in pyproject.toml must be a string,"
-            f" not {type(backend).__name__}"
-        )
-        raise BuildBackendError(msg)
-
-    unknown = table.keys() - {"build-backend", "backend-path", "requires"}
-    if unknown:
-        msg = (
-            f"build backend {backend!r} has unknown build-system keys: "
-            f"{sorted(unknown)}"
-        )
-        raise BuildBackendError(msg)
-
-    backend_path = (
-        _read_string_array(table["backend-path"], "backend-path")
-        if "backend-path" in table
-        else None
-    )
-
-    return backend, requires, backend_path
-
-
-def _read_string_array(value: object, key: str) -> tuple[str, ...]:
-    """Return ``[build-system].<key>``, or raise if it is not an array of strings."""
-    try:
-        return tuple(require_string_list(value, f"[build-system].{key}"))
-    except InvalidProjectRequirementError as exc:
-        raise BuildBackendError(str(exc)) from exc
-
-
-def _validate_backend_path(
-    source_dir: Path, backend_path: tuple[str, ...] | None
-) -> None:
-    """Reject absolute ``backend-path`` entries and paths outside the source tree."""
-    root = os.path.abspath(source_dir)
-    norm_root = os.path.normcase(root)
-
-    for entry in backend_path or ():
-        if os.path.isabs(entry):
-            msg = (
-                f"backend-path entry {entry!r} in pyproject.toml must be"
-                " relative to the project root"
-            )
-            raise BuildBackendError(msg)
-
-        resolved = os.path.normcase(os.path.normpath(os.path.join(root, entry)))
-        if not Path(resolved).is_relative_to(norm_root):
-            msg = (
-                f"backend-path entry {entry!r} in pyproject.toml is outside"
-                " the source tree"
-            )
-            raise BuildBackendError(msg)
-        if not Path(resolved).is_dir():
-            msg = f"backend-path entry {entry!r} is not a directory"
-            raise BuildBackendError(msg)
-
-
-def _should_skip_prepare(backend: str, data: dict[str, Any]) -> bool:
+def _should_skip_prepare(backend: str, data: Mapping[str, object]) -> bool:
     """Skip ``prepare_metadata_for_build_wheel`` when it would lie.
 
     uv documents one specific quirk: hatchling's prepare-metadata
