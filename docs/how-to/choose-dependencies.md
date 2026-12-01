@@ -88,6 +88,10 @@ An extra can include another extra from the same project. Here `--extras all` al
 through `example[cli]`. Use the project's declared name for this self-reference; markers on it are
 evaluated per target too.
 
+A dependency group can also include an extra from the same project. Add `"example[cli]"` to the
+group to resolve the `cli` extra from this checkout. A version constraint or direct URL keeps a
+requirement as an explicit dependency on that distribution.
+
 ### Conflicts and installation
 
 Selected sets normally resolve together, so their requirements must be compatible. Declare

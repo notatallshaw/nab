@@ -56,6 +56,7 @@ from nab_project.resolve import (
     _ProjectTables,
     build_lock_input,
     inputs_for_build_requirements,
+    plan_project_inputs,
     resolve_for_targets,
     resolve_with_coordinator,
 )
@@ -663,6 +664,44 @@ class TestSpecificModeConflictValidation:
                 python_version="3.12.0",
                 inputs=ResolveInputs(conflicts=(_groups_conflict("b22", "b23"),)),
             )
+
+    @pytest.mark.parametrize("partitioned", [False, True])
+    def test_group_self_references_check_conflicts_at_patch_boundaries(
+        self, tmp_path: Path, partitioned: bool
+    ) -> None:
+        path = tmp_path / "pyproject.toml"
+        gpu = "x[gpu]; python_full_version != '3.12.1'" if partitioned else "x[gpu]"
+        path.write_text(
+            '[project]\nname = "x"\nversion = "0"\n'
+            '[project.optional-dependencies]\ncpu = ["cpu-tools"]\ngpu = ["gpu-tools"]\n'
+            "[dependency-groups]\n"
+            f'test = ["x[cpu]; python_full_version == \'3.12.1\'", "{gpu}"]\n',
+            encoding="utf-8",
+        )
+        targets = [
+            ResolveTarget.for_declared(
+                python_version="3.12", spec=PlatformSpec("linux_x86_64")
+            )
+        ]
+        inputs = ResolveInputs(
+            conflicts=(
+                _extras_conflict("cpu", "gpu", policy=ConflictPolicy.EXACTLY_ONE),
+            )
+        )
+
+        if not partitioned:
+            with pytest.raises(
+                ConflictSelectionError, match="cannot be selected together"
+            ):
+                plan_project_inputs(path, inputs, targets, groups=("test",))
+            return
+
+        (fork,), _ = plan_project_inputs(path, inputs, targets, groups=("test",))
+
+        assert {requirement.name for requirement in fork.requirements} == {
+            "cpu-tools",
+            "gpu-tools",
+        }
 
     @pytest.mark.usefixtures("conflict_fetch_port")
     def test_umbrella_extra_reaching_one_member_resolves(self, tmp_path: Path) -> None:

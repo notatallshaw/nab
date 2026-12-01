@@ -15,13 +15,17 @@ from __future__ import annotations
 __lazy_modules__ = (
     "nab_project",
     "nab_provider.requirements_file",
+    "packaging.utils",
 )
 
 from typing import TYPE_CHECKING
 
+from packaging.utils import canonicalize_name
+
 from nab_provider.requirements_file import (
     InvalidProjectRequirementError,
     InvalidProjectTableError,
+    expand_project_requirements,
     parse_requirements,
     require_string_list,
 )
@@ -29,7 +33,7 @@ from nab_provider.requirements_file import (
 from . import toml_io
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
     from packaging.requirements import Requirement
@@ -38,6 +42,8 @@ __all__ = [
     "MissingProjectTableError",
     "build_system_requires",
     "dependency_groups",
+    "expand_group_extras",
+    "is_group_extra_reference",
     "project_dependencies",
     "project_dynamic_fields",
     "project_name",
@@ -184,6 +190,34 @@ def dependency_groups(document: Mapping[str, object]) -> Mapping[str, object]:
         msg = f"[dependency-groups] must be a table, got {type(raw).__name__}"
         raise InvalidProjectTableError(msg)
     return raw
+
+
+def is_group_extra_reference(requirement: Requirement, name: str | None) -> bool:
+    """Identify an unqualified dependency on the current project's extras."""
+    return (
+        name is not None
+        and bool(requirement.extras)
+        and not requirement.specifier
+        and requirement.url is None
+        and canonicalize_name(requirement.name) == canonicalize_name(name)
+    )
+
+
+def expand_group_extras(
+    requirements: Sequence[Requirement],
+    name: str | None,
+    optional: Mapping[str, object] | None,
+) -> list[Requirement]:
+    """Resolve unqualified references to the current project's extras locally."""
+    expanded = []
+    for requirement in requirements:
+        if name is not None and is_group_extra_reference(requirement, name):
+            expanded.extend(
+                expand_project_requirements([requirement], {name: optional})
+            )
+        else:
+            expanded.append(requirement)
+    return expanded
 
 
 def read_pyproject_dependencies(path: Path) -> list[Requirement]:

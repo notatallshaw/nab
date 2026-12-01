@@ -921,6 +921,41 @@ def test_native_default_project_path_checks_the_same_lock(
     assert path.read_bytes() == previous
 
 
+@pytest.mark.parametrize("format_name", ["pdm", "poetry", "uv", "pylock"])
+def test_lock_group_uses_extras_from_the_project(
+    registry: Registry, format_name: str
+) -> None:
+    registry.declarations["example"] = {"1": ()}
+    registry.project.write_text(
+        '[project]\nname="example"\nversion="2"\n'
+        '[project.optional-dependencies]\nchecks=["b"]\n'
+        '[dependency-groups]\ntest=["example[checks]"]\n',
+        encoding="utf-8",
+    )
+    filename = "pylock.toml" if format_name == "pylock" else f"{format_name}.lock"
+    output = registry.project.with_name(filename)
+    args = ("--format", format_name, "--groups", "test", "--output", str(output))
+
+    assert command(registry, *args) == 0
+    assert command(registry, *args, "--locked") == 0
+
+    lock = toml_io.load_path(output)
+    rows = lock["packages" if format_name == "pylock" else "package"]
+    if format_name == "uv":
+        dependency, root = rows
+        assert dependency["name"] == "b"
+        assert root["dev-dependencies"]["test"] == [{"name": "b"}]
+    else:
+        (row,) = rows
+        assert row["name"] == "b"
+        if format_name != "pylock":
+            assert row["groups"] == ["test"]
+
+    document = registry.project.read_text().replace('checks=["b"]', 'checks=["a"]')
+    registry.project.write_text(document, encoding="utf-8")
+    assert command(registry, *args, "--locked") == 1
+
+
 @pytest.mark.parametrize("first", ["uv", "pylock"])
 def test_two_formats_share_one_resolve_and_keep_separate_provenance(
     named: Registry, first: str
