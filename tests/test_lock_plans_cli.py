@@ -1002,3 +1002,169 @@ def test_same_selection_respects_each_outputs_upload_cutoff(named: Registry) -> 
     assert toml_io.load_path(first)["packages"][0]["version"] == "1"
     packages = toml_io.load_path(second)["package"]
     assert next(row["version"] for row in packages if row["name"] == "b") == "2"
+
+
+@pytest.mark.parametrize(
+    ("format_name", "legacy", "groups", "warning"),
+    [
+        ("uv", "", "", False),
+        ("uv", "[tool.uv]\ndev-dependencies=[]\n", "", False),
+        ("uv", '[tool.uv]\ndev-dependencies=["pytest"]\n', "", True),
+        ("uv", '[tool.uv]\ndev-dependencies=["pytest"]\n', 'dev=["ruff"]\n', True),
+        (
+            "uv",
+            '[tool.uv]\ndev-dependencies=["b", "A >= 1"]\n',
+            'DEV=[{include-group="tools"}, "extra"]\ntools=["a>=1", "b"]\n',
+            False,
+        ),
+        ("pdm", '[tool.pdm.dev-dependencies]\ndev=["pytest"]\n', "", True),
+        (
+            "pdm",
+            '[tool.pdm.dev-dependencies]\nDev_Tools=["pytest>=7"]\nempty=[]\n',
+            'dev-tools=["pytest>=7"]\n',
+            False,
+        ),
+        (
+            "pdm",
+            '[tool.pdm.dev-dependencies]\ndev=["pytest>=7"]\n',
+            'dev=["pytest>=8"]\n',
+            True,
+        ),
+        (
+            "pdm",
+            '[tool.pdm.dev-dependencies]\ndev=["-e file:///example"]\n',
+            'dev=["pytest"]\n',
+            True,
+        ),
+        (
+            "pdm",
+            '[tool.pdm.dev-dependencies]\ndev=[{include-group="tools"}]\n',
+            'dev=["pytest"]\ntools=["pytest"]\n',
+            False,
+        ),
+        (
+            "poetry",
+            '[tool.poetry.dev-dependencies]\npytest="*"\n',
+            'dev=["pytest"]\n',
+            False,
+        ),
+        (
+            "poetry",
+            '[tool.poetry.dev-dependencies]\npytest="^7.1"\n',
+            'dev=["pytest<8,>=7.1"]\n',
+            False,
+        ),
+        (
+            "poetry",
+            '[tool.poetry.dev-dependencies]\ntools="^0.0.2"\n',
+            'dev=["tools>=0.0.2,<0.0.3"]\n',
+            False,
+        ),
+        (
+            "poetry",
+            '[tool.poetry.dev-dependencies]\ntools="~1!2.3"\n',
+            'dev=["tools>=1!2.3,<1!2.4"]\n',
+            False,
+        ),
+        (
+            "poetry",
+            '[tool.poetry.dev-dependencies]\ntools="~=2.1"\n',
+            'dev=["tools~=2.1"]\n',
+            False,
+        ),
+        (
+            "poetry",
+            (
+                "[tool.poetry.dev-dependencies]\n"
+                'tool={version="1.2",extras=["cli"],markers="sys_platform == \'win32\'"}\n'
+            ),
+            "dev=[\"tool[cli]==1.2; sys_platform == 'win32'\"]\n",
+            False,
+        ),
+        (
+            "poetry",
+            '[tool.poetry.dev-dependencies]\ntool={path="../tool"}\n',
+            'dev=["tool"]\n',
+            True,
+        ),
+        (
+            "poetry",
+            '[tool.poetry]\ndev-dependencies=["pytest"]\n',
+            'dev=["pytest"]\n',
+            True,
+        ),
+        ("uv", '[tool.pdm.dev-dependencies]\ndev=["pytest"]\n', "", False),
+        ("pdm", '[tool.uv]\ndev-dependencies=["pytest"]\n', "", False),
+        ("pylock", '[tool.uv]\ndev-dependencies=["pytest"]\n', "", False),
+    ],
+)
+def test_native_lock_warns_about_unmatched_legacy_groups(
+    registry: Registry,
+    capsys: pytest.CaptureFixture[str],
+    format_name: str,
+    legacy: str,
+    groups: str,
+    warning: bool,
+) -> None:
+    with registry.project.open("a", encoding="utf-8") as stream:
+        if groups:
+            stream.write("[dependency-groups]\n" + groups)
+        stream.write(legacy)
+    original = registry.project.read_bytes()
+
+    assert command(registry, "--format", format_name, "--output", "-") == 0
+
+    captured = capsys.readouterr()
+    if warning:
+        assert f"warning: tool.{format_name}.dev-dependencies" in captured.err
+        assert "move the requirements to [dependency-groups].dev" in captured.err
+        assert "--groups dev" in captured.err
+    else:
+        assert ".dev-dependencies has requirements without a match" not in captured.err
+    assert "requirements without a match" not in captured.out
+    assert registry.project.read_bytes() == original
+
+
+def test_legacy_group_warning_follows_effective_plan_formats(
+    named: Registry, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with named.project.open("a", encoding="utf-8") as stream:
+        stream.write(
+            'format="pdm"\n[tool.nab.plans.pdm]\nformat="pdm"\n'
+            '[tool.pdm.dev-dependencies]\nDev_Tools=["pytest"]\n'
+            '[tool.poetry.dev-dependencies]\npytest="*"\n'
+        )
+
+    assert command(named, "--all-plans") == 0
+
+    output = capsys.readouterr().err
+    assert output.count("warning: tool.pdm.dev-dependencies") == 1
+    assert "[dependency-groups].dev-tools" in output
+    assert "warning: tool.poetry.dev-dependencies" not in output
+
+    assert command(named, "--plan", "pdm", "--format", "poetry") == 0
+
+    output = capsys.readouterr().err
+    assert "warning: tool.poetry.dev-dependencies" in output
+    assert "warning: tool.pdm.dev-dependencies" not in output
+
+
+def test_native_lock_without_tool_tables(
+    registry: Registry, capsys: pytest.CaptureFixture[str]
+) -> None:
+    registry.project.write_text('[project]\nname="app"\nversion="1"\n')
+
+    assert command(registry, "--format", "uv", "--output", "-") == 0
+
+    assert "dev-dependencies" not in capsys.readouterr().err
+
+
+def test_advisory_project_read_failure_does_not_abort_a_lock(
+    registry: Registry,
+) -> None:
+    document = toml_io.load_path(registry.project)
+
+    with patch(
+        "nab._lock.read_input_document", side_effect=[OSError("unreadable"), document]
+    ):
+        assert command(registry, "--format", "pdm", "--output", "-") == 0

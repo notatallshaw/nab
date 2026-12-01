@@ -17,6 +17,7 @@ __lazy_modules__ = (
     "datetime",
     "errno",
     "nab._cli.parse",
+    "nab._legacy_groups",
     "nab._resolve",
     "nab._run",
     "nab._version",
@@ -126,6 +127,7 @@ from nab_provider.value import Record, replace
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from ._cli.parse import is_option, option_tokens
+from ._legacy_groups import legacy_group_warnings
 from ._registry_lock import RegistryLockReplay
 from ._resolve import (
     _check_targets_or_exit,
@@ -379,6 +381,9 @@ def lock(  # noqa: PLR0913 - one keyword per flag is the public surface
         raise SystemExit(1)
 
     plans = _selected_plans(path, ladder, selected_plan, all_plans=all_plans)
+    if input_format is InputFormat.PROJECT:
+        _warn_legacy_groups(path, plans, ladder["format"])
+
     actions = _LockActions(python, upgrade, locked, reproduce, upgrade_package)
     with contextlib.ExitStack() as stack:
         batch = None
@@ -404,6 +409,28 @@ def lock(  # noqa: PLR0913 - one keyword per flag is the public surface
                 initial_ladder=ladder,
                 batch=batch,
             )
+
+
+def _warn_legacy_groups(
+    path: Path, plans: tuple[LockPlan, ...], format_setting: EffectiveValue
+) -> None:
+    """Warn once per effective native format, including in a mixed batch."""
+    formats = (
+        {plan.effective_format(format_setting) for plan in plans}
+        if plans
+        else {str(format_setting.value)}
+    )
+    if not (native := formats & _NATIVE_FORMATS):
+        return
+
+    try:
+        document = read_input_document(path)
+    except (OSError, UnicodeError, tomli.TOMLDecodeError):
+        # Leave any project read failure to the regular input path.
+        return
+
+    for warning in legacy_group_warnings(document, sorted(native)):
+        printer().warning(warning)
 
 
 def _selected_plans(
