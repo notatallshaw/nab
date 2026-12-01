@@ -8,8 +8,10 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
+from packaging.markers import Marker
+
 from nab_index.file_urls import is_file_url, parse_file_url
-from nab_markersets.markersets import MarkerSet
+from nab_markersets.markersets import MarkerSet, intersect_markers, union_markers
 from nab_provider.marker_holds import intractable_as_error
 from nab_provider.requirements_file import expand_extra_requirements
 from nab_provider.value import replace
@@ -18,7 +20,7 @@ from ..paths import relative_lock_path
 from ..pyproject_files import project_name, project_optional_dependencies
 from .native import distribution_files, file_digest, install_contexts
 from .native_saved import write_native_document
-from .pylock import LockValidationError, project_packages
+from .pylock import LockValidationError, finalize_marker, project_packages
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -162,35 +164,34 @@ def _selection(
     package: ProjectedPackage,
     groups: tuple[str, ...],
     extras: tuple[str, ...],
-    coverage: MarkerSet,
+    coverage: Marker | None,
 ) -> dict[str, Any]:
     """Translate the package's reachability into one marker per Poetry group."""
-    markers: dict[str, MarkerSet] = {}
+    markers: dict[str, list[Marker | None]] = {}
     optional = True
     for kind, name, condition in install_contexts(
         package.marker, base=groups[0], groups=groups, extras=extras
     ):
-        region = (
-            coverage & MarkerSet.from_marker(condition)
-            if condition is not None
-            else coverage
-        )
+        marker = Marker(condition) if condition is not None else None
         # Poetry represents project extras as markers within its main group.
         if kind == "extra":
             group = "main"
-            region &= MarkerSet.from_marker(f'extra == "{name}"')
+            marker = intersect_markers(marker, f'extra == "{name}"')
         else:
             optional = False
             group = name
 
-        markers[group] = markers[group] | region if group in markers else region
+        markers.setdefault(group, []).append(marker)
+
+    conditions = {}
+    for group, alternatives in markers.items():
+        marker = union_markers(alternatives)
+        if coverage is not None:
+            marker = intersect_markers(marker, coverage)
+        if marker is not None:
+            conditions[group] = str(marker)
 
     result: dict[str, Any] = {"optional": optional, "groups": sorted(markers)}
-    conditions = {
-        group: text
-        for group, region in markers.items()
-        if (text := region.to_marker_string()) is not None
-    }
     if conditions:
         result["markers"] = conditions
     return result
@@ -216,15 +217,16 @@ def write_poetry_lock(
 
     directory = output_path.parent if output_path else project_dir
     packages = project_packages(replace(lock_input, base_group=base), directory)
+
+    # Poetry has no lock-wide environment filter. Compact coverage once, then
+    # conjoin it with each group's marker without analyzing the combined formula.
+    coverage = (
+        finalize_marker(union_markers(lock_input.environments), MarkerSet.full())
+        if lock_input.environments
+        else None
+    )
     rows = []
     with intractable_as_error():
-        # Poetry has package markers but no lock-wide supported environment list.
-        coverage = MarkerSet.full()
-        if lock_input.environments:
-            coverage = MarkerSet.empty()
-            for marker in lock_input.environments:
-                coverage |= MarkerSet.from_marker(marker)
-
         for package in packages:
             row = {
                 "name": package.name,

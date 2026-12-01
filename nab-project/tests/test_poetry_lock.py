@@ -22,7 +22,7 @@ from nab_project.lockfile import (
 )
 from nab_project.native_lock import write_poetry_lock
 from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.target import ResolveTarget, environment_declaration
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -227,18 +227,31 @@ def test_freshness_matches_poetry(project: dict, expected: str, tmp_path: Path) 
 
 
 def test_poetry_package_markers_respect_the_resolved_targets(tmp_path: Path) -> None:
-    target = ResolveTarget.for_declared(
-        python_version="3.12", spec=PlatformSpec("windows_amd64")
-    )
-    other = ResolveTarget.for_declared(
-        python_version="3.12", spec=PlatformSpec("linux_x86_64")
-    )
     pin = LocalPin("demo", "1", str(tmp_path / "demo"))
+    targets = [
+        ResolveTarget.for_declared(python_version=python, spec=PlatformSpec(platform))
+        for python in ("3.12", "3.13", "3.14", "3.15")
+        for platform in ("linux_x86_64", "windows_amd64", "macos_arm64")
+    ]
+    consulted = [
+        Marker('implementation_name == "cpython"'),
+        Marker('os_name == "posix"'),
+        Marker('platform_python_implementation == "CPython"'),
+    ]
     lock = LockInput(
-        targets={target.label: TargetLock(target, {"demo": pin})},
-        environments=[Marker(target.environment_marker_string)],
+        targets={target.label: TargetLock(target, {"demo": pin}) for target in targets},
+        environments=[
+            Marker(environment_declaration(target, consulted)) for target in targets
+        ],
     )
+
     (row,) = tomli.loads(write_poetry_lock(lock, {}, project_dir=tmp_path))["package"]
     marker = Marker(row["markers"]["main"])
-    assert marker.evaluate(target.marker_env)
-    assert not marker.evaluate(other.marker_env)
+
+    for target in targets:
+        assert marker.evaluate(target.marker_env)
+    for python, platform in (("3.11", "linux_x86_64"), ("3.13", "linux_aarch64")):
+        excluded = ResolveTarget.for_declared(
+            python_version=python, spec=PlatformSpec(platform)
+        )
+        assert not marker.evaluate(excluded.marker_env)
