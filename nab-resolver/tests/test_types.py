@@ -282,15 +282,11 @@ class TestRootRequirement:
         assert pickle.loads(pickle.dumps(requirement)) == requirement  # noqa: S301
 
     def test_subscripted_construction_keeps_working(self) -> None:
-        """``resolver._as_root_requirements`` builds these subscripted.
+        """A typed constructor preserves all root requirement fields."""
+        constraint = Range.at_least(2)
+        requirement = RootRequirement[str, int]("foo", constraint, "project")
 
-        Subscripted construction tries to set ``__orig_class__``, which
-        ``__setattr__`` refuses.
-        """
-        requirement = RootRequirement[str, int]("foo", Range.at_least(2))
-
-        assert requirement.package == "foo"
-        assert not hasattr(requirement, "__orig_class__")
+        assert requirement == RootRequirement("foo", constraint, "project")
 
     def test_pattern_matching_reads_the_three_fields_positionally(self) -> None:
         match RootRequirement("foo", Range.at_least(2), "origin"):
