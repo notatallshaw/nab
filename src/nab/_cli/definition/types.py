@@ -1,7 +1,4 @@
-"""Read a row's value shape and label from its type argument.
-
-Generic metadata appears after construction, so the builder reads it.
-"""
+"""Read a row's value shape and label from its type argument."""
 
 from __future__ import annotations
 
@@ -17,8 +14,6 @@ from typing import TYPE_CHECKING, Literal, NewType, Union, get_args, get_origin
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
-
-    from .rows import Row
 
 # The four scalars a token converts to, each with the vtype the parser reads
 # it under and the word ``nab config explain`` prints for it.
@@ -48,12 +43,6 @@ class Shape:
         self.choices = choices
         self.label = label
         self.nullable = nullable
-
-
-def type_argument(row: Row) -> object:
-    """Return a row's type parameter, or ``None`` on a row with no value."""
-    alias = getattr(row, "__orig_class__", None)
-    return None if alias is None else get_args(alias)[0]
 
 
 def shape(annotation: object, where: str = "") -> Shape:

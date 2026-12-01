@@ -6,7 +6,8 @@ objects on each table class.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Generic, TypeVar
+from types import GenericAlias
+from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
 
 from ..._compat import override
 
@@ -66,9 +67,9 @@ class Row:
     kind = ""
 
     __slots__ = (
-        "__orig_class__",
         "action",
         "alias",
+        "argument_type",
         "default",
         "deprecated",
         "docs",
@@ -109,6 +110,7 @@ class Row:
         """Record one row; the table names it and fills its defaults."""
         self.action = action
         self.alias = alias
+        self.argument_type: object = None
         self.environ = environ
         self.help = help
         self.docs = docs
@@ -136,6 +138,31 @@ class Row:
     def __repr__(self) -> str:
         """Name the row, so a refusal says which one broke."""
         return f"{type(self).__name__}({self.name!r})"
+
+
+class _RowAlias(GenericAlias):
+    """Runtime alias for a subscripted CLI row class."""
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Row:
+        """Construct a row with its declared argument type."""
+        # _TypedRow supplies its own class as the origin.
+        row_type = cast("type[Row]", self.__origin__)
+        row = row_type(*args, **kwargs)
+        (row.argument_type,) = self.__args__
+        return row
+
+
+class _TypedRow(Row, Generic[_ArgumentValue]):
+    """A row whose argument type is used by the checker and the CLI builder."""
+
+    __slots__ = ()
+
+    # The checker uses Generic to type the constructor and descriptor.
+    if not TYPE_CHECKING:
+
+        def __class_getitem__(cls, item: object) -> _RowAlias:
+            """Bind the argument type while keeping the row constructor."""
+            return _RowAlias(cls, item)
 
 
 class Count(Row):
@@ -251,7 +278,7 @@ class Toggle(Tri):
     __slots__ = ()
 
 
-class Value(Row, Generic[_ArgumentValue]):
+class Value(_TypedRow[_ArgumentValue]):
     """An option that reads one token, of the type parameter's type."""
 
     kind = "value"
@@ -296,7 +323,7 @@ class Value(Row, Generic[_ArgumentValue]):
         )
 
 
-class Many(Row, Generic[_ArgumentValue]):
+class Many(_TypedRow[_ArgumentValue]):
     """A repeatable option: one occurrence contributes one value.
 
     The name is plural and the flag is its singular, so ``constraints``
@@ -330,7 +357,7 @@ class Many(Row, Generic[_ArgumentValue]):
         )
 
 
-class Star(Row, Generic[_ArgumentValue]):
+class Star(_TypedRow[_ArgumentValue]):
     """An option that takes every token up to the next flag."""
 
     kind = "star"
@@ -397,7 +424,7 @@ class Pairs(Star[_ArgumentValue]):
     __slots__ = ()
 
 
-class Operand(Row, Generic[_ArgumentValue]):
+class Operand(_TypedRow[_ArgumentValue]):
     """A positional word.  It has no flag, so it takes no short name."""
 
     kind = "positional"
@@ -421,7 +448,7 @@ class Operand(Row, Generic[_ArgumentValue]):
         super().__init__(help=help, default=default, docs=docs, on=on)
 
 
-class Verb(Row, Generic[_ArgumentValue]):
+class Verb(_TypedRow[_ArgumentValue]):
     """A required positional word out of a fixed set."""
 
     kind = "verb"
