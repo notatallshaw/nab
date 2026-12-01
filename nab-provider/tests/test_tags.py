@@ -21,7 +21,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 from packaging.tags import Tag
 
-from nab_markersets._compat import get_int_max_str_digits
 from nab_provider.records import WheelFile
 from nab_provider.tags import (
     _PLATFORM_ARCH,
@@ -38,6 +37,7 @@ from nab_provider.tags import (
     wheel_tag_set,
 )
 from nab_provider.target import PLATFORM_MARKERS
+from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"

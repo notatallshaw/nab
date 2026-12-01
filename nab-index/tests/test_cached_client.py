@@ -60,11 +60,11 @@ from nab_index.lazy_wheel import (
 from nab_index.parsed_listing import encode as encode_parsed
 from nab_index.prepared_listing import PreparedListing, PreparedListingCache
 from nab_index.transport import AsyncHttpTransport, HttpError
-from nab_markersets._compat import get_int_max_str_digits
 from nab_provider.metadata import parse_metadata
 from nab_provider.serialization import SimpleSerialization
 from nab_provider.store import sdist_artifact_key
 from nab_provider.value import replace
+from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"

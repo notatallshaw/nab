@@ -19,8 +19,8 @@ from nab_index.client import (
     zip_sdist_version,
     zip_sdist_versions,
 )
-from nab_markersets._compat import get_int_max_str_digits
 from nab_provider.yanking import YankedListing
+from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"

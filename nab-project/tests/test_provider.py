@@ -40,7 +40,6 @@ from nab_index.local_index import LocalIndexClient, UnreadableLocalIndexError
 from nab_index.multi_index import IndexConfig
 from nab_index.transport import HttpError
 from nab_index.urllib3_async_transport import Urllib3AsyncTransport
-from nab_markersets._compat import get_int_max_str_digits
 from nab_project import _build_remote
 from nab_project._resolve.engine import _raise_for_source_python
 from nab_project.fetch import (
@@ -87,6 +86,7 @@ from nab_resolver.resolver import Resolver
 from nab_resolver.types import (
     RangeProtocol,
 )
+from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator
 
 requires_int_limit = pytest.mark.skipif(

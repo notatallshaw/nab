@@ -16,10 +16,10 @@ from typing import Any, ClassVar
 
 import pytest
 
-from nab_markersets._compat import get_int_max_str_digits
 from nab_provider.environment import marker_environment
 from nab_provider.policy import MetadataPolicy
 from nab_provider.value import replace
+from nab_test_support import get_int_max_str_digits
 
 from .lock_artifacts import make_sdist_artifact, make_wheel_artifact
 

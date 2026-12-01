@@ -36,7 +36,7 @@ from nab._cli.dispatch import dispatch
 from nab._cli.parse import Parsed, UsageError, build, parse
 from nab._cli.render import page, terminal_width, wrap
 from nab.cli import run
-from nab_markersets._compat import get_int_max_str_digits
+from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"

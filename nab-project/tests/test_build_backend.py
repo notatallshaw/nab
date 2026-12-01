@@ -20,7 +20,6 @@ from packaging.requirements import InvalidRequirement
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from nab_markersets._compat import get_int_max_str_digits
 from nab_project.build_backend import (
     BuildBackendError,
     extract_metadata,
@@ -32,6 +31,7 @@ from nab_provider._provider.metadata_resolver import (
 )
 from nab_provider.metadata import parse_metadata
 from nab_provider.requirements_file import InvalidProjectRequirementError
+from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"

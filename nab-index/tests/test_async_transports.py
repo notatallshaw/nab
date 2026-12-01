@@ -60,7 +60,7 @@ from nab_index.urllib3_async_transport import (
     _SSLContext,
     _Urllib3Response,
 )
-from nab_markersets._compat import get_int_max_str_digits
+from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"

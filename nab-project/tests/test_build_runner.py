@@ -49,7 +49,6 @@ from nab_index.local_index import LocalIndexClient
 from nab_index.multi_index import IndexConfig
 from nab_index.transport import AsyncHttpTransport, HttpResponse
 from nab_index.urllib3_async_transport import Urllib3AsyncTransport
-from nab_markersets._compat import get_int_max_str_digits
 from nab_project._build import env as env_mod
 from nab_project._build import runner as runner_mod
 from nab_project._build.env import (
@@ -99,6 +98,7 @@ from nab_provider.testing import FakeFetchPort, make_metadata, make_wheel, pkg_o
 from nab_provider.value import replace
 from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError, ResolutionLimitError
+from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator
 
 requires_int_limit = pytest.mark.skipif(

@@ -19,7 +19,6 @@ from packaging.specifiers import Specifier, SpecifierSet
 from packaging.tags import Tag
 from packaging.version import InvalidVersion, Version
 
-from nab_markersets._compat import get_int_max_str_digits
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import (
     IMPLEMENTATION_MARKERS,
@@ -42,6 +41,7 @@ from nab_provider.target import (
     slices_from_points,
     unboundable_variables,
 )
+from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
