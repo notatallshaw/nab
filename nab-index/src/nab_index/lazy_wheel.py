@@ -161,7 +161,7 @@ class _SparseFile:
 
     def __init__(self, length: int) -> None:
         """Create a file of ``length`` bytes with no spans populated."""
-        self._length = length
+        self.length = length
         self._pos = 0
         self._starts: list[int] = []
         self._spans: list[bytes] = []
@@ -176,14 +176,6 @@ class _SparseFile:
         self._starts.insert(index, start)
         self._spans.insert(index, data)
 
-    def populated(self, start: int, end: int) -> bool:
-        """Return whether ``[start, end)`` is fully populated."""
-        saved = self._pos
-        self._pos = start
-        data = self.read(end - start)
-        self._pos = saved
-        return len(data) == end - start
-
     def seekable(self) -> bool:
         """Report the file as seekable."""
         return True
@@ -195,7 +187,7 @@ class _SparseFile:
         elif whence == os.SEEK_CUR:
             self._pos += offset
         elif whence == os.SEEK_END:
-            self._pos = self._length + offset
+            self._pos = self.length + offset
         else:
             msg = f"unsupported whence: {whence}"
             raise ValueError(msg)
@@ -212,7 +204,7 @@ class _SparseFile:
         Reads across contiguous spans and stops at the first gap, so a
         short return is the caller's cue that more bytes are needed.
         """
-        remaining = self._length - self._pos if size is None or size < 0 else size
+        remaining = self.length - self._pos if size is None or size < 0 else size
         result = bytearray()
         pos = self._pos
         while remaining > 0:
@@ -366,8 +358,13 @@ async def _absolute_tail(
     if tail.status_code != _HTTP_PARTIAL or _non_identity(tail):
         tail.raise_for_status()
         return _UNSUPPORTED_NONE
+
+    body = tail.content
+    if len(body) != total - low:
+        return (RangeCapability.UNKNOWN, None)
+
     sparse = _SparseFile(total)
-    sparse.add_span(low, tail.content)
+    sparse.add_span(low, body)
     return (RangeCapability.ABSOLUTE_ONLY, (sparse, low))
 
 
@@ -433,6 +430,7 @@ def _absorb_range(
     response: HttpResponse,
     sparse: _SparseFile,
     partial_low: int,
+    partial_high: int,
     wheel_hash: tuple[str, str] | None,
 ) -> int | None:
     """Absorb a growth or member range response into ``sparse``.
@@ -444,7 +442,8 @@ def _absorb_range(
     discarded.  A range refused mid-read raises :class:`_RangeRefusedError` so
     the reader can step down to the plain GET.  Any other 4xx/5xx on the wheel
     URL raises through and fails the resolve, matching the first round trip; a
-    non-identity encoding yields no usable bytes.
+    non-identity encoding or a partial body of the wrong length yields no
+    usable bytes.
     """
     if response.status_code == _HTTP_OK and not _non_identity(response):
         _verify_full_body(response.content, wheel_hash)
@@ -455,7 +454,12 @@ def _absorb_range(
     if response.status_code != _HTTP_PARTIAL or _non_identity(response):
         response.raise_for_status()
         return None
-    sparse.add_span(partial_low, response.content)
+
+    body = response.content
+    if len(body) != partial_high - partial_low:
+        return None
+
+    sparse.add_span(partial_low, body)
     return partial_low
 
 
@@ -485,17 +489,17 @@ async def _open_zip(
     sparse: _SparseFile,
     tail_low: int,
     wheel_hash: tuple[str, str] | None,
-) -> zipfile.ZipFile | None:
-    """Open a ZipFile over the sparse buffer, doubling the window on demand.
+) -> tuple[zipfile.ZipFile, int] | None:
+    """Open a ZIP file and return it with the start of the fetched tail.
 
     A window that doubling cannot widen ends the read: it already spans the
     whole file, or it holds no bytes to double.
     """
-    total = sparse._length  # noqa: SLF001
+    total = sparse.length
     while True:
         opened = _try_open(sparse)
         if opened is not None:
-            return opened
+            return opened, tail_low
 
         have = total - tail_low
         new_size = min(have * 2, total)
@@ -504,26 +508,10 @@ async def _open_zip(
 
         new_low = total - new_size
         response = await _range_get(transport, url, f"bytes={new_low}-{tail_low - 1}")
-        low = _absorb_range(response, sparse, new_low, wheel_hash)
+        low = _absorb_range(response, sparse, new_low, tail_low, wheel_hash)
         if low is None:
             return None
         tail_low = low
-
-
-def _member_span(zip_file: zipfile.ZipFile, member: str) -> tuple[int, int]:
-    """Return the ``[header_offset, next)`` byte span of ``member``.
-
-    ``next`` is the smallest other entry offset greater than this one, or
-    the central-directory start when this entry is the last by offset. This
-    avoids parsing the local file header, whose extra-field length can
-    differ from the central directory's.
-    """
-    start = zip_file.getinfo(member).header_offset
-    laters = [
-        info.header_offset for info in zip_file.infolist() if info.header_offset > start
-    ]
-    end = min(laters) if laters else zip_file.start_dir
-    return (start, end)
 
 
 async def _read_sparse(
@@ -541,21 +529,32 @@ async def _read_sparse(
     the zip machinery can choke on the fetched bytes reads back as ``None``.
     """
     try:
-        zip_file = await _open_zip(transport, url, sparse, tail_low, wheel_hash)
-        member = (
-            None
-            if zip_file is None
-            else wheel_metadata_member(zip_file.namelist(), canonical_name)
-        )
+        opened = await _open_zip(transport, url, sparse, tail_low, wheel_hash)
+        if opened is None:
+            return None
+
+        zip_file, tail_low = opened
+        member = wheel_metadata_member(zip_file.namelist(), canonical_name)
     except (_UnreadableWheelError, UnsupportedWheelError):
         return None
-    if zip_file is None or member is None:
+    if member is None:
         return None
-    start, end = _member_span(zip_file, member)
-    if not sparse.populated(start, end):
+
+    start = zip_file.getinfo(member).header_offset
+    if start < tail_low:
+        # Either the next member or the cached tail ends the missing span.
+        end = min(
+            (
+                info.header_offset
+                for info in zip_file.infolist()
+                if start < info.header_offset < tail_low
+            ),
+            default=tail_low,
+        )
         response = await _range_get(transport, url, f"bytes={start}-{end - 1}")
-        if _absorb_range(response, sparse, start, wheel_hash) is None:
+        if _absorb_range(response, sparse, start, end, wheel_hash) is None:
             return None
+
     try:
         return zip_file.read(member)
     except Exception:  # noqa: BLE001 - untrusted archive bytes
