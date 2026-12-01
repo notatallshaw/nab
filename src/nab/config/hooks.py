@@ -441,7 +441,16 @@ def render_workspace(value: Any) -> str:
     """Render the declared members, or ``<none>``."""
     if value is None:
         return "<none>"
-    return f"members={list(value.members)}"
+
+    members = [
+        repr(member)
+        if isinstance(member, str)
+        else dumps_value(
+            {"path": member.path, "ignore-version-bounds": member.ignore_version_bounds}
+        )
+        for member in value.members
+    ]
+    return f"members=[{', '.join(members)}]"
 
 
 def render_input_tables(value: Mapping[str, Mapping[str, object]]) -> str:

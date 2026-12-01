@@ -22,8 +22,10 @@ from __future__ import annotations
 __lazy_modules__ = (
     "nab_project",
     "nab_project.paths",
+    "nab_provider.pep508",
     "nab_provider.policy",
     "nab_resolver.diagnostics",
+    "packaging.requirements",
     "packaging.utils",
     "tomli",
 )
@@ -32,9 +34,11 @@ import logging
 from typing import TYPE_CHECKING, Any, Final
 
 import tomli
+from packaging.requirements import InvalidRequirement
 from packaging.utils import InvalidName, canonicalize_name
 
-from nab_provider.policy import LocalSource
+from nab_provider.pep508 import parse_requirement
+from nab_provider.policy import LocalSource, workspace_requirement
 from nab_provider.value import HashableRecord
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
@@ -42,16 +46,19 @@ from . import toml_io
 from .paths import PathState, path_state, realpath, resolve_path
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
     from pathlib import Path
 
 
 __all__ = [
     "WorkspaceConfig",
     "WorkspaceDiscoveryError",
+    "WorkspaceMember",
     "discover_workspace_root",
     "merge_workspace_local_sources",
+    "read_workspace_config",
     "read_workspace_members",
+    "workspace_document",
     "workspace_local_sources",
 ]
 
@@ -102,21 +109,128 @@ def _workspace_declaration(data: dict[str, Any], project_file: Path) -> tuple[An
     return nab.get("workspace"), label
 
 
-class WorkspaceConfig(HashableRecord):
-    """Parsed workspace table.
+class WorkspaceMember(HashableRecord):
+    """One member path with its runtime version policy."""
 
-    ``members`` is the literal list of paths declared at the workspace
-    root.  No globs, no path resolution; those happen later in
-    :func:`workspace_local_sources`.
-    """
+    __slots__ = __match_args__ = ("path", "ignore_version_bounds")
+
+    path: Final[str]
+    ignore_version_bounds: Final[bool]
+
+    def __init__(self, path: str, *, ignore_version_bounds: bool = False) -> None:
+        """Retain the path as declared relative to the workspace root."""
+        self.path = path
+        self.ignore_version_bounds = ignore_version_bounds
+
+
+def _parse_member(value: object, where: str) -> str | WorkspaceMember:
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, dict):
+        msg = f"{where} must be a path string or a table, got {value!r}"
+        raise WorkspaceDiscoveryError(msg)
+
+    unknown = sorted(set(value) - {"path", "ignore-version-bounds"})
+    if unknown:
+        msg = f"{where} has unknown keys: {unknown!r}"
+        raise WorkspaceDiscoveryError(msg)
+
+    path = value.get("path")
+    if not isinstance(path, str):
+        msg = f"{where}.path must be a string"
+        raise WorkspaceDiscoveryError(msg)
+
+    ignore_version_bounds = value.get("ignore-version-bounds", False)
+    if not isinstance(ignore_version_bounds, bool):
+        msg = f"{where}.ignore-version-bounds must be a boolean"
+        raise WorkspaceDiscoveryError(msg)
+
+    return WorkspaceMember(path, ignore_version_bounds=ignore_version_bounds)
+
+
+class WorkspaceConfig(HashableRecord):
+    """Parsed workspace table with member paths relative to its root."""
 
     __slots__ = __match_args__ = ("members",)
 
-    members: Final[tuple[str, ...]]
+    members: Final[tuple[str | WorkspaceMember, ...]]
 
-    def __init__(self, members: tuple[str, ...]) -> None:
-        """Retain literal member paths without expanding or resolving them."""
+    def __init__(self, members: tuple[str | WorkspaceMember, ...]) -> None:
+        """Retain the members in declaration order."""
         self.members = members
+
+    @classmethod
+    def from_table(
+        cls, value: object, where: str, *, require_members: bool = False
+    ) -> WorkspaceConfig:
+        """Parse the same declaration whether read directly or inherited."""
+        if not isinstance(value, dict):
+            msg = f"{where} must be a table, got {type(value).__name__}"
+            raise WorkspaceDiscoveryError(msg)
+
+        unknown = sorted(set(value) - {"members"})
+        if unknown:
+            msg = f"{where} has unknown keys: {unknown!r}; expected 'members'"
+            raise WorkspaceDiscoveryError(msg)
+
+        members = value.get("members", None if require_members else [])
+        if not isinstance(members, list):
+            msg = f"{where}.members must be a list, got {type(members).__name__}"
+            raise WorkspaceDiscoveryError(msg)
+
+        return cls(
+            tuple(
+                _parse_member(entry, f"{where}.members[{i}]")
+                for i, entry in enumerate(members)
+            )
+        )
+
+
+def _workspace_entries(entries: object, members: frozenset[str]) -> object:
+    """Leave group includes and malformed entries for the normal project reader."""
+    if not isinstance(entries, list):
+        return entries
+
+    result = []
+    for original_entry in entries:
+        entry = original_entry
+        if isinstance(entry, str):
+            try:
+                requirement = parse_requirement(entry)
+            except InvalidRequirement:
+                pass
+            else:
+                local = workspace_requirement(requirement, members)
+                if local is not requirement:
+                    entry = str(local)
+        result.append(entry)
+    return result
+
+
+def workspace_document(
+    document: Mapping[str, Any], members: frozenset[str]
+) -> dict[str, Any]:
+    """Apply local source substitutions to runtime dependencies, extras and groups."""
+    output = dict(document)
+    project = document.get("project")
+    if isinstance(project, dict):
+        project = dict(project)
+        output["project"] = project
+        if "dependencies" in project:
+            project["dependencies"] = _workspace_entries(
+                project["dependencies"], members
+            )
+        optional = project.get("optional-dependencies")
+        if isinstance(optional, dict):
+            project["optional-dependencies"] = {
+                k: _workspace_entries(v, members) for k, v in optional.items()
+            }
+    groups = document.get("dependency-groups")
+    if isinstance(groups, dict):
+        output["dependency-groups"] = {
+            k: _workspace_entries(v, members) for k, v in groups.items()
+        }
+    return output
 
 
 def discover_workspace_root(member_pyproject: Path) -> Path | None:
@@ -151,8 +265,42 @@ def discover_workspace_root(member_pyproject: Path) -> Path | None:
     return None
 
 
+def _member_name(member_pyproject: Path) -> tuple[str, str]:
+    """Read the declared name and its canonical key for member lookup."""
+    member_data = _load_member_toml(member_pyproject)
+    project_table = member_data.get("project", {})
+    if not isinstance(project_table, dict):
+        msg = (
+            f"{member_pyproject}: workspace member [project] must be a"
+            f" table, got {type(project_table).__name__}"
+        )
+        raise WorkspaceDiscoveryError(msg)
+
+    name = project_table.get("name")
+    if not isinstance(name, str) or not name:
+        msg = (
+            f"{member_pyproject}: workspace member must declare"
+            f" [project].name (got {name!r})"
+        )
+        raise WorkspaceDiscoveryError(msg)
+
+    try:
+        canonical = canonicalize_name(name, validate=True)
+    except InvalidName as exc:
+        msg = (
+            f"{member_pyproject}: workspace member [project].name"
+            f" {name!r} is not a valid package name"
+        )
+        raise WorkspaceDiscoveryError(msg) from exc
+    return name, canonical
+
+
 def workspace_local_sources(
-    members: Iterable[str], *, root_dir: Path, declared_in: str
+    members: Iterable[str | WorkspaceMember],
+    *,
+    root_dir: Path,
+    declared_in: str,
+    strict_names: frozenset[str] = frozenset(),
 ) -> tuple[LocalSource, ...]:
     """Synthesise a :class:`LocalSource` per declared workspace member.
 
@@ -174,10 +322,12 @@ def workspace_local_sources(
     editably by default, matching uv.  Explicit
     ``[[tool.nab.local-sources]]`` entries default to non-editable.
     """
-    sources: list[LocalSource] = []
+    ignored: set[str] = set()
+    sources: list[tuple[str, str, str]] = []
     seen: dict[str, str] = {}
 
-    for entry in members:
+    for member in members:
+        entry = member if isinstance(member, str) else member.path
         if any(ch in entry for ch in "*?["):
             report = DiagnosticMessage(
                 (f"{declared_in}: globs in workspace members are not supported in nab"),
@@ -211,32 +361,7 @@ def workspace_local_sources(
             )
             raise WorkspaceDiscoveryError(msg)
 
-        member_data = _load_member_toml(member_pyproject)
-        project_table = member_data.get("project", {})
-        if not isinstance(project_table, dict):
-            msg = (
-                f"{member_pyproject}: workspace member [project] must be a"
-                f" table, got {type(project_table).__name__}"
-            )
-            raise WorkspaceDiscoveryError(msg)
-
-        name = project_table.get("name")
-        if not isinstance(name, str) or not name:
-            msg = (
-                f"{member_pyproject}: workspace member must declare"
-                f" [project].name (got {name!r})"
-            )
-            raise WorkspaceDiscoveryError(msg)
-
-        try:
-            canonical = canonicalize_name(name, validate=True)
-        except InvalidName as exc:
-            msg = (
-                f"{member_pyproject}: workspace member [project].name"
-                f" {name!r} is not a valid package name"
-            )
-            raise WorkspaceDiscoveryError(msg) from exc
-
+        name, canonical = _member_name(member_pyproject)
         if canonical in seen:
             msg = (
                 f"{declared_in}: workspace members declare duplicate"
@@ -246,46 +371,43 @@ def workspace_local_sources(
             raise WorkspaceDiscoveryError(msg)
 
         seen[canonical] = entry
-        sources.append(LocalSource(name=name, path=str(member_dir), editable=True))
+        if (
+            isinstance(member, WorkspaceMember)
+            and member.ignore_version_bounds
+            and canonical not in strict_names
+        ):
+            ignored.add(canonical)
 
-    return tuple(sources)
+        sources.append((name, str(member_dir), entry))
+
+    # Every member can depend on the opted-in members by their project names.
+    overrides = frozenset(ignored) or None
+    return tuple(
+        LocalSource(
+            name=name,
+            path=path,
+            editable=True,
+            workspace_member_path=entry,
+            workspace_version_overrides=overrides,
+        )
+        for name, path, entry in sources
+    )
+
+
+def read_workspace_config(root_file: Path) -> WorkspaceConfig:
+    """Read the workspace settings inherited from an ancestor."""
+    root_data = _load_member_toml(root_file)
+    raw_workspace, label = _workspace_declaration(root_data, root_file)
+    return WorkspaceConfig.from_table(
+        raw_workspace, f"{root_file}: {label}", require_members=True
+    )
 
 
 def read_workspace_members(root_file: Path) -> tuple[LocalSource, ...]:
-    """Synthesise :class:`LocalSource` entries from a workspace root.
-
-    Reads the members ``root_file`` declares from its required table and
-    resolves each member path against the root's
-    directory.  This is the path taken for a root the ancestor walk
-    found, which is read off disk rather than through the config
-    registry.
-    """
-    root_data = _load_member_toml(root_file)
-    raw_workspace, label = _workspace_declaration(root_data, root_file)
-    if not isinstance(raw_workspace, dict):
-        msg = (
-            f"{root_file}: {label} must be a table, got {type(raw_workspace).__name__}"
-        )
-        raise WorkspaceDiscoveryError(msg)
-
-    raw_members = raw_workspace.get("members")
-    if not isinstance(raw_members, list):
-        msg = (
-            f"{root_file}: {label}.members must be a list of"
-            f" strings, got {type(raw_members).__name__}"
-        )
-        raise WorkspaceDiscoveryError(msg)
-
-    for entry in raw_members:
-        if not isinstance(entry, str):
-            msg = (
-                f"{root_file}: {label}.members entries must be"
-                f" strings, got {type(entry).__name__}: {entry!r}"
-            )
-            raise WorkspaceDiscoveryError(msg)
-
+    """Return the editable sources declared by an ancestor workspace."""
+    workspace = read_workspace_config(root_file)
     return workspace_local_sources(
-        raw_members,
+        workspace.members,
         root_dir=root_file.parent,
         declared_in=str(root_file),
     )

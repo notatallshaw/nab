@@ -64,7 +64,7 @@ from nab_project.conflicts import (
 from nab_project.lock_policy import LockPolicy
 from nab_project.paths import is_usable_path_name, resolve_path
 from nab_project.value import ValueType
-from nab_project.workspace import WorkspaceConfig
+from nab_project.workspace import WorkspaceConfig, WorkspaceDiscoveryError
 from nab_provider.archive import ArchiveRequest, ArchiveRequestError
 from nab_provider.errors import ConfigError
 from nab_provider.iso8601 import parse_iso_datetime
@@ -1796,24 +1796,11 @@ def _parse_python_patches(value: object, where: str) -> dict[str, str] | None:
 
 
 def parse_workspace(value: object, where: str) -> WorkspaceConfig | None:
-    """Parse the optional ``[tool.nab.workspace]`` table.
-
-    Schema today is a single ``members`` field listing literal paths.
-    Globs and member-existence checks happen in
-    :func:`nab_project.workspace.workspace_local_sources`; this layer only
-    validates the table shape so typos like ``member = ...`` (missing
-    the ``s``) fail loud at config-parse time.
-    """
-    if not isinstance(value, dict):
-        msg = f"{where} must be a table, got {type(value).__name__}"
-        raise SourceConfigError(msg)
-    allowed = {"members"}
-    unknown = sorted(set(value) - allowed)
-    if unknown:
-        msg = f"{where} has unknown keys: {unknown!r}; expected {sorted(allowed)!r}"
-        raise SourceConfigError(msg)
-    members = parse_string_list(value.get("members", []), f"{where}.members")
-    return WorkspaceConfig(members=members)
+    """Read the member paths and version policy without accessing the filesystem."""
+    try:
+        return WorkspaceConfig.from_table(value, where)
+    except WorkspaceDiscoveryError as exc:
+        raise SourceConfigError(str(exc)) from exc
 
 
 # A declared conflict set must list at least this many members to mean

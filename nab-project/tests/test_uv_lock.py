@@ -588,3 +588,43 @@ def test_uv_edges_cover_each_selected_patch_and_platform(tmp_path: Path) -> None
             environment = dict(result.target.marker_env)
             assert scope.evaluate(environment)
             assert marker.evaluate(environment) == ("leaf" in result.pins)
+
+
+def test_uv_exports_an_unversioned_workspace_edge_to_the_editable_checkout(
+    tmp_path: Path,
+) -> None:
+    target = ResolveTarget.for_host()
+    local = LocalPin("google", "23.0", str(tmp_path / "google"), editable=True)
+    registry = IndexPin("ordinary", "1", "https://pypi.org/simple/")
+    locks = LockInput(
+        targets={
+            target.label: TargetLock(
+                target, {"google": local, "ordinary": registry}, {}
+            )
+        },
+        workspace_version_overrides=frozenset({"google", "unselected", "ordinary"}),
+    )
+    project = {
+        "project": {
+            "name": "sql",
+            "version": "1",
+            "dependencies": [
+                "google>=23.1",
+                "ordinary>=1",
+                "unselected>=1; python_version < '2'",
+            ],
+        }
+    }
+    lock = tomli.loads(write_uv_lock(locks, project, project_dir=tmp_path))
+    rows = {item["name"]: item for item in lock["package"]}
+
+    assert rows["google"]["version"] == "23.0"
+    assert rows["sql"]["dependencies"] == [{"name": "google"}, {"name": "ordinary"}]
+    assert rows["sql"]["metadata"]["requires-dist"][0] == {
+        "name": "google",
+        "editable": "google",
+    }
+    assert rows["sql"]["metadata"]["requires-dist"][1] == {
+        "name": "ordinary",
+        "specifier": ">=1",
+    }

@@ -72,10 +72,24 @@ class Case(NamedTuple):
 CASES = [
     Case(
         LocalSource,
-        ("pkg", "/a/b", False, None, False),
-        ("other", "/c/d", True, "sub", True),
-        {"editable": False, "subdirectory": None, "cache_built_metadata": False},
-        keyword_only=frozenset({"editable", "subdirectory", "cache_built_metadata"}),
+        ("pkg", "/a/b", False, None, False, None, None),
+        ("other", "/c/d", True, "sub", True, "c/d", frozenset({"other"})),
+        {
+            "editable": False,
+            "subdirectory": None,
+            "cache_built_metadata": False,
+            "workspace_member_path": None,
+            "workspace_version_overrides": None,
+        },
+        keyword_only=frozenset(
+            {
+                "editable",
+                "subdirectory",
+                "cache_built_metadata",
+                "workspace_member_path",
+                "workspace_version_overrides",
+            }
+        ),
     ),
     Case(
         VcsSource,
@@ -417,3 +431,28 @@ def test_a_positional_pattern_binds_the_declared_order() -> None:
             bound = (name, path, editable, subdirectory)
 
     assert bound == ("pkg", "/a/b", True, "sub")
+
+
+def test_local_version_exception_preserves_the_published_metadata() -> None:
+
+    bound = Requirement('Google_Provider[api]>=23.1; python_version >= "3"')
+    untouched = Requirement("index-package>=2")
+    direct = Requirement("google-provider @ https://example.invalid/source.tar.gz")
+    metadata = WheelMetadata(
+        "sql", Version("1"), requires_dist=[bound, untouched, direct]
+    )
+    local = LocalSource(
+        "sql", "src", workspace_version_overrides=frozenset({"google-provider"})
+    )
+
+    selected = local.dependency_metadata(metadata, {"google-provider"})
+    assert selected.requires_dist == [
+        Requirement('Google_Provider[api]; python_version >= "3"'),
+        untouched,
+        direct,
+    ]
+    assert str(bound.specifier) == ">=23.1"
+    assert LocalSource("sql", "src").dependency_metadata(metadata, {}) is metadata
+    assert (
+        local.dependency_metadata(metadata, ()).requires_dist == metadata.requires_dist
+    )

@@ -69,7 +69,9 @@ __all__ = [
 # This versions the validation format, independently of Nab's release number.
 VALIDATION_VERSION = 1
 _PREFERENCES = frozenset({"resolution", "decision_order", "constraints"})
-_DERIVED_FIELDS = frozenset({"version_range", "source_label", "name_keyed"})
+_DERIVED_FIELDS = frozenset(
+    {"version_range", "source_label", "name_keyed", "workspace_member_path"}
+)
 
 
 def _relative(path: Path, base: Path) -> str:
@@ -364,6 +366,10 @@ def snapshot_inputs(  # noqa: PLR0913 - independently selectable project inputs 
         for name in inputs.__match_args__
         if name not in _PREFERENCES
     }
+    # An empty root policy enables hints but changes no dependency bounds.
+    policy["workspace_version_overrides"] = (
+        None if build_requirements else inputs.local_workspace_versions
+    )
     # Older locks already describe the behavior with project-wide caching off.
     if not inputs.cache_built_metadata:
         del policy["cache_built_metadata"]

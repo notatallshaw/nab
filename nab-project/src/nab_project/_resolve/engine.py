@@ -25,6 +25,7 @@ __lazy_modules__ = (
     "nab_provider.resolver_inputs",
     "nab_provider.target",
     "nab_provider.yanked_resolution",
+    "nab_resolver.diagnostics",
     "nab_resolver.errors",
     "nab_resolver.types",
     "packaging.utils",
@@ -54,6 +55,7 @@ from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
 from nab_provider.target import MicroBoundaries, micro_boundaries
 from nab_provider.value import FACTORY, FactoryDefault, Record, factory_value, replace
 from nab_provider.yanked_resolution import YankProxyProvider
+from nab_resolver.diagnostics import Suggestion
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 from nab_resolver.resolver import Resolver, ResolverObserver
 from nab_resolver.types import IncompatibilityCause, RootRequirement
@@ -378,7 +380,7 @@ class ResolveResult(Record):
 _MAX_MICRO_SPLIT_PASSES = 10
 
 # Terms in a look-ahead grouped clause.
-_GROUPED_CLAUSE_TERMS = 2
+_BINARY_CLAUSE_TERMS = 2
 
 
 def _resolve_with_micro_narrowing(
@@ -1313,7 +1315,8 @@ def _resolve_one_target(
         }
         _raise_for_source_python(provider, target, pins)
     except ResolutionError as exc:
-        _augment_resolution_error(exc, provider)
+        suggestions = _workspace_version_suggestions(exc, provider, inputs, target)
+        _augment_resolution_error(exc, provider, suggestions)
         return TargetResult(
             target=target,
             success=False,
@@ -1559,7 +1562,112 @@ def _raise_for_source_python(
             raise ResolutionError(msg)
 
 
-def _augment_resolution_error(exc: ResolutionError, provider: Provider) -> None:
+def _workspace_version_suggestions(
+    error: ResolutionError,
+    provider: Provider,
+    inputs: ResolveInputs,
+    target: ResolveTarget,
+) -> tuple[Suggestion, ...]:
+    """Suggest a member exception only for a bound the workspace can change."""
+    proof = error.incompatibility
+    if (
+        proof is None
+        or isinstance(error, ResolutionTerminatedError)
+        or not any(source.workspace_member_path for source in inputs.local_sources)
+    ):
+        return ()
+
+    mismatched: dict[str, str] = {}
+    strict: set[str] = set()
+    for node in proof.walk():
+        blocked = _blocked_workspace_member(node, provider, target)
+        if blocked is None:
+            continue
+
+        name, path, version = blocked
+        constraint = provider.constraints.get(name)
+        if (
+            constraint is not None and version not in constraint
+        ) or not _can_relax_workspace_bound(node, provider, inputs):
+            strict.add(name)
+        else:
+            mismatched[name] = path
+
+    return tuple(
+        Suggestion(
+            "if the checkout has the required changes, set "
+            f"`ignore-version-bounds = true` on workspace member {path!r}"
+        )
+        for name, path in mismatched.items()
+        if name not in strict
+    )
+
+
+def _blocked_workspace_member(
+    node: Incompatibility[str, Version], provider: Provider, target: ResolveTarget
+) -> tuple[str, str, Version] | None:
+    """Find an unflagged checkout excluded by a requirement in the proof."""
+    if (
+        node.cause
+        not in (
+            IncompatibilityCause.ROOT,
+            IncompatibilityCause.DEPENDENCY,
+        )
+        or len(node.terms) != _BINARY_CLAUSE_TERMS
+    ):
+        return None
+
+    dependency = node.terms[1]
+    if dependency.is_positive():
+        return None
+
+    name = dependency.package
+    source = provider.local_sources.get(name)
+    if (
+        source is None
+        or source.workspace_member_path is None
+        or name in (source.workspace_version_overrides or ())
+    ):
+        return None
+
+    listing = provider.versions_cache.get(name)
+    if not listing:
+        return None
+
+    version = listing[0][0]
+    requires_python = provider.metadata_cache[(name, version)].requires_python
+    if version in dependency.constraint or (
+        requires_python is not None
+        and not target.admits_requires_python(requires_python)
+    ):
+        return None
+
+    return name, source.workspace_member_path, version
+
+
+def _can_relax_workspace_bound(
+    node: Incompatibility[str, Version], provider: Provider, inputs: ResolveInputs
+) -> bool:
+    if node.cause is IncompatibilityCause.ROOT:
+        # Build-group requirements can share a root clause with runtime requirements.
+        return (
+            inputs.workspace_version_overrides is not None
+            and inputs.build_group is None
+        )
+
+    name, _ = split_extra(node.terms[0].package)
+    source = provider.local_sources.get(name)
+    if source is None or source.workspace_member_path is None:
+        return False
+
+    # The proof's dependency clause came from the only local candidate.
+    version = provider.versions_cache[name][0][0]
+    return provider.effective_metadata_override(name, version)[0] is None
+
+
+def _augment_resolution_error(
+    exc: ResolutionError, provider: Provider, suggestions: tuple[Suggestion, ...] = ()
+) -> None:
     """Attach short and verbose no-versions diagnostics to exc.
 
     Combine repeated packages' ranges before filtering permanent bans.
@@ -1605,11 +1713,10 @@ def _augment_resolution_error(exc: ResolutionError, provider: Provider) -> None:
         if diagnostic is not None:
             entries.append((label, diagnostic))
 
-    if not entries:
+    if not entries and not suggestions:
         return
 
-    base = str(exc)
-    message = ResolutionMessage(base, tuple(entries))
+    message = ResolutionMessage(str(exc), tuple(entries), suggestions=suggestions)
     exc.args = (message,)
     exc.verbose_message = message.render(verbose=True)
 
@@ -1625,7 +1732,7 @@ def _rules_out_candidate(node: Incompatibility[Any, Any]) -> bool:
         return False
 
     terms = node.terms
-    if len(terms) == _GROUPED_CLAUSE_TERMS:
+    if len(terms) == _BINARY_CLAUSE_TERMS:
         return terms[0].is_positive() and terms[1].is_positive()
     return len(terms) == 1 and terms[0].is_positive()
 

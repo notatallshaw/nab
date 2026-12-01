@@ -127,6 +127,11 @@ def _current_local_metadata(
 ) -> dict[str, WheelMetadata]:
     """Read local declarations that can be checked without provider overrides."""
     metadata = {}
+    overrides = {
+        canonicalize_name(src.name): src
+        for src in inputs.local_sources
+        if src.workspace_version_overrides
+    }
     for name, project in current["local"].items():
         if any(
             override.name == name
@@ -143,7 +148,13 @@ def _current_local_metadata(
         if parsed is None:
             message = f"cannot read static local metadata for {name}"
             raise LockConsistencyError(message)
-        metadata[name] = parsed
+
+        source = overrides.get(name)
+        metadata[name] = (
+            source.dependency_metadata(parsed, current["local"].keys())
+            if source is not None
+            else parsed
+        )
     return metadata
 
 

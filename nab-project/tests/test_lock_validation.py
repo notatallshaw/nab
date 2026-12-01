@@ -74,6 +74,47 @@ def _write_input(path: Path, input_format: InputFormat) -> None:
         )
 
 
+def test_workspace_hints_keep_strict_validation_inputs(tmp_path: Path) -> None:
+    root = _project(tmp_path)
+    member = tmp_path / "packages" / "demo"
+    member.mkdir(parents=True)
+    (member / "pyproject.toml").write_text(
+        '[project]\nname="demo"\nversion="1"\n', encoding="utf-8"
+    )
+
+    targets = _targets()
+    source = LocalSource("demo", str(member), editable=True)
+    before = snapshot_inputs(root, ResolveInputs(local_sources=(source,)), targets)
+    discovered = LocalSource(
+        "demo", str(member), editable=True, workspace_member_path="packages/demo"
+    )
+    strict = ResolveInputs(
+        local_sources=(discovered,), workspace_version_overrides=frozenset()
+    )
+
+    assert snapshot_inputs(root, strict, targets) == before
+    assert (
+        snapshot_inputs(
+            root,
+            strict.replace(workspace_version_overrides=frozenset({"demo"})),
+            targets,
+        )
+        != before
+    )
+
+    relaxed = LocalSource(
+        "demo",
+        str(member),
+        editable=True,
+        workspace_member_path="packages/demo",
+        workspace_version_overrides=frozenset({"demo"}),
+    )
+    assert (
+        snapshot_inputs(root, strict.replace(local_sources=(relaxed,)), targets)
+        != before
+    )
+
+
 @pytest.mark.parametrize("input_format", [InputFormat.PROJECT, InputFormat.SCRIPT])
 def test_input_symlink_retargeting_preserves_changed_index_identity(
     tmp_path: Path, input_format: InputFormat

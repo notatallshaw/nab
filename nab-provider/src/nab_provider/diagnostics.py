@@ -62,27 +62,35 @@ class Diagnostic:
 class ResolutionMessage(DiagnosticMessage):
     """A solver explanation followed by the provider's per-package evidence."""
 
-    __slots__ = ("entries",)
+    __slots__ = ("_resolution_suggestions", "entries")
 
     def __init__(
-        self, message: str, entries: tuple[tuple[str, Diagnostic], ...]
+        self,
+        message: str,
+        entries: tuple[tuple[str, Diagnostic], ...],
+        *,
+        suggestions: tuple[Suggestion, ...] = (),
     ) -> None:
         """Retain the solver explanation and attributed provider diagnostics."""
         super().__init__(
             message,
-            suggestions=tuple(
-                suggestion
-                for _, diagnostic in entries
-                for suggestion in diagnostic.suggestions
+            suggestions=(
+                *(
+                    suggestion
+                    for _, diagnostic in entries
+                    for suggestion in diagnostic.suggestions
+                ),
+                *suggestions,
             ),
         )
         self.entries = entries
+        self._resolution_suggestions = suggestions
 
     @override
     def render(self, *, verbose: bool = False, seen: set[str] | None = None) -> str:
         """Render every cause and emit each correction once."""
         if not self.entries:
-            return self.message
+            return super().render(verbose=verbose, seen=seen)
 
         emitted = set() if seen is None else seen
         deeper = not verbose and any(
@@ -97,9 +105,18 @@ class ResolutionMessage(DiagnosticMessage):
             summary, *detail = diagnostic.lines(verbose=verbose, seen=emitted)
             lines.append(f"  - {package}: {summary}")
             lines.extend(f"    {line}" for line in detail)
+        lines.extend(
+            suggestion_lines(
+                self._resolution_suggestions, verbose=verbose, seen=emitted
+            )
+        )
         return "\n".join(lines)
 
     @override
     def prefixed(self, prefix: str) -> ResolutionMessage:
         """Preserve per-package diagnostics when an outer operation adds context."""
-        return ResolutionMessage(prefix + self.message, self.entries)
+        return ResolutionMessage(
+            prefix + self.message,
+            self.entries,
+            suggestions=self._resolution_suggestions,
+        )
