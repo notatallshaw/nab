@@ -15,7 +15,7 @@ Pins:
 from __future__ import annotations
 
 import pickle
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from unittest.mock import patch
 
@@ -68,7 +68,7 @@ CRYPTOGRAPHY_ABI3 = "cryptography-44.0.0-cp37-abi3-manylinux_2_28_x86_64.whl"
 
 
 @contextmanager
-def _free_threaded_host() -> Iterator[None]:
+def _free_threaded_host() -> Generator[None, None, None]:
     """Generate fresh declared tags while Python reports a free-threaded build."""
     _tag_order_template.cache_clear()
     try:
