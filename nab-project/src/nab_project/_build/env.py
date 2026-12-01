@@ -1,8 +1,5 @@
 """Isolated build env that uses nab itself plus the PyPA ``installer``.
 
-``NabBuildEnv`` implements ``build.env.IsolatedEnv`` so it slots into
-``build.ProjectBuilder.from_isolated_env``.  The pieces:
-
 * ``venv.EnvBuilder`` (stdlib) creates an empty interpreter at a temp
   path, ``with_pip=False``; nab does not need pip in there.
 * nab's own resolver picks versions for ``[build-system].requires``
@@ -15,9 +12,7 @@
   venv's own scheme paths.
 
 The env is a context manager.  Entering it builds the venv and
-installs the requirements; exiting removes the temp tree.  The
-``python_executable`` and ``make_extra_environ`` properties come
-from ``build.env.IsolatedEnv``.
+installs the requirements; exiting removes the temp tree.
 """
 
 from __future__ import annotations
@@ -332,9 +327,6 @@ class _BuiltRequiresPythonError(_WheelRequiresPythonError):
 class NabBuildEnv:
     """An isolated PEP 518 build environment driven by nab.
 
-    Implements ``build.env.IsolatedEnv`` so it can be passed to
-    ``build.ProjectBuilder.from_isolated_env``.
-
     ``requires`` is the PEP 508 string list from
     ``[build-system].requires``.  ``config`` is the outer resolve's
     settings unchanged; :func:`_inner_resolve_inputs` narrows them for
@@ -489,7 +481,7 @@ class NabBuildEnv:
 
     @property
     def python_executable(self) -> str:
-        """Path to the venv's interpreter (str, per ``IsolatedEnv``)."""
+        """Path to the interpreter that runs backend hooks."""
         if self._python_executable is None:
             msg = "NabBuildEnv used outside its context-manager scope"
             raise BuildEnvError(msg)

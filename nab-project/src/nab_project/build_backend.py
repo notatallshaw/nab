@@ -203,8 +203,8 @@ def extract_metadata(
             ),
         )
         raise BuildBackendError(report)
-    # Late import: ``_build.runner`` pulls in ``build`` and friends,
-    # which we should not pay for in static-only callers.
+
+    # Static metadata needs neither the wheel installer nor the hook caller.
     from ._build.runner import run_build_backend  # noqa: PLC0415
 
     return run_build_backend(

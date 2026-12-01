@@ -429,7 +429,7 @@ def extract_source_metadata(
     level gives the backend anything to invoke.
     """
     # Imported in-function so tests can patch the module attribute, and to keep
-    # ``_build.runner`` (and the ``build`` package behind it) off the import
+    # the hook runner and wheel installer off the import
     # path of a resolve that never invokes a backend.
     from . import build_backend
     from .build_backend import BuildBackendError, extract_static_metadata

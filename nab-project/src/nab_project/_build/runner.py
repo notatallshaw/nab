@@ -8,10 +8,8 @@ contains fields nab cannot read statically, run_build_backend:
    (defaulting to ``setuptools.build_meta:__legacy__`` per PEP 517).
 2. Opens a :class:`~nab_project._build.env.NabBuildEnv` populated with
    those requirements.
-3. Hands the env to ``build.ProjectBuilder.from_isolated_env`` and
-   asks it for the wheel metadata via ``prepare()``, falling back to
-   a full ``build_wheel`` and reading the wheel's own dist-info when
-   the backend lacks ``prepare_metadata_for_build_wheel``.
+3. Calls the backend's wheel metadata hook with the venv's interpreter.
+   When that optional hook is absent, builds a wheel and reads its METADATA.
 4. Parses the resulting ``METADATA`` file into
    :class:`~nab_provider.metadata.WheelMetadata`.
 
@@ -24,9 +22,7 @@ covered by skipping the prepare step for that combination; see
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "build",
     "email",
-    "lzma",
     "nab_index.local_index",
     "nab_project",
     "nab_project._build.env",
@@ -44,24 +40,23 @@ __lazy_modules__ = (
     "packaging.version",
     "pathlib",
     "pyproject_hooks",
+    "subprocess",
     "tempfile",
     "tomli",
     "zipfile",
-    "zlib",
 )
 
 import logging
-import lzma
 import os
+import subprocess
 import tempfile
 import zipfile
-import zlib
 from contextlib import contextmanager
 from email import message_from_string
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import build
 import pyproject_hooks
 import tomli
 from packaging.specifiers import SpecifierSet
@@ -89,7 +84,7 @@ from .env import BuildChain, BuildEnvError, NabBuildEnv
 from .errors import BuildBackendError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable, Generator, Mapping, Sequence
 
     from packaging.requirements import Requirement
 
@@ -193,15 +188,12 @@ def build_wheel_for_install(
         transport_factory=transport_factory,
     ) as (project, backend):
         try:
-            return Path(project.build("wheel", str(output_dir)))
-        # PEP 517's path-returning hooks must return a basename string, so a
-        # non-string reaches os.path.join as-is.
-        except TypeError as exc:
-            msg = (
-                f"build backend {backend!r} returned a non-string path"
-                f" from build_wheel: {exc}"
-            )
+            output_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            msg = f"could not create wheel output directory {output_dir}: {exc}"
             raise BuildBackendError(msg) from exc
+
+        return _build_wheel(project, output_dir.absolute(), backend)
 
 
 def _metadata_output_dir(backend: str) -> tempfile.TemporaryDirectory[str]:
@@ -227,7 +219,7 @@ def _prepared_project(
     offline: bool,
     chain: BuildChain,
     transport_factory: Callable[[], AsyncHttpTransport] | None = None,
-) -> Generator[tuple[build.ProjectBuilder, str], None, None]:
+) -> Generator[tuple[pyproject_hooks.BuildBackendHookCaller, str], None, None]:
     """Yield an isolated builder for ``source_dir`` and its backend name.
 
     Wrap build failures from setup or the caller's block as :class:`BuildBackendError`.
@@ -244,25 +236,67 @@ def _prepared_project(
             chain=chain,
             transport_factory=transport_factory,
         ) as env:
-            project = build.ProjectBuilder.from_isolated_env(
-                env,
-                source_dir=str(source_dir),
-                runner=pyproject_hooks.quiet_subprocess_runner,
+            project = pyproject_hooks.BuildBackendHookCaller(
+                str(source_dir),
+                backend,
+                backend_path=backend_path,
+                python_executable=env.python_executable,
+                runner=partial(_run_hook, env.make_extra_environ()),
             )
             _install_extra_requires(project, env, requires, backend=backend)
             yield project, backend
-    except (
-        build.BuildException,
-        build.BuildBackendException,
-        build.FailedProcessError,
-    ) as exc:
-        msg = f"build backend {backend!r} failed: {exc}"
-        raise BuildBackendError(msg) from exc
     except (BuildEnvError, ResolutionError) as exc:
         report = error_message(exc).prefixed(
             f"build env setup for {backend!r} failed: "
         )
         raise BuildBackendError(report) from exc
+
+
+@contextmanager
+def _hook_errors(backend: str, hook: str) -> Generator[None, None, None]:
+    """Translate failures to launch a hook or read its response."""
+    try:
+        yield
+    except BuildBackendError:
+        raise
+    except subprocess.CalledProcessError as exc:
+        msg = f"build backend {backend!r}: {hook} exited with status {exc.returncode}"
+        raise BuildBackendError(msg) from exc
+    except Exception as exc:
+        msg = f"build backend {backend!r}: {hook} failed: {exc}"
+        raise BuildBackendError(msg) from exc
+
+
+def _hook_output(directory: Path, basename: object, backend: str) -> Path:
+    """PEP 517 hooks return one name relative to their output directory."""
+    if not isinstance(basename, str):
+        msg = f"build backend {backend!r} returned a non-string path: {basename!r}"
+        raise BuildBackendError(msg)
+    if basename in {"", ".", ".."} or Path(basename).name != basename:
+        msg = f"build backend {backend!r} returned an invalid output name: {basename!r}"
+        raise BuildBackendError(msg)
+
+    return directory / basename
+
+
+def _build_wheel(
+    project: pyproject_hooks.BuildBackendHookCaller, directory: Path, backend: str
+) -> Path:
+    with _hook_errors(backend, "build_wheel"):
+        name = project.build_wheel(str(directory))
+    return _hook_output(directory, name, backend)
+
+
+def _run_hook(
+    environment: Mapping[str, str],
+    cmd: Sequence[str],
+    cwd: str | None = None,
+    extra_environ: Mapping[str, str] | None = None,
+) -> None:
+    """Combine the venv and hook environments for one backend subprocess."""
+    pyproject_hooks.quiet_subprocess_runner(
+        cmd, cwd, {**environment, **(extra_environ or {})}
+    )
 
 
 def read_build_requirements(source_dir: Path) -> tuple[str, ...]:
@@ -273,21 +307,27 @@ def read_build_requirements(source_dir: Path) -> tuple[str, ...]:
 
 
 def _install_extra_requires(
-    project: build.ProjectBuilder,
+    project: pyproject_hooks.BuildBackendHookCaller,
     env: NabBuildEnv,
     requires: tuple[str, ...],
     *,
     backend: str,
 ) -> None:
     """Install hook requirements that were absent from the bootstrap resolve."""
-    # build returns the hook's result as a set, so sort for a stable
-    # order. key=str keeps a non-string item from raising here.
-    requested = project.get_requires_for_build("wheel")
-    extra = sorted((item for item in requested if item not in requires), key=str)
+    with _hook_errors(backend, "get_requires_for_build_wheel"):
+        requested = project.get_requires_for_build_wheel()
+
+    if not isinstance(requested, list):
+        msg = (
+            f"build backend {backend!r} must return a list"
+            " from get_requires_for_build_wheel"
+        )
+        raise BuildBackendError(msg)
+
+    _validate_extra_requires(requested, backend=backend)
+    extra = sorted(set(requested).difference(requires))
     if not extra:
         return
-
-    _validate_extra_requires(extra, backend=backend)
 
     logger.debug("build backend asked for extras: %s", extra)
     env.install(extra)
@@ -382,6 +422,14 @@ def _read_build_system(
         )
         raise BuildBackendError(msg)
 
+    unknown = table.keys() - {"build-backend", "backend-path", "requires"}
+    if unknown:
+        msg = (
+            f"build backend {backend!r} has unknown build-system keys: "
+            f"{sorted(unknown)}"
+        )
+        raise BuildBackendError(msg)
+
     backend_path = (
         _read_string_array(table["backend-path"], "backend-path")
         if "backend-path" in table
@@ -421,6 +469,9 @@ def _validate_backend_path(
                 " the source tree"
             )
             raise BuildBackendError(msg)
+        if not Path(resolved).is_dir():
+            msg = f"backend-path entry {entry!r} is not a directory"
+            raise BuildBackendError(msg)
 
 
 def _should_skip_prepare(backend: str, data: dict[str, Any]) -> bool:
@@ -444,73 +495,42 @@ def _should_skip_prepare(backend: str, data: dict[str, Any]) -> bool:
 
 
 def _extract_metadata_dir(
-    project: build.ProjectBuilder,
+    project: pyproject_hooks.BuildBackendHookCaller,
     output_dir: Path,
     *,
     backend: str,
     skip_prepare: bool,
 ) -> Path:
-    """Return the dist-info directory the backend produced.
+    """Use the prepare hook when available, falling back to the wheel's METADATA."""
+    if not skip_prepare:
+        with _hook_errors(backend, "prepare_metadata_for_build_wheel"):
+            try:
+                prepared = project.prepare_metadata_for_build_wheel(
+                    str(output_dir), _allow_fallback=False
+                )
+            except pyproject_hooks.HookMissing:
+                pass
+            else:
+                return _hook_output(output_dir, prepared, backend)
 
-    ``prepare_metadata_for_build_wheel`` is optional; ``prepare``
-    returns ``None`` when the backend has no such hook, which takes
-    the same route as ``skip_prepare``.
-
-    Two faults arrive raw rather than as a ``BuildBackendException``:
-    reading back the built wheel, and ``build`` joining a
-    path-returning hook's result onto ``output_dir``.
-    """
+    wheel = _build_wheel(project, output_dir, backend)
     try:
-        if not skip_prepare:
-            prepared = project.prepare("wheel", output_dir)
-            if prepared is not None:
-                return Path(prepared)
-
-        return _build_wheel_and_extract(project, output_dir)
-    # A wheel whose name will not parse raises a bare ValueError; a member
-    # zipfile cannot decompress surfaces as zlib.error, lzma.LZMAError, or
-    # NotImplementedError (a RuntimeError subclass).
-    except (
-        zipfile.BadZipFile,
-        ValueError,
-        OSError,
-        zlib.error,
-        lzma.LZMAError,
-        RuntimeError,
-    ) as exc:
+        return _extract_wheel_metadata(wheel, output_dir)
+    except BuildBackendError:
+        raise
+    except Exception as exc:
+        # zipfile propagates errors from the member's compression library.
         msg = f"build backend {backend!r} produced an unreadable wheel: {exc}"
         raise BuildBackendError(msg) from exc
-    # PEP 517's path-returning hooks must return a basename string, so a
-    # non-string reaches os.path.join as-is.
-    except TypeError as exc:
-        msg = (
-            f"build backend {backend!r} returned a non-string path"
-            f" from a build hook: {exc}"
-        )
-        raise BuildBackendError(msg) from exc
 
 
-def _build_wheel_and_extract(
-    project: build.ProjectBuilder, output_directory: Path
-) -> Path:
-    """Build a wheel and extract its own dist-info directory.
-
-    The built wheel ends up in ``output_directory``; this helper pulls
-    out the ``*.dist-info/`` for the distribution the wheel's filename
-    names and returns the path so the caller can read ``METADATA``.
-    Selection goes through
-    :func:`nab_index.local_index.wheel_metadata_member` so a built wheel
-    and an indexed one agree on what a wheel's own metadata is.
-    """
-    wheel = project.build("wheel", str(output_directory))
-    wheel_path = Path(wheel)
+def _extract_wheel_metadata(wheel_path: Path, output_directory: Path) -> Path:
+    """Extract the built wheel's METADATA and return its dist-info directory."""
     expected = parse_wheel_filename(wheel_path.name)[0]
 
     with zipfile.ZipFile(wheel_path) as zf:
-        names = zf.namelist()
-
         try:
-            member = wheel_metadata_member(names, expected)
+            member = wheel_metadata_member(zf.namelist(), expected)
         except UnsupportedWheelError as exc:
             msg = f"built wheel {wheel_path.name} is unusable: {exc}"
             raise BuildBackendError(msg) from exc
@@ -518,13 +538,7 @@ def _build_wheel_and_extract(
             msg = f"built wheel {wheel_path.name} has no .dist-info/METADATA"
             raise BuildBackendError(msg)
 
-        distinfo_dir = member.partition("/")[0]
-        zf.extractall(
-            output_directory,
-            (m for m in names if m.startswith(distinfo_dir + "/")),
-        )
-
-    return output_directory / distinfo_dir
+        return Path(zf.extract(member, output_directory)).parent
 
 
 def _metadata_display_path(metadata_path: Path, output_dir: Path | None) -> Path:

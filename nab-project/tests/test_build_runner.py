@@ -30,7 +30,6 @@ from pathlib import Path
 from typing import Any, NoReturn
 from unittest.mock import MagicMock, Mock, patch
 
-import build
 import httpx
 import pyproject_hooks
 import pytest
@@ -61,7 +60,7 @@ from nab_project._build.env import (
 )
 from nab_project._build.runner import (
     BuildBackendError,
-    _build_wheel_and_extract,
+    _extract_wheel_metadata,
     build_wheel_for_install,
     run_build_backend,
 )
@@ -122,10 +121,7 @@ def _unpack_fixture_sdist(data: bytes, target_dir: Path) -> Path:
     return entries[0] if len(entries) == 1 and entries[0].is_dir() else target_dir
 
 
-# A minimal, in-tree PEP 517 backend.  Implements
-# ``prepare_metadata_for_build_wheel`` only, enough to exercise
-# the happy path through ``BuildBackendHookCaller`` ->
-# ``build.ProjectBuilder.from_isolated_env`` -> our ``NabBuildEnv``.
+# An in-tree backend for prepare-metadata and wheel fallback tests.
 _FAKE_BACKEND_SRC = '''\
 """Minimal PEP 517 backend used by nab_project._build tests."""
 import os
@@ -749,7 +745,7 @@ class TestRunBuildBackend:
     ) -> None:
         """A tree with only ``setup.py`` builds through to parsed metadata.
 
-        ``NabBuildEnv`` and ``ProjectBuilder`` are stubbed to keep the test offline.
+        The environment and hook caller are stubbed to keep the test offline.
         """
         from nab_provider.metadata import WheelMetadata
 
@@ -759,22 +755,22 @@ class TestRunBuildBackend:
         env.__enter__ = MagicMock(return_value=env)
         env.__exit__ = MagicMock(return_value=None)
         project = MagicMock()
-        project.get_requires_for_build.return_value = []
+        project.get_requires_for_build_wheel.return_value = []
 
         metadata_text = "Metadata-Version: 2.1\nName: legacy-pkg\nVersion: 0.1\n"
 
-        def fake_prepare(_dist: str, out_dir: str) -> str:
-            target = Path(out_dir)
+        def fake_prepare(out_dir: str, *, _allow_fallback: bool) -> str:
+            target = Path(out_dir) / "legacy_pkg-0.1.dist-info"
             target.mkdir(parents=True, exist_ok=True)
             (target / "METADATA").write_text(metadata_text, encoding="utf-8")
-            return str(target)
+            return target.name
 
-        project.prepare.side_effect = fake_prepare
+        project.prepare_metadata_for_build_wheel.side_effect = fake_prepare
 
         with (
             patch("nab_project._build.runner.NabBuildEnv", return_value=env),
             patch(
-                "nab_project._build.runner.build.ProjectBuilder.from_isolated_env",
+                "nab_project._build.runner.pyproject_hooks.BuildBackendHookCaller",
                 return_value=project,
             ),
         ):
@@ -1000,11 +996,6 @@ class TestRunBuildBackend:
     def test_build_system_table_rejected_wrapped(
         self, tmp_path: Path, config: ResolveInputs
     ) -> None:
-        """build.BuildSystemTableValidationError is wrapped as BuildBackendError.
-
-        An unknown ``[build-system]`` key is build's rule rather than one
-        nab reads, so the table passes nab's own checks and fails in build.
-        """
         (tmp_path / "pyproject.toml").write_text(
             "[build-system]\n"
             "requires = []\n"
@@ -1012,13 +1003,7 @@ class TestRunBuildBackend:
             "unknown-key = 1\n",
             encoding="utf-8",
         )
-        env = MagicMock()
-        env.__enter__ = MagicMock(return_value=env)
-        env.__exit__ = MagicMock(return_value=None)
-        with (
-            patch("nab_project._build.runner.NabBuildEnv", return_value=env),
-            pytest.raises(BuildBackendError, match="setuptools.build_meta"),
-        ):
+        with pytest.raises(BuildBackendError, match="unknown-key"):
             run_build_backend(tmp_path, config=config)
 
     @pytest.mark.parametrize(
@@ -1180,6 +1165,16 @@ class TestRunBuildBackend:
             match="temporary metadata directory for build backend 'nab_test_backend'",
         ):
             run_build_backend(tmp_path, config=config)
+
+    def test_requirement_hook_must_return_a_list(
+        self, tmp_path: Path, config: ResolveInputs
+    ) -> None:
+        _write_fake_backend_project(tmp_path)
+        backend = tmp_path / "nab_test_backend.py"
+        backend.write_text(backend.read_text().replace("return []", 'return "wheel"'))
+
+        with pytest.raises(BuildBackendError, match="must return a list"):
+            run_build_backend(tmp_path, config=config, offline=True)
 
     def test_non_string_build_requirement_wrapped(
         self,
@@ -1521,16 +1516,9 @@ class TestParseMetadata:
 
 
 class TestBuildWheelExtraction:
-    """``_build_wheel_and_extract`` reads the dist-info directory the built
+    """``_extract_wheel_metadata`` reads the dist-info directory the built
     wheel's own filename names, and refuses one that does not match.
     """
-
-    def _builder(self, wheel_path: Path) -> build.ProjectBuilder:
-        class _Builder:
-            def build(self, _kind: str, _outdir: str) -> str:
-                return str(wheel_path)
-
-        return _Builder()  # type: ignore[return-value]
 
     def _metadata(self, name: str, version: str, requires: str) -> str:
         return (
@@ -1546,7 +1534,7 @@ class TestBuildWheelExtraction:
             zf.writestr("loose-file.txt", "hi")
 
         with pytest.raises(BuildBackendError, match="no .dist-info"):
-            _build_wheel_and_extract(self._builder(wheel_path), tmp_path)
+            _extract_wheel_metadata(wheel_path, tmp_path)
 
     def test_leftover_dist_info_from_another_release_raises(
         self, tmp_path: Path
@@ -1565,7 +1553,7 @@ class TestBuildWheelExtraction:
             zf.writestr("bar/__init__.py", "")
 
         with pytest.raises(BuildBackendError, match="multiple .dist-info"):
-            _build_wheel_and_extract(self._builder(wheel_path), tmp_path)
+            _extract_wheel_metadata(wheel_path, tmp_path)
 
     def test_dist_info_for_another_distribution_raises(self, tmp_path: Path) -> None:
         wheel_path = tmp_path / "bar-2.0-py3-none-any.whl"
@@ -1576,7 +1564,7 @@ class TestBuildWheelExtraction:
             zf.writestr("bar/__init__.py", "")
 
         with pytest.raises(BuildBackendError, match="different distribution"):
-            _build_wheel_and_extract(self._builder(wheel_path), tmp_path)
+            _extract_wheel_metadata(wheel_path, tmp_path)
 
     def test_extracts_dist_info_named_by_filename(self, tmp_path: Path) -> None:
         """Members ahead of the dist-info do not hide it, and an escaped name
@@ -1593,10 +1581,10 @@ class TestBuildWheelExtraction:
 
         out_dir = tmp_path / "out"
         out_dir.mkdir()
-        result = _build_wheel_and_extract(self._builder(wheel_path), out_dir)
+        result = _extract_wheel_metadata(wheel_path, out_dir)
 
         assert result == out_dir / "zope_interface-5.0.dist-info"
-        assert (result / "WHEEL").is_file()
+        assert not (result / "WHEEL").exists()
         assert "Version: 5.0" in (result / "METADATA").read_text(encoding="utf-8")
 
 
@@ -1876,11 +1864,7 @@ _HOOK_MISSING = object()
 
 
 class TestRunBuildBackendNonStringHookPath:
-    """PEP 517's path-returning hooks return the basename of what they wrote.
-    ``build`` joins that onto the output directory outside its own hook-error
-    wrapper, so a non-string basename arrives as a bare ``TypeError`` from
-    ``os.path.join`` rather than a ``BuildBackendException``.
-    """
+    """The prepare and build hooks must return the basename of their output."""
 
     def _pyproject(self, tmp_path: Path) -> None:
         (tmp_path / "pyproject.toml").write_text(
@@ -1974,10 +1958,6 @@ class TestRunBuildBackendNonStringHookPath:
 
 
 class TestRunBuildBackendDefaults:
-    """End-to-end coverage for the ``[build-system]`` defaults branch
-    plus the ``BuildBackendException`` re-raise.
-    """
-
     def test_extra_build_requires_branch(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -2026,26 +2006,13 @@ class TestRunBuildBackendDefaults:
         assert metadata.name == "fake-pkg"
 
     def test_backend_exception_remapped(
-        self,
-        tmp_path: Path,
-        config: ResolveInputs,
-        monkeypatch: pytest.MonkeyPatch,
+        self, tmp_path: Path, config: ResolveInputs
     ) -> None:
-        """Any ``build.BuildBackendException`` from the inner call is
-        re-raised as our own ``BuildBackendError`` with a contextful
-        message naming the backend.
-        """
-        import build as build_mod
-
         _write_fake_backend_project(tmp_path)
+        (tmp_path / "nab_test_backend.py").write_text(
+            "raise RuntimeError('hook crashed')"
+        )
 
-        class _Boom(build_mod.BuildBackendException):
-            pass
-
-        def _raise(*_a: object, **_k: object) -> None:
-            raise _Boom(RuntimeError("hook crashed"))
-
-        monkeypatch.setattr(build_mod.ProjectBuilder, "from_isolated_env", _raise)
         with pytest.raises(BuildBackendError, match="nab_test_backend"):
             run_build_backend(tmp_path, config=config)
 
@@ -2748,12 +2715,7 @@ class TestBuildEnvOffline:
     def test_hook_extras_named_in_a_stable_order(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The refusal names the wheel hook's extras in sorted order.
-
-        ``build.ProjectBuilder.get_requires_for_build`` returns a ``set``, so
-        the order the extras arrive in varies with the hash seed. Both orders
-        must give the one message.
-        """
+        """A hook can return the same requirements in different orders."""
         monkeypatch.setattr("venv.EnvBuilder", _StubEnvBuilder)
         monkeypatch.setattr(
             "nab_project._build.env._venv_scheme_paths",
@@ -2771,10 +2733,10 @@ class TestBuildEnvOffline:
             ["cython", "wheel", "setuptools>=61"],
         ):
             project = MagicMock()
-            project.get_requires_for_build.return_value = arrival
+            project.get_requires_for_build_wheel.return_value = arrival
             with (
                 patch(
-                    "nab_project._build.runner.build.ProjectBuilder.from_isolated_env",
+                    "nab_project._build.runner.pyproject_hooks.BuildBackendHookCaller",
                     return_value=project,
                 ),
                 pytest.raises(BuildBackendError) as excinfo,
@@ -5754,11 +5716,15 @@ def test_build_transport_closes_after_invalid_requirement(
     monkeypatch.setattr(env_mod.venv, "EnvBuilder", _StubEnvBuilder)
     hook_calls: list[str] = []
 
-    def get_requires(_project: build.ProjectBuilder, distribution: str) -> set[str]:
-        hook_calls.append(distribution)
-        return {"bad ???"}
+    def get_requires(_project: pyproject_hooks.BuildBackendHookCaller) -> list[str]:
+        hook_calls.append("wheel")
+        return ["bad ???"]
 
-    monkeypatch.setattr(build.ProjectBuilder, "get_requires_for_build", get_requires)
+    monkeypatch.setattr(
+        pyproject_hooks.BuildBackendHookCaller,
+        "get_requires_for_build_wheel",
+        get_requires,
+    )
     factory = _BuildTransportFactory(HttpxAsyncTransport)
     scheme_probe = subprocess.CompletedProcess(
         args=[],
