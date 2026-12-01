@@ -867,7 +867,7 @@ size = 5750413
 sha256 = "bbbf764388a18dee8c3532c77af7a29680cd8121911d6dcb3484335d76547323"
 
 [tool.nab]
-nab-version = "0.0.32.dev0"
+nab-version = "0.0.33.dev0"
 created-at = 2026-11-30T17:12:59.534891+00:00
 command-line = [
     "nab",
@@ -875,10 +875,9 @@ command-line = [
     "--output",
     ".github/requirements/native-locks/pylock.poetry.toml",
     "--lock-policy",
-    "resolve",
+    "prefer-existing",
     "--plan",
     "poetry",
-    "--upgrade",
 ]
 input-path = "pyproject.toml"
 mode = "specific"
@@ -889,6 +888,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "8a60bc4842dc28711f92929496d969c974a39dade905ba032f109c3141e630ef"
+all-inputs-sha256 = "f96d0ee42bac0ae7a6328d691800fd9baa0724fd54b9bd2bae10d195c0cc84a8"
 selection-inputs-sha256 = "7a0de59c28ba2a778d7a49e35a9022ea072b97744e64de4073bd087acbebcc72"
 contents-sha256 = "a97e155e44f29e6e9e8fe10801123f2820bd169bfb14a9cd6006f5786d62f377"

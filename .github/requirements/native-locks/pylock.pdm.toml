@@ -643,7 +643,7 @@ size = 5750413
 sha256 = "bbbf764388a18dee8c3532c77af7a29680cd8121911d6dcb3484335d76547323"
 
 [tool.nab]
-nab-version = "0.0.32.dev0"
+nab-version = "0.0.33.dev0"
 created-at = 2026-11-30T17:12:59.534891+00:00
 command-line = [
     "nab",
@@ -651,10 +651,9 @@ command-line = [
     "--output",
     ".github/requirements/native-locks/pylock.pdm.toml",
     "--lock-policy",
-    "resolve",
+    "prefer-existing",
     "--plan",
     "pdm",
-    "--upgrade",
 ]
 input-path = "pyproject.toml"
 mode = "specific"
@@ -665,6 +664,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "c5a60518ce2ad8994c473bbac1f5c59128eb0f43ad00e219f07826879cad451d"
+all-inputs-sha256 = "bc4abd8a789ad6d39527d6088c3c96fa3e28f213a7b4ba7afd9a80070cb0e555"
 selection-inputs-sha256 = "7bd21e5333ce06251052f5dc5b9e8a104b5a1abcda4170762a6f14dd699be62d"
 contents-sha256 = "a581e06c7b0bc53308dac3699fe3626059f3e4b564cdbb8b7f596b7d2b3cac7b"
