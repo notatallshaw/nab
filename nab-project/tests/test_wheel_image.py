@@ -177,11 +177,10 @@ def _rewrite(
         (b"backend/data.txt,", b"unused.txt,"),
         (b"RECORD,,", b"RECORD,,0"),
         (b"RECORD,,", b"extra.txt,,\nbackend-1.0.dist-info/RECORD,,"),
-        (b"original", b"modified"),
         (b"Wheel-Version: 1.0", b"Wheel-Version: 1.1"),
     ],
 )
-def test_unsupported_or_stale_records_use_installer(
+def test_unsupported_records_use_installer(
     wheel: Path, tmp_path: Path, old: bytes, new: bytes
 ) -> None:
     _rewrite(wheel, lambda _name, data: data.replace(old, new))
@@ -192,6 +191,30 @@ def test_unsupported_or_stale_records_use_installer(
     _install(wheel, reference, None, reference=True)
 
     assert _contents(target) == _contents(reference)
+
+
+@pytest.mark.parametrize("use_cache", [False, True])
+def test_stale_record_finishes_direct_install(
+    wheel: Path, tmp_path: Path, use_cache: bool
+) -> None:
+    make_installable_wheel(
+        wheel,
+        "backend",
+        "1.0",
+        package_files={"first": b"original", "second": b"original", "last": b"intact"},
+    )
+    _rewrite(wheel, lambda _name, data: data.replace(b"original", b"modified"))
+    reference = tmp_path / "reference"
+    _install(wheel, reference, None, reference=True)
+    cache = tmp_path / "cache" if use_cache else None
+
+    for name in ("first", "second"):
+        target = tmp_path / name
+        assert _install(wheel, target, cache)
+        assert _contents(target) == _contents(reference)
+
+    if cache is not None:
+        assert not any((cache / UNPACKED_WHEEL_BUCKET).iterdir())
 
 
 def test_console_entry_point_uses_installer(wheel: Path, tmp_path: Path) -> None:

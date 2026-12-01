@@ -11,7 +11,7 @@ from io import DEFAULT_BUFFER_SIZE, BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from installer.records import RecordEntry, parse_record_file
+from installer.records import Hash, RecordEntry, parse_record_file
 from installer.utils import (
     Scheme,
     make_file_executable,
@@ -139,8 +139,7 @@ def install_library_wheel(
         with wheel.open("rb") as raw:
             image = cache / UNPACKED_WHEEL_BUCKET / _digest(raw).hex()
     try:
-        if not _materialize(archive, members, root, image):
-            return False
+        _materialize(archive, members, root, image)
     except OSError:
         # Cache failures leave the ordinary wheel installation available.
         return False
@@ -163,15 +162,16 @@ def _materialize(
     members: list[tuple[zipfile.ZipInfo, RecordEntry]],
     root: Path,
     image: Path | None,
-) -> bool:
+) -> None:
     if image is None or image.parent.is_symlink():
-        return _write_members(archive, members, root)
+        _write_members(archive, members, root)
+        return
 
     repair = image.is_dir() and not image.is_symlink()
     if repair:
         with suppress(OSError):
             if _write_members(archive, members, root, cached=image):
-                return True
+                return
 
     image.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
@@ -181,7 +181,7 @@ def _materialize(
         staged = scratch / "files"
         staged.mkdir()
         if not _write_members(archive, members, root, staged=staged):
-            return False
+            return
 
         # Replace a damaged image as a unit. Readers can recover from a missing
         # image, and concurrent publishers have the same verified wheel.
@@ -190,7 +190,6 @@ def _materialize(
                 image.rename(scratch / "old")
         with suppress(OSError):
             staged.rename(image)
-    return True
 
 
 def _write_members(
@@ -202,6 +201,7 @@ def _write_members(
     staged: Path | None = None,
 ) -> bool:
     directories = set()
+    matches_record = True
     try_clone = cached is not None
     # The wheel supplies filenames and hashes each time. Numbered cache files
     # keep archive-controlled paths out of the shared directory.
@@ -231,9 +231,16 @@ def _write_members(
                     source, target, staged / str(number) if staged else None
                 )
         if f"sha256={digest}" != str(record.hash_):
-            return False
+            if cached is not None:
+                return False
+
+            # Archive bytes are already installed. Record their actual hash and
+            # finish the wheel without publishing a stale RECORD as a cache image.
+            record.hash_ = Hash("sha256", digest)
+            matches_record = False
+            staged = None
 
         mode = member.external_attr >> 16
         if stat.S_ISREG(mode) and mode & 0o111:
             make_file_executable(target)
-    return True
+    return matches_record
