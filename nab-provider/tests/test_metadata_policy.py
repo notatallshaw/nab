@@ -7,10 +7,13 @@ from functools import partial
 import pytest
 from packaging.version import Version
 
-from nab_provider._provider.metadata_resolver import pick_dist
+from nab_provider._provider.listing import parse_prefetched_metadata
+from nab_provider._provider.metadata_resolver import fetch_sdist_metadata, pick_dist
+from nab_provider.errors import YankAdmissionRequiredError
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import DistPolicy, MetadataPolicy
 from nab_provider.provider import Provider
+from nab_provider.records import SdistFile
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import (
@@ -45,6 +48,39 @@ def test_metadata_can_come_from_an_off_target_wheel() -> None:
     assert not tags.accepts(windows.filename)
 
     assert pick_dist([mac, windows], tags) is windows
+
+
+def test_sdist_metadata_fetch_requires_yank_admission() -> None:
+    sdist = mark_yanked(make_sdist("2", package="dep"), reason="broken release")
+    assert isinstance(sdist, SdistFile)
+    port = make_coordinator(listings={"dep": [sdist]})
+    provider = Provider(port, defer_yanked=True)
+
+    with pytest.raises(YankAdmissionRequiredError):
+        fetch_sdist_metadata(provider, "dep", "2", sdist)
+
+    assert not port.calls_to("request_sdist")
+
+
+def test_prefetch_keeps_legacy_sdist_metadata_out_of_the_wheel_cache() -> None:
+    wheel = make_wheel("2", package="dep")
+    url = wheel.metadata_url
+    assert url is not None
+    port = make_coordinator(listings={"dep": [wheel]})
+    port.index.store_metadata("dep", "2", None, metadata_url=url)
+    port.index.store_sdist_metadata(
+        "dep",
+        "2",
+        "Metadata-Version: 2.2\nName: dep\nVersion: 2\nDynamic: Requires-Dist\n\n",
+    )
+    provider = Provider(port, defer_yanked=True)
+    key = ("dep", Version("2"))
+    provider.pending_metadata_parses[key] = ("2", url)
+
+    parse_prefetched_metadata(provider, key)
+
+    assert key not in provider.metadata_cache
+    assert key not in provider.deps_cache
 
 
 @pytest.mark.parametrize(
