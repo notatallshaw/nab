@@ -1884,6 +1884,7 @@ def test_marker_composition_preserves_install_conditions() -> None:
     assert union_markers([linux, None]) is None
     assert intersect_markers(None, linux) is linux
     linux_newer = intersect_markers(None, str(linux), str(newer))
+    with_initial = intersect_markers(linux, str(newer))
     with pytest.raises(ValueError, match="at least one marker"):
         union_markers([])
 
@@ -1893,6 +1894,41 @@ def test_marker_composition_preserves_install_conditions() -> None:
             assert linux_newer.evaluate(env) == (
                 platform == "linux" and python == "3.12"
             )
+            assert with_initial.evaluate(env) == linux_newer.evaluate(env)
             assert selected.evaluate(env) == (
                 platform in ("linux", "win32") and python == "3.12"
             )
+
+
+@pytest.mark.parametrize(
+    ("source", "platform"),
+    [
+        (r'sys_platform == "x\x5cn"', "x\\n"),
+        (r'sys_platform == "x\x0a"', "x\n"),
+        (r'sys_platform == "x\x22\x27"', "x\"'"),
+    ],
+)
+def test_marker_composition_preserves_escaped_literals(
+    source: str, platform: str
+) -> None:
+    escaped = Marker(source)
+    other = Marker('sys_platform == "other"')
+    python = 'python_version >= "3.12"'
+
+    joined = union_markers([escaped, other])
+    limited = intersect_markers(escaped, python, Marker('os_name == "posix"'))
+    limited_without_initial = intersect_markers(None, escaped, python)
+    assert union_markers([escaped]) is escaped
+    assert union_markers([escaped, None]) is None
+
+    for value in (platform, "other", "neither"):
+        for version in ("3.11", "3.12"):
+            environment = {
+                "sys_platform": value,
+                "python_version": version,
+                "os_name": "posix",
+            }
+            assert joined.evaluate(environment) == (value in {platform, "other"})
+            matches = value == platform and version == "3.12"
+            assert limited.evaluate(environment) == matches
+            assert limited_without_initial.evaluate(environment) == matches
