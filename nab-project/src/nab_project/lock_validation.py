@@ -372,7 +372,7 @@ def snapshot_inputs(  # noqa: PLR0913 - independently selectable project inputs 
     policy = {
         name: getattr(inputs, name)
         for name in inputs.__match_args__
-        if name not in _PREFERENCES
+        if name not in _PREFERENCES and (name != "uv_packages" or inputs.uv_packages)
     }
     # An empty root policy enables hints but changes no dependency bounds.
     policy["workspace_version_overrides"] = (

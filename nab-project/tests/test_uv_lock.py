@@ -146,33 +146,41 @@ def test_uv_sources_and_root_inputs(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("settings", "expected"),
+    ("setting", "settings", "expected"),
     [
         (
-            {"tool": {"uv": {"package": False}}, "build-system": {"requires": []}},
+            False,
+            {"tool": {"uv": {"package": True}}, "build-system": {"requires": []}},
             "virtual",
         ),
-        ({"tool": {"uv": {"package": True}}}, "editable"),
+        (True, {"tool": {"uv": {"package": False}}}, "editable"),
     ],
 )
 def test_uv_package_setting_overrides_build_system(
-    tmp_path: Path, settings: dict[str, object], expected: str
+    tmp_path: Path, setting: bool, settings: dict[str, object], expected: str
 ) -> None:
     project = {"project": {"name": "app"}, **settings}
-    text = write_uv_lock(LockInput(), project, project_dir=tmp_path)
+    text = write_uv_lock(
+        LockInput(uv_packages={"app": setting}), project, project_dir=tmp_path
+    )
     (root,) = tomli.loads(text)["package"]
 
     assert root["source"] == {expected: "."}
 
 
 @pytest.mark.parametrize(
-    "tool", [False, {"uv": "invalid"}, {"uv": {"package": "false"}}]
+    "tool", [{"uv": "invalid"}, {"uv": {"package": True}}, {"uv": {"package": "false"}}]
 )
-def test_uv_rejects_invalid_package_settings(tmp_path: Path, tool: object) -> None:
+def test_uv_lock_ignores_other_tools_package_settings(
+    tmp_path: Path, tool: object
+) -> None:
     project = {"project": {"name": "app"}, "tool": tool}
 
-    with pytest.raises(LockValidationError, match="tool.uv"):
-        write_uv_lock(LockInput(), project, project_dir=tmp_path)
+    (root,) = tomli.loads(write_uv_lock(LockInput(), project, project_dir=tmp_path))[
+        "package"
+    ]
+
+    assert root["source"] == {"virtual": "."}
 
 
 def test_uv_refuses_a_subdirectory_in_a_local_archive(tmp_path: Path) -> None:
@@ -601,8 +609,9 @@ def test_uv_edges_cover_each_selected_patch_and_platform(tmp_path: Path) -> None
             assert marker.evaluate(environment) == ("leaf" in result.pins)
 
 
-def test_uv_exports_an_unversioned_workspace_edge_to_the_editable_checkout(
-    tmp_path: Path,
+@pytest.mark.parametrize("package", [None, True, False])
+def test_uv_exports_an_unversioned_workspace_edge_to_the_local_checkout(
+    tmp_path: Path, package: bool | None
 ) -> None:
     target = ResolveTarget.for_host()
     local = LocalPin("google", "23.0", str(tmp_path / "google"), editable=True)
@@ -614,6 +623,7 @@ def test_uv_exports_an_unversioned_workspace_edge_to_the_editable_checkout(
             )
         },
         workspace_version_overrides=frozenset({"google", "unselected", "ordinary"}),
+        uv_packages={} if package is None else {"google": package},
     )
     project = {
         "project": {
@@ -630,10 +640,12 @@ def test_uv_exports_an_unversioned_workspace_edge_to_the_editable_checkout(
     rows = {item["name"]: item for item in lock["package"]}
 
     assert rows["google"]["version"] == "23.0"
+    kind = "virtual" if package is False else "editable"
+    assert rows["google"]["source"] == {kind: "google"}
     assert rows["sql"]["dependencies"] == [{"name": "google"}, {"name": "ordinary"}]
     assert rows["sql"]["metadata"]["requires-dist"][0] == {
         "name": "google",
-        "editable": "google",
+        kind: "google",
     }
     assert rows["sql"]["metadata"]["requires-dist"][1] == {
         "name": "ordinary",

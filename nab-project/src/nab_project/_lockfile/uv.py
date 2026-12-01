@@ -69,18 +69,19 @@ def _artifact(
     return data
 
 
-def _distribution(package: Package, directory: Path) -> dict[str, Any]:
+def _distribution(
+    package: Package, directory: Path, *, package_setting: bool | None
+) -> dict[str, Any]:
     """Encode the resolved source and the files available from that source."""
     if package.directory:
         local = package.directory
         path = Path(local.path)
         if local.subdirectory is not None:
             path /= local.subdirectory
-        return {
-            "source": {
-                "editable" if local.editable is True else "directory": path.as_posix()
-            }
-        }
+        kind = "editable" if local.editable is True else "directory"
+        if package_setting is not None:
+            kind = "editable" if package_setting else "virtual"
+        return {"source": {kind: path.as_posix()}}
 
     if package.vcs:
         vcs = package.vcs
@@ -226,13 +227,15 @@ class _PackageGraph:
             {
                 "name": p.name,
                 "version": str(p.version),
-                **_distribution(p.source, directory),
+                **_distribution(
+                    p.source, directory, package_setting=lock.uv_packages.get(p.name)
+                ),
             }
             for p in self.packages
         ]
 
         # A name can resolve to a different source or version on each target.
-        self.workspace_editables: dict[str, str] = {}
+        self.workspace_sources: dict[str, dict[str, str]] = {}
         self.by_target: dict[tuple[str, str], int] = {}
         self.by_name: dict[str, list[int]] = defaultdict(list)
         for i, package in enumerate(self.packages):
@@ -241,9 +244,9 @@ class _PackageGraph:
                 lock.workspace_version_overrides
                 and package.name in lock.workspace_version_overrides
             ):
-                editable = self.rows[i]["source"].get("editable")
-                if editable is not None:
-                    self.workspace_editables[package.name] = editable
+                source = self.rows[i]["source"]
+                if "editable" in source or "virtual" in source:
+                    self.workspace_sources[package.name] = source
             for label in package.labels:
                 self.by_target[label, package.name] = i
 
@@ -252,11 +255,11 @@ class _PackageGraph:
         data = _requirement(req)
         name = data["name"]
         if (
-            name in self.workspace_editables
+            name in self.workspace_sources
             and name not in self.excluded
             and not (req.url or req.specifier)
         ):
-            data["editable"] = self.workspace_editables[name]
+            data.update(self.workspace_sources[name])
         return data
 
     def reference(
@@ -423,19 +426,12 @@ def _group_inputs(
     return result
 
 
-def _root_source(document: Mapping[str, Any]) -> dict[str, str]:
-    """Honor uv's package setting before inferring it from the build system."""
-    tool = document.get("tool", {})
-    settings = tool.get("uv", {}) if isinstance(tool, dict) else None
-    if not isinstance(settings, dict):
-        msg = "Declare uv settings in a [tool.uv] table."
-        raise LockValidationError(msg)
-
-    package = settings.get("package", "build-system" in document)
-    if not isinstance(package, bool):
-        msg = "Set tool.uv.package to true to install the project or false to skip it."
-        raise LockValidationError(msg)
-
+def _root_source(
+    document: Mapping[str, Any], *, package: bool | None
+) -> dict[str, str]:
+    """Use Nab's override when set, or infer the root type from the build system."""
+    if package is None:
+        package = "build-system" in document
     return {"editable" if package else "virtual": "."}
 
 
@@ -446,7 +442,9 @@ def _project_root(
     root: dict[str, Any] = {
         "name": graph.project,
         "version": document.get("project", {}).get("version", "0"),
-        "source": _root_source(document),
+        "source": _root_source(
+            document, package=graph.lock.uv_packages.get(graph.project)
+        ),
     }
     if graph.lock.base_group is None and (refs := graph.root_edges(main)):
         root["dependencies"] = refs
@@ -544,8 +542,8 @@ def write_uv_lock(
             )
 
     original_document = document
-    if graph.workspace_editables and not script:
-        document = workspace_document(document, frozenset(graph.workspace_editables))
+    if graph.workspace_sources and not script:
+        document = workspace_document(document, frozenset(graph.workspace_sources))
 
     # A script has manifest requirements instead of a root distribution.
     main = (

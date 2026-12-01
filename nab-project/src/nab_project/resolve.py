@@ -613,6 +613,7 @@ def build_lock_input(
     declarations = _declared_environments(declaring, consulted)
     return LockInput(
         workspace_version_overrides=inputs.local_workspace_versions,
+        uv_packages=inputs.uv_packages,
         targets=targets,
         env_base_names=dict(result.env_base_names),
         target_environments=declarations,

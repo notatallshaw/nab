@@ -458,6 +458,11 @@ def render_input_tables(value: Mapping[str, Mapping[str, object]]) -> str:
     return dumps_value(value)
 
 
+def render_uv_packages(value: Mapping[str, bool]) -> str:
+    """Render the package choices as a TOML table."""
+    return dumps_value(value)
+
+
 def render_uploaded_prior_to(value: Any) -> str:
     """Render the cutoff, or ``<none>``."""
     return "<none>" if value is None else str(value)

@@ -310,6 +310,28 @@ class TestConfigGet:
 
         assert _run_config(["get", "package-rules", "--path", path]) == "attrs\n"
 
+    def test_get_uv_packages_renders_canonical_names(
+        self, hermetic_roots: Path
+    ) -> None:
+        _project(hermetic_roots, "\n[tool.nab.uv-packages]\nMy_Package=true\n")
+        path = str(hermetic_roots / "pyproject.toml")
+
+        value = _run_config(["get", "uv-packages", "--path", path])
+
+        assert tomli.loads("packages = " + value)["packages"] == {"my-package": True}
+
+    @pytest.mark.parametrize(
+        "setting",
+        ["[]", '{"-"=false}', "{Example=true,example=false}", '{example="false"}'],
+    )
+    def test_get_uv_packages_rejects_malformed_values(
+        self, hermetic_roots: Path, setting: str
+    ) -> None:
+        _project(hermetic_roots, f"uv-packages={setting}\n")
+        path = str(hermetic_roots / "pyproject.toml")
+
+        _run_config(["get", "uv-packages", "--path", path], status=1)
+
     def test_get_reads_new_user_env_vars(
         self, hermetic_roots: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -619,6 +641,7 @@ _STRUCTURED_PROJECT_TABLES = frozenset(
         "matrix",
         "package-rules",
         "packages",
+        "uv-packages",
         "vcs",
         "vcs-sources",
         "workspace",

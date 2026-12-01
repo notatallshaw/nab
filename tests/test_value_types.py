@@ -298,6 +298,7 @@ CASES = [
             "vcs": VcsConfig(policy=VcsPolicy.ALLOW),
             "vcs_sources": (VcsSource("beta", "git+https://beta.test/beta"),),
             "workspace_version_overrides": frozenset({"alpha"}),
+            "uv_packages": {"alpha": True},
         },
         {
             "archive_sources": (ArchiveSource("acme", "https://acme.test/a-2.zip"),),
@@ -326,6 +327,7 @@ CASES = [
             "vcs": VcsConfig(policy=VcsPolicy.BLOCK),
             "vcs_sources": (VcsSource("beta", "git+https://beta.test/gamma"),),
             "workspace_version_overrides": None,
+            "uv_packages": {},
         },
         hashable=False,
         positional=False,
@@ -381,6 +383,7 @@ CASES = [
             },
             "workspace_member_names": frozenset({"alpha"}),
             "workspace_version_overrides": frozenset({"alpha"}),
+            "uv_packages": {"alpha": True},
         },
         {
             "mode": ResolveMode.UNIVERSAL,
@@ -416,6 +419,7 @@ CASES = [
             "index_overrides": {"private": IndexOverride(build_policy=None)},
             "workspace_member_names": frozenset(),
             "workspace_version_overrides": None,
+            "uv_packages": {},
         },
         hashable=False,
         positional=False,
@@ -646,6 +650,7 @@ DEFAULTS = [
             "index_overrides": {},
             "workspace_member_names": frozenset(),
             "workspace_version_overrides": None,
+            "uv_packages": {},
         },
     ),
     (

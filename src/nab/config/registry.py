@@ -368,6 +368,17 @@ OPTIONS: tuple[Opt, ...] = (
         generated=True,
     ),
     Opt(
+        "uv-packages",
+        scope=Scope.PROJECT,
+        rdefault=MappingProxyType({}),
+        parse=values.parse_uv_packages,
+        render=hooks.render_uv_packages,
+        type_label="table(package=bool)",
+        help="which project or workspace packages uv locks install",
+        docs="reference/formats.md",
+        generated=True,
+    ),
+    Opt(
         "plans",
         scope=Scope.PROJECT,
         rdefault=MappingProxyType({}),

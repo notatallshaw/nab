@@ -654,6 +654,11 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
         plan_settings=source.anchored_settings(path, anchor),
     )
     inputs = config.resolve_inputs()
+    inputs = (
+        inputs.replace(uv_packages={})
+        if settings.format != "uv" and inputs.uv_packages
+        else inputs
+    )
 
     if settings.build_requirements:
         inputs = inputs_for_build_requirements(inputs)

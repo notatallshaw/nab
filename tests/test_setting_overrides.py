@@ -36,6 +36,7 @@ _STRUCTURED = (
     ("marker-environment", '{os_name="posix"}'),
     ("vcs", '{policy="block"}'),
     ("workspace", "{members=[]}"),
+    ("uv-packages", "{demo=false}"),
     ("indexes", '[{name="test",url="https://example.com/simple/"}]'),
     ("local-sources", '[{name="a",path="/source/a"}]'),
     ("vcs-sources", '[{name="a",url="git+https://example.com/a.git"}]'),

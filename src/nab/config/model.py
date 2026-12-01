@@ -205,6 +205,7 @@ class NabProjectConfig(ValueType):
         "index_overrides",
         "workspace_member_names",
         "workspace_version_overrides",
+        "uv_packages",
     )
 
     mode: ResolveMode
@@ -263,6 +264,7 @@ class NabProjectConfig(ValueType):
     # ``[[tool.nab.local-sources]]`` entries.
     workspace_member_names: frozenset[str]
     workspace_version_overrides: frozenset[str] | None
+    uv_packages: Mapping[str, bool]
 
     def __init__(  # noqa: PLR0913 - one keyword per [tool.nab] key
         self,
@@ -300,6 +302,7 @@ class NabProjectConfig(ValueType):
         index_overrides: Mapping[str, IndexOverride] | FactoryDefault = FACTORY,
         workspace_member_names: frozenset[str] = frozenset(),
         workspace_version_overrides: frozenset[str] | None = None,
+        uv_packages: Mapping[str, bool] | FactoryDefault = FACTORY,
     ) -> None:
         """Record the settings, each defaulting to what a bare project gets."""
         self.mode = mode
@@ -335,6 +338,7 @@ class NabProjectConfig(ValueType):
         self.index_overrides = factory_value(index_overrides, dict)
         self.workspace_member_names = workspace_member_names
         self.workspace_version_overrides = workspace_version_overrides
+        self.uv_packages = factory_value(uv_packages, dict)
 
     def replace(self, **changes: object) -> NabProjectConfig:
         """Return a copy with ``changes`` applied, as ``dataclasses.replace`` would."""
@@ -600,6 +604,7 @@ def _config_from_effective(
         resolution=effective["resolution"].value,
         decision_order=effective["decision-order"].value,
         workspace=effective["workspace"].value,
+        uv_packages=effective["uv-packages"].value,
         conflicts=conflicts,
         package_overrides=package_overrides,
         index_overrides=index_overrides,

@@ -161,7 +161,8 @@ def uv_project_identity(document: Mapping[str, Any]) -> str:
             "project": root,
             "dependency-groups": document.get("dependency-groups", {}),
             "build-system": document.get("build-system"),
-            "uv": document.get("tool", {}).get("uv", {}),
+            # Preserve the identity of locks generated without uv settings.
+            "uv": {},
         }
     )
 
