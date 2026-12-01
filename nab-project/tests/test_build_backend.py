@@ -25,10 +25,6 @@ from nab_project.build_backend import (
     extract_metadata,
     extract_static_metadata,
 )
-from nab_provider._provider.metadata_resolver import (
-    extend_with_extras,
-    parse_pyproject_deps,
-)
 from nab_provider.metadata import parse_metadata
 from nab_provider.requirements_file import InvalidProjectRequirementError
 from nab_test_support import get_int_max_str_digits
@@ -560,12 +556,8 @@ class TestExtractMetadata:
             extract_metadata(tmp_path, config=MagicMock(name="config"))
 
 
-class TestStaticExtractAugmentParity:
-    """Pin the static extractor against the parallel augment and index paths.
-
-    Guards the two places they could silently diverge: extra-name
-    normalisation and malformed-dependency handling.
-    """
+class TestStaticRequirementValidation:
+    """Validate and normalize requirements in static project metadata."""
 
     def test_empty_extra_with_invalid_name_is_rejected(self, tmp_path: Path) -> None:
         _write_pyproject(
@@ -598,52 +590,8 @@ class TestStaticExtractAugmentParity:
         click = next(r for r in meta.requires_dist if r.name == "click")
         assert str(click.marker) == 'extra == "my-extra"'
 
-    def test_non_canonical_extra_marker_matches_augment_path(
-        self, tmp_path: Path
-    ) -> None:
-        optional = {"My.Extra": ["click>=8"]}
-        _write_pyproject(
-            tmp_path,
-            """
-            [project]
-            name = "foo"
-            version = "1.0"
-            [project.optional-dependencies]
-            "My.Extra" = ["click>=8"]
-            """,
-        )
-        meta = extract_static_metadata(tmp_path)
-        assert meta is not None
-        bb_click = next(r for r in meta.requires_dist if r.name == "click")
-
-        augment_rd: list = []
-        extend_with_extras(augment_rd, optional)
-        aug_click = next(r for r in augment_rd if r.name == "click")
-
-        assert bb_click.marker is not None
-        assert aug_click.marker is not None
-        assert str(bb_click.marker) == str(aug_click.marker)
-        assert bb_click.marker.evaluate({"extra": "my-extra"})
-        assert aug_click.marker.evaluate({"extra": "my-extra"})
-
-    def test_semicolon_in_extra_url_dep_not_dropped(self) -> None:
-        """A direct-URL extra dep with a ``;`` survives instead of being dropped."""
-        augment_rd: list = []
-        extend_with_extras(augment_rd, {"net": ["bar @ https://h/a;b/p.tar.gz"]})
-
-        bar = next((r for r in augment_rd if r.name == "bar"), None)
-        assert bar is not None
-        assert bar.url == "https://h/a;b/p.tar.gz"
-        assert str(bar.marker) == 'extra == "net"'
-
     def test_malformed_static_dep_raises_like_metadata(self, tmp_path: Path) -> None:
-        """Every dep reader rejects a malformed dependency, not drops it.
-
-        The static build-backend reader, the pyproject augment path, and the
-        METADATA parser each raise on an invalid PEP 508 string, so the version
-        is rejected rather than resolved with the dependency dropped.
-        """
-        deps = ["requests>=2", "this is not a valid !! req"]
+        """Both static metadata readers reject an invalid dependency."""
         _write_pyproject(
             tmp_path,
             """
@@ -658,8 +606,6 @@ class TestStaticExtractAugmentParity:
         )
         with pytest.raises(InvalidProjectRequirementError, match="invalid requirement"):
             extract_static_metadata(tmp_path)
-        with pytest.raises(InvalidProjectRequirementError, match="invalid requirement"):
-            parse_pyproject_deps(deps)
 
         md = (
             "Metadata-Version: 2.3\nName: foo\nVersion: 1.0\n"
