@@ -27,8 +27,6 @@ from packaging.pylock import Package, PackageWheel
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from nab_markersets import _markersets as engine
-from nab_markersets import markersets
 from nab_markersets.conversions import PreparedMarkerSets
 from nab_markersets.errors import IntractableMarkerSet
 from nab_markersets.markersets import DecisionStore, MarkerSet, union_markers
@@ -63,9 +61,7 @@ from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget, environment_declaration
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
-
-    from nab_markersets._markersets import Atom, Cell
+    from collections.abc import Mapping, Sequence
 
 
 def _target(python_version: str, platform: str = "linux_x86_64") -> ResolveTarget:
@@ -640,10 +636,16 @@ class TestWorkBudget:
         raw = _wide_linux_marker()
         within = _union(_wide_rows())
         assert str(finalize_marker(raw, within, "foo")) != str(raw)
-        monkeypatch.setattr(markersets, "_MAX_WORK", 1)
+
+        def refuse(
+            self: MarkerSet, *, within: MarkerSet, store: DecisionStore | None = None
+        ) -> MarkerSet:
+            raise IntractableMarkerSet("work budget exhausted")
+
+        monkeypatch.setattr(MarkerSet, "simplify", refuse)
         result = finalize_marker(raw, within, "foo")
-        assert result is not None
-        assert str(result) == str(raw)
+
+        assert result is raw
 
 
 class TestFinalizeMemo:
@@ -912,48 +914,8 @@ class TestEightLockRegression:
             )
 
 
-def _partition_counter(monkeypatch: pytest.MonkeyPatch) -> Callable[[], int]:
-    """Start counting axis partitions, and return a reader for the count."""
-    calls = 0
-    real = engine._partition_axis
-
-    def counting(
-        axis: tuple, atoms: Sequence[Atom], max_cells: int, memo: engine.Memo
-    ) -> list[Cell]:
-        nonlocal calls
-        calls += 1
-        return real(axis, atoms, max_cells, memo)
-
-    monkeypatch.setattr(engine, "_partition_axis", counting)
-    return lambda: calls
-
-
 class TestEmissionStore:
-    """One emission's decisions share one store, and answer as if they did not."""
-
-    def test_one_store_across_a_lock_cuts_the_partition_work(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Finalising a lock's markers against one store partitions fewer axes.
-
-        The universe is one per lock and its rows are what each decision
-        complements against, so the axes carry over between packages that share
-        no marker text. A ``store`` the engine ignored would leave the two counts
-        equal.
-        """
-        lock = _LOCK_MARKERS["locks"]["tests"]
-        within = _fixture_universe(lock["environments"])
-        raws = [Marker(pkg["raw"]) for pkg in lock["packages"]]
-
-        partitions = _partition_counter(monkeypatch)
-        alone = [finalize_marker(raw, within, "pkg") for raw in raws]
-        cold = partitions()
-        store = DecisionStore()
-        shared = [finalize_marker(raw, within, "pkg", store) for raw in raws]
-        warm = partitions() - cold
-
-        assert [str(m) for m in shared] == [str(m) for m in alone]
-        assert warm < cold
+    """Simplification and coverage share decisions within one emission."""
 
     def test_finalisation_and_coverage_share_one_store(
         self, monkeypatch: pytest.MonkeyPatch

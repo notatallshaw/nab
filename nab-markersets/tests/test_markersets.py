@@ -706,6 +706,25 @@ def test_simplify_keeps_its_partitions_to_one_call(
     assert partitions() == 2 * first
 
 
+def test_shared_store_reuses_partitions_between_distinct_markers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    universe = _row_universe()
+    markers = [
+        ms('python_version < "3.12"' + _SPREAD),
+        ms('python_version >= "3.11"' + _SPREAD),
+    ]
+    partitions = _partition_counter(monkeypatch)
+
+    expected = [marker.simplify(within=universe) for marker in markers]
+    cold = partitions()
+    store = DecisionStore()
+    shared = [marker.simplify(within=universe, store=store) for marker in markers]
+
+    assert shared == expected
+    assert partitions() - cold < cold
+
+
 def test_one_operation_reads_each_atom_truth_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
