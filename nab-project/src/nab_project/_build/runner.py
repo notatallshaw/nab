@@ -75,7 +75,7 @@ from nab_provider.requirements_file import (
     InvalidProjectRequirementError,
     require_string_list,
 )
-from nab_resolver.diagnostics import error_message
+from nab_resolver.diagnostics import DiagnosticMessage, Suggestion, error_message
 from nab_resolver.errors import ResolutionError
 
 from .. import toml_io
@@ -224,6 +224,14 @@ def _prepared_project(
 
     Wrap build failures from setup or the caller's block as :class:`BuildBackendError`.
     """
+    if "build_system" in data and "build-system" not in data:
+        logger.warning(
+            DiagnosticMessage(
+                f"Ignoring [build_system] in {source_dir / 'pyproject.toml'}",
+                suggestions=(Suggestion("use [build-system] to select the backend"),),
+            )
+        )
+
     backend, requires, backend_path = _read_build_system(data)
     _validate_backend_path(source_dir, backend_path)
 

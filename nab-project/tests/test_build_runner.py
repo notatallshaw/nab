@@ -2658,6 +2658,18 @@ class TestBuildEnvOffline:
         ):
             run_build_backend(source, config=ResolveInputs(), offline=True)
 
+    def test_mistyped_build_system_warns_before_legacy_setup(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        manifest = tmp_path / "pyproject.toml"
+        manifest.write_text('[build_system]\nrequires = []\nbuild-backend = "custom"\n')
+
+        with pytest.raises(BuildBackendError, match="setuptools.build_meta"):
+            run_build_backend(tmp_path, config=ResolveInputs(), offline=True)
+
+        assert f"Ignoring [build_system] in {manifest}" in caplog.text
+        assert "try: use [build-system]" in caplog.text
+
     def test_legacy_setup_py_refusal_names_both_defaults(self, tmp_path: Path) -> None:
         """The refusal names the default backend and the default requirement."""
         (tmp_path / "setup.py").write_text(
