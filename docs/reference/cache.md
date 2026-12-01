@@ -20,8 +20,9 @@ For build wheels it checks the stored checksum. The next build also checks the a
 current resolution before installing the wheel.
 
 It checks current record checksums and payload structure, not freshness: a stale-but-valid parsed
-blob is not corrupt, since the digest binding retires it at read time. Clones and extracted archives
-hold no nab records, so `verify` skips them.
+blob is not corrupt, since the digest binding retires it at read time. Nab checks unpacked
+build-wheel files during installation. `verify` skips those files, clones and extracted source
+archives.
 
 Use `nab cache clear KIND` to remove one kind of cached data, including its older bucket versions.
 
@@ -30,7 +31,7 @@ Use `nab cache clear KIND` to remove one kind of cached data, including its olde
 | `all` (default)     | All cached data, including clones and extracted archives |
 | `archive`           | Extracted direct archives                                |
 | `build-metadata`    | Metadata from source builds                              |
-| `build-wheels`      | Wheel downloads for isolated builds                      |
+| `build-wheels`      | Downloaded wheels and unpacked files for isolated builds |
 | `dependency-inputs` | Cached dependency declarations from source archives      |
 | `metadata`          | Wheel metadata                                           |
 | `sdist`             | Source distribution records                              |

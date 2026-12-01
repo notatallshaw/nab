@@ -82,7 +82,8 @@ dependencies for a dynamic sdist.
 ## Build requirements
 
 A backend runs in an isolated environment containing `[build-system].requires`. Nab installs these
-requirements as wheels. A requirement available only as an sdist needs its own build first.
+requirements as wheels. It can reuse [unpacked build wheels](cache-storage.md#isolated-builds)
+across isolated environments. A requirement available only as an sdist needs its own build first.
 
 The backend can request additional requirements after it starts. Nab resolves those together with
 the original requirements and replaces the installed wheels. If the hook returns only requirements

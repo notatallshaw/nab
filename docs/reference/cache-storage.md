@@ -8,17 +8,18 @@ Each record nab writes is one file under a versioned bucket directory. Bumping a
 suffix retires the old records: the stale directory is harmless and `nab cache clear` reclaims it.
 Older `sdist-v2/` and `sdist-v1/` records are carried forward when the current bucket misses.
 
-| Bucket               | Holds                                                      |
-| -------------------- | ---------------------------------------------------------- |
-| `simple-v5/`         | the Simple-API listing body and a `.policy` sidecar        |
-| `simple-parsed-v2/`  | the parsed listing and reusable target file filters        |
-| `simple-neg-v1/`     | a short-lived record that a name returned a 404            |
-| `metadata-v2/`       | PEP 658 metadata and recovered wheel `METADATA`, immutable |
-| `build-metadata-v1/` | generated metadata for opted-in source builds              |
-| `build-wheels-v1/`   | verified wheel downloads for isolated builds               |
-| `sdist-v3/`          | an sdist's `PKG-INFO` and `pyproject.toml`, immutable      |
-| `sdist-v2/`          | the retired binary records                                 |
-| `sdist-v1/`          | the same records in the retired JSON format                |
+| Bucket                      | Holds                                                      |
+| --------------------------- | ---------------------------------------------------------- |
+| `simple-v5/`                | the Simple-API listing body and a `.policy` sidecar        |
+| `simple-parsed-v2/`         | the parsed listing and reusable target file filters        |
+| `simple-neg-v1/`            | a short-lived record that a name returned a 404            |
+| `metadata-v2/`              | PEP 658 metadata and recovered wheel `METADATA`, immutable |
+| `build-metadata-v1/`        | generated metadata for opted-in source builds              |
+| `build-wheels-v1/`          | verified wheel downloads for isolated builds               |
+| `build-wheels-unpacked-v1/` | unpacked library files for isolated builds                 |
+| `sdist-v3/`                 | an sdist's `PKG-INFO` and `pyproject.toml`, immutable      |
+| `sdist-v2/`                 | the retired binary records                                 |
+| `sdist-v1/`                 | the same records in the retired JSON format                |
 
 Named lock plans that import dependency declarations from a source archive also use
 `dependency-inputs-v1/`. Each record holds one declaration file, keyed by the archive hash and the
@@ -59,6 +60,16 @@ Nab resolves build requirements using the configured indexes and the same index 
 resolve. It verifies cached wheel bytes against the current artifact hash before installing them
 into a fresh build environment. The backend still runs. Local wheels are read from their declared
 paths. Use `--no-cache` to disable both index and wheel reuse.
+
+For a wheel that installs into one library directory and supplies SHA-256 hashes in `RECORD`, nab
+can reuse its unpacked files. It checks each file against the selected wheel during installation. If
+a cached file is missing or damaged, nab reinstalls from the wheel. If the wheel's own hashes are
+stale, nab records the hashes of the files it installed and skips caching them.
+
+Each build gets private files. On Linux, nab uses copy-on-write clones when the filesystem and
+interpreter support them. Otherwise it copies the files. Clearing the cache leaves active builds
+usable. Wheels that generate scripts or install files outside the library use the regular wheel
+installer.
 
 ### Source checkouts
 

@@ -8,7 +8,6 @@ The end-to-end test against a real source distribution is marked
 from __future__ import annotations
 
 import asyncio
-import base64
 import gc
 import hashlib
 import io
@@ -99,6 +98,8 @@ from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError, ResolutionLimitError
 from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator
+
+from .build_wheels import make_installable_wheel, wheel_record_hash
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
@@ -259,56 +260,6 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
         zf.writestr(distinfo + "/RECORD", "\\n".join(records) + "\\n")
     return wheel_name
 '''
-
-
-def _wheel_record_hash(data: bytes) -> str:
-    digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=")
-    return "sha256=" + digest.decode()
-
-
-def _make_installable_wheel(
-    path: Path,
-    name: str,
-    version: str,
-    data_files: dict[str, bytes] | None = None,
-    package_files: dict[str, bytes] | None = None,
-    *,
-    requires_dist: tuple[str, ...] = (),
-    requires_python: str | None = None,
-    tags: tuple[str, ...] = ("py3-none-any",),
-) -> None:
-    """Write a minimal but installer-valid pure-Python wheel.
-
-    ``data_files`` are placed under the PEP 427 ``<dist>.data``
-    directory, keyed by their path within it (``headers/foo.h``).
-    ``package_files`` are placed inside the ``<name>/`` package.
-    """
-    dist = f"{name}-{version}"
-    metadata = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
-    if requires_python is not None:
-        metadata += f"Requires-Python: {requires_python}\n"
-    metadata += "".join(f"Requires-Dist: {req}\n" for req in requires_dist)
-
-    files = {
-        f"{name}/__init__.py": b"",
-        f"{dist}.dist-info/METADATA": metadata.encode(),
-        f"{dist}.dist-info/WHEEL": (
-            "Wheel-Version: 1.0\nGenerator: nab-test\nRoot-Is-Purelib: true\n"
-            + "".join(f"Tag: {tag}\n" for tag in tags)
-        ).encode(),
-    }
-    for module, data in (package_files or {}).items():
-        files[f"{name}/{module}"] = data
-    for data_path, data in (data_files or {}).items():
-        files[f"{dist}.data/{data_path}"] = data
-    record = "".join(
-        f"{p},{_wheel_record_hash(d)},{len(d)}\n" for p, d in files.items()
-    )
-    record += f"{dist}.dist-info/RECORD,,\n"
-    files[f"{dist}.dist-info/RECORD"] = record.encode()
-    with zipfile.ZipFile(path, "w") as zf:
-        for member, data in files.items():
-            zf.writestr(member, data)
 
 
 def _make_pep643_sdist(path: Path, name: str, version: str) -> None:
@@ -540,7 +491,7 @@ def _make_local_index(
         _make_buildable_sdist(sdist, name, version, requires)
     else:
         wheel = pkg_dir / f"{name}-{version}-py3-none-any.whl"
-        _make_installable_wheel(wheel, name, version)
+        make_installable_wheel(wheel, name, version)
         _make_pep643_sdist(sdist, name, version)
         files.append(wheel)
 
@@ -1988,7 +1939,7 @@ class TestRunBuildBackendDefaults:
             for lock in lock_input.targets.values():
                 for name, pin in lock.pins.items():
                     wheel = wheel_dir / f"{name}-{pin.version}-py3-none-any.whl"
-                    _make_installable_wheel(wheel, name, pin.version)
+                    make_installable_wheel(wheel, name, pin.version)
                     written.append(wheel)
             return DownloadResult(written=tuple(written), skipped=())
 
@@ -2191,46 +2142,26 @@ class TestNabBuildEnvInstall:
 
         resolve.assert_not_called()
 
-    def test_install_runs_inner_resolve_and_installs_wheels(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """The install shortcut: write a wheel to disk, mock the
-        resolver so it "produces" that wheel, and verify ``installer``
-        is invoked once per wheel.  Stays offline.
-        """
-        from installer.sources import WheelFile
+    @pytest.mark.parametrize("stage", ["bootstrap", "hook"])
+    def test_resolved_wheel_is_importable(self, tmp_path: Path, stage: str) -> None:
+        index = tmp_path / "index"
+        _make_local_index(index, "basedep", "1.0")
+        config = ResolveInputs(indexes=(IndexConfig("local", index.as_uri()),))
+        requires = ["basedep"] if stage == "bootstrap" else []
+        with NabBuildEnv(requires, config=config) as env:
+            if stage == "hook":
+                env.install(["basedep"])
+            result = subprocess.check_output(  # noqa: S603 - isolated fixture interpreter
+                [
+                    env.python_executable,
+                    "-I",
+                    "-c",
+                    "from importlib.metadata import version; import basedep; print(version('basedep'))",
+                ],
+                text=True,
+            )
 
-        env = NabBuildEnv(requires=[], config=ResolveInputs())
-        venv_path = tmp_path / "venv"
-        venv_path.mkdir()
-        wheel_dir = tmp_path / "wheels"
-        wheel_dir.mkdir()
-        env._venv_path = venv_path
-        env._python_executable = venv_path / "python"
-        fake_wheel = wheel_dir / "_extra_0" / "fake-1.0-py3-none-any.whl"
-        monkeypatch.setattr(
-            env, "_resolve_and_download", lambda *_a, **_k: [fake_wheel]
-        )
-        monkeypatch.setattr(
-            "nab_project._build.env._venv_scheme_paths",
-            lambda _python: {
-                "purelib": str(tmp_path / "site"),
-                "headers": str(tmp_path / "include"),
-            },
-        )
-        opened = MagicMock()
-        opened.__enter__.return_value = MagicMock(distribution="fake")
-        opened.__exit__.return_value = False
-        monkeypatch.setattr(WheelFile, "open", lambda _path: opened)
-        installer_calls: list[object] = []
-        monkeypatch.setattr(
-            "nab_project._build.env.installer_install",
-            lambda **kwargs: installer_calls.append(kwargs),
-        )
-        env.install(["pip"])
-        assert len(installer_calls) == 1
+        assert result.strip() == "1.0"
 
     def test_install_wraps_unlistable_wheel_dir(self, tmp_path: Path) -> None:
         """An OSError listing the wheel directory surfaces as BuildEnvError."""
@@ -2852,7 +2783,7 @@ class TestResolveAndDownloadSiblingWheels:
             for entry in iter_artifacts(lock_input):
                 requested.append(entry.filename)
                 wheel = output_dir / entry.filename
-                _make_installable_wheel(wheel, "demo", "1.0")
+                make_installable_wheel(wheel, "demo", "1.0")
                 written.append(wheel)
             return DownloadResult(written=tuple(written), skipped=())
 
@@ -2959,7 +2890,7 @@ class TestBuildEnvInstallsOnePreferredWheel:
             tag = by_mark[mark]
             filename = f"demo-1.0-{tag.interpreter}-{tag.abi}-{tag.platform}.whl"
             path = pkg / filename
-            _make_installable_wheel(
+            make_installable_wheel(
                 path,
                 "demo",
                 "1.0",
@@ -3013,7 +2944,7 @@ class TestDownloadedBuildWheelPython:
             ("py3-none-any", "sidecar", ">=3"),
         ):
             wheel = package / f"demo-1.0-{tag}.whl"
-            _make_installable_wheel(
+            make_installable_wheel(
                 wheel,
                 "demo",
                 "1.0",
@@ -3586,7 +3517,7 @@ def test_index_sdist_failure_preserves_build_requirement_diagnostics(
     app.mkdir(parents=True)
     leaf.mkdir()
     wheel = leaf / "badleaf-1.0-py3-none-any.whl"
-    _make_installable_wheel(wheel, "badleaf", "1.0", requires_python=requires_python)
+    make_installable_wheel(wheel, "badleaf", "1.0", requires_python=requires_python)
 
     sdist = app / "app-1.0.tar.gz"
     members = {
@@ -3841,7 +3772,7 @@ class TestBuildRequirementPythonFallback:
         metadata = {}
         for version, dependency in dependencies.items():
             wheel = tmp_path / f"parent-{version}-py3-none-any.whl"
-            _make_installable_wheel(
+            make_installable_wheel(
                 wheel, "parent", version, requires_dist=(dependency,)
             )
             digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
@@ -4286,7 +4217,7 @@ class TestBuildRequirementBuildFailures:
     ) -> None:
         (tmp_path / self.PENDING.sdist.filename).write_bytes(b"sdist")
         wheel = tmp_path / "demo-1.0-py3-none-any.whl"
-        _make_installable_wheel(wheel, "demo", "1.0")
+        make_installable_wheel(wheel, "demo", "1.0")
 
         monkeypatch.setattr(
             env_mod.tempfile,
@@ -4361,7 +4292,7 @@ class TestBuiltWheelValidation:
         """Run ``_build_requirement`` with a stubbed wheel output."""
         pending = pending or self.PENDING
         (tmp_path / pending.sdist.filename).write_bytes(b"sdist")
-        _make_installable_wheel(tmp_path / filename, "build_stub", "1.0")
+        make_installable_wheel(tmp_path / filename, "build_stub", "1.0")
 
         monkeypatch.setattr(
             env_mod, "extract_sdist_archive", lambda _data, target: target
@@ -4512,7 +4443,7 @@ class TestBuiltWheelValidation:
         if kind == "corrupt":
             wheel.write_bytes(b"not a zip file")
         elif kind == "other-project":
-            _make_installable_wheel(wheel, "other", "1.0")
+            make_installable_wheel(wheel, "other", "1.0")
 
         with pytest.raises(
             BuildEnvError, match="(unreadable|no readable) wheel"
@@ -4668,66 +4599,6 @@ class TestNabBuildEnvLifecycle:
 
 
 class TestNabBuildEnvEnterInstall:
-    """Coverage for the inner install path inside ``__enter__``.
-
-    Real venv creation + wheel install is too expensive for a unit
-    test; we mock the moving pieces so the loop still runs end to
-    end and we can verify ``installer.install`` is called for each
-    resolved wheel.
-    """
-
-    def test_enter_installs_resolved_wheels(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        from installer.sources import WheelFile
-
-        from nab_project._build import env as env_mod
-
-        # Stub venv builder so no Python interpreter is spawned.
-        class _Builder:
-            def __init__(self, **_kw: object) -> None:
-                pass
-
-            def create(self, path: Path) -> None:
-                path.mkdir(parents=True, exist_ok=True)
-                # Pretend the interpreter exists.
-                (path / "bin").mkdir(exist_ok=True)
-                (path / "bin" / "python").touch()
-
-        import venv as venv_mod
-
-        monkeypatch.setattr(venv_mod, "EnvBuilder", _Builder)
-        monkeypatch.setattr(
-            env_mod,
-            "_venv_scheme_paths",
-            lambda _python: {
-                "purelib": str(tmp_path),
-                "headers": str(tmp_path / "include"),
-            },
-        )
-        fake_wheel = tmp_path / "fake-1.0-py3-none-any.whl"
-        fake_wheel.touch()
-        monkeypatch.setattr(
-            NabBuildEnv,
-            "_resolve_and_download",
-            lambda self, _wd: [fake_wheel],
-        )
-        opened = MagicMock()
-        opened.__enter__.return_value = MagicMock(distribution="fake")
-        opened.__exit__.return_value = False
-        monkeypatch.setattr(WheelFile, "open", lambda _path: opened)
-        installer_calls: list[object] = []
-        monkeypatch.setattr(
-            env_mod,
-            "installer_install",
-            lambda **kwargs: installer_calls.append(kwargs),
-        )
-        with NabBuildEnv(requires=["pip"], config=ResolveInputs()):
-            pass
-        assert len(installer_calls) == 1
-
     def test_enter_cleans_up_on_resolve_failure(
         self,
         tmp_path: Path,
@@ -4877,7 +4748,7 @@ class TestInstallWheelsCorruptArtifact:
     def test_truncated_wheel_raises_build_env_error(self, tmp_path: Path) -> None:
         env = self._env(tmp_path)
         good = tmp_path / "good-1.0-py3-none-any.whl"
-        _make_installable_wheel(good, "good", "1.0")
+        make_installable_wheel(good, "good", "1.0")
         truncated = tmp_path / "setuptools-70.0.0-py3-none-any.whl"
         data = good.read_bytes()
         truncated.write_bytes(data[: len(data) // 2])
@@ -4898,7 +4769,7 @@ class TestInstallWheelsCorruptArtifact:
             ),
         }
         record = "".join(
-            f"{p},{_wheel_record_hash(d)},{len(d)}\n" for p, d in files.items()
+            f"{p},{wheel_record_hash(d)},{len(d)}\n" for p, d in files.items()
         )
         record += "brokenrow,onlytwocols\n"
         record += "good-1.0.dist-info/RECORD,,\n"
@@ -5015,7 +4886,7 @@ class TestBuildEnvHeaderScheme:
         env._python_executable = venv_path / "bin" / "python"
 
         wheel = tmp_path / "greenlet-3.2.4-py3-none-any.whl"
-        _make_installable_wheel(
+        make_installable_wheel(
             wheel,
             "greenlet",
             "3.2.4",
@@ -5077,14 +4948,14 @@ class TestBuildEnvFollowUpInstall:
         env, scheme, site = self._env(tmp_path, monkeypatch)
 
         first = tmp_path / "probefoo-2.0-py3-none-any.whl"
-        _make_installable_wheel(
+        make_installable_wheel(
             first, "probefoo", "2.0", package_files={"only_in_v2.py": b"VALUE = 2\n"}
         )
         env._install_wheels([first], scheme)
         assert (site / "probefoo" / "only_in_v2.py").is_file()
 
         second = tmp_path / "probefoo-1.0-py3-none-any.whl"
-        _make_installable_wheel(second, "probefoo", "1.0")
+        make_installable_wheel(second, "probefoo", "1.0")
         monkeypatch.setattr(env, "_resolve_and_download", lambda *_a, **_k: [second])
 
         env.install(["probefoo<2"])
@@ -5124,7 +4995,7 @@ class TestBuildEnvFollowUpInstall:
             return result.stdout.strip()
 
         first = tmp_path / "probefoo-2.0-py3-none-any.whl"
-        _make_installable_wheel(
+        make_installable_wheel(
             first,
             "probefoo",
             "2.0",
@@ -5137,7 +5008,7 @@ class TestBuildEnvFollowUpInstall:
         assert import_value() == "v2"
 
         second = tmp_path / "probefoo-1.0-py3-none-any.whl"
-        _make_installable_wheel(
+        make_installable_wheel(
             second,
             "probefoo",
             "1.0",
@@ -5158,9 +5029,9 @@ class TestBuildEnvFollowUpInstall:
         env, scheme, site = self._env(tmp_path, monkeypatch)
 
         kept = tmp_path / "probefoo-1.0-py3-none-any.whl"
-        _make_installable_wheel(kept, "probefoo", "1.0")
+        make_installable_wheel(kept, "probefoo", "1.0")
         dropped = tmp_path / "probebar-1.0-py3-none-any.whl"
-        _make_installable_wheel(dropped, "probebar", "1.0")
+        make_installable_wheel(dropped, "probebar", "1.0")
         env._install_wheels([kept, dropped], scheme)
         assert (site / "probebar" / "__init__.py").is_file()
 
@@ -5181,13 +5052,13 @@ class TestBuildEnvFollowUpInstall:
         shared = "data/share/probe.txt"
 
         dropped = tmp_path / "probeold-1.0-py3-none-any.whl"
-        _make_installable_wheel(
+        make_installable_wheel(
             dropped, "probeold", "1.0", data_files={shared: b"old\n"}
         )
         env._install_wheels([dropped], scheme)
 
         added = tmp_path / "probenew-1.0-py3-none-any.whl"
-        _make_installable_wheel(added, "probenew", "1.0", data_files={shared: b"new\n"})
+        make_installable_wheel(added, "probenew", "1.0", data_files={shared: b"new\n"})
         monkeypatch.setattr(env, "_resolve_and_download", lambda *_a, **_k: [added])
 
         env.install(["probenew"])
@@ -5201,9 +5072,9 @@ class TestBuildEnvFollowUpInstall:
         env, scheme, site = self._env(tmp_path, monkeypatch)
 
         kept = tmp_path / "probefoo-1.0-py3-none-any.whl"
-        _make_installable_wheel(kept, "probefoo", "1.0")
+        make_installable_wheel(kept, "probefoo", "1.0")
         dropped = tmp_path / "probebar-1.0-py3-none-any.whl"
-        _make_installable_wheel(dropped, "probebar", "1.0")
+        make_installable_wheel(dropped, "probebar", "1.0")
         env._install_wheels([kept, dropped], scheme)
 
         compiled = Path(cache_from_source(str(site / "probebar" / "__init__.py")))
@@ -5223,9 +5094,9 @@ class TestBuildEnvFollowUpInstall:
         env, scheme, site = self._env(tmp_path, monkeypatch)
 
         kept = tmp_path / "probefoo-1.0-py3-none-any.whl"
-        _make_installable_wheel(kept, "probefoo", "1.0")
+        make_installable_wheel(kept, "probefoo", "1.0")
         dropped = tmp_path / "probebar-1.0-py3-none-any.whl"
-        _make_installable_wheel(
+        make_installable_wheel(
             dropped, "probebar", "1.0", package_files={"mod[1].py": b""}
         )
         env._install_wheels([kept, dropped], scheme)
@@ -5564,7 +5435,7 @@ def test_single_build_requirement_prefetches_one_root_sidecar(
     for version in ("1.0", "2.0", "3.0"):
         filename = f"basedep-{version}-py3-none-any.whl"
         wheel = directory / filename
-        _make_installable_wheel(wheel, "basedep", version)
+        make_installable_wheel(wheel, "basedep", version)
         with zipfile.ZipFile(wheel) as archive:
             metadata = archive.read(f"basedep-{version}.dist-info/METADATA")
         wheel.with_name(filename + ".metadata").write_bytes(metadata)

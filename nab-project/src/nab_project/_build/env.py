@@ -31,6 +31,7 @@ __lazy_modules__ = (
     "nab_index.local_index",
     "nab_index.urllib3_async_transport",
     "nab_project._build.errors",
+    "nab_project._build.wheel_image",
     "nab_project._resolve.cache",
     "nab_project.download",
     "nab_project.lockfile",
@@ -56,6 +57,7 @@ __lazy_modules__ = (
     "sys",
     "tempfile",
     "venv",
+    "zipfile",
 )
 
 import asyncio
@@ -67,6 +69,7 @@ import subprocess
 import sys
 import tempfile
 import venv
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from email import message_from_string
@@ -116,6 +119,7 @@ from ..download import DownloadError, download_lock, iter_artifacts
 from ..inputs import ResolveInputs
 from ..lockfile import IndexPin, strip_userinfo
 from .errors import BuildBackendError
+from .wheel_image import install_library_wheel
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Mapping
@@ -446,7 +450,8 @@ class NabBuildEnv:
         for wheel_path in wheel_paths:
             logger.debug("installing %s", wheel_path.name)
             try:
-                with WheelFile.open(wheel_path) as source:
+                with zipfile.ZipFile(wheel_path) as archive:
+                    source = WheelFile(archive)
                     destination = _RecordingDestination(
                         scheme_dict=_dist_scheme_paths(
                             scheme_paths, source.distribution
@@ -454,11 +459,14 @@ class NabBuildEnv:
                         interpreter=str(self._python_executable),
                         script_kind=_LAUNCHER_KIND,
                     )
-                    installer_install(
-                        source=source,
-                        destination=destination,
-                        additional_metadata={"INSTALLER": b"nab\n"},
-                    )
+                    if not install_library_wheel(
+                        wheel_path, archive, source, destination, self._cache_dir
+                    ):
+                        installer_install(
+                            source=source,
+                            destination=destination,
+                            additional_metadata={"INSTALLER": b"nab\n"},
+                        )
                     self._installed_files.extend(destination.written)
             except Exception as exc:
                 msg = f"could not install build dependency {wheel_path.name}: {exc}"
