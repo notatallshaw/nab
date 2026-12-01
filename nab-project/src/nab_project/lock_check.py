@@ -224,6 +224,8 @@ def _check_fixed_solution(
     constraints: Sequence[Requirement],
     excluded: Sequence[str],
     environment: Mapping[str, str],
+    *,
+    include_excluded_members: bool = True,
 ) -> None:
     """Validate current declarations against saved versions."""
     prepared = prepare_environment({**environment, **EMPTY_MEMBERSHIP_SETS})
@@ -231,12 +233,13 @@ def _check_fixed_solution(
     versions.update(
         (name, metadata.version) for name, metadata in local.items() if name in versions
     )
+    # Build locks reach omitted workspace members through their explicit roots.
     pending = [
         *roots,
         *(
             parse_requirement(name)
             for name in local
-            if name in versions or name in excluded
+            if name in versions or (include_excluded_members and name in excluded)
         ),
     ]
     while pending:
@@ -381,6 +384,7 @@ def _check_saved_inputs(  # noqa: PLR0913 - explicit saved-lock input and select
                     constraints,
                     current["excluded"],
                     sliced.marker_env,
+                    include_excluded_members=not build_requirements,
                 )
 
 
