@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from nab_index import client
 from nab_index.archive_files import read_archive_files
 from nab_index.client import extract_sdist_archive
 
@@ -20,6 +21,18 @@ def _tar(files: dict[str, str]) -> bytes:
             info.size = len(data)
             archive.addfile(info, io.BytesIO(data))
     return buffer.getvalue()
+
+
+def test_tar_extraction_requires_the_data_filter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = _tar({"project-1/pyproject.toml": "[project]"})
+    monkeypatch.setattr(client, "_SUPPORTS_DATA_FILTER", False)
+
+    with pytest.raises(ValueError, match="requires the tar data filter"):
+        extract_sdist_archive(archive, tmp_path)
+
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("prefix", ["", "project-1/"])

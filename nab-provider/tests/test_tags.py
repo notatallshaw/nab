@@ -15,8 +15,9 @@ Pins:
 from __future__ import annotations
 
 import pickle
-from contextlib import AbstractContextManager
-from unittest.mock import MagicMock, patch
+from collections.abc import Iterator
+from contextlib import contextmanager
+from unittest.mock import patch
 
 import pytest
 from packaging.tags import Tag
@@ -31,6 +32,7 @@ from nab_provider.tags import (
     _packaging_tags,
     _parse_tag_str,
     _platform_tags_for_spec,
+    _tag_order_template,
     _tags_in_order,
     parse_wheel_tag_set,
     python_axis_accepts,
@@ -65,12 +67,18 @@ NUMPY_FREETHREADED = (
 CRYPTOGRAPHY_ABI3 = "cryptography-44.0.0-cp37-abi3-manylinux_2_28_x86_64.whl"
 
 
-def _free_threaded_host() -> AbstractContextManager[MagicMock]:
-    """Patch the config vars packaging reads to fake a free-threaded host."""
-    return patch(
-        "nab_provider.tags.ptags._get_config_var",
-        side_effect=lambda name, warn=False: 1 if name == "Py_GIL_DISABLED" else None,
-    )
+@contextmanager
+def _free_threaded_host() -> Iterator[None]:
+    """Generate fresh declared tags while Python reports a free-threaded build."""
+    _tag_order_template.cache_clear()
+    try:
+        with patch(
+            "sysconfig.get_config_var",
+            side_effect=lambda name: 1 if name == "Py_GIL_DISABLED" else None,
+        ):
+            yield
+    finally:
+        _tag_order_template.cache_clear()
 
 
 def _compatible(

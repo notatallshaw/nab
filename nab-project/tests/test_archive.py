@@ -1415,15 +1415,6 @@ class TestArchiveDownload:
 class TestExtractArchive:
     """extract_sdist_archive requires and defers safety to the tar data filter."""
 
-    def test_requires_data_filter(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr("nab_index.client._SUPPORTS_DATA_FILTER", False)
-        out = tmp_path / "out"
-        out.mkdir()
-        with pytest.raises(ValueError, match="requires the tar data filter"):
-            extract_sdist_archive(_make_sdist("foo", "1.0.0", _PYPROJECT), out)
-
     @requires_data_filter
     def test_rejects_escaping_symlink_member(self, tmp_path: Path) -> None:
         buf = io.BytesIO()
