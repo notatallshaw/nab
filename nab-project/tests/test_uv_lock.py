@@ -28,7 +28,8 @@ from nab_project.lockfile import (
     VcsPin,
     WheelArtifact,
 )
-from nab_project.native_lock import write_uv_lock
+from nab_project.native_lock import read_uv_packages, write_uv_lock
+from nab_provider.policy import LocalSource
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import (
     ResolveTarget,
@@ -146,33 +147,101 @@ def test_uv_sources_and_root_inputs(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("settings", "expected"),
+    ("setting", "settings", "expected"),
     [
         (
-            {"tool": {"uv": {"package": False}}, "build-system": {"requires": []}},
+            False,
+            {"tool": {"uv": {"package": True}}, "build-system": {"requires": []}},
             "virtual",
         ),
-        ({"tool": {"uv": {"package": True}}}, "editable"),
+        (True, {"tool": {"uv": {"package": False}}}, "editable"),
     ],
 )
 def test_uv_package_setting_overrides_build_system(
-    tmp_path: Path, settings: dict[str, object], expected: str
+    tmp_path: Path, setting: bool, settings: dict[str, object], expected: str
 ) -> None:
     project = {"project": {"name": "app"}, **settings}
-    text = write_uv_lock(LockInput(), project, project_dir=tmp_path)
+    text = write_uv_lock(
+        LockInput(uv_packages={"app": setting}), project, project_dir=tmp_path
+    )
     (root,) = tomli.loads(text)["package"]
 
     assert root["source"] == {expected: "."}
 
 
 @pytest.mark.parametrize(
-    "tool", [False, {"uv": "invalid"}, {"uv": {"package": "false"}}]
+    "tool", [{"uv": "invalid"}, {"uv": {"package": True}}, {"uv": {"package": "false"}}]
 )
-def test_uv_rejects_invalid_package_settings(tmp_path: Path, tool: object) -> None:
+def test_uv_lock_ignores_other_tools_package_settings(
+    tmp_path: Path, tool: object
+) -> None:
     project = {"project": {"name": "app"}, "tool": tool}
 
+    (root,) = tomli.loads(write_uv_lock(LockInput(), project, project_dir=tmp_path))[
+        "package"
+    ]
+
+    assert root["source"] == {"virtual": "."}
+
+
+def test_import_uv_packages_reads_only_explicit_choices(tmp_path: Path) -> None:
+    root = tmp_path / "pyproject.toml"
+    root.write_text(
+        '[project]\nname = "root"\n[tool.uv]\npackage = false\n',
+        encoding="utf-8",
+    )
+    member = tmp_path / "source" / "member"
+    member.mkdir(parents=True)
+    (member / "pyproject.toml").write_text(
+        '[project]\nname = "member"\n[tool.uv]\npackage = true\n',
+        encoding="utf-8",
+    )
+    default = tmp_path / "default"
+    default.mkdir()
+    (default / "pyproject.toml").write_text(
+        '[project]\nname="default"\n', encoding="utf-8"
+    )
+    sources = (
+        LocalSource("root", str(tmp_path)),
+        LocalSource("member", str(member.parent), subdirectory="member"),
+        LocalSource("default", str(default)),
+        LocalSource("legacy", str(tmp_path / "legacy")),
+    )
+
+    assert read_uv_packages(root, sources) == {"root": False, "member": True}
+
+    root.write_text('[project]\nname="root"\n', encoding="utf-8")
+
+    assert read_uv_packages(root, sources) == {"member": True}
+
+
+def test_import_uv_packages_reads_members_without_a_root_project(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "pyproject.toml"
+    root.write_text("[tool.uv]\npackage = true\n", encoding="utf-8")
+    member = tmp_path / "member"
+    member.mkdir()
+    (member / "pyproject.toml").write_text(
+        '[project]\nname = "member"\n[tool.uv]\npackage = false\n', encoding="utf-8"
+    )
+
+    assert read_uv_packages(root, (LocalSource("member", str(member)),)) == {
+        "member": False
+    }
+
+
+@pytest.mark.parametrize(
+    "settings", ['[tool]\nuv="invalid"\n', '[tool.uv]\npackage="false"\n']
+)
+def test_import_uv_packages_validates_a_requested_choice(
+    tmp_path: Path, settings: str
+) -> None:
+    root = tmp_path / "pyproject.toml"
+    root.write_text('[project]\nname="app"\n' + settings, encoding="utf-8")
+
     with pytest.raises(LockValidationError, match="tool.uv"):
-        write_uv_lock(LockInput(), project, project_dir=tmp_path)
+        read_uv_packages(root, ())
 
 
 def test_uv_refuses_a_subdirectory_in_a_local_archive(tmp_path: Path) -> None:
@@ -328,6 +397,127 @@ def test_uv_can_omit_unselected_dynamic_extras(tmp_path: Path) -> None:
 
     assert root["name"] == "app"
     assert "optional-dependencies" not in root
+
+
+def test_uv_reuses_a_resolved_local_root_project(tmp_path: Path) -> None:
+    target = ResolveTarget.for_host()
+    index = "https://pypi.org/simple"
+    pins = {
+        "app": LocalPin("app", "1", str(tmp_path), editable=True),
+        "tool": IndexPin("tool", "2", index),
+    }
+    lock = LockInput(
+        targets={target.label: TargetLock(target, pins, {"tool": ("app",)})},
+        dependency_groups=("dev",),
+    )
+    project = {
+        "project": {"name": "app", "dynamic": ["version"]},
+        "build-system": {"requires": []},
+        "dependency-groups": {"dev": ["tool"]},
+    }
+
+    root, tool = tomli.loads(write_uv_lock(lock, project, project_dir=tmp_path))[
+        "package"
+    ]
+
+    assert root["name"] == "app"
+    assert root["version"] == "1"
+    assert root["source"] == {"editable": "."}
+    assert root["dev-dependencies"] == {"dev": [{"name": "tool"}]}
+    assert tool["dependencies"] == [{"name": "app"}]
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_uv_refuses_a_separate_package_with_the_root_name(
+    tmp_path: Path, local: bool
+) -> None:
+    target = ResolveTarget.for_host()
+    pin = (
+        LocalPin("app", "1", str(tmp_path / "other"))
+        if local
+        else IndexPin("app", "1", "https://pypi.org/simple")
+    )
+    lock = LockInput(targets={target.label: TargetLock(target, {"app": pin})})
+    project = {"project": {"name": "app", "version": "2"}}
+
+    with pytest.raises(LockValidationError, match="both named 'app'"):
+        write_uv_lock(lock, project, project_dir=tmp_path)
+
+
+def test_uv_refuses_two_pins_with_the_root_name(tmp_path: Path) -> None:
+    targets = [
+        ResolveTarget.for_declared(
+            python_version=version, spec=PlatformSpec("linux_x86_64")
+        )
+        for version in ("3.12", "3.13")
+    ]
+    lock = LockInput(
+        targets={
+            target.label: TargetLock(
+                target, {"app": IndexPin("app", str(i), "https://pypi.org/simple")}
+            )
+            for i, target in enumerate(targets, start=1)
+        },
+    )
+    project = {"project": {"name": "app", "version": "3"}}
+
+    with pytest.raises(LockValidationError, match="both named 'app'"):
+        write_uv_lock(lock, project, project_dir=tmp_path)
+
+
+def test_projectless_uv_export_requires_a_local_row_for_each_member(
+    tmp_path: Path,
+) -> None:
+    target = ResolveTarget.for_host()
+    pins = {"member": IndexPin("member", "1", "https://pypi.org/simple")}
+    lock = LockInput(
+        targets={target.label: TargetLock(target, pins)},
+        workspace_members=("member",),
+    )
+
+    with pytest.raises(LockValidationError, match="local workspace source"):
+        write_uv_lock(lock, {}, project_dir=tmp_path)
+    with pytest.raises(LockValidationError, match="exactly one row"):
+        write_uv_lock(
+            lock,
+            {},
+            project_dir=tmp_path,
+            excluded_workspace=frozenset({"member"}),
+        )
+
+
+@pytest.mark.parametrize("default_groups", [(), ("dev",)])
+def test_projectless_uv_export_records_members_and_default_groups(
+    tmp_path: Path, default_groups: tuple[str, ...]
+) -> None:
+    member = tmp_path / "member"
+    member.mkdir()
+    (member / "pyproject.toml").write_text(
+        '[project]\nname = "member"\nversion = "1"\n', encoding="utf-8"
+    )
+    target = ResolveTarget.for_host()
+    pin = LocalPin("member", "1", str(member), editable=True)
+    lock = LockInput(
+        targets={target.label: TargetLock(target, {"member": pin})},
+        workspace_members=("member",),
+        default_groups=default_groups,
+        workspace_version_overrides=frozenset({"member"}) if default_groups else None,
+    )
+
+    project = {"dependency-groups": {"dev": ["member"]}}
+    emitted = tomli.loads(write_uv_lock(lock, project, project_dir=tmp_path))
+
+    manifest = emitted["manifest"]
+    assert manifest["members"] == ["member"]
+    if default_groups:
+        assert manifest["dependency-groups"] == {
+            "dev": [{"name": "member", "virtual": "member"}]
+        }
+        assert manifest["default-groups"] == ["dev"]
+    else:
+        assert "dependency-groups" not in manifest
+        assert "default-groups" not in manifest
+    assert emitted["package"][0]["source"] == {"virtual": "member"}
 
 
 def test_uv_registry_paths_use_the_serving_index(tmp_path: Path) -> None:
@@ -601,8 +791,9 @@ def test_uv_edges_cover_each_selected_patch_and_platform(tmp_path: Path) -> None
             assert marker.evaluate(environment) == ("leaf" in result.pins)
 
 
-def test_uv_exports_an_unversioned_workspace_edge_to_the_editable_checkout(
-    tmp_path: Path,
+@pytest.mark.parametrize("package", [None, True, False])
+def test_uv_exports_an_unversioned_workspace_edge_to_the_local_checkout(
+    tmp_path: Path, package: bool | None
 ) -> None:
     target = ResolveTarget.for_host()
     local = LocalPin("google", "23.0", str(tmp_path / "google"), editable=True)
@@ -614,6 +805,7 @@ def test_uv_exports_an_unversioned_workspace_edge_to_the_editable_checkout(
             )
         },
         workspace_version_overrides=frozenset({"google", "unselected", "ordinary"}),
+        uv_packages={} if package is None else {"google": package},
     )
     project = {
         "project": {
@@ -630,10 +822,12 @@ def test_uv_exports_an_unversioned_workspace_edge_to_the_editable_checkout(
     rows = {item["name"]: item for item in lock["package"]}
 
     assert rows["google"]["version"] == "23.0"
+    kind = "virtual" if package is False else "editable"
+    assert rows["google"]["source"] == {kind: "google"}
     assert rows["sql"]["dependencies"] == [{"name": "google"}, {"name": "ordinary"}]
     assert rows["sql"]["metadata"]["requires-dist"][0] == {
         "name": "google",
-        "editable": "google",
+        kind: "google",
     }
     assert rows["sql"]["metadata"]["requires-dist"][1] == {
         "name": "ordinary",

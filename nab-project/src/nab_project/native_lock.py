@@ -7,13 +7,14 @@ from typing import TYPE_CHECKING, Any
 from ._lockfile.native_saved import uv_project_identity
 from ._lockfile.pdm import pdm_content_hash, write_pdm_lock
 from ._lockfile.poetry import poetry_content_hash, write_poetry_lock
-from ._lockfile.uv import write_uv_lock
+from ._lockfile.uv import read_uv_packages, write_uv_lock
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
 __all__ = [
     "native_project_identity",
+    "read_uv_packages",
     "write_pdm_lock",
     "write_poetry_lock",
     "write_uv_lock",

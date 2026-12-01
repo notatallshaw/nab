@@ -23,7 +23,9 @@ from nab_provider.requirements_file import (
     iter_group_requirements,
 )
 
+from .. import toml_io
 from ..conflicts import ConflictPolicy
+from ..input_source import InputFormat, read_input_document
 from ..lockfile import drop_workspace_pins
 from ..paths import relative_lock_path
 from ..pyproject_files import (
@@ -45,8 +47,58 @@ if TYPE_CHECKING:
     from packaging.pylock import Package, PackageArchive, PackageSdist, PackageWheel
     from packaging.requirements import Requirement
 
+    from nab_provider.policy import LocalSource
+
     from ..lockfile import LockInput, TargetLock
     from .pylock import ProjectedPackage
+
+
+def _uv_package_setting(document: Mapping[str, Any], path: Path) -> bool | None:
+    """Return an explicit package choice from one uv project declaration."""
+    tool = document.get("tool", {})
+    settings: object = tool.get("uv", {}) if isinstance(tool, dict) else {}
+    if not isinstance(settings, dict):
+        msg = f"{path}: [tool.uv] must be a table"
+        raise LockValidationError(msg)
+
+    package = settings.get("package")
+    if package is not None and not isinstance(package, bool):
+        msg = f"{path}: tool.uv.package must be a boolean"
+        raise LockValidationError(msg)
+
+    return package
+
+
+def read_uv_packages(
+    path: Path,
+    local_sources: Sequence[LocalSource],
+    *,
+    input_format: InputFormat = InputFormat.PROJECT,
+) -> dict[str, bool]:
+    """Import uv's package choices for the root and configured local sources."""
+    root = read_input_document(path, input_format=input_format)
+    root_path = path.resolve()
+    packages: dict[str, bool] = {}
+    for source in local_sources:
+        directory = Path(source.path)
+        if source.subdirectory is not None:
+            directory /= source.subdirectory
+
+        member_path = directory / "pyproject.toml"
+        if member_path.resolve() == root_path:
+            member = root
+        else:
+            try:
+                member = toml_io.load_path(member_path)
+            except FileNotFoundError:
+                continue
+        if (setting := _uv_package_setting(member, member_path)) is not None:
+            packages[canonicalize_name(source.name)] = setting
+
+    name = project_name(root)
+    if name and (setting := _uv_package_setting(root, path)) is not None:
+        packages[canonicalize_name(name)] = setting
+    return packages
 
 
 def _artifact(
@@ -69,18 +121,19 @@ def _artifact(
     return data
 
 
-def _distribution(package: Package, directory: Path) -> dict[str, Any]:
+def _distribution(
+    package: Package, directory: Path, *, package_setting: bool | None
+) -> dict[str, Any]:
     """Encode the resolved source and the files available from that source."""
     if package.directory:
         local = package.directory
         path = Path(local.path)
         if local.subdirectory is not None:
             path /= local.subdirectory
-        return {
-            "source": {
-                "editable" if local.editable is True else "directory": path.as_posix()
-            }
-        }
+        kind = "editable" if local.editable is True else "directory"
+        if package_setting is not None:
+            kind = "editable" if package_setting else "virtual"
+        return {"source": {kind: path.as_posix()}}
 
     if package.vcs:
         vcs = package.vcs
@@ -226,13 +279,15 @@ class _PackageGraph:
             {
                 "name": p.name,
                 "version": str(p.version),
-                **_distribution(p.source, directory),
+                **_distribution(
+                    p.source, directory, package_setting=lock.uv_packages.get(p.name)
+                ),
             }
             for p in self.packages
         ]
 
         # A name can resolve to a different source or version on each target.
-        self.workspace_editables: dict[str, str] = {}
+        self.workspace_sources: dict[str, dict[str, str]] = {}
         self.by_target: dict[tuple[str, str], int] = {}
         self.by_name: dict[str, list[int]] = defaultdict(list)
         for i, package in enumerate(self.packages):
@@ -241,9 +296,9 @@ class _PackageGraph:
                 lock.workspace_version_overrides
                 and package.name in lock.workspace_version_overrides
             ):
-                editable = self.rows[i]["source"].get("editable")
-                if editable is not None:
-                    self.workspace_editables[package.name] = editable
+                source = self.rows[i]["source"]
+                if "editable" in source or "virtual" in source:
+                    self.workspace_sources[package.name] = source
             for label in package.labels:
                 self.by_target[label, package.name] = i
 
@@ -252,11 +307,11 @@ class _PackageGraph:
         data = _requirement(req)
         name = data["name"]
         if (
-            name in self.workspace_editables
+            name in self.workspace_sources
             and name not in self.excluded
             and not (req.url or req.specifier)
         ):
-            data["editable"] = self.workspace_editables[name]
+            data.update(self.workspace_sources[name])
         return data
 
     def reference(
@@ -402,6 +457,21 @@ class _PackageGraph:
             for (i, extras), markers in guards.items()
         ]
 
+    def locked_rows(self) -> list[dict[str, Any]]:
+        """Emit resolved packages with their install edges and fork markers."""
+        retained = []
+        for package, row in zip(self.packages, self.rows, strict=True):
+            if package.name in self.excluded:
+                continue
+
+            self.attach_edges(package, row)
+            if len(self.by_name[package.name]) > 1:
+                row["resolution-markers"] = sorted(
+                    {str(self.target_marker(label)) for label in package.labels}
+                )
+            retained.append(row)
+        return retained
+
 
 def _group_inputs(
     lock: LockInput, document: Mapping[str, Any], main: Sequence[Requirement]
@@ -423,33 +493,102 @@ def _group_inputs(
     return result
 
 
-def _root_source(document: Mapping[str, Any]) -> dict[str, str]:
-    """Honor uv's package setting before inferring it from the build system."""
-    tool = document.get("tool", {})
-    settings = tool.get("uv", {}) if isinstance(tool, dict) else None
-    if not isinstance(settings, dict):
-        msg = "Declare uv settings in a [tool.uv] table."
-        raise LockValidationError(msg)
+def _root_source(
+    document: Mapping[str, Any], *, package: bool | None, path: str = "."
+) -> dict[str, str]:
+    """Use Nab's override when set, or infer the root type from the build system."""
+    if package is None:
+        package = "build-system" in document
+    return {"editable" if package else "virtual": path}
 
-    package = settings.get("package", "build-system" in document)
-    if not isinstance(package, bool):
-        msg = "Set tool.uv.package to true to install the project or false to skip it."
-        raise LockValidationError(msg)
 
-    return {"editable" if package else "virtual": "."}
+def _resolved_root(
+    graph: _PackageGraph,
+    document: Mapping[str, Any],
+    directory: Path,
+    project_dir: Path,
+) -> dict[str, Any] | None:
+    """Reuse a resolved pin for this checkout when uv also needs it as a root."""
+    indices = graph.by_name.get(graph.project)
+    if not indices or graph.project in graph.excluded:
+        return None
+
+    # uv finds the project root by name, even when dependency edges have sources.
+    if len(indices) == 1:
+        row = graph.rows[indices[0]]
+        source = row["source"]
+        path = (
+            source.get("editable") or source.get("directory") or source.get("virtual")
+        )
+        if path is not None and (directory / path).resolve() == project_dir.resolve():
+            row["source"] = _root_source(
+                document, package=graph.lock.uv_packages.get(graph.project), path=path
+            )
+            return row
+
+    msg = (
+        "uv cannot lock the project and a separate package "
+        f"both named {graph.project!r}. "
+        "Use this checkout as a local source if it satisfies the requirements, "
+        "or use a lock format that omits the root project."
+    )
+    raise LockValidationError(msg)
+
+
+def _workspace_manifest(
+    graph: _PackageGraph, document: Mapping[str, Any], directory: Path
+) -> dict[str, Any]:
+    """Use native manifest roots for a workspace without a root project."""
+    members = graph.lock.workspace_members
+    for name in members:
+        indices = graph.by_name.get(name, [])
+        if name in graph.excluded or len(indices) != 1:
+            msg = f"uv needs exactly one row for workspace member {name!r}"
+            raise LockValidationError(msg)
+
+        row = graph.rows[indices[0]]
+        source = row["source"]
+        path = source.get("editable", source.get("virtual"))
+        if path is None:
+            msg = f"uv needs a local workspace source for {name!r}"
+            raise LockValidationError(msg)
+
+        member = toml_io.load_path(directory / path / "pyproject.toml")
+        row["source"] = _root_source(
+            member, package=graph.lock.uv_packages.get(name), path=path
+        )
+        if name in graph.workspace_sources:
+            graph.workspace_sources[name] = row["source"]
+
+    manifest: dict[str, Any] = {"members": list(members)}
+    groups = _group_inputs(graph.lock, document, ())
+    if groups:
+        manifest["dependency-groups"] = {
+            group: [graph.root_declaration(req) for req in requirements]
+            for group, requirements in groups.items()
+        }
+    if graph.lock.default_groups:
+        manifest["default-groups"] = list(graph.lock.default_groups)
+    return manifest
 
 
 def _project_root(
-    graph: _PackageGraph, document: Mapping[str, Any], main: Sequence[Requirement]
+    graph: _PackageGraph,
+    document: Mapping[str, Any],
+    main: Sequence[Requirement],
+    root: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """Record runtime, optional and development requirements on the root project."""
-    root: dict[str, Any] = {
-        "name": graph.project,
-        "version": document.get("project", {}).get("version", "0"),
-        "source": _root_source(document),
-    }
+    if root is None:
+        root = {
+            "name": graph.project,
+            "version": document.get("project", {}).get("version", "0"),
+            "source": _root_source(
+                document, package=graph.lock.uv_packages.get(graph.project)
+            ),
+        }
     if graph.lock.base_group is None and (refs := graph.root_edges(main)):
-        root["dependencies"] = refs
+        root.setdefault("dependencies", refs)
 
     # uv uses declared requirements to check freshness and resolved edges to install.
     metadata: dict[str, Any] = {}
@@ -531,32 +670,39 @@ def write_uv_lock(
     if conflicts:
         result["conflicts"] = conflicts
 
-    retained: list[dict[str, Any]] = []
-    for package, row in zip(graph.packages, graph.rows, strict=True):
-        if package.name in excluded_workspace:
-            continue
-
-        retained.append(row)
-        graph.attach_edges(package, row)
-        if len(graph.by_name[package.name]) > 1:
-            row["resolution-markers"] = sorted(
-                {str(graph.target_marker(label)) for label in package.labels}
-            )
-
     original_document = document
-    if graph.workspace_editables and not script:
-        document = workspace_document(document, frozenset(graph.workspace_editables))
+    if graph.workspace_sources and not script:
+        document = workspace_document(document, frozenset(graph.workspace_sources))
+
+    workspace_root = (
+        not script
+        and not build_requirements
+        and "project" not in document
+        and bool(lock_input.workspace_members)
+    )
+    if workspace_root:
+        result["manifest"] = _workspace_manifest(graph, document, directory)
+
+    project_root = (
+        None
+        if script or workspace_root
+        else _resolved_root(graph, document, directory, project_dir)
+    )
+    retained = graph.locked_rows()
 
     # A script has manifest requirements instead of a root distribution.
-    main = (
-        build_system_requires(document, project_dir / "pyproject.toml")
-        if build_requirements
-        else project_dependencies(document)
-    )
-    if script:
-        result["manifest"] = {"requirements": [_requirement(req) for req in main]}
-    else:
-        retained.append(_project_root(graph, document, main))
+    if not workspace_root:
+        main = (
+            build_system_requires(document, project_dir / "pyproject.toml")
+            if build_requirements
+            else project_dependencies(document)
+        )
+        if script:
+            result["manifest"] = {"requirements": [_requirement(req) for req in main]}
+        else:
+            root = _project_root(graph, document, main, project_root)
+            if project_root is None:
+                retained.append(root)
 
     result["package"] = sorted(retained, key=lambda row: (row["name"], row["version"]))
     return write_native_document(

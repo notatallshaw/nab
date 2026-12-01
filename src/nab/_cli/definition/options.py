@@ -345,6 +345,23 @@ class ProjectKeys(
         docs="how-to/workspaces.md",
     )
 
+    uv_packages = Key(
+        Layer[Mapping[str, bool]](
+            rdefault=_EMPTY_MAPPING,
+            parse=values.parse_uv_packages,
+            render=hooks.render_uv_packages,
+            label="table(package=bool)",
+        ),
+        help="which project or workspace packages uv locks install",
+        docs="reference/formats.md",
+    )
+
+    import_uv_packages = Key(
+        Layer[bool](rdefault=False, parse=values.parse_bool, render=hooks.render_bool),
+        help="read uv's package choices when writing a uv lock",
+        docs="reference/formats.md",
+    )
+
     plans = Key(
         Layer[Mapping[str, Mapping[str, object]]](
             rdefault=_EMPTY_MAPPING,

@@ -160,6 +160,7 @@ __all__ = [
     "parse_resolution",
     "parse_string_list",
     "parse_uploaded_prior_to",
+    "parse_uv_packages",
     "parse_vcs",
     "parse_vcs_sources",
     "parse_workspace",
@@ -1801,6 +1802,30 @@ def parse_workspace(value: object, where: str) -> WorkspaceConfig | None:
         return WorkspaceConfig.from_table(value, where)
     except WorkspaceDiscoveryError as exc:
         raise SourceConfigError(str(exc)) from exc
+
+
+def parse_uv_packages(value: object, where: str) -> Mapping[str, bool]:
+    """Read editable and virtual choices keyed by canonical package name."""
+    if not isinstance(value, dict):
+        msg = f"{where} must be a table"
+        raise SourceConfigError(msg)
+
+    packages: dict[str, bool] = {}
+    for name, package in value.items():
+        try:
+            key = canonicalize_name(name, validate=True)
+        except (InvalidName, TypeError) as exc:
+            msg = f"{where}: invalid package name {name!r}"
+            raise SourceConfigError(msg) from exc
+        if key in packages:
+            msg = f"{where}: duplicate package name {key!r}"
+            raise SourceConfigError(msg)
+        if not isinstance(package, bool):
+            msg = f"{where}.{name} must be a boolean"
+            raise SourceConfigError(msg)
+
+        packages[key] = package
+    return MappingProxyType(packages)
 
 
 # A declared conflict set must list at least this many members to mean

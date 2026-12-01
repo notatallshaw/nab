@@ -310,6 +310,28 @@ class TestConfigGet:
 
         assert _run_config(["get", "package-rules", "--path", path]) == "attrs\n"
 
+    def test_get_uv_packages_renders_canonical_names(
+        self, hermetic_roots: Path
+    ) -> None:
+        _project(hermetic_roots, "\n[tool.nab.uv-packages]\nMy_Package=true\n")
+        path = str(hermetic_roots / "pyproject.toml")
+
+        value = _run_config(["get", "uv-packages", "--path", path])
+
+        assert tomli.loads("packages = " + value)["packages"] == {"my-package": True}
+
+    @pytest.mark.parametrize(
+        "setting",
+        ["[]", '{"-"=false}', "{Example=true,example=false}", '{example="false"}'],
+    )
+    def test_get_uv_packages_rejects_malformed_values(
+        self, hermetic_roots: Path, setting: str
+    ) -> None:
+        _project(hermetic_roots, f"uv-packages={setting}\n")
+        path = str(hermetic_roots / "pyproject.toml")
+
+        _run_config(["get", "uv-packages", "--path", path], status=1)
+
     def test_get_reads_new_user_env_vars(
         self, hermetic_roots: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -605,7 +627,7 @@ def test_explain_source_shows_build_metadata_reuse(hermetic_roots: Path) -> None
     )
 
 
-_STRUCTURED_PROJECT_TABLES = frozenset(
+_PROJECT_SETTINGS_WITHOUT_FLAGS = frozenset(
     {
         "plans",
         "input-sources",
@@ -619,6 +641,8 @@ _STRUCTURED_PROJECT_TABLES = frozenset(
         "matrix",
         "package-rules",
         "packages",
+        "uv-packages",
+        "import-uv-packages",
         "vcs",
         "vcs-sources",
         "workspace",
@@ -626,8 +650,8 @@ _STRUCTURED_PROJECT_TABLES = frozenset(
 )
 
 
-def test_only_structured_tables_lack_a_project_flag() -> None:
-    """The tables carry no flag of their own, and two of them are spelled by rows.
+def test_project_settings_without_a_dedicated_flag() -> None:
+    """List project settings that have no flag of their own.
 
     The keys are listed rather than derived from ``type_label`` so that a
     new file-only option has to be added here deliberately.
@@ -637,7 +661,7 @@ def test_only_structured_tables_lack_a_project_flag() -> None:
         for spec in OPTIONS
         if spec.scope is Scope.PROJECT and spec.cli_flag is None
     }
-    assert file_only == _STRUCTURED_PROJECT_TABLES
+    assert file_only == _PROJECT_SETTINGS_WITHOUT_FLAGS
     assert set(BY_PARENT) == {"matrix", "environment"}
 
 

@@ -60,6 +60,36 @@ the rendered requirements are identical, including any hashes. Other path collis
 lists template variables that distinguish the targets. If no variable distinguishes them, use pylock
 output.
 
+## Choose which local packages uv installs
+
+Set package names in `[tool.nab.uv-packages]` in `pyproject.toml` or `[uv-packages]` in `nab.toml`.
+Nab writes an editable source for `true` and a virtual source for `false`. When uv reads the lock, a
+virtual source contributes its dependencies without installing the local package itself.
+
+```toml
+[tool.nab.uv-packages]
+example-app = true
+example-docs = false
+```
+
+Without an explicit override, Nab uses the presence of `[build-system]` to classify the root project
+and members of a
+[workspace without a root project](../how-to/workspaces.md#lock-a-uv-workspace-without-a-root-project).
+Other resolved local sources retain their editable or directory type.
+
+## Import uv's package choices
+
+To reuse uv's package choices in a Nab-generated uv lock, set `import-uv-packages = true` in
+`[tool.nab]` or at the top level of `nab.toml`. For a single run, pass
+`--setting project.import-uv-packages=true`.
+
+Nab reads `[tool.uv].package` from the root project and the local projects it already knows about
+from its workspace and local-source settings. It uses the usual source defaults where no choice is
+declared.
+
+Choose the import or the manual `uv-packages` table. An enabled import and a manual table cannot be
+used together.
+
 ## Check and update a native lock
 
 For uv, Poetry and PDM output, nab warns when requirements in the tool's legacy `dev-dependencies`

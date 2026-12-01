@@ -1573,6 +1573,8 @@ class TestParserFoldHelpers:
                 "marker-environment",
                 "vcs",
                 "workspace",
+                "uv-packages",
+                "import-uv-packages",
                 "indexes",
                 "local-sources",
                 "vcs-sources",

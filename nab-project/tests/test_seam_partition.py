@@ -71,6 +71,8 @@ _INNER_DROPS = frozenset(
         "vcs",
         "vcs_sources",
         "workspace_version_overrides",
+        "uv_packages",
+        "workspace_root_members",
     }
 )
 
@@ -122,6 +124,8 @@ def _inputs_off_every_default(tmp_path: Path) -> ResolveInputs:
         uploaded_prior_to=_CUTOFF,
         vcs=VcsConfig(policy=VcsPolicy.ALLOW),
         workspace_version_overrides=frozenset({"plugin"}),
+        uv_packages={"plugin": False},
+        workspace_root_members=("plugin",),
         vcs_sources=(VcsSource("tool", "git+https://example.invalid/tool.git@v1"),),
     )
 

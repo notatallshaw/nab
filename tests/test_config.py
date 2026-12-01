@@ -6773,6 +6773,7 @@ _SEAM_CUTOFF = datetime(2026, 5, 1, tzinfo=timezone.utc)
 _STAYS_IN_NAB = frozenset(
     {
         "environment",
+        "import_uv_packages",
         "matrix",
         "mode",
         "requires_python_source",

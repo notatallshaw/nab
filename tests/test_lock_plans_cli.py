@@ -1203,3 +1203,108 @@ def test_advisory_project_read_failure_does_not_abort_a_lock(
         "nab._lock.read_input_document", side_effect=[OSError("unreadable"), document]
     ):
         assert command(registry, "--format", "pdm", "--output", "-") == 0
+
+
+def test_uv_package_type_and_freshness_use_nab_settings(registry: Registry) -> None:
+    native = registry.project.read_text(encoding="utf-8")
+    registry.project.write_text(
+        native + "\n[tool.uv]\npackage=false\n", encoding="utf-8"
+    )
+    configuration = registry.project.with_name("nab.toml")
+    configuration.write_text("[uv-packages]\nExample=true\n", encoding="utf-8")
+    output = registry.project.with_name("uv.lock")
+    args = ("--format", "uv", "--output", str(output))
+
+    assert command(registry, *args) == 0
+    root = next(
+        row for row in toml_io.load_path(output)["package"] if row["name"] == "example"
+    )
+    assert root["source"] == {"editable": "."}
+
+    registry.project.write_text(
+        native + "\n[tool.uv]\npackage=true\n", encoding="utf-8"
+    )
+
+    assert command(registry, *args, "--locked") == 0
+
+    configuration.write_text("[uv-packages]\nExample=false\n", encoding="utf-8")
+
+    assert command(registry, *args, "--locked") == 1
+    assert command(registry, *args) == 0
+    root = next(
+        row for row in toml_io.load_path(output)["package"] if row["name"] == "example"
+    )
+    assert root["source"] == {"virtual": "."}
+
+
+def test_uv_package_choices_do_not_invalidate_a_pylock(registry: Registry) -> None:
+    configuration = registry.project.with_name("nab.toml")
+    configuration.write_text("[uv-packages]\nexample=true\n", encoding="utf-8")
+    args = ("--output", str(registry.project.with_name("pylock.toml")))
+
+    assert command(registry, *args) == 0
+
+    configuration.write_text("[uv-packages]\nexample=false\n", encoding="utf-8")
+
+    assert command(registry, *args, "--locked") == 0
+
+
+def test_uv_import_uses_the_opt_in_for_output_and_freshness(registry: Registry) -> None:
+    manifest = registry.project.read_text(encoding="utf-8")
+    registry.project.write_text(
+        manifest + "\n[tool.uv]\npackage=true\n", encoding="utf-8"
+    )
+    output = registry.project.with_name("uv.lock")
+    uv = ("--format", "uv", "--output", str(output))
+    opt_in = ("--setting", "project.import-uv-packages=true")
+
+    assert command(registry, *uv) == 0
+    root = next(
+        row for row in toml_io.load_path(output)["package"] if row["name"] == "example"
+    )
+    assert root["source"] == {"virtual": "."}
+
+    assert command(registry, *uv, *opt_in) == 0
+    root = next(
+        row for row in toml_io.load_path(output)["package"] if row["name"] == "example"
+    )
+    assert root["source"] == {"editable": "."}
+    assert command(registry, *uv, *opt_in, "--locked") == 0
+
+    registry.project.write_text(
+        manifest + "\n[tool.uv]\npackage=false\n", encoding="utf-8"
+    )
+
+    assert command(registry, *uv, *opt_in, "--locked") == 1
+
+
+@pytest.mark.parametrize("manual", ["", "example=true\n"])
+def test_uv_package_import_and_manual_table_are_exclusive(
+    registry: Registry, capsys: pytest.CaptureFixture[str], manual: str
+) -> None:
+    configuration = registry.project.with_name("nab.toml")
+    configuration.write_text(
+        "import-uv-packages=true\n[uv-packages]\n" + manual, encoding="utf-8"
+    )
+    output = registry.project.with_name("uv.lock")
+
+    assert command(registry, "--format", "uv", "--output", str(output)) == 1
+
+    assert "choose import-uv-packages or uv-packages" in capsys.readouterr().err
+    assert not output.exists()
+
+
+def test_uv_package_import_is_only_read_for_uv_output(
+    registry: Registry, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with registry.project.open("a", encoding="utf-8") as stream:
+        stream.write('\n[tool.uv]\npackage="invalid"\n')
+    configuration = registry.project.with_name("nab.toml")
+    configuration.write_text("import-uv-packages=true\n", encoding="utf-8")
+    pylock = registry.project.with_name("pylock.toml")
+    uv = registry.project.with_name("uv.lock")
+
+    assert command(registry, "--format", "pylock", "--output", str(pylock)) == 0
+    assert command(registry, "--format", "uv", "--output", str(uv)) == 1
+
+    assert "tool.uv.package must be a boolean" in capsys.readouterr().err

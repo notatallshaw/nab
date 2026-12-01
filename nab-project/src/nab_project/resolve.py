@@ -393,6 +393,7 @@ def plan_project_inputs(
     tables = _project_tables(
         path,
         require_static_extras=bool(extras),
+        workspace_members=inputs.workspace_root_members,
         version_overrides=inputs.local_workspace_versions,
         build_group=inputs.build_group,
         build_requirements=build_requirements,
@@ -613,6 +614,8 @@ def build_lock_input(
     declarations = _declared_environments(declaring, consulted)
     return LockInput(
         workspace_version_overrides=inputs.local_workspace_versions,
+        uv_packages=inputs.uv_packages,
+        workspace_members=inputs.workspace_root_members,
         targets=targets,
         env_base_names=dict(result.env_base_names),
         target_environments=declarations,
@@ -742,6 +745,7 @@ def _project_tables(
     path: Path,
     *,
     require_static_extras: bool,
+    workspace_members: Sequence[str],
     version_overrides: frozenset[str] | None,
     build_group: str | None,
     build_requirements: bool,
@@ -761,7 +765,11 @@ def _project_tables(
     if version_overrides is not None:
         document = workspace_document(document, version_overrides)
     return _ProjectTables(
-        dependencies=pyproject_files.project_dependencies(document),
+        dependencies=(
+            [parse_requirement(name) for name in workspace_members]
+            if workspace_members and "project" not in document
+            else pyproject_files.project_dependencies(document)
+        ),
         groups=pyproject_files.dependency_groups(document),
         optional=pyproject_files.project_optional_dependencies(
             document, require_static=require_static_extras
@@ -860,6 +868,7 @@ def inputs_for_build_requirements(inputs: ResolveInputs) -> ResolveInputs:
         base_group=None,
         build_group=None,
         workspace_version_overrides=None,
+        workspace_root_members=(),
     )
 
 
