@@ -22,6 +22,7 @@ from nab_provider.value import replace
 from nab_test_support import get_int_max_str_digits
 
 from .lock_artifacts import make_sdist_artifact, make_wheel_artifact
+from .simple_index import read_listing
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -39,7 +40,7 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from nab_index.client import SdistFile, WheelFile, _parse_files
+from nab_index.client import SdistFile, WheelFile
 from nab_index.multi_index import IndexConfig
 from nab_markersets.errors import IntractableMarkerSet
 from nab_markersets.markersets import MarkerSet
@@ -4356,7 +4357,7 @@ class TestBuildTargetLock:
         assert pin.wheels[0].upload_time is None
 
     def test_non_string_index_upload_time_reaches_lock_as_none(self) -> None:
-        files = _parse_files(
+        files = read_listing(
             {
                 "files": [
                     {
@@ -4366,7 +4367,6 @@ class TestBuildTargetLock:
                     },
                 ],
             },
-            "https://example.com/",
             "foo",
         )
         assert len(files) == 1
@@ -4642,9 +4642,7 @@ class TestMissingHashFormatAware:
             "url": "https://example.com/foo-1.0-py3-none-any.whl",
             "hashes": {"sha256": "0123abcd\nbar==2.0"},
         }
-        (wheel,) = _parse_files(
-            {"files": [entry]}, "https://example.com/simple/", "foo"
-        )
+        (wheel,) = read_listing({"files": [entry]}, "foo")
         provider = _FakeProvider(listings={"foo": [(Version("1.0"), wheel)]})
         lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
 

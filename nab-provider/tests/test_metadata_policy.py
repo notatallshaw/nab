@@ -7,6 +7,7 @@ from functools import partial
 import pytest
 from packaging.version import Version
 
+from nab_provider._provider.metadata_resolver import pick_dist
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import DistPolicy, MetadataPolicy
 from nab_provider.provider import Provider
@@ -25,6 +26,25 @@ from nab_provider.yanking import mark_yanked
 _TARGET = ResolveTarget.for_declared(
     python_version="3.12", spec=PlatformSpec("linux_x86_64")
 )
+
+
+def test_metadata_prefers_a_sidecar_when_wheel_ranks_tie() -> None:
+    plain = make_wheel(tag="py2.py3-none-any", has_metadata=False)
+    sidecar = make_wheel(tag="py3-none-any")
+    tags = _TARGET.tags
+    assert tags.wheel_rank(plain.filename) == tags.wheel_rank(sidecar.filename)
+
+    assert pick_dist([plain, sidecar], tags) is sidecar
+
+
+def test_metadata_can_come_from_an_off_target_wheel() -> None:
+    mac = make_wheel(tag="cp312-cp312-macosx_11_0_arm64", has_metadata=False)
+    windows = make_wheel(tag="cp312-cp312-win_amd64")
+    tags = _TARGET.tags
+    assert not tags.accepts(mac.filename)
+    assert not tags.accepts(windows.filename)
+
+    assert pick_dist([mac, windows], tags) is windows
 
 
 @pytest.mark.parametrize(

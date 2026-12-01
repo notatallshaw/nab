@@ -32,7 +32,6 @@ from nab_index.client import (
     SdistFile,
     SdistHashMismatchError,
     WheelFile,
-    _parse_files,
 )
 from nab_index.httpx_async_transport import HttpxAsyncTransport
 from nab_index.lazy_wheel import RangeMetadataResult, RangeOutcome
@@ -88,6 +87,8 @@ from nab_resolver.types import (
 )
 from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator
+
+from .simple_index import read_listing
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
@@ -289,7 +290,7 @@ class TestFetchVersions:
                 }
             ]
         }
-        files = _parse_files(data, "https://example.com/", "foo")
+        files = read_listing(data, "foo")
         assert files[0].requires_python is None
         coordinator = make_coordinator(files, package="foo")
         provider = Provider(coordinator, target=_PY312)
@@ -323,7 +324,7 @@ class TestFetchVersions:
             ]
         }
 
-        files = _parse_files(data, "https://example.com/", "foo")
+        files = read_listing(data, "foo")
         coordinator = make_coordinator(files, package="foo")
         provider = Provider(coordinator, target=target)
 
@@ -3721,7 +3722,7 @@ class TestLadderSdistAvailability:
         assert "allow-zip-sdists" not in str(excinfo.value)
 
     def test_unusable_zip_url_does_not_suggest_permission(self) -> None:
-        files = _parse_files(
+        files = read_listing(
             {
                 "files": [
                     {
@@ -3731,7 +3732,6 @@ class TestLadderSdistAvailability:
                     {"filename": "pkg-1.0.zip", "url": "https://[broken/pkg-1.0.zip"},
                 ]
             },
-            "https://example.com/simple/pkg/",
             "pkg",
         )
 
