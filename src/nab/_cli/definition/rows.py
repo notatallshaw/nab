@@ -157,12 +157,9 @@ class _TypedRow(Row, Generic[_ArgumentValue]):
 
     __slots__ = ()
 
-    # The checker uses Generic to type the constructor and descriptor.
-    if not TYPE_CHECKING:
-
-        def __class_getitem__(cls, item: object) -> _RowAlias:
-            """Bind the argument type while keeping the row constructor."""
-            return _RowAlias(cls, item)
+    def __class_getitem__(cls, item: object) -> _RowAlias:
+        """Bind the argument type while keeping the row constructor."""
+        return _RowAlias(cls, item)
 
 
 class Count(Row):
