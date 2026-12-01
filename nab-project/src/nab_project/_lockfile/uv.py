@@ -451,6 +451,39 @@ def _root_source(
     return {"editable" if package else "virtual": path}
 
 
+def _resolved_root(
+    graph: _PackageGraph,
+    document: Mapping[str, Any],
+    directory: Path,
+    project_dir: Path,
+) -> dict[str, Any] | None:
+    """Reuse a resolved pin for this checkout when uv also needs it as a root."""
+    indices = graph.by_name.get(graph.project)
+    if not indices or graph.project in graph.excluded:
+        return None
+
+    # uv finds the project root by name, even when dependency edges have sources.
+    if len(indices) == 1:
+        row = graph.rows[indices[0]]
+        source = row["source"]
+        path = (
+            source.get("editable") or source.get("directory") or source.get("virtual")
+        )
+        if path is not None and (directory / path).resolve() == project_dir.resolve():
+            row["source"] = _root_source(
+                document, package=graph.lock.uv_packages.get(graph.project), path=path
+            )
+            return row
+
+    msg = (
+        "uv cannot lock the project and a separate package "
+        f"both named {graph.project!r}. "
+        "Use this checkout as a local source if it satisfies the requirements, "
+        "or use a lock format that omits the root project."
+    )
+    raise LockValidationError(msg)
+
+
 def _workspace_manifest(
     graph: _PackageGraph, document: Mapping[str, Any], directory: Path
 ) -> dict[str, Any]:
@@ -489,18 +522,22 @@ def _workspace_manifest(
 
 
 def _project_root(
-    graph: _PackageGraph, document: Mapping[str, Any], main: Sequence[Requirement]
+    graph: _PackageGraph,
+    document: Mapping[str, Any],
+    main: Sequence[Requirement],
+    root: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """Record runtime, optional and development requirements on the root project."""
-    root: dict[str, Any] = {
-        "name": graph.project,
-        "version": document.get("project", {}).get("version", "0"),
-        "source": _root_source(
-            document, package=graph.lock.uv_packages.get(graph.project)
-        ),
-    }
+    if root is None:
+        root = {
+            "name": graph.project,
+            "version": document.get("project", {}).get("version", "0"),
+            "source": _root_source(
+                document, package=graph.lock.uv_packages.get(graph.project)
+            ),
+        }
     if graph.lock.base_group is None and (refs := graph.root_edges(main)):
-        root["dependencies"] = refs
+        root.setdefault("dependencies", refs)
 
     # uv uses declared requirements to check freshness and resolved edges to install.
     metadata: dict[str, Any] = {}
@@ -595,6 +632,11 @@ def write_uv_lock(
     if workspace_root:
         result["manifest"] = _workspace_manifest(graph, document, directory)
 
+    project_root = (
+        None
+        if script or workspace_root
+        else _resolved_root(graph, document, directory, project_dir)
+    )
     retained = graph.locked_rows()
 
     # A script has manifest requirements instead of a root distribution.
@@ -607,7 +649,9 @@ def write_uv_lock(
         if script:
             result["manifest"] = {"requirements": [_requirement(req) for req in main]}
         else:
-            retained.append(_project_root(graph, document, main))
+            root = _project_root(graph, document, main, project_root)
+            if project_root is None:
+                retained.append(root)
 
     result["package"] = sorted(retained, key=lambda row: (row["name"], row["version"]))
     return write_native_document(

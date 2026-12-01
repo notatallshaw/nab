@@ -338,6 +338,72 @@ def test_uv_can_omit_unselected_dynamic_extras(tmp_path: Path) -> None:
     assert "optional-dependencies" not in root
 
 
+def test_uv_reuses_a_resolved_local_root_project(tmp_path: Path) -> None:
+    target = ResolveTarget.for_host()
+    index = "https://pypi.org/simple"
+    pins = {
+        "app": LocalPin("app", "1", str(tmp_path), editable=True),
+        "tool": IndexPin("tool", "2", index),
+    }
+    lock = LockInput(
+        targets={target.label: TargetLock(target, pins, {"tool": ("app",)})},
+        dependency_groups=("dev",),
+    )
+    project = {
+        "project": {"name": "app", "dynamic": ["version"]},
+        "build-system": {"requires": []},
+        "dependency-groups": {"dev": ["tool"]},
+    }
+
+    root, tool = tomli.loads(write_uv_lock(lock, project, project_dir=tmp_path))[
+        "package"
+    ]
+
+    assert root["name"] == "app"
+    assert root["version"] == "1"
+    assert root["source"] == {"editable": "."}
+    assert root["dev-dependencies"] == {"dev": [{"name": "tool"}]}
+    assert tool["dependencies"] == [{"name": "app"}]
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_uv_refuses_a_separate_package_with_the_root_name(
+    tmp_path: Path, local: bool
+) -> None:
+    target = ResolveTarget.for_host()
+    pin = (
+        LocalPin("app", "1", str(tmp_path / "other"))
+        if local
+        else IndexPin("app", "1", "https://pypi.org/simple")
+    )
+    lock = LockInput(targets={target.label: TargetLock(target, {"app": pin})})
+    project = {"project": {"name": "app", "version": "2"}}
+
+    with pytest.raises(LockValidationError, match="both named 'app'"):
+        write_uv_lock(lock, project, project_dir=tmp_path)
+
+
+def test_uv_refuses_two_pins_with_the_root_name(tmp_path: Path) -> None:
+    targets = [
+        ResolveTarget.for_declared(
+            python_version=version, spec=PlatformSpec("linux_x86_64")
+        )
+        for version in ("3.12", "3.13")
+    ]
+    lock = LockInput(
+        targets={
+            target.label: TargetLock(
+                target, {"app": IndexPin("app", str(i), "https://pypi.org/simple")}
+            )
+            for i, target in enumerate(targets, start=1)
+        },
+    )
+    project = {"project": {"name": "app", "version": "3"}}
+
+    with pytest.raises(LockValidationError, match="both named 'app'"):
+        write_uv_lock(lock, project, project_dir=tmp_path)
+
+
 def test_projectless_uv_export_requires_a_local_row_for_each_member(
     tmp_path: Path,
 ) -> None:

@@ -366,3 +366,81 @@ def test_uv_sync_reads_groups_of_a_projectless_workspace(
     )
 
     assert run((*args, "--locked")) == 1
+
+
+@pytest.mark.parametrize("format_name", ["uv"])
+def test_uv_sync_reuses_a_root_needed_by_a_dependency(
+    native_project: Path, format_name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uv = _consumer(format_name)
+    root = native_project.parent
+    wheels = root / "wheels"
+    metadata = make_metadata("rootuser", "1", "app")
+    publish_artifacts(
+        wheels,
+        "rootuser",
+        {
+            "rootuser-1-py3-none-any.whl": make_wheel_archive(
+                "rootuser", "1", metadata, "py3-none-any"
+            )
+        },
+    )
+    native_project.write_text(
+        '[project]\nname="app"\nversion="1"\nrequires-python=">=3.10"\n'
+        'dependencies=["nativeleaf"]\n'
+        '[dependency-groups]\ntools=["rootuser"]\n'
+        "[tool.uv]\npackage=true\n"
+        "[tool.nab.uv-packages]\napp=false\n"
+        '[[tool.nab.local-sources]]\nname="app"\npath="."\neditable=true\n'
+        f'[[tool.nab.indexes]]\nname="local"\nurl="{wheels.as_uri()}"\n',
+        encoding="utf-8",
+    )
+    args = (
+        "lock",
+        str(native_project),
+        "--format",
+        "uv",
+        "--groups",
+        "tools",
+        "--output",
+        str(root / "uv.lock"),
+        "--no-cache",
+        "--offline",
+    )
+
+    assert run(args) == 0
+    assert run((*args, "--locked")) == 0
+
+    monkeypatch.setenv("UV_CACHE_DIR", str(root / "uv-cache"))
+    monkeypatch.setenv("UV_PYTHON_DOWNLOADS", "never")
+    subprocess.run(  # noqa: S603 - sync only the local fixture wheels.
+        [
+            uv,
+            "sync",
+            "--frozen",
+            "--offline",
+            "--only-group",
+            "tools",
+            "--python",
+            sys.executable,
+        ],
+        cwd=root,
+        check=True,
+        timeout=60,
+    )
+    python = (
+        root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    )
+    subprocess.run(  # noqa: S603 - inspect installed fixture wheel names.
+        [
+            python,
+            "-c",
+            (
+                "from importlib.metadata import distributions; "
+                "assert {dist.name for dist in distributions()} == {'rootuser', 'nativeleaf'}"
+            ),
+        ],
+        cwd=root,
+        check=True,
+        timeout=20,
+    )
