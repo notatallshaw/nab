@@ -9,7 +9,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
@@ -17,6 +17,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from nab_index.file_urls import is_local_file_authority, parse_file_url
+from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import (
     ArchiveSource,
@@ -28,6 +29,7 @@ from nab_provider.policy import (
     ResolutionStrategy,
     VcsSource,
 )
+from nab_provider.records import IndexConfig
 from nab_provider.requirements_file import (
     InvalidProjectTableError,
     expand_extra_requirements,
@@ -35,12 +37,13 @@ from nab_provider.requirements_file import (
     require_string_list,
 )
 from nab_provider.serialization import SimpleSerialization
-from nab_provider.value import Record, SlottedValue, field_names, replace
-from nab_provider.vcs_admission import VcsPolicy
+from nab_provider.tags import PlatformSpec
+from nab_provider.value import replace
+from nab_provider.vcs_admission import VcsConfig, VcsPolicy
 
 from . import toml_io
 from ._lockfile.builder import strip_userinfo
-from .conflicts import ConflictKind, ConflictPolicy
+from .conflicts import ConflictKind, ConflictMember, ConflictPolicy, ConflictSet
 from .input_source import InputFormat, read_input_document
 from .pyproject_files import (
     build_system_requires,
@@ -51,7 +54,6 @@ from .pyproject_files import (
     project_name,
     project_optional_dependencies,
 )
-from .value import ValueType
 
 if TYPE_CHECKING:
     from nab_provider.target import ResolveTarget
@@ -61,19 +63,115 @@ if TYPE_CHECKING:
 
 __all__ = [
     "VALIDATION_VERSION",
+    "LockConsistencyError",
     "content_digest",
     "make_validation_record",
+    "read_validation_record",
     "selection_inputs_digest",
     "snapshot_inputs",
     "validation_digest",
 ]
 
-# This versions the validation format, independently of Nab's release number.
-VALIDATION_VERSION = 1
-_PREFERENCES = frozenset({"resolution", "decision_order", "constraints"})
-_DERIVED_FIELDS = frozenset(
-    {"version_range", "source_label", "name_keyed", "workspace_member_path"}
+# Development locks used versions 2 and 3 before version 1 shipped.
+VALIDATION_VERSION = 4
+
+# These fields belong to the on-disk format. New options must preserve the
+# encoding of the behavior available before the option was introduced.
+_POLICY_FIELDS = (
+    "archive_sources",
+    "assume_universal_deps",
+    "assume_consistent_metadata",
+    "cache_built_metadata",
+    "allow_zip_sdists",
+    "base_group",
+    "build_group",
+    "build_policy",
+    "build_requires_depth",
+    "conflicts",
+    "default_groups",
+    "dist_policy",
+    "metadata_policy",
+    "index_overrides",
+    "indexes",
+    "local_sources",
+    "package_overrides",
+    "requires_python",
+    "trust_unverified_sdist_deps",
+    "uploaded_prior_to",
+    "vcs",
+    "vcs_sources",
+    "uv_packages",
 )
+_OVERRIDE_FIELDS = (
+    "dist_policy",
+    "metadata_policy",
+    "dist_trust_unverified_deps",
+    "assume_universal_deps",
+    "assume_consistent_metadata",
+    "cache_built_metadata",
+    "build_policy",
+    "allow_zip_sdists",
+    "uploaded_prior_to",
+    "uploaded_prior_to_disabled",
+)
+_RECORD_FIELDS = {
+    ArchiveSource: ("name", "url", "cache_built_metadata"),
+    ConflictMember: ("kind", "name"),
+    ConflictSet: ("members", "policy"),
+    IndexConfig: ("name", "url", "serialization"),
+    IndexOverride: (*_OVERRIDE_FIELDS, "assume_fresh_seconds"),
+    LocalSource: (
+        "name",
+        "path",
+        "editable",
+        "subdirectory",
+        "cache_built_metadata",
+        "workspace_version_overrides",
+    ),
+    PackageOverride: (
+        *_OVERRIDE_FIELDS,
+        "requirement",
+        "name",
+        "index",
+        "dependencies",
+        "requires_python",
+        "provides_extra",
+    ),
+    PlatformSpec: (
+        "platform_id",
+        "libc",
+        "runs_on_libc",
+        "runs_on_macos",
+        "platform_release",
+        "platform_version",
+        "free_threaded",
+        "pypy_abi",
+    ),
+    VcsConfig: ("policy", "allowed_schemes", "allowed_repos", "require_pin"),
+    VcsSource: ("name", "url", "cache_built_metadata"),
+}
+
+
+class LockConsistencyError(ValueError):
+    """A saved solution cannot satisfy or verify the current inputs."""
+
+
+def read_validation_record(record: object) -> dict[str, Any]:
+    """Require a known format before interpreting any producer evidence."""
+    if (
+        not isinstance(record, dict)
+        or type(version := record.get("version")) is not int
+    ):
+        msg = "no supported validation record; regenerate the lock"
+        raise LockConsistencyError(msg)
+    if version != VALIDATION_VERSION:
+        msg = (
+            f"unsupported lock validation version {version} "
+            f"(expected {VALIDATION_VERSION}). Regenerate the lock."
+        )
+        raise LockConsistencyError(msg)
+
+    return record
 
 
 def _relative(path: Path, base: Path) -> str:
@@ -90,8 +188,8 @@ def _url(url: str, base: Path) -> str:
     parts = urlsplit(url)
     if parts.scheme == "file" and is_local_file_authority(parts.netloc):
         location = _relative(parse_file_url(url), base)
-        # Keep filename '?' and '#' separate from URL selectors.
-        location = location.replace("%", "%25").replace("?", "%3F").replace("#", "%23")
+        # Keep filenames containing spaces inside one PEP 508 URL token.
+        location = quote(location, safe="/:", errors="surrogateescape")
         return "file:" + urlunsplit(("", "", location, parts.query, parts.fragment))
 
     return strip_userinfo(url)
@@ -162,25 +260,14 @@ def _collection(value: object, base: Path) -> Any:
         return sorted((_value(item, base) for item in value), key=_json)
     if isinstance(value, (tuple, list)):
         return [_value(item, base) for item in value]
-    if isinstance(value, (Record, ValueType, SlottedValue)):
-        names = (
-            field_names(value) if isinstance(value, Record) else value.__match_args__
-        )
-        # Field names are the record owners' explicit serialization interface.
-        fields = {
-            name: getattr(value, name) for name in names if name not in _DERIVED_FIELDS
-        }
 
-        # Keep existing source fingerprints when the new option is off.
-        if (
-            isinstance(value, (ArchiveSource, LocalSource, VcsSource))
-            and not value.cache_built_metadata
-        ):
-            del fields["cache_built_metadata"]
+    for record_type, names in _RECORD_FIELDS.items():
+        if isinstance(value, record_type):
+            fields = {name: getattr(value, name) for name in names}
+            if isinstance(value, LocalSource):
+                fields["path"] = _relative(Path(value.path), base)
+            return _collection(fields, base)
 
-        if "path" in fields and isinstance(fields["path"], str):
-            fields["path"] = _relative(Path(fields["path"]), base)
-        return _value(fields, base)
     message = f"unsupported validation input type: {type(value).__name__}"
     raise TypeError(message)
 
@@ -381,20 +468,10 @@ def snapshot_inputs(  # noqa: PLR0913 - independently selectable project inputs 
             )
         if inputs.build_group is not None:
             roots["build"] = _requirements(build_system_requires(data, path), base)
-    policy = {
-        name: getattr(inputs, name)
-        for name in inputs.__match_args__
-        if name not in _PREFERENCES and (name != "uv_packages" or inputs.uv_packages)
-    }
-    # An empty root policy enables hints but changes no dependency bounds.
+    policy = {name: getattr(inputs, name) for name in _POLICY_FIELDS}
     policy["workspace_version_overrides"] = (
         None if build_requirements else inputs.local_workspace_versions
     )
-    # Older locks already describe the behavior with project-wide caching off.
-    if not inputs.cache_built_metadata:
-        del policy["cache_built_metadata"]
-    # Workspace roots are recorded in the base requirements above.
-    del policy["workspace_root_members"]
     # Without declarations, both policies refuse every VCS URL.
     if inputs.vcs.policy is VcsPolicy.DECLARED and not inputs.vcs_sources:
         policy["vcs"] = replace(inputs.vcs, policy=VcsPolicy.BLOCK)
@@ -414,15 +491,13 @@ def snapshot_inputs(  # noqa: PLR0913 - independently selectable project inputs 
         "constraints": _requirements(
             (parse_requirement(text) for text in inputs.constraints), base
         ),
-        "policy-sha256": hashlib.sha256(
-            _json(_value(policy, base)).encode()
-        ).hexdigest(),
+        "policy-sha256": validation_digest(_value(policy, base)),
         "targets": sorted(
             [
                 {
                     "environment": dict(target.marker_env),
                     "platform": _value(target.platform_spec, base) or {},
-                    "tags": _value(target.tags, base),
+                    "tags-sha256": target.tags.cache_key,
                     "concrete-micro": target.concrete_micro,
                     "micro-clauses": list(target.micro_clauses),
                 }

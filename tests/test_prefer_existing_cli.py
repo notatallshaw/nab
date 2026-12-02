@@ -444,6 +444,32 @@ def test_reuse_parses_the_saved_lock_once(
     assert registry.output.read_bytes() == saved
 
 
+@pytest.mark.parametrize("format_name", ["pylock", "pdm", "poetry", "uv"])
+@pytest.mark.parametrize("version", [1, 5], ids=["released", "future"])
+def test_lock_with_another_validation_version_requires_resolution(
+    registry: Registry,
+    capsys: pytest.CaptureFixture[str],
+    format_name: str,
+    version: int,
+) -> None:
+    options = ("--format", format_name)
+    assert registry.command(*options) == 0
+    document = toml_io.load_path(registry.output)
+    document["tool"]["nab"]["validation"]["version"] = version
+    registry.output.write_text(toml_writer.dumps(document), encoding="utf-8")
+    previous = registry.output.read_bytes()
+    resolutions = len(registry.coordinators)
+
+    assert registry.command(*options, "--locked") == 1
+    assert f"unsupported lock validation version {version}" in capsys.readouterr().err
+    assert registry.output.read_bytes() == previous
+    assert len(registry.coordinators) == resolutions
+
+    assert registry.command(*options, "--lock-policy", "reuse") == 0
+    assert len(registry.coordinators) == resolutions + 1
+    assert registry.command(*options, "--locked") == 0
+
+
 def test_reuse_accepts_compatible_bounds_without_rewriting(registry: Registry) -> None:
     assert registry.command() == 0
 

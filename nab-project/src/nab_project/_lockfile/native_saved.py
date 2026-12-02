@@ -19,9 +19,9 @@ from nab_index.file_urls import is_file_url, parse_file_url
 
 from .. import toml_io, toml_writer
 from ..lock_validation import (
-    VALIDATION_VERSION,
     content_digest,
     make_validation_record,
+    read_validation_record,
     validation_digest,
 )
 from ..paths import relative_lock_path
@@ -253,13 +253,11 @@ class NativeSolution:
         self, data: Mapping[str, Any], format_name: str, exclude: Collection[str] = ()
     ) -> None:
         producer = data["tool"]["nab"]
-        record = producer["validation"]
+        record = read_validation_record(producer["validation"])
         solution = producer["solution"]
 
         if (
-            type(record["version"]) is not int
-            or record["version"] != VALIDATION_VERSION
-            or record["format"] != format_name
+            record["format"] != format_name
             or record["contents-sha256"] != content_digest(data)
             or record["solution-sha256"] != validation_digest(solution)
         ):

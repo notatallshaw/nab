@@ -15,18 +15,22 @@ from packaging.tags import Tag
 from packaging.version import Version
 
 from nab_project import toml_io
+from nab_project.conflicts import ConflictKind, ConflictMember, ConflictSet
 from nab_project.input_source import InputFormat
 from nab_project.inputs import ResolveInputs
 from nab_project.lock_validation import (
+    _POLICY_FIELDS,
+    _RECORD_FIELDS,
     _value,
     content_digest,
+    make_validation_record,
     selection_inputs_digest,
     snapshot_inputs,
     validation_digest,
 )
 from nab_project.lockfile import build_pylock, render_lock
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
-from nab_provider.overrides import PackageOverride
+from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import (
     ArchiveSource,
@@ -36,6 +40,7 @@ from nab_provider.policy import (
     LocalSource,
     MetadataPolicy,
     ResolutionStrategy,
+    VcsSource,
 )
 from nab_provider.records import IndexConfig
 from nab_provider.requirements_file import InvalidProjectTableError
@@ -72,6 +77,77 @@ def _write_input(path: Path, input_format: InputFormat) -> None:
         path.write_text(
             '# /// script\n# dependencies=["demo>=1"]\n# ///\n', encoding="utf-8"
         )
+
+
+def test_validation_schema_accounts_for_resolution_fields() -> None:
+    # Roots, bounds, search preferences and workspace policy have separate rules.
+    assert set(ResolveInputs.__match_args__) - set(_POLICY_FIELDS) == {
+        "constraints",
+        "resolution",
+        "decision_order",
+        "workspace_root_members",
+        "workspace_version_overrides",
+    }
+
+    derived = {
+        LocalSource: {"workspace_member_path"},
+        PackageOverride: {"name_keyed", "source_label", "version_range"},
+    }
+    for model, fields in _RECORD_FIELDS.items():
+        assert set(fields) | derived.get(model, set()) == set(model.__match_args__)
+
+
+@pytest.mark.parametrize(
+    ("configured", "all_inputs", "selection"),
+    [
+        pytest.param(
+            False,
+            "67b5025641ffac2e63b64161c16bd4e225da3254f6c353ed498c8bcfe48a4e00",
+            "a319bac510806418facf0a3ceaebed38675af05c9b450febc509b6c5d3d76bcc",
+            id="default",
+        ),
+        pytest.param(
+            True,
+            "e599d6e339c6fc54e228c0dfd4618319db63294819f6c9c08b2208f2ed7a8c83",
+            "d9d1ef958ea86431cca2fc2fe7b83cf919e2eb928212a37bb77cdddd1822a26c",
+            id="configured",
+        ),
+    ],
+)
+def test_format_four_input_hashes(
+    tmp_path: Path, configured: bool, all_inputs: str, selection: str
+) -> None:
+    path = _project(tmp_path)
+    inputs = ResolveInputs()
+    if configured:
+        inputs = ResolveInputs(
+            archive_sources=(ArchiveSource("archive", "https://example.org/a.zip"),),
+            conflicts=(
+                ConflictSet(
+                    (
+                        ConflictMember(ConflictKind.EXTRA, "dev"),
+                        ConflictMember(ConflictKind.GROUP, "docs"),
+                    )
+                ),
+            ),
+            index_overrides={"pypi": IndexOverride(allow_zip_sdists=True)},
+            local_sources=(LocalSource("app", str(tmp_path)),),
+            package_overrides=(
+                PackageOverride(
+                    requirement=parse_requirement("demo"),
+                    name="demo",
+                    version_range=VersionRange.full(),
+                    dependencies=(),
+                ),
+            ),
+            vcs_sources=(VcsSource("vcs", "git+https://example.org/vcs"),),
+        )
+
+    record = make_validation_record({}, snapshot_inputs(path, inputs, _targets()))
+
+    assert record["version"] == 4
+    assert record["all-inputs-sha256"] == all_inputs
+    assert record["selection-inputs-sha256"] == selection
 
 
 def test_workspace_hints_keep_strict_validation_inputs(tmp_path: Path) -> None:
@@ -261,13 +337,27 @@ def test_file_archive_fingerprints_are_portable(fragment: str) -> None:
     assert validation_digest(snapshots[0]) == validation_digest(snapshots[1])
 
 
-@pytest.mark.parametrize("name", ["ordinary index", "café"])
-def test_ordinary_file_index_identities_keep_their_legacy_representation(
-    tmp_path: Path, name: str
+@pytest.mark.parametrize(
+    ("name", "url"),
+    [("ordinary index", "file:ordinary%20index"), ("café", "file:caf%C3%A9")],
+)
+def test_file_index_urls_keep_path_escaping(
+    tmp_path: Path, name: str, url: str
 ) -> None:
     index = IndexConfig("local", (tmp_path / name).as_uri())
 
-    assert _value(index, tmp_path)["url"] == "file:" + name
+    assert _value(index, tmp_path)["url"] == url
+
+
+def test_file_requirement_with_spaces_can_be_fingerprinted(tmp_path: Path) -> None:
+    path = _project(tmp_path)
+    archive = tmp_path / "my files" / "demo.whl"
+    path.write_text(path.read_text().replace("demo >= 1", f"demo @ {archive.as_uri()}"))
+    snapshot = snapshot_inputs(path, ResolveInputs(), _targets())
+
+    assert snapshot["roots"]["base"] == ["demo @ file:my%20files/demo.whl"]
+    expected = {key: value for key, value in snapshot.items() if key != "constraints"}
+    assert selection_inputs_digest(snapshot) == validation_digest(expected)
 
 
 def test_groups_extras_build_inputs_and_constraints_are_normalized(
@@ -373,7 +463,7 @@ def test_real_target_metadata_roundtrips_without_affecting_selection(
     lock_input.validation_inputs = snapshot_inputs(path, ResolveInputs(), targets)
     document = toml_io.loads(render_lock(lock_input, lock_dir=tmp_path))
     record = document["tool"]["nab"]["validation"]
-    assert record["version"] == 1
+    assert record["version"] == 4
     assert record["contents-sha256"] == content_digest(document)
     assert set(record) == {
         "version",

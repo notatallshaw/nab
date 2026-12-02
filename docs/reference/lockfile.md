@@ -120,7 +120,16 @@ one-environment offline workflow and the [CLI reference](cli.md) for download op
 `tool.nab.validation` records compact input fingerprints bound to the standard lock contents.
 Package selections, environments and sources remain in the standard Pylock fields.
 
-For validation format 1, compute `contents-sha256` as follows:
+Nab keeps input hashes stable across releases within a validation format. Adding an option
+preserves the hashes for projects using its previous behavior. A change to a requirement, effective
+policy, target or local dependency can change `all-inputs-sha256`. The second input hash,
+`selection-inputs-sha256`, lets nab check compatible bound changes against the saved versions.
+
+Format 4 records wheel tag order by digest and escapes local filenames in requirement URLs.
+When `nab lock --locked` reports an unsupported validation version, run `nab lock` once with
+the same options to write a current record. This applies to Pylock, PDM, Poetry and uv output.
+
+To verify `contents-sha256` in a Pylock file:
 
 1. Remove the top-level `tool` table from the parsed lock.
 2. Encode the remaining data as JSON: sort keys, omit whitespace between items and escape non-ASCII
@@ -149,7 +158,7 @@ def scalar_text(value):
 with open("pylock.toml", "rb") as stream:
     document = tomllib.load(stream)
 validation = document.pop("tool")["nab"]["validation"]
-assert validation["version"] == 1
+assert validation["version"] == 4
 encoded = json.dumps(
     document,
     sort_keys=True,
