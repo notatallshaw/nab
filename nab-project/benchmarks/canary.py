@@ -754,23 +754,24 @@ def _run_prepared_canary(execution: PreparedCanaryExecution) -> dict:
     )
 
 
-def _summarize_runs(runs_data: list[dict]) -> dict[str, object]:
-    def median(key: str) -> float:
-        values = [
-            run[key] for run in runs_data if isinstance(run.get(key), (int, float))
-        ]
-        return statistics.median(values) if values else 0
+def _median_metric(runs_data: list[dict], key: str) -> float:
+    values = [run[key] for run in runs_data if isinstance(run.get(key), (int, float))]
+    return statistics.median(values) if values else 0
 
+
+def _summarize_runs(runs_data: list[dict]) -> dict[str, object]:
     successes = sum(1 for run in runs_data if run["success"])
     return {
         "success_runs": f"{successes}/{len(runs_data)}",
-        "median_decisions": int(median("decisions")),
-        "median_distributions_seen": int(median("distributions_seen")),
-        "median_metadata_fetched": int(median("metadata_fetched")),
-        "median_packages": int(median("packages")),
-        "median_conflicts": int(median("conflicts")),
-        "median_backjumps": int(median("backjumps")),
-        "median_wall": round(median("wall_time_seconds"), 2),
+        "median_decisions": int(_median_metric(runs_data, "decisions")),
+        "median_distributions_seen": int(
+            _median_metric(runs_data, "distributions_seen")
+        ),
+        "median_metadata_fetched": int(_median_metric(runs_data, "metadata_fetched")),
+        "median_packages": int(_median_metric(runs_data, "packages")),
+        "median_conflicts": int(_median_metric(runs_data, "conflicts")),
+        "median_backjumps": int(_median_metric(runs_data, "backjumps")),
+        "median_wall": round(_median_metric(runs_data, "wall_time_seconds"), 2),
         "min_decisions": min(run["decisions"] for run in runs_data),
         "max_decisions": max(run["decisions"] for run in runs_data),
         "min_wall": round(min(run["wall_time_seconds"] for run in runs_data), 2),

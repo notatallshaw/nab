@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from functools import partial
 from typing import TYPE_CHECKING
 
 from nab_index import dependency_input_cache
@@ -12,6 +13,7 @@ from nab_index.urls import strip_userinfo
 from nab_provider.archive import ArchiveRequest
 
 from .dependency_inputs import dependency_input_requirements
+from .input_source import InputChangedError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -81,7 +83,13 @@ class DependencySourceReader:
             if "url" in declaration or "sha256" in declaration:
                 msg = "dependency input path cannot be combined with URL/hash"
                 raise ValueError(msg)
-            return _local_reader((self.root / local).resolve(), self.local_inputs)
+
+            return partial(
+                _read_local_input,
+                (self.root / local).resolve(),
+                self.local_inputs,
+            )
+
         request, digest = _archive_input(declaration)
         return self._archive_reader(request, digest)
 
@@ -121,16 +129,15 @@ class DependencySourceReader:
         return read_archive
 
 
-def _local_reader(root: Path, inputs: dict[Path, str]) -> Callable[[str], str]:
-    """Read from a local tree without following a file outside that tree."""
+def _read_local_input(root: Path, inputs: dict[Path, str], relative: str) -> str:
+    """Read a file inside the source tree and check it against any earlier read."""
+    file = (root / source_relative_path(relative)).resolve()
+    if not file.is_relative_to(root):
+        msg = f"dependency input file escapes {root}"
+        raise ValueError(msg)
 
-    def read(relative: str) -> str:
-        file = (root / source_relative_path(relative)).resolve()
-        if not file.is_relative_to(root):
-            msg = f"dependency input file escapes {root}"
-            raise ValueError(msg)
-        text = file.read_text(encoding="utf-8")
-        inputs.setdefault(file, text)
-        return text
-
-    return read
+    text = file.read_text(encoding="utf-8")
+    if inputs.setdefault(file, text) != text:
+        msg = f"project inputs changed while locking: {file}"
+        raise InputChangedError(msg)
+    return text

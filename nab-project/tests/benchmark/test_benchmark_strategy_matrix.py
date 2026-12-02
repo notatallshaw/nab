@@ -141,6 +141,13 @@ _MANIFEST_FIELDS = {
 }
 
 
+class _UnusedHost:
+    """Fail if input validation proceeds to target admission."""
+
+    def target_for(self, *_args: object, **_kwargs: object) -> object:
+        pytest.fail("input validation reached host admission")
+
+
 def _host(
     module: ModuleType,
     *,
@@ -5046,22 +5053,16 @@ def test_build_compatibility_precedes_resolution_and_host_validation() -> None:
         "example: build_packages cannot be combined with a marker environment overlay"
     )
 
-    class UnusedHost:
-        """Fail if build-policy validation reaches target admission."""
-
-        def target_for(self, *_args: object, **_kwargs: object) -> object:
-            pytest.fail("build-policy validation reached host admission")
-
     with pytest.raises(ValueError, match=re.escape(message)):
         canary._prepare_canary_execution(
             scenario,
             scenario_name="example",
             resolution_override=None,
-            host=UnusedHost(),
+            host=_UnusedHost(),
         )
 
     with pytest.raises(ValueError, match=re.escape(message)):
-        profile.build_inputs("example", scenario, host=UnusedHost())
+        profile.build_inputs("example", scenario, host=_UnusedHost())
 
 
 @pytest.mark.parametrize(
@@ -5096,22 +5097,16 @@ def test_canary_and_profile_validate_index_route_relationships_before_host_admis
         "index_routes": routes,
     }
 
-    class UnusedHost:
-        """Fail if index-route validation reaches target admission."""
-
-        def target_for(self, *_args: object, **_kwargs: object) -> object:
-            pytest.fail("index-route validation reached host admission")
-
     with pytest.raises(ValueError, match=re.escape(message)):
         canary._prepare_canary_execution(
             scenario,
             scenario_name="example",
             resolution_override=None,
-            host=UnusedHost(),
+            host=_UnusedHost(),
         )
 
     with pytest.raises(ValueError, match=re.escape(message)):
-        profile.build_inputs("example", scenario, host=UnusedHost())
+        profile.build_inputs("example", scenario, host=_UnusedHost())
 
 
 def test_profile_project_metadata_validation_precedes_host_admission() -> None:
@@ -5124,19 +5119,13 @@ def test_profile_project_metadata_validation_precedes_host_admission() -> None:
         "optional_dependencies": {"all": "demo"},
     }
 
-    class UnusedHost:
-        """Fail if project-metadata validation reaches target admission."""
-
-        def target_for(self, *_args: object, **_kwargs: object) -> object:
-            pytest.fail("project-metadata validation reached host admission")
-
     with pytest.raises(
         TypeError,
         match=re.escape(
             "example: optional_dependencies['all'] must be a list, got str"
         ),
     ):
-        profile.build_inputs("example", scenario, host=UnusedHost())
+        profile.build_inputs("example", scenario, host=_UnusedHost())
 
 
 @pytest.mark.parametrize(
@@ -5262,12 +5251,6 @@ def test_standard_canary_and_profile_reject_non_boolean_vcs_require_pin() -> Non
     standard_host = _linux_host(standard)
     message = "example: vcs_require_pin must be a boolean, got str"
 
-    class UnusedHost:
-        """Fail if schema validation reaches target admission."""
-
-        def target_for(self, *_args: object, **_kwargs: object) -> object:
-            pytest.fail("VCS pin validation reached host admission")
-
     with pytest.raises(TypeError, match=message):
         _prepare_standard_scenario(standard, scenario, standard_host)
 
@@ -5276,11 +5259,11 @@ def test_standard_canary_and_profile_reject_non_boolean_vcs_require_pin() -> Non
             scenario,
             scenario_name="example",
             resolution_override=None,
-            host=UnusedHost(),
+            host=_UnusedHost(),
         )
 
     with pytest.raises(TypeError, match=message):
-        profile.build_inputs("example", scenario, host=UnusedHost())
+        profile.build_inputs("example", scenario, host=_UnusedHost())
 
 
 @pytest.mark.parametrize(
@@ -5325,12 +5308,6 @@ def test_standard_canary_and_profile_validate_vcs_settings_in_order(
     }
     standard_host = _linux_host(standard)
 
-    class UnusedHost:
-        """Fail if VCS validation reaches target admission."""
-
-        def target_for(self, *_args: object, **_kwargs: object) -> object:
-            pytest.fail("VCS validation reached host admission")
-
     with pytest.raises((TypeError, ValueError), match=re.escape(message)):
         _prepare_standard_scenario(standard, scenario, standard_host)
 
@@ -5339,11 +5316,11 @@ def test_standard_canary_and_profile_validate_vcs_settings_in_order(
             scenario,
             scenario_name="example",
             resolution_override=None,
-            host=UnusedHost(),
+            host=_UnusedHost(),
         )
 
     with pytest.raises((TypeError, ValueError), match=re.escape(message)):
-        profile.build_inputs("example", scenario, host=UnusedHost())
+        profile.build_inputs("example", scenario, host=_UnusedHost())
 
 
 @pytest.mark.parametrize("field", ["requirements", "constraints"])

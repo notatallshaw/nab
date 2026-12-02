@@ -945,16 +945,18 @@ def _finish_lock(
     return None
 
 
+async def _fetch_dependency_input(url: str, backend: str) -> bytes:
+    from nab_index.client import AsyncSimpleClient  # noqa: PLC0415 - imported sources only
+
+    async with AsyncSimpleClient(_make_resolve_transport(backend)) as client:
+        return await client.download(url)
+
+
 def _download_input(url: str, backend: str) -> bytes:
     """Download an input with the same HTTP backend as dependency resolution."""
-    from nab_index.client import AsyncSimpleClient  # noqa: PLC0415
-    from nab_project.download import run_download  # noqa: PLC0415
+    from nab_project.download import run_download  # noqa: PLC0415 - imported sources only
 
-    async def download() -> bytes:
-        async with AsyncSimpleClient(_make_resolve_transport(backend)) as client:
-            return await client.download(url)
-
-    return run_download(download)
+    return run_download(partial(_fetch_dependency_input, url, backend))
 
 
 def _lock_output(

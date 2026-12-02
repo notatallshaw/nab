@@ -36,6 +36,7 @@ import logging
 import posixpath
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, TypeVar
 from urllib.parse import urlsplit
@@ -252,10 +253,6 @@ def run_download(operation: Callable[[], Coroutine[Any, Any, _Result]]) -> _Resu
     When the caller already has a running loop, a worker thread runs the
     operation in a copy of the caller's context.
     """
-
-    def run() -> _Result:
-        return asyncio.run(operation())
-
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -264,9 +261,12 @@ def run_download(operation: Callable[[], Coroutine[Any, Any, _Result]]) -> _Resu
         # A running loop cannot drive a second loop on the same thread.
         context = copy_context()
         with ThreadPoolExecutor(max_workers=1) as executor:
-            return executor.submit(lambda: context.run(run)).result()
+            run_in_context: Callable[[], _Result] = partial(
+                context.run, lambda: asyncio.run(operation())
+            )
+            return executor.submit(run_in_context).result()
 
-    return run()
+    return asyncio.run(operation())
 
 
 def download_lock(

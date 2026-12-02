@@ -871,11 +871,16 @@ def drop_workspace_pins(lock_input: LockInput, exclude: frozenset[str]) -> LockI
                 None
                 if lock.dependency_requirements is None
                 else {
-                    name: {
-                        child: reqs for child, reqs in children.items() if keep(child)
-                    }
+                    name: kept_requirements
                     for name, children in lock.dependency_requirements.items()
-                    if keep(name) and any(keep(child) for child in children)
+                    if keep(name)
+                    and (
+                        kept_requirements := {
+                            child: reqs
+                            for child, reqs in children.items()
+                            if keep(child)
+                        }
+                    )
                 }
             ),
             package_gates={
