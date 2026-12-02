@@ -384,7 +384,7 @@ def test_file_archive_fingerprints_are_portable(fragment: str) -> None:
 
 @pytest.mark.parametrize(
     ("name", "url"),
-    [("ordinary index", "file:ordinary%20index"), ("café", "file:caf%C3%A9")],
+    [("ordinary index", "file:ordinary%20index"), ("index-é", "file:index-%C3%A9")],
 )
 def test_file_index_urls_keep_path_escaping(
     tmp_path: Path, name: str, url: str
