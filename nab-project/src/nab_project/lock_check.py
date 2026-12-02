@@ -26,8 +26,9 @@ from . import toml_io
 from .build_backend import project_metadata
 from .input_source import InputFormat, read_input_document
 from .lock_validation import (
-    VALIDATION_VERSION,
+    LockConsistencyError,
     content_digest,
+    read_validation_record,
     selection_inputs_digest,
     validation_digest,
 )
@@ -60,10 +61,6 @@ __all__ = [
     "can_reuse_saved_lock",
     "check_saved_lock",
 ]
-
-
-class LockConsistencyError(ValueError):
-    """A saved solution cannot satisfy or verify the current inputs."""
 
 
 def _check_local_artifacts(lock: Pylock, base: Path) -> None:
@@ -107,15 +104,9 @@ def _record(document: Mapping[str, Any]) -> Mapping[str, Any]:
     """Check that supported fingerprints belong to this standard Pylock document."""
     tool = document.get("tool", {})
     nab: Mapping[str, Any] = tool.get("nab", {}) if isinstance(tool, dict) else {}
-    record = nab.get("validation") if isinstance(nab, dict) else None
-    # Equality alone accepts boolean and floating-point version values.
-    if (
-        not isinstance(record, dict)
-        or type(record.get("version")) is not int
-        or record["version"] != VALIDATION_VERSION
-    ):
-        message = "no supported validation record; regenerate the lock"
-        raise LockConsistencyError(message)
+    record = read_validation_record(
+        nab.get("validation") if isinstance(nab, dict) else None
+    )
     if content_digest(document) != record["contents-sha256"]:
         message = "validation record does not match the lock contents"
         raise LockConsistencyError(message)
@@ -324,7 +315,7 @@ def _inputs_unchanged(record: Mapping[str, Any], current: Mapping[str, Any]) -> 
 
 
 def _check_saved_inputs(  # noqa: PLR0913 - explicit saved-lock input and selector keywords
-    document: Mapping[str, Any],
+    record: Mapping[str, Any],
     lock: Pylock | NativeSolution,
     path: Path,
     current: Mapping[str, Any],
@@ -338,7 +329,6 @@ def _check_saved_inputs(  # noqa: PLR0913 - explicit saved-lock input and select
     project_input: PreparedProjectInput | None = None,
 ) -> None:
     """Check input fingerprints and validate changed bounds against the saved pins."""
-    record = _record(document) if isinstance(lock, Pylock) else lock.validation
     if _inputs_unchanged(record, current):
         return
 
@@ -435,14 +425,17 @@ def check_saved_lock(  # noqa: PLR0913 - public keyword API for independent lock
         lock: Pylock | NativeSolution
         if native_format is None:
             lock = Pylock.from_dict(document)
+            record = _record(document)
             _check_local_artifacts(lock, lockfile.resolve().parent)
         else:
             lock = _read_native(
                 document, native_format, path, input_format, project_input
             )
+            record = lock.validation
             lock.verify_files(lockfile.resolve().parent)
+
         _check_saved_inputs(
-            document,
+            record,
             lock,
             path,
             current,
@@ -541,22 +534,23 @@ def can_reuse_saved_lock(  # noqa: PLR0913 - mirror the saved checker inputs and
         if not _reuse_inputs_supported(current, inputs):
             return False
 
-        # Validation format 1 cannot distinguish every file-URL source identity.
         document = toml_io.load_path(lockfile, cache=document_cache)
         saved: Pylock | NativeSolution
         if native_format is None:
             saved = Pylock.from_dict(document)
+            record = _record(document)
             if not _reuse_artifacts_supported(saved):
                 return False
         else:
             saved = _read_native(
                 document, native_format, path, input_format, project_input
             )
+            record = saved.validation
             if not saved.reusable:
                 return False
 
         _check_saved_inputs(
-            document,
+            record,
             saved,
             path,
             current,

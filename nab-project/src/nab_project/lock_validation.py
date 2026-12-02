@@ -9,7 +9,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
@@ -17,6 +17,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from nab_index.file_urls import is_local_file_authority, parse_file_url
+from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import (
     ArchiveSource,
@@ -28,6 +29,7 @@ from nab_provider.policy import (
     ResolutionStrategy,
     VcsSource,
 )
+from nab_provider.records import IndexConfig
 from nab_provider.requirements_file import (
     InvalidProjectTableError,
     expand_extra_requirements,
@@ -35,12 +37,13 @@ from nab_provider.requirements_file import (
     require_string_list,
 )
 from nab_provider.serialization import SimpleSerialization
-from nab_provider.value import Record, SlottedValue, field_names, replace
-from nab_provider.vcs_admission import VcsPolicy
+from nab_provider.tags import PlatformSpec
+from nab_provider.value import replace
+from nab_provider.vcs_admission import VcsConfig, VcsPolicy
 
 from . import toml_io
 from ._lockfile.builder import strip_userinfo
-from .conflicts import ConflictKind, ConflictPolicy
+from .conflicts import ConflictKind, ConflictMember, ConflictPolicy, ConflictSet
 from .input_source import InputFormat, read_input_document
 from .pyproject_files import (
     build_system_requires,
@@ -51,7 +54,6 @@ from .pyproject_files import (
     project_name,
     project_optional_dependencies,
 )
-from .value import ValueType
 
 if TYPE_CHECKING:
     from nab_provider.target import ResolveTarget
@@ -61,19 +63,137 @@ if TYPE_CHECKING:
 
 __all__ = [
     "VALIDATION_VERSION",
+    "LockConsistencyError",
     "content_digest",
     "make_validation_record",
+    "read_validation_record",
     "selection_inputs_digest",
     "snapshot_inputs",
     "validation_digest",
 ]
 
-# This versions the validation format, independently of Nab's release number.
+# Bump this independently of nab releases for incompatible encoding changes.
 VALIDATION_VERSION = 1
-_PREFERENCES = frozenset({"resolution", "decision_order", "constraints"})
-_DERIVED_FIELDS = frozenset(
-    {"version_range", "source_label", "name_keyed", "workspace_member_path"}
-)
+
+# Each default is the value an absent field means in this validation format.
+# Keep it fixed if a later release changes the resolver's default.
+_REQUIRED = object()
+_POLICY_DEFAULTS: dict[str, object] = {
+    "archive_sources": (),
+    "assume_universal_deps": False,
+    "assume_consistent_metadata": False,
+    "cache_built_metadata": False,
+    "allow_zip_sdists": False,
+    "base_group": None,
+    "build_group": None,
+    "build_policy": BuildPolicy.BUILD_LOCAL,
+    "build_requires_depth": 0,
+    "conflicts": (),
+    "default_groups": (),
+    "dist_policy": DistPolicy.WHEEL_OR_SDIST,
+    "metadata_policy": MetadataPolicy.MATCH_ARTIFACT,
+    "index_overrides": {},
+    "indexes": _REQUIRED,
+    "local_sources": (),
+    "package_overrides": (),
+    "requires_python": None,
+    "trust_unverified_sdist_deps": False,
+    "uploaded_prior_to": None,
+    "vcs": _REQUIRED,
+    "vcs_sources": (),
+    "uv_packages": {},
+}
+_OVERRIDE_DEFAULTS = {
+    "dist_policy": None,
+    "metadata_policy": None,
+    "dist_trust_unverified_deps": None,
+    "assume_universal_deps": None,
+    "assume_consistent_metadata": None,
+    "cache_built_metadata": None,
+    "build_policy": None,
+    "allow_zip_sdists": None,
+    "uploaded_prior_to": None,
+    "uploaded_prior_to_disabled": False,
+}
+_RECORD_DEFAULTS: dict[type, dict[str, object]] = {
+    ArchiveSource: {"name": _REQUIRED, "url": _REQUIRED, "cache_built_metadata": False},
+    ConflictMember: {"kind": _REQUIRED, "name": _REQUIRED},
+    ConflictSet: {"members": _REQUIRED, "policy": ConflictPolicy.AT_MOST_ONE},
+    IndexConfig: {
+        "name": _REQUIRED,
+        "url": _REQUIRED,
+        "serialization": SimpleSerialization.NEGOTIATE,
+    },
+    IndexOverride: {**_OVERRIDE_DEFAULTS, "assume_fresh_seconds": None},
+    LocalSource: {
+        "name": _REQUIRED,
+        "path": _REQUIRED,
+        "editable": False,
+        "subdirectory": None,
+        "cache_built_metadata": False,
+        "workspace_version_overrides": None,
+    },
+    PackageOverride: {
+        **_OVERRIDE_DEFAULTS,
+        "requirement": _REQUIRED,
+        "name": _REQUIRED,
+        "index": None,
+        "dependencies": None,
+        "requires_python": None,
+        "provides_extra": None,
+    },
+    PlatformSpec: {
+        "platform_id": _REQUIRED,
+        "libc": "glibc",
+        "runs_on_libc": None,
+        "runs_on_macos": None,
+        "platform_release": "",
+        "platform_version": "",
+        "free_threaded": False,
+        "pypy_abi": None,
+    },
+    VcsConfig: {
+        "policy": VcsPolicy.BLOCK,
+        "allowed_schemes": frozenset(),
+        "allowed_repos": (),
+        "require_pin": True,
+    },
+    VcsSource: {"name": _REQUIRED, "url": _REQUIRED, "cache_built_metadata": False},
+}
+
+
+def _validation_fields(
+    record: object, defaults: Mapping[str, object]
+) -> dict[str, Any]:
+    """Omit options that have the same meaning as an absent field."""
+    fields = {}
+    for name, default in defaults.items():
+        value = getattr(record, name)
+        if default is _REQUIRED or value != default:
+            fields[name] = value
+    return fields
+
+
+class LockConsistencyError(ValueError):
+    """A saved solution cannot satisfy or verify the current inputs."""
+
+
+def read_validation_record(record: object) -> dict[str, Any]:
+    """Require a known format before interpreting any producer evidence."""
+    if (
+        not isinstance(record, dict)
+        or type(version := record.get("version")) is not int
+    ):
+        msg = "no supported validation record; regenerate the lock"
+        raise LockConsistencyError(msg)
+    if version != VALIDATION_VERSION:
+        msg = (
+            f"unsupported lock validation version {version} "
+            f"(expected {VALIDATION_VERSION}). Regenerate the lock."
+        )
+        raise LockConsistencyError(msg)
+
+    return record
 
 
 def _relative(path: Path, base: Path) -> str:
@@ -90,8 +210,8 @@ def _url(url: str, base: Path) -> str:
     parts = urlsplit(url)
     if parts.scheme == "file" and is_local_file_authority(parts.netloc):
         location = _relative(parse_file_url(url), base)
-        # Keep filename '?' and '#' separate from URL selectors.
-        location = location.replace("%", "%25").replace("?", "%3F").replace("#", "%23")
+        # Keep filenames containing spaces inside one PEP 508 URL token.
+        location = quote(location, safe="/:", errors="surrogateescape")
         return "file:" + urlunsplit(("", "", location, parts.query, parts.fragment))
 
     return strip_userinfo(url)
@@ -162,25 +282,14 @@ def _collection(value: object, base: Path) -> Any:
         return sorted((_value(item, base) for item in value), key=_json)
     if isinstance(value, (tuple, list)):
         return [_value(item, base) for item in value]
-    if isinstance(value, (Record, ValueType, SlottedValue)):
-        names = (
-            field_names(value) if isinstance(value, Record) else value.__match_args__
-        )
-        # Field names are the record owners' explicit serialization interface.
-        fields = {
-            name: getattr(value, name) for name in names if name not in _DERIVED_FIELDS
-        }
 
-        # Keep existing source fingerprints when the new option is off.
-        if (
-            isinstance(value, (ArchiveSource, LocalSource, VcsSource))
-            and not value.cache_built_metadata
-        ):
-            del fields["cache_built_metadata"]
+    for record_type, defaults in _RECORD_DEFAULTS.items():
+        if isinstance(value, record_type):
+            fields = _validation_fields(value, defaults)
+            if isinstance(value, LocalSource):
+                fields["path"] = _relative(Path(value.path), base)
+            return _collection(fields, base)
 
-        if "path" in fields and isinstance(fields["path"], str):
-            fields["path"] = _relative(Path(fields["path"]), base)
-        return _value(fields, base)
     message = f"unsupported validation input type: {type(value).__name__}"
     raise TypeError(message)
 
@@ -381,20 +490,11 @@ def snapshot_inputs(  # noqa: PLR0913 - independently selectable project inputs 
             )
         if inputs.build_group is not None:
             roots["build"] = _requirements(build_system_requires(data, path), base)
-    policy = {
-        name: getattr(inputs, name)
-        for name in inputs.__match_args__
-        if name not in _PREFERENCES and (name != "uv_packages" or inputs.uv_packages)
-    }
-    # An empty root policy enables hints but changes no dependency bounds.
+
+    policy = _validation_fields(inputs, _POLICY_DEFAULTS)
     policy["workspace_version_overrides"] = (
         None if build_requirements else inputs.local_workspace_versions
     )
-    # Older locks already describe the behavior with project-wide caching off.
-    if not inputs.cache_built_metadata:
-        del policy["cache_built_metadata"]
-    # Workspace roots are recorded in the base requirements above.
-    del policy["workspace_root_members"]
     # Without declarations, both policies refuse every VCS URL.
     if inputs.vcs.policy is VcsPolicy.DECLARED and not inputs.vcs_sources:
         policy["vcs"] = replace(inputs.vcs, policy=VcsPolicy.BLOCK)
@@ -414,15 +514,13 @@ def snapshot_inputs(  # noqa: PLR0913 - independently selectable project inputs 
         "constraints": _requirements(
             (parse_requirement(text) for text in inputs.constraints), base
         ),
-        "policy-sha256": hashlib.sha256(
-            _json(_value(policy, base)).encode()
-        ).hexdigest(),
+        "policy-sha256": validation_digest(_value(policy, base)),
         "targets": sorted(
             [
                 {
                     "environment": dict(target.marker_env),
                     "platform": _value(target.platform_spec, base) or {},
-                    "tags": _value(target.tags, base),
+                    "tags-sha256": target.tags.cache_key,
                     "concrete-micro": target.concrete_micro,
                     "micro-clauses": list(target.micro_clauses),
                 }

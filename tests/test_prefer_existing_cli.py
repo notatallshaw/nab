@@ -444,6 +444,51 @@ def test_reuse_parses_the_saved_lock_once(
     assert registry.output.read_bytes() == saved
 
 
+@pytest.mark.parametrize("format_name", ["pylock", "pdm", "poetry", "uv"])
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        pytest.param(
+            {
+                # Previous version-1 hashes for the same registry project.
+                "all-inputs-sha256": "35c6559e664afc6673c669a622f6a0ce5996b5991b876420d0d467f3e38b4758",
+                "selection-inputs-sha256": "f9b5cf0ac2f63a44e76006e8c7b9a64db5afe8f88daeb2275fde883991de89d8",
+            },
+            "dependency selections or policy changed",
+            id="previous-input-hashes",
+        ),
+        pytest.param(
+            {"version": 2},
+            "unsupported lock validation version 2",
+            id="different-version",
+        ),
+    ],
+)
+def test_incompatible_validation_requires_resolution(
+    registry: Registry,
+    capsys: pytest.CaptureFixture[str],
+    format_name: str,
+    changes: dict[str, int | str],
+    reason: str,
+) -> None:
+    options = ("--format", format_name)
+    assert registry.command(*options) == 0
+    document = toml_io.load_path(registry.output)
+    document["tool"]["nab"]["validation"].update(changes)
+    registry.output.write_text(toml_writer.dumps(document), encoding="utf-8")
+    previous = registry.output.read_bytes()
+    resolutions = len(registry.coordinators)
+
+    assert registry.command(*options, "--locked") == 1
+    assert reason in capsys.readouterr().err
+    assert registry.output.read_bytes() == previous
+    assert len(registry.coordinators) == resolutions
+
+    assert registry.command(*options, "--lock-policy", "reuse") == 0
+    assert len(registry.coordinators) == resolutions + 1
+    assert registry.command(*options, "--locked") == 0
+
+
 def test_reuse_accepts_compatible_bounds_without_rewriting(registry: Registry) -> None:
     assert registry.command() == 0
 
