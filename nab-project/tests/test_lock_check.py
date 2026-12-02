@@ -423,7 +423,7 @@ def test_invalid_evidence_is_refused(tmp_path: Path, change: str) -> None:
         _check(case)
 
 
-@pytest.mark.parametrize("version", [True, 4.0, "4"])
+@pytest.mark.parametrize("version", [True, 1.0, "1"])
 def test_validation_version_requires_an_integer(
     tmp_path: Path, version: object
 ) -> None:

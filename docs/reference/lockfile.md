@@ -125,9 +125,10 @@ the hashes for projects using its previous behavior. A change to a requirement, 
 target or local dependency can change `all-inputs-sha256`. The second input hash,
 `selection-inputs-sha256`, lets nab check compatible bound changes against the saved versions.
 
-Format 4 records wheel tag order by digest and escapes local filenames in requirement URLs. When
-`nab lock --locked` reports an unsupported validation version, run `nab lock` once with the same
-options to write a current record. This applies to Pylock, PDM, Poetry and uv output.
+This release keeps validation version 1 and changes its input hashes once. It records wheel tag
+order by digest and escapes local filenames in requirement URLs. Run `nab lock` with the original
+options to refresh a lock from an earlier release. Future incompatible changes will use a new
+validation version. These rules apply to Pylock, PDM, Poetry and uv output.
 
 To verify `contents-sha256` in a Pylock file:
 
@@ -158,7 +159,7 @@ def scalar_text(value):
 with open("pylock.toml", "rb") as stream:
     document = tomllib.load(stream)
 validation = document.pop("tool")["nab"]["validation"]
-assert validation["version"] == 4
+assert validation["version"] == 1
 encoded = json.dumps(
     document,
     sort_keys=True,

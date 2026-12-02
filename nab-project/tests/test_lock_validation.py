@@ -19,8 +19,8 @@ from nab_project.conflicts import ConflictKind, ConflictMember, ConflictSet
 from nab_project.input_source import InputFormat
 from nab_project.inputs import ResolveInputs
 from nab_project.lock_validation import (
-    _POLICY_FIELDS,
-    _RECORD_FIELDS,
+    _POLICY_DEFAULTS,
+    _RECORD_DEFAULTS,
     _value,
     content_digest,
     make_validation_record,
@@ -81,7 +81,7 @@ def _write_input(path: Path, input_format: InputFormat) -> None:
 
 def test_validation_schema_accounts_for_resolution_fields() -> None:
     # Roots, bounds, search preferences and workspace policy have separate rules.
-    assert set(ResolveInputs.__match_args__) - set(_POLICY_FIELDS) == {
+    assert set(ResolveInputs.__match_args__) - set(_POLICY_DEFAULTS) == {
         "constraints",
         "resolution",
         "decision_order",
@@ -93,8 +93,53 @@ def test_validation_schema_accounts_for_resolution_fields() -> None:
         LocalSource: {"workspace_member_path"},
         PackageOverride: {"name_keyed", "source_label", "version_range"},
     }
-    for model, fields in _RECORD_FIELDS.items():
+    for model, fields in _RECORD_DEFAULTS.items():
         assert set(fields) | derived.get(model, set()) == set(model.__match_args__)
+
+
+def test_adding_a_defaulted_field_preserves_existing_hashes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _project(tmp_path)
+    targets = _targets()
+    archive = "https://example.org/demo.tar.gz"
+    original = ResolveInputs(archive_sources=(ArchiveSource("demo", archive),))
+
+    # These schemas represent the release before metadata caching was an option.
+    with monkeypatch.context() as previous:
+        previous.delitem(_POLICY_DEFAULTS, "cache_built_metadata")
+        previous.delitem(_RECORD_DEFAULTS[ArchiveSource], "cache_built_metadata")
+        before = make_validation_record({}, snapshot_inputs(path, original, targets))
+
+    assert (
+        make_validation_record({}, snapshot_inputs(path, original, targets)) == before
+    )
+
+    for enabled in (
+        original.replace(cache_built_metadata=True),
+        original.replace(
+            archive_sources=(ArchiveSource("demo", archive, cache_built_metadata=True),)
+        ),
+    ):
+        record = make_validation_record({}, snapshot_inputs(path, enabled, targets))
+        assert record["all-inputs-sha256"] != before["all-inputs-sha256"]
+        assert record["selection-inputs-sha256"] != before["selection-inputs-sha256"]
+
+
+def test_explicit_false_override_changes_the_policy_hash(tmp_path: Path) -> None:
+    path = _project(tmp_path)
+    targets = _targets()
+    inherited = ResolveInputs(
+        cache_built_metadata=True, index_overrides={"pypi": IndexOverride()}
+    )
+    disabled = inherited.replace(
+        index_overrides={"pypi": IndexOverride(cache_built_metadata=False)}
+    )
+
+    before = snapshot_inputs(path, inherited, targets)
+    after = snapshot_inputs(path, disabled, targets)
+
+    assert before["policy-sha256"] != after["policy-sha256"]
 
 
 @pytest.mark.parametrize(
@@ -102,19 +147,19 @@ def test_validation_schema_accounts_for_resolution_fields() -> None:
     [
         pytest.param(
             False,
-            "67b5025641ffac2e63b64161c16bd4e225da3254f6c353ed498c8bcfe48a4e00",
-            "a319bac510806418facf0a3ceaebed38675af05c9b450febc509b6c5d3d76bcc",
+            "b163c34b50afd65e5ac8291293307c375a9d40235ceb4d63a47b12dc590a6b2a",
+            "b9bd9eca84b2afd40edbc12763015aae81e7d9f8d67e80ac67c5a407de2a9ee3",
             id="default",
         ),
         pytest.param(
             True,
-            "e599d6e339c6fc54e228c0dfd4618319db63294819f6c9c08b2208f2ed7a8c83",
-            "d9d1ef958ea86431cca2fc2fe7b83cf919e2eb928212a37bb77cdddd1822a26c",
+            "b5e5af1ed8ce6fd70468a2928d27c7a263cc7457d11302de56b600b4272dccf6",
+            "107f771c6913775ed1a9f9802294c2436b47404ec0c19438a6cdb534f7f208e7",
             id="configured",
         ),
     ],
 )
-def test_format_four_input_hashes(
+def test_version_one_input_hashes(
     tmp_path: Path, configured: bool, all_inputs: str, selection: str
 ) -> None:
     path = _project(tmp_path)
@@ -145,7 +190,7 @@ def test_format_four_input_hashes(
 
     record = make_validation_record({}, snapshot_inputs(path, inputs, _targets()))
 
-    assert record["version"] == 4
+    assert record["version"] == 1
     assert record["all-inputs-sha256"] == all_inputs
     assert record["selection-inputs-sha256"] == selection
 
@@ -463,7 +508,7 @@ def test_real_target_metadata_roundtrips_without_affecting_selection(
     lock_input.validation_inputs = snapshot_inputs(path, ResolveInputs(), targets)
     document = toml_io.loads(render_lock(lock_input, lock_dir=tmp_path))
     record = document["tool"]["nab"]["validation"]
-    assert record["version"] == 4
+    assert record["version"] == 1
     assert record["contents-sha256"] == content_digest(document)
     assert set(record) == {
         "version",

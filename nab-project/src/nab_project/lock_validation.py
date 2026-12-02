@@ -72,84 +72,106 @@ __all__ = [
     "validation_digest",
 ]
 
-# Development locks used versions 2 and 3 before version 1 shipped.
-VALIDATION_VERSION = 4
+# Bump this independently of nab releases for incompatible encoding changes.
+VALIDATION_VERSION = 1
 
-# These fields belong to the on-disk format. New options must preserve the
-# encoding of the behavior available before the option was introduced.
-_POLICY_FIELDS = (
-    "archive_sources",
-    "assume_universal_deps",
-    "assume_consistent_metadata",
-    "cache_built_metadata",
-    "allow_zip_sdists",
-    "base_group",
-    "build_group",
-    "build_policy",
-    "build_requires_depth",
-    "conflicts",
-    "default_groups",
-    "dist_policy",
-    "metadata_policy",
-    "index_overrides",
-    "indexes",
-    "local_sources",
-    "package_overrides",
-    "requires_python",
-    "trust_unverified_sdist_deps",
-    "uploaded_prior_to",
-    "vcs",
-    "vcs_sources",
-    "uv_packages",
-)
-_OVERRIDE_FIELDS = (
-    "dist_policy",
-    "metadata_policy",
-    "dist_trust_unverified_deps",
-    "assume_universal_deps",
-    "assume_consistent_metadata",
-    "cache_built_metadata",
-    "build_policy",
-    "allow_zip_sdists",
-    "uploaded_prior_to",
-    "uploaded_prior_to_disabled",
-)
-_RECORD_FIELDS = {
-    ArchiveSource: ("name", "url", "cache_built_metadata"),
-    ConflictMember: ("kind", "name"),
-    ConflictSet: ("members", "policy"),
-    IndexConfig: ("name", "url", "serialization"),
-    IndexOverride: (*_OVERRIDE_FIELDS, "assume_fresh_seconds"),
-    LocalSource: (
-        "name",
-        "path",
-        "editable",
-        "subdirectory",
-        "cache_built_metadata",
-        "workspace_version_overrides",
-    ),
-    PackageOverride: (
-        *_OVERRIDE_FIELDS,
-        "requirement",
-        "name",
-        "index",
-        "dependencies",
-        "requires_python",
-        "provides_extra",
-    ),
-    PlatformSpec: (
-        "platform_id",
-        "libc",
-        "runs_on_libc",
-        "runs_on_macos",
-        "platform_release",
-        "platform_version",
-        "free_threaded",
-        "pypy_abi",
-    ),
-    VcsConfig: ("policy", "allowed_schemes", "allowed_repos", "require_pin"),
-    VcsSource: ("name", "url", "cache_built_metadata"),
+# Each default is the value an absent field means in this validation format.
+# Keep it fixed if a later release changes the resolver's default.
+_REQUIRED = object()
+_POLICY_DEFAULTS: dict[str, object] = {
+    "archive_sources": (),
+    "assume_universal_deps": False,
+    "assume_consistent_metadata": False,
+    "cache_built_metadata": False,
+    "allow_zip_sdists": False,
+    "base_group": None,
+    "build_group": None,
+    "build_policy": BuildPolicy.BUILD_LOCAL,
+    "build_requires_depth": 0,
+    "conflicts": (),
+    "default_groups": (),
+    "dist_policy": DistPolicy.WHEEL_OR_SDIST,
+    "metadata_policy": MetadataPolicy.MATCH_ARTIFACT,
+    "index_overrides": {},
+    "indexes": _REQUIRED,
+    "local_sources": (),
+    "package_overrides": (),
+    "requires_python": None,
+    "trust_unverified_sdist_deps": False,
+    "uploaded_prior_to": None,
+    "vcs": _REQUIRED,
+    "vcs_sources": (),
+    "uv_packages": {},
 }
+_OVERRIDE_DEFAULTS = {
+    "dist_policy": None,
+    "metadata_policy": None,
+    "dist_trust_unverified_deps": None,
+    "assume_universal_deps": None,
+    "assume_consistent_metadata": None,
+    "cache_built_metadata": None,
+    "build_policy": None,
+    "allow_zip_sdists": None,
+    "uploaded_prior_to": None,
+    "uploaded_prior_to_disabled": False,
+}
+_RECORD_DEFAULTS: dict[type, dict[str, object]] = {
+    ArchiveSource: {"name": _REQUIRED, "url": _REQUIRED, "cache_built_metadata": False},
+    ConflictMember: {"kind": _REQUIRED, "name": _REQUIRED},
+    ConflictSet: {"members": _REQUIRED, "policy": ConflictPolicy.AT_MOST_ONE},
+    IndexConfig: {
+        "name": _REQUIRED,
+        "url": _REQUIRED,
+        "serialization": SimpleSerialization.NEGOTIATE,
+    },
+    IndexOverride: {**_OVERRIDE_DEFAULTS, "assume_fresh_seconds": None},
+    LocalSource: {
+        "name": _REQUIRED,
+        "path": _REQUIRED,
+        "editable": False,
+        "subdirectory": None,
+        "cache_built_metadata": False,
+        "workspace_version_overrides": None,
+    },
+    PackageOverride: {
+        **_OVERRIDE_DEFAULTS,
+        "requirement": _REQUIRED,
+        "name": _REQUIRED,
+        "index": None,
+        "dependencies": None,
+        "requires_python": None,
+        "provides_extra": None,
+    },
+    PlatformSpec: {
+        "platform_id": _REQUIRED,
+        "libc": "glibc",
+        "runs_on_libc": None,
+        "runs_on_macos": None,
+        "platform_release": "",
+        "platform_version": "",
+        "free_threaded": False,
+        "pypy_abi": None,
+    },
+    VcsConfig: {
+        "policy": VcsPolicy.BLOCK,
+        "allowed_schemes": frozenset(),
+        "allowed_repos": (),
+        "require_pin": True,
+    },
+    VcsSource: {"name": _REQUIRED, "url": _REQUIRED, "cache_built_metadata": False},
+}
+
+
+def _validation_fields(
+    record: object, defaults: Mapping[str, object]
+) -> dict[str, Any]:
+    """Omit options that have the same meaning as an absent field."""
+    fields = {}
+    for name, default in defaults.items():
+        value = getattr(record, name)
+        if default is _REQUIRED or value != default:
+            fields[name] = value
+    return fields
 
 
 class LockConsistencyError(ValueError):
@@ -261,9 +283,9 @@ def _collection(value: object, base: Path) -> Any:
     if isinstance(value, (tuple, list)):
         return [_value(item, base) for item in value]
 
-    for record_type, names in _RECORD_FIELDS.items():
+    for record_type, defaults in _RECORD_DEFAULTS.items():
         if isinstance(value, record_type):
-            fields = {name: getattr(value, name) for name in names}
+            fields = _validation_fields(value, defaults)
             if isinstance(value, LocalSource):
                 fields["path"] = _relative(Path(value.path), base)
             return _collection(fields, base)
@@ -468,7 +490,8 @@ def snapshot_inputs(  # noqa: PLR0913 - independently selectable project inputs 
             )
         if inputs.build_group is not None:
             roots["build"] = _requirements(build_system_requires(data, path), base)
-    policy = {name: getattr(inputs, name) for name in _POLICY_FIELDS}
+
+    policy = _validation_fields(inputs, _POLICY_DEFAULTS)
     policy["workspace_version_overrides"] = (
         None if build_requirements else inputs.local_workspace_versions
     )

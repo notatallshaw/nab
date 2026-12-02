@@ -102,9 +102,10 @@ existing configuration key or registered environment form.
 Mark input/output selectors and one-run actions explicitly. A scalar preference cannot be marked as
 an action to bypass layering.
 
-For an option that affects saved-lock checks, update the field lists in
-`nab_project.lock_validation`. Omit a new field when its value preserves the previous behavior. Keep
-values that override an inherited setting, including explicit `false` and empty lists. The
+Register each option that affects saved-lock checks in `nab_project.lock_validation` with the value
+it would have had before it was added. An option at that value contributes nothing to the input
+hashes. Keep the registered value if the resolver's default later changes. For a scoped override,
+the default is usually `None` (inherit), so explicit `false` and empty lists still count. The
 validation tests pin records for fixed inputs. If an existing input must acquire different hashes or
 an existing record would be interpreted differently, increment `VALIDATION_VERSION`, add
 compatibility cases for the new version and refresh the repository locks.
