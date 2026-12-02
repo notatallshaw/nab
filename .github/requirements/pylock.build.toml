@@ -222,7 +222,6 @@ command-line = [
     ".github/requirements/pylock.build.toml",
     "--lock-policy",
     "prefer-existing",
-    "--no-cache",
 ]
 input-path = "pyproject.toml"
 mode = "universal"
@@ -240,6 +239,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "9fb6c05516ae20677f07a72ccbad9dceb791bd187505102e7e8d3c347236af8b"
-selection-inputs-sha256 = "d1c8b542b4b49bb38f061caab4bc4500286ee8efe80c9b6bda8d48906ee7d03f"
+all-inputs-sha256 = "ed14563e0f615508bdbef647f96ba3148265462ed513fbf30bda76a75e597f42"
+selection-inputs-sha256 = "09ba7a082fc7c832fe6e79b006c3acba5baaab0c920e798660dbeb041f4dab76"
 contents-sha256 = "b5f7643522525a401248d5afff654b893457bc81931c2b13a98bab373d04202d"

@@ -41,11 +41,12 @@ A global `build-policy = "never"` can still be overridden per package or index. 
 
 Nab reads these sources before considering a backend:
 
-| Source                                                        | Static metadata                                                                                                   |
-| ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Wheel                                                         | `METADATA`, from a sidecar, range request or full download                                                        |
-| Index sdist                                                   | PEP 643 static dependency fields in `PKG-INFO`, or static dependency declarations in the bundled `pyproject.toml` |
-| Local checkout, workspace member, VCS clone or direct archive | Static `[project]` fields in `pyproject.toml`                                                                     |
+| Source                                        | Static metadata                                                                                                   |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Wheel                                         | `METADATA`, from a sidecar, range request or full download                                                        |
+| Index sdist                                   | PEP 643 static dependency fields in `PKG-INFO`, or static dependency declarations in the bundled `pyproject.toml` |
+| Local checkout, workspace member or VCS clone | Static `[project]` fields in `pyproject.toml`                                                                     |
+| Direct archive                                | Static `[project]` fields or [metadata from a standard sdist](dependency-sources.md#archive-sources)              |
 
 Nab reads Core Metadata through version 2.6. When it encounters a later 2.x version in `METADATA` or
 `PKG-INFO`, it warns and reads the fields it recognizes. It rejects a higher major version.
@@ -81,7 +82,18 @@ dependencies for a dynamic sdist.
 ## Build requirements
 
 A backend runs in an isolated environment containing `[build-system].requires`. Nab installs these
-requirements as wheels. A requirement available only as an sdist needs its own build first.
+requirements as wheels. It can reuse [unpacked build wheels](cache-storage.md#isolated-builds)
+across isolated environments. A requirement available only as an sdist needs its own build first.
+
+The backend can request additional requirements after it starts. Nab resolves those together with
+the original requirements and replaces the installed wheels. If the hook returns only requirements
+already listed in `[build-system].requires`, the environment is ready to use. For index requirements
+with only host environment markers, nab skips the inner resolve and install when every bootstrap
+requirement or every additional hook requirement excludes the host.
+
+Nab asks the backend for wheel metadata. If the backend lacks that hook, nab builds the wheel and
+reads its `.dist-info/METADATA` file. Hatchling projects with dynamic dependencies or extras also
+take the wheel path because Hatchling's metadata hook can omit dependencies added during a build.
 
 Set the permitted nesting depth with:
 

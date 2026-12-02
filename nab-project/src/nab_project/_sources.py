@@ -26,6 +26,7 @@ __lazy_modules__ = (
     "nab_provider.errors",
     "nab_provider.metadata",
     "nab_provider.policy",
+    "nab_provider.project_requirements",
     "nab_provider.records",
     "nab_provider.vcs_request",
     "nab_resolver.diagnostics",
@@ -64,6 +65,11 @@ from nab_provider.policy import (
     SourceMaterialization,
     VcsSource,
 )
+from nab_provider.project_requirements import (
+    parse_project_requires_python,
+    project_with_static_requires_python,
+    require_string_list,
+)
 from nab_provider.records import ACCEPTED_HASH_ALGORITHMS
 from nab_provider.vcs_request import FULL_GIT_SHA_RE, VcsCloneError, VcsRequest
 from nab_resolver.diagnostics import error_message
@@ -74,7 +80,7 @@ from ._resolve.cache import current_cache
 from .paths import PathState, path_state, realpath
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable, Generator, Mapping
 
     from nab_index.transport import AsyncHttpTransport
     from nab_provider.fetch_port import FetchPort
@@ -267,7 +273,7 @@ class _CachedSourceTree(NamedTuple):
     build_entry: BuildMetadataEntry | None
     archive: ArchiveRequest | None = None
 
-    def sdist_metadata(self) -> WheelMetadata | None:
+    def sdist_metadata(self, document: Mapping[str, object]) -> WheelMetadata | None:
         """Read final resolution fields from the root of a standard sdist."""
         if self.archive is None or self.archive.subdirectory:
             return None
@@ -295,12 +301,38 @@ class _CachedSourceTree(NamedTuple):
             canonicalize_name(metadata.name) != name
             or str(metadata.version) != str(version)
             or not metadata_deps_are_static(metadata)
-            or metadata.dynamic.intersection(
-                {"metadata-version", "name", "version", "requires-python"}
-            )
+            or metadata.dynamic.intersection({"metadata-version", "name", "version"})
         ):
             return None
+
+        if "requires-python" in metadata.dynamic:
+            project = project_with_static_requires_python(document, name)
+            if project is None or not _matches_archive_fields(project, metadata):
+                return None
+
+            metadata.requires_python = parse_project_requires_python(
+                project.get("requires-python")
+            )
         return metadata
+
+
+def _matches_archive_fields(
+    project: Mapping[str, object], metadata: WheelMetadata
+) -> bool:
+    """Check the identity and dependency fields taken from PKG-INFO."""
+    dynamic = require_string_list(project.get("dynamic", []), "[project].dynamic")
+    expected_version = None if "version" in dynamic else str(metadata.version)
+    if "name" in dynamic or project.get("version") != expected_version:
+        return False
+
+    # Even dynamic dependency tables can contain static entries. Let the build
+    # policy handle those instead of reconciling two requirement lists here.
+    return (
+        project.get("dependencies", []) == []
+        and project.get("optional-dependencies", {}) == {}
+        and (not metadata.requires_dist or "dependencies" in dynamic)
+        and (not metadata.provides_extra or "optional-dependencies" in dynamic)
+    )
 
 
 def _declared_build_entry(
@@ -387,19 +419,6 @@ def _materialize_vcs(
     )
 
 
-def _has_no_project_file(path: Path) -> bool:
-    """Whether ``path`` gives a :pep:`517` backend nothing to invoke.
-
-    Tests the same states as ``_build.runner._read_pyproject``, so a tree
-    refused here and one the build path gives up on are described in the
-    same words.
-    """
-    return (
-        path_state(path / "pyproject.toml") is PathState.ABSENT
-        and not path_state(path / "setup.py").should_read
-    )
-
-
 def extract_source_metadata(
     path: Path,
     *,
@@ -429,24 +448,26 @@ def extract_source_metadata(
     level gives the backend anything to invoke.
     """
     # Imported in-function so tests can patch the module attribute, and to keep
-    # ``_build.runner`` (and the ``build`` package behind it) off the import
+    # the hook runner and wheel installer off the import
     # path of a resolve that never invokes a backend.
     from . import build_backend
-    from .build_backend import BuildBackendError, extract_static_metadata
+    from ._build.pyproject import read_source_pyproject, static_metadata_from_document
+    from .build_backend import BuildBackendError
 
     try:
-        metadata = extract_static_metadata(path)
+        document = read_source_pyproject(path)
     except BuildBackendError as exc:
         report = error_message(exc).prefixed(f"{descriptor}: ")
         raise UnsupportedSdistError(report) from exc
 
+    metadata = static_metadata_from_document(document or {})
     remote = tree if isinstance(tree, _CachedSourceTree) else None
     if metadata is None and remote is not None:
-        metadata = remote.sdist_metadata()
+        metadata = remote.sdist_metadata(document or {})
     if metadata is not None:
         return metadata
 
-    if _has_no_project_file(path):
+    if document is None and not path_state(path / "setup.py").should_read:
         msg = f"{descriptor}: no pyproject.toml or setup.py at {path}"
         raise UnsupportedSdistError(msg)
 

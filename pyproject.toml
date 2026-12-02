@@ -457,8 +457,9 @@ exclude = [
 # docs/conf.py sits outside any Python package by Sphinx convention.
 "docs/conf.py" = ["INP001"]
 # Backend paths are lexical: resolve() would follow symlinks, and Path joins
-# normalize paths passed to subprocesses. Each file needs its own error handler.
-"nab-project/src/nab_project/_build/runner.py" = ["PTH100", "PTH117", "PTH118", "PERF203"]
+# normalize paths passed to subprocesses.
+"nab-project/src/nab_project/_build/pyproject.py" = ["PTH100", "PTH117", "PTH118"]
+"nab-project/src/nab_project/_build/runner.py" = ["PERF203"]
 
 # packaging names its marker exceptions for the bad condition and drops the
 # Error suffix (InvalidMarker, UndefinedComparison); these follow it, because
@@ -478,7 +479,7 @@ exclude = [
 # The two host-side build paths reach build_backend, which reaches back through
 # _build.env into resolve and fetch, so the import has to be deferred.
 "nab-project/src/nab_project/_sources.py" = ["PLC0415"]
-"nab-project/src/nab_project/_build_remote.py" = ["PLC0415"]
+"nab-project/src/nab_project/_build/remote.py" = ["PLC0415"]
 
 # https://docs.astral.sh/ruff/settings/#lint
 [tool.ruff.lint]
@@ -656,12 +657,6 @@ open-unpacking = "ignore"
 missing-super-call = "ignore"
 # Mypy and ty need checked Literal conversions that Pyrefly can already infer.
 redundant-cast = "ignore"
-
-[[tool.pyrefly.sub-config]]
-matches = "nab-project/src/nab_project/build_backend.py"
-[tool.pyrefly.sub-config.errors]
-# Normalize strings at the caller-supplied project metadata boundary.
-unnecessary-type-conversion = "ignore"
 
 [[tool.pyrefly.sub-config]]
 matches = "nab-markersets/src/nab_markersets/_markersets.py"

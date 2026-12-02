@@ -33,7 +33,7 @@ if TYPE_CHECKING:
         ),
         ("nab_index._json_decode", "json", 'assert module.decode_json(b"[]") == []'),
         (
-            "nab_project._build_remote",
+            "nab_project._build.remote",
             "nab_resolver.diagnostics",
             'assert str(module.error_message(ValueError("build failed"))) == "build failed"',
         ),

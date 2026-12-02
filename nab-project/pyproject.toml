@@ -28,7 +28,6 @@ dependencies = [
     "packaging>=26.4",
     # toml_io builds TOMLDecodeError(msg, doc, pos), a signature 2.2 added.
     "tomli>=2.2",
-    "build>=1.2",
     "installer>=1.1",
     "pyproject_hooks>=1.2",
     "typing_extensions>=4.6",

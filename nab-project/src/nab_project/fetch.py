@@ -20,7 +20,7 @@ __lazy_modules__ = (
     "nab_index.multi_index",
     "nab_index.prepared_listing",
     "nab_index.transport",
-    "nab_project._build_remote",
+    "nab_project._build.remote",
     "nab_project._sources",
     "nab_project.toml_io",
     "nab_provider.fetch_port",
@@ -94,7 +94,7 @@ from nab_provider.value import Record
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from . import _fetch_requests as fetch_requests
-from ._build_remote import build_remote_sdist
+from ._build.remote import build_remote_sdist
 from ._concurrency import validate_max_concurrency
 from ._sources import materialize_source
 from .toml_io import loads_if_valid

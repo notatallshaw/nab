@@ -35,11 +35,11 @@ When the index serves PEP 503 HTML the stored body is nab's own rendering
 of the page. A 304 revalidation keeps the old body, so changing that
 rendering also needs the suffix bumped to reach warm caches.
 
-A resolve writes two more buckets under the same root, holding upstream
-source trees:
+A resolve also caches verified source trees and unpacked wheel files under this root:
 
     vcs-v1/vcs/<repo key>/<commit sha>/   <- shallow clone
     archive-v2/<archive digest>/          <- extracted archive
+    build-wheels-unpacked-v1/<wheel digest>/  <- files verified against wheel RECORD
 """
 
 from __future__ import annotations
@@ -88,6 +88,7 @@ _STORE_FAILURE_LOCK = threading.Lock()
 
 __all__ = [
     "ARCHIVE_BUCKET",
+    "UNPACKED_WHEEL_BUCKET",
     "VCS_BUCKET",
     "BuildWheelCache",
     "CacheBackend",
@@ -123,11 +124,12 @@ _LOCK_RESULTS_BUCKET = "lock-results-v1"
 # Buckets of nab-written records. simple-neg-* is covered by the simple- prefix.
 ENTRY_BUCKET_PREFIXES = ("simple-", "metadata-", "sdist-")
 
-# Buckets a resolve fills with upstream source trees. nab owns the directories,
-# not the files inside them.
+# These buckets contain files from source trees and wheels. Only the selected
+# artifact supplies the metadata needed to validate its individual files.
 VCS_BUCKET = f"vcs-{CACHE_VERSION_VCS}"
 ARCHIVE_BUCKET = f"archive-{CACHE_VERSION_ARCHIVE}"
-SOURCE_BUCKETS = (VCS_BUCKET, ARCHIVE_BUCKET)
+UNPACKED_WHEEL_BUCKET = "build-wheels-unpacked-v1"
+SOURCE_BUCKETS = (VCS_BUCKET, ARCHIVE_BUCKET, UNPACKED_WHEEL_BUCKET)
 _LEGACY_SOURCE_BUCKETS = ("vcs", "archive", "archive-v1")
 _RECOGNIZED_SOURCE_BUCKETS = SOURCE_BUCKETS + _LEGACY_SOURCE_BUCKETS
 

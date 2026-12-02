@@ -1,8 +1,5 @@
 """Isolated build env that uses nab itself plus the PyPA ``installer``.
 
-``NabBuildEnv`` implements ``build.env.IsolatedEnv`` so it slots into
-``build.ProjectBuilder.from_isolated_env``.  The pieces:
-
 * ``venv.EnvBuilder`` (stdlib) creates an empty interpreter at a temp
   path, ``with_pip=False``; nab does not need pip in there.
 * nab's own resolver picks versions for ``[build-system].requires``
@@ -15,9 +12,7 @@
   venv's own scheme paths.
 
 The env is a context manager.  Entering it builds the venv and
-installs the requirements; exiting removes the temp tree.  The
-``python_executable`` and ``make_extra_environ`` properties come
-from ``build.env.IsolatedEnv``.
+installs the requirements; exiting removes the temp tree.
 """
 
 from __future__ import annotations
@@ -35,7 +30,9 @@ __lazy_modules__ = (
     "nab_index.client",
     "nab_index.local_index",
     "nab_index.urllib3_async_transport",
+    "nab_markersets.markersets",
     "nab_project._build.errors",
+    "nab_project._build.wheel_image",
     "nab_project._resolve.cache",
     "nab_project.download",
     "nab_project.lockfile",
@@ -52,7 +49,6 @@ __lazy_modules__ = (
     "nab_provider.vcs_admission",
     "nab_resolver.diagnostics",
     "os",
-    "packaging.requirements",
     "packaging.specifiers",
     "packaging.utils",
     "packaging.version",
@@ -61,6 +57,7 @@ __lazy_modules__ = (
     "sys",
     "tempfile",
     "venv",
+    "zipfile",
 )
 
 import asyncio
@@ -72,6 +69,7 @@ import subprocess
 import sys
 import tempfile
 import venv
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from email import message_from_string
@@ -83,7 +81,6 @@ from installer.destinations import SchemeDictionaryDestination
 from installer.sources import WheelFile
 from installer.utils import get_launcher_kind
 from packaging.ranges import VersionRange
-from packaging.requirements import InvalidRequirement
 from packaging.specifiers import SpecifierSet
 from packaging.utils import (
     canonicalize_name,
@@ -95,6 +92,7 @@ from nab_index.cache import BuildWheelCache, OnDiskCache, invalidate_cache_reads
 from nab_index.client import extract_sdist_archive
 from nab_index.local_index import UnreadableLocalIndexError, read_wheel_metadata
 from nab_index.urllib3_async_transport import Urllib3AsyncTransport
+from nab_markersets.markersets import variable_names
 from nab_provider.errors import MissingExtraError, UnsupportedWheelError
 from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.marker_holds import (
@@ -121,6 +119,7 @@ from ..download import DownloadError, download_lock, iter_artifacts
 from ..inputs import ResolveInputs
 from ..lockfile import IndexPin, strip_userinfo
 from .errors import BuildBackendError
+from .wheel_image import install_library_wheel
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Mapping
@@ -332,9 +331,6 @@ class _BuiltRequiresPythonError(_WheelRequiresPythonError):
 class NabBuildEnv:
     """An isolated PEP 518 build environment driven by nab.
 
-    Implements ``build.env.IsolatedEnv`` so it can be passed to
-    ``build.ProjectBuilder.from_isolated_env``.
-
     ``requires`` is the PEP 508 string list from
     ``[build-system].requires``.  ``config`` is the outer resolve's
     settings unchanged; :func:`_inner_resolve_inputs` narrows them for
@@ -426,7 +422,7 @@ class NabBuildEnv:
         self._python_executable = _venv_python(self._venv_path)
         self._scripts_dir = self._python_executable.parent
 
-        if not self._requires:
+        if not needs_build_install(self._requires):
             return
 
         scheme_paths = _venv_scheme_paths(self._python_executable)
@@ -454,7 +450,8 @@ class NabBuildEnv:
         for wheel_path in wheel_paths:
             logger.debug("installing %s", wheel_path.name)
             try:
-                with WheelFile.open(wheel_path) as source:
+                with zipfile.ZipFile(wheel_path) as archive:
+                    source = WheelFile(archive)
                     destination = _RecordingDestination(
                         scheme_dict=_dist_scheme_paths(
                             scheme_paths, source.distribution
@@ -462,11 +459,14 @@ class NabBuildEnv:
                         interpreter=str(self._python_executable),
                         script_kind=_LAUNCHER_KIND,
                     )
-                    installer_install(
-                        source=source,
-                        destination=destination,
-                        additional_metadata={"INSTALLER": b"nab\n"},
-                    )
+                    if not install_library_wheel(
+                        wheel_path, archive, source, destination, self._cache_dir
+                    ):
+                        installer_install(
+                            source=source,
+                            destination=destination,
+                            additional_metadata={"INSTALLER": b"nab\n"},
+                        )
                     self._installed_files.extend(destination.written)
             except Exception as exc:
                 msg = f"could not install build dependency {wheel_path.name}: {exc}"
@@ -489,7 +489,7 @@ class NabBuildEnv:
 
     @property
     def python_executable(self) -> str:
-        """Path to the venv's interpreter (str, per ``IsolatedEnv``)."""
+        """Path to the interpreter that runs backend hooks."""
         if self._python_executable is None:
             msg = "NabBuildEnv used outside its context-manager scope"
             raise BuildEnvError(msg)
@@ -1191,6 +1191,22 @@ def _supports_symlinks() -> bool:
     return sys.platform != "win32"
 
 
+def needs_build_install(requires: list[str]) -> bool:
+    """Whether bootstrap or hook requirements need the inner resolver."""
+    if not requires:
+        return False
+
+    # An unconditional requirement makes checking the other markers unnecessary.
+    if any(";" not in requirement for requirement in requires):
+        return True
+
+    environment = host_environment()
+    return any(
+        _requirement_applies(requirement, environment, keep_root_checks=True)
+        for requirement in requires
+    )
+
+
 def _applicable_requirements(requires: list[str]) -> list[str]:
     """Return the entries of ``requires`` the host has to install.
 
@@ -1205,7 +1221,9 @@ def _applicable_requirements(requires: list[str]) -> list[str]:
     ]
 
 
-def _requirement_applies(requirement: str, environment: Mapping[str, str]) -> bool:
+def _requirement_applies(
+    requirement: str, environment: Mapping[str, str], *, keep_root_checks: bool = False
+) -> bool:
     """Whether ``requirement`` applies under the ``environment`` marker values.
 
     An unparseable string and a marker nothing decides both count as
@@ -1213,13 +1231,22 @@ def _requirement_applies(requirement: str, environment: Mapping[str, str]) -> bo
     """
     try:
         parsed = parse_requirement(requirement)
-    except InvalidRequirement:
+        if keep_root_checks:
+            validate_specifier_versions(parsed.specifier)
+    except ValueError:
         return True
 
     if parsed.marker is None:
         return True
 
     try:
+        # Direct sources and extra/group markers have additional root diagnostics.
+        if keep_root_checks and (
+            parsed.url is not None
+            or not variable_names(parsed.marker) <= environment.keys()
+        ):
+            return True
+
         return dependency_marker_holds(parsed.marker, environment)
     except (UnevaluableMarkerError, IntractableMarkerError):
         return True
