@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
 from installer import install
@@ -261,6 +262,11 @@ def test_executable_file_keeps_its_mode(wheel: Path, tmp_path: Path) -> None:
         ).stat().st_mode
 
 
+def _copy_file_descriptors(output: int, _request: int, source: int) -> None:
+    while block := os.read(source, 8192):
+        os.write(output, block)
+
+
 @pytest.mark.parametrize(
     "available", ["no-module", "no-request", "unsupported", "supported"]
 )
@@ -269,15 +275,10 @@ def test_clone_uses_one_filesystem_probe(
 ) -> None:
     cache = tmp_path / "cache"
     assert _install(wheel, tmp_path / "first", cache)
-    calls = []
 
-    def ioctl(output: int, request: int, source: int) -> None:
-        calls.append(request)
-        if available == "unsupported":
-            raise OSError(errno.ENOTSUP, "no filesystem clone")
-
-        while block := os.read(source, 8192):
-            os.write(output, block)
+    ioctl = Mock(side_effect=_copy_file_descriptors)
+    if available == "unsupported":
+        ioctl.side_effect = OSError(errno.ENOTSUP, "no filesystem clone")
 
     module = None if available == "no-module" else SimpleNamespace(ioctl=ioctl)
     if available in {"unsupported", "supported"}:
@@ -287,6 +288,6 @@ def test_clone_uses_one_filesystem_probe(
     assert _install(wheel, tmp_path / "second", cache)
     assert _contents(tmp_path / "first") == _contents(tmp_path / "second")
     if available == "supported":
-        assert len(calls) > 1
+        assert ioctl.call_count > 1
     else:
-        assert len(calls) == int(available == "unsupported")
+        assert ioctl.call_count == int(available == "unsupported")
