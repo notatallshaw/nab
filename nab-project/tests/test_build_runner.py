@@ -80,6 +80,7 @@ from nab_project.lockfile import (
 )
 from nab_project.resolve import ResolveResult, TargetResult, resolve_for_targets
 from nab_provider.fetch_port import PrefetchSettings
+from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.policy import MetadataPolicy
 from nab_provider.provider import (
@@ -656,6 +657,15 @@ def wheel_hook_requirements(
     return configure
 
 
+def _prepare_legacy_metadata(out_dir: str, *, _allow_fallback: bool) -> str:
+    target = Path(out_dir) / "legacy_pkg-0.1.dist-info"
+    target.mkdir()
+    (target / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: legacy-pkg\nVersion: 0.1\n", encoding="utf-8"
+    )
+    return target.name
+
+
 class TestRunBuildBackend:
     def test_prepare_metadata_happy_path(
         self, tmp_path: Path, config: ResolveInputs
@@ -747,8 +757,6 @@ class TestRunBuildBackend:
 
         The environment and hook caller are stubbed to keep the test offline.
         """
-        from nab_provider.metadata import WheelMetadata
-
         (tmp_path / "setup.py").write_text("from setuptools import setup\nsetup()\n")
 
         env = MagicMock()
@@ -756,16 +764,7 @@ class TestRunBuildBackend:
         env.__exit__ = MagicMock(return_value=None)
         project = MagicMock()
         project.get_requires_for_build_wheel.return_value = []
-
-        metadata_text = "Metadata-Version: 2.1\nName: legacy-pkg\nVersion: 0.1\n"
-
-        def fake_prepare(out_dir: str, *, _allow_fallback: bool) -> str:
-            target = Path(out_dir) / "legacy_pkg-0.1.dist-info"
-            target.mkdir(parents=True, exist_ok=True)
-            (target / "METADATA").write_text(metadata_text, encoding="utf-8")
-            return target.name
-
-        project.prepare_metadata_for_build_wheel.side_effect = fake_prepare
+        project.prepare_metadata_for_build_wheel.side_effect = _prepare_legacy_metadata
 
         with (
             patch("nab_project._build.runner.NabBuildEnv", return_value=env),
@@ -5749,12 +5748,7 @@ def test_build_transport_closes_after_invalid_requirement(
         )
 
     monkeypatch.setattr(env_mod.venv, "EnvBuilder", _StubEnvBuilder)
-    hook_calls: list[str] = []
-
-    def get_requires(_project: pyproject_hooks.BuildBackendHookCaller) -> list[str]:
-        hook_calls.append("wheel")
-        return ["bad ???"]
-
+    get_requires = Mock(return_value=["bad ???"])
     monkeypatch.setattr(
         pyproject_hooks.BuildBackendHookCaller,
         "get_requires_for_build_wheel",
@@ -5786,7 +5780,7 @@ def test_build_transport_closes_after_invalid_requirement(
     ):
         extract_with_caller_context()
 
-    assert hook_calls == ([] if requirement_source == "bootstrap" else ["wheel"])
+    assert get_requires.call_count == (1 if requirement_source == "hook" else 0)
     assert len(factory.clients) == 1
 
     client = factory.clients[0]
