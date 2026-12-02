@@ -35,6 +35,15 @@ python -m pip install -r pylock.fetch.toml
 python fetch.py
 ```
 
+With uv, write its script lock and run the script with that lock:
+
+```bash
+nab lock --script fetch.py --format uv
+uv run --frozen --script fetch.py
+```
+
+See [default filenames](../reference/formats.md#--output) for every script format.
+
 ## Check and update the lock
 
 Check that the saved solution still satisfies the script's declarations and policies:

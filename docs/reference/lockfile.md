@@ -3,20 +3,12 @@
 nab resolves packages but does not install them. Its lock records the pinned versions, artifact
 locations, and digests for another tool to consume.
 
-Choose the output format with `--format`:
-
-| Format                        | Output                                                                                |
-| ----------------------------- | ------------------------------------------------------------------------------------- |
-| `pylock` (default)            | A [PEP 751] `pylock.toml`                                                             |
-| `requirements`                | A pip-compatible requirements file with recorded hashes                               |
-| `requirements-without-hashes` | Requirements without separate `--hash` options; direct archive URLs keep their digest |
-
-Pass `--output -` to write to stdout instead of a file. See [Use a lock](../how-to/use-the-lock.md)
-for installation workflows.
+See [output formats](formats.md) for file types and filenames, or
+[Use a lock](../how-to/use-the-lock.md) to install its dependencies.
 
 ## What is in a lock
 
-The lock records package names and versions, their sources (index, local directory, Git or hashed
+The lock records package names and versions, their sources (index, local directory, VCS or hashed
 archive), and the artifacts allowed by the distribution policy and target. Artifact records carry
 locations and hashes.
 
@@ -123,15 +115,6 @@ installation set. Skipped sources still need their original locations, and an sd
 requirements not present there. See [Use a lock](../how-to/use-the-lock.md) for an exact
 one-environment offline workflow and the [CLI reference](cli.md) for download options.
 
-```{toctree}
----
-hidden:
----
-lockfile-groups
-lockfile-environments
-reproducibility
-```
-
 ## Validation record
 
 `tool.nab.validation` records compact input fingerprints bound to the standard lock contents.
@@ -179,4 +162,3 @@ assert hashlib.sha256(encoded).hexdigest() == validation["contents-sha256"]
 
 [hash-checking]: https://pip.pypa.io/en/stable/topics/secure-installs/#hash-checking-mode
 [pep 658]: https://packaging.python.org/en/latest/specifications/simple-repository-api/
-[pep 751]: https://packaging.python.org/en/latest/specifications/pylock-toml/

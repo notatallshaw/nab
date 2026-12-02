@@ -9,11 +9,23 @@ A direct-URL requirement (`pkg @ git+https://...`) at the project root or in a d
 must pass the same policy checks. Even when the URL is allowed, nab cannot resolve it in that form.
 For a root requirement, keep the package name in the dependencies and move the URL to
 `[[tool.nab.vcs-sources]]`. A requirement whose marker excludes it, or one behind an extra the
-resolve never requests, never reaches those checks. See [Add a VCS dependency](../how-to/vcs.md).
+resolve never requests, never reaches those checks. See
+[Pin a Git or Mercurial dependency](../how-to/vcs.md).
+
+| `vcs.policy`         | Which declared sources nab may use                               |
+| -------------------- | ---------------------------------------------------------------- |
+| `declared` (default) | The repository named in each source entry                        |
+| `allow`              | Repositories matching both `allowed-schemes` and `allowed-repos` |
+| `block`              | None, including cached checkouts                                 |
+
+Git accepts `git+https`, `git+ssh`, `git+http`, `git+git` and `git+file`. Mercurial accepts
+`hg+https` and `hg+file`. The repository prefix excludes `git+` or `hg+`.
+
+For example, permit pinned commits from one HTTPS repository prefix:
 
 ```toml
 [tool.nab.vcs]
-policy = "declared"             # "declared" | "block" | "allow"
+policy = "allow"
 allowed-schemes = ["git+https"]
 allowed-repos = ["https://github.com/me/x"]
 require-pin = true
@@ -23,11 +35,7 @@ require-pin = true
 
 `[[tool.nab.local-sources]]` treats a directory on disk as the only candidate for the named package.
 
-```toml
-[[tool.nab.local-sources]]
-name = "my-fork"
-path = "../my-fork"
-```
+[Declare a local checkout](../how-to/local-sources.md) for a project example.
 
 `editable` defaults to `false`; set it to `true` to record a PEP 660 editable install. Discovered
 workspace members instead default to editable; see [Lock a workspace](../how-to/workspaces.md).
@@ -63,11 +71,7 @@ Reading static metadata works at any `build-policy`. If that metadata is missing
 needs `build-policy = "build-remote"` to invoke the clone's backend; see
 [Build policy](build-policy.md).
 
-```toml
-[[tool.nab.vcs-sources]]
-name = "my-fork"
-url  = "git+https://github.com/me/x.git@<sha>"
-```
+[Pin a Git or Mercurial dependency](../how-to/vcs.md) for a project example.
 
 ## Archive sources
 
@@ -75,11 +79,7 @@ url  = "git+https://github.com/me/x.git@<sha>"
 a `sha256` (or `sha384`/`sha512`) hash; nab downloads the archive, verifies it against the hash, and
 fails the resolve on a mismatch.
 
-```toml
-[[tool.nab.archive-sources]]
-name = "my-fork"
-url  = "https://example.com/my-fork-1.0.tar.gz#sha256=<hex>"
-```
+[Declare a hash-pinned archive](../how-to/archive-sources.md) for a project example.
 
 Only `.tar.gz` source archives are supported; other formats are refused. A `&subdirectory=` fragment
 selects a package below the archive root. Static metadata works at every policy, but a backend needs

@@ -1,35 +1,23 @@
 # Embed the resolver in your own tool
 
-`nab-resolver` is the PubGrub core nab drives, published on its own and with no dependencies. It
-knows nothing about Python packaging: package identity, version ordering and dependency metadata all
-come from you, through a provider.
-
-This page builds a provider over an in-memory graph, resolves with it, and reads the failure report.
-
-Install it with `pip install nab-resolver`.
+Install the PubGrub resolver with `pip install nab-resolver`. It has no dependencies. Your tool
+supplies a provider that names packages, orders versions and reports dependencies.
 
 ## What you supply
 
-A provider answers eleven methods. `BaseProvider` supplies six of them, which leaves five to write:
+If you subclass `BaseProvider`, implement these five methods:
 
-`choose_version`
-: Pick a version of a package inside a range, or return `None` when none fits.
+- `choose_version` returns a version inside the range, or `None` if none fits.
+- `has_satisfying_version` returns whether a version fits. The check must preserve subsequent
+  version choices.
+- `get_dependencies` returns the dependency range for each package required by this version.
+- `prioritize` returns a sort key for an undecided package. Lower keys go first.
+- `widen_decision` returns a range that can replace the selected version in clauses, or `None` to
+  keep the version alone.
 
-`has_satisfying_version`
-: Return whether `choose_version` could select a version in the given range, without changing
-  subsequent version choices. The method may retain diagnostic information.
-
-`get_dependencies`
-: Report what a version depends on, as a range per dependency.
-
-`prioritize`
-: Return a sort key deciding which undecided package to take next. Lower goes first.
-
-`widen_decision`
-: Return a range that may replace a decided version in clauses, or `None` for the version alone.
-  `Range.full()` is unsound when versions have different dependencies: it assigns one version's
-  dependencies to every version and can make a solvable graph fail. A widening provider also
-  overrides `narrow_for_display`; otherwise reports name widened ranges.
+Widen a decision only when the clause applies throughout the wider range. Returning `Range.full()`
+for versions with different dependencies can make a solvable graph fail. If you widen decisions,
+implement `narrow_for_display` so failure reports show the affected versions.
 
 `ResolverProvider` in `nab_resolver.resolver` documents all eleven, and its docstrings are the full
 contract. Subclassing is optional: the resolver accepts any object satisfying that protocol.
@@ -206,43 +194,27 @@ Use `left.intersect(right)` or `left.union(right)` to combine terms for the same
 `ValueError` if the packages differ. Intersection returns a term even when its range is empty. Union
 returns `None` if every possible selection satisfies the combined term.
 
-## Reuse scoped artifact preference
-
-`nab-provider` supplies `nab_provider.preference.PreferenceSearch` for hosts that prefer working
-non-yanked artifacts before admitting a permitted yanked artifact. It shares the ancestor proofs,
-scoped queries and known-metadata checks used by nab's Python provider. The module's runtime imports
-require only the standard library and `nab-resolver`; the host retains metadata preparation and
-acquisition policy.
-
-Implement `PreferenceCatalogue` for your candidate identities, dependency facts, version ranges and
-original pin declarations. Candidate listings and identities stay fixed during a search. Prepared
-facts are immutable and the cache may only gain entries. With `refresh_incomplete=True`, a larger
-cache permits rechecking an incomplete proof. Record missing listings before returning their
-queries.
-
-Subclass `PreferenceSearch` to expose your catalogue and retain solver statistics, then call `run`
-with a callback that resolves one `PreferenceScope`. Before preparing a yanked artifact, call
-`check` with that candidate and the selected assignment. Its result either allows preparation, rules
-out that assignment, or reports an incomplete proof. `run` schedules prerequisite queries and shares
-their work budget. Terminal resolver errors retain their classification. After resolution, `explain`
-identifies the selected input or dependency pins permitting each yank; the host constructs its own
-final result and diagnostics.
+For hosts that prefer non-yanked files, see
+[scoped artifact preferences](../explanation/provider-integration.md#reuse-scoped-artifact-preference).
 
 ## The supported API
 
 Import these names from the modules listed below. Import paths and APIs can change between 0.0.x
 releases, so pin the version you tested.
 
-| Module                     | Supported names                                                                                                              |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `nab_resolver.resolver`    | `Resolver`, `ResolverProvider`, `BaseProvider`, `ResolverObserver`, `Solution`, `DEFAULT_MAX_ITERATIONS`                     |
-| `nab_resolver.root`        | `ROOT`                                                                                                                       |
-| `nab_resolver.priority`    | `compute_tier`                                                                                                               |
-| `nab_resolver.ranges`      | `Range`, `IntegerRangeMembership`                                                                                            |
-| `nab_resolver.types`       | `RootRequirement`, `Term`, `Incompatibility`, `IncompatibilityCause`, `RangeProtocol`, `RangeFactory`                        |
-| `nab_resolver.errors`      | `ResolutionError`, `ResolutionTerminatedError`, `ResolutionLimitError`, `ResolutionInvariantError`, `ResolutionStalledError` |
-| `nab_resolver.diagnostics` | `DiagnosticMessage`, `Suggestion`, `error_message`, `suggestion_lines`                                                       |
-| `nab_resolver.testing`     | `ProviderScenario`, `ProviderConformanceError`, `check_provider`, `check_provider_scenarios`                                 |
+- `nab_resolver.resolver` exports `Resolver`, `ResolverProvider`, `BaseProvider`,
+  `ResolverObserver`, `Solution`, `DEFAULT_MAX_ITERATIONS`.
+- `nab_resolver.root` exports `ROOT`.
+- `nab_resolver.priority` exports `compute_tier`.
+- `nab_resolver.ranges` exports `Range`, `IntegerRangeMembership`.
+- `nab_resolver.types` exports `RootRequirement`, `Term`, `Incompatibility`, `IncompatibilityCause`,
+  `RangeProtocol`, `RangeFactory`.
+- `nab_resolver.errors` exports `ResolutionError`, `ResolutionTerminatedError`,
+  `ResolutionLimitError`, `ResolutionInvariantError`, `ResolutionStalledError`.
+- `nab_resolver.diagnostics` exports `DiagnosticMessage`, `Suggestion`, `error_message`,
+  `suggestion_lines`.
+- `nab_resolver.testing` exports `ProviderScenario`, `ProviderConformanceError`, `check_provider`,
+  `check_provider_scenarios`.
 
 ## Checking a provider
 

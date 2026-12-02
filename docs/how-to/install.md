@@ -2,33 +2,15 @@
 
 Install nab as an isolated tool. It runs on CPython 3.10 and newer.
 
-## uv tool install
+## Install a command or run it once
 
-```bash
-uv tool install nab
-```
+| Tool | Install the `nab` command | Run once            |
+| ---- | ------------------------- | ------------------- |
+| pipx | `pipx install nab`        | `pipx run nab lock` |
+| uv   | `uv tool install nab`     | `uvx nab lock`      |
 
-Check the installation:
-
-```bash
-nab --version
-```
-
-## pipx
-
-```bash
-pipx install nab
-```
-
-## Run with uvx
-
-```bash
-uvx nab lock pyproject.toml
-```
-
-Replace `nab` with `uvx nab` in commands throughout these guides.
-
-With pipx, use `pipx run nab lock pyproject.toml`.
+After installing, run `nab --version` to check which release is on your path. For one-off use,
+replace `nab` in the guides with `pipx run nab` or `uvx nab`.
 
 ## Picking an HTTP backend
 

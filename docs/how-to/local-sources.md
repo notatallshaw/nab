@@ -1,8 +1,6 @@
 # Use a local checkout as a source
 
-`[[tool.nab.local-sources]]` lets you treat a directory on disk as the only candidate for a named
-package. The typical use case is iterating on a fork of a dependency without publishing wheels or
-pushing to a VCS host.
+Use a checkout to test a dependency before publishing it.
 
 ## Declaring a local source
 
@@ -21,28 +19,26 @@ Nab resolves a relative `path` from the directory containing the project's `pypr
 checkout's project name must match the declared `name` after name normalization. The checkout
 supplies the only candidate for that name, so its version must satisfy the project's requirements.
 
-## Reading the checkout's metadata
+Run `nab lock` after editing the checkout. If its dependency metadata is dynamic, the checkout needs
+[permission to run its build backend](../reference/build-policy.md#build-permissions). To install
+the checkout in editable mode, set `editable = true` in its source entry.
 
-At every build-policy level, Nab first reads the checkout's `pyproject.toml`. A static `[project]`
-table supplies the name, version, supported Python versions and dependencies. Other fields, such as
-`description`, can be dynamic without requiring a build.
+## Use a package inside a monorepo
 
-Nab needs the build backend when the `[project]` table is missing, when its name or version is
-missing or has the wrong type, or when `dynamic` includes `version`, `requires-python`,
-`dependencies` or `optional-dependencies`. An unreadable file, invalid TOML or an invalid static
-version, Python requirement or dependency is an error. Fix the checkout before trying the lock
-again.
+Point `path` at the checkout and `subdirectory` at the package containing `pyproject.toml`. For
+example, to work on `my-fork` in a sibling repository:
 
-## When Nab needs the build backend
+```toml
+[[tool.nab.local-sources]]
+name = "my-fork"
+path = "../libraries"
+subdirectory = "packages/my-fork"
+editable = true
+```
 
-For a host resolve, `build-local` (the default) and `build-remote` both allow a local checkout's
-backend to run. Nab creates an isolated environment, installs the build requirements and asks the
-backend for wheel metadata. If the backend has no separate metadata hook, Nab builds the wheel. A
-checkout needs a `pyproject.toml` or a `setup.py` for this step.
-
-With `build-policy = "never"`, the resolve stops if the checkout needs a build. See
-[build permissions](../reference/build-policy.md#declared-targets-and-host-builds) for declared
-targets, including universal locks.
+Replace the previous source entry for `my-fork` with this one. Check which source declaration won
+with `nab config get local-sources`, then run `nab lock`. For several projects maintained together,
+[declare workspace members](workspaces.md) to discover their names from their project files.
 
 ## What nab records in the lock
 

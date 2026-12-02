@@ -1,10 +1,10 @@
 # nab
 
-nab generates universal lockfiles for Python projects. Declare your target Python versions and
+Nab generates universal lockfiles for Python projects. Declare your target Python versions and
 platforms in `pyproject.toml`, then write one PEP 751 `pylock.toml` covering them. An installer such
 as pip installs the dependencies selected for its environment from that file.
 
-nab is written in Python and is experimental. It resolves dependencies and can download artifacts;
+Nab is written in Python and is experimental. It resolves dependencies and can download artifacts;
 it does not install packages or manage virtual environments.
 
 [Documentation](https://nab.readthedocs.io/en/stable/) ·
@@ -24,7 +24,7 @@ Or install with uv:
 uv tool install nab
 ```
 
-nab runs on CPython 3.10 and newer. See
+Nab runs on CPython 3.10 and newer. See
 [installation options](https://nab.readthedocs.io/en/stable/how-to/install.html).
 
 ## Example project
@@ -97,13 +97,12 @@ By default, Nab checks dependencies and artifact compatibility for every environ
   See [Nab's policy](https://nab.readthedocs.io/en/stable/reference/yanking.html) and the
   [spec](https://packaging.python.org/en/latest/specifications/file-yanking/).
 
-## More features
+## Configure a project
 
-Use [requirements and markers](https://nab.readthedocs.io/en/stable/how-to/choose-dependencies.html)
-to select dependencies by environment, and extras or groups for optional sets. Nab also supports
-scoped policies and metadata overrides, multiple indexes, workspaces, pinned VCS sources and hashed
-archives. [Browse the guides](https://nab.readthedocs.io/en/stable/how-to/index.html) for these
-workflows.
+- [Choose dependencies, extras and groups](https://nab.readthedocs.io/en/stable/how-to/choose-dependencies.html).
+- [Use a workspace, package index or direct source](https://nab.readthedocs.io/en/stable/how-to/index.html#use-other-package-sources).
+- [Choose a lock format](https://nab.readthedocs.io/en/stable/reference/formats.html) for pip, uv,
+  Poetry or PDM.
 
 ## Policy overrides
 

@@ -4,34 +4,35 @@ Nab checks the indexes in `[[tool.nab.indexes]]` in order. The first index that 
 supplies its releases. To choose an index for a specific package, see
 [Lock with multiple indexes](../how-to/multi-index.md).
 
-```toml
-[[tool.nab.indexes]]
-name = "pypi"
-url  = "https://pypi.org/simple/"
-
-[[tool.nab.indexes]]
-name = "torch-cpu"
-url  = "https://download.pytorch.org/whl/cpu"
-
-[[tool.nab.indexes]]
-name = "internal"
-url  = "https://artifactory.example.com/api/pypi/pypi/simple/"
-# Which Simple-API serialization to ask this index for.
-serialization = "html"   # "negotiate" (default) | "json" | "html"
-```
-
 When `[[tool.nab.indexes]]` is omitted entirely, nab defaults to a single PyPI entry.
 
 <a name="index-serialization"></a>
 
 ## Serialization
 
-Nab negotiates JSON or HTML through the
-[Simple repository API](https://packaging.python.org/en/latest/specifications/simple-repository-api/).
-Set `serialization` to `"json"` or `"html"` to require one format.
+| `serialization`       | Response accepted from an HTTP index |
+| --------------------- | ------------------------------------ |
+| `negotiate` (default) | JSON or HTML                         |
+| `json`                | JSON                                 |
+| `html`                | HTML                                 |
 
-nab requests and decodes the selected format. If the index returns another format or HTTP 406, nab
-fails the resolve without trying the next index.
+For example, negotiate with PyPI and request HTML from a private mirror:
+
+```toml
+[[tool.nab.indexes]]
+name = "pypi"
+url = "https://pypi.org/simple/"
+
+[[tool.nab.indexes]]
+name = "internal"
+url = "https://packages.example.com/simple/"
+serialization = "html"
+```
+
+Nab requests the selected format through the
+[Simple repository API](https://packaging.python.org/en/latest/specifications/simple-repository-api/).
+If the index returns another format or HTTP 406, nab fails the resolve without trying the next
+index.
 
 nab caches listings separately for each `serialization` setting.
 

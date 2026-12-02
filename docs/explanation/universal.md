@@ -223,12 +223,13 @@ and refuses the lock if the remaining selections cannot be distinguished by stan
 
 Each axis sets related marker variables together:
 
-| Matrix setting                         | Marker variables                                                  | Default                                                           |
-| -------------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `python`                               | `python_version`, `python_full_version`, `implementation_version` | One minor at a time; full version `<minor>.0` unless patch-pinned |
-| `implementations`                      | `implementation_name`, `platform_python_implementation`           | `cpython`, `CPython`                                              |
-| `platforms` id                         | `sys_platform`, `platform_system`, `platform_machine`, `os_name`  | Values for the declared platform                                  |
-| `platform-release`, `platform-version` | `platform_release`, `platform_version`                            | `""`                                                              |
+- `python` sets `python_version`, `python_full_version` and `implementation_version`. The default
+  full version for a minor is `<minor>.0`; use a patch pin to select another release.
+- `implementations` sets `implementation_name` and `platform_python_implementation`. Their defaults
+  are `cpython` and `CPython`, respectively.
+- The platform ID determines `sys_platform`, `platform_system`, `platform_machine` and `os_name`.
+- `platform-release` and `platform-version` supply `platform_release` and `platform_version`. Both
+  default to the empty string.
 
 Every PEP 508 environment variable has a value. `extra` is bound while classifying a package's base
 and extra dependencies; `extras` and `dependency_groups` are empty during resolution and used in

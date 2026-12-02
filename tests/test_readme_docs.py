@@ -16,7 +16,7 @@ from ._markdown import fenced_blocks
 
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
-INDEX = ROOT / "docs" / "index.md"
+INDEX = ROOT / "docs" / "README.md"
 TUTORIAL = ROOT / "docs" / "tutorial" / "getting-started.md"
 USE_THE_LOCK = ROOT / "docs" / "how-to" / "use-the-lock.md"
 ARCHIVE_SOURCES = ROOT / "docs" / "how-to" / "archive-sources.md"
@@ -79,7 +79,7 @@ def _documented_vcs_default() -> VcsConfig:
     """Parse the default VCS block through nab's configuration registry."""
     blocks = [
         body
-        for lang, body in fenced_blocks(_section(VCS_GUIDE, "Default posture"))
+        for lang, body in fenced_blocks(_section(VCS_GUIDE, "Default VCS policy"))
         if lang == "toml"
     ]
     assert len(blocks) == 1, "the default VCS section must contain one TOML block"

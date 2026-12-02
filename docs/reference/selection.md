@@ -13,13 +13,14 @@ For examples of version requirements, environment markers, dependency extras and
 
 ## Project selection settings
 
-Set these keys in `[tool.nab]` or the project-directory `nab.toml`:
+Set these keys in `[tool.nab]` or the project-directory `nab.toml`. The base and build group names
+are unset by default.
 
-| Key              | Default | Effect                                                                                                                             |
-| ---------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `default-groups` | `[]`    | Select these groups on every resolve, unioned with CLI group selection. The names are also recorded as lockfile defaults.          |
-| `base-group`     | unset   | Give the project's regular dependencies a lockfile group name so an installer can select other groups separately.                  |
-| `build-group`    | unset   | Resolve the static `[build-system].requires` list alongside runtime dependencies under this lockfile group. Requires `base-group`. |
+| Setting          | Effect                                                                                                                                   |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `default-groups` | Select these groups on every resolve, unioned with CLI group selection. The names are also recorded as lockfile defaults. Default: `[]`. |
+| `base-group`     | Give the project's regular dependencies a lockfile group name so an installer can select other groups separately.                        |
+| `build-group`    | Resolve the static `[build-system].requires` list alongside runtime dependencies under this lockfile group. Requires `base-group`.       |
 
 For a project declaring a `dev` group and build requirements:
 

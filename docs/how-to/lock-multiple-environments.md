@@ -1,7 +1,19 @@
-# Change a universal lock's targets
+# Choose Python versions and platforms to lock
 
-Start with [Your first universal lock](../tutorial/getting-started.md). Edit the matrix, then run
-`nab lock` to replace `pylock.toml`.
+For one target, set the environment on the command line or in the project. For several targets,
+declare a matrix in `pyproject.toml` and run `nab lock`. See
+[Your first universal lock](../tutorial/getting-started.md) for a complete project.
+
+## Resolve for one environment
+
+For a project without a target matrix, run `nab lock --python 3.12` to keep the host platform and
+change Python. To target another machine, specify its platform too:
+
+```bash
+nab lock --project-environment-python 3.12 --project-environment-platform windows_amd64
+```
+
+See [target environments](../reference/target-environment.md) for persistent settings.
 
 ## Select Python versions and platforms
 

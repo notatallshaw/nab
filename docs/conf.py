@@ -25,7 +25,15 @@ myst_enable_extensions = [
 
 myst_heading_anchors = 6
 
-exclude_patterns = ["_build"]
+# These Markdown pages also render directly on GitHub. Their .rst wrappers
+# include them and add Sphinx sidebar navigation at the published URLs.
+exclude_patterns = [
+    "_build",
+    "README.md",
+    "how-to/index.md",
+    "reference/configuration.md",
+    "reference/lockfile.md",
+]
 
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),
@@ -43,4 +51,5 @@ html_baseurl = os.environ.get("READTHEDOCS_CANONICAL_URL", "")
 
 source_suffix = {
     ".md": "markdown",
+    ".rst": "restructuredtext",
 }

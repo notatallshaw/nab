@@ -76,3 +76,45 @@ The requirements formats carry no selection markers, so they emit build requirem
 pins. Use `nab lock --build-requirements` to write a separate build lock when the consumer cannot
 select groups. With pip 26.3 or newer, you can select locked extras and named groups at installation
 time. See [Use a lock](../how-to/use-the-lock.md).
+
+## Conflict selections
+
+A [declared conflict](../explanation/conflicts.md) lets a lock record alternatives that cannot
+install together.
+
+### Shared and base dependencies
+
+Suppose `cpu` and `gpu` are mutually exclusive extras and both require NumPy. If the project also
+requires NumPy without extras, a plain install includes it. If only the extras require it, NumPy's
+lock entry keeps an extra marker. Selecting neither extra skips NumPy.
+
+Nab also resolves the base dependencies without the conflicting members. If the alternatives pin a
+base dependency to different versions for the same environment, nab stops with
+`DivergentBaseDependencyError`. There would be no single pin to install when neither is selected.
+
+### Combining conflict sets
+
+A package marker includes only the choices that affect it. For example, if the `cpu` extra selects
+the same NumPy version with every choice of formatter, its marker needs only `cpu`. If either of two
+extras independently requires the package, selecting either extra installs it.
+
+If a package version depends on a particular combination, its marker requires that combination.
+Packages that depend on that version must require the same combination wherever they need it.
+
+### Unselected and shared members
+
+When locking an exclusive set, nab resolves only the selected members. It omits the others from the
+lock's `extras` and `dependency-groups` lists and from the package markers.
+
+A dependency shared with an extra outside the set can have a marker such as
+`"cpu" in extras or "docs" in extras`. Selecting either extra installs it.
+
+### Installer compatibility
+
+PEP 751 installers evaluate standard `extras` and `dependency_groups` markers. For example, the CPU
+entry can require `"cpu" in extras and "gpu" not in extras`, while the GPU entry requires the
+reverse. An installer can select at most one of those entries without reading
+`[tool.nab].conflicts`.
+
+If package entries overlap outside a declared conflict, nab raises `DisjointnessError` and points to
+the `conflicts` setting.

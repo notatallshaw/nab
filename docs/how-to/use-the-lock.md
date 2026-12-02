@@ -1,11 +1,9 @@
 # Use a lock
 
-`nab lock` writes `pylock.toml` by default, or requirements files with `--format requirements`. An
-installer reads those files to install the selected dependencies.
-
-Run installation commands in the project's virtual environment, using a Python and platform covered
-by the lock. See [Getting started](../tutorial/getting-started.md#install-the-locked-dependencies)
-for environment setup.
+Use a Python version and platform covered by the lock. For pip, activate the project's virtual
+environment first. See
+[Getting started](../tutorial/getting-started.md#install-the-locked-dependencies) for environment
+setup.
 
 ## Install from `pylock.toml`
 
@@ -31,10 +29,27 @@ Use `--group` to select a named group in place of the lock’s default groups.
 python -m pip install --group pylock.toml:dev
 ```
 
-Use both options in one command to install the extra, default groups and named group together. These
-commands install the project's locked dependencies. See
-[Selecting what to lock](../reference/selection.md) before using extras, non-default groups, or
+To install the `cli` extra, the default groups and the `dev` group together, use both options:
+
+```bash
+python -m pip install -r 'pylock.toml[cli]' --group pylock.toml:dev
+```
+
+See [Selecting what to lock](../reference/selection.md) before using extras, non-default groups, or
 workspace members.
+
+## Install from a native lock
+
+From the project directory, write the lock for your installer, then sync from it.
+
+| Tool   | Write the lock             | Install                 |
+| ------ | -------------------------- | ----------------------- |
+| uv     | `nab lock --format uv`     | `uv sync --frozen`      |
+| Poetry | `nab lock --format poetry` | `poetry sync --no-root` |
+| PDM    | `nab lock --format pdm`    | `pdm sync --no-self`    |
+
+The Poetry and PDM commands install dependencies only. Select matching groups or extras when locking
+and syncing. For a standalone script, follow the [script guide](scripts.md).
 
 ## Install from hashed requirements
 
@@ -54,13 +69,19 @@ package from the same index nab used.
 
 ### Hash-checking limits
 
-Use this path only when every requirement is hash-checkable. nab refuses the format if a recorded
+Use this path only when every requirement is hash-checkable. Nab refuses the format if a recorded
 index file lacks an accepted hash; archive pins carry their digest in the URL. Local and VCS pins
 are not hashable.
 
-For mixed sources, `requirements-without-hashes` removes hash lines from index pins and cannot use
-pip's `--require-hashes` mode. See [Output formats](../reference/formats.md) for the exact line
-shapes.
+For local or VCS dependencies, omit hash checking:
+
+```bash
+nab lock --format requirements-without-hashes
+python -m pip install -r requirements.txt
+```
+
+For several targets, use an [output template](../reference/formats.md#--output) and install the file
+for your environment.
 
 ## Build an offline wheelhouse
 
@@ -88,22 +109,25 @@ python -m pip install --no-index --find-links wheelhouse \
 This workflow does not cover local, VCS, or direct archive lines. Those lines name their source
 directly rather than selecting a wheel from `wheelhouse`.
 
-## Check a committed lock in CI
+## Check or refresh a lock
 
-Generate the lock locally, then check it in CI with the same targets and selections:
+Run these commands from the project directory. They use `pylock.toml` by default. For a uv, Poetry
+or PDM lock written by nab, pass its [format](../reference/formats.md#--format) each time.
 
-```bash
-nab lock --locked pyproject.toml
-```
+| Task                                                             | Command                                  |
+| ---------------------------------------------------------------- | ---------------------------------------- |
+| Check the committed solution in CI without changing it           | `nab lock --locked`                      |
+| Resolve again and check that the result matches                  | `nab lock --reproduce`                   |
+| Update one dependency while preferring the other locked versions | `nab lock --upgrade-package urllib3`     |
+| Refresh the lock while preferring versions already in it         | `nab lock --lock-policy prefer-existing` |
+| Resolve without preferring locked versions                       | `nab lock --lock-policy resolve`         |
 
-The check validates the saved solution without resolving, writing, or contacting indexes. Compatible
-bound changes are checked against saved versions. Changed sources, targets or dependency selections
-need a new lock.
+Use the same targets, groups and extras that produced the file. Selective upgrades require
+`resolution = "highest"`. With a relative upload cutoff such as `P7D`, add `--upgrade` when updating
+to admit releases that have since aged past the cutoff.
 
-Local artifact sizes and hashes and static local metadata are checked afresh. Locks without
-supported fingerprints and changed inputs needing dynamic metadata, local metadata overrides or
-unavailable source versions require regeneration. Use `--reproduce` for a fresh resolve and
-comparison; see [Reproducible locks](../reference/reproducibility.md).
+See [lock policies](../reference/lock-policy.md) for when nab can reuse a file and
+[reproducible locks](../reference/reproducibility.md) for what each check verifies.
 
 ## Download after a fresh resolve
 

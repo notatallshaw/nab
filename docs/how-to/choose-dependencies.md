@@ -98,10 +98,15 @@ Selected sets normally resolve together, so their requirements must be compatibl
 [conflicting extras or groups](../explanation/conflicts.md) when they are alternatives that need
 separate pins in one lock.
 
-The lock can offer extras and groups at installation time. With pip 26.3 or newer, use
-`-r 'pylock.toml[cli]'` to include the locked `cli` extra. See [Use a lock](use-the-lock.md) for
-group selection. [Lockfile extras and groups](../reference/lockfile-groups.md) explains those
-conditions and how `base-group` and `build-group` separate runtime and build dependencies.
+To install these selections, see
+[Install from pylock.toml](use-the-lock.md#install-from-pylocktoml). To separate runtime and build
+dependencies, see [lockfile extras and groups](../reference/lockfile-groups.md).
+
+## Check the lowest supported versions
+
+Run `nab lock --project-resolution lowest-direct` to prefer the oldest allowed versions of your
+direct dependencies. To apply that preference to transitive dependencies too, use `lowest`. See
+[resolution settings](../reference/resolution-settings.md#version-preference) for the default.
 
 ## Constrain versions without adding a dependency
 
@@ -122,3 +127,25 @@ for accepted constraint syntax and version preferences.
 package name and optional version range to receive a policy or metadata replacement. For example,
 `[tool.nab.packages."numpy<2"]` applies only to those candidate versions. These selectors accept
 neither extras nor markers; put environment conditions on dependency requirements.
+
+## Choose wheels or allow a metadata build
+
+To require compatible wheels, add this to `pyproject.toml` and run `nab lock`:
+
+```toml
+[tool.nab]
+dist-policy = "wheel-only"
+```
+
+To allow a source distribution for one dependency, add a package override. If that package needs its
+backend to determine its dependencies on the host, give it build permission too:
+
+```toml
+[tool.nab.packages.demo]
+dist-policy = "wheel-or-sdist"
+build-policy = "build-remote"
+```
+
+See [distribution policy](../reference/distribution-policy.md) for the artifact and metadata
+choices. For a lock covering declared platforms, check the
+[conditions for host builds](../reference/build-policy.md#declared-targets-and-host-builds).

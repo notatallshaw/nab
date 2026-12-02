@@ -15,20 +15,27 @@ name = "my-fork"
 url = "https://example.com/my-fork-1.0.tar.gz#sha256=<hex>"
 ```
 
-The fragment must contain at least one `sha256`, `sha384`, or `sha512` digest. The example uses
-`sha256`.
+Replace `<hex>` with the archive's digest, then run `nab lock`. A digest mismatch stops the resolve.
+See [archive sources](../reference/dependency-sources.md#archive-sources) for supported hashes and
+offline use.
 
-Lock and install the result:
+## Lock a local archive offline
 
-```bash
-nab lock pyproject.toml
-python -m pip install -r pylock.toml
+For an archive already on disk, get its absolute file URL and digest. Run this where you saved
+`my-fork-1.0.tar.gz`:
+
+```python
+from hashlib import sha256
+from pathlib import Path
+
+archive = Path("my-fork-1.0.tar.gz").resolve()
+digest = sha256(archive.read_bytes()).hexdigest()
+print(f"{archive.as_uri()}#sha256={digest}")
 ```
 
-Installation needs pip 26.1 or newer. See [Use a lock](use-the-lock.md) for installation options.
-
-The lock records the URL and digest. A mismatch ends the resolve; nab does not fall back to an index
-because the declared archive is the package's only candidate.
+Use the printed URL in the source entry. Run `nab lock --offline` when all other dependencies are
+also local or cached. The lock keeps the absolute archive URL. To share the lock with machines that
+use different paths, publish the archive at a shared HTTPS URL and regenerate the lock.
 
 ## Select a subdirectory
 
@@ -42,12 +49,12 @@ url = "https://example.com/monorepo-1.0.tar.gz#sha256=<hex>&subdirectory=package
 
 ## Set the build policy
 
-Nab reads static `[project]` metadata at every build-policy level. Missing or dynamic metadata needs
-`build-policy = "build-remote"`.
+If the archive needs a backend to supply metadata, allow a build for this package:
 
-When a lock covers several targets, nab reads or builds the archive metadata once under the same
-build policy. A new resolve reads or builds it again.
+```toml
+[tool.nab.packages.my-fork]
+build-policy = "build-remote"
+```
 
-Under `never` or `build-local`, that dynamic source ends the resolve because no index candidate can
-replace it. See [Build policy](../reference/build-policy.md) for the metadata boundary and
-[Dependency sources](../reference/dependency-sources.md) for cache and `file://` behavior.
+For a target matrix, check the
+[additional requirements for host builds](../reference/build-policy.md#declared-targets-and-host-builds).

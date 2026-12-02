@@ -1,108 +1,53 @@
 # Named dependency locks
 
-Use a lock plan when contributors or CI need the same dependency environment repeatedly. A plan
-writes one file. Installing that file installs its selected dependencies on a supported interpreter
-and platform.
+A plan names a selection of dependencies, settings and an output file.
 
-For example, a project with a `test` dependency group and an `http` extra can lock both:
+## Create named locks
+
+To give CI its own lock, add a plan to `pyproject.toml`. This example includes the project's runtime
+dependencies and its existing `test` group.
 
 ```toml
 [tool.nab.plans.ci]
 groups = ["test"]
-extras = ["http"]
 ```
 
-```console
+```bash
 nab lock --plan ci
 python -m pip install -r pylock.ci.toml
-nab lock --plan ci --locked
 ```
 
-Install the project itself separately when needed. To choose groups or extras at install time, use
-ordinary [group selection](selection.md) when generating the lock. Use separate named files for
-sessions that require incompatible versions or different target environments.
+To lock just the build requirements, add a second plan:
+
+```toml
+[tool.nab.plans.build]
+build-requirements = true
+```
+
+Run `nab lock --all-plans` to write both files. In CI, run `nab lock --all-plans --locked` to check
+them.
 
 ## Choose requirements and settings
 
-Plans include runtime dependencies by default. Set `dependencies = false` for a tools-only
-environment. Setting `build-requirements = true` selects static `[build-system].requires` and omits
-runtime dependencies unless you also set `dependencies = true`. Either kind of plan can include
-local groups and extras.
+Declare plans in `[tool.nab.plans.NAME]` in `pyproject.toml`, or `[plans.NAME]` in `nab.toml`.
+Inspect them with `nab config get plans`.
 
-```toml
-[tool.nab.plans.release]
-build-requirements = true
-groups = ["release-tools"]
+| Key                  | Accepted value and effect                                                                                                   |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `dependencies`       | Boolean. Include runtime dependencies. Defaults to true unless `build-requirements` is true.                                |
+| `build-requirements` | Boolean. Include static `[build-system].requires`. Defaults to false.                                                       |
+| `groups`             | Array of names. Select local dependency groups.                                                                             |
+| `extras`             | Array of names. Select project extras.                                                                                      |
+| `inputs`             | Table keyed by source name. [Import requirements](#import-requirements-from-another-project) from other projects.           |
+| `settings`           | Table of resolution settings. Override inherited settings for this plan. Explicit CLI settings take precedence.             |
+| `format`             | An [output format](formats.md#--format). Override the workflow's file setting. `--format` and `NAB_FORMAT` take precedence. |
+| `output`             | File path. Override the [default filename](formats.md#--output). Relative paths start beside the project file.              |
 
-[tool.nab.plans.release.settings]
-mode = "specific"
-dist-policy = "wheel-only"
+Each plan selects its own groups, extras and build inputs. To change a named lock's selection, edit
+the plan. Project default groups apply to ordinary locks.
 
-[tool.nab.plans.release.settings.environment]
-python = "3.14"
-platform = "linux_x86_64"
-```
-
-A plan inherits the project's resolution settings. Its `settings` table overrides those settings,
-and explicit CLI project settings take precedence. The plan specifies its own groups, extras and
-build inputs. Project default groups apply to ordinary locks. To change a named lock's selection,
-edit the plan.
-
-Declare plans in `[tool.nab.plans.NAME]` in `pyproject.toml`, or `[plans.NAME]` in `nab.toml`. The
-plan name and [format](formats.md#--output) determine the default output filename. Set `output` to
-choose a path relative to the project file. Inspect the plans with `nab config get plans`.
-
-A plan can choose its own output format. For example, this plan writes `deploy.requirements.txt`
-alongside the other plan's `pylock.ci.toml`:
-
-```toml
-[tool.nab.plans.deploy]
-format = "requirements"
-```
-
-`--format` and `NAB_FORMAT` override the format for every selected plan.
-
-To install a named selection with PDM, write the plan to PDM's project filename:
-
-```toml
-[tool.nab.plans.pdm-test]
-groups = ["test"]
-format = "pdm"
-output = "pdm.lock"
-```
-
-```console
-nab lock --plan pdm-test
-pdm sync --no-self
-```
-
-To write the same test selection for Poetry, declare a second plan:
-
-```toml
-[tool.nab.plans.poetry-test]
-groups = ["test"]
-format = "poetry"
-output = "poetry.lock"
-```
-
-```console
-nab lock --all-plans
-poetry sync --no-root
-```
-
-For uv, choose the dependencies to install in the plan and sync its frozen lock:
-
-```toml
-[tool.nab.plans.uv-test]
-groups = ["test"]
-format = "uv"
-output = "uv.lock"
-```
-
-```console
-nab lock --plan uv-test
-uv sync --frozen
-```
+To sync a named selection with uv, PDM or Poetry, set the plan's `output` to the installer's project
+filename. See [Install from a native lock](../how-to/use-the-lock.md#install-from-a-native-lock).
 
 Plans with the same selections and settings can write different formats from one resolve. Each
 output keeps its own refresh command and saved-lock checks. Different saved version preferences or
@@ -110,12 +55,11 @@ upload cutoffs can require separate resolves. Plans that resolve separately stil
 listings and package metadata when the index routes and build settings allow it. This sharing lasts
 for one invocation and also works with `--no-cache`.
 
-Use `nab lock --all-plans` to refresh every declared plan and `nab lock --all-plans --locked` to
-check the files. A batch checks the option names and values in every plan’s `settings` table,
-verifies that its input sources are declared and checks for duplicate output paths before writing
-the first lock. Both the individual and batch commands support `--upgrade` and `--reproduce`. To
-select a default plan in user configuration, set `plan = "ci"` or `NAB_PLAN=ci`. `--all-plans`
-overrides that default. On the command line, choose either `--all-plans` or a single plan.
+`--all-plans` validates every plan's settings and input sources and checks that the output paths are
+distinct before writing the first file. Both the individual and batch commands support `--upgrade`
+and `--reproduce`. To select a default plan in user configuration, set `plan = "ci"` or
+`NAB_PLAN=ci`. `--all-plans` overrides that default. On the command line, choose either
+`--all-plans` or a single plan.
 
 ## Import requirements from another project
 
