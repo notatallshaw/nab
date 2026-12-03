@@ -19,8 +19,8 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_candidates.preference import IncompletePreferenceError, PreferenceScope
-from nab_candidates.provider import MetadataProxy
+from nab_candidates.admission import AdmissionScope, IncompleteAdmissionError
+from nab_candidates.file_search import FileMetadataKey
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import IndexPin, build_pylock
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
@@ -36,7 +36,7 @@ from nab_provider.tags import PlatformSpec
 from nab_provider.target import Matrix, ResolveTarget
 from nab_provider.testing import FakeFetchPort, make_sdist, pkg_override
 from nab_provider.vcs_admission import VcsConfig
-from nab_provider.yanked_resolution import YankProxyProvider
+from nab_provider.yanked_resolution import YankSearchProvider
 from nab_provider.yanking import mark_yanked
 from nab_resolver import decide
 from nab_resolver.errors import (
@@ -92,16 +92,16 @@ def _requested_metadata(port: FakeFetchPort, package: str, version: str) -> bool
 
 
 @pytest.mark.parametrize("parents", [("early", "late"), ("late", "early")])
-@pytest.mark.parametrize("withdrawn", [False, True])
+@pytest.mark.parametrize("yanked", [False, True])
 def test_withdrawn_side_dependency_keeps_prerelease_order(
-    parents: tuple[str, str], *, withdrawn: bool
+    parents: tuple[str, str], *, yanked: bool
 ) -> None:
     (result,), _ = run_graph(
         [
             ("app", "1", False, [*parents, "side==1"]),
             ("early", "1", False, ["lib>=1rc1"]),
             ("late", "1", False, ["lib>=1"]),
-            ("side", "1", withdrawn, []),
+            ("side", "1", yanked, []),
             ("lib", "1", False, []),
             ("lib", "2rc1", False, []),
         ],
@@ -210,7 +210,7 @@ def test_live_file_at_same_version_fails_before_yanked_alternative() -> None:
 
 
 @pytest.mark.parametrize(
-    ("root", "live", "withdrawn", "expected"),
+    ("root", "live", "yanked", "expected"),
     [
         ("dep===2.0", "2.0", "2", "2.0"),
         ("dep===2.0", "2", "2.0", "2.0"),
@@ -218,10 +218,10 @@ def test_live_file_at_same_version_fails_before_yanked_alternative() -> None:
     ],
 )
 def test_yanked_alias_keeps_arbitrary_equality(
-    root: str, live: str, withdrawn: str, expected: str
+    root: str, live: str, yanked: str, expected: str
 ) -> None:
     results, _ = run_graph(
-        [("dep", live, False, []), ("dep", withdrawn, True, [])], [root]
+        [("dep", live, False, []), ("dep", yanked, True, [])], [root]
     )
     assert results[0].success, results[0].error
     assert str(results[0].pins["dep"]) == expected
@@ -534,10 +534,10 @@ def test_live_alternative_after_a_withdrawn_blocker() -> None:
         ("other", "2", True, []),
     ]
     with patch.object(
-        YankProxyProvider,
+        YankSearchProvider,
         "resolve",
         autospec=True,
-        side_effect=YankProxyProvider.resolve,
+        side_effect=YankSearchProvider.resolve,
     ) as admission_search:
         (result,), _ = run_graph(releases, ["app", "plugin"])
 
@@ -674,7 +674,7 @@ def test_proxy_error_without_a_conflict_report_is_incomplete(
 
     monkeypatch.setattr(Resolver, "resolve", stopped_resolve)
     search = graph_search([("dep", "2", False, [])], ["dep==2"])
-    with pytest.raises(IncompletePreferenceError) as caught:
+    with pytest.raises(IncompleteAdmissionError) as caught:
         search.resolve()
     assert caught.value.__cause__ is error
     assert not search.catalogue.facts
@@ -715,7 +715,7 @@ def test_deep_admission_uses_no_recursive_solver_stack() -> None:
         root_requirements=prepared.ranges,
         defer_yanked=True,
     )
-    search = YankProxyProvider(
+    search = YankSearchProvider(
         factory(), factory, prepared.roots, roots, ProxyConstraints({}), preferences={}
     )
     original_limit = sys.getrecursionlimit()
@@ -765,7 +765,7 @@ def test_failed_resolution_does_not_report_a_selected_yank(
 
 
 def withdrawn_sdist() -> SdistFile:
-    """Return the withdrawn archive used to test preparation and install policy."""
+    """Return the yanked archive used to test preparation and install policy."""
     file = mark_yanked(
         SdistFile(
             filename="dep-2.tar.gz",
@@ -957,7 +957,7 @@ def graph_search(
     roots: Sequence[str],
     *,
     extras_mode: ExtrasMode = ExtrasMode.BACKTRACK,
-) -> YankProxyProvider:
+) -> YankSearchProvider:
     """Create a real provider search for admission-proof and metadata-boundary tests."""
     port = make_release_coordinator(releases)
     target = ResolveTarget.for_host()
@@ -976,7 +976,7 @@ def graph_search(
         defer_yanked=True,
         extras_mode=extras_mode,
     )
-    return YankProxyProvider(
+    return YankSearchProvider(
         factory(),
         factory,
         prepared.roots,
@@ -988,18 +988,18 @@ def graph_search(
 
 def test_using_compact_tokens_keeps_the_public_metadata_dependency_exact() -> None:
     search = graph_search([("app", "1", False, [])], ["app"])
-    selected = search.run_query(PreferenceScope(), live_trial=True)
+    selected = search.run_query(AdmissionScope(), live_trial=True)
     token = search.identify(selected["app"])
 
     dependencies = search.get_dependencies("app", token)
 
-    assert dependencies[MetadataProxy(token)] == Range.singleton(0)
+    assert dependencies[FileMetadataKey(token)] == Range.singleton(0)
 
 
 def test_requested_metadata_proxy_requires_a_prepared_candidate() -> None:
     search = graph_search([("dep", "2", True, [])], ["dep==2"])
     candidate = search.catalogue.choices("dep")[0]
-    proxy = MetadataProxy(search.identify(candidate))
+    proxy = FileMetadataKey(search.identify(candidate))
     with pytest.raises(
         ResolutionInvariantError, match="dep==2 without prepared metadata"
     ):
@@ -1036,7 +1036,7 @@ def test_root_listing_failure_cannot_certify_that_no_solution_exists(
     if isinstance(failure, ResolutionTerminatedError):
         assert caught.value is failure
     else:
-        assert isinstance(caught.value, IncompletePreferenceError)
+        assert isinstance(caught.value, IncompleteAdmissionError)
         expected = "yanked dependency resolution is incomplete"
         assert str(caught.value) == (
             f"{expected}: {failure}" if str(failure) else expected
@@ -1057,7 +1057,7 @@ def test_live_trial_uses_conflict_evidence_before_retrying_a_plugin() -> None:
     )
     # Reading the implicated candidates' dependencies needs 20 rounds.
     # Retrying plugin 3 after switching to app 1 would exhaust this budget.
-    search.preference.remaining = 20
+    search.admission.remaining = 20
 
     pins, _ = search.resolve()
 
@@ -1086,7 +1086,7 @@ def test_unpinned_yank_does_not_exhaust_unrelated_choice_products(
         for version in range(1, noise_versions + 1)
     )
     search = graph_search(releases, roots)
-    search.preference.remaining = 300
+    search.admission.remaining = 300
 
     pins, _ = search.resolve()
 
@@ -1096,7 +1096,7 @@ def test_unpinned_yank_does_not_exhaust_unrelated_choice_products(
         "plugin": Version("1"),
         **{f"noise{i}": Version(str(noise_versions)) for i in range(3)},
     }
-    assert not any(candidate.withdrawn for candidate in search.catalogue.facts)
+    assert not any(candidate.yanked for candidate in search.catalogue.facts)
 
 
 @pytest.mark.parametrize("roots", list(permutations(("leaf", "app", "plugin"))))
@@ -1117,7 +1117,7 @@ def test_live_trial_avoids_unpermitted_yank_choice_products(
         for version in range(1, noise_versions + 1)
     )
     search = graph_search(releases, roots)
-    search.preference.remaining = 50
+    search.admission.remaining = 50
 
     pins, _ = search.resolve()
 
@@ -1127,8 +1127,8 @@ def test_live_trial_avoids_unpermitted_yank_choice_products(
         "plugin": Version("1"),
         **{f"noise{i}": Version(str(noise_versions)) for i in range(3)},
     }
-    assert not any(candidate.withdrawn for candidate in search.catalogue.facts)
-    assert search.preference.remaining == 50 - search.stats.rounds
+    assert not any(candidate.yanked for candidate in search.catalogue.facts)
+    assert search.admission.remaining == 50 - search.stats.rounds
 
 
 @pytest.mark.parametrize(
@@ -1152,15 +1152,15 @@ def test_trial_triggers_only_original_exact_declarations(
         ],
         ["app"],
     )
-    search.preference.remaining = 100
+    search.admission.remaining = 100
 
     pins, _ = search.resolve()
 
     assert pins == {"app": Version(expected), "dep": Version(expected)}
-    assert any(candidate.withdrawn for candidate in search.catalogue.facts) == (
+    assert any(candidate.yanked for candidate in search.catalogue.facts) == (
         expected == "2"
     )
-    assert search.preference.remaining == 100 - search.stats.rounds
+    assert search.admission.remaining == 100 - search.stats.rounds
 
 
 def test_live_trial_revisits_shared_dependency_before_trying_old_prerelease() -> None:
@@ -1224,7 +1224,7 @@ def test_missing_offline_metadata_cannot_certify_live_failure() -> None:
     index.store_metadata("dep", "2+live", None, metadata_url=url)
     with pytest.raises(ResolutionError, match="metadata.*missing offline"):
         search.resolve()
-    assert not any(candidate.withdrawn for candidate in search.catalogue.facts)
+    assert not any(candidate.yanked for candidate in search.catalogue.facts)
 
 
 def test_missing_extra_rejects_a_candidate_without_enabling_its_pin() -> None:
@@ -1238,7 +1238,7 @@ def test_missing_extra_rejects_a_candidate_without_enabling_its_pin() -> None:
     candidate = search.catalogue.choices("app[x]")[0]
     assert search.catalogue.prepare(candidate) is None
     assert "does not provide extra" in search.catalogue.rejections[candidate].message
-    assert not any(candidate.withdrawn for candidate in search.catalogue.facts)
+    assert not any(candidate.yanked for candidate in search.catalogue.facts)
     with pytest.raises(ResolutionError) as caught:
         search.resolve()
     assert caught.value.verbose_message is not None
@@ -1283,7 +1283,7 @@ def test_offline_metadata_miss_does_not_hide_a_cached_live_solution() -> None:
 
     pins, _ = search.resolve()
     assert pins == {"dep": Version("2+a")}
-    assert not any(candidate.withdrawn for candidate in search.catalogue.facts)
+    assert not any(candidate.yanked for candidate in search.catalogue.facts)
 
 
 def test_offline_listing_miss_does_not_hide_an_alternative_live_parent() -> None:
@@ -1337,7 +1337,7 @@ def test_unavailable_withdrawn_file_does_not_hide_another_admitted_file() -> Non
 
 
 def mark_offline_metadata(
-    search: YankProxyProvider, package: str, version: str
+    search: YankSearchProvider, package: str, version: str
 ) -> None:
     """Remove one fixture response and record why its live metadata is unavailable."""
     index = search.catalogue.provider.coordinator.index
@@ -1382,17 +1382,17 @@ def test_live_trial_failure_does_not_retry_admission(offline: bool) -> None:
     ):
         search.resolve()
 
-    assert isinstance(caught.value, IncompletePreferenceError) is offline
+    assert isinstance(caught.value, IncompleteAdmissionError) is offline
     if offline:
         assert "missing offline" in str(caught.value)
     query.assert_called_once_with(ANY, live_trial=True)
-    assert not any(candidate.withdrawn for candidate in search.catalogue.facts)
+    assert not any(candidate.yanked for candidate in search.catalogue.facts)
 
 
 @pytest.mark.parametrize("remaining", [0, 1])
 def test_live_trial_respects_the_shared_round_limit(remaining: int) -> None:
     search = graph_search([("app", "1", False, [])], ["app"])
-    search.preference.remaining = remaining
+    search.admission.remaining = remaining
 
     with pytest.raises(ResolutionLimitError):
         search.resolve()
@@ -1417,7 +1417,7 @@ def test_changing_parents_does_not_disprove_missing_live_metadata() -> None:
     mark_offline_metadata(search, "dep", "2+live")
     with pytest.raises(ResolutionError, match="missing offline"):
         search.resolve()
-    assert not any(candidate.withdrawn for candidate in search.catalogue.facts)
+    assert not any(candidate.yanked for candidate in search.catalogue.facts)
 
 
 def test_offline_independent_root_cannot_justify_another_yank() -> None:
@@ -1433,7 +1433,7 @@ def test_offline_independent_root_cannot_justify_another_yank() -> None:
     mark_offline_metadata(search, "b", "1")
     with pytest.raises(ResolutionError, match="missing offline"):
         search.resolve()
-    assert not any(candidate.withdrawn for candidate in search.catalogue.facts)
+    assert not any(candidate.yanked for candidate in search.catalogue.facts)
 
 
 def test_new_pin_can_exclude_an_unavailable_live_version() -> None:
@@ -1467,7 +1467,7 @@ def test_independent_choice_cannot_disprove_an_offline_live_alternative() -> Non
     mark_offline_metadata(search, "helper", "2")
     with pytest.raises(ResolutionError, match="incomplete"):
         search.resolve()
-    assert not any(candidate.withdrawn for candidate in search.catalogue.facts)
+    assert not any(candidate.yanked for candidate in search.catalogue.facts)
 
 
 def test_declaring_parent_can_exclude_an_offline_alternative() -> None:
@@ -1505,7 +1505,7 @@ def test_new_parent_inherits_a_previously_missing_dependency() -> None:
     mark_offline_metadata(search, "leaf", "2")
     with pytest.raises(ResolutionError, match="missing offline"):
         search.resolve()
-    assert not any(candidate.withdrawn for candidate in search.catalogue.facts)
+    assert not any(candidate.yanked for candidate in search.catalogue.facts)
 
 
 def test_new_parent_can_require_a_different_known_dependency() -> None:
@@ -1540,8 +1540,8 @@ def test_live_dependencies_are_specific_to_the_release() -> None:
     for candidate in (newest, oldest):
         search.catalogue.prepare(candidate)
 
-    new = MetadataProxy(search.identify(newest))
-    old = MetadataProxy(search.identify(oldest))
+    new = FileMetadataKey(search.identify(newest))
+    old = FileMetadataKey(search.identify(oldest))
     search.get_dependencies(new, 0).clear()
 
     assert set(search.get_dependencies(new, 0)) == {"new"}
@@ -1586,7 +1586,7 @@ def test_permission_proofs_retain_the_complete_ancestor_path() -> None:
 
     search.receive_decision_scan_hint({}, {})
     assert search.get_dependencies(proxy, version) == dependencies
-    assert not search.is_ready(MetadataProxy(proxy.candidate))
+    assert not search.is_ready(FileMetadataKey(proxy.candidate))
 
 
 def test_cached_cyclic_metadata_cannot_supply_initial_permission() -> None:
@@ -1663,8 +1663,8 @@ def test_unusable_selected_parent_metadata_does_not_grant_permission(
     with pytest.raises(ResolutionError) as caught:
         search.resolve()
 
-    assert isinstance(caught.value, IncompletePreferenceError) is offline
-    assert not any(candidate.withdrawn for candidate in search.catalogue.facts)
+    assert isinstance(caught.value, IncompleteAdmissionError) is offline
+    assert not any(candidate.yanked for candidate in search.catalogue.facts)
 
 
 def test_rejected_witness_does_not_remove_an_independent_pin() -> None:
@@ -1689,7 +1689,7 @@ def test_rejected_witness_does_not_remove_an_independent_pin() -> None:
 
 @pytest.mark.parametrize(
     ("budget", "error_type"),
-    [(2, ResolutionLimitError), (100_000, IncompletePreferenceError)],
+    [(2, ResolutionLimitError), (100_000, IncompleteAdmissionError)],
 )
 def test_offline_dependency_cycles_are_bounded(
     budget: int,
@@ -1706,12 +1706,12 @@ def test_offline_dependency_cycles_are_bounded(
         ["a==1"],
     )
     mark_offline_metadata(search, "leaf", "1")
-    search.preference.remaining = budget
+    search.admission.remaining = budget
 
     with pytest.raises(error_type):
         search.resolve()
 
-    assert not any(candidate.withdrawn for candidate in search.catalogue.facts)
+    assert not any(candidate.yanked for candidate in search.catalogue.facts)
     assert search.stats.rounds <= budget
 
 
@@ -1731,7 +1731,7 @@ def test_live_file_can_downgrade_an_independent_root(roots: Sequence[str]) -> No
     assert pins == {"a": Version("1"), "b": Version("1"), "c": Version("1")}
     assert not any(file.yanked for file in provider.dist_files_for("a", Version("1")))
     assert not any(
-        candidate.withdrawn and candidate.base == "a"
+        candidate.yanked and candidate.base == "a"
         for candidate in search.catalogue.facts
     )
 
@@ -1753,7 +1753,7 @@ def test_late_parent_preserves_live_preference(roots: Sequence[str]) -> None:
     assert pins["b"] == Version("1")
     assert not any(file.yanked for file in provider.dist_files_for("a", Version("1")))
     assert not any(
-        candidate.withdrawn and candidate.base == "a"
+        candidate.yanked and candidate.base == "a"
         for candidate in search.catalogue.facts
     )
 
@@ -1832,7 +1832,7 @@ def test_impossible_independent_live_context_does_not_prepare_another_yank(
     _, provider = search.resolve()
     assert not any(file.yanked for file in provider.dist_files_for("a", Version("1")))
     assert not any(
-        candidate.withdrawn and candidate.base == "a"
+        candidate.yanked and candidate.base == "a"
         for candidate in search.catalogue.facts
     )
 
@@ -1853,7 +1853,7 @@ def test_scoped_live_proof_with_unknown_metadata_stays_incomplete() -> None:
     index.store_metadata("b", "1", None, metadata_url=url)
     with pytest.raises(ResolutionError, match="incomplete"):
         search.resolve()
-    assert not any(candidate.withdrawn for candidate in search.catalogue.facts)
+    assert not any(candidate.yanked for candidate in search.catalogue.facts)
 
 
 def test_cached_facts_wait_for_their_solver_dependency_clauses() -> None:
@@ -1890,7 +1890,7 @@ def test_many_independent_downgrades_do_not_require_forced_backtracking() -> Non
     pins, _ = search.resolve()
     assert all(pins[f"b{index}"] == Version("1") for index in range(65))
     assert not any(
-        candidate.withdrawn and candidate.base != "c"
+        candidate.yanked and candidate.base != "c"
         for candidate in search.catalogue.facts
     )
 

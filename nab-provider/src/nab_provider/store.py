@@ -370,15 +370,15 @@ class InMemoryIndex:
             materialised = data
         else:
             materialised = list(data)
-            withdrawn = getattr(data, "withdrawn_versions", None)
+            yanked = getattr(data, "withdrawn_versions", None)
             if has_yanked_files is None:
-                withdrawn = {file.version for file in materialised if file.yanked}
-                has_yanked_files = bool(withdrawn)
-            if has_yanked_files or withdrawn:
+                yanked = {file.version for file in materialised if file.yanked}
+                has_yanked_files = bool(yanked)
+            if has_yanked_files or yanked:
                 # Ordinary listings do not need the withdrawal record classes.
                 from .yanking import YankedListing  # noqa: PLC0415
 
-                materialised = YankedListing(materialised, withdrawn_versions=withdrawn)
+                materialised = YankedListing(materialised, withdrawn_versions=yanked)
         result = _ListingResult(
             files=materialised,
             offline_miss=offline_miss,

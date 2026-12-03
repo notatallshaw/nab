@@ -32,17 +32,18 @@ embedding a component, pin the version you tested.
 | ---------------- | ------------------------------------------------------------------------------------------------------------ |
 | `nab-resolver`   | Generic PubGrub solving over abstract versions and ranges; standard library only                             |
 | `nab-markersets` | Marker parsing, composition, algebra and bounded conversion reuse; callers own reuse lifetimes               |
-| `nab-candidates` | Chooses compatible package files and identifies the exact pin permitting each selected yanked file           |
-| `nab-provider`   | Candidate/dependency selection, targets, tags, extras, metadata parsing, policies and result storage; no I/O |
+| `nab-candidates` | Searches releases and individual files, tracks their dependencies, and proves admission for yanked files     |
+| `nab-provider`   | Target and tag compatibility, active requirements, metadata preparation and Nab's file-selection policies   |
 | `nab-index`      | Simple API, HTTP cache, wheel range reads, archive/VCS fetches and local indexes                             |
 | `nab-project`    | Fetch coordination, workspaces, PEP 517 builds, locks, downloads and resolve orchestration                   |
 | `nab`            | Configuration, CLI commands and output                                                                       |
 
-When a lock may need a yanked file, `nab-provider` lists candidates for the target Python and
-platform and reads their dependencies. `nab-candidates` checks which choices work together and which
-exact pin permits each yanked file it selects. The provider applies nab's prerelease rules and
-reports metadata errors. An installer with its own finder can supply the same inputs directly to
-`nab-candidates`.
+When a lock may need a yanked file, `nab-provider` supplies compatible candidates and their active
+dependencies for the target Python, platform and extras. It applies Nab's release ordering and
+metadata policies and reports preparation errors. `nab-candidates` checks which files can form
+one solution and proves which exact pin permits each selected yanked file. It represents the
+dependencies and permissions as constraints for `nab-resolver`. An installer with its own finder
+and metadata reader can supply the same inputs directly to `nab-candidates`.
 
 `nab-project` reads project files and PEP 723 script metadata into the declaration view used by
 resolution and saved-lock validation. The CLI selects the input format and applies configuration
@@ -107,14 +108,14 @@ blames for them. The Python provider uses `nab_resolver.priority.compute_tier` t
 those counts. Within a tier it considers the number of candidates, then tries an extra before its
 base package if the counts are equal.
 
-The native provider and `PreparedVersionResolution` both use
+The native provider and `PythonFileResolution` both use
 `nab_candidates.lookahead.scan_release_batch` to walk the releases in the order supplied by the
 caller. The scan limits checks against earlier decisions and can ask the caller to reconsider a
 repeated blocker. The native provider fetches metadata and records explanations for rejected files.
 An installer supplies its prepared metadata. Both use `nab_candidates.lookahead` to check
 dependencies against root requirements, selected versions and derived bounds.
 
-An installer with its own finder can use `nab_candidates.releases.PreparedVersionResolution`. Nab
+An installer with its own finder can use `nab_candidates.release_search.PythonFileResolution`. Nab
 uses the same release search when a wholly yanked release interrupts a target and its input bounds
 allow a live alternative. When the blocked release has both live and yanked files, the native
 provider checks the exact files directly. The catalogue retains each file’s original declarations

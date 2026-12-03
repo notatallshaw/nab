@@ -8,7 +8,7 @@ from packaging.requirements import Requirement
 from packaging.version import Version
 
 from nab_candidates.lookahead import LOOKAHEAD_ABORT_THRESHOLD
-from nab_candidates.releases import PreparedVersionResolution
+from nab_candidates.release_search import PythonFileResolution
 from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
 from nab_provider.policy import ExtrasMode
 from nab_provider.provider import Provider
@@ -20,8 +20,8 @@ from nab_provider.testing import (
     make_metadata,
     make_wheel,
 )
-from nab_provider.yank_candidates import Candidate, YankCandidates
-from nab_provider.yanked_resolution import YankProxyProvider
+from nab_provider.yank_catalogue import Candidate, ProviderCandidateCatalogue
+from nab_provider.yanked_resolution import YankSearchProvider
 from nab_provider.yanking import mark_yanked
 from nab_resolver.errors import ResolutionLimitError
 from nab_resolver.types import RootRequirement
@@ -47,15 +47,15 @@ def test_absent_root_extra_is_repeatable_with_a_constrained_listing() -> None:
         root_extras={("pkg", "feature")},
         constraints={"pkg": Requirement("pkg>=2").specifier.to_range()},
     )
-    files = YankCandidates(factory(), factory, preferences={})
-    candidate = Candidate("pkg[feature]", Version("3"), withdrawn=False)
+    files = ProviderCandidateCatalogue(factory(), factory, preferences={})
+    candidate = Candidate("pkg[feature]", Version("3"), yanked=False)
 
     for _ in range(2):
         with pytest.raises(MissingExtraError, match="does not provide extra 'feature'"):
             files.prepare(candidate)
 
     assert {file.version for file in files.facts} == {Version("2"), Version("3")}
-    assert not any(file.withdrawn for file in files.facts)
+    assert not any(file.yanked for file in files.facts)
 
 
 @pytest.mark.parametrize("offline", [False, True])
@@ -67,11 +67,11 @@ def test_only_a_final_rejection_can_rule_out_a_requested_extra(
     factory = partial(
         Provider, port, defer_yanked=True, root_extras={("pkg", "feature")}
     )
-    files = YankCandidates(factory(), factory, preferences={})
+    files = ProviderCandidateCatalogue(factory(), factory, preferences={})
     url = older_wheel.metadata_url
     assert url is not None
-    candidate = Candidate("pkg[feature]", Version("2"), withdrawn=False)
-    older = Candidate("pkg", Version("1"), withdrawn=False)
+    candidate = Candidate("pkg[feature]", Version("2"), yanked=False)
+    older = Candidate("pkg", Version("1"), yanked=False)
 
     if offline:
         port.index.record_offline_metadata_miss("pkg", "1", url)
@@ -95,11 +95,11 @@ def test_prepared_release_search_honors_base_constraints_on_extra_queries() -> N
     factory = partial(
         Provider, port, defer_yanked=True, extras_mode=ExtrasMode.BACKTRACK
     )
-    files = YankCandidates(factory(), factory, preferences={})
+    files = ProviderCandidateCatalogue(factory(), factory, preferences={})
     allowed = VersionRange.singleton(Version("1"))
     considered: list[Candidate] = []
 
-    solution = PreparedVersionResolution.from_catalogue(
+    solution = PythonFileResolution.from_catalogue(
         files,
         {"pkg[feature]": VersionRange.full()},
         (),
@@ -114,7 +114,7 @@ def test_prepared_release_search_honors_base_constraints_on_extra_queries() -> N
 
 def native_search(
     port: FakeFetchPort, *packages: str, preferences: dict[str, Version] | None = None
-) -> YankProxyProvider:
+) -> YankSearchProvider:
     bounds = dict.fromkeys(packages, VersionRange.full())
     preferences = {} if preferences is None else preferences
     factory = partial(
@@ -126,7 +126,7 @@ def native_search(
         defer_yanked=True,
         extras_mode=ExtrasMode.BACKTRACK,
     )
-    return YankProxyProvider(
+    return YankSearchProvider(
         factory(),
         factory,
         [RootRequirement(name, allowed) for name, allowed in bounds.items()],
@@ -150,9 +150,9 @@ def test_native_fallback_reconsiders_a_release_blocking_multiple_wheels() -> Non
         assert wheel.metadata_url is not None
         metadata[wheel.metadata_url] = make_metadata("runtime", wheel.version)
 
-    withdrawn = mark_yanked(make_wheel("3", package="runtime"), reason="withdrawn")
+    yanked = mark_yanked(make_wheel("3", package="runtime"), reason="withdrawn")
     port = make_coordinator(
-        listings={"runtime": [withdrawn, *runtimes], "plugin": plugins},
+        listings={"runtime": [yanked, *runtimes], "plugin": plugins},
         metadata_by_url=metadata,
     )
     search = native_search(port, "runtime", "plugin")
@@ -169,7 +169,7 @@ def test_native_fallback_reconsiders_a_release_blocking_multiple_wheels() -> Non
 def test_direct_candidate_selection_cannot_read_with_an_exhausted_budget() -> None:
     port = make_coordinator([make_wheel("1")], auto_metadata=True)
     search = native_search(port, "pkg")
-    search.preference.remaining = 0
+    search.admission.remaining = 0
 
     with pytest.raises(ResolutionLimitError):
         search.select()
@@ -193,12 +193,12 @@ def test_exhausted_preferred_trial_does_not_expand_file_listings() -> None:
     )
     for name in ("app", "dep"):
         search.catalogue.provider.fetch_versions(name)
-    search.preference.remaining = 1
+    search.admission.remaining = 1
 
     with pytest.raises(ResolutionLimitError):
         search.resolve()
 
-    assert search.preference.remaining == 0
+    assert search.admission.remaining == 0
     assert not search.catalogue.candidates
 
 
@@ -223,7 +223,7 @@ def test_cached_preference_reads_the_live_file_label(preferred: str) -> None:
     search = native_search(port, "pkg", preferences={"pkg": Version(preferred)})
     search.catalogue.provider.fetch_versions("pkg")
     # A single live file needs three rounds, including its metadata decision.
-    search.preference.remaining = 3
+    search.admission.remaining = 3
 
     pins, _ = search.resolve()
 

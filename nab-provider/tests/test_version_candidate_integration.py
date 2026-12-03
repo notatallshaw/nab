@@ -8,19 +8,19 @@ import sys
 
 from packaging.version import Version
 
-from nab_candidates.versions import VersionCandidate, VersionCatalogue
+from nab_candidates.versions import VersionCandidate
 from nab_provider.value import field_names, replace
-from nab_provider.yank_candidates import Candidate
+from nab_provider.yank_catalogue import Candidate, ProviderCandidateCatalogue
 
 
 def test_native_candidate_identity_preserves_raw_labels_and_withdrawal() -> None:
-    original = Candidate("sample[feature]", Version("1.0"), withdrawn=False)
-    same = Candidate("sample[feature]", Version("1.0"), withdrawn=False)
+    original = Candidate("sample[feature]", Version("1.0"), yanked=False)
+    same = Candidate("sample[feature]", Version("1.0"), yanked=False)
     different = [
-        Candidate("sample", Version("1.0"), withdrawn=False),
-        Candidate("sample[feature]", Version("1"), withdrawn=False),
-        Candidate("sample[feature]", Version("1.0"), withdrawn=True),
-        VersionCandidate("sample[feature]", Version("1.0"), withdrawn=False),
+        Candidate("sample", Version("1.0"), yanked=False),
+        Candidate("sample[feature]", Version("1"), yanked=False),
+        Candidate("sample[feature]", Version("1.0"), yanked=True),
+        VersionCandidate("sample[feature]", Version("1.0"), yanked=False),
     ]
 
     assert {original: "metadata"}[same] == "metadata"
@@ -30,15 +30,15 @@ def test_native_candidate_identity_preserves_raw_labels_and_withdrawal() -> None
 
     assert copy.copy(original) == original
     assert pickle.loads(pickle.dumps(original)) == original  # noqa: S301 - locally created test data.
-    assert replace(original, withdrawn=True) == different[2]
-    assert field_names(original) == ("package", "version", "withdrawn", "label")
+    assert replace(original, yanked=True) == different[2]
+    assert field_names(original) == ("package", "version", "yanked", "label")
 
 
 def test_native_candidate_pickle_rehashes_under_another_seed() -> None:
     setup = """import pickle, sys
 from packaging.version import Version
-from nab_provider.yank_candidates import Candidate
-candidate = Candidate('sample', Version('1.0'), withdrawn=False)
+from nab_provider.yank_catalogue import Candidate
+candidate = Candidate('sample', Version('1.0'), yanked=False)
 """
     payload = subprocess.check_output(  # noqa: S603 - fixed interpreter and literal test program.
         [
@@ -62,10 +62,10 @@ candidate = Candidate('sample', Version('1.0'), withdrawn=False)
 
 
 def test_extra_base_keeps_its_native_withdrawal_identity() -> None:
-    candidate = Candidate("sample[feature]", Version("1.0"), withdrawn=True)
+    candidate = Candidate("sample[feature]", Version("1.0"), yanked=True)
 
-    base = VersionCatalogue.base_candidate(candidate)
+    base = ProviderCandidateCatalogue.base_candidate(candidate)
 
     assert type(base) is Candidate
-    assert base == Candidate("sample", Version("1.0"), withdrawn=True)
+    assert base == Candidate("sample", Version("1.0"), yanked=True)
     assert base.label == "1.0"

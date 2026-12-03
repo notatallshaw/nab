@@ -5,18 +5,18 @@ from collections.abc import Mapping
 
 import pytest
 
-from nab_candidates.preference import (
-    IncompletePreferenceError,
-    PreferenceScope,
+from nab_candidates.admission import (
+    AdmissionScope,
+    IncompleteAdmissionError,
 )
-from nab_candidates.provider import (
-    CataloguePreference,
-    MetadataProxy,
-    PermissionProxy,
-    PreferenceProvider,
+from nab_candidates.file_search import (
+    CatalogueAdmission,
+    FileMetadataKey,
+    FileSearchProvider,
+    YankAdmissionKey,
 )
 from nab_candidates.resolution import (
-    PreparedResolution,
+    CandidateResolution,
     _PreferredProvider,
     _PreferredTokens,
     _SelectedAdmission,
@@ -46,7 +46,7 @@ class ObservedCatalogue(Catalogue):
 def test_live_trial_retains_the_host_model_policy() -> None:
     newer, older = Choice("app", 2), Choice("app", 1)
     catalogue = Catalogue((newer, older))
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range.full()},
         (),
@@ -68,7 +68,7 @@ def test_live_trial_checks_the_complete_host_model_once() -> None:
         observed.append(dict(selected))
         return True
 
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue, {"app": Range.full()}, (), {}, selection_policy=policy, try_live=True
     )
 
@@ -87,10 +87,10 @@ def test_live_trial_keeps_candidate_specific_admission_checks() -> None:
         observed.append(candidate)
         return True
 
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue, {"app": Range.full()}, (), {}, metadata_is_admitted=policy
     )
-    session = PreparedResolution(provider, metadata_admission=policy, try_live=True)
+    session = CandidateResolution(provider, metadata_admission=policy, try_live=True)
 
     assert session.solve().candidates == {"app": app, "dep": dep}
     assert set(observed) == {app, dep}
@@ -108,7 +108,7 @@ def test_extra_reaches_dependencies_declared_only_by_its_base(try_live: bool) ->
         observed.append(dict(selected))
         return selected["lib"] == older
 
-    result = PreparedResolution.from_catalogue(
+    result = CandidateResolution.from_catalogue(
         catalogue,
         {"app[x]": Range.full()},
         (),
@@ -124,15 +124,15 @@ def test_extra_reaches_dependencies_declared_only_by_its_base(try_live: bool) ->
 
 def test_extra_base_metadata_can_supply_a_pin_for_a_withdrawn_dependency() -> None:
     extra, base = Choice("app[x]", 1), Choice("app", 1)
-    withdrawn = Choice("lib", 1, withdrawn=True)
-    catalogue = Catalogue((extra, base, withdrawn))
+    yanked = Choice("lib", 1, yanked=True)
+    catalogue = Catalogue((extra, base, yanked))
     catalogue.metadata[base] = Data({"lib": Range.singleton(1)}, (Pin("lib", 1),))
 
-    result = PreparedResolution.from_catalogue(
+    result = CandidateResolution.from_catalogue(
         catalogue, {"app[x]": Range.full()}, (), {}, try_live=True
     ).solve()
 
-    assert result.candidates == {"app[x]": extra, "app": base, "lib": withdrawn}
+    assert result.candidates == {"app[x]": extra, "app": base, "lib": yanked}
     assert result.admission_sources == {"lib": (f"app==1 requires {Pin('lib', 1)}",)}
 
 
@@ -141,7 +141,7 @@ def test_live_trial_checks_extra_base_bounds_before_reading_its_metadata() -> No
     base = Choice("app", 2)
     catalogue = Catalogue((extra, base))
     catalogue.metadata[extra] = Data({"unused": Range.full()})
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"app[x]": Range.singleton(1), "app": Range.singleton(2)},
         (),
@@ -157,20 +157,20 @@ def test_live_trial_checks_extra_base_bounds_before_reading_its_metadata() -> No
 
 def test_live_trial_keeps_newer_parents_whose_pins_admit_a_withdrawn_child() -> None:
     newer, older = Choice("app", 2), Choice("app", 1)
-    live, withdrawn = Choice("dep", 1), Choice("dep", 2, withdrawn=True)
-    catalogue = Catalogue((newer, older, withdrawn, live))
+    live, yanked = Choice("dep", 1), Choice("dep", 2, yanked=True)
+    catalogue = Catalogue((newer, older, yanked, live))
     catalogue.metadata[newer] = Data({"dep": Range.singleton(2)}, (Pin("dep", 2),))
     catalogue.metadata[older] = Data({"dep": Range.singleton(1)})
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue, {"app": Range.full()}, (), {}, try_live=True
     )
 
-    assert session.solve().candidates == {"app": newer, "dep": withdrawn}
+    assert session.solve().candidates == {"app": newer, "dep": yanked}
     assert older not in catalogue.facts
 
 
 def test_missing_listing_cannot_establish_that_only_yanked_files_exist() -> None:
-    cached = Choice("dep", 1, withdrawn=True)
+    cached = Choice("dep", 1, yanked=True)
 
     class OfflineCatalogue(Catalogue):
         def choices(self, package: str) -> tuple[Choice, ...]:
@@ -178,20 +178,20 @@ def test_missing_listing_cannot_establish_that_only_yanked_files_exist() -> None
             return super().choices(package)
 
     catalogue = OfflineCatalogue((cached,))
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue, {"dep": Range.singleton(1)}, (Pin("dep", 1),), {}, try_live=True
     )
 
-    with pytest.raises(IncompletePreferenceError):
+    with pytest.raises(IncompleteAdmissionError):
         session.solve()
 
     assert cached not in catalogue.facts
 
 
 def test_live_trial_retains_input_pin_permission() -> None:
-    withdrawn = Choice("dep", 2, withdrawn=True)
-    catalogue = Catalogue((withdrawn,))
-    session = PreparedResolution.from_catalogue(
+    yanked = Choice("dep", 2, yanked=True)
+    catalogue = Catalogue((yanked,))
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"dep": Range.singleton(2)},
         (Pin("dep", 2),),
@@ -199,25 +199,25 @@ def test_live_trial_retains_input_pin_permission() -> None:
         try_live=True,
     )
 
-    assert session.solve().candidates == {"dep": withdrawn}
+    assert session.solve().candidates == {"dep": yanked}
 
 
 def test_live_trial_uses_live_releases_without_reading_withdrawn_metadata() -> None:
-    live, withdrawn = Choice("dep", 1), Choice("dep", 2, withdrawn=True)
-    catalogue = Catalogue((withdrawn, live))
-    session = PreparedResolution.from_catalogue(
+    live, yanked = Choice("dep", 1), Choice("dep", 2, yanked=True)
+    catalogue = Catalogue((yanked, live))
+    session = CandidateResolution.from_catalogue(
         catalogue, {"dep": Range.full()}, (), {}, try_live=True
     )
 
     assert session.solve().candidates == {"dep": live}
-    assert withdrawn not in catalogue.facts
+    assert yanked not in catalogue.facts
 
 
 def test_live_trial_does_not_restart_after_spending_the_shared_budget() -> None:
     app, dep = Choice("app", 1), Choice("dep", 1)
     catalogue = Catalogue((app, dep))
     catalogue.metadata[app] = Data({"dep": Range.singleton(1)})
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue, {"app": Range.full()}, (), {}, try_live=True, max_rounds=1
     )
 
@@ -230,7 +230,7 @@ def test_live_trial_preserves_a_real_unsatisfiable_result() -> None:
     app = Choice("app", 1)
     catalogue = Catalogue((app,))
     catalogue.metadata[app] = Data({"missing": Range.full()})
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue, {"app": Range.full()}, (), {}, try_live=True
     )
 
@@ -244,7 +244,7 @@ def test_unknown_metadata_does_not_hide_a_known_live_solution() -> None:
     catalogue = Catalogue((newer, older, unknown))
     catalogue.metadata[newer] = Data({"dep": Range.singleton(1)})
     catalogue.unavailable.add(unknown)
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue, {"app": Range.full()}, (), {}, try_live=True
     )
 
@@ -259,7 +259,7 @@ def test_preferred_graph_needs_no_full_listing() -> None:
     catalogue.metadata[app] = Data({"dep": Range.singleton(1)})
     preferred = {"app": app, "dep": dep}
 
-    result = PreparedResolution.from_catalogue(
+    result = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range.full()},
         (),
@@ -282,7 +282,7 @@ def test_preferred_refusal_keeps_full_domain_for_ordinary_search() -> None:
     catalogue.metadata[app] = Data({"dep": Range.singleton(1)})
     catalogue.metadata[newer] = Data({"dep": Range.singleton(2)})
 
-    result = PreparedResolution.from_catalogue(
+    result = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range.full(), "dep": Range.singleton(2)},
         (),
@@ -301,7 +301,7 @@ def test_rejected_preference_does_not_make_ordinary_resolution_impossible() -> N
     catalogue = ObservedCatalogue((app, other))
     catalogue.metadata[app] = None
 
-    result = PreparedResolution.from_catalogue(
+    result = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range.full()},
         (),
@@ -315,49 +315,49 @@ def test_rejected_preference_does_not_make_ordinary_resolution_impossible() -> N
 
 
 def test_preferred_trial_never_grants_withdrawal_permission() -> None:
-    withdrawn = Choice("dep", 1, withdrawn=True)
+    yanked = Choice("dep", 1, yanked=True)
     live = Choice("dep", 1)
-    catalogue = ObservedCatalogue((withdrawn, live))
+    catalogue = ObservedCatalogue((yanked, live))
 
-    result = PreparedResolution.from_catalogue(
+    result = CandidateResolution.from_catalogue(
         catalogue,
         {"dep": Range.full()},
         (Pin("dep", 1),),
         {},
-        preferred_candidate={"dep": withdrawn}.get,
+        preferred_candidate={"dep": yanked}.get,
     ).solve()
 
     assert result.candidates == {"dep": live}
-    assert withdrawn not in catalogue.facts
+    assert yanked not in catalogue.facts
 
 
 def test_actual_unavailable_preference_cannot_authorize_a_withdrawn_file() -> None:
     live = Choice("dep", 1)
-    withdrawn = Choice("dep", 1, withdrawn=True)
-    catalogue = ObservedCatalogue((live, withdrawn))
+    yanked = Choice("dep", 1, yanked=True)
+    catalogue = ObservedCatalogue((live, yanked))
     catalogue.unavailable.add(live)
 
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"dep": Range.full()},
         (Pin("dep", 1),),
         {},
         preferred_candidate={"dep": live}.get,
     )
-    with pytest.raises(IncompletePreferenceError):
+    with pytest.raises(IncompleteAdmissionError):
         session.solve()
 
-    assert withdrawn not in catalogue.facts
+    assert yanked not in catalogue.facts
 
 
 def test_preferred_trial_spends_the_shared_budget_before_ordinary_search() -> None:
     app = Choice("app", 1)
     catalogue = ObservedCatalogue((app,))
-    preference = CataloguePreference(
+    preference = CatalogueAdmission(
         catalogue, {"app": Range[int].full()}, (), {}, max_steps=1
     )
-    session = PreparedResolution(
-        PreferenceProvider(preference), preferred_candidate={"app": app}.get
+    session = CandidateResolution(
+        FileSearchProvider(preference), preferred_candidate={"app": app}.get
     )
 
     with pytest.raises(ResolutionLimitError):
@@ -377,7 +377,7 @@ def test_preferred_metadata_terminal_error_is_not_a_refused_trial() -> None:
 
     app = Choice("app", 1)
     catalogue = FaultCatalogue((app,))
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range[int].full()},
         (),
@@ -403,7 +403,7 @@ def test_original_constraints_and_selected_policy_can_refuse_preferences() -> No
         observed.append(dict(selected))
         return selected["app"] == third
 
-    result = PreparedResolution.from_catalogue(
+    result = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range[int].full()},
         (),
@@ -429,7 +429,7 @@ def test_live_metadata_and_eligible_incumbent_precede_unrelated_choices() -> Non
     catalogue.metadata[installed] = Data({"other": Range[int].singleton(1)})
     catalogue.metadata[upgrade] = Data({"other": Range[int].singleton(2)})
 
-    result = PreparedResolution.from_catalogue(
+    result = CandidateResolution.from_catalogue(
         catalogue,
         {"parent": Range[int].full(), "other": Range[int].full()},
         (),
@@ -444,7 +444,7 @@ def test_live_metadata_and_eligible_incumbent_precede_unrelated_choices() -> Non
 def test_refreshable_ordinary_session_uses_real_fact_growth() -> None:
     app = Choice("app", 1)
     catalogue = ObservedCatalogue((app,))
-    result = PreparedResolution.from_catalogue(
+    result = CandidateResolution.from_catalogue(
         catalogue, {"app": Range[int].full()}, (), {}, refresh_incomplete=True
     ).solve()
     assert result.candidates == {"app": app}
@@ -457,7 +457,7 @@ def test_refreshable_ordinary_session_uses_real_fact_growth() -> None:
 def test_finished_session_releases_its_catalogue_without_cyclic_gc() -> None:
     app = Choice("app", 1)
     catalogue = Catalogue((app,))
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue, {"app": Range[int].full()}, (), {}, refresh_incomplete=True
     )
     assert session.solve().candidates == {"app": app}
@@ -487,7 +487,7 @@ def test_nonterminal_trial_error_does_not_prove_global_absence() -> None:
             return super().prepare(candidate)
 
     catalogue = RefusingCatalogue((app,))
-    result = PreparedResolution.from_catalogue(
+    result = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range[int].full()},
         (),
@@ -502,13 +502,13 @@ def test_selected_graph_requires_actual_prepared_records() -> None:
     app = Choice("app", 1)
     catalogue = ObservedCatalogue((app,))
 
-    class UnpreparedProvider(PreferenceProvider[Choice, Range[int], Pin]):
+    class UnpreparedProvider(FileSearchProvider[Choice, Range[int], Pin]):
         def select(self) -> dict[str, Choice]:
             return {"app": app}
 
-    preference = CataloguePreference(catalogue, {"app": Range[int].full()}, (), {})
+    preference = CatalogueAdmission(catalogue, {"app": Range[int].full()}, (), {})
     with pytest.raises(ResolutionInvariantError, match="no prepared metadata"):
-        PreparedResolution(UnpreparedProvider(preference)).solve()
+        CandidateResolution(UnpreparedProvider(preference)).solve()
 
 
 @pytest.mark.parametrize("admitted_version", [None, 2])
@@ -524,7 +524,7 @@ def test_optional_selection_callback_controls_the_selected_model(
         observed.append(selected)
         return selected["app"].version == admitted_version
 
-    result = PreparedResolution.from_catalogue(
+    result = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range[int].full()},
         (),
@@ -575,7 +575,7 @@ def test_selection_callback_is_cache_only_and_ignores_unreachable_metadata() -> 
 def test_preferred_token_view_is_a_consistent_readonly_mapping() -> None:
     app = Choice("app", 1)
     catalogue = ObservedCatalogue((app,))
-    preference = CataloguePreference(catalogue, {"app": Range[int].full()}, (), {})
+    preference = CatalogueAdmission(catalogue, {"app": Range[int].full()}, (), {})
     trial = _PreferredProvider(preference, {"app": app}.get, metadata_is_admitted=None)
     assert trial.preferred("app") == app
     assert trial.preferred("missing") is None
@@ -584,14 +584,14 @@ def test_preferred_token_view_is_a_consistent_readonly_mapping() -> None:
     token = trial.identify(app)
     view = _PreferredTokens(trial)
 
-    assert dict(view) == {"app": token, MetadataProxy(token): 0}
+    assert dict(view) == {"app": token, FileMetadataKey(token): 0}
     assert len(view) == 2
     with pytest.raises(KeyError):
         view["missing"]
     with pytest.raises(KeyError):
-        view[MetadataProxy(token + 1)]
+        view[FileMetadataKey(token + 1)]
     with pytest.raises(KeyError):
-        view[PermissionProxy(token)]
+        view[YankAdmissionKey(token)]
     assert catalogue.listed == []
 
 
@@ -599,7 +599,7 @@ def test_metadata_priority_is_cache_only_for_wide_and_exact_choices() -> None:
     first = Choice("app", 1)
     second = Choice("app", 2)
     catalogue = ObservedCatalogue((first, second))
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue, {"app": Range[int].full()}, (), {}
     )
     provider = session.provider
@@ -615,7 +615,7 @@ def test_metadata_priority_is_cache_only_for_wide_and_exact_choices() -> None:
         {"app": Range[int].singleton(first_token)}, {"app": first_token}
     )
     ordinary = provider.prioritize(
-        MetadataProxy(first_token), Range[int].singleton(0), {}
+        FileMetadataKey(first_token), Range[int].singleton(0), {}
     )
     assert ordinary < provider.prioritize("app", choices, {})
 
@@ -623,13 +623,13 @@ def test_metadata_priority_is_cache_only_for_wide_and_exact_choices() -> None:
         provider.choose_version("app", Range[int].singleton(first_token)) == first_token
     )
     forced = provider.prioritize(
-        MetadataProxy(first_token), Range[int].singleton(0), {}
+        FileMetadataKey(first_token), Range[int].singleton(0), {}
     )
     assert forced == ordinary
 
     assert provider.choose_version("app", choices) == first_token
     assert (
-        provider.prioritize(MetadataProxy(first_token), Range[int].singleton(0), {})
+        provider.prioritize(FileMetadataKey(first_token), Range[int].singleton(0), {})
         == ordinary
     )
     assert catalogue.facts == {}
@@ -641,7 +641,7 @@ def test_scoped_query_preserves_eligible_preferred_identity_without_listing() ->
     other = Choice("other", 1)
     alternative = Choice("other", 2)
     catalogue = ObservedCatalogue((first, second, other, alternative))
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range[int].full()},
         (),
@@ -651,7 +651,7 @@ def test_scoped_query_preserves_eligible_preferred_identity_without_listing() ->
     provider = session.provider
     app_tokens = [provider.identify(first), provider.identify(second)]
     other_tokens = [provider.identify(other), provider.identify(alternative)]
-    query = provider.new_query(PreferenceScope())
+    query = provider.new_query(AdmissionScope())
 
     assert query.prioritize(
         "app", Range[int].from_versions(app_tokens), {}

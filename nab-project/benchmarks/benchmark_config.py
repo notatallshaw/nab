@@ -30,7 +30,7 @@ from nab_provider.provider import (
 from nab_provider.requirements_file import expand_self_extras
 from nab_provider.serialization import SimpleSerialization
 from nab_provider.vcs_admission import admit_vcs_url
-from nab_provider.yanked_resolution import YankProxyProvider
+from nab_provider.yanked_resolution import YankSearchProvider
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 from nab_resolver.types import RootRequirement
 
@@ -919,7 +919,7 @@ def retry_yanked_resolution(
         RootRequirement(name, constraint, name)
         for name, constraint in inputs.requirements.items()
     ]
-    search = YankProxyProvider(
+    search = YankSearchProvider(
         provider,
         factory,
         roots,

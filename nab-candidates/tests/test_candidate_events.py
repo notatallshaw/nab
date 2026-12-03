@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from nab_candidates.preference import PreferenceScope
-from nab_candidates.provider import MetadataProxy, PermissionProxy
-from nab_candidates.resolution import PreparedResolution
+from nab_candidates.admission import AdmissionScope
+from nab_candidates.file_search import FileMetadataKey, YankAdmissionKey
+from nab_candidates.resolution import CandidateResolution
 from nab_resolver.errors import ResolutionInvariantError, ResolutionLimitError
 from nab_resolver.ranges import Range
 
@@ -29,7 +29,7 @@ def test_considered_candidates_retain_identity_and_lazy_metadata(
         observed.append(candidate)
         prepared_before_choice.append(frozenset(catalogue.facts))
 
-    result = PreparedResolution.from_catalogue(
+    result = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range[int].full()},
         (),
@@ -54,7 +54,7 @@ def test_refused_preference_is_reported_before_ordinary_fallback() -> None:
     catalogue.metadata[first] = None
     observed: list[Choice] = []
 
-    result = PreparedResolution.from_catalogue(
+    result = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range[int].full()},
         (),
@@ -78,14 +78,14 @@ def test_optional_callback_preserves_selection_metadata_and_work(
     observed_catalogue = Catalogue((app,))
     observed: list[Choice] = []
     preferred_candidate = {"app": app}.get if preferred else None
-    control = PreparedResolution.from_catalogue(
+    control = CandidateResolution.from_catalogue(
         control_catalogue,
         {"app": Range[int].full()},
         (),
         {},
         preferred_candidate=preferred_candidate,
     )
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         observed_catalogue,
         {"app": Range[int].full()},
         (),
@@ -102,10 +102,10 @@ def test_optional_callback_preserves_selection_metadata_and_work(
 
 
 def test_scoped_queries_report_repeated_real_choices_and_skip_proxy_events() -> None:
-    app = Choice("app", 1, withdrawn=True)
+    app = Choice("app", 1, yanked=True)
     catalogue = Catalogue((app,))
     observed: list[Choice] = []
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range[int].full()},
         (Pin("app", 1),),
@@ -115,11 +115,11 @@ def test_scoped_queries_report_repeated_real_choices_and_skip_proxy_events() -> 
     )
     provider = session.provider
 
-    assert provider.run_query(PreferenceScope()) == {"app": app}
+    assert provider.run_query(AdmissionScope()) == {"app": app}
     first_count = len(observed)
     assert first_count > 0
 
-    scope = PreferenceScope(fixed=frozenset({app}))
+    scope = AdmissionScope(fixed=frozenset({app}))
     assert provider.run_query(scope) == {"app": app}
     assert len(observed) > first_count
     assert all(candidate is app for candidate in observed)
@@ -129,8 +129,8 @@ def test_scoped_queries_report_repeated_real_choices_and_skip_proxy_events() -> 
     query.receive_decision_scan_hint({}, {"app": token})
     before = observed.copy()
     assert query.choose_version("app", Range[int].empty()) is None
-    assert query.choose_version(PermissionProxy(token), Range[int].full()) is not None
-    assert query.choose_version(MetadataProxy(token), Range[int].full()) == 0
+    assert query.choose_version(YankAdmissionKey(token), Range[int].full()) is not None
+    assert query.choose_version(FileMetadataKey(token), Range[int].full()) == 0
     assert observed == before
 
 
@@ -148,7 +148,7 @@ def test_candidate_callback_errors_preserve_identity_and_charge_rounds(
         observed.append(candidate)
         raise error
 
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range[int].full()},
         (),
@@ -171,7 +171,7 @@ def test_candidate_callback_errors_preserve_identity_and_charge_rounds(
 def test_exhausted_session_does_not_report_candidates(preferred: bool) -> None:
     app = Choice("app", 1)
     observed: list[Choice] = []
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         Catalogue((app,)),
         {"app": Range[int].full()},
         (),

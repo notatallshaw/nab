@@ -425,7 +425,7 @@ def test_root_excludes_historical_withdrawal_from_preferred_trial(root: str) -> 
 
 
 @pytest.mark.parametrize(
-    ("root", "withdrawn"),
+    ("root", "yanked"),
     [
         (None, "0"),
         (">=0", "0"),
@@ -436,11 +436,11 @@ def test_root_excludes_historical_withdrawal_from_preferred_trial(root: str) -> 
     ],
 )
 def test_relevant_or_unproved_root_withdrawal_keeps_complete_trial(
-    root: str | None, withdrawn: str
+    root: str | None, yanked: str
 ) -> None:
     files = append_yanked_file(
         [make_wheel("1"), make_wheel("2")],
-        make_wheel(withdrawn),
+        make_wheel(yanked),
         reason="withdrawn",
     )
     roots = (
@@ -460,7 +460,7 @@ def test_relevant_or_unproved_root_withdrawal_keeps_complete_trial(
     assert {version for version, _ in provider.fetch_versions("pkg")} == {
         Version("1"),
         Version("2"),
-        Version(withdrawn),
+        Version(yanked),
     }
     assert provider.stats.distributions_seen == len(files)
 

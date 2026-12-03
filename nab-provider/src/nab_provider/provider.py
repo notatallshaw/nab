@@ -11,7 +11,7 @@ __lazy_modules__ = (
     "bisect",
     "collections",
     "itertools",
-    "nab_candidates.preference",
+    "nab_candidates.admission",
     "nab_provider._provider.candidate_views",
     "nab_provider._provider.record_counts",
     "nab_provider.conflict_kind",
@@ -46,13 +46,13 @@ from packaging.markers import prepare_environment
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
+from nab_candidates.admission import UnavailableMetadataError
 from nab_candidates.lookahead import (
     LOOKAHEAD_ABORT_THRESHOLD,
     MAX_FORCE_BACKTRACKS_PER_PACKAGE,
     queue_blocker,
     scan_release_batch,
 )
-from nab_candidates.preference import UnavailableMetadataError
 from nab_candidates.records import Record
 from nab_resolver import priority as decision_priority
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
@@ -787,7 +787,7 @@ class Provider:
     package on whether its listing has landed yet.  See
     :meth:`settled_listing`.
 
-    ``defer_yanked`` retains withdrawn candidates for a caller that resolves
+    ``defer_yanked`` retains yanked candidates for a caller that resolves
     their admission. It does not permit metadata preparation by itself.
     Like dist policy, this setting must agree across a shared listing filter cache.
 
@@ -2283,19 +2283,19 @@ class Provider:
         files: list[tuple[Version, DistFile]],
         candidates: Iterator[Version],
     ) -> Iterator[Version]:
-        """Keep releases with a live file ahead of wholly withdrawn releases."""
-        withdrawn: list[Version] = []
+        """Keep releases with a live file ahead of wholly yanked releases."""
+        yanked: list[Version] = []
         for version in candidates:
             # A mixed release keeps its place because its live file may be usable.
             if (package, version) in self.yanked_versions and all(
                 file.yanked
                 for file in _metadata_resolver.dists_at_version(files, version)
             ):
-                withdrawn.append(version)
+                yanked.append(version)
             else:
                 yield version
 
-        yield from withdrawn
+        yield from yanked
 
     def _postpone_withdrawn_blocker(
         self, package: str, first: Version, files: list[tuple[Version, DistFile]]
@@ -2346,7 +2346,7 @@ class Provider:
     def postpone_withdrawn_blockers(
         self, requirements: Iterable[Requirement]
     ) -> Generator[None, None, None]:
-        """Check for a pin before accepting a search that postponed a withdrawn file."""
+        """Check for a pin before accepting a search that postponed a yanked file."""
         self._searching_live_blockers = (
             self._resolution_strategy is ResolutionStrategy.HIGHEST
         )
@@ -3458,7 +3458,7 @@ class Provider:
 
         The reversed ``versions_only`` view of the post-filter listing, so
         pre-release, dev, post, and local versions all fence widening.
-        A withdrawn version retained for admission also bounds the gap
+        A yanked version retained for admission also bounds the gap
         around its neighbors.
         """
         cached = self._ascending_versions_cache.get(normalized)
@@ -4009,7 +4009,7 @@ class Provider:
         return self.vcs_pins.get(canonicalize_name(canonical_name))
 
     def has_withdrawn_alternative(self) -> bool:
-        """Check whether metadata or a version alias warrants a withdrawn-file trial."""
+        """Check whether metadata or a version alias warrants a yanked-file trial."""
         if self._postponed_yank:
             return True
 

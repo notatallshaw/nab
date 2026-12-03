@@ -5,36 +5,28 @@ from __future__ import annotations
 import pytest
 from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
-from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from nab_candidates._compat import override
-from nab_candidates.resolution import PreparedResolution
+from nab_candidates.resolution import CandidateResolution
 from nab_candidates.versions import (
-    PreparedVersionCatalogue,
     VersionCandidate,
-    VersionCandidateData,
+    VersionCandidateCatalogue,
+    VersionCandidateMetadata,
     is_pin,
 )
 
 
-class Catalogue(PreparedVersionCatalogue[VersionCandidate, VersionCandidateData]):
+class Catalogue(VersionCandidateCatalogue[VersionCandidate, VersionCandidateMetadata]):
     """Supply fixed listing and metadata reads while recording their acquisition."""
-
-    range_type = VersionRange
 
     def __init__(self) -> None:
         super().__init__(unavailable_reason="metadata is not present")
         self.listing_reads = 0
         self.metadata_reads: list[VersionCandidate] = []
-        self.unknown = VersionCandidate("unknown", Version("1"), withdrawn=False)
-        self.rejected = VersionCandidate("rejected", Version("1"), withdrawn=False)
-        self.data = VersionCandidateData({}, ())
-
-    @staticmethod
-    @override
-    def pin_project(pin: Requirement) -> str:
-        return canonicalize_name(pin.name)
+        self.unknown = VersionCandidate("unknown", Version("1"), yanked=False)
+        self.rejected = VersionCandidate("rejected", Version("1"), yanked=False)
+        self.data = VersionCandidateMetadata({}, ())
 
     @staticmethod
     @override
@@ -47,14 +39,14 @@ class Catalogue(PreparedVersionCatalogue[VersionCandidate, VersionCandidateData]
         if package == "empty":
             return ()
         return tuple(
-            VersionCandidate(package, Version(version), withdrawn=False)
+            VersionCandidate(package, Version(version), yanked=False)
             for version in ("1", "1", "1.0")
         )
 
     @override
     def read_candidate(
         self, candidate: VersionCandidate
-    ) -> VersionCandidateData | None:
+    ) -> VersionCandidateMetadata | None:
         self.metadata_reads.append(candidate)
         if candidate == self.unknown:
             self.unavailable.add(candidate)
@@ -97,6 +89,40 @@ def test_empty_listing_is_cached() -> None:
     assert catalogue.listing_reads == 1
 
 
+def test_default_base_candidate_preserves_the_artifact_version() -> None:
+    class ExtraCandidate(VersionCandidate):
+        __slots__ = ()
+
+        @property
+        @override
+        def base(self) -> str:
+            return self.package.partition("[")[0]
+
+    catalogue = Catalogue()
+    extra = ExtraCandidate("sample[feature]", Version("1.0"), yanked=True)
+
+    base = catalogue.base_candidate(extra)
+
+    assert base == ExtraCandidate("sample", Version("1.0"), yanked=True)
+    assert catalogue.base_candidate(base) is base
+
+
+def test_extended_record_fields_distinguish_files_at_the_same_release() -> None:
+    class FileCandidate(VersionCandidate):
+        __slots__ = ("filename",)
+        __record_fields__ = (*VersionCandidate.__slots__, "filename")
+
+        def __init__(self, filename: str) -> None:
+            super().__init__("sample", Version("1.0"), yanked=False)
+            self.filename = filename
+
+    first = FileCandidate("sample-1.0-1-py3-none-any.whl")
+    second = FileCandidate("sample-1.0-2-py3-none-any.whl")
+
+    assert {first, second} == {first, FileCandidate(second.filename)}
+    assert len({first, second}) == 2
+
+
 @pytest.mark.parametrize(
     ("prereleases", "expected"),
     [
@@ -116,8 +142,8 @@ def test_release_batches_preserve_host_prerelease_policy_and_label_order(
 
     catalogue = OrderedCatalogue()
     choices = [
-        VersionCandidate("sample", Version(version), withdrawn=withdrawn)
-        for version, withdrawn in (
+        VersionCandidate("sample", Version(version), yanked=yanked)
+        for version, yanked in (
             ("3b1", False),
             ("1", False),
             ("4", True),
@@ -129,7 +155,7 @@ def test_release_batches_preserve_host_prerelease_policy_and_label_order(
     actual = catalogue.order_candidates("sample", VersionRange.full(), choices)
 
     assert [
-        ("!" if candidate.withdrawn else "") + candidate.label for candidate in actual
+        ("!" if candidate.yanked else "") + candidate.label for candidate in actual
     ] == expected
     assert catalogue.metadata_reads == []
     assert catalogue.order_candidates("sample", VersionRange.empty(), choices) == []
@@ -137,7 +163,7 @@ def test_release_batches_preserve_host_prerelease_policy_and_label_order(
 
 def test_automatic_fallback_keeps_an_admitted_prerelease_without_a_final() -> None:
     catalogue = Catalogue()
-    choice = VersionCandidate("sample", Version("2b1"), withdrawn=False)
+    choice = VersionCandidate("sample", Version("2b1"), yanked=False)
 
     assert catalogue.order_candidates("sample", VersionRange.full(), [choice]) == [
         choice
@@ -148,24 +174,24 @@ def test_prepared_version_catalogue_resolves_a_permitted_yanked_file() -> None:
     class Wheels(Catalogue):
         @override
         def read_choices(self, package: str) -> tuple[VersionCandidate, ...]:
-            return (
-                VersionCandidate(package, Version("1"), withdrawn=package == "dep"),
-            )
+            return (VersionCandidate(package, Version("1"), yanked=package == "dep"),)
 
         @override
-        def read_candidate(self, candidate: VersionCandidate) -> VersionCandidateData:
+        def read_candidate(
+            self, candidate: VersionCandidate
+        ) -> VersionCandidateMetadata:
             if candidate.package == "app":
                 requirement = Requirement("dep==1")
-                return VersionCandidateData(
+                return VersionCandidateMetadata(
                     {"dep": requirement.specifier.to_range()}, (requirement,)
                 )
 
-            return VersionCandidateData({}, ())
+            return VersionCandidateMetadata({}, ())
 
     catalogue = Wheels()
     root = Requirement("app")
-    approved = Requirement("dep==1")
-    session = PreparedResolution.from_catalogue(
+    approved = Requirement("DeP==1")
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {root.name: catalogue.full_range()},
         tuple(req for req in (root, approved) if is_pin(req)),
@@ -176,9 +202,9 @@ def test_prepared_version_catalogue_resolves_a_permitted_yanked_file() -> None:
     solution = session.solve()
 
     dep = solution.candidates["dep"]
-    assert catalogue.candidate_package(dep) == catalogue.candidate_base(dep) == "dep"
-    assert catalogue.candidate_label(dep) == "1"
-    assert catalogue.candidate_withdrawn(dep)
+    assert dep.package == dep.base == "dep"
+    assert dep.label == "1"
+    assert dep.yanked
     assert catalogue.range_contains(
         dep,
         catalogue.intersect_ranges(
@@ -187,4 +213,4 @@ def test_prepared_version_catalogue_resolves_a_permitted_yanked_file() -> None:
     )
     assert catalogue.base_candidate(dep) == dep
     assert solution.edges == (("app", "dep"),)
-    assert solution.admission_sources["dep"] == ("input pin dep==1",)
+    assert solution.admission_sources["dep"] == ("input pin DeP==1",)

@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from nab_candidates._compat import override
-from nab_candidates.provider import CataloguePreference, PreferenceProvider
-from nab_candidates.resolution import PreparedResolution
+from nab_candidates.file_search import CatalogueAdmission, FileSearchProvider
+from nab_candidates.resolution import CandidateResolution
 from nab_resolver.errors import ResolutionInvariantError, ResolutionLimitError
 from nab_resolver.ranges import Range
 
@@ -40,10 +40,10 @@ def test_arbitrary_host_abort_charges_completed_rounds_and_preserves_identity(
     app = Choice("app", 1)
     error = DomainChangedError("new candidate identity")
     catalogue = InterruptedCatalogue(app, error)
-    preference = CataloguePreference(catalogue, {"app": Range[int].full()}, (), {})
+    preference = CatalogueAdmission(catalogue, {"app": Range[int].full()}, (), {})
     initial = preference.remaining
-    session = PreparedResolution(
-        PreferenceProvider(preference),
+    session = CandidateResolution(
+        FileSearchProvider(preference),
         preferred_candidate={"app": app}.get if preferred else None,
     )
 
@@ -57,7 +57,7 @@ def test_arbitrary_host_abort_charges_completed_rounds_and_preserves_identity(
 
     # Carry the remaining resource into a fresh candidate-domain session.
     first_rounds = session.stats.rounds
-    restarted = PreparedResolution.from_catalogue(
+    restarted = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range[int].full()},
         (),
@@ -79,7 +79,7 @@ def test_zero_budget_stops_before_host_callbacks(preferred: bool) -> None:
     def read_preferred(_package: str) -> Choice:
         pytest.fail("preferred candidates were queried with no budget")
 
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range[int].full()},
         (),
@@ -97,7 +97,7 @@ def test_zero_budget_stops_before_host_callbacks(preferred: bool) -> None:
 
 def test_domain_abort_on_exact_final_round_reports_the_terminal_limit() -> None:
     app = Choice("app", 1)
-    first = PreparedResolution.from_catalogue(
+    first = CandidateResolution.from_catalogue(
         InterruptedCatalogue(app, DomainChangedError()),
         {"app": Range[int].full()},
         (),
@@ -110,7 +110,7 @@ def test_domain_abort_on_exact_final_round_reports_the_terminal_limit() -> None:
 
     error = DomainChangedError("last permitted round")
     catalogue = InterruptedCatalogue(app, error)
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue, {"app": Range[int].full()}, (), {}, max_rounds=boundary
     )
     with pytest.raises(ResolutionLimitError) as caught:
@@ -127,7 +127,7 @@ def test_terminal_metadata_error_is_not_retried_or_replaced(preferred: bool) -> 
     app = Choice("app", 1)
     error = ResolutionInvariantError("invalid prepared fact")
     catalogue = InterruptedCatalogue(app, error)
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range[int].full()},
         (),
@@ -146,13 +146,13 @@ def test_terminal_metadata_error_is_not_retried_or_replaced(preferred: bool) -> 
 
 def test_wrapping_a_provider_preserves_its_existing_resource_and_stats() -> None:
     app = Choice("app", 1)
-    preference = CataloguePreference(
+    preference = CatalogueAdmission(
         Catalogue((app,)), {"app": Range[int].full()}, (), {}
     )
     preference.spend(3)
     preference.stats.rounds = 3
-    provider = PreferenceProvider(preference)
-    session = PreparedResolution(provider)
+    provider = FileSearchProvider(preference)
+    session = CandidateResolution(provider)
 
     assert session.remaining_rounds == preference.remaining
     assert session.stats is preference.stats
@@ -169,7 +169,7 @@ def test_listing_abort_before_any_solver_round_spends_nothing() -> None:
             raise error
 
     catalogue = ListingChanged((app,))
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue, {"app": Range[int].full()}, (), {}
     )
     initial = session.remaining_rounds
@@ -183,12 +183,12 @@ def test_listing_abort_before_any_solver_round_spends_nothing() -> None:
 
 def test_success_on_the_final_permitted_round_is_not_exhaustion_failure() -> None:
     app = Choice("app", 1)
-    control = PreparedResolution.from_catalogue(
+    control = CandidateResolution.from_catalogue(
         Catalogue((app,)), {"app": Range[int].full()}, (), {}
     )
     assert control.solve().candidates == {"app": app}
     needed = control.stats.rounds
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         Catalogue((app,)), {"app": Range[int].full()}, (), {}, max_rounds=needed
     )
 

@@ -208,7 +208,7 @@ returns `None` if every possible selection satisfies the combined term.
 If your installer already finds wheels and source distributions,
 [pass its files and metadata to nab-candidates](resolve-package-files.md). For a resolver with its
 own search loop, see
-[checking yanked files](../explanation/provider-integration.md#reuse-scoped-artifact-preference).
+[checking yanked files](../explanation/provider-integration.md#check-yanked-files-in-a-custom-search).
 
 (the-supported-api)=
 

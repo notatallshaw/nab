@@ -286,25 +286,25 @@ class TestSiblingMetadataDivergence:
 
     def test_withdrawn_sibling_does_not_conflict_with_live_metadata(self) -> None:
         live = _sib_wheel("py2.py3-none-any")
-        withdrawn = mark_yanked(_sib_wheel("py3-none-any"), reason="bad metadata")
-        coordinator = make_coordinator([live, withdrawn], package="pkg")
+        yanked = mark_yanked(_sib_wheel("py3-none-any"), reason="bad metadata")
+        coordinator = make_coordinator([live, yanked], package="pkg")
         coordinator.index.store_metadata(
             "pkg",
             "1.0",
             _sib_meta("alpha>=1"),
             metadata_url=live.metadata_url,
         )
-        assert isinstance(withdrawn, WheelFile)
+        assert isinstance(yanked, WheelFile)
         coordinator.index.store_metadata(
             "pkg",
             "1.0",
             _sib_meta("beta>=1"),
-            metadata_url=withdrawn.metadata_url,
+            metadata_url=yanked.metadata_url,
         )
         provider = Provider(coordinator, target=_LINUX311)
         metadata_resolver.check_sibling_metadata_divergence(
             provider,
-            [(self._V, live), (self._V, withdrawn)],
+            [(self._V, live), (self._V, yanked)],
             "pkg",
             self._V,
         )

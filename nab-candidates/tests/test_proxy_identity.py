@@ -4,11 +4,11 @@ from typing import Final
 
 import pytest
 
-from nab_candidates.provider import MetadataProxy, PermissionProxy
+from nab_candidates.file_search import FileMetadataKey, YankAdmissionKey
 from nab_candidates.records import HashableRecord
 
 
-class FileMetadata(MetadataProxy):
+class FileMetadata(FileMetadataKey):
     __slots__ = ("origin",)
     __record_compare_fields__ = ("origin",)
     origin: Final[str]
@@ -18,7 +18,7 @@ class FileMetadata(MetadataProxy):
         self.origin = origin
 
 
-class FilePermission(PermissionProxy):
+class FilePermission(YankAdmissionKey):
     __slots__ = ("origin",)
     __record_compare_fields__ = ("origin",)
 

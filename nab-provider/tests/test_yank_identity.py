@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING, Final
 import pytest
 from packaging.version import Version
 
-from nab_candidates.provider import MetadataProxy, PermissionProxy
+from nab_candidates.file_search import FileMetadataKey, YankAdmissionKey
 from nab_candidates.records import HashableRecord
 from nab_provider.value import replace
-from nab_provider.yank_candidates import Candidate
+from nab_provider.yank_catalogue import Candidate
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -25,11 +25,11 @@ class _CandidateWithOrigin(Candidate):
     origin: Final[int]
 
     def __init__(self, origin: int) -> None:
-        super().__init__("dep", Version("1"), withdrawn=False)
+        super().__init__("dep", Version("1"), yanked=False)
         self.origin = origin
 
 
-class _MetadataWithOrigin(MetadataProxy):
+class _MetadataWithOrigin(FileMetadataKey):
     """A metadata proxy whose equality depends only on its origin."""
 
     __slots__ = ("origin",)
@@ -41,7 +41,7 @@ class _MetadataWithOrigin(MetadataProxy):
         self.origin = origin
 
 
-class _PermissionWithOrigin(PermissionProxy):
+class _PermissionWithOrigin(YankAdmissionKey):
     """A permission proxy whose equality depends only on its origin."""
 
     __slots__ = ("origin",)
@@ -57,30 +57,30 @@ class _PermissionWithOrigin(PermissionProxy):
     ("left", "right", "equal"),
     [
         (
-            Candidate("dep", Version("1"), withdrawn=False),
-            Candidate("dep", Version("1"), withdrawn=False),
+            Candidate("dep", Version("1"), yanked=False),
+            Candidate("dep", Version("1"), yanked=False),
             True,
         ),
         (
-            Candidate("dep", Version("1"), withdrawn=False),
-            Candidate("other", Version("1"), withdrawn=False),
+            Candidate("dep", Version("1"), yanked=False),
+            Candidate("other", Version("1"), yanked=False),
             False,
         ),
         (
-            Candidate("dep", Version("1"), withdrawn=False),
-            Candidate("dep", Version("1"), withdrawn=True),
+            Candidate("dep", Version("1"), yanked=False),
+            Candidate("dep", Version("1"), yanked=True),
             False,
         ),
         (
-            Candidate("dep", Version("1"), withdrawn=False),
-            Candidate("dep", Version("1.0"), withdrawn=False),
+            Candidate("dep", Version("1"), yanked=False),
+            Candidate("dep", Version("1.0"), yanked=False),
             False,
         ),
-        (MetadataProxy(1), MetadataProxy(1), True),
-        (MetadataProxy(1), MetadataProxy(2), False),
-        (PermissionProxy(1), PermissionProxy(1), True),
-        (PermissionProxy(1), PermissionProxy(2), False),
-        (MetadataProxy(1), PermissionProxy(1), False),
+        (FileMetadataKey(1), FileMetadataKey(1), True),
+        (FileMetadataKey(1), FileMetadataKey(2), False),
+        (YankAdmissionKey(1), YankAdmissionKey(1), True),
+        (YankAdmissionKey(1), YankAdmissionKey(2), False),
+        (FileMetadataKey(1), YankAdmissionKey(1), False),
     ],
 )
 def test_identity_dictionary_lookup(
@@ -96,9 +96,9 @@ def test_identity_dictionary_lookup(
 @pytest.mark.parametrize(
     "value",
     [
-        Candidate("dep", Version("1.0"), withdrawn=True),
-        MetadataProxy(1),
-        PermissionProxy(1),
+        Candidate("dep", Version("1.0"), yanked=True),
+        FileMetadataKey(1),
+        YankAdmissionKey(1),
     ],
 )
 def test_identity_reconstruction_retains_lookup(value: HashableRecord) -> None:

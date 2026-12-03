@@ -10,12 +10,12 @@ from packaging.requirements import Requirement
 from packaging.version import Version
 
 from nab_candidates._compat import override
-from nab_candidates.preference import IncompletePreferenceError
-from nab_candidates.releases import PreparedVersionResolution
+from nab_candidates.admission import IncompleteAdmissionError
+from nab_candidates.release_search import PythonFileResolution
 from nab_candidates.versions import (
-    PreparedVersionCatalogue,
     VersionCandidate,
-    VersionCandidateData,
+    VersionCandidateCatalogue,
+    VersionCandidateMetadata,
 )
 from nab_resolver.errors import (
     ResolutionError,
@@ -26,7 +26,7 @@ from nab_resolver.errors import (
 
 class File(VersionCandidate):
     __slots__ = ("filename",)
-    __record_compare_fields__ = ("package", "version", "withdrawn", "label", "filename")
+    __record_compare_fields__ = ("package", "version", "yanked", "label", "filename")
 
     def __init__(
         self,
@@ -34,9 +34,9 @@ class File(VersionCandidate):
         version: str,
         filename: str = "wheel",
         *,
-        withdrawn: bool = False,
+        yanked: bool = False,
     ) -> None:
-        super().__init__(package, Version(version), withdrawn=withdrawn)
+        super().__init__(package, Version(version), yanked=yanked)
         self.filename = filename
 
     @property
@@ -45,13 +45,11 @@ class File(VersionCandidate):
         return self.package.partition("[")[0]
 
 
-class Wheels(PreparedVersionCatalogue[File, VersionCandidateData]):
-    range_type = VersionRange
-
+class Wheels(VersionCandidateCatalogue[File, VersionCandidateMetadata]):
     def __init__(self, *files: File) -> None:
         super().__init__(unavailable_reason="wheel metadata is unavailable")
-        self.metadata: dict[File, VersionCandidateData | None] = {
-            f: VersionCandidateData({}, ()) for f in files
+        self.metadata: dict[File, VersionCandidateMetadata | None] = {
+            f: VersionCandidateMetadata({}, ()) for f in files
         }
         self.reads: list[File] = []
 
@@ -67,20 +65,15 @@ class Wheels(PreparedVersionCatalogue[File, VersionCandidateData]):
             candidate.base,
             candidate.label,
             candidate.filename,
-            withdrawn=candidate.withdrawn,
+            yanked=candidate.yanked,
         )
-
-    @staticmethod
-    @override
-    def pin_project(pin: Requirement) -> str:
-        return pin.name
 
     @override
     def read_choices(self, package: str) -> tuple[File, ...]:
         return tuple(file for file in self.metadata if file.package == package)
 
     @override
-    def read_candidate(self, candidate: File) -> VersionCandidateData | None:
+    def read_candidate(self, candidate: File) -> VersionCandidateMetadata | None:
         self.reads.append(candidate)
         return self.metadata[candidate]
 
@@ -88,7 +81,7 @@ class Wheels(PreparedVersionCatalogue[File, VersionCandidateData]):
 def test_one_live_release_needs_no_separate_metadata_decision() -> None:
     wheel = File("lib", "1")
     catalogue = Wheels(wheel)
-    session = PreparedVersionResolution.from_catalogue(
+    session = PythonFileResolution.from_catalogue(
         catalogue, {"lib": VersionRange.full()}, (), {}, try_live=True, max_rounds=2
     )
 
@@ -100,7 +93,7 @@ def test_another_wheel_can_supply_metadata_at_the_same_release() -> None:
     broken, usable = File("lib", "1", "broken"), File("lib", "1", "usable")
     catalogue = Wheels(broken, usable)
     catalogue.metadata[broken] = None
-    session = PreparedVersionResolution.from_catalogue(
+    session = PythonFileResolution.from_catalogue(
         catalogue, {"lib": VersionRange.full()}, (), {}, try_live=True
     )
 
@@ -112,7 +105,7 @@ def test_only_rejected_file_leaves_older_release_in_the_release_search() -> None
     rejected, usable = File("lib", "2"), File("lib", "1")
     catalogue = Wheels(rejected, usable)
     catalogue.metadata[rejected] = None
-    session = PreparedVersionResolution.from_catalogue(
+    session = PythonFileResolution.from_catalogue(
         catalogue, {"lib": VersionRange.full()}, (), {}, try_live=True, max_rounds=2
     )
 
@@ -124,8 +117,10 @@ def test_extra_metadata_waits_for_its_exact_base_wheel() -> None:
     extra, base, library = File("app[x]", "1"), File("app", "1"), File("lib", "2")
     newer = File("lib", "3")
     catalogue = Wheels(extra, base, library, newer)
-    catalogue.metadata[extra] = VersionCandidateData({"lib": VersionRange.full()}, ())
-    session = PreparedVersionResolution.from_catalogue(
+    catalogue.metadata[extra] = VersionCandidateMetadata(
+        {"lib": VersionRange.full()}, ()
+    )
+    session = PythonFileResolution.from_catalogue(
         catalogue,
         {"app[x]": VersionRange.full()},
         (),
@@ -143,7 +138,7 @@ def test_extra_metadata_waits_for_its_exact_base_wheel() -> None:
 def test_incompatible_base_does_not_read_the_extra_wheel() -> None:
     extra, base = File("app[x]", "1"), File("app", "2")
     catalogue = Wheels(extra, base)
-    session = PreparedVersionResolution.from_catalogue(
+    session = PythonFileResolution.from_catalogue(
         catalogue,
         {"app[x]": VersionRange.full(), "app": VersionRange.singleton(base.version)},
         (),
@@ -161,7 +156,7 @@ def test_equal_base_and_extra_bounds_finish_in_one_query() -> None:
     base, extra = File("app", "1"), File("app[x]", "1")
     host = Wheels(base, extra)
     allowed = VersionRange.singleton(base.version)
-    session = PreparedVersionResolution.from_catalogue(
+    session = PythonFileResolution.from_catalogue(
         host, {"app": allowed, "app[x]": allowed}, (), {}, try_live=True, max_rounds=4
     )
 
@@ -174,7 +169,7 @@ def test_rejected_extra_metadata_tries_another_release() -> None:
     rejected, usable = File("app[x]", "2"), File("app[x]", "1")
     host = Wheels(newer, older, rejected, usable)
     host.metadata[rejected] = None
-    session = PreparedVersionResolution.from_catalogue(
+    session = PythonFileResolution.from_catalogue(
         host, {"app[x]": VersionRange.full()}, (), {}, try_live=True
     )
 
@@ -189,20 +184,20 @@ def test_parent_pin_can_keep_a_release_with_a_withdrawn_file(
     *, pinned: bool, broken_live_sibling: bool
 ) -> None:
     newer, older = File("app", "2"), File("app", "1")
-    yanked, live = File("lib", "2", withdrawn=True), File("lib", "1")
+    yanked, live = File("lib", "2", yanked=True), File("lib", "1")
     requirement = Requirement("lib==2" if pinned else "lib>=2")
     host = Wheels(newer, older, yanked, live)
     if broken_live_sibling:
-        host.metadata[File("lib", "2")] = VersionCandidateData(
+        host.metadata[File("lib", "2")] = VersionCandidateMetadata(
             {"missing": VersionRange.full()}, ()
         )
-    host.metadata[newer] = VersionCandidateData(
+    host.metadata[newer] = VersionCandidateMetadata(
         {"lib": requirement.specifier.to_range()}, (requirement,) if pinned else ()
     )
-    host.metadata[older] = VersionCandidateData(
+    host.metadata[older] = VersionCandidateMetadata(
         {"lib": VersionRange.singleton(live.version)}, ()
     )
-    session = PreparedVersionResolution.from_catalogue(
+    session = PythonFileResolution.from_catalogue(
         host, {"app": VersionRange.full()}, (), {}, try_live=True
     )
 
@@ -221,8 +216,8 @@ def test_unavailable_file_with_no_alternative_is_incomplete() -> None:
     host = Wheels(missing)
     host.unavailable.add(missing)
 
-    with pytest.raises(IncompletePreferenceError):
-        PreparedVersionResolution.from_catalogue(
+    with pytest.raises(IncompleteAdmissionError):
+        PythonFileResolution.from_catalogue(
             host, {"lib": VersionRange.full()}, (), {}, try_live=True
         ).solve()
 
@@ -231,8 +226,8 @@ def test_release_and_file_queries_share_the_round_budget() -> None:
     app = File("app", "1")
     lib = File("lib", "1")
     host = Wheels(app, lib)
-    host.metadata[app] = VersionCandidateData({"lib": VersionRange.full()}, ())
-    session = PreparedVersionResolution.from_catalogue(
+    host.metadata[app] = VersionCandidateMetadata({"lib": VersionRange.full()}, ())
+    session = PythonFileResolution.from_catalogue(
         host, {"app": VersionRange.full()}, (), {}, try_live=True, max_rounds=1
     )
 
@@ -248,9 +243,11 @@ def test_backtracking_can_use_a_different_wheel_at_the_preferred_release() -> No
     older = File("app", "1")
     plugin = File("plugin", "1")
     host = Wheels(wheel, alternate, older, plugin)
-    host.metadata[wheel] = VersionCandidateData({"plugin": VersionRange.full()}, ())
-    host.metadata[plugin] = VersionCandidateData({"missing": VersionRange.full()}, ())
-    session = PreparedVersionResolution.from_catalogue(
+    host.metadata[wheel] = VersionCandidateMetadata({"plugin": VersionRange.full()}, ())
+    host.metadata[plugin] = VersionCandidateMetadata(
+        {"missing": VersionRange.full()}, ()
+    )
+    session = PythonFileResolution.from_catalogue(
         host, {"app": VersionRange.full()}, (), {}, try_live=True
     )
 
@@ -258,9 +255,9 @@ def test_backtracking_can_use_a_different_wheel_at_the_preferred_release() -> No
 
 
 def test_root_pin_can_require_a_withdrawn_file() -> None:
-    wheel = File("lib", "1", withdrawn=True)
+    wheel = File("lib", "1", yanked=True)
     pin = Requirement("lib==1")
-    result = PreparedVersionResolution.from_catalogue(
+    result = PythonFileResolution.from_catalogue(
         Wheels(wheel), {"lib": pin.specifier.to_range()}, (pin,), {}, try_live=True
     ).solve()
 
@@ -273,21 +270,23 @@ def test_pin_found_during_lookahead_can_reopen_a_skipped_yanked_release() -> Non
     newest, pinned, oldest = (File("grant", version) for version in ("3", "2", "1"))
     live, yanked, broken = (
         File("lib", "3"),
-        File("lib", "2", withdrawn=True),
+        File("lib", "2", yanked=True),
         File("lib", "1"),
     )
     host = Wheels(plugin, older_plugin, newest, pinned, oldest, live, yanked, broken)
     bound = Requirement("lib<3").specifier.to_range()
-    host.metadata[plugin] = VersionCandidateData({"lib": bound}, ())
-    host.metadata[newest] = VersionCandidateData({"lib": bound}, ())
-    host.metadata[broken] = VersionCandidateData({"missing": VersionRange.full()}, ())
+    host.metadata[plugin] = VersionCandidateMetadata({"lib": bound}, ())
+    host.metadata[newest] = VersionCandidateMetadata({"lib": bound}, ())
+    host.metadata[broken] = VersionCandidateMetadata(
+        {"missing": VersionRange.full()}, ()
+    )
     pin = Requirement("lib==2")
-    host.metadata[pinned] = VersionCandidateData(
+    host.metadata[pinned] = VersionCandidateMetadata(
         {"lib": pin.specifier.to_range()}, (pin,)
     )
     roots = dict.fromkeys(("plugin", "grant"), VersionRange.full())
 
-    model = PreparedVersionResolution.from_catalogue(
+    model = PythonFileResolution.from_catalogue(
         host, roots, (), {}, try_live=True
     ).solve()
 
@@ -296,10 +295,10 @@ def test_pin_found_during_lookahead_can_reopen_a_skipped_yanked_release() -> Non
 
 
 def test_unpinned_yank_is_skipped_before_reading_metadata() -> None:
-    old = File("lib", "1", withdrawn=True)
+    old = File("lib", "1", yanked=True)
     host = Wheels(old)
     with pytest.raises(ResolutionError):
-        PreparedVersionResolution.from_catalogue(
+        PythonFileResolution.from_catalogue(
             host, {"lib": VersionRange.full()}, (), {}, try_live=True
         ).solve()
 
@@ -307,7 +306,7 @@ def test_unpinned_yank_is_skipped_before_reading_metadata() -> None:
 
 
 def test_empty_requirements_use_one_query() -> None:
-    session = PreparedVersionResolution.from_catalogue(
+    session = PythonFileResolution.from_catalogue(
         Wheels(), {}, (), {}, try_live=True, max_rounds=1
     )
 
@@ -318,7 +317,7 @@ def test_empty_requirements_use_one_query() -> None:
 def test_whole_plan_may_refuse_the_first_file() -> None:
     newer, older = File("lib", "2"), File("lib", "1")
     seen: list[File] = []
-    result = PreparedVersionResolution.from_catalogue(
+    result = PythonFileResolution.from_catalogue(
         Wheels(newer, older),
         {"lib": VersionRange.full()},
         (),
@@ -336,8 +335,8 @@ def test_exact_dependency_uses_the_required_file_before_index_metadata() -> None
     app = File("app", "1")
     index, source = File("lib", "1", "index"), File("lib", "1", "source")
     host = Wheels(app, index, source)
-    host.metadata[app] = VersionCandidateData({"lib": VersionRange.full()}, ())
-    result = PreparedVersionResolution.from_catalogue(
+    host.metadata[app] = VersionCandidateMetadata({"lib": VersionRange.full()}, ())
+    result = PythonFileResolution.from_catalogue(
         host,
         {"app": VersionRange.full()},
         (),
@@ -352,7 +351,7 @@ def test_exact_dependency_uses_the_required_file_before_index_metadata() -> None
 
 def test_exact_file_requires_a_matching_dependency_declaration() -> None:
     app, child = File("app", "1"), File("lib", "2")
-    session = PreparedVersionResolution.from_catalogue(
+    session = PythonFileResolution.from_catalogue(
         Wheels(app, child),
         {"app": VersionRange.full()},
         (),
@@ -368,8 +367,8 @@ def test_exact_file_requires_a_matching_dependency_declaration() -> None:
 def test_extra_can_bind_its_selected_base_file() -> None:
     base, extra = File("app", "1"), File("app[x]", "1")
     host = Wheels(base, extra)
-    host.metadata[extra] = VersionCandidateData({"app": VersionRange.full()}, ())
-    session = PreparedVersionResolution.from_catalogue(
+    host.metadata[extra] = VersionCandidateMetadata({"app": VersionRange.full()}, ())
+    session = PythonFileResolution.from_catalogue(
         host,
         {"app[x]": VersionRange.full()},
         (),
@@ -388,10 +387,10 @@ def test_root_bound_skips_incompatible_release_files() -> None:
     renderer = File("renderer", "1")
     host = Wheels(newer, rejected, older, renderer)
     host.facts[rejected] = None
-    host.metadata[newer] = VersionCandidateData(
+    host.metadata[newer] = VersionCandidateMetadata(
         {"renderer": VersionRange.singleton(Version("2"))}, ()
     )
-    session = PreparedVersionResolution.from_catalogue(
+    session = PythonFileResolution.from_catalogue(
         host,
         {
             "app": VersionRange.full(),
@@ -411,10 +410,10 @@ def test_repeated_dependency_conflict_reconsiders_the_selected_release() -> None
     plugins = [File("plugin", str(version)) for version in range(1, 13)]
     catalogue = Wheels(preferred, compatible, *plugins)
     for plugin in plugins:
-        catalogue.metadata[plugin] = VersionCandidateData(
+        catalogue.metadata[plugin] = VersionCandidateMetadata(
             {"runtime": VersionRange.singleton(compatible.version)}, ()
         )
-    session = PreparedVersionResolution.from_catalogue(
+    session = PythonFileResolution.from_catalogue(
         catalogue,
         {"runtime": VersionRange.full(), "plugin": VersionRange.full()},
         (),
@@ -440,11 +439,9 @@ def test_second_conflict_does_not_hide_a_shared_runtime_requirement() -> None:
             else {"library": VersionRange.singleton(library[1].version)}
         )
         deps["runtime"] = VersionRange.singleton(runtime[1].version)
-        host.metadata[plugin] = VersionCandidateData(deps, ())
+        host.metadata[plugin] = VersionCandidateMetadata(deps, ())
     roots = dict.fromkeys(("runtime", "library", "plugin"), VersionRange.full())
-    session = PreparedVersionResolution.from_catalogue(
-        host, roots, (), {}, try_live=True
-    )
+    session = PythonFileResolution.from_catalogue(host, roots, (), {}, try_live=True)
 
     assert session.select() == {
         "runtime": runtime[1],
@@ -459,17 +456,15 @@ def test_releases_with_different_conflicts_keep_the_selected_runtime() -> None:
     library = File("library", "2"), File("library", "1")
     plugins = [File("plugin", str(version)) for version in range(1, 6)]
     host = Wheels(*runtime, *library, *plugins)
-    host.metadata[plugins[-1]] = VersionCandidateData(
+    host.metadata[plugins[-1]] = VersionCandidateMetadata(
         {"runtime": VersionRange.singleton(runtime[1].version)}, ()
     )
     for plugin in plugins[1:-1]:
-        host.metadata[plugin] = VersionCandidateData(
+        host.metadata[plugin] = VersionCandidateMetadata(
             {"library": VersionRange.singleton(library[1].version)}, ()
         )
     roots = dict.fromkeys(("runtime", "library", "plugin"), VersionRange.full())
-    session = PreparedVersionResolution.from_catalogue(
-        host, roots, (), {}, try_live=True
-    )
+    session = PythonFileResolution.from_catalogue(host, roots, (), {}, try_live=True)
 
     assert session.select() == {
         "runtime": runtime[0],
@@ -482,7 +477,7 @@ def test_extra_requires_its_own_file_when_base_versions_are_equal() -> None:
     first, matching = File("app", "1", "first"), File("app", "1", "matching")
     extra = File("app[x]", "1", "matching")
     host = Wheels(extra, first, matching)
-    session = PreparedVersionResolution.from_catalogue(
+    session = PythonFileResolution.from_catalogue(
         host, {"app[x]": VersionRange.full()}, (), {}, try_live=True
     )
 
@@ -493,10 +488,10 @@ def test_conflicting_wheel_does_not_discard_its_same_release_sibling() -> None:
     first, second = File("app", "1", "first"), File("app", "1", "second")
     library = File("lib", "1")
     host = Wheels(first, second, library)
-    host.metadata[first] = VersionCandidateData(
+    host.metadata[first] = VersionCandidateMetadata(
         {"lib": VersionRange.singleton(Version("2"))}, ()
     )
-    session = PreparedVersionResolution.from_catalogue(
+    session = PythonFileResolution.from_catalogue(
         host,
         {"app": VersionRange.full(), "lib": VersionRange.singleton(library.version)},
         (),
@@ -512,10 +507,10 @@ def test_incompatible_plugin_releases_leave_the_runtime_conflict_explainable() -
     first, second = File("plugin", "1"), File("plugin", "2")
     host = Wheels(runtime, first, second)
     for plugin in (first, second):
-        host.metadata[plugin] = VersionCandidateData(
+        host.metadata[plugin] = VersionCandidateMetadata(
             {"runtime": VersionRange.singleton(Version("2"))}, ()
         )
-    session = PreparedVersionResolution.from_catalogue(
+    session = PythonFileResolution.from_catalogue(
         host,
         {
             "plugin": VersionRange.full(),
@@ -536,7 +531,7 @@ def test_incompatible_plugin_releases_leave_the_runtime_conflict_explainable() -
 def test_constraint_can_hide_every_live_release() -> None:
     wheel = File("lib", "1")
     host = Wheels(wheel)
-    session = PreparedVersionResolution.from_catalogue(
+    session = PythonFileResolution.from_catalogue(
         host,
         {"lib": VersionRange.full()},
         (),
@@ -560,7 +555,7 @@ def test_unread_extra_files_share_the_same_base_version_conflict() -> None:
 
     def resolve(*files: File) -> int:
         host = Wheels(base, extra, *files)
-        session = PreparedVersionResolution.from_catalogue(
+        session = PythonFileResolution.from_catalogue(
             host, roots, (), {}, try_live=True
         )
 
@@ -577,14 +572,14 @@ def test_disjoint_extra_range_reconsiders_the_base_in_one_step() -> None:
     base = [File("app", str(version)) for version in range(1, 5)]
     extras = [File("app[x]", str(version)) for version in range(1, 4)]
     catalogue = Wheels(newer, older, *base, *extras)
-    catalogue.metadata[newer] = VersionCandidateData(
+    catalogue.metadata[newer] = VersionCandidateMetadata(
         {"app": VersionRange.singleton(base[-1].version)}, ()
     )
-    catalogue.metadata[older] = VersionCandidateData(
+    catalogue.metadata[older] = VersionCandidateMetadata(
         {"app": VersionRange.singleton(base[0].version)}, ()
     )
     considered: list[File] = []
-    session = PreparedVersionResolution.from_catalogue(
+    session = PythonFileResolution.from_catalogue(
         catalogue,
         {
             "parent": VersionRange.full(),
@@ -615,9 +610,11 @@ def test_an_extra_alternative_requires_its_own_base_file(
     host = Wheels(newer, older, extra, live, source, sibling)
     if base_rejected:
         host.facts[source] = None
-    host.metadata[extra] = VersionCandidateData({"missing": VersionRange.full()}, ())
+    host.metadata[extra] = VersionCandidateMetadata(
+        {"missing": VersionRange.full()}, ()
+    )
 
-    result = PreparedVersionResolution.from_catalogue(
+    result = PythonFileResolution.from_catalogue(
         host, {"app[x]": VersionRange.full()}, (), {}, try_live=True
     ).solve()
 
@@ -640,16 +637,18 @@ def test_backtrack_the_hub_without_preparing_older_requested_releases(
     host = Wheels(*apps, *parents, newer, compatible, *runtimes)
 
     for app in apps:
-        host.metadata[app] = VersionCandidateData({"parent": VersionRange.full()}, ())
+        host.metadata[app] = VersionCandidateMetadata(
+            {"parent": VersionRange.full()}, ()
+        )
     for parent in parents:
-        host.metadata[parent] = VersionCandidateData(
+        host.metadata[parent] = VersionCandidateMetadata(
             {"runtime": VersionRange.singleton(runtimes[0].version)}, ()
         )
-    host.metadata[newer] = VersionCandidateData(
+    host.metadata[newer] = VersionCandidateMetadata(
         {"runtime": VersionRange.singleton(runtimes[-1].version)}, ()
     )
 
-    solution = PreparedVersionResolution.from_catalogue(
+    solution = PythonFileResolution.from_catalogue(
         host,
         {root: VersionRange.full(), "hub": VersionRange.full()},
         (),
@@ -682,13 +681,13 @@ def test_release_search_selects_the_first_compatible_file(
     host = Wheels(*apps, *libraries.values())
     eligible = []
     for file, (_, required) in zip(apps, declarations, strict=True):
-        host.metadata[file] = VersionCandidateData(
+        host.metadata[file] = VersionCandidateMetadata(
             {"lib": VersionRange.singleton(Version(str(required)))}, ()
         )
         if required in libraries:
             eligible.append((file, libraries[required]))
 
-    session = PreparedVersionResolution.from_catalogue(
+    session = PythonFileResolution.from_catalogue(
         host, {"app": VersionRange.full()}, (), {}, try_live=True
     )
     if not eligible:

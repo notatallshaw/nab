@@ -14,7 +14,7 @@ __lazy_modules__ = (
     "collections",
     "functools",
     "itertools",
-    "nab_candidates.preference",
+    "nab_candidates.admission",
     "nab_index.cache",
     "nab_project._lockfile.builder",
     "nab_project.lockfile",
@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, TypedDict
 
 from packaging.utils import canonicalize_name
 
-from nab_candidates.preference import UnavailableMetadataError
+from nab_candidates.admission import UnavailableMetadataError
 from nab_candidates.records import Record
 from nab_index.cache import ARCHIVE_BUCKET, VCS_BUCKET
 from nab_provider.errors import (
@@ -1388,11 +1388,11 @@ def _resolve_yanked_target(
 ) -> tuple[dict[str, Version], Provider]:
     """Preserve the caller's active declarations when restarting with admission."""
     # Load the exact-file proof engine only for resolves that need admission.
-    from nab_provider.yanked_resolution import YankProxyProvider  # noqa: PLC0415
+    from nab_provider.yanked_resolution import YankSearchProvider  # noqa: PLC0415
 
     active = {root.origin for root in (*roots, *constraint_roots)}
     declarations = [req for req in requirements if str(req) in active]
-    search = YankProxyProvider(
+    search = YankSearchProvider(
         provider,
         factory,
         roots,

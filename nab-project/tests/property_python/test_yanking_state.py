@@ -11,8 +11,8 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_candidates.provider import MetadataProxy, PermissionProxy
-from nab_provider.yank_candidates import Candidate, CandidateData
+from nab_candidates.file_search import FileMetadataKey, YankAdmissionKey
+from nab_provider.yank_catalogue import Candidate, CandidateMetadata
 from nab_resolver.ranges import Range
 
 from .strategies import PROPERTY_SETTINGS
@@ -33,9 +33,9 @@ class Transition:
 
 CHAIN = Case(
     (
-        Artifact("a", "1", withdrawn=False, dependencies=(Request("b"),)),
-        Artifact("b", "1", withdrawn=False, dependencies=(Request("c", "==1"),)),
-        Artifact("c", "1", withdrawn=True),
+        Artifact("a", "1", yanked=False, dependencies=(Request("b"),)),
+        Artifact("b", "1", yanked=False, dependencies=(Request("c", "==1"),)),
+        Artifact("c", "1", yanked=True),
     ),
     (Request("a"), Request("c")),
 )
@@ -57,10 +57,8 @@ def cache_data(harness: Harness, artifact: Artifact, node: Node) -> Candidate:
             pins.append(Requirement(request.text))
     if node.extra:
         dependencies[node.name] = VersionRange.singleton(Version(artifact.version))
-    candidate = Candidate(
-        node.text, Version(artifact.version), withdrawn=artifact.withdrawn
-    )
-    harness.search.catalogue.facts[candidate] = CandidateData(
+    candidate = Candidate(node.text, Version(artifact.version), yanked=artifact.yanked)
+    harness.search.catalogue.facts[candidate] = CandidateMetadata(
         harness.search.catalogue.provider, dependencies, tuple(pins)
     )
     return candidate
@@ -73,7 +71,7 @@ def check_supports(harness: Harness, selected: dict[Node, Artifact]) -> None:
     available = frozenset(
         node
         for node, artifact in selected.items()
-        if Candidate(node.text, Version(artifact.version), withdrawn=artifact.withdrawn)
+        if Candidate(node.text, Version(artifact.version), yanked=artifact.yanked)
         in search.catalogue.facts
     )
     expected = harness.case.reachable(files, frozenset(selected), available)
@@ -84,10 +82,10 @@ def check_supports(harness: Harness, selected: dict[Node, Artifact]) -> None:
 
     for node, artifact in selected.items():
         candidate = Candidate(
-            node.text, Version(artifact.version), withdrawn=artifact.withdrawn
+            node.text, Version(artifact.version), yanked=artifact.yanked
         )
         token = search.identify(candidate)
-        assert search.is_ready(MetadataProxy(token)) == (node in expected)
+        assert search.is_ready(FileMetadataKey(token)) == (node in expected)
 
     for proxy, proofs in search.proofs.items():
         target = search.items[proxy.candidate]
@@ -96,7 +94,7 @@ def check_supports(harness: Harness, selected: dict[Node, Artifact]) -> None:
             for token in (*support, proxy.candidate):
                 candidate = search.items[token]
                 conditions[node_for(candidate.package)] = harness.artifacts[
-                    candidate.base, candidate.label, candidate.withdrawn
+                    candidate.base, candidate.label, candidate.yanked
                 ]
             supported_files = {
                 node.name: artifact for node, artifact in conditions.items()
@@ -156,7 +154,7 @@ def test_grounding_and_proofs_survive_selection_and_cache_changes(
         }
         decisions = {
             node.text: harness.search.identify(
-                Candidate(node.text, Version(item.version), withdrawn=item.withdrawn)
+                Candidate(node.text, Version(item.version), yanked=item.yanked)
             )
             for node, item in selected.items()
         }
@@ -166,7 +164,7 @@ def test_grounding_and_proofs_survive_selection_and_cache_changes(
         )
         check_supports(harness, selected)
         for proxy, proofs in harness.search.proofs.items():
-            assert isinstance(proxy, PermissionProxy)
+            assert isinstance(proxy, YankAdmissionKey)
             for version in proofs.values():
                 dependencies = harness.search.get_dependencies(proxy, version)
                 key = proxy, version

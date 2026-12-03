@@ -5,7 +5,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections import deque
 from collections.abc import Hashable
-from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Final, Generic, Protocol, TypeVar
 
@@ -37,17 +36,42 @@ else:
 
 
 __all__ = [
-    "DependencyData",
-    "IncompletePreferenceError",
-    "PreferenceCatalogue",
-    "PreferenceScope",
-    "PreferenceSearch",
-    "PreparationStatus",
+    "AdmissionCatalogue",
+    "AdmissionScope",
+    "AdmissionStatus",
+    "CandidateIdentity",
+    "DependencyMetadata",
+    "IncompleteAdmissionError",
     "UnavailableMetadataError",
+    "YankAdmissionSearch",
 ]
 
 
-CandidateType = TypeVar("CandidateType", bound=Hashable)
+class CandidateIdentity(Hashable, Protocol):
+    """A hashable file choice with a stable project key and release label."""
+
+    @property
+    def package(self) -> str:
+        """Return the solver key, including any selected extras."""
+        ...
+
+    @property
+    def base(self) -> str:
+        """Return the project identifier without its extras."""
+        ...
+
+    @property
+    def label(self) -> str:
+        """Return the release text used in diagnostics."""
+        ...
+
+    @property
+    def yanked(self) -> bool:
+        """Return whether the file requires permission from an exact pin."""
+        ...
+
+
+CandidateType = TypeVar("CandidateType", bound=CandidateIdentity)
 RangeType = TypeVar("RangeType")
 PinnedRequirementType = TypeVar("PinnedRequirementType")
 CovariantRangeType = TypeVar(  # noqa: PLC0105 - spell out covariance.
@@ -59,7 +83,7 @@ CovariantPinnedRequirementType = TypeVar(  # noqa: PLC0105 - spell out covarianc
 StatisticsPackageType = TypeVar("StatisticsPackageType", bound=Hashable)
 
 
-class DependencyData(Protocol[CovariantRangeType, CovariantPinnedRequirementType]):
+class DependencyMetadata(Protocol[CovariantRangeType, CovariantPinnedRequirementType]):
     """Prepared dependency ranges and original admission declarations."""
 
     @property
@@ -73,7 +97,7 @@ class DependencyData(Protocol[CovariantRangeType, CovariantPinnedRequirementType
         ...
 
 
-class PreferenceCatalogue(Protocol[CandidateType, RangeType, PinnedRequirementType]):
+class AdmissionCatalogue(Protocol[CandidateType, RangeType, PinnedRequirementType]):
     """Use stable candidate lists and append-only, immutable dependency facts.
 
     Each candidate's identity and existing dependency facts stay fixed.
@@ -81,27 +105,11 @@ class PreferenceCatalogue(Protocol[CandidateType, RangeType, PinnedRequirementTy
     Record a listing failure before returning its query.
     """
 
-    def candidate_package(self, candidate: CandidateType) -> str:
-        """Return the identifier decided by the resolver."""
-        ...
-
-    def candidate_base(self, candidate: CandidateType) -> str:
-        """Return the identifier without an extras proxy."""
-        ...
-
-    def candidate_label(self, candidate: CandidateType) -> str:
-        """Return the original version text for diagnostic messages."""
-        ...
-
-    def candidate_withdrawn(self, candidate: CandidateType) -> bool:
-        """Return whether preparation requires exact-pin permission."""
-        ...
-
     @property
     def facts(
         self,
     ) -> Mapping[
-        CandidateType, DependencyData[RangeType, PinnedRequirementType] | None
+        CandidateType, DependencyMetadata[RangeType, PinnedRequirementType] | None
     ]:
         """Prepared candidate facts; None records rejected metadata."""
         ...
@@ -132,7 +140,7 @@ class PreferenceCatalogue(Protocol[CandidateType, RangeType, PinnedRequirementTy
         ...
 
     def pin_allows(self, pin: PinnedRequirementType, candidate: CandidateType) -> bool:
-        """Check whether an original pin permits this withdrawn candidate."""
+        """Check whether an original pin permits this yanked candidate."""
         ...
 
     def pin_project(self, pin: PinnedRequirementType) -> str:
@@ -161,7 +169,7 @@ class UnavailableMetadataError(Exception):
     """Unread metadata cannot establish the failure of a preferred choice."""
 
 
-class PreferenceScope(Generic[CandidateType]):
+class AdmissionScope(Generic[CandidateType]):
     """Keep selected ancestors fixed and selected non-yanked packages non-yanked."""
 
     __slots__ = ("_fixed", "_live", "_target")
@@ -200,7 +208,7 @@ class PreferenceScope(Generic[CandidateType]):
     @_override
     def __eq__(self, other: object) -> bool:
         """Compare each restriction without inspecting candidate metadata."""
-        if not isinstance(other, PreferenceScope):
+        if not isinstance(other, AdmissionScope):
             return NotImplemented
 
         return (self.fixed, self.live, self.target) == (
@@ -210,7 +218,7 @@ class PreferenceScope(Generic[CandidateType]):
         )
 
 
-class PreparationStatus(Enum):
+class AdmissionStatus(Enum):
     """Whether non-yanked alternatives allow preparing a yanked candidate."""
 
     ALLOWED = auto()
@@ -218,16 +226,12 @@ class PreparationStatus(Enum):
     INCOMPLETE = auto()
 
 
-class IncompletePreferenceError(ResolutionError):
+class IncompleteAdmissionError(ResolutionError):
     """An interrupted or unknown query cannot prove that live choices fail."""
 
 
-@dataclass(frozen=True, slots=True)
-class _Context(Generic[CandidateType]):
-    """A selected assignment whose known metadata may already establish failure."""
-
-    scope: PreferenceScope[CandidateType]
-    selected: frozenset[CandidateType]
+# Cache proofs by scope and the exact selected candidate identities.
+_Context = tuple[AdmissionScope[CandidateType], frozenset[CandidateType]]
 
 
 class _SuspendSearchError(Exception):
@@ -237,20 +241,20 @@ class _SuspendSearchError(Exception):
 class _ProofRequestError(
     _SuspendSearchError, Generic[CandidateType, RangeType, PinnedRequirementType]
 ):
-    """Return control to the preference search that requested this proof."""
+    """Return control to the admission search that requested this proof."""
 
     def __init__(
         self,
-        search: PreferenceSearch[CandidateType, RangeType, PinnedRequirementType],
-        proof: PreferenceScope[CandidateType] | _Context[CandidateType],
+        search: YankAdmissionSearch[CandidateType, RangeType, PinnedRequirementType],
+        proof: AdmissionScope[CandidateType] | _Context[CandidateType],
     ) -> None:
-        super().__init__("a preference proof is required")
+        super().__init__("a admission proof is required")
         self.search = search
         self.proof = proof
 
-    def resume(self, stack: list[PreferenceScope[CandidateType]]) -> None:
+    def resume(self, stack: list[AdmissionScope[CandidateType]]) -> None:
         """Schedule a live scope or check the requesting assignment's context."""
-        if isinstance(self.proof, PreferenceScope):
+        if isinstance(self.proof, AdmissionScope):
             stack.append(self.proof)
         else:
             self.search.check_context(self.proof)
@@ -258,13 +262,15 @@ class _ProofRequestError(
 
 def _requested_by(
     error: _SuspendSearchError,
-    search: PreferenceSearch[CandidateType, RangeType, PinnedRequirementType],
+    search: YankAdmissionSearch[CandidateType, RangeType, PinnedRequirementType],
 ) -> TypeGuard[_ProofRequestError[CandidateType, RangeType, PinnedRequirementType]]:
     """Narrow the proof to the candidate type of the search that requested it."""
     return isinstance(error, _ProofRequestError) and error.search is search
 
 
-class PreferenceSearch(ABC, Generic[CandidateType, RangeType, PinnedRequirementType]):
+class YankAdmissionSearch(
+    ABC, Generic[CandidateType, RangeType, PinnedRequirementType]
+):
     """Check non-yanked alternatives while keeping earlier choices fixed."""
 
     def __init__(
@@ -287,8 +293,8 @@ class PreferenceSearch(ABC, Generic[CandidateType, RangeType, PinnedRequirementT
         self.exact_dependencies = exact_dependencies
         self.stats: ResolverStats[Hashable] = ResolverStats()
 
-        self.outcomes: dict[PreferenceScope[CandidateType], PreparationStatus] = {}
-        self.incomplete_facts: dict[PreferenceScope[CandidateType], int] = {}
+        self.outcomes: dict[AdmissionScope[CandidateType], AdmissionStatus] = {}
+        self.incomplete_facts: dict[AdmissionScope[CandidateType], int] = {}
         self.refuted: set[_Context[CandidateType]] = set()
         self.possible: dict[_Context[CandidateType], int] = {}
 
@@ -296,20 +302,20 @@ class PreferenceSearch(ABC, Generic[CandidateType, RangeType, PinnedRequirementT
         """Charge work from any resolver query against the cumulative limit."""
         self.remaining -= steps
         if self.remaining < 0:
-            message = "live preference analysis is incomplete: search limit reached"
+            message = "live admission analysis is incomplete: search limit reached"
             raise ResolutionLimitError(message)
 
     def require_remaining_rounds(self) -> None:
         """Stop before querying the catalogue if the search has used its last round."""
         if self.remaining <= 0:
-            message = "live preference analysis is incomplete: search limit reached"
+            message = "live admission analysis is incomplete: search limit reached"
             raise ResolutionLimitError(message)
 
     @property
     @abstractmethod
     def catalogue(
         self,
-    ) -> PreferenceCatalogue[CandidateType, RangeType, PinnedRequirementType]:
+    ) -> AdmissionCatalogue[CandidateType, RangeType, PinnedRequirementType]:
         """Return the candidate catalogue used throughout the search."""
         ...
 
@@ -328,14 +334,10 @@ class PreferenceSearch(ABC, Generic[CandidateType, RangeType, PinnedRequirementT
         self, candidate: CandidateType, selected: Mapping[str, CandidateType]
     ) -> frozenset[CandidateType]:
         """Find ancestors reachable from roots without the candidate's metadata."""
-        base = self.catalogue.candidate_base(candidate)
+        base = candidate.base
         parents = self._grounded_parents(selected, excluded_base=base)
-        pending = [
-            name
-            for name, value in selected.items()
-            if self.catalogue.candidate_base(value) == base
-        ]
-        pending.extend((base, self.catalogue.candidate_package(candidate)))
+        pending = [name for name, value in selected.items() if value.base == base]
+        pending.extend((base, candidate.package))
 
         ancestors: set[str] = set()
         while pending:
@@ -363,7 +365,7 @@ class PreferenceSearch(ABC, Generic[CandidateType, RangeType, PinnedRequirementT
                 parent = selected[name]
             except KeyError:
                 continue
-            base = self.catalogue.candidate_base(parent)
+            base = parent.base
             if base == excluded_base:
                 continue
 
@@ -372,7 +374,7 @@ class PreferenceSearch(ABC, Generic[CandidateType, RangeType, PinnedRequirementT
                 continue
 
             # A later reachable parent can supply the pin this package needs.
-            if self.catalogue.candidate_withdrawn(parent) and not any(
+            if parent.yanked and not any(
                 self.catalogue.pin_allows(pin, parent) for pin in pins.get(base, ())
             ):
                 waiting.setdefault(base, []).append(name)
@@ -396,16 +398,16 @@ class PreferenceSearch(ABC, Generic[CandidateType, RangeType, PinnedRequirementT
     ) -> RangeType:
         """Intersect target requirements from inputs and reachable selected parents."""
         required = {
-            self.catalogue.candidate_base(candidate),
-            self.catalogue.candidate_package(candidate),
+            candidate.base,
+            candidate.package,
         }
         allowed = self.catalogue.full_range()
         declarations = [self.roots]
         for parent in parents:
             data = self.catalogue.facts.get(parent)
             if data is None:
-                name = self.catalogue.candidate_package(parent)
-                version = self.catalogue.candidate_label(parent)
+                name = parent.package
+                version = parent.label
                 message = (
                     f"missing dependency metadata for fixed parent {name}=={version}"
                 )
@@ -414,9 +416,7 @@ class PreferenceSearch(ABC, Generic[CandidateType, RangeType, PinnedRequirementT
             declarations.append(data.dependencies)
         for dependencies in declarations:
             for package, version_range in dependencies.items():
-                if self.catalogue.base_name(package) == self.catalogue.candidate_base(
-                    candidate
-                ):
+                if self.catalogue.base_name(package) == candidate.base:
                     required.add(package)
                     allowed = self.catalogue.intersect_ranges(allowed, version_range)
         for package in required:
@@ -440,8 +440,7 @@ class PreferenceSearch(ABC, Generic[CandidateType, RangeType, PinnedRequirementT
 
                 # An extra constrains only its own base artifact.
                 if (
-                    self.catalogue.candidate_package(child)
-                    != self.catalogue.candidate_base(child)
+                    child.package != child.base
                     and self.catalogue.base_candidate(child) == candidate
                 ):
                     return True
@@ -451,45 +450,40 @@ class PreferenceSearch(ABC, Generic[CandidateType, RangeType, PinnedRequirementT
         self,
         candidate: CandidateType,
         selected: Mapping[str, CandidateType],
-        scope: PreferenceScope[CandidateType],
-    ) -> PreparationStatus:
+        scope: AdmissionScope[CandidateType],
+    ) -> AdmissionStatus:
         """Request non-yanked alternatives before preparing yanked metadata."""
-        if not self.catalogue.candidate_withdrawn(candidate):
-            return PreparationStatus.ALLOWED
+        if not candidate.yanked:
+            return AdmissionStatus.ALLOWED
 
         parents = self.parents(candidate, selected)
         allowed = self.fixed_range(candidate, parents)
         if not self.catalogue.range_contains(candidate, allowed):
-            return PreparationStatus.IMPOSSIBLE
+            return AdmissionStatus.IMPOSSIBLE
 
-        base = self.catalogue.candidate_base(candidate)
+        base = candidate.base
         exact_parent = self._has_exact_parent(candidate, parents)
         # A fixed exact edge needs the scoped proof, without an unrelated listing.
         if not exact_parent and not any(
-            not self.catalogue.candidate_withdrawn(choice)
-            for choice in self.catalogue.ordered(base, allowed)
+            not choice.yanked for choice in self.catalogue.ordered(base, allowed)
         ):
             # A cached file can survive a failed listing of its alternatives.
             return (
-                PreparationStatus.INCOMPLETE
+                AdmissionStatus.INCOMPLETE
                 if base in self.catalogue.missing_listings
-                else PreparationStatus.ALLOWED
+                else AdmissionStatus.ALLOWED
             )
 
         live = (
             scope.live
             | {base}
-            | {
-                self.catalogue.candidate_base(value)
-                for value in selected.values()
-                if not self.catalogue.candidate_withdrawn(value)
-            }
+            | {value.base for value in selected.values() if not value.yanked}
         )
-        query = PreferenceScope(parents, frozenset(live), base)
+        query = AdmissionScope(parents, frozenset(live), base)
 
         # Append-only fact counts identify the revision behind each proof.
         outcome = self.outcomes.get(query)
-        if outcome is PreparationStatus.INCOMPLETE:
+        if outcome is AdmissionStatus.INCOMPLETE:
             if not self.refresh_incomplete or self.incomplete_facts.get(query) == len(
                 self.catalogue.facts
             ):
@@ -498,25 +492,25 @@ class PreferenceSearch(ABC, Generic[CandidateType, RangeType, PinnedRequirementT
             outcome = None
         if outcome is None:
             if not scope.live < query.live:
-                message = "live preference analysis is incomplete: cyclic query"
+                message = "live admission analysis is incomplete: cyclic query"
                 raise ResolutionInvariantError(message)
 
             raise _ProofRequestError(self, query)
 
-        context = _Context(scope, frozenset(selected.values()))
+        context = (scope, frozenset(selected.values()))
         if context in self.refuted:
-            return PreparationStatus.IMPOSSIBLE
+            return AdmissionStatus.IMPOSSIBLE
         if self.possible.get(context) != len(self.catalogue.facts):
             raise _ProofRequestError(self, context)
 
-        return PreparationStatus.ALLOWED
+        return AdmissionStatus.ALLOWED
 
     def run(
         self,
-        callback: Callable[[PreferenceScope[CandidateType]], dict[str, CandidateType]],
+        callback: Callable[[AdmissionScope[CandidateType]], dict[str, CandidateType]],
     ) -> dict[str, CandidateType]:
         """Retry scopes after failed proofs and return a complete solution."""
-        stack = [PreferenceScope[CandidateType]()]
+        stack = [AdmissionScope[CandidateType]()]
         while True:
             self.require_remaining_rounds()
 
@@ -539,30 +533,29 @@ class PreferenceSearch(ABC, Generic[CandidateType, RangeType, PinnedRequirementT
                 stack.pop()
             else:
                 if scope.target and not any(
-                    self.catalogue.candidate_base(value) == scope.target
-                    for value in selected.values()
+                    value.base == scope.target for value in selected.values()
                 ):
                     message = (
-                        "live preference analysis is incomplete: target disappeared"
+                        "live admission analysis is incomplete: target disappeared"
                     )
                     raise ResolutionInvariantError(message)
 
                 return selected
 
     def record_failure(
-        self, scope: PreferenceScope[CandidateType], error: ResolutionError
+        self, scope: AdmissionScope[CandidateType], error: ResolutionError
     ) -> None:
         """Retain a failed scope and the metadata revision supporting its result."""
-        incomplete = isinstance(error, IncompletePreferenceError)
+        incomplete = isinstance(error, IncompleteAdmissionError)
         self.outcomes[scope] = (
-            PreparationStatus.INCOMPLETE if incomplete else PreparationStatus.IMPOSSIBLE
+            AdmissionStatus.INCOMPLETE if incomplete else AdmissionStatus.IMPOSSIBLE
         )
         if incomplete:
             self.incomplete_facts[scope] = len(self.catalogue.facts)
 
     def _selected_data(
         self, package: str, selected: Mapping[str, CandidateType]
-    ) -> tuple[CandidateType, DependencyData[RangeType, PinnedRequirementType]]:
+    ) -> tuple[CandidateType, DependencyMetadata[RangeType, PinnedRequirementType]]:
         """Return the chosen candidate and the dependency facts supporting its proof."""
         if package not in selected:
             message = (
@@ -597,10 +590,10 @@ class PreferenceSearch(ABC, Generic[CandidateType, RangeType, PinnedRequirementT
         while pending:
             package = pending.popleft()
             candidate, data = self._selected_data(package, selected)
-            base = self.catalogue.candidate_base(candidate)
+            base = candidate.base
 
             # An unadmitted yanked parent cannot supply pins to its children.
-            if self.catalogue.candidate_withdrawn(candidate):
+            if candidate.yanked:
                 source = next(
                     (
                         text
@@ -623,8 +616,8 @@ class PreferenceSearch(ABC, Generic[CandidateType, RangeType, PinnedRequirementT
 
             for requirement in data.pins:
                 base = self.catalogue.pin_project(requirement)
-                name = self.catalogue.candidate_package(candidate)
-                label = self.catalogue.candidate_label(candidate)
+                name = candidate.package
+                label = candidate.label
                 text = f"{name}=={label} requires {requirement}"
                 declarations.setdefault(base, []).append((requirement, text))
                 pending.extend(sorted(waiting.pop(base, ())))
@@ -660,10 +653,8 @@ class PreferenceSearch(ABC, Generic[CandidateType, RangeType, PinnedRequirementT
             raise
         except ResolutionError as exc:
             if exc.incompatibility is None:
-                message = (
-                    "live preference analysis is incomplete: context check stopped"
-                )
-                raise IncompletePreferenceError(message) from exc
+                message = "live admission analysis is incomplete: context check stopped"
+                raise IncompleteAdmissionError(message) from exc
 
             refuted = True
         finally:
@@ -677,7 +668,6 @@ class PreferenceSearch(ABC, Generic[CandidateType, RangeType, PinnedRequirementT
 
 
 def encode_dependencies(
-    catalogue: PreferenceCatalogue[CandidateType, RangeType, PinnedRequirementType],
     candidate: CandidateType,
     dependencies: Mapping[str, RangeType],
     exact_dependencies: Callable[[CandidateType], Sequence[CandidateType]] | None,
@@ -688,7 +678,7 @@ def encode_dependencies(
     exact: dict[str, Range[int]] = {}
     if exact_dependencies is not None:
         for child in exact_dependencies(candidate):
-            package = catalogue.candidate_package(child)
+            package = child.package
             if package not in dependencies:
                 message = f"Exact candidate {child!r} has no prepared dependency edge"
                 raise ResolutionInvariantError(message)
@@ -710,7 +700,7 @@ class _KnownFacts(
 
     def __init__(
         self,
-        catalogue: PreferenceCatalogue[CandidateType, RangeType, PinnedRequirementType],
+        catalogue: AdmissionCatalogue[CandidateType, RangeType, PinnedRequirementType],
         constraints: Mapping[str, RangeType],
         context: _Context[CandidateType],
         *,
@@ -721,15 +711,10 @@ class _KnownFacts(
         self.constraints = constraints
         self.exact_dependencies = exact_dependencies
 
-        self.fixed = {
-            self.catalogue.candidate_package(value): value
-            for value in context.scope.fixed
-        }
-        self.fixed.update(
-            (self.catalogue.candidate_package(value), value)
-            for value in context.selected
-        )
-        self.live = context.scope.live
+        scope, selected = context
+        self.fixed = {value.package: value for value in scope.fixed}
+        self.fixed.update((value.package, value) for value in selected)
+        self.live = scope.live
 
         # Unread metadata stays unconstrained throughout this proof snapshot.
         self.facts = dict(catalogue.facts)
@@ -760,13 +745,10 @@ class _KnownFacts(
 
     def eligible(self, candidate: CandidateType) -> bool:
         """Keep frozen choices, live restrictions and known metadata rejections."""
-        package = self.catalogue.candidate_package(candidate)
+        package = candidate.package
         return (
             self.fixed.get(package, candidate) == candidate
-            and not (
-                self.catalogue.candidate_withdrawn(candidate)
-                and self.catalogue.candidate_base(candidate) in self.live
-            )
+            and not (candidate.yanked and candidate.base in self.live)
             and (candidate not in self.facts or self.facts[candidate] is not None)
         )
 
@@ -774,7 +756,7 @@ class _KnownFacts(
         self, candidate: CandidateType, allowed: RangeType
     ) -> Range[int]:
         """Encode one known identity while retaining frozen proof restrictions."""
-        package = self.catalogue.candidate_package(candidate)
+        package = candidate.package
         allowed = self.catalogue.intersect_ranges(
             allowed, self.constraints.get(package, self.catalogue.full_range())
         )
@@ -791,7 +773,7 @@ class _KnownFacts(
             (
                 token
                 for token, candidate in self.items.items()
-                if self.catalogue.candidate_package(candidate) == package
+                if candidate.package == package
                 and allowed == CandidateTokenRange.singleton(token)
             ),
             None,
@@ -851,7 +833,6 @@ class _KnownFacts(
             {}
             if data is None
             else encode_dependencies(
-                self.catalogue,
                 candidate,
                 data.dependencies,
                 self.exact_dependencies,

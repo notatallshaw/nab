@@ -5,20 +5,24 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, ClassVar, Final, Generic, TypeVar
 
+from packaging.ranges import VersionRange
+from packaging.utils import canonicalize_name
+
+from ._compat import override
 from .records import HashableRecord, Record
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from packaging.ranges import VersionRange
     from packaging.requirements import Requirement
     from packaging.version import Version
 
+    from .admission import DependencyMetadata
+
 __all__ = [
-    "PreparedVersionCatalogue",
     "VersionCandidate",
-    "VersionCandidateData",
-    "VersionCatalogue",
+    "VersionCandidateCatalogue",
+    "VersionCandidateMetadata",
     "is_pin",
 ]
 
@@ -26,29 +30,40 @@ __all__ = [
 class VersionCandidate(HashableRecord):
     """A package choice identified by its name, version label and yanked status.
 
-    Subclasses retain the ``(package, version, *, withdrawn)`` constructor.
+    Subclasses retain the ``(package, version, *, yanked)`` constructor.
     """
 
     __record_fields__: ClassVar[tuple[str, ...] | None]
-    __slots__ = __record_fields__ = ("package", "version", "withdrawn", "label")
+    __slots__ = __record_fields__ = ("package", "version", "yanked", "label")
     __record_init_fields__: ClassVar[tuple[str, ...] | None] = (
         "package",
         "version",
-        "withdrawn",
+        "yanked",
     )
-    __match_args__ = ("package", "version", "withdrawn")
+    __match_args__ = ("package", "version", "yanked")
 
     package: Final[str]
     version: Final[Version]
-    withdrawn: Final[bool]
+    yanked: Final[bool]
     label: Final[str]
 
-    def __init__(self, package: str, version: Version, *, withdrawn: bool) -> None:
+    def __init__(self, package: str, version: Version, *, yanked: bool) -> None:
         """Retain the text distinguishing numerically equal artifact versions."""
         self.package = package
         self.version = version
-        self.withdrawn = withdrawn
+        self.yanked = yanked
         self.label = str(version)
+
+    @override
+    def _comparison_values(self) -> tuple[object, ...]:
+        """Use the round-trippable release label for the default identity."""
+        if (
+            self.__record_compare_fields__ is None
+            and self.__record_fields__ is VersionCandidate.__record_fields__
+        ):
+            return self.package, self.label, self.yanked
+
+        return super()._comparison_values()
 
     @property
     def base(self) -> str:
@@ -56,7 +71,7 @@ class VersionCandidate(HashableRecord):
         return self.package
 
 
-class VersionCandidateData(Record):
+class VersionCandidateMetadata(Record):
     """Prepared dependency ranges and their original exact-pin declarations."""
 
     __slots__ = __match_args__ = ("dependencies", "pins")
@@ -84,35 +99,26 @@ def is_pin(requirement: Requirement) -> bool:
 CandidateType = TypeVar("CandidateType", bound=VersionCandidate)
 
 
-class VersionCatalogue(ABC, Generic[CandidateType]):
-    """Apply PEP 440 ranges and original pin syntax to prepared candidate identities."""
+CandidateDataType = TypeVar(
+    "CandidateDataType", bound="DependencyMetadata[VersionRange, Requirement]"
+)
+
+
+class VersionCandidateCatalogue(ABC, Generic[CandidateType, CandidateDataType]):
+    """Keep candidate metadata and apply PEP 440 selection rules for one search."""
+
+    def __init__(self, *, unavailable_reason: str) -> None:
+        """Start one empty snapshot and its unavailable-read explanation."""
+        self.candidates: dict[str, tuple[CandidateType, ...]] = {}
+        self.facts: dict[CandidateType, CandidateDataType | None] = {}
+        self.unavailable: set[CandidateType] = set()
+        self.missing_listings: set[str] = set()
+        self.unavailable_reason = unavailable_reason
 
     @staticmethod
-    def candidate_package(candidate: CandidateType) -> str:
-        """Return the resolver package identifier."""
-        return candidate.package
-
-    @staticmethod
-    def candidate_base(candidate: CandidateType) -> str:
-        """Return the project without an extras proxy."""
-        return candidate.base
-
-    @staticmethod
-    def candidate_label(candidate: CandidateType) -> str:
-        """Return the original version text."""
-        return candidate.label
-
-    @staticmethod
-    def candidate_withdrawn(candidate: CandidateType) -> bool:
-        """Return whether metadata requires withdrawal permission."""
-        return candidate.withdrawn
-
-    range_type: ClassVar[type[VersionRange]]
-
-    @classmethod
-    def full_range(cls) -> VersionRange:
+    def full_range() -> VersionRange:
         """Return a range that allows every version."""
-        return cls.range_type.full()
+        return VersionRange.full()
 
     @staticmethod
     def intersect_ranges(left: VersionRange, right: VersionRange) -> VersionRange:
@@ -132,10 +138,9 @@ class VersionCatalogue(ABC, Generic[CandidateType]):
         )
 
     @staticmethod
-    @abstractmethod
     def pin_project(pin: Requirement) -> str:
         """Return the normalized project name from the original requirement."""
-        ...
+        return canonicalize_name(pin.name)
 
     @staticmethod
     @abstractmethod
@@ -145,10 +150,12 @@ class VersionCatalogue(ABC, Generic[CandidateType]):
 
     @staticmethod
     def base_candidate(candidate: CandidateType) -> CandidateType:
-        """Construct the same candidate type for its base project."""
-        return type(candidate)(
-            candidate.base, candidate.version, withdrawn=candidate.withdrawn
-        )
+        """Return the candidate for the same artifact without extras."""
+        base = candidate.base
+        if base == candidate.package:
+            return candidate
+
+        return type(candidate)(base, candidate.version, yanked=candidate.yanked)
 
     def candidate_prereleases(self, package: str) -> bool | None:
         """Return the prerelease setting, or None for automatic selection."""
@@ -171,9 +178,9 @@ class VersionCatalogue(ABC, Generic[CandidateType]):
         """Apply prerelease rules to each group, trying non-yanked files first."""
         result: list[CandidateType] = []
         prereleases = self.candidate_prereleases(package)
-        for withdrawn in (False, True):
+        for yanked in (False, True):
             remaining = [
-                candidate for candidate in choices if candidate.withdrawn == withdrawn
+                candidate for candidate in choices if candidate.yanked == yanked
             ]
             while remaining:
                 accepted = list(
@@ -193,23 +200,6 @@ class VersionCatalogue(ABC, Generic[CandidateType]):
                     candidate for candidate in remaining if candidate not in exhausted
                 ]
         return result
-
-
-CandidateDataType = TypeVar("CandidateDataType", bound=VersionCandidateData)
-
-
-class PreparedVersionCatalogue(
-    VersionCatalogue[CandidateType], ABC, Generic[CandidateType, CandidateDataType]
-):
-    """Retain candidate lists and append-only metadata facts for one resolution."""
-
-    def __init__(self, *, unavailable_reason: str) -> None:
-        """Start one empty snapshot and its unavailable-read explanation."""
-        self.candidates: dict[str, tuple[CandidateType, ...]] = {}
-        self.facts: dict[CandidateType, CandidateDataType | None] = {}
-        self.unavailable: set[CandidateType] = set()
-        self.missing_listings: set[str] = set()
-        self.unavailable_reason = unavailable_reason
 
     def choices(self, package: str) -> tuple[CandidateType, ...]:
         """Read the list once per package and reuse it throughout this resolution."""

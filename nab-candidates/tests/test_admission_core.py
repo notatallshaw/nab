@@ -10,22 +10,21 @@ from typing import TypeVar
 import pytest
 
 from nab_candidates._compat import override
-from nab_candidates.preference import (
-    IncompletePreferenceError,
-    PreferenceScope,
-    PreferenceSearch,
-    PreparationStatus,
-    _Context,
+from nab_candidates.admission import (
+    AdmissionScope,
+    AdmissionStatus,
+    IncompleteAdmissionError,
+    YankAdmissionSearch,
     _KnownFacts,
 )
-from nab_candidates.provider import (
-    CataloguePreference,
-    MetadataProxy,
-    Package,
-    PermissionProxy,
-    PreferenceProvider,
+from nab_candidates.file_search import (
+    CatalogueAdmission,
+    FileMetadataKey,
+    FileSearchKey,
+    FileSearchProvider,
+    YankAdmissionKey,
 )
-from nab_candidates.resolution import PreparedResolution
+from nab_candidates.resolution import CandidateResolution
 from nab_resolver.errors import (
     ResolutionError,
     ResolutionInvariantError,
@@ -40,7 +39,7 @@ from .catalogue_fixtures import Catalogue, Choice, Data, Pin
 PackageType = TypeVar("PackageType", bound=Hashable)
 
 
-class Search(PreferenceSearch[Choice, Range[int], Pin]):
+class Search(YankAdmissionSearch[Choice, Range[int], Pin]):
     """Keep the shared proof scheduler's actual solver-work count."""
 
     def __init__(
@@ -77,12 +76,12 @@ def test_proxy_projects_original_dependency_choices_and_skips_permission_facts()
     child = Choice("child", 2)
     catalogue = Catalogue((parent, child))
     catalogue.facts[parent] = Data({"child": Range.singleton(2)})
-    proxy = PreferenceProvider.from_catalogue(catalogue, {}, (), {})
+    proxy = FileSearchProvider.from_catalogue(catalogue, {}, (), {})
     parent_token = proxy.identify(parent)
     child_token = proxy.identify(child)
-    dependency = Incompatibility[Package, int](
+    dependency = Incompatibility[FileSearchKey, int](
         [
-            Term(MetadataProxy(parent_token), Range.singleton(0), positive=True),
+            Term(FileMetadataKey(parent_token), Range.singleton(0), positive=True),
             Term("child", Range.singleton(child_token), positive=False),
         ],
         cause=IncompatibilityCause.DEPENDENCY,
@@ -97,11 +96,11 @@ def test_proxy_projects_original_dependency_choices_and_skips_permission_facts()
     assert projected[0].terms[1].constraint == Range.singleton(2)
     assert not projected[0].terms[1].is_positive()
 
-    permission = Incompatibility[Package, int](
-        [Term(PermissionProxy(parent_token), Range.full(), positive=True)],
+    permission = Incompatibility[FileSearchKey, int](
+        [Term(YankAdmissionKey(parent_token), Range.full(), positive=True)],
         cause=IncompatibilityCause.DEPENDENCY,
     )
-    absent = Incompatibility[Package, int](
+    absent = Incompatibility[FileSearchKey, int](
         [Term("child", Range.full(), positive=True)],
         cause=IncompatibilityCause.NO_VERSIONS,
     )
@@ -134,7 +133,7 @@ def test_proxy_projects_original_dependency_choices_and_skips_permission_facts()
 
 
 def test_proxy_failure_preserves_empty_original_root_constraints() -> None:
-    proxy = PreferenceProvider.from_catalogue(
+    proxy = FileSearchProvider.from_catalogue(
         Catalogue(()), {"child": Range.singleton(2)}, (), {"child": Range.singleton(1)}
     )
     with pytest.raises(ResolutionError) as caught:
@@ -157,15 +156,15 @@ def test_proxy_failure_preserves_empty_original_root_constraints() -> None:
 
 def test_parameterized_scope_has_immutable_hash_keys() -> None:
     candidate = Choice("dep", 1)
-    scope = PreferenceScope[Choice](frozenset({candidate}), frozenset({"dep"}), "dep")
+    scope = AdmissionScope[Choice](frozenset({candidate}), frozenset({"dep"}), "dep")
     cached = {scope: "proved"}
 
     assert (
-        cached[PreferenceScope(frozenset({candidate}), frozenset({"dep"}), "dep")]
+        cached[AdmissionScope(frozenset({candidate}), frozenset({"dep"}), "dep")]
         == "proved"
     )
-    assert PreferenceScope[Choice]() not in cached
-    assert scope != PreferenceScope(frozenset({candidate}), frozenset({"dep"}), "other")
+    assert AdmissionScope[Choice]() not in cached
+    assert scope != AdmissionScope(frozenset({candidate}), frozenset({"dep"}), "other")
     assert scope != object()
 
     for attribute in ("fixed", "live", "target"):
@@ -178,21 +177,21 @@ def test_nested_search_leaves_proof_requests_with_their_owner(
     *, live_solution: bool
 ) -> None:
     live = Choice("dep", 1)
-    withdrawn = Choice("dep", 1, withdrawn=True)
-    catalogue = Catalogue((live, withdrawn))
-    catalogue.facts[withdrawn] = Data({})
+    yanked = Choice("dep", 1, yanked=True)
+    catalogue = Catalogue((live, yanked))
+    catalogue.facts[yanked] = Data({})
     outer = Search(catalogue)
     inner = Search(Catalogue(()))
-    selected = {"dep": withdrawn}
+    selected = {"dep": yanked}
 
-    def attempt(scope: PreferenceScope[Choice]) -> dict[str, Choice]:
-        def inside(inner_scope: PreferenceScope[Choice]) -> dict[str, Choice]:
-            assert inner_scope == PreferenceScope()
+    def attempt(scope: AdmissionScope[Choice]) -> dict[str, Choice]:
+        def inside(inner_scope: AdmissionScope[Choice]) -> dict[str, Choice]:
+            assert inner_scope == AdmissionScope()
             if scope.target:
                 if live_solution:
                     return {"dep": live}
                 raise ResolutionError("no live solution")
-            assert outer.check(withdrawn, selected, scope) is PreparationStatus.ALLOWED
+            assert outer.check(yanked, selected, scope) is AdmissionStatus.ALLOWED
             return selected
 
         return inner.run(inside)
@@ -202,38 +201,38 @@ def test_nested_search_leaves_proof_requests_with_their_owner(
 
 def test_actual_known_fact_solve_rejects_the_conflicting_assignment() -> None:
     live = Choice("dep", 1)
-    withdrawn = Choice("dep", 1, withdrawn=True)
-    catalogue = Catalogue((live, withdrawn))
-    catalogue.facts[withdrawn] = Data({"missing": Range.singleton(1)})
+    yanked = Choice("dep", 1, yanked=True)
+    catalogue = Catalogue((live, yanked))
+    catalogue.facts[yanked] = Data({"missing": Range.singleton(1)})
     search = Search(catalogue)
-    selected = {"dep": withdrawn}
+    selected = {"dep": yanked}
     statuses = []
 
-    def attempt(scope: PreferenceScope[Choice]) -> dict[str, Choice]:
+    def attempt(scope: AdmissionScope[Choice]) -> dict[str, Choice]:
         if scope.target:
             raise ResolutionError("the live metadata rejected its candidate")
-        statuses.append(search.check(withdrawn, selected, scope))
+        statuses.append(search.check(yanked, selected, scope))
         return selected
 
     assert search.run(attempt) == selected
-    assert statuses == [PreparationStatus.IMPOSSIBLE]
+    assert statuses == [AdmissionStatus.IMPOSSIBLE]
     assert search.rounds > 0
 
 
 def test_known_facts_preserve_restrictions_rejections_and_extra_identity() -> None:
     one = Choice("dep", 1)
     two = Choice("dep", 2)
-    withdrawn = Choice("dep", 1, withdrawn=True)
-    catalogue = Catalogue((one, two, withdrawn))
+    yanked = Choice("dep", 1, yanked=True)
+    catalogue = Catalogue((one, two, yanked))
     catalogue.facts[two] = None
-    context = _Context(PreferenceScope(live=frozenset({"dep"})), frozenset())
+    context = (AdmissionScope(live=frozenset({"dep"})), frozenset())
     facts = _KnownFacts(catalogue, {"dep": Range.singleton(1)}, context)
 
     allowed = facts.encode("dep", Range[int].full())
     assert facts.choose_version("dep", allowed) == facts.identify(one)
     assert facts.has_satisfying_version("dep", allowed)
     assert not facts.has_satisfying_version("dep", Range[int].empty())
-    assert facts.identify(withdrawn) not in allowed
+    assert facts.identify(yanked) not in allowed
     assert facts.prioritize("dep", allowed, {}) == len(catalogue.items)
 
     extra = Choice("dep[feature]", 1)
@@ -246,35 +245,35 @@ def test_known_facts_preserve_restrictions_rejections_and_extra_identity() -> No
 
 def test_known_rejected_metadata_refutes_the_assignment() -> None:
     live = Choice("dep", 1)
-    withdrawn = Choice("dep", 1, withdrawn=True)
-    catalogue = Catalogue((live, withdrawn))
-    catalogue.facts[withdrawn] = None
+    yanked = Choice("dep", 1, yanked=True)
+    catalogue = Catalogue((live, yanked))
+    catalogue.facts[yanked] = None
     search = Search(catalogue)
-    selected = {"dep": withdrawn}
+    selected = {"dep": yanked}
     statuses = []
 
-    def attempt(scope: PreferenceScope[Choice]) -> dict[str, Choice]:
+    def attempt(scope: AdmissionScope[Choice]) -> dict[str, Choice]:
         if scope.target:
             raise ResolutionError("the live metadata rejected its candidate")
-        statuses.append(search.check(withdrawn, selected, scope))
+        statuses.append(search.check(yanked, selected, scope))
         return selected
 
     assert search.run(attempt) == selected
-    assert statuses == [PreparationStatus.IMPOSSIBLE]
+    assert statuses == [AdmissionStatus.IMPOSSIBLE]
 
 
 @pytest.mark.parametrize("live_only", [False, True])
 def test_known_fact_encoding_preserves_sparse_ids(live_only: bool) -> None:
     one, two, three = (Choice("dep", version) for version in (1, 2, 3))
-    withdrawn = Choice("dep", 1, withdrawn=True)
-    catalogue = Catalogue((one, two, three, withdrawn))
+    yanked = Choice("dep", 1, yanked=True)
+    catalogue = Catalogue((one, two, three, yanked))
     catalogue.facts[two] = None
-    context = _Context(
-        PreferenceScope(live=frozenset({"dep"}) if live_only else frozenset()),
+    context = (
+        AdmissionScope(live=frozenset({"dep"}) if live_only else frozenset()),
         frozenset(),
     )
     facts = _KnownFacts(catalogue, {}, context)
-    candidates = (one, two, three, withdrawn)
+    candidates = (one, two, three, yanked)
     assert [facts.identify(candidate) for candidate in candidates] == [1, 2, 3, 4]
 
     encoded = facts.encode("dep", Range[int].full())
@@ -288,7 +287,7 @@ def test_known_fact_encoding_preserves_sparse_ids(live_only: bool) -> None:
 
 def test_context_limit_preserves_the_unproven_context() -> None:
     search = Search(Catalogue((Choice("dep", 1),)), max_steps=0)
-    context = _Context(PreferenceScope(), frozenset())
+    context = (AdmissionScope(), frozenset())
 
     with pytest.raises(ResolutionLimitError, match="exceeded 0 iterations"):
         search.check_context(context)
@@ -300,13 +299,13 @@ def test_proofless_context_error_remains_incomplete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     search = Search(Catalogue(()))
-    context = _Context(PreferenceScope(), frozenset())
+    context = (AdmissionScope(), frozenset())
 
     def stop(*_args: object, **_kwargs: object) -> None:
         raise ResolutionError("context interrupted")
 
     monkeypatch.setattr(Resolver, "resolve", stop)
-    with pytest.raises(IncompletePreferenceError, match="context check stopped"):
+    with pytest.raises(IncompleteAdmissionError, match="context check stopped"):
         search.check_context(context)
     assert not search.refuted
     assert not search.possible
@@ -315,19 +314,19 @@ def test_proofless_context_error_remains_incomplete(
 @pytest.mark.parametrize("refresh", [False, True])
 def test_metadata_growth_refreshes_only_the_requested_policy(refresh: bool) -> None:
     live = Choice("dep", 1)
-    withdrawn = Choice("dep", 1, withdrawn=True)
-    catalogue = Catalogue((live, withdrawn))
+    yanked = Choice("dep", 1, yanked=True)
+    catalogue = Catalogue((live, yanked))
     search = Search(catalogue, refresh=refresh)
-    query = PreferenceScope[Choice](live=frozenset({"dep"}), target="dep")
-    search.record_failure(query, IncompletePreferenceError("metadata unavailable"))
+    query = AdmissionScope[Choice](live=frozenset({"dep"}), target="dep")
+    search.record_failure(query, IncompleteAdmissionError("metadata unavailable"))
     catalogue.facts[live] = Data({})
     visits = []
 
-    def attempt(scope: PreferenceScope[Choice]) -> dict[str, Choice]:
+    def attempt(scope: AdmissionScope[Choice]) -> dict[str, Choice]:
         visits.append(scope)
         if scope.target:
             return {"dep": live}
-        assert search.check(withdrawn, {}, scope) is PreparationStatus.INCOMPLETE
+        assert search.check(yanked, {}, scope) is AdmissionStatus.INCOMPLETE
         return {}
 
     result = search.run(attempt)
@@ -336,11 +335,11 @@ def test_metadata_growth_refreshes_only_the_requested_policy(refresh: bool) -> N
 
 
 def test_terminal_query_error_preserves_its_budget_and_classification() -> None:
-    catalogue = Catalogue((Choice("dep", 1), Choice("dep", 1, withdrawn=True)))
+    catalogue = Catalogue((Choice("dep", 1), Choice("dep", 1, yanked=True)))
     search = Search(catalogue)
     selected = {"dep": catalogue.items[1]}
 
-    def attempt(scope: PreferenceScope[Choice]) -> dict[str, Choice]:
+    def attempt(scope: AdmissionScope[Choice]) -> dict[str, Choice]:
         if scope.target:
             raise ResolutionLimitError("owned query budget exhausted")
         search.check(selected["dep"], selected, scope)
@@ -355,8 +354,8 @@ def test_terminal_query_error_preserves_its_budget_and_classification() -> None:
 def test_an_extra_keeps_its_exact_base_identity_in_a_known_fact_proof(
     base_version: int,
 ) -> None:
-    base = Choice("dep", base_version, withdrawn=True)
-    extra = Choice("dep[feature]", 1, withdrawn=True)
+    base = Choice("dep", base_version, yanked=True)
+    extra = Choice("dep[feature]", 1, yanked=True)
     live = Choice("dep", 1)
     catalogue = Catalogue((base, extra, live))
     catalogue.facts[extra] = Data({})
@@ -365,7 +364,7 @@ def test_an_extra_keeps_its_exact_base_identity_in_a_known_fact_proof(
     selected = {"dep[feature]": extra, "dep": base}
     statuses = []
 
-    def attempt(scope: PreferenceScope[Choice]) -> dict[str, Choice]:
+    def attempt(scope: AdmissionScope[Choice]) -> dict[str, Choice]:
         if scope.target:
             raise ResolutionError("live extra metadata was rejected")
         statuses.append(search.check(extra, selected, scope))
@@ -373,7 +372,7 @@ def test_an_extra_keeps_its_exact_base_identity_in_a_known_fact_proof(
 
     assert search.run(attempt) == selected
     expected = (
-        PreparationStatus.ALLOWED if base_version == 1 else PreparationStatus.IMPOSSIBLE
+        AdmissionStatus.ALLOWED if base_version == 1 else AdmissionStatus.IMPOSSIBLE
     )
     assert statuses == [expected]
     assert search.rounds > 0
@@ -381,19 +380,19 @@ def test_an_extra_keeps_its_exact_base_identity_in_a_known_fact_proof(
 
 def test_shared_provider_resolves_a_grounded_transitive_pin() -> None:
     parent = Choice("app", 1)
-    withdrawn = Choice("dep", 1, withdrawn=True)
+    yanked = Choice("dep", 1, yanked=True)
     live = Choice("dep", 2)
-    catalogue = Catalogue((parent, live, withdrawn))
+    catalogue = Catalogue((parent, live, yanked))
     catalogue.metadata[parent] = Data({"dep": Range.singleton(1)}, (Pin("dep", 1),))
-    catalogue.metadata[withdrawn] = Data({"app": Range.singleton(1)})
-    search = CataloguePreference(
+    catalogue.metadata[yanked] = Data({"app": Range.singleton(1)})
+    search = CatalogueAdmission(
         catalogue, {"app": Range.full()}, (Pin("other", 1),), {}
     )
-    provider = PreferenceProvider(search)
+    provider = FileSearchProvider(search)
 
     selected = search.run(provider.run_query)
 
-    assert selected == {"app": parent, "dep": withdrawn}
+    assert selected == {"app": parent, "dep": yanked}
     assert search.explain(selected) == {
         "dep": ("app==1 requires Pin(package='dep', version=1)",)
     }
@@ -402,29 +401,29 @@ def test_shared_provider_resolves_a_grounded_transitive_pin() -> None:
 
 
 def test_shared_provider_does_not_prepare_a_self_authorizing_yank() -> None:
-    withdrawn = Choice("dep", 1, withdrawn=True)
-    catalogue = Catalogue((withdrawn,))
-    catalogue.metadata[withdrawn] = Data({}, (Pin("dep", 1),))
-    search = CataloguePreference(catalogue, {"dep": Range.full()}, (), {})
+    yanked = Choice("dep", 1, yanked=True)
+    catalogue = Catalogue((yanked,))
+    catalogue.metadata[yanked] = Data({}, (Pin("dep", 1),))
+    search = CatalogueAdmission(catalogue, {"dep": Range.full()}, (), {})
 
     with pytest.raises(ResolutionError):
-        search.run(PreferenceProvider(search).run_query)
+        search.run(FileSearchProvider(search).run_query)
 
-    assert withdrawn not in catalogue.facts
+    assert yanked not in catalogue.facts
 
 
 def test_shared_provider_keeps_host_plan_policy_in_scoped_queries() -> None:
     high = Choice("app", 2)
     low = Choice("app", 1)
     catalogue = Catalogue((high, low))
-    search = CataloguePreference(catalogue, {"app": Range.full()}, (), {})
+    search = CatalogueAdmission(catalogue, {"app": Range.full()}, (), {})
     checked = []
 
     def admitted(candidate: Choice, selected: Mapping[str, Choice]) -> bool:
         checked.append((candidate, dict(selected)))
         return candidate == low
 
-    provider = PreferenceProvider(search, metadata_is_admitted=admitted)
+    provider = FileSearchProvider(search, metadata_is_admitted=admitted)
     selected = search.run(provider.run_query)
 
     assert selected == {"app": low}
@@ -434,21 +433,21 @@ def test_shared_provider_keeps_host_plan_policy_in_scoped_queries() -> None:
 
 def test_shared_provider_requires_a_complete_failed_query() -> None:
     catalogue = Catalogue(())
-    search = CataloguePreference(catalogue, {"dep": Range.full()}, (), {})
-    provider = PreferenceProvider(search, query_is_complete=lambda _scope: False)
+    search = CatalogueAdmission(catalogue, {"dep": Range.full()}, (), {})
+    provider = FileSearchProvider(search, query_is_complete=lambda _scope: False)
 
-    with pytest.raises(IncompletePreferenceError):
-        provider.run_query(PreferenceScope())
+    with pytest.raises(IncompleteAdmissionError):
+        provider.run_query(AdmissionScope())
 
 
 def test_shared_provider_keeps_missing_metadata_incomplete() -> None:
     candidate = Choice("dep", 1)
     catalogue = Catalogue((candidate,))
     catalogue.unavailable.add(candidate)
-    search = CataloguePreference(catalogue, {"dep": Range.full()}, (), {})
+    search = CatalogueAdmission(catalogue, {"dep": Range.full()}, (), {})
 
-    with pytest.raises(IncompletePreferenceError, match="metadata is unavailable"):
-        PreferenceProvider(search).run_query(PreferenceScope())
+    with pytest.raises(IncompleteAdmissionError, match="metadata is unavailable"):
+        FileSearchProvider(search).run_query(AdmissionScope())
 
 
 def test_shared_provider_uses_the_host_resolver_factory() -> None:
@@ -457,12 +456,12 @@ def test_shared_provider_uses_the_host_resolver_factory() -> None:
     budgets = []
 
     def make_solver(
-        provider: ResolverProvider[Package, int], limit: int
-    ) -> Resolver[Package, int]:
+        provider: ResolverProvider[FileSearchKey, int], limit: int
+    ) -> Resolver[FileSearchKey, int]:
         budgets.append(limit)
         return Resolver(provider, max_iterations=limit)
 
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue, {"app": Range.full()}, (), {}, resolver_factory=make_solver
     )
 
@@ -472,10 +471,10 @@ def test_shared_provider_uses_the_host_resolver_factory() -> None:
 
 def test_incomplete_refresh_keeps_yanked_metadata_unprepared() -> None:
     live = Choice("dep", 1)
-    withdrawn = Choice("dep", 1, withdrawn=True)
-    catalogue = Catalogue((live, withdrawn))
+    yanked = Choice("dep", 1, yanked=True)
+    catalogue = Catalogue((live, yanked))
     catalogue.unavailable.add(live)
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue,
         {"dep": Range.singleton(1)},
         [Pin("dep", 1)],
@@ -483,12 +482,12 @@ def test_incomplete_refresh_keeps_yanked_metadata_unprepared() -> None:
         refresh_incomplete=True,
     )
 
-    with pytest.raises(IncompletePreferenceError):
+    with pytest.raises(IncompleteAdmissionError):
         provider.select()
 
-    assert withdrawn not in catalogue.facts
-    assert provider.preference.outcomes
-    assert set(provider.preference.outcomes.values()) == {PreparationStatus.INCOMPLETE}
+    assert yanked not in catalogue.facts
+    assert provider.admission.outcomes
+    assert set(provider.admission.outcomes.values()) == {AdmissionStatus.INCOMPLETE}
 
 
 class FileChoice(Choice):
@@ -542,7 +541,7 @@ def test_exact_child_is_selected_without_listing_in_trials_and_fallback(
             child if preferred_child == "same" else FileChoice("child", 1)
         )
 
-    result = PreparedResolution.from_catalogue(
+    result = CandidateResolution.from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
         (),
@@ -570,7 +569,7 @@ def test_exact_child_still_requires_available_valid_metadata(unavailable: bool) 
         catalogue.unavailable.add(child)
     else:
         catalogue.metadata[child] = None
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
         (),
@@ -578,7 +577,7 @@ def test_exact_child_still_requires_available_valid_metadata(unavailable: bool) 
         exact_dependencies=lambda candidate: (child,) if candidate is parent else (),
     )
 
-    error = IncompletePreferenceError if unavailable else ResolutionError
+    error = IncompleteAdmissionError if unavailable else ResolutionError
     with pytest.raises(error):
         session.solve()
 
@@ -597,7 +596,7 @@ def test_exact_callback_error_preserves_classification_and_round_budget(
     def exact_dependencies(_candidate: Choice) -> tuple[Choice, ...]:
         raise error
 
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
         (),
@@ -624,7 +623,7 @@ def test_exact_child_keeps_original_edge_and_input_bounds(constraint: bool) -> N
             "child": Range[int].full() if constraint else Range[int].singleton(2),
         }
     )
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
         (),
@@ -646,7 +645,7 @@ def test_exact_dependencies_are_conjunctive_at_equal_versions(duplicate: bool) -
     second = first if duplicate else FileChoice("child", 1)
     catalogue = ExactCatalogue((parent,))
     catalogue.metadata[parent] = Data({"child": Range[int].full()})
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
         (),
@@ -673,7 +672,7 @@ def test_different_parents_cannot_choose_distinct_files_at_one_version() -> None
     catalogue.metadata[first] = Data({"child": Range[int].full()})
     catalogue.metadata[second] = Data({"child": Range[int].full()})
     exact = {first: (child,), second: (other,)}
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"first": Range[int].full(), "second": Range[int].full()},
         (),
@@ -691,7 +690,7 @@ def test_exact_dependency_requires_an_original_prepared_edge() -> None:
     parent = Choice("parent", 1)
     child = FileChoice("child", 1)
     catalogue = ExactCatalogue((parent,))
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
         (),
@@ -711,11 +710,11 @@ def test_scoped_queries_preserve_exact_identity_and_live_restrictions(
     live: bool,
 ) -> None:
     parent = Choice("parent", 1)
-    child = FileChoice("child", 1, withdrawn=live)
+    child = FileChoice("child", 1, yanked=live)
     other = FileChoice("child", 1)
     catalogue = ExactCatalogue((parent,))
     catalogue.metadata[parent] = Data({"child": Range[int].full()})
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
         (Pin("child", 1),),
@@ -723,9 +722,9 @@ def test_scoped_queries_preserve_exact_identity_and_live_restrictions(
         exact_dependencies=lambda candidate: (child,) if candidate is parent else (),
     )
     scope = (
-        PreferenceScope[Choice](live=frozenset({"child"}))
+        AdmissionScope[Choice](live=frozenset({"child"}))
         if live
-        else PreferenceScope(fixed=frozenset({other}))
+        else AdmissionScope(fixed=frozenset({other}))
     )
 
     with pytest.raises(ResolutionError):
@@ -752,14 +751,14 @@ def test_known_fact_proofs_retain_exact_identity_without_preparation(
     catalogue.facts[parent] = Data({"child": Range[int].full()})
     catalogue.facts[child] = Data({})
     catalogue.facts[other] = Data({})
-    search = CataloguePreference(
+    search = CatalogueAdmission(
         catalogue,
         {"parent": Range[int].full()},
         (),
         {},
         exact_dependencies=lambda candidate: (child,) if candidate is parent else (),
     )
-    context = _Context(PreferenceScope[Choice](), frozenset({parent, other}))
+    context = (AdmissionScope[Choice](), frozenset({parent, other}))
     before = dict(catalogue.facts)
     search.check_context(context)
 
@@ -775,13 +774,13 @@ def test_exact_withdrawn_child_still_needs_original_pin_permission(
     pin_source: str,
 ) -> None:
     parent = Choice("parent", 1)
-    child = FileChoice("child", 1, withdrawn=True)
+    child = FileChoice("child", 1, yanked=True)
     catalogue = ExactCatalogue((parent,))
     catalogue.metadata[parent] = Data(
         {"child": Range[int].full()},
         (Pin("child", 1),) if pin_source == "parent" else (),
     )
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
         (Pin("child", 1),) if pin_source == "input" else (),
@@ -797,8 +796,8 @@ def test_exact_withdrawn_child_still_needs_original_pin_permission(
         result = session.solve()
         assert result.candidates == {"parent": parent, "child": child}
         assert result.admission_sources["child"]
-        assert session.provider.preference.outcomes
-        assert session.provider.preference.possible
+        assert session.provider.admission.outcomes
+        assert session.provider.admission.possible
     assert "child" not in catalogue.listed
 
 
@@ -811,14 +810,14 @@ def test_frozen_extra_base_coupling_preserves_exact_identity(compatible: bool) -
     catalogue.bases[extra] = child
     catalogue.facts[extra] = Data({"child": Range[int].full()})
     catalogue.facts[child] = Data({})
-    search = CataloguePreference(
+    search = CatalogueAdmission(
         catalogue,
         {extra.package: Range[int].full()},
         (),
         {},
         exact_dependencies=lambda candidate: (other,) if candidate is extra else (),
     )
-    context = _Context(PreferenceScope[Choice](), frozenset({extra, child}))
+    context = (AdmissionScope[Choice](), frozenset({extra, child}))
     search.check_context(context)
 
     assert (context in search.refuted) is not compatible
@@ -831,12 +830,12 @@ def test_unrelated_exact_edge_does_not_suppress_a_working_live_alternative(
     with_extra: bool,
 ) -> None:
     parent = Choice("parent", 1)
-    withdrawn = FileChoice("child", 1, withdrawn=True)
+    yanked = FileChoice("child", 1, yanked=True)
     live = FileChoice("child", 1)
     base = FileChoice("auxiliary", 1)
     auxiliary = FileChoice("auxiliary[feature]", 1) if with_extra else base
     catalogue = ExactCatalogue(
-        (parent, withdrawn, live),
+        (parent, yanked, live),
         forbidden=frozenset({base.package, auxiliary.package}),
     )
     catalogue.metadata[parent] = Data(
@@ -847,7 +846,7 @@ def test_unrelated_exact_edge_does_not_suppress_a_working_live_alternative(
         catalogue.bases[auxiliary] = base
         catalogue.metadata[auxiliary] = Data({base.package: Range[int].full()})
         exact[auxiliary] = (base,)
-    result = PreparedResolution.from_catalogue(
+    result = CandidateResolution.from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
         (Pin("child", 1),),
@@ -859,7 +858,7 @@ def test_unrelated_exact_edge_does_not_suppress_a_working_live_alternative(
     if with_extra:
         expected[base.package] = base
     assert result.candidates == expected
-    assert withdrawn not in catalogue.facts
+    assert yanked not in catalogue.facts
     assert "child" in catalogue.listed
     assert "auxiliary" not in catalogue.listed
 
@@ -870,7 +869,7 @@ def test_frozen_proof_keeps_normal_order_for_an_unrefined_dependency() -> None:
     catalogue = Catalogue((first, second))
     catalogue.facts[first] = Data({})
     catalogue.facts[second] = Data({})
-    context = _Context(PreferenceScope[Choice](), frozenset())
+    context = (AdmissionScope[Choice](), frozenset())
     provider = _KnownFacts(
         catalogue, {}, context, exact_dependencies=lambda _candidate: ()
     )
@@ -888,8 +887,8 @@ def test_exact_withdrawn_extra_keeps_base_identity_and_pin_permission(
     pinned: bool,
 ) -> None:
     parent = Choice("parent", 1)
-    extra = FileChoice("child[feature]", 1, withdrawn=True)
-    child = FileChoice("child", 1, withdrawn=True)
+    extra = FileChoice("child[feature]", 1, yanked=True)
+    child = FileChoice("child", 1, yanked=True)
     catalogue = ExactCatalogue(
         (parent,), forbidden=frozenset({"child", "child[feature]"})
     )
@@ -897,7 +896,7 @@ def test_exact_withdrawn_extra_keeps_base_identity_and_pin_permission(
     catalogue.metadata[parent] = Data({extra.package: Range[int].full()})
     catalogue.metadata[extra] = Data({"child": Range[int].singleton(1)})
     exact = {parent: (extra,), extra: (child,)}
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
         (Pin("child", 1),) if pinned else (),
@@ -923,9 +922,9 @@ def test_exact_withdrawn_extra_keeps_base_identity_and_pin_permission(
 
 def test_exact_extra_cannot_require_a_different_base_file() -> None:
     parent = Choice("parent", 1)
-    extra = FileChoice("child[feature]", 1, withdrawn=True)
-    child = FileChoice("child", 1, withdrawn=True)
-    other = FileChoice("child", 1, withdrawn=True)
+    extra = FileChoice("child[feature]", 1, yanked=True)
+    child = FileChoice("child", 1, yanked=True)
+    other = FileChoice("child", 1, yanked=True)
     catalogue = ExactCatalogue(
         (parent,), forbidden=frozenset({"child", "child[feature]"})
     )
@@ -933,7 +932,7 @@ def test_exact_extra_cannot_require_a_different_base_file() -> None:
     catalogue.metadata[parent] = Data({extra.package: Range[int].full()})
     catalogue.metadata[extra] = Data({"child": Range[int].full()})
     exact = {parent: (extra,), extra: (other,)}
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
         (Pin("child", 1),),
@@ -951,47 +950,48 @@ def test_exact_extra_cannot_require_a_different_base_file() -> None:
 
 def test_new_metadata_revises_permission_for_unchanged_choices() -> None:
     app = Choice("app", 1)
-    dep = Choice("dep", 1, withdrawn=True)
+    dep = Choice("dep", 1, yanked=True)
     catalogue = Catalogue((app, dep))
     catalogue.metadata[app] = Data({"dep": Range.singleton(1)}, (Pin("dep", 1),))
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue, {"app": Range.full()}, (), {}
     )
     app_token, dep_token = provider.identify(app), provider.identify(dep)
     decisions = {"app": app_token, "dep": dep_token}
 
     provider.receive_decision_scan_hint({}, decisions)
-    assert not provider.is_ready(MetadataProxy(dep_token))
+    assert not provider.is_ready(FileMetadataKey(dep_token))
 
     catalogue.prepare(app)
     provider.receive_decision_scan_hint({}, decisions)
-    assert provider.is_ready(MetadataProxy(dep_token))
+    assert provider.is_ready(FileMetadataKey(dep_token))
 
 
 def test_changed_parent_revokes_permission_with_unchanged_metadata() -> None:
     old, new = Choice("app", 1), Choice("app", 2)
-    dep = Choice("dep", 1, withdrawn=True)
+    dep = Choice("dep", 1, yanked=True)
     catalogue = Catalogue((new, old, dep))
     catalogue.metadata[new] = Data({"dep": Range.singleton(1)}, (Pin("dep", 1),))
     catalogue.metadata[old] = Data({"dep": Range.singleton(1)})
     catalogue.prepare(new)
     catalogue.prepare(old)
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue, {"app": Range.full()}, (), {}
     )
     old_token, new_token, dep_token = map(provider.identify, (old, new, dep))
     decisions = {"app": new_token, "dep": dep_token}
 
     provider.receive_decision_scan_hint({}, decisions)
-    assert provider.is_ready(MetadataProxy(dep_token))
+    assert provider.is_ready(FileMetadataKey(dep_token))
 
     decisions["app"] = old_token
     provider.receive_decision_scan_hint({}, decisions)
-    assert not provider.is_ready(MetadataProxy(dep_token))
+    assert not provider.is_ready(FileMetadataKey(dep_token))
 
 
 def excludes_assignment(
-    clauses: list[Incompatibility[Package, int]], assignments: Mapping[Package, int]
+    clauses: list[Incompatibility[FileSearchKey, int]],
+    assignments: Mapping[FileSearchKey, int],
 ) -> bool:
     return any(
         all(
@@ -1007,12 +1007,12 @@ def test_final_metadata_rejection_does_not_depend_on_unrelated_choices() -> None
     bad, old, new = Choice("bad", 1), Choice("other", 1), Choice("other", 2)
     catalogue = Catalogue((bad, old, new))
     catalogue.metadata[bad] = None
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue, {"bad": Range.full(), "other": Range.full()}, (), {}
     )
     bad_token, old_token, new_token = map(provider.identify, (bad, old, new))
     provider.receive_decision_scan_hint({}, {"bad": bad_token, "other": old_token})
-    metadata = MetadataProxy(bad_token)
+    metadata = FileMetadataKey(bad_token)
     assert provider.choose_version(metadata, Range.full()) is None
     clauses = provider.consume_pending_clauses()
 
@@ -1026,12 +1026,12 @@ def test_unavailable_metadata_has_no_permanent_rejection_proof() -> None:
     bad = Choice("bad", 1)
     catalogue = Catalogue((bad,))
     catalogue.unavailable.add(bad)
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue, {"bad": Range.full()}, (), {}
     )
     token = provider.identify(bad)
     provider.receive_decision_scan_hint({}, {"bad": token})
-    metadata = MetadataProxy(token)
+    metadata = FileMetadataKey(token)
 
     assert provider.choose_version(metadata, Range.full()) is None
     assert provider.incomplete
@@ -1043,7 +1043,7 @@ def test_unavailable_metadata_has_no_permanent_rejection_proof() -> None:
 def test_contextual_metadata_refusal_keeps_its_selected_parent_guard() -> None:
     bad, old, new = Choice("bad", 1), Choice("other", 1), Choice("other", 2)
     catalogue = Catalogue((bad, old, new))
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue,
         {"bad": Range.full(), "other": Range.full()},
         (),
@@ -1052,7 +1052,7 @@ def test_contextual_metadata_refusal_keeps_its_selected_parent_guard() -> None:
     )
     bad_token, old_token, new_token = map(provider.identify, (bad, old, new))
     provider.receive_decision_scan_hint({}, {"bad": bad_token, "other": old_token})
-    metadata = MetadataProxy(bad_token)
+    metadata = FileMetadataKey(bad_token)
     assert provider.choose_version(metadata, Range.full()) is None
     clauses = provider.consume_pending_clauses()
 
@@ -1076,7 +1076,7 @@ def test_live_grounding_keeps_cycle_support_and_excludes_orphans() -> None:
     catalogue.metadata[orphan] = Data({"leaf": Range.singleton(1)})
     for candidate in (app, middle, leaf, orphan):
         catalogue.prepare(candidate)
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue, {"app": Range.full()}, (), {}
     )
     app_token, middle_token, leaf_token, orphan_token = map(
@@ -1097,14 +1097,14 @@ def test_live_grounding_keeps_cycle_support_and_excludes_orphans() -> None:
         middle_token: frozenset({app_token}),
         leaf_token: frozenset({app_token, middle_token}),
     }
-    assert not provider.is_ready(MetadataProxy(orphan_token))
+    assert not provider.is_ready(FileMetadataKey(orphan_token))
 
 
 def test_cached_rejections_skip_choices_with_one_permanent_clause() -> None:
     bad, older, good = (Choice("dep", version) for version in (3, 2, 1))
     catalogue = Catalogue((bad, older, good))
     catalogue.facts.update({bad: None, older: None})
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue, {"dep": Range.full()}, (), {}
     )
     domain = provider.encode_range("dep", Range.full())
@@ -1121,7 +1121,7 @@ def test_cached_exact_rejection_retains_its_permanent_cause() -> None:
     bad = Choice("dep", 1)
     catalogue = Catalogue((bad,))
     catalogue.facts[bad] = None
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue,
         {"dep": Range.full()},
         (),
@@ -1138,7 +1138,7 @@ def test_unknown_metadata_keeps_its_candidate_available() -> None:
     unknown, old = Choice("dep", 2), Choice("dep", 1)
     catalogue = Catalogue((unknown, old))
     catalogue.unavailable.add(unknown)
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue, {"dep": Range.full()}, (), {}
     )
     domain = provider.encode_range("dep", Range.full())
@@ -1153,7 +1153,7 @@ def test_choice_priority_preserves_empty_forced_and_wide_domains(
 ) -> None:
     choices = tuple(Choice("dep", version) for version in range(1, 5))
     catalogue = Catalogue(choices)
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue, {"dep": Range.full()}, (), {}
     )
     tokens = {choice.version: provider.identify(choice) for choice in choices}
@@ -1167,7 +1167,7 @@ def test_choice_priority_stops_after_two_matching_identities(
 ) -> None:
     choices = tuple(Choice("dep", version) for version in range(1, 49))
     catalogue = Catalogue(choices)
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue, {"dep": Range.full()}, (), {}
     )
     for choice in choices:
@@ -1188,15 +1188,15 @@ def test_choice_priority_stops_after_two_matching_identities(
 
 
 def test_metadata_dependency_cache_keeps_maps_independent_and_scopes_fresh() -> None:
-    app, live, withdrawn = (
+    app, live, yanked = (
         Choice("app", 1),
         Choice("dep", 1),
-        Choice("dep", 2, withdrawn=True),
+        Choice("dep", 2, yanked=True),
     )
 
     class ObservedCatalogue(Catalogue):
         def __init__(self) -> None:
-            super().__init__((app, live, withdrawn))
+            super().__init__((app, live, yanked))
             self.order_reads = 0
 
         @override
@@ -1207,10 +1207,10 @@ def test_metadata_dependency_cache_keeps_maps_independent_and_scopes_fresh() -> 
     catalogue = ObservedCatalogue()
     catalogue.metadata[app] = Data({"dep": Range.full()})
     catalogue.prepare(app)
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue, {"app": Range.full()}, (), {}
     )
-    metadata = MetadataProxy(provider.identify(app))
+    metadata = FileMetadataKey(provider.identify(app))
     first = provider.get_dependencies(metadata, 0)
     expected = dict(first)
     first.clear()
@@ -1218,10 +1218,10 @@ def test_metadata_dependency_cache_keeps_maps_independent_and_scopes_fresh() -> 
     assert provider.get_dependencies(metadata, 0) == expected
     assert catalogue.order_reads == 1
 
-    scoped = provider.new_query(PreferenceScope(live=frozenset({"dep"})))
+    scoped = provider.new_query(AdmissionScope(live=frozenset({"dep"})))
     restricted = scoped.get_dependencies(metadata, 0)
     assert provider.identify(live) in restricted["dep"]
-    assert provider.identify(withdrawn) not in restricted["dep"]
+    assert provider.identify(yanked) not in restricted["dep"]
     assert catalogue.order_reads == 2
 
 
@@ -1237,10 +1237,10 @@ def test_empty_metadata_dependencies_are_cached_without_exposing_the_cache() -> 
         calls += 1
         return ()
 
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue, {"app": Range.full()}, (), {}, exact_dependencies=exact
     )
-    metadata = MetadataProxy(provider.identify(app))
+    metadata = FileMetadataKey(provider.identify(app))
     first = provider.get_dependencies(metadata, 0)
     first["injected"] = Range.full()
 
@@ -1268,7 +1268,7 @@ def test_host_listing_failure_cannot_prove_a_prepared_query_impossible(
         def choices(self, package: str) -> tuple[Choice, ...]:
             raise failure
 
-    session = PreparedResolution.from_catalogue(
+    session = CandidateResolution.from_catalogue(
         BrokenListing(()), {"dep": Range.full()}, (), {}
     )
     if isinstance(failure, ResolutionLimitError):
@@ -1276,7 +1276,7 @@ def test_host_listing_failure_cannot_prove_a_prepared_query_impossible(
             session.solve()
         assert stopped.value is failure
     else:
-        with pytest.raises(IncompletePreferenceError) as caught:
+        with pytest.raises(IncompleteAdmissionError) as caught:
             session.solve()
         assert caught.value.__cause__ is failure
         detail = f": {failure}" if str(failure) else ""
@@ -1289,10 +1289,10 @@ def test_refused_metadata_cannot_supply_proxy_dependencies() -> None:
     candidate = Choice("dep", 1)
     catalogue = Catalogue((candidate,))
     catalogue.facts[candidate] = None
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue, {"dep": Range.full()}, (), {}
     )
-    metadata = MetadataProxy(provider.identify(candidate))
+    metadata = FileMetadataKey(provider.identify(candidate))
 
     with pytest.raises(ResolutionInvariantError, match="no prepared metadata"):
         provider.get_dependencies(metadata, 0)
@@ -1301,12 +1301,12 @@ def test_refused_metadata_cannot_supply_proxy_dependencies() -> None:
 def test_missing_root_listing_is_incomplete_even_when_the_domain_is_empty() -> None:
     catalogue = Catalogue(())
     catalogue.missing_listings.add("dep")
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue, {"dep": Range.full()}, (), {}
     )
 
     assert not provider.has_satisfying_version("dep", Range.full())
-    with pytest.raises(IncompletePreferenceError, match="unavailable"):
+    with pytest.raises(IncompleteAdmissionError, match="unavailable"):
         provider.select()
 
 
@@ -1316,7 +1316,7 @@ def test_exact_token_uses_the_registered_integer_for_equivalent_ranges() -> None
 
     candidate = Choice("dep", 1)
     catalogue = Catalogue((candidate,))
-    provider = PreferenceProvider.from_catalogue(
+    provider = FileSearchProvider.from_catalogue(
         catalogue, {"dep": Range.full()}, (), {}, exact_dependencies=lambda _: ()
     )
     token = provider.identify(candidate)
@@ -1343,12 +1343,12 @@ for name in (
 ):
     sys.modules[name] = None
 
-from nab_candidates.preference import PreferenceScope, PreferenceSearch
-scope = PreferenceScope()
+from nab_candidates.admission import AdmissionScope, YankAdmissionSearch
+scope = AdmissionScope()
 assert scope.fixed == frozenset()
 assert scope.live == frozenset()
 assert isinstance(hash(scope), int)
-assert callable(PreferenceSearch.run)
+assert callable(YankAdmissionSearch.run)
 """
     subprocess.run(  # noqa: S603 - fixed interpreter and import probe
         [sys.executable, "-c", probe], check=True

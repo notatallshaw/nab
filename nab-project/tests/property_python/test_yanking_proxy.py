@@ -24,20 +24,20 @@ pytestmark = pytest.mark.property
 
 LATE_PIN = Case(
     (
-        Artifact("a", "2", withdrawn=False, dependencies=(Request("b", ">=1,<=1"),)),
-        Artifact("a", "1", withdrawn=False, dependencies=(Request("b", "==1"),)),
-        Artifact("b", "1", withdrawn=True),
+        Artifact("a", "2", yanked=False, dependencies=(Request("b", ">=1,<=1"),)),
+        Artifact("a", "1", yanked=False, dependencies=(Request("b", "==1"),)),
+        Artifact("b", "1", yanked=True),
     ),
     (Request("b"), Request("a")),
 )
 
 EXTRA_BACKTRACK = Case(
     (
-        Artifact("a", "2rc1", withdrawn=False),
+        Artifact("a", "2rc1", yanked=False),
         Artifact(
             "a",
             "1",
-            withdrawn=False,
+            yanked=False,
             dependencies=(Request("a", ">=2", marker="extra"),),
         ),
     ),
@@ -46,25 +46,25 @@ EXTRA_BACKTRACK = Case(
 
 INDEPENDENT_OFFLINE = Case(
     (
-        Artifact("a", "1", withdrawn=False),
-        Artifact("a", "1", withdrawn=True),
-        Artifact("b", "1", withdrawn=False),
-        Artifact("b", "1", withdrawn=True),
+        Artifact("a", "1", yanked=False),
+        Artifact("a", "1", yanked=True),
+        Artifact("b", "1", yanked=False),
+        Artifact("b", "1", yanked=True),
     ),
     (Request("a", "==1"), Request("b", "==1")),
 )
 
 MIXED_FILES = Case(
     (
-        Artifact("a", "1", withdrawn=False, dependencies=(Request("missing"),)),
-        Artifact("a", "1", withdrawn=True),
+        Artifact("a", "1", yanked=False, dependencies=(Request("missing"),)),
+        Artifact("a", "1", yanked=True),
     ),
     (Request("a", "==1"),),
 )
 UNSEEDED_CYCLE = Case(
     (
-        Artifact("a", "1", withdrawn=True, dependencies=(Request("b", "==1"),)),
-        Artifact("b", "1", withdrawn=True, dependencies=(Request("a", "==1"),)),
+        Artifact("a", "1", yanked=True, dependencies=(Request("b", "==1"),)),
+        Artifact("b", "1", yanked=True, dependencies=(Request("a", "==1"),)),
     ),
     (Request("a"), Request("b")),
 )
@@ -73,21 +73,21 @@ LATE_EXTRA = Case(
         Artifact(
             "a",
             "1",
-            withdrawn=False,
+            yanked=False,
             dependencies=(Request("b", "==1", marker="extra"),),
         ),
-        Artifact("b", "1", withdrawn=True),
-        Artifact("c", "1", withdrawn=False, dependencies=(Request("a", extra=True),)),
+        Artifact("b", "1", yanked=True),
+        Artifact("c", "1", yanked=False, dependencies=(Request("a", extra=True),)),
     ),
     (Request("b"), Request("a"), Request("c")),
 )
 LATE_UNKNOWN = Case(
     (
-        Artifact("a", "2", withdrawn=False, dependencies=(Request("c", "==1"),)),
-        Artifact("a", "1", withdrawn=False, dependencies=(Request("b", "==1"),)),
-        Artifact("b", "1", withdrawn=False, dependencies=(Request("c", "==1"),)),
-        Artifact("b", "1", withdrawn=True),
-        Artifact("c", "1", withdrawn=False),
+        Artifact("a", "2", yanked=False, dependencies=(Request("c", "==1"),)),
+        Artifact("a", "1", yanked=False, dependencies=(Request("b", "==1"),)),
+        Artifact("b", "1", yanked=False, dependencies=(Request("c", "==1"),)),
+        Artifact("b", "1", yanked=True),
+        Artifact("c", "1", yanked=False),
     ),
     (Request("a"),),
 )
@@ -101,8 +101,8 @@ LATE_UNKNOWN = Case(
 @example(
     case=Case(
         (
-            Artifact("a", "1", withdrawn=False, dependencies=(Request("missing"),)),
-            Artifact("a", "2", withdrawn=True),
+            Artifact("a", "1", yanked=False, dependencies=(Request("missing"),)),
+            Artifact("a", "2", yanked=True),
         ),
         (Request("a"),),
     )
@@ -110,7 +110,7 @@ LATE_UNKNOWN = Case(
 @example(case=UNSEEDED_CYCLE)
 @example(case=replace(UNSEEDED_CYCLE, roots=(Request("a", "==1"),)))
 @example(case=LATE_EXTRA)
-@example(case=Case((Artifact("a", "1", withdrawn=True),), (Request("a", "==1.*"),)))
+@example(case=Case((Artifact("a", "1", yanked=True),), (Request("a", "==1.*"),)))
 @PROPERTY_SETTINGS
 def test_proxy_matches_exhaustive_preparation_oracle(
     case: Case, *, admission_only: bool
@@ -118,15 +118,13 @@ def test_proxy_matches_exhaustive_preparation_oracle(
     valid = solutions(case)
     harness = Harness(case)
     actual = harness.resolve(admission_only=admission_only)
-    event(
-        f"prepared withdrawn={any(o.artifact.withdrawn for o in harness.observations)}"
-    )
+    event(f"prepared yanked={any(o.artifact.yanked for o in harness.observations)}")
     event(f"contextual conflict={bool(harness.clauses)}")
     event(f"backjump={bool(harness.search.stats.backjumps)}")
     live_solutions = {
         solution
         for solution in valid
-        if not any(withdrawn for _, _, withdrawn in solution.files)
+        if not any(yanked for _, _, yanked in solution.files)
     }
     if admission_only or live_solutions:
         assert (actual is not None) == bool(valid), (case, valid, harness.error)
@@ -202,9 +200,9 @@ def test_offline_data_does_not_authorize_a_yanked_fallback(
 @example(
     case=Case(
         (
-            Artifact("a", "1", withdrawn=False),
-            Artifact("a", "1", withdrawn=True),
-            Artifact("b", "1", withdrawn=True),
+            Artifact("a", "1", yanked=False),
+            Artifact("a", "1", yanked=True),
+            Artifact("b", "1", yanked=True),
         ),
         (Request("a", "==1"), Request("b")),
     ),

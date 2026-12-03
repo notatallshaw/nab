@@ -81,20 +81,20 @@ class Request:
 
 @dataclass(frozen=True)
 class Artifact:
-    """One live or withdrawn file, including aliases at the same parsed version."""
+    """One live or yanked file, including aliases at the same parsed version."""
 
     name: str
     version: str
-    withdrawn: bool
+    yanked: bool
     dependencies: tuple[Request, ...] = ()
 
     @property
     def key(self) -> Key:
-        return self.name, self.version, self.withdrawn
+        return self.name, self.version, self.yanked
 
     @property
     def url(self) -> str:
-        return f"https://example.test/{self.name}-{self.version}-{self.withdrawn}.whl"
+        return f"https://example.test/{self.name}-{self.version}-{self.yanked}.whl"
 
 
 @dataclass(frozen=True)
@@ -137,7 +137,7 @@ class Case:
         return frozenset(
             node
             for node in nodes & demanded
-            if not selection[node.name].withdrawn
+            if not selection[node.name].yanked
             or any(pin.matches(selection[node.name]) for pin in pins)
         )
 
@@ -241,11 +241,9 @@ def cases(draw: st.DrawFn) -> Case:
         )
         for version in versions:
             states = draw(st.sampled_from(((False,), (True,), (False, True))))
-            for withdrawn in states:
+            for yanked in states:
                 dependencies = draw(st.lists(requests((*names, "missing")), max_size=2))
-                artifacts.append(
-                    Artifact(name, version, withdrawn, tuple(dependencies))
-                )
+                artifacts.append(Artifact(name, version, yanked, tuple(dependencies)))
     first = draw(requests(names))
     roots = (
         Request(first.name, first.spec, first.extra),
@@ -297,20 +295,16 @@ def live_completions(
     """Change independent versions without turning existing live choices into yanks."""
     protected = (
         inherited
-        | {item.name for item in selected.values() if not item.withdrawn}
+        | {item.name for item in selected.values() if not item.yanked}
         | {target}
     )
     fixed = preference_parents(case, selected, available, target)
     return frozenset(
         solution
         for solution in valid
-        if any(
-            name == target and not withdrawn for name, _, withdrawn in solution.files
-        )
+        if any(name == target and not yanked for name, _, yanked in solution.files)
         and solution.extends(fixed)
-        and not any(
-            name in protected and withdrawn for name, _, withdrawn in solution.files
-        )
+        and not any(name in protected and yanked for name, _, yanked in solution.files)
     )
 
 
@@ -319,8 +313,8 @@ def assert_preferred(case: Case, actual: Solution, valid: frozenset[Solution]) -
     artifacts = {item.key: item for item in case.artifacts}
     by_name = {key[0]: artifacts[key] for key in actual.files}
     selected = {node: by_name[node.name] for node in actual.nodes}
-    for name, _, withdrawn in actual.files:
-        if withdrawn:
+    for name, _, yanked in actual.files:
+        if yanked:
             assert not live_completions(
                 case, valid, selected, frozenset(selected), name
             ), (case, actual, name)

@@ -7,10 +7,10 @@ from typing import TYPE_CHECKING
 from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 
-from nab_candidates.provider import CataloguePreference
+from nab_candidates.file_search import CatalogueAdmission
 
 from ._compat import override
-from .yank_candidates import Candidate
+from .yank_catalogue import Candidate
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -18,17 +18,17 @@ if TYPE_CHECKING:
     from packaging.version import Version
 
     from .provider import Provider
-    from .yank_candidates import YankCandidates
+    from .yank_catalogue import ProviderCandidateCatalogue
 
-__all__ = ["YankPreference"]
+__all__ = ["TargetYankAdmission"]
 
 
-class YankPreference(CataloguePreference[Candidate, VersionRange, Requirement]):
+class TargetYankAdmission(CatalogueAdmission[Candidate, VersionRange, Requirement]):
     """Retain native adoption and diagnostic statistics around the shared search."""
 
     def __init__(
         self,
-        catalogue: YankCandidates,
+        catalogue: ProviderCandidateCatalogue,
         roots: Mapping[str, VersionRange],
         input_pins: Sequence[Requirement],
         constraints: Mapping[str, VersionRange],
@@ -48,7 +48,7 @@ class YankPreference(CataloguePreference[Candidate, VersionRange, Requirement]):
 
     @property
     @override
-    def catalogue(self) -> YankCandidates:
+    def catalogue(self) -> ProviderCandidateCatalogue:
         """Return the native catalogue used for preparation and adoption."""
         return self._native_catalogue
 

@@ -10,48 +10,46 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_candidates.preference import PreferenceScope
-from nab_candidates.provider import MetadataProxy, PermissionProxy
+from nab_candidates.admission import AdmissionScope
+from nab_candidates.file_search import FileMetadataKey, YankAdmissionKey
 from nab_provider.provider import Provider
 from nab_provider.testing import make_coordinator, make_metadata, make_wheel
-from nab_provider.yank_candidates import Candidate
-from nab_provider.yanked_resolution import YankProxyProvider, _AdmissionRequiredError
+from nab_provider.yank_catalogue import Candidate
+from nab_provider.yanked_resolution import YankSearchProvider, _AdmissionRequiredError
 from nab_provider.yanking import mark_yanked
 from nab_resolver.errors import ResolutionLimitError
 from nab_resolver.ranges import Range
 from nab_resolver.types import RootRequirement
 
 
-def proxy(*, scope: PreferenceScope[Candidate] | None = None) -> YankProxyProvider:
+def proxy(*, scope: AdmissionScope[Candidate] | None = None) -> YankSearchProvider:
     """Construct an actual query without fetching remote metadata."""
     factory = partial(Provider, make_coordinator())
     if scope is None:
-        scope = PreferenceScope()
-    return YankProxyProvider(
+        scope = AdmissionScope()
+    return YankSearchProvider(
         factory(), factory, (), (), {}, preferences={}, scope=scope
     )
 
 
-@pytest.mark.parametrize("withdrawn", [False, True])
+@pytest.mark.parametrize("yanked", [False, True])
 @pytest.mark.parametrize("live_only", [False, True])
 @pytest.mark.parametrize("fixed", [False, True])
 def test_eligibility_keeps_scope_and_fixed_choices(
-    *, withdrawn: bool, live_only: bool, fixed: bool
+    *, yanked: bool, live_only: bool, fixed: bool
 ) -> None:
-    candidate = Candidate("dep[x]", Version("1"), withdrawn=withdrawn)
-    scope = PreferenceScope(
+    candidate = Candidate("dep[x]", Version("1"), yanked=yanked)
+    scope = AdmissionScope(
         live=frozenset({"dep"}) if live_only else frozenset(),
-        fixed=(Candidate("dep[x]", Version("2"), withdrawn=withdrawn),)
-        if fixed
-        else (),
+        fixed=(Candidate("dep[x]", Version("2"), yanked=yanked),) if fixed else (),
     )
     search = proxy(scope=scope)
 
     with Profile() as profile:
         eligible = search.eligible(candidate)
 
-    assert eligible is (not fixed and not (withdrawn and live_only))
-    if not withdrawn:
+    assert eligible is (not fixed and not (yanked and live_only))
+    if not yanked:
         assert not any(
             entry.code is Candidate.base.fget.__code__ for entry in profile.getstats()
         )
@@ -64,7 +62,7 @@ def test_eligibility_keeps_scope_and_fixed_choices(
 def test_encoded_defaults_do_not_narrow_after_an_intersection() -> None:
     search = proxy()
     choices = tuple(
-        Candidate("dep", Version(str(version)), withdrawn=False) for version in (1, 2)
+        Candidate("dep", Version(str(version)), yanked=False) for version in (1, 2)
     )
     search.catalogue.candidates["dep"] = choices
     narrow = Requirement("dep==1").specifier.to_range()
@@ -91,9 +89,9 @@ def test_encoded_defaults_do_not_narrow_after_an_intersection() -> None:
 
 def test_narrowing_returned_proof_choices_does_not_change_defaults() -> None:
     search = proxy()
-    candidate = Candidate("dep", Version("1"), withdrawn=True)
+    candidate = Candidate("dep", Version("1"), yanked=True)
     token = search.identify(candidate)
-    package = PermissionProxy(token)
+    package = YankAdmissionKey(token)
     dependencies = search.get_dependencies("dep", token)
     dependencies[package] &= Range.singleton(1)
 
@@ -119,7 +117,7 @@ def test_search_limit_does_not_authorize_fallback() -> None:
     factory = partial(
         Provider, port, root_requirements={"dep": allowed}, defer_yanked=True
     )
-    search = YankProxyProvider(
+    search = YankSearchProvider(
         factory(),
         factory,
         [RootRequirement("dep", allowed)],
@@ -127,7 +125,7 @@ def test_search_limit_does_not_authorize_fallback() -> None:
         {},
         preferences={},
     )
-    search.preference.remaining = 1
+    search.admission.remaining = 1
 
     with pytest.raises(ResolutionLimitError):
         search.resolve()
@@ -158,7 +156,7 @@ def test_live_dependencies_recheck_a_withdrawn_only_requirement() -> None:
     ranges = {req.name: req.specifier.to_range() for req in requirements}
     roots = [RootRequirement(name, allowed) for name, allowed in ranges.items()]
     factory = partial(Provider, port, root_requirements=ranges, defer_yanked=True)
-    search = YankProxyProvider(
+    search = YankSearchProvider(
         factory(), factory, roots, requirements, {}, preferences={}
     )
     search.live_trial = True
@@ -166,7 +164,7 @@ def test_live_dependencies_recheck_a_withdrawn_only_requirement() -> None:
     pin = search.catalogue.choices("pin")[0]
     search.catalogue.prepare(app)
     app_token = search.identify(app)
-    proxy = MetadataProxy(app_token)
+    proxy = FileMetadataKey(app_token)
 
     search.receive_decision_scan_hint({}, {"app": app_token})
     assert search.get_dependencies(proxy, 0)["dep"].is_empty

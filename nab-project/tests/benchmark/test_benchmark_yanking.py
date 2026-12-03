@@ -12,7 +12,7 @@ from packaging.version import Version
 
 from nab_provider.records import WheelFile
 from nab_provider.target import ResolveTarget
-from nab_provider.yanked_resolution import YankProxyProvider
+from nab_provider.yanked_resolution import YankSearchProvider
 from nab_provider.yanking import mark_yanked
 from nab_resolver.errors import (
     ResolutionInvariantError,
@@ -112,10 +112,12 @@ def test_runners_admit_only_original_exact_pins(
 ) -> None:
     module = _harness(runner)
     proxy_decisions: list[int] = []
-    original_resolve = YankProxyProvider.resolve
+    original_resolve = YankSearchProvider.resolve
 
     def counted_resolve(
-        self: YankProxyProvider, *, withdrawal: YankAdmissionRequiredError | None = None
+        self: YankSearchProvider,
+        *,
+        withdrawal: YankAdmissionRequiredError | None = None,
     ) -> tuple[dict[str, Version], Provider]:
         """Record decisions from the real admission solve, including failures."""
         try:
@@ -123,7 +125,7 @@ def test_runners_admit_only_original_exact_pins(
         finally:
             proxy_decisions.append(self.stats.decisions)
 
-    monkeypatch.setattr(YankProxyProvider, "resolve", counted_resolve)
+    monkeypatch.setattr(YankSearchProvider, "resolve", counted_resolve)
     files = {}
     metadata = {}
     for name, declarations in (("app", (dependency,)), ("dep", ())):
@@ -135,9 +137,7 @@ def test_runners_admit_only_original_exact_pins(
             has_metadata=True,
             upload_time=None,
         )
-        files[name] = [
-            mark_yanked(wheel, reason="withdrawn") if name == "dep" else wheel
-        ]
+        files[name] = [mark_yanked(wheel, reason="withdrawn") if name == "dep" else wheel]
         metadata[wheel.metadata_url] = (
             f"Metadata-Version: 2.2\nName: {name}\nVersion: 1\n"
             + "".join(f"Requires-Dist: {req}\n" for req in declarations)
@@ -212,7 +212,7 @@ def test_retry_counters_include_every_actual_solve(
             ("right", "1", False, ["leaf==2"]),
             ("leaf", "1", False, []),
             ("leaf", "2", False, []),
-            ("withdrawn", "1", True, []),
+            ("yanked", "1", True, []),
         ]
     )
     coordinator = make_release_coordinator(releases)
@@ -230,7 +230,7 @@ def test_retry_counters_include_every_actual_solve(
         indexes=[], trust_unverified_sdist_deps=False
     )
     requirements = module.parse_requirements(
-        [*(f"noise{i}" for i in range(5)), "app", "withdrawn==1"]
+        [*(f"noise{i}" for i in range(5)), "app", "yanked==1"]
     )
     execute = module.resolve_scenario if runner == "scenarios" else module.run_one
     result = execute(requirements, None, config=config, target=host.target, host=host)

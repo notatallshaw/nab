@@ -20,11 +20,10 @@ from typing import TYPE_CHECKING
 from packaging.ranges import VersionRange
 from packaging.utils import canonicalize_name
 
-from nab_candidates.preference import UnavailableMetadataError
+from nab_candidates.admission import UnavailableMetadataError
 from nab_candidates.versions import (
-    PreparedVersionCatalogue,
     VersionCandidate,
-    VersionCandidateData,
+    VersionCandidateCatalogue,
     is_pin,
 )
 from nab_resolver.errors import ResolutionInvariantError
@@ -42,8 +41,8 @@ from .value import field_names
 
 __all__ = [
     "Candidate",
-    "CandidateData",
-    "YankCandidates",
+    "CandidateMetadata",
+    "ProviderCandidateCatalogue",
     "add_range",
     "merge_stats",
 ]
@@ -63,14 +62,6 @@ class Candidate(VersionCandidate):
     """A package version restricted to its yanked or non-yanked files."""
 
     __slots__ = ()
-
-    @override
-    def _comparison_values(self) -> tuple[object, ...]:
-        """Return fixed identity fields, honoring subclass comparison declarations."""
-        if type(self) is not Candidate:
-            return super()._comparison_values()
-
-        return self.package, self.version, self.withdrawn, self.label
 
     @property
     @override
@@ -136,13 +127,14 @@ class _CandidateOrder:
         self.result = result
 
 
-class CandidateData(VersionCandidateData):
+class CandidateMetadata:
     """Dependencies and the provider selecting the candidate's files."""
 
-    __slots__ = ("provider",)
-    __match_args__ = ("provider", "dependencies", "pins")
+    __slots__ = ("dependencies", "pins", "provider")
 
     provider: Provider
+    dependencies: dict[str, VersionRange]
+    pins: tuple[Requirement, ...]
 
     def __init__(
         self,
@@ -151,8 +143,9 @@ class CandidateData(VersionCandidateData):
         pins: tuple[Requirement, ...],
     ) -> None:
         """Retain candidate dependencies and independent selected pins."""
-        super().__init__(dependencies, pins)
         self.provider = provider
+        self.dependencies = dependencies
+        self.pins = pins
 
 
 def add_range(ranges: dict[str, VersionRange], name: str, value: VersionRange) -> None:
@@ -161,30 +154,16 @@ def add_range(ranges: dict[str, VersionRange], name: str, value: VersionRange) -
     ranges[name] = value if previous is None else previous & value
 
 
-class YankCandidates(PreparedVersionCatalogue[Candidate, CandidateData]):
+class ProviderCandidateCatalogue(
+    VersionCandidateCatalogue[Candidate, CandidateMetadata]
+):
     """Cache candidates and metadata without granting permission to use yanked files."""
-
-    range_type = VersionRange
-
-    @staticmethod
-    @override
-    def pin_project(pin: Requirement) -> str:
-        """Return the normalized project named by an original pin."""
-        return canonicalize_name(pin.name)
 
     @staticmethod
     @override
     def base_name(package: str) -> str:
         """Remove an extras proxy from a package identifier."""
         return split_extra(package)[0]
-
-    @staticmethod
-    @override
-    def base_candidate(candidate: Candidate) -> Candidate:
-        """Return the matching base identity for an extra candidate."""
-        return Candidate(
-            candidate.base, candidate.version, withdrawn=candidate.withdrawn
-        )
 
     def __init__(
         self,
@@ -219,9 +198,7 @@ class YankCandidates(PreparedVersionCatalogue[Candidate, CandidateData]):
             self.missing_listings.add(package)
             return ()
         result = dict.fromkeys(
-            Candidate(
-                package, intern_version(file.version), withdrawn=bool(file.yanked)
-            )
+            Candidate(package, intern_version(file.version), yanked=bool(file.yanked))
             for _version, file in versions
         )
         return tuple(
@@ -243,7 +220,7 @@ class YankCandidates(PreparedVersionCatalogue[Candidate, CandidateData]):
         ):
             return None
 
-        candidate = Candidate(package, version, withdrawn=False)
+        candidate = Candidate(package, version, yanked=False)
         # Equal versions share a listing key but can have separately yanked files.
         if not any(
             not file.yanked and str(intern_version(file.version)) == candidate.label
@@ -282,7 +259,7 @@ class YankCandidates(PreparedVersionCatalogue[Candidate, CandidateData]):
         return any(
             str(intern_version(file.version)) == candidate.label
             and isinstance(file, SdistFile)
-            and bool(file.yanked) == candidate.withdrawn
+            and bool(file.yanked) == candidate.yanked
             for file in files
         )
 
@@ -290,7 +267,7 @@ class YankCandidates(PreparedVersionCatalogue[Candidate, CandidateData]):
         """Isolate preparation when a candidate excludes other files at its version."""
         versions = self.provider.fetch_versions(candidate.base)
         files = dists_at_version(versions, candidate.version)
-        if not candidate.withdrawn and all(
+        if not candidate.yanked and all(
             not file.yanked and str(intern_version(file.version)) == candidate.label
             for file in files
         ):
@@ -316,23 +293,23 @@ class YankCandidates(PreparedVersionCatalogue[Candidate, CandidateData]):
             (candidate.version, file)
             for file in files
             if (
-                bool(file.yanked) == candidate.withdrawn
+                bool(file.yanked) == candidate.yanked
                 and str(intern_version(file.version)) == candidate.label
             )
             or (
                 allow_wheel_metadata
                 and isinstance(file, WheelFile)
-                and (candidate.withdrawn or not file.yanked)
+                and (candidate.yanked or not file.yanked)
             )
         ]
-        if candidate.withdrawn:
+        if candidate.yanked:
             provider.yank_admissions = MappingProxyType(
                 {(candidate.base, candidate.version): ()}
             )
         return provider
 
     @override
-    def read_candidate(self, candidate: Candidate) -> CandidateData | None:
+    def read_candidate(self, candidate: Candidate) -> CandidateMetadata | None:
         """Prepare a candidate after the caller has checked permission to use it."""
         provider = self.preparation_provider(candidate)
         try:
@@ -348,7 +325,7 @@ class YankCandidates(PreparedVersionCatalogue[Candidate, CandidateData]):
 
     def read_metadata(
         self, provider: Provider, candidate: Candidate
-    ) -> CandidateData | None:
+    ) -> CandidateMetadata | None:
         """Read dependencies and their original pin declarations for one candidate."""
         base, extra = split_extra(candidate.package)
         try:
@@ -390,7 +367,7 @@ class YankCandidates(PreparedVersionCatalogue[Candidate, CandidateData]):
                 and is_pin(req)
             ):
                 pins.append(req)
-        return CandidateData(provider, dict(dependencies), tuple(pins))
+        return CandidateMetadata(provider, dict(dependencies), tuple(pins))
 
     def _root_extra_is_absent(self, base: str, extra: str | None) -> bool:
         """Check a missing user-requested extra against the original target bounds."""
@@ -410,8 +387,8 @@ class YankCandidates(PreparedVersionCatalogue[Candidate, CandidateData]):
             allowed &= constraint
         choices = self.ordered(base, allowed)
 
-        # A missing listing or an unexamined withdrawn file leaves the answer open.
-        if base in self.missing_listings or any(file.withdrawn for file in choices):
+        # A missing listing or an unexamined yanked file leaves the answer open.
+        if base in self.missing_listings or any(file.yanked for file in choices):
             return False
 
         for file in choices:
@@ -437,17 +414,17 @@ class YankCandidates(PreparedVersionCatalogue[Candidate, CandidateData]):
         *,
         cacheable: bool,
     ) -> tuple[tuple[Candidate, ...], ...]:
-        """Sort live and withdrawn groups; cache default listing snapshots."""
+        """Sort live and yanked groups; cache default listing snapshots."""
         cached = self._candidate_groups.get(package) if cacheable else None
         if cached is not None and cached.available is available:
             return cached.groups
 
         groups = []
-        for withdrawn in (False, True):
+        for yanked in (False, True):
             by_label = {
                 candidate.label: candidate
                 for candidate in available
-                if candidate.withdrawn == withdrawn
+                if candidate.yanked == yanked
             }
             ordered = sorted(
                 by_label.values(), key=lambda candidate: candidate.version, reverse=True
@@ -465,7 +442,7 @@ class YankCandidates(PreparedVersionCatalogue[Candidate, CandidateData]):
         version_range: VersionRange,
         *,
         choices: Sequence[Candidate] | None = None,
-    ) -> list[Candidate]:
+    ) -> tuple[Candidate, ...]:
         """Order non-yanked final releases and pre-releases before yanked candidates."""
         available = self.choices(package) if choices is None else choices
         result: list[Candidate] = []
@@ -482,7 +459,7 @@ class YankCandidates(PreparedVersionCatalogue[Candidate, CandidateData]):
                 and cached.allowed == version_range
                 and cached.lowest == lowest
             ):
-                return list(cached.result)
+                return cached.result
 
         for group in self._sorted_groups(package, available, cacheable=choices is None):
             remaining = list(group)
@@ -514,13 +491,14 @@ class YankCandidates(PreparedVersionCatalogue[Candidate, CandidateData]):
                     if candidate.label not in exhausted
                 ]
 
+        ordered = tuple(result)
         if cache_key is not None:
             self._default_orders[cache_key] = _CandidateOrder(
-                available, version_range, tuple(result), lowest=lowest
+                available, version_range, ordered, lowest=lowest
             )
-        return result
+        return ordered
 
-    def prepared_data(self, candidate: Candidate) -> CandidateData:
+    def prepared_data(self, candidate: Candidate) -> CandidateMetadata:
         """Read the facts required to use a candidate selected by the solver."""
         data = self.facts.get(candidate)
         if data is None:
@@ -542,7 +520,7 @@ class YankCandidates(PreparedVersionCatalogue[Candidate, CandidateData]):
             data = self.prepared_data(candidate)
             prepared.append((package, candidate, data))
 
-            if candidate.withdrawn:
+            if candidate.yanked:
                 declarations = sources.get(candidate.base)
                 if not declarations:
                     msg = (

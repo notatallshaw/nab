@@ -26,7 +26,7 @@ from .lookahead import (
     queue_blocker,
     scan_release_batch,
 )
-from .resolution import PreparedResolution
+from .resolution import CandidateResolution
 from .versions import VersionCandidate
 
 if TYPE_CHECKING:
@@ -34,9 +34,9 @@ if TYPE_CHECKING:
 
     from nab_resolver.types import RangeProtocol
 
-    from .preference import DependencyData
+    from .admission import DependencyMetadata
 
-__all__ = ["PreparedVersionResolution"]
+__all__ = ["PythonFileResolution"]
 
 _Choice = TypeVar("_Choice", bound=VersionCandidate)
 # A tuple asks for extra-specific metadata once the exact base file is selected.
@@ -72,13 +72,13 @@ class _NeedsFileSearchError(Exception):
     """A release number cannot represent the choice or its admission policy."""
 
 
-class PreparedVersionResolution(PreparedResolution[_Choice, VersionRange, Requirement]):
+class PythonFileResolution(CandidateResolution[_Choice, VersionRange, Requirement]):
     """Try PEP 440 version ranges before the catalogue's exact-file live search."""
 
     @override
     def try_live_candidates(self) -> dict[str, _Choice] | None:
         """Try release ranges, falling back when a file identity matters."""
-        self.provider.preference.require_remaining_rounds()
+        self.provider.admission.require_remaining_rounds()
 
         # A nonempty model needs a decision and a completion round. Preserve
         # the file query's failure path when the release trial cannot finish.
@@ -113,8 +113,8 @@ class PreparedVersionResolution(PreparedResolution[_Choice, VersionRange, Requir
             ):
                 return selected
         finally:
-            self.provider.preference.record_solver_stats(resolver.stats)
-            self.provider.preference.spend(resolver.stats.rounds)
+            self.provider.admission.record_solver_stats(resolver.stats)
+            self.provider.admission.spend(resolver.stats.rounds)
 
         return self.try_live_files()
 
@@ -126,13 +126,13 @@ class PreparedVersionResolution(PreparedResolution[_Choice, VersionRange, Requir
 class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
     """Use one file per release for a disposable search over PEP 440 ranges."""
 
-    def __init__(self, session: PreparedVersionResolution[_Choice]) -> None:
+    def __init__(self, session: PythonFileResolution[_Choice]) -> None:
         self.catalogue = session.provider.catalogue
         self.roots = session.provider.roots
         self.root_order = {name: index for index, name in enumerate(self.roots)}
         self.preferred = session.preferred_candidate
         self.considered = session.provider.on_candidate_considered
-        self.exact_dependencies = session.provider.preference.exact_dependencies
+        self.exact_dependencies = session.provider.admission.exact_dependencies
 
         self.files: dict[tuple[str, Version], _Choice] = {}
         self.skipped_withdrawn: set[_Choice] = set()
@@ -203,12 +203,12 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
 
     @staticmethod
     def _version_range(value: RangeProtocol[Version]) -> VersionRange:
-        # PreparedVersionResolution constructs its resolver with this backend.
+        # PythonFileResolution constructs its resolver with this backend.
         return cast("VersionRange", value)
 
     def _prepare(
         self, choice: _Choice
-    ) -> DependencyData[VersionRange, Requirement] | None:
+    ) -> DependencyMetadata[VersionRange, Requirement] | None:
         data = self.catalogue.prepare(choice)
         if data is None:
             return None
@@ -272,7 +272,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         first = next(choices, None)
         if first is None:
             return None
-        if self.catalogue.candidate_base(first) != package:
+        if first.base != package:
             # Extra metadata is scheduled after the matching base choice.
             return first.version
 
@@ -281,7 +281,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
     def _live_files(self, package: str, allowed: VersionRange) -> Iterator[_Choice]:
         """Keep a stable file identity for each version in this search."""
         for choice in self.catalogue.ordered(package, allowed):
-            if self.catalogue.candidate_withdrawn(choice):
+            if choice.yanked:
                 if self._matches_pin(choice):
                     raise _NeedsFileSearchError
 
@@ -298,7 +298,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
             yield choice
 
     def _matches_pin(self, choice: _Choice) -> bool:
-        base = self.catalogue.candidate_base(choice)
+        base = choice.base
         return any(
             self.catalogue.pin_allows(pin, choice) for pin in self.pins.get(base, ())
         )
@@ -309,9 +309,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
             return True
 
         # An extra always requires this particular base file.
-        if self.catalogue.candidate_base(choice) != self.catalogue.candidate_package(
-            choice
-        ):
+        if choice.base != choice.package:
             base = self.catalogue.base_candidate(choice)
             return base in facts and facts[base] is None
         return False
@@ -338,11 +336,9 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
                 if tried is None or file == tried or self._file_rejected(file):
                     continue
 
-                # A pin can permit a withdrawn file at this release. The file search
+                # A pin can permit a yanked file at this release. The file search
                 # checks whether the inputs or a selected parent supplied it.
-                if not self.catalogue.candidate_withdrawn(file) or self._matches_pin(
-                    file
-                ):
+                if not file.yanked or self._matches_pin(file):
                     return True
         return False
 
@@ -432,7 +428,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
             return _METADATA_VERSION in version_range
 
         return any(
-            not self.catalogue.candidate_withdrawn(choice)
+            not choice.yanked
             for choice in self.catalogue.ordered(
                 package, self._version_range(version_range)
             )
@@ -443,7 +439,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
     ) -> dict[_Package, RangeProtocol[Version]]:
         if isinstance(package, str):
             choice = self.files[package, version]
-            base = self.catalogue.candidate_base(choice)
+            base = choice.base
             if base != package:
                 return {
                     base: VersionRange.singleton(version),
@@ -451,7 +447,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
                 }
         else:
             choice = self.files[package]
-            base = self.catalogue.candidate_base(choice)
+            base = choice.base
             base_file = self.files.get((base, choice.version))
             if not self.is_ready(package) or base_file != self.catalogue.base_candidate(
                 choice
@@ -467,7 +463,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         )
         if self.exact_dependencies is not None:
             for child in self.exact_dependencies(choice):
-                name = self.catalogue.candidate_package(child)
+                name = child.package
                 if name not in dependencies:
                     msg = f"Exact candidate {child!r} has no prepared dependency edge"
                     raise ResolutionInvariantError(msg)

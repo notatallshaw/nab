@@ -13,7 +13,7 @@ class Choice:
 
     package: str
     version: int
-    withdrawn: bool = False
+    yanked: bool = False
 
     @property
     def base(self) -> str:
@@ -68,22 +68,6 @@ class Catalogue:
         ]
 
     @staticmethod
-    def candidate_package(candidate: Choice) -> str:
-        return candidate.package
-
-    @staticmethod
-    def candidate_base(candidate: Choice) -> str:
-        return candidate.base
-
-    @staticmethod
-    def candidate_label(candidate: Choice) -> str:
-        return candidate.label
-
-    @staticmethod
-    def candidate_withdrawn(candidate: Choice) -> bool:
-        return candidate.withdrawn
-
-    @staticmethod
     def full_range() -> Range[int]:
         return Range[int].full()
 
@@ -109,4 +93,4 @@ class Catalogue:
 
     @staticmethod
     def base_candidate(candidate: Choice) -> Choice:
-        return Choice(candidate.base, candidate.version, candidate.withdrawn)
+        return Choice(candidate.base, candidate.version, candidate.yanked)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Hashable, Mapping
 from itertools import islice
-from typing import TYPE_CHECKING, Generic, TypeVar
+from typing import TYPE_CHECKING, Generic
 
 from nab_resolver.errors import (
     ResolutionError,
@@ -16,8 +16,13 @@ from nab_resolver.resolver import Resolver
 from nab_resolver.result import IncompleteSelectionError, walk_selected
 
 from ._compat import override
-from .preference import dependency_names
-from .provider import MetadataProxy, Package, PreferenceProvider
+from .admission import (
+    CandidateType,
+    PinnedRequirementType,
+    RangeType,
+    dependency_names,
+)
+from .file_search import FileMetadataKey, FileSearchKey, FileSearchProvider
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
@@ -25,16 +30,12 @@ if TYPE_CHECKING:
     from nab_resolver.resolver import ResolverStats
     from nab_resolver.types import RangeProtocol
 
-    from .provider import CataloguePreference, PreparedCatalogue
+    from .file_search import CandidateCatalogue, CatalogueAdmission
 
-__all__ = ["PreparedResolution", "PreparedSolution"]
-
-CandidateType = TypeVar("CandidateType", bound=Hashable)
-RangeType = TypeVar("RangeType")
-PinnedRequirementType = TypeVar("PinnedRequirementType")
+__all__ = ["CandidateResolution", "CandidateSelection"]
 
 
-class PreparedSolution(Generic[CandidateType]):
+class CandidateSelection(Generic[CandidateType]):
     """Selected candidate identities, dependency edges and admission reasons."""
 
     __slots__ = ("admission_sources", "candidates", "edges", "roots")
@@ -53,12 +54,12 @@ class PreparedSolution(Generic[CandidateType]):
         self.admission_sources = admission_sources
 
 
-class PreparedResolution(Generic[CandidateType, RangeType, PinnedRequirementType]):
+class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementType]):
     """Share cached metadata and a solver round limit across selection attempts."""
 
     def __init__(
         self,
-        provider: PreferenceProvider[CandidateType, RangeType, PinnedRequirementType],
+        provider: FileSearchProvider[CandidateType, RangeType, PinnedRequirementType],
         *,
         metadata_admission: Callable[[CandidateType, Mapping[str, CandidateType]], bool]
         | None = None,
@@ -76,7 +77,7 @@ class PreparedResolution(Generic[CandidateType, RangeType, PinnedRequirementType
     @classmethod
     def from_catalogue(  # noqa: PLR0913 - preserve independent catalogue callbacks
         cls,
-        catalogue: PreparedCatalogue[CandidateType, RangeType, PinnedRequirementType],
+        catalogue: CandidateCatalogue[CandidateType, RangeType, PinnedRequirementType],
         roots: Mapping[str, RangeType],
         input_pins: Sequence[PinnedRequirementType],
         constraints: Mapping[str, RangeType],
@@ -89,10 +90,10 @@ class PreparedResolution(Generic[CandidateType, RangeType, PinnedRequirementType
         | None = None,
         max_rounds: int | None = None,
         try_live: bool = False,
-    ) -> PreparedResolution[CandidateType, RangeType, PinnedRequirementType]:
+    ) -> CandidateResolution[CandidateType, RangeType, PinnedRequirementType]:
         """Resolve files using the supplied catalogue and selection rules.
 
-        ``try_live`` first excludes withdrawn choices, returning to admission
+        ``try_live`` first excludes yanked choices, returning to admission
         proofs when a matching exact pin could permit one.
         """
         admission = (
@@ -100,7 +101,7 @@ class PreparedResolution(Generic[CandidateType, RangeType, PinnedRequirementType
             if selection_policy is None
             else _SelectedAdmission(catalogue, roots, selection_policy)
         )
-        provider = PreferenceProvider.from_catalogue(
+        provider = FileSearchProvider.from_catalogue(
             catalogue,
             roots,
             input_pins,
@@ -111,11 +112,11 @@ class PreparedResolution(Generic[CandidateType, RangeType, PinnedRequirementType
             exact_dependencies=exact_dependencies,
         )
         if max_rounds is not None:
-            provider.preference.remaining = max_rounds
+            provider.admission.remaining = max_rounds
         if refresh_incomplete:
             # The provider outlives individual queries. Binding the session here
             # would keep its catalogue alive until cyclic collection runs.
-            provider.resolver_factory = provider.preference.new_resolver
+            provider.resolver_factory = provider.admission.new_resolver
 
         return cls(
             provider,
@@ -132,7 +133,7 @@ class PreparedResolution(Generic[CandidateType, RangeType, PinnedRequirementType
     @property
     def remaining_rounds(self) -> int:
         """Return the solver rounds remaining across this session's queries."""
-        return self.provider.preference.remaining
+        return self.provider.admission.remaining
 
     def _try_preferred(self) -> dict[str, CandidateType] | None:
         """Validate a disposable incumbent-only view without proving global absence."""
@@ -141,19 +142,19 @@ class PreparedResolution(Generic[CandidateType, RangeType, PinnedRequirementType
             return None
 
         trial = _PreferredProvider(
-            self.provider.preference,
+            self.provider.admission,
             preferred,
             metadata_is_admitted=self.metadata_admission,
             on_candidate_considered=self.provider.on_candidate_considered,
         )
-        if any(trial.preferred(package) is None for package in self.provider.roots):
-            return None
+        roots: dict[FileSearchKey, RangeProtocol[int]] = {}
+        for package, allowed in self.provider.roots.items():
+            encoded = trial.encode_range(package, allowed)
+            if encoded.is_empty:
+                return None
+            roots[package] = encoded
 
-        resolver = Resolver(trial, max_iterations=self.provider.preference.remaining)
-        roots: dict[Package, RangeProtocol[int]] = {
-            package: trial.encode_range(package, allowed)
-            for package, allowed in self.provider.roots.items()
-        }
+        resolver = Resolver(trial, max_iterations=self.provider.admission.remaining)
         try:
             selected = resolver.try_resolve_preferred(roots, _PreferredTokens(trial))
         except ResolutionTerminatedError:
@@ -161,8 +162,8 @@ class PreparedResolution(Generic[CandidateType, RangeType, PinnedRequirementType
         except ResolutionError:
             return None
         finally:
-            self.provider.preference.record_solver_stats(resolver.stats)
-            self.provider.preference.spend(resolver.stats.rounds)
+            self.provider.admission.record_solver_stats(resolver.stats)
+            self.provider.admission.spend(resolver.stats.rounds)
 
         if selected is None:
             return None
@@ -175,18 +176,18 @@ class PreparedResolution(Generic[CandidateType, RangeType, PinnedRequirementType
 
     def try_live_candidates(self) -> dict[str, CandidateType] | None:
         """Try live choices, yielding to admission proofs when an exact pin matters."""
-        self.provider.preference.require_remaining_rounds()
+        self.provider.admission.require_remaining_rounds()
         trial = _LiveProvider(
-            self.provider.preference,
+            self.provider.admission,
             preferred_candidate=self.preferred_candidate,
             on_candidate_considered=self.provider.on_candidate_considered,
         )
         trial.items = self.provider.items
         trial.identities = self.provider.identities
         trial.package_tokens = self.provider.package_tokens
-        resolver = self.provider.preference.new_resolver(trial, self.remaining_rounds)
+        resolver = self.provider.admission.new_resolver(trial, self.remaining_rounds)
         try:
-            roots: dict[Package, Range[int]] = {
+            roots: dict[FileSearchKey, Range[int]] = {
                 name: trial.encode_range(name, allowed)
                 for name, allowed in trial.roots.items()
             }
@@ -198,8 +199,8 @@ class PreparedResolution(Generic[CandidateType, RangeType, PinnedRequirementType
         except ResolutionError:
             return None
         finally:
-            self.provider.preference.record_solver_stats(resolver.stats)
-            self.provider.preference.spend(resolver.stats.rounds)
+            self.provider.admission.record_solver_stats(resolver.stats)
+            self.provider.admission.spend(resolver.stats.rounds)
 
         selected = {
             name: trial.items[token]
@@ -225,7 +226,7 @@ class PreparedResolution(Generic[CandidateType, RangeType, PinnedRequirementType
 
     def select(self) -> dict[str, CandidateType]:
         """Select exact candidates within the shared query budget."""
-        self.provider.preference.require_remaining_rounds()
+        self.provider.admission.require_remaining_rounds()
         try:
             selected = self._try_preferred()
             if selected is None and self.try_live:
@@ -235,11 +236,11 @@ class PreparedResolution(Generic[CandidateType, RangeType, PinnedRequirementType
         except ResolutionTerminatedError:
             raise
         except Exception:
-            self.provider.preference.require_remaining_rounds()
+            self.provider.admission.require_remaining_rounds()
             raise
         return selected
 
-    def solve(self) -> PreparedSolution[CandidateType]:
+    def solve(self) -> CandidateSelection[CandidateType]:
         """Return the selected candidates and their prepared dependency graph."""
         selected = self.select()
         edges: list[tuple[str, str]] = []
@@ -249,40 +250,38 @@ class PreparedResolution(Generic[CandidateType, RangeType, PinnedRequirementType
                 message = f"Selected candidate {candidate!r} has no prepared metadata"
                 raise ResolutionInvariantError(message)
 
-            base = self.provider.catalogue.candidate_base(candidate)
+            base = candidate.base
             edges.extend(
                 (package, child)
                 for child in dependency_names(package, base, data.dependencies)
             )
 
-        return PreparedSolution(
+        return CandidateSelection(
             selected,
             tuple(edges),
             tuple(self.provider.roots),
-            self.provider.preference.explain(selected),
+            self.provider.admission.explain(selected),
         )
 
 
 class _WithdrawalProofRequiredError(Exception):
-    """An observed exact declaration can permit a withdrawn candidate."""
+    """An observed exact declaration can permit a yanked candidate."""
 
 
 class _LiveProvider(
-    PreferenceProvider[CandidateType, RangeType, PinnedRequirementType]
+    FileSearchProvider[CandidateType, RangeType, PinnedRequirementType]
 ):
     """Keep metadata sequencing while trying live choices before admission proofs."""
 
     def __init__(
         self,
-        preference: CataloguePreference[
-            CandidateType, RangeType, PinnedRequirementType
-        ],
+        admission: CatalogueAdmission[CandidateType, RangeType, PinnedRequirementType],
         *,
         preferred_candidate: Callable[[str], CandidateType | None] | None,
         on_candidate_considered: Callable[[CandidateType], None] | None,
     ) -> None:
         super().__init__(
-            preference,
+            admission,
             preferred_candidate=preferred_candidate,
             on_candidate_considered=on_candidate_considered,
         )
@@ -291,21 +290,21 @@ class _LiveProvider(
     @override
     def receive_decision_scan_hint(
         self,
-        positive_ranges: Mapping[Package, RangeProtocol[int]],
-        decisions: Mapping[Package, int],
+        positive_ranges: Mapping[FileSearchKey, RangeProtocol[int]],
+        decisions: Mapping[FileSearchKey, int],
     ) -> None:
         self.positive = positive_ranges
         self.decisions = decisions
 
     @override
-    def is_ready(self, package: Package) -> bool:
+    def is_ready(self, package: FileSearchKey) -> bool:
         """Live metadata needs no withdrawal-permission proof."""
         del package
         return True
 
     @override
     def eligible(self, candidate: CandidateType) -> bool:
-        if self.catalogue.candidate_withdrawn(candidate):
+        if candidate.yanked:
             if any(self.catalogue.pin_allows(pin, candidate) for pin in self.pins):
                 raise _WithdrawalProofRequiredError
             return False
@@ -313,9 +312,9 @@ class _LiveProvider(
 
     @override
     def get_dependencies(
-        self, package: Package, version: int
-    ) -> dict[Package, Range[int]]:
-        if not isinstance(package, MetadataProxy):
+        self, package: FileSearchKey, version: int
+    ) -> dict[FileSearchKey, Range[int]]:
+        if not isinstance(package, FileMetadataKey):
             return super().get_dependencies(package, version)
 
         data = self.prepared_data(package.candidate)
@@ -331,7 +330,7 @@ class _SelectedAdmission(Generic[CandidateType, RangeType, PinnedRequirementType
 
     def __init__(
         self,
-        catalogue: PreparedCatalogue[CandidateType, RangeType, PinnedRequirementType],
+        catalogue: CandidateCatalogue[CandidateType, RangeType, PinnedRequirementType],
         roots: Mapping[str, RangeType],
         selection_is_admitted: Callable[[Mapping[str, CandidateType]], bool],
     ) -> None:
@@ -346,7 +345,7 @@ class _SelectedAdmission(Generic[CandidateType, RangeType, PinnedRequirementType
         if data is None:
             return None
 
-        base = self.catalogue.candidate_base(candidate)
+        base = candidate.base
         return dependency_names(package, base, data.dependencies)
 
     def __call__(
@@ -368,15 +367,13 @@ class _SelectedAdmission(Generic[CandidateType, RangeType, PinnedRequirementType
 
 
 class _PreferredProvider(
-    PreferenceProvider[CandidateType, RangeType, PinnedRequirementType]
+    FileSearchProvider[CandidateType, RangeType, PinnedRequirementType]
 ):
     """Offer one eligible incumbent per package only for a disposable SAT trial."""
 
     def __init__(
         self,
-        preference: CataloguePreference[
-            CandidateType, RangeType, PinnedRequirementType
-        ],
+        admission: CatalogueAdmission[CandidateType, RangeType, PinnedRequirementType],
         preferred: Callable[[str], CandidateType | None],
         *,
         metadata_is_admitted: Callable[
@@ -386,7 +383,7 @@ class _PreferredProvider(
         on_candidate_considered: Callable[[CandidateType], None] | None = None,
     ) -> None:
         super().__init__(
-            preference,
+            admission,
             metadata_is_admitted=metadata_is_admitted,
             on_candidate_considered=on_candidate_considered,
         )
@@ -396,7 +393,7 @@ class _PreferredProvider(
     def preferred(self, package: str) -> CandidateType | None:
         if package not in self.preferred_choices:
             candidate = self.read_preferred(package)
-            if candidate is not None and self.catalogue.candidate_withdrawn(candidate):
+            if candidate is not None and candidate.yanked:
                 candidate = None
             self.preferred_choices[package] = candidate
         return self.preferred_choices[package]
@@ -404,8 +401,8 @@ class _PreferredProvider(
     @override
     def receive_partial_solution_hint(
         self,
-        positive_ranges: Mapping[Package, RangeProtocol[int]],
-        decisions: Mapping[Package, int],
+        positive_ranges: Mapping[FileSearchKey, RangeProtocol[int]],
+        decisions: Mapping[FileSearchKey, int],
     ) -> None:
         """Preferred validation queries directly instead of running a package scan."""
         self.receive_decision_scan_hint(positive_ranges, decisions)
@@ -413,16 +410,19 @@ class _PreferredProvider(
     @override
     def encode_range(self, package: str, allowed: RangeType) -> Range[int]:
         candidate = self.preferred(package)
+        if candidate is None:
+            return Range[int].empty()
+
         allowed = self.catalogue.intersect_ranges(
             allowed, self.constraints.get(package, self.catalogue.full_range())
         )
-        if candidate is None or not self.catalogue.range_contains(candidate, allowed):
+        if not self.catalogue.range_contains(candidate, allowed):
             return Range[int].empty()
         return Range[int].singleton(self.identify(candidate))
 
     @override
     def choose_version(
-        self, package: Package, version_range: RangeProtocol[int]
+        self, package: FileSearchKey, version_range: RangeProtocol[int]
     ) -> int | None:
         if not isinstance(package, str):
             return super().choose_version(package, version_range)
@@ -441,7 +441,8 @@ class _PreferredProvider(
 
 
 class _PreferredTokens(
-    Mapping[Package, int], Generic[CandidateType, RangeType, PinnedRequirementType]
+    Mapping[FileSearchKey, int],
+    Generic[CandidateType, RangeType, PinnedRequirementType],
 ):
     """Discover expected tokens lazily as the incumbent model grows."""
 
@@ -452,9 +453,9 @@ class _PreferredTokens(
         self.provider = provider
 
     @override
-    def __getitem__(self, package: Package) -> int:
+    def __getitem__(self, package: FileSearchKey) -> int:
         if (
-            isinstance(package, MetadataProxy)
+            isinstance(package, FileMetadataKey)
             and package.candidate in self.provider.items
         ):
             return 0
@@ -465,11 +466,11 @@ class _PreferredTokens(
         raise KeyError(package)
 
     @override
-    def __iter__(self) -> Iterator[Package]:
+    def __iter__(self) -> Iterator[FileSearchKey]:
         for package, candidate in self.provider.preferred_choices.items():
             if candidate is not None:
                 yield package
-                yield MetadataProxy(self.provider.identify(candidate))
+                yield FileMetadataKey(self.provider.identify(candidate))
 
     @override
     def __len__(self) -> int:
