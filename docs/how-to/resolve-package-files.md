@@ -23,10 +23,13 @@ The example resolves two requests against an in-memory listing.
 ```
 
 Keep target compatibility, marker evaluation, file preparation and installation in your
-installer. Supply only the dependencies active for the requested environment and extras. Nab
-compares release versions, binds extras to their base file during file search and checks the
-original pins that could permit yanked files. The solver propagates those constraints and
-backtracks when choices conflict.
+installer. Supply only the dependencies active for the requested environment and extras. Use
+consistent keys for packages and extras across roots, constraints, prepared dependencies and
+candidates.
+
+Nab compares release versions, binds extras to their base file during file search and checks
+the original pins that could permit yanked files. The solver propagates those constraints
+and backtracks when choices conflict.
 
 Nab's CLI uses `nab-project` to assemble the project targets and write the lock. Its
 `nab-provider` supplies the Python package rules and prepared metadata to the same search.
