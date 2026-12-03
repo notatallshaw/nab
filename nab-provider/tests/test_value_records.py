@@ -9,11 +9,10 @@ from dataclasses import InitVar, dataclass, field
 
 import pytest
 
+from nab_candidates.records import HashableRecord, Record
 from nab_provider.value import (
     FACTORY,
     FactoryDefault,
-    HashableRecord,
-    Record,
     factory_value,
     field_names,
     is_record,

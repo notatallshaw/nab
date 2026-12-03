@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
-from nab_provider.value import Record
+from nab_candidates.records import Record
 
 if TYPE_CHECKING:
     from collections.abc import Callable

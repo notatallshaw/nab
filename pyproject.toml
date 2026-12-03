@@ -24,6 +24,7 @@ dependencies = [
     "packaging>=26.4",
     "nab-resolver==0.0.33.dev0",
     "nab-markersets==0.0.33.dev0",
+    "nab-candidates==0.0.33.dev0",
     "nab-provider==0.0.33.dev0",
     "nab-project==0.0.33.dev0",
     "nab-index==0.0.33.dev0",

@@ -45,7 +45,6 @@ __all__ = [
     "CandidateData",
     "YankCandidates",
     "add_range",
-    "is_pin",
     "merge_stats",
 ]
 

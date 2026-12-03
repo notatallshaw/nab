@@ -10,6 +10,7 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+from nab_candidates.provider import MetadataProxy, PermissionProxy
 from nab_provider.errors import YankAdmissionRequiredError
 from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.policy import ExtrasMode
@@ -20,11 +21,7 @@ from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.vcs_admission import VcsConfig
 from nab_provider.yank_candidates import Candidate
-from nab_provider.yanked_resolution import (
-    MetadataProxy,
-    PermissionProxy,
-    YankProxyProvider,
-)
+from nab_provider.yanked_resolution import YankProxyProvider
 from nab_provider.yanking import mark_yanked
 from nab_resolver.errors import ResolutionError
 from nab_resolver.resolver import Resolver
@@ -36,8 +33,8 @@ from .yanking_model import Artifact, Case, Key, Node, Solution, live_completions
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from nab_candidates.preference import PreferenceScope
     from nab_provider.yank_candidates import CandidateData
-    from nab_provider.yank_preference import PreferenceScope
 
 TARGETS = {
     "linux": ResolveTarget.for_declared(
@@ -172,7 +169,7 @@ class Harness:
         self.original_new_query = self.search.new_query
         self.current_query = self.search
         self.observations: list[Observation] = []
-        self.clauses: list[tuple[PreferenceScope, Incompatibility]] = []
+        self.clauses: list[tuple[PreferenceScope[Candidate], Incompatibility]] = []
         self.error: ResolutionError | None = None
 
     def prepare(self, candidate: Candidate) -> CandidateData | None:
@@ -181,7 +178,7 @@ class Harness:
         )
         return self.original_prepare(candidate)
 
-    def new_query(self, scope: PreferenceScope) -> YankProxyProvider:
+    def new_query(self, scope: PreferenceScope[Candidate]) -> YankProxyProvider:
         """Observe the actual query that owns each preparation and conflict."""
         query = self.original_new_query(scope)
         self.current_query = query

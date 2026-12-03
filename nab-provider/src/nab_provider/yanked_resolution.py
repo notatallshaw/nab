@@ -19,6 +19,11 @@ from collections import deque
 from typing import TYPE_CHECKING
 
 from nab_candidates.candidate_tokens import CandidateTokenRange
+from nab_candidates.preference import (
+    IncompletePreferenceError,
+    PreferenceScope,
+    PreparationStatus,
+)
 from nab_candidates.provider import (
     MetadataProxy,
     Package,
@@ -26,6 +31,7 @@ from nab_candidates.provider import (
     PreferenceProvider,
 )
 from nab_candidates.releases import PreparedVersionResolution
+from nab_candidates.versions import is_pin
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 from nab_resolver.priority import TIER_AFFECTED, compute_tier
 from nab_resolver.ranges import IntegerRangeMembership, Range
@@ -37,13 +43,8 @@ from ._provider.listing_diagnosis import MetadataBlock, metadata_diagnostic
 from .diagnostics import ResolutionMessage
 from .extra_keys import split_extra
 from .ranges import VersionRange, require_version_range
-from .yank_candidates import Candidate, YankCandidates, add_range, is_pin, merge_stats
-from .yank_preference import (
-    IncompletePreferenceError,
-    PreferenceScope,
-    PreparationStatus,
-    YankPreference,
-)
+from .yank_candidates import Candidate, YankCandidates, add_range, merge_stats
+from .yank_preference import YankPreference
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -57,9 +58,9 @@ if TYPE_CHECKING:
     from .errors import YankAdmissionRequiredError
     from .provider import Provider
 
-__all__ = ["MetadataProxy", "PermissionProxy", "YankProxyProvider"]
+__all__ = ["YankProxyProvider"]
 _MAX_SOLVER_ROUNDS = DEFAULT_MAX_ITERATIONS
-_ROOT_SCOPE = PreferenceScope()
+_ROOT_SCOPE: PreferenceScope[Candidate] = PreferenceScope()
 
 
 class _AdmissionRequiredError(Exception):
@@ -79,7 +80,7 @@ class YankProxyProvider(PreferenceProvider["Candidate", "VersionRange", "Require
         *,
         preferences: Mapping[str, Version],
         preference: YankPreference | None = None,
-        scope: PreferenceScope = _ROOT_SCOPE,
+        scope: PreferenceScope[Candidate] = _ROOT_SCOPE,
     ) -> None:
         """Retain original declarations and target policy for lazy admission."""
         self.root_requirements = tuple(roots)
@@ -378,7 +379,7 @@ class YankProxyProvider(PreferenceProvider["Candidate", "VersionRange", "Require
         return encoded
 
     @override
-    def new_query(self, scope: PreferenceScope) -> YankProxyProvider:
+    def new_query(self, scope: PreferenceScope[Candidate]) -> YankProxyProvider:
         """Share cached metadata and candidate identities with a new provider."""
         query = YankProxyProvider(
             self.catalogue.provider,
@@ -398,7 +399,7 @@ class YankProxyProvider(PreferenceProvider["Candidate", "VersionRange", "Require
 
     @override
     def run_query(
-        self, scope: PreferenceScope, *, live_trial: bool = False
+        self, scope: PreferenceScope[Candidate], *, live_trial: bool = False
     ) -> dict[str, Candidate]:
         """Resolve under one set of restrictions with the shared work budget."""
         query: YankProxyProvider = self.new_query(scope)

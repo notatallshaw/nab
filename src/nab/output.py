@@ -20,7 +20,7 @@ import time
 from contextlib import ExitStack, contextmanager
 from typing import IO, TYPE_CHECKING
 
-from nab_provider.value import Record
+from nab_candidates.records import Record
 
 from ._compat import override
 from .env import (

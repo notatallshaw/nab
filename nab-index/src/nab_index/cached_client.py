@@ -38,10 +38,11 @@ from typing import TYPE_CHECKING, ParamSpec, overload
 
 from packaging.utils import canonicalize_name
 
+from nab_candidates.records import Record
 from nab_provider.records import ACCEPTED_HASH_ALGORITHMS, select_artifact_hash
 from nab_provider.serialization import SimpleSerialization
 from nab_provider.store import sdist_artifact_key
-from nab_provider.value import Record, replace
+from nab_provider.value import replace
 
 from ._json_decode import decode_json
 from ._listing import ListingDiagnostics, ListingReports, ListingResult

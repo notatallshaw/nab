@@ -9,12 +9,13 @@ import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+from nab_candidates.preference import PreferenceScope
+from nab_candidates.provider import MetadataProxy
 from nab_provider.policy import ResolutionStrategy
 from nab_provider.provider import Provider
 from nab_provider.testing import make_coordinator, make_wheel
 from nab_provider.yank_candidates import Candidate, CandidateData
-from nab_provider.yank_preference import PreferenceScope
-from nab_provider.yanked_resolution import MetadataProxy, YankProxyProvider
+from nab_provider.yanked_resolution import YankProxyProvider
 from nab_provider.yanking import mark_yanked
 from nab_resolver.ranges import Range
 from nab_resolver.types import RootRequirement

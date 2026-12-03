@@ -27,9 +27,9 @@ import re
 from typing import Final
 from urllib.parse import unquote, urlsplit
 
+from nab_candidates.records import HashableRecord
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
-from .value import HashableRecord
 from .vcs_request import (
     FULL_GIT_SHA_RE,
     VcsCloneError,

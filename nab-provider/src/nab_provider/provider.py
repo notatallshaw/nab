@@ -11,6 +11,7 @@ __lazy_modules__ = (
     "bisect",
     "collections",
     "itertools",
+    "nab_candidates.preference",
     "nab_provider._provider.candidate_views",
     "nab_provider._provider.record_counts",
     "nab_provider.conflict_kind",
@@ -20,7 +21,6 @@ __lazy_modules__ = (
     "nab_provider.extra_keys",
     "nab_provider.fetch_port",
     "nab_provider.metadata",
-    "nab_provider.preference",
     "nab_provider.ranges",
     "nab_provider.records",
     "nab_provider.vcs_admission",
@@ -52,6 +52,8 @@ from nab_candidates.lookahead import (
     queue_blocker,
     scan_release_batch,
 )
+from nab_candidates.preference import UnavailableMetadataError
+from nab_candidates.records import Record
 from nab_resolver import priority as decision_priority
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 from nab_resolver.root import ROOT
@@ -108,11 +110,10 @@ from .policy import (
     SourceRequest,
     VcsSource,
 )
-from .preference import UnavailableMetadataError
 from .ranges import VersionRange, narrow_over_listing, require_version_range
 from .records import DistFile, SdistFile, WheelFile
 from .store import FileFilterCounts, FileFilterKey, FileFilterResult, ListingSnapshot
-from .value import Record, field_names
+from .value import field_names
 from .vcs_admission import (
     UnsupportedVcsError,
     VcsConfig,

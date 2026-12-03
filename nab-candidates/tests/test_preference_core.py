@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from collections.abc import Hashable, Mapping
 from typing import TypeVar
 
@@ -1327,3 +1329,27 @@ def test_exact_token_uses_the_registered_integer_for_equivalent_ranges() -> None
 
     unrelated = provider.identify(Choice("another", 1))
     assert provider.choose_version("dep", Range.singleton(unrelated)) is None
+
+
+def test_preference_core_needs_only_the_solver() -> None:
+    """Keep the supported preference subset independent of native Python policy."""
+    probe = """
+import sys
+
+for name in (
+    "packaging",
+    "nab_markersets",
+    "nab_provider",
+):
+    sys.modules[name] = None
+
+from nab_candidates.preference import PreferenceScope, PreferenceSearch
+scope = PreferenceScope()
+assert scope.fixed == frozenset()
+assert scope.live == frozenset()
+assert isinstance(hash(scope), int)
+assert callable(PreferenceSearch.run)
+"""
+    subprocess.run(  # noqa: S603 - fixed interpreter and import probe
+        [sys.executable, "-c", probe], check=True
+    )

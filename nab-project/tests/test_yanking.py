@@ -19,6 +19,8 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+from nab_candidates.preference import IncompletePreferenceError, PreferenceScope
+from nab_candidates.provider import MetadataProxy
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import IndexPin, build_pylock
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
@@ -26,7 +28,6 @@ from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
 from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.overrides import PackageOverride
 from nab_provider.policy import BuildPolicy, DistPolicy, ExtrasMode, MetadataPolicy
-from nab_provider.preference import PreferenceScope
 from nab_provider.priority import CONFLICT_THRESHOLD, CULPRIT_DEMOTE_THRESHOLD
 from nab_provider.provider import Provider, ResolutionStrategy
 from nab_provider.records import SdistFile
@@ -35,8 +36,7 @@ from nab_provider.tags import PlatformSpec
 from nab_provider.target import Matrix, ResolveTarget
 from nab_provider.testing import FakeFetchPort, make_sdist, pkg_override
 from nab_provider.vcs_admission import VcsConfig
-from nab_provider.yank_preference import IncompletePreferenceError
-from nab_provider.yanked_resolution import MetadataProxy, YankProxyProvider
+from nab_provider.yanked_resolution import YankProxyProvider
 from nab_provider.yanking import mark_yanked
 from nab_resolver import decide
 from nab_resolver.errors import (

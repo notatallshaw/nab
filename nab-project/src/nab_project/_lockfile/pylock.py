@@ -61,6 +61,7 @@ from packaging.specifiers import Specifier, SpecifierSet
 from packaging.utils import canonicalize_name, is_normalized_name
 from packaging.version import InvalidVersion, Version
 
+from nab_candidates.records import Record
 from nab_index.atomic import atomic_write_text
 from nab_markersets.conversions import PreparedMarkerSets
 from nab_markersets.errors import IntractableMarkerSet, UnserializableMarkerSet
@@ -74,7 +75,7 @@ from nab_markersets.markersets import (
 from nab_provider.conflict_kind import KIND_GROUP, MARKER_VARIABLE_FOR_KIND
 from nab_provider.marker_holds import intractable_as_error
 from nab_provider.tags import TagSet, wheel_tag_set
-from nab_provider.value import Record, replace
+from nab_provider.value import replace
 
 from .. import toml_writer
 from ..conflicts import conflict_exclusion_groups, conflict_member_groups

@@ -14,12 +14,12 @@ __lazy_modules__ = (
     "collections",
     "functools",
     "itertools",
+    "nab_candidates.preference",
     "nab_index.cache",
     "nab_project._lockfile.builder",
     "nab_project.lockfile",
     "nab_provider.errors",
     "nab_provider.policy",
-    "nab_provider.preference",
     "nab_provider.provider",
     "nab_provider.ranges",
     "nab_provider.resolver_inputs",
@@ -40,6 +40,8 @@ from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, TypedDict
 
 from packaging.utils import canonicalize_name
 
+from nab_candidates.preference import UnavailableMetadataError
+from nab_candidates.records import Record
 from nab_index.cache import ARCHIVE_BUCKET, VCS_BUCKET
 from nab_provider.errors import (
     MetadataError,
@@ -47,12 +49,11 @@ from nab_provider.errors import (
     YankAdmissionRequiredError,
 )
 from nab_provider.policy import BuildPolicy, ResolutionStrategy
-from nab_provider.preference import UnavailableMetadataError
 from nab_provider.provider import ListingFilterCache, Provider, join_extra, split_extra
 from nab_provider.ranges import VersionRange
 from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
 from nab_provider.target import MicroBoundaries, micro_boundaries
-from nab_provider.value import FACTORY, FactoryDefault, Record, factory_value, replace
+from nab_provider.value import FACTORY, FactoryDefault, factory_value, replace
 from nab_resolver.diagnostics import Suggestion
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 from nab_resolver.resolver import Resolver, ResolverObserver

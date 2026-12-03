@@ -7,13 +7,6 @@ from typing import TYPE_CHECKING
 from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 
-from nab_candidates.preference import (
-    IncompletePreferenceError,
-    PreparationStatus,
-)
-from nab_candidates.preference import (
-    PreferenceScope as CoreScope,
-)
 from nab_candidates.provider import CataloguePreference
 
 from ._compat import override
@@ -27,14 +20,7 @@ if TYPE_CHECKING:
     from .provider import Provider
     from .yank_candidates import YankCandidates
 
-__all__ = [
-    "IncompletePreferenceError",
-    "PreferenceScope",
-    "PreparationStatus",
-    "YankPreference",
-]
-
-PreferenceScope = CoreScope[Candidate]
+__all__ = ["YankPreference"]
 
 
 class YankPreference(CataloguePreference[Candidate, VersionRange, Requirement]):

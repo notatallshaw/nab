@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING, ClassVar, TypeVar, overload
 
-from nab_candidates.records import HashableRecord, Record, record_fields
+from nab_candidates.records import Record, record_fields
 
 from ._compat import override
 
@@ -17,8 +17,6 @@ if TYPE_CHECKING:
 __all__ = [
     "FACTORY",
     "FactoryDefault",
-    "HashableRecord",
-    "Record",
     "SlottedValue",
     "factory_value",
     "field_names",

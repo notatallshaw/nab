@@ -11,8 +11,8 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+from nab_candidates.provider import MetadataProxy, PermissionProxy
 from nab_provider.yank_candidates import Candidate, CandidateData
-from nab_provider.yanked_resolution import MetadataProxy, PermissionProxy
 from nab_resolver.ranges import Range
 
 from .strategies import PROPERTY_SETTINGS

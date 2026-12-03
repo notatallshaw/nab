@@ -91,9 +91,9 @@ nab-resolver   ->  standard library
 nab-candidates ->  nab-resolver, packaging
 nab-markersets ->  nab-resolver, packaging
 nab-provider   ->  nab-candidates, nab-markersets, nab-resolver, packaging
-nab-index      ->  nab-provider, nab-resolver, packaging
-nab-project    ->  nab-markersets, nab-provider, nab-index, nab-resolver, packaging
-nab            ->  nab-markersets, nab-provider, nab-index, nab-project, nab-resolver
+nab-index      ->  nab-candidates, nab-provider, nab-resolver, packaging
+nab-project    ->  nab-candidates, nab-markersets, nab-provider, nab-index, nab-resolver, packaging
+nab            ->  nab-candidates, nab-markersets, nab-provider, nab-index, nab-project, nab-resolver
 ```
 
 This shows internal dependencies and released `packaging`. `nab-index` uses the provider's file

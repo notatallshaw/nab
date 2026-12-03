@@ -8,9 +8,10 @@ from typing import TYPE_CHECKING, Final
 import pytest
 from packaging.version import Version
 
-from nab_provider.value import HashableRecord, replace
+from nab_candidates.provider import MetadataProxy, PermissionProxy
+from nab_candidates.records import HashableRecord
+from nab_provider.value import replace
 from nab_provider.yank_candidates import Candidate
-from nab_provider.yanked_resolution import MetadataProxy, PermissionProxy
 
 if TYPE_CHECKING:
     from collections.abc import Callable

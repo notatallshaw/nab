@@ -35,7 +35,9 @@ from typing import TYPE_CHECKING, Final, Literal, Protocol, TypeVar
 from packaging import tags as ptags
 from packaging.version import Version
 
-from .value import HashableRecord, SlottedValue
+from nab_candidates.records import HashableRecord
+
+from .value import SlottedValue
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence

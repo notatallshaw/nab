@@ -10,23 +10,19 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+from nab_candidates.preference import PreferenceScope
+from nab_candidates.provider import MetadataProxy, PermissionProxy
 from nab_provider.provider import Provider
 from nab_provider.testing import make_coordinator, make_metadata, make_wheel
 from nab_provider.yank_candidates import Candidate
-from nab_provider.yank_preference import PreferenceScope
-from nab_provider.yanked_resolution import (
-    MetadataProxy,
-    PermissionProxy,
-    YankProxyProvider,
-    _AdmissionRequiredError,
-)
+from nab_provider.yanked_resolution import YankProxyProvider, _AdmissionRequiredError
 from nab_provider.yanking import mark_yanked
 from nab_resolver.errors import ResolutionLimitError
 from nab_resolver.ranges import Range
 from nab_resolver.types import RootRequirement
 
 
-def proxy(*, scope: PreferenceScope | None = None) -> YankProxyProvider:
+def proxy(*, scope: PreferenceScope[Candidate] | None = None) -> YankProxyProvider:
     """Construct an actual query without fetching remote metadata."""
     factory = partial(Provider, make_coordinator())
     if scope is None:

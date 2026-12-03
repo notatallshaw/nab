@@ -11,15 +11,16 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_provider.policy import ExtrasMode
-from nab_provider.provider import Provider
-from nab_provider.yank_candidates import Candidate, YankCandidates, is_pin
-from nab_provider.yank_preference import (
+from nab_candidates.preference import (
     IncompletePreferenceError,
     PreferenceScope,
     PreparationStatus,
-    YankPreference,
 )
+from nab_candidates.versions import is_pin
+from nab_provider.policy import ExtrasMode
+from nab_provider.provider import Provider
+from nab_provider.yank_candidates import Candidate, YankCandidates
+from nab_provider.yank_preference import YankPreference
 from nab_resolver.errors import (
     ResolutionError,
     ResolutionInvariantError,
@@ -65,7 +66,7 @@ def fail_live_then_check(
     """Finish a deliberately refuted live query, then expose the context verdict."""
     statuses = []
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: PreferenceScope[Candidate]) -> dict[str, Candidate]:
         if scope.target:
             raise ResolutionError("the fixture's live branch is impossible")
         statuses.append(policy.check(candidate, selected, scope))
@@ -110,7 +111,7 @@ def test_scope_preserves_only_independently_grounded_ancestors() -> None:
     )
     seen = []
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: PreferenceScope[Candidate]) -> dict[str, Candidate]:
         seen.append(scope)
         if scope.target:
             return {"a": item("a")}
@@ -186,7 +187,7 @@ def test_deeper_queries_keep_live_classes_but_reconsider_unrelated_fixed_choices
     initial = PreferenceScope(frozenset({parent}), frozenset({"a", "unselected"}), "a")
     seen = []
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: PreferenceScope[Candidate]) -> dict[str, Candidate]:
         if scope.target == "b":
             seen.append(scope)
             return {"a": item("a"), "b": item("b")}
@@ -253,7 +254,7 @@ def test_offline_live_failure_remains_incomplete() -> None:
     policy = preference([("a", "1", False, []), ("a", "1", True, [])], ["a==1"])
     selected = {"a": item("a", withdrawn=True)}
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: PreferenceScope[Candidate]) -> dict[str, Candidate]:
         if scope.target:
             raise IncompletePreferenceError("missing live metadata")
         assert (
@@ -287,7 +288,7 @@ def test_unknown_listing_cannot_refute_the_current_context() -> None:
 def test_root_failure_preserves_its_classification(error: ResolutionError) -> None:
     policy = preference([], [])
 
-    def trial(_scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(_scope: PreferenceScope[Candidate]) -> dict[str, Candidate]:
         raise error
 
     with pytest.raises(type(error), match=str(error)):
@@ -301,7 +302,7 @@ def test_callback_unwinds_and_spends_before_running_the_next_query() -> None:
     selected = {"a": item("a", withdrawn=True)}
     visits = []
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: PreferenceScope[Candidate]) -> dict[str, Candidate]:
         visits.append(scope)
         try:
             policy.check(selected["a"], selected, scope)
@@ -321,7 +322,7 @@ def test_context_request_also_unwinds_before_spending_its_budget() -> None:
     )
     selected = {"a": item("a", withdrawn=True)}
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: PreferenceScope[Candidate]) -> dict[str, Candidate]:
         try:
             if scope.target:
                 raise ResolutionError("no live graph")
@@ -350,7 +351,7 @@ def test_excess_budget_and_cyclic_queries_have_distinct_terminal_types() -> None
 def test_successful_nested_query_must_still_require_its_target() -> None:
     policy = preference([("a", "1", False, []), ("a", "1", True, [])], ["a==1"])
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: PreferenceScope[Candidate]) -> dict[str, Candidate]:
         if scope.target:
             return {}
         policy.check(item("a", withdrawn=True), {}, scope)
@@ -389,7 +390,7 @@ def test_nested_live_queries_use_an_explicit_stack() -> None:
     policy = preference(rows, [])
     visits = []
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: PreferenceScope[Candidate]) -> dict[str, Candidate]:
         visits.append(len(scope.live))
         if len(scope.live) == count:
             return {scope.target: item(scope.target)}
@@ -582,7 +583,7 @@ def test_inactive_extra_constraint_does_not_exclude_a_live_alternative() -> None
     selected = {"a": item("a", withdrawn=True)}
     visited = []
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: PreferenceScope[Candidate]) -> dict[str, Candidate]:
         visited.append(scope)
         if scope.target:
             return {"a": item("a")}
@@ -608,7 +609,7 @@ def test_cached_target_cycle_cannot_narrow_its_live_alternatives() -> None:
         assert policy.catalogue.prepare(candidate) is not None
     visited = []
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: PreferenceScope[Candidate]) -> dict[str, Candidate]:
         visited.append(scope)
         if scope.target:
             return {"a": item("a", "2+live")}
@@ -652,7 +653,7 @@ def test_nested_terminal_failures_do_not_refute_live_choices(
 ) -> None:
     policy = preference([("a", "1", False, []), ("a", "1", True, [])], ["a==1"])
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: PreferenceScope[Candidate]) -> dict[str, Candidate]:
         if scope.target:
             raise error
         policy.check(item("a", withdrawn=True), {}, scope)

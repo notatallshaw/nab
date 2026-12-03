@@ -5,12 +5,6 @@ from __future__ import annotations
 import subprocess
 import sys
 
-import pytest
-
-from nab_candidates.preference import IncompletePreferenceError, PreferenceScope
-from nab_provider.preference import IncompletePreferenceError as LegacyError
-from nab_provider.preference import PreferenceScope as LegacyScope
-
 _PROBE = """
 import sys
 
@@ -62,41 +56,3 @@ def test_solve_without_project_or_marker_algebra() -> None:
     subprocess.run(  # noqa: S603 - fixed interpreter and probe
         [sys.executable, "-c", _PROBE], check=True
     )
-
-
-def test_preference_core_needs_only_the_solver() -> None:
-    """Keep the supported preference subset independent of native Python policy."""
-    probe = """
-import sys
-
-for name in (
-    "packaging",
-    "nab_markersets",
-    "nab_provider.provider",
-    "nab_provider.target",
-    "nab_provider.marker_holds",
-    "nab_provider.yank_candidates",
-    "nab_provider.yank_preference",
-):
-    sys.modules[name] = None
-
-from nab_provider.preference import PreferenceScope, PreferenceSearch
-scope = PreferenceScope()
-assert scope.fixed == frozenset()
-assert scope.live == frozenset()
-assert isinstance(hash(scope), int)
-assert callable(PreferenceSearch.run)
-"""
-    subprocess.run(  # noqa: S603 - fixed interpreter and import probe
-        [sys.executable, "-c", probe], check=True
-    )
-
-
-def test_released_preference_imports_share_canonical_keys_and_errors() -> None:
-    scopes = {LegacyScope(live=frozenset({"dep"})): "already checked"}
-    assert scopes[PreferenceScope(live=frozenset({"dep"}))] == "already checked"
-
-    failure = IncompletePreferenceError("unavailable metadata")
-    with pytest.raises(LegacyError) as caught:
-        raise failure
-    assert caught.value is failure

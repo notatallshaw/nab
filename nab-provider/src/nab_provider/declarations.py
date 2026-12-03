@@ -6,7 +6,7 @@ __lazy_modules__ = ("typing",)
 
 from typing import ClassVar, Final
 
-from .value import HashableRecord
+from nab_candidates.records import HashableRecord
 
 __all__ = ["DependencyDeclaration"]
 

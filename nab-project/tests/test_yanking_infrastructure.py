@@ -10,6 +10,7 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+from nab_candidates.versions import is_pin
 from nab_project._resolve.engine import _warn_selected_yanks
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import IndexPin, LocalPin, LockValidationError, TargetLock
@@ -19,7 +20,7 @@ from nab_provider.policy import DistPolicy, ExtrasMode, MetadataPolicy
 from nab_provider.provider import Provider, ResolutionStrategy
 from nab_provider.records import SdistFile
 from nab_provider.target import ResolveTarget
-from nab_provider.yank_candidates import Candidate, YankCandidates, add_range, is_pin
+from nab_provider.yank_candidates import Candidate, YankCandidates, add_range
 from nab_provider.yanking import mark_yanked
 from nab_resolver.errors import ResolutionInvariantError
 
