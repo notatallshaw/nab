@@ -302,7 +302,9 @@ def source_install_port(release_count: int) -> FakeFetchPort:
             hashes=(("sha256", "a" * 64),),
         )
         files.append(
-            mark_yanked(source, reason="withdrawn") if version == release_count else source
+            mark_yanked(source, reason="withdrawn")
+            if version == release_count
+            else source
         )
     port.index.store_listing("dep", files)
     port.index.store_sdist_metadata(

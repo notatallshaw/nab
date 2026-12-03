@@ -28,22 +28,22 @@ embedding a component, pin the version you tested.
 
 ## Package responsibilities
 
-| Distribution     | Owns                                                                                                         |
-| ---------------- | ------------------------------------------------------------------------------------------------------------ |
-| `nab-resolver`   | Generic PubGrub solving over abstract versions and ranges; standard library only                             |
-| `nab-markersets` | Marker parsing, composition, algebra and bounded conversion reuse; callers own reuse lifetimes               |
-| `nab-candidates` | Searches releases and individual files, tracks their dependencies, and proves admission for yanked files     |
-| `nab-provider`   | Target and tag compatibility, active requirements, metadata preparation and Nab's file-selection policies   |
-| `nab-index`      | Simple API, HTTP cache, wheel range reads, archive/VCS fetches and local indexes                             |
-| `nab-project`    | Fetch coordination, workspaces, PEP 517 builds, locks, downloads and resolve orchestration                   |
-| `nab`            | Configuration, CLI commands and output                                                                       |
+| Distribution     | Owns                                                                                                      |
+| ---------------- | --------------------------------------------------------------------------------------------------------- |
+| `nab-resolver`   | Generic PubGrub solving over abstract versions and ranges; standard library only                          |
+| `nab-markersets` | Marker parsing, composition, algebra and bounded conversion reuse; callers own reuse lifetimes            |
+| `nab-candidates` | Searches releases and individual files, tracks their dependencies, and proves admission for yanked files  |
+| `nab-provider`   | Target and tag compatibility, active requirements, metadata preparation and Nab's file-selection policies |
+| `nab-index`      | Simple API, HTTP cache, wheel range reads, archive/VCS fetches and local indexes                          |
+| `nab-project`    | Fetch coordination, workspaces, PEP 517 builds, locks, downloads and resolve orchestration                |
+| `nab`            | Configuration, CLI commands and output                                                                    |
 
 When a lock may need a yanked file, `nab-provider` supplies compatible candidates and their active
 dependencies for the target Python, platform and extras. It applies Nab's release ordering and
-metadata policies and reports preparation errors. `nab-candidates` checks which files can form
-one solution and proves which exact pin permits each selected yanked file. It represents the
-dependencies and permissions as constraints for `nab-resolver`. An installer with its own finder
-and metadata reader can supply the same inputs directly to `nab-candidates`.
+metadata policies and reports preparation errors. `nab-candidates` checks which files can form one
+solution and proves which exact pin permits each selected yanked file. It represents the
+dependencies and permissions as constraints for `nab-resolver`. An installer with its own finder and
+metadata reader can supply the same inputs directly to `nab-candidates`.
 
 `nab-project` reads project files and PEP 723 script metadata into the declaration view used by
 resolution and saved-lock validation. The CLI selects the input format and applies configuration

@@ -22,24 +22,22 @@ The example resolves two requests against an in-memory listing.
    Build an install plan ◄─────  Files and dependency edges
 ```
 
-Keep target compatibility, marker evaluation, file preparation and installation in your
-installer. Supply only the dependencies active for the requested environment and extras. Use
-consistent keys for packages and extras across roots, constraints, prepared dependencies and
-candidates.
+Keep target compatibility, marker evaluation, file preparation and installation in your installer.
+Supply only the dependencies active for the requested environment and extras. Use consistent keys
+for packages and extras across roots, constraints, prepared dependencies and candidates.
 
-Nab compares release versions, binds extras to their base file during file search and checks
-the original pins that could permit yanked files. The solver propagates those constraints
-and backtracks when choices conflict.
+Nab compares release versions, binds extras to their base file during file search and checks the
+original pins that could permit yanked files. The solver propagates those constraints and backtracks
+when choices conflict.
 
-Nab's CLI uses `nab-project` to assemble the project targets and write the lock. Its
-`nab-provider` supplies the Python package rules and prepared metadata to the same search.
-An installer with an existing finder and metadata cache can supply its own catalogue
-without either package.
+Nab's CLI uses `nab-project` to assemble the project targets and write the lock. Its `nab-provider`
+supplies the Python package rules and prepared metadata to the same search. An installer with an
+existing finder and metadata cache can supply its own catalogue without either package.
 
 ## Two installs from the same index
 
-Suppose an index offers `renderer` 1.9 and marks its 2.0 wheel as **yanked**. The only
-release of `viewer` requires `renderer==2.0`.
+Suppose an index offers `renderer` 1.9 and marks its 2.0 wheel as **yanked**. The only release of
+`viewer` requires `renderer==2.0`.
 
 ```text
 Requested                       Selected
@@ -87,16 +85,18 @@ class Wheels(VersionCandidateCatalogue[VersionCandidate, VersionCandidateMetadat
     def read_candidate(self, candidate):
         if candidate.package == "viewer":
             pin = Requirement("renderer==2.0")
-            return VersionCandidateMetadata({"renderer": pin.specifier.to_range()}, (pin,))
+            return VersionCandidateMetadata(
+                {"renderer": pin.specifier.to_range()}, (pin,)
+            )
 
         return VersionCandidateMetadata({}, ())
 ```
 
 A root requirement asks the solver to include a package. A constraint narrows the allowed versions
-if the package is needed. Pass exact pins from both inputs alongside their ranges. A range alone
-can lose the distinction between an exact pin and other declarations with the same bounds.
-The catalogue uses `VersionRange` and normalizes the project name in each pin. Implement
-`base_name()` for the keys your finder uses, including its representation of extras.
+if the package is needed. Pass exact pins from both inputs alongside their ranges. A range alone can
+lose the distinction between an exact pin and other declarations with the same bounds. The catalogue
+uses `VersionRange` and normalizes the project name in each pin. Implement `base_name()` for the
+keys your finder uses, including its representation of extras.
 
 ```python
 def resolve(text):
@@ -137,24 +137,24 @@ admission. Use `select()` when the installer only needs the candidate mapping.
  Full file search             prove permission before reading a yanked file
 ```
 
-The preferred-file trial runs when the caller supplies a preference callback. Set `try_live=True`
-to enable the two non-yanked trials. A trial can finish the install as soon as it finds an
-acceptable plan. The phases share the round limit and reuse prepared metadata from the catalogue.
+The preferred-file trial runs when the caller supplies a preference callback. Set `try_live=True` to
+enable the two non-yanked trials. A trial can finish the install as soon as it finds an acceptable
+plan. The phases share the round limit and reuse prepared metadata from the catalogue.
 
 For example, two wheels labelled `2` and `2.0` have equal PEP 440 versions but may have different
-dependencies. The release trial considers one file for that version. If another file could
-change the result, the file search can choose the two wheels independently. A request for
-`renderer[fast]` stays tied to the file selected for `renderer`.
+dependencies. The release trial considers one file for that version. If another file could change
+the result, the file search can choose the two wheels independently. A request for `renderer[fast]`
+stays tied to the file selected for `renderer`.
 
-In the full search, a root, a constraint, or a dependency of a selected file can permit a
-yanked file. A pin seen in the metadata of a discarded candidate does not authorize the file.
-Missing metadata can leave the permission check inconclusive.
+In the full search, a root, a constraint, or a dependency of a selected file can permit a yanked
+file. A pin seen in the metadata of a discarded candidate does not authorize the file. Missing
+metadata can leave the permission check inconclusive.
 
 ## Distinguish two files at one release
 
-Two wheels can share a release number and still declare different requirements. In this
-listing the first renderer wheel depends on a package the finder cannot supply. The file
-search can choose the second wheel because its filename is part of its identity.
+Two wheels can share a release number and still declare different requirements. In this listing the
+first renderer wheel depends on a package the finder cannot supply. The file search can choose the
+second wheel because its filename is part of its identity.
 
 ```python
 class Wheel(VersionCandidate):
@@ -216,20 +216,20 @@ assert solution.candidates["renderer"] == second
 ### Supply installed choices and installer policy
 
 - Pass `preferred_candidate(package)` to offer a non-yanked installed file or explicit source before
-  the full listing is needed. Return `None` when there is no preferred file. The preferred
-  trial can call `read_candidate()` before `read_choices()`, so the candidate must carry enough
-  information to prepare its metadata.
+  the full listing is needed. Return `None` when there is no preferred file. The preferred trial can
+  call `read_candidate()` before `read_choices()`, so the candidate must carry enough information to
+  prepare its metadata.
 - Pass `selection_policy(selected)` when checks such as source authorization need the complete
-  reachable plan. Return whether the installer accepts those files. The solver may call the
-  policy with several plans as it backtracks. Use `read_candidate()` for decisions the installer
-  can make about a single file.
+  reachable plan. Return whether the installer accepts those files. The solver may call the policy
+  with several plans as it backtracks. Use `read_candidate()` for decisions the installer can make
+  about a single file.
 - Pass `exact_dependencies(candidate)` when prepared metadata binds a dependency to a particular
   file, such as the base wheel required by an extra. Return those file identities in addition to
-  supplying the ordinary dependency ranges. The search uses the identities when equal versions
-  alone cannot express the binding.
-- Pass `max_rounds` to bound the total solver work for successive trials. If the installer
-  discovers a new source and starts over, pass the old session's `remaining_rounds` into the
-  new one. A limit error or incomplete metadata can leave the result unresolved.
+  supplying the ordinary dependency ranges. The search uses the identities when equal versions alone
+  cannot express the binding.
+- Pass `max_rounds` to bound the total solver work for successive trials. If the installer discovers
+  a new source and starts over, pass the old session's `remaining_rounds` into the new one. A limit
+  error or incomplete metadata can leave the result unresolved.
 
 If you already drive the solver yourself, see
 [checking yanked files in a custom search](../explanation/provider-integration.md#check-yanked-files-in-a-custom-search).

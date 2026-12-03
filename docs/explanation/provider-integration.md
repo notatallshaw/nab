@@ -163,9 +163,9 @@ Declarations reflect the target, activated extras and metadata overrides. The un
 
 ## What each search can reuse
 
-A resolution can run several searches over the same catalogue. Keep the catalogue's
-file identities stable and record prepared dependency metadata as it becomes available.
-The following diagram shows where the shared state ends.
+A resolution can run several searches over the same catalogue. Keep the catalogue's file identities
+stable and record prepared dependency metadata as it becomes available. The following diagram shows
+where the shared state ends.
 
 ```text
 Catalogue for one set of sources
@@ -183,15 +183,15 @@ Catalogue for one set of sources
                   Fixed choices and local file IDs
 ```
 
-Release search can reuse a file's prepared dependencies if the search widens to exact
-files. Each exact-file query starts fresh decisions and dependency ranges because its
-restrictions can differ. For example, a query that checks whether a yanked wheel is
-necessary may allow only non-yanked files for that project.
+Release search can reuse a file's prepared dependencies if the search widens to exact files. Each
+exact-file query starts fresh decisions and dependency ranges because its restrictions can differ.
+For example, a query that checks whether a yanked wheel is necessary may allow only non-yanked files
+for that project.
 
-A check of prepared metadata can rule out a selection without reading new dependencies.
-The check leaves unread dependencies unconstrained. An incompatibility found under
-those assumptions remains valid as more metadata arrives. A check that
-finds no conflict may need to run again as the catalogue gains facts.
+A check of prepared metadata can rule out a selection without reading new dependencies. The check
+leaves unread dependencies unconstrained. An incompatibility found under those assumptions remains
+valid as more metadata arrives. A check that finds no conflict may need to run again as the
+catalogue gains facts.
 
 ### Retry after discovering a source
 
@@ -206,14 +206,14 @@ Prepare a file
               └── Rebuild file IDs, dependency ranges and proofs
 ```
 
-An observed URL adds a choice. A root requirement, constraint or dependency of a selected file
-still determines whether the installer may use that choice. Carry the remaining work budget
-into the new search so discovering sources consumes the same overall resolution limit.
+An observed URL adds a choice. A root requirement, constraint or dependency of a selected file still
+determines whether the installer may use that choice. Carry the remaining work budget into the new
+search so discovering sources consumes the same overall resolution limit.
 
 ## How the file search represents a yank
 
-The exact-file search gives a selected file a separate solver node for its metadata.
-A yanked file also has a node for the reason that permits it.
+The exact-file search gives a selected file a separate solver node for its metadata. A yanked file
+also has a node for the reason that permits it.
 
 ```text
 Selected yanked wheel
@@ -222,15 +222,14 @@ Selected yanked wheel
   └── Admission reason ────► Exact parent choices that supply the pin
 ```
 
-The admission reason can come directly from an input requirement or constraint.
-A dependency pin needs a path from an input requirement through selected files.
-The reason records those file choices, so backtracking over a parent also
-invalidates any permission that depended on it. If another selected parent
-supplies the pin, the solver can choose that reason instead.
+The admission reason can come directly from an input requirement or constraint. A dependency pin
+needs a path from an input requirement through selected files. The reason records those file
+choices, so backtracking over a parent also invalidates any permission that depended on it. If
+another selected parent supplies the pin, the solver can choose that reason instead.
 
-These nodes let the solver check permission before preparing a yanked wheel and
-reuse the dependencies it has already prepared. The install plan exposes the
-selected files, their dependency edges and the admission reasons.
+These nodes let the solver check permission before preparing a yanked wheel and reuse the
+dependencies it has already prepared. The install plan exposes the selected files, their dependency
+edges and the admission reasons.
 
 ## Check yanked files in a custom search
 
@@ -245,8 +244,8 @@ status as attributes that satisfy `nab_candidates.records.CandidateIdentity`. Me
 supply dependency ranges and original pins. The host can keep its own fields on those records.
 
 Subclass `YankAdmissionSearch` to provide the catalogue. Pass `run()` a callback that resolves one
-`AdmissionScope`. The scope specifies which earlier choices must stay fixed and which packages
-need a non-yanked file. The searches share one work limit.
+`AdmissionScope`. The scope specifies which earlier choices must stay fixed and which packages need
+a non-yanked file. The searches share one work limit.
 
 Before reading a yanked file's metadata, call `check()` with the candidate, current selection and
 scope. It can allow the read, rule out that selection, or report that the available metadata is

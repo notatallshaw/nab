@@ -137,7 +137,9 @@ def test_runners_admit_only_original_exact_pins(
             has_metadata=True,
             upload_time=None,
         )
-        files[name] = [mark_yanked(wheel, reason="withdrawn") if name == "dep" else wheel]
+        files[name] = [
+            mark_yanked(wheel, reason="withdrawn") if name == "dep" else wheel
+        ]
         metadata[wheel.metadata_url] = (
             f"Metadata-Version: 2.2\nName: {name}\nVersion: 1\n"
             + "".join(f"Requires-Dist: {req}\n" for req in declarations)
