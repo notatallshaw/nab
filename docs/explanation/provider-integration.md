@@ -241,8 +241,8 @@ dependency as the reason it was allowed.
 
 Implement `AdmissionCatalogue` to expose your candidates, their known dependencies, version ranges
 and original pins. Each candidate supplies its solver key, base project, release label and yank
-status as attributes that satisfy `CandidateIdentity`. Metadata records supply dependency ranges
-and original pins. The host can keep its own fields on those records.
+status as attributes that satisfy `nab_candidates.records.CandidateIdentity`. Metadata records
+supply dependency ranges and original pins. The host can keep its own fields on those records.
 
 Subclass `YankAdmissionSearch` to provide the catalogue. Pass `run()` a callback that resolves one
 `AdmissionScope`. The scope specifies which earlier choices must stay fixed and which packages

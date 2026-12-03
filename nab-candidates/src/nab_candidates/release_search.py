@@ -135,7 +135,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         self.exact_dependencies = session.provider.admission.exact_dependencies
 
         self.files: dict[tuple[str, Version], _Choice] = {}
-        self.skipped_withdrawn: set[_Choice] = set()
+        self.skipped_yanked: set[_Choice] = set()
         self.pins: dict[str, set[Requirement]] = {}
         for pin in session.provider.input_pins:
             self.pins.setdefault(self.catalogue.pin_project(pin), set()).add(pin)
@@ -285,7 +285,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
                 if self._matches_pin(choice):
                     raise _NeedsFileSearchError
 
-                self.skipped_withdrawn.add(choice)
+                self.skipped_yanked.add(choice)
                 continue
 
             if self.files.setdefault((package, choice.version), choice) != choice:
@@ -318,7 +318,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         """Check whether a discarded release still has another eligible file."""
         # A pin can be discovered after the release scan skipped the yanked file.
         # The exact search still has to prove that a selected parent permits it.
-        if any(self._matches_pin(file) for file in self.skipped_withdrawn):
+        if any(self._matches_pin(file) for file in self.skipped_yanked):
             return True
 
         discarded: dict[str, dict[Version, _Choice]] = {}

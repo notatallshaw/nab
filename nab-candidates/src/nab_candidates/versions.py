@@ -9,7 +9,7 @@ from packaging.ranges import VersionRange
 from packaging.utils import canonicalize_name
 
 from ._compat import override
-from .records import HashableRecord, Record
+from .records import CandidateIdentity, HashableRecord, Record
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -27,7 +27,7 @@ __all__ = [
 ]
 
 
-class VersionCandidate(HashableRecord):
+class VersionCandidate(HashableRecord, CandidateIdentity):
     """A package choice identified by its name, version label and yanked status.
 
     Subclasses retain the ``(package, version, *, yanked)`` constructor.
@@ -49,10 +49,11 @@ class VersionCandidate(HashableRecord):
 
     def __init__(self, package: str, version: Version, *, yanked: bool) -> None:
         """Retain the text distinguishing numerically equal artifact versions."""
-        self.package = package
+        # The Final slots implement the protocol's read-only properties.
+        self.package = package  # pyright: ignore[reportIncompatibleMethodOverride]
         self.version = version
-        self.yanked = yanked
-        self.label = str(version)
+        self.yanked = yanked  # pyright: ignore[reportIncompatibleMethodOverride]
+        self.label = str(version)  # pyright: ignore[reportIncompatibleMethodOverride]
 
     @override
     def _comparison_values(self) -> tuple[object, ...]:
@@ -66,6 +67,7 @@ class VersionCandidate(HashableRecord):
         return super()._comparison_values()
 
     @property
+    @override
     def base(self) -> str:
         """Return the project identifier for a candidate without an extras proxy."""
         return self.package

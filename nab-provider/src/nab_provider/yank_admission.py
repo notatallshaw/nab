@@ -1,4 +1,4 @@
-"""Attach the shared preference search to this provider's candidate catalogue."""
+"""Attach the shared yank admission search to the target's candidate catalogue."""
 
 from __future__ import annotations
 

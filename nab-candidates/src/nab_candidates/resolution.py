@@ -192,7 +192,7 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
                 for name, allowed in trial.roots.items()
             }
             pins = resolver.resolve(roots)
-        except _WithdrawalProofRequiredError:
+        except _NeedsYankAdmissionError:
             return None
         except ResolutionTerminatedError:
             raise
@@ -264,7 +264,7 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         )
 
 
-class _WithdrawalProofRequiredError(Exception):
+class _NeedsYankAdmissionError(Exception):
     """An observed exact declaration can permit a yanked candidate."""
 
 
@@ -298,7 +298,7 @@ class _LiveProvider(
 
     @override
     def is_ready(self, package: FileSearchKey) -> bool:
-        """Live metadata needs no withdrawal-permission proof."""
+        """Live metadata needs no yank admission check."""
         del package
         return True
 
@@ -306,7 +306,7 @@ class _LiveProvider(
     def eligible(self, candidate: CandidateType) -> bool:
         if candidate.yanked:
             if any(self.catalogue.pin_allows(pin, candidate) for pin in self.pins):
-                raise _WithdrawalProofRequiredError
+                raise _NeedsYankAdmissionError
             return False
         return super().eligible(candidate)
 

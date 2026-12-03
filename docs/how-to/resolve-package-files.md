@@ -35,7 +35,7 @@ without either package.
 
 ## Two installs from the same index
 
-Suppose an index offers `renderer` 1.9 and marks its 2.0 wheel as **yanked** (yanked). The only
+Suppose an index offers `renderer` 1.9 and marks its 2.0 wheel as **yanked**. The only
 release of `viewer` requires `renderer==2.0`.
 
 ```text
@@ -61,8 +61,8 @@ from packaging.version import Version
 
 from nab_candidates.release_search import PythonFileResolution
 from nab_candidates.versions import (
-    VersionCandidateCatalogue,
     VersionCandidate,
+    VersionCandidateCatalogue,
     VersionCandidateMetadata,
     is_pin,
 )

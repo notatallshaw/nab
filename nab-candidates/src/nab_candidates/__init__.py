@@ -9,7 +9,7 @@ Supported imports:
                                    YankAdmissionKey, FileSearchKey
     nab_candidates.versions        VersionCandidateCatalogue, VersionCandidate,
                                    VersionCandidateMetadata, is_pin
-    nab_candidates.admission       CandidateIdentity, DependencyMetadata,
+    nab_candidates.admission       DependencyMetadata,
                                    AdmissionCatalogue, YankAdmissionSearch,
                                    AdmissionScope, AdmissionStatus,
                                    IncompleteAdmissionError, UnavailableMetadataError
@@ -17,5 +17,6 @@ Supported imports:
                                    find_dependency_conflict, queue_blocker,
                                    scan_release_batch, LOOKAHEAD_ABORT_THRESHOLD,
                                    MAX_FORCE_BACKTRACKS_PER_PACKAGE
-    nab_candidates.records         Record, HashableRecord, record_fields
+    nab_candidates.records         CandidateIdentity, Record, HashableRecord,
+                                   record_fields
 """

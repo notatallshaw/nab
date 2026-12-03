@@ -2,12 +2,40 @@
 
 from __future__ import annotations
 
+from collections.abc import Hashable
 from reprlib import recursive_repr
-from typing import ClassVar
+from typing import ClassVar, Protocol
 
 from ._compat import override
 
-__all__ = ["HashableRecord", "Record", "record_fields"]
+__all__ = ["CandidateIdentity", "HashableRecord", "Record", "record_fields"]
+
+
+class CandidateIdentity(Hashable, Protocol):
+    """A hashable file choice with a stable project key and release label."""
+
+    # A concrete slotted candidate can inherit the interface without a dict.
+    __slots__ = ()
+
+    @property
+    def package(self) -> str:
+        """Return the solver key, including any selected extras."""
+        ...
+
+    @property
+    def base(self) -> str:
+        """Return the project identifier without its extras."""
+        ...
+
+    @property
+    def label(self) -> str:
+        """Return the release text used in diagnostics."""
+        ...
+
+    @property
+    def yanked(self) -> bool:
+        """Return whether the file requires permission from an exact pin."""
+        ...
 
 
 class Record:  # noqa: PLW1641 - Mutable records are intentionally unhashable.

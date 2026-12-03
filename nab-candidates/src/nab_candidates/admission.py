@@ -18,6 +18,7 @@ from nab_resolver.ranges import Range
 from nab_resolver.resolver import BaseProvider, Resolver, ResolverStats
 
 from .candidate_tokens import CandidateTokenRange
+from .records import CandidateIdentity
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping, Sequence
@@ -39,36 +40,11 @@ __all__ = [
     "AdmissionCatalogue",
     "AdmissionScope",
     "AdmissionStatus",
-    "CandidateIdentity",
     "DependencyMetadata",
     "IncompleteAdmissionError",
     "UnavailableMetadataError",
     "YankAdmissionSearch",
 ]
-
-
-class CandidateIdentity(Hashable, Protocol):
-    """A hashable file choice with a stable project key and release label."""
-
-    @property
-    def package(self) -> str:
-        """Return the solver key, including any selected extras."""
-        ...
-
-    @property
-    def base(self) -> str:
-        """Return the project identifier without its extras."""
-        ...
-
-    @property
-    def label(self) -> str:
-        """Return the release text used in diagnostics."""
-        ...
-
-    @property
-    def yanked(self) -> bool:
-        """Return whether the file requires permission from an exact pin."""
-        ...
 
 
 CandidateType = TypeVar("CandidateType", bound=CandidateIdentity)
