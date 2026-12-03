@@ -71,16 +71,15 @@ def find_dependency_conflict(
     ranges: _PackageLookup[VersionRange],
     *,
     candidate: tuple[str, Version] | None = None,
-    normalize: Callable[[str], str] | None = None,
 ) -> DecisionConflict | RangeConflict | None:
     """Return the first conflicted declaration, checking root bounds first.
 
-    Check a self-dependency against the candidate itself. For other packages,
-    a concrete decision takes precedence over its wider search range. Passing
-    no decisions skips the partial solution checks.
+    The caller supplies dependency names as solver keys. Check a self-dependency
+    against the candidate itself. For other packages, a concrete decision takes
+    precedence over its wider search range. Passing no decisions skips the
+    partial solution checks.
     """
-    for name, required in dependencies.items():
-        package = normalize(name) if normalize is not None else name
+    for package, required in dependencies.items():
         if candidate is not None and package == candidate[0]:
             candidate_version = candidate[1]
             if candidate_version not in required:

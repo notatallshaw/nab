@@ -2,7 +2,6 @@ from dataclasses import dataclass
 
 from packaging.ranges import VersionRange
 from packaging.specifiers import SpecifierSet
-from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from nab_candidates.lookahead import (
@@ -54,11 +53,10 @@ def test_root_requirement_can_reject_a_release_before_a_decision() -> None:
     allowed = SpecifierSet("<2").to_range()
 
     conflict = find_dependency_conflict(
-        {"Render_Lib": required},
+        {"render-lib": required},
         {"render-lib": allowed},
         {"render-lib": Version("1")},
         {},
-        normalize=canonicalize_name,
     )
 
     assert conflict == RangeConflict("render-lib", required, allowed, root=True)

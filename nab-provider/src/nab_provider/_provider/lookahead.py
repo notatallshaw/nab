@@ -121,13 +121,13 @@ def look_ahead_ok(
     deps = provider.deps_cache.get(cache_key, {})
     decisions = provider.solution_decisions if check_decisions else None
 
+    # Metadata preparation has already normalized the dependency keys.
     conflict = find_dependency_conflict(
         deps,
         provider.root_requirements,
         decisions,
         provider.solution_ranges,
         candidate=(package, version),
-        normalize=canonicalize_name,
     )
     if conflict is None:
         return True
