@@ -16,6 +16,7 @@ __lazy_modules__ = (
 )
 
 from collections import deque
+from functools import partial
 from typing import TYPE_CHECKING
 
 from nab_candidates.admission import (
@@ -30,12 +31,17 @@ from nab_candidates.file_search import (
     FileSearchProvider,
     YankAdmissionKey,
 )
+from nab_candidates.lookahead import LOOKAHEAD_ABORT_THRESHOLD, queue_blocker
 from nab_candidates.release_search import PythonFileResolution
 from nab_candidates.versions import is_pin
-from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
+from nab_resolver.errors import (
+    ResolutionError,
+    ResolutionLimitError,
+    ResolutionTerminatedError,
+)
 from nab_resolver.priority import TIER_AFFECTED, compute_tier
 from nab_resolver.ranges import IntegerRangeMembership, Range
-from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS
+from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS, Resolver
 from nab_resolver.types import Incompatibility, IncompatibilityCause
 
 from ._compat import override
@@ -57,6 +63,7 @@ if TYPE_CHECKING:
     from packaging.requirements import Requirement
     from packaging.version import Version
 
+    from nab_resolver.resolver import ResolverProvider
     from nab_resolver.types import RangeProtocol, RootRequirement
 
     from .diagnostics import Diagnostic
@@ -65,11 +72,36 @@ if TYPE_CHECKING:
 
 __all__ = ["YankSearchProvider"]
 _MAX_SOLVER_ROUNDS = DEFAULT_MAX_ITERATIONS
+# Give exact files a tenth of the normal budget before trying releases.
+# The alternate can spend at most the work the file search has already done.
+_RELEASE_CHECKPOINT = DEFAULT_MAX_ITERATIONS // 10
 _ROOT_SCOPE: AdmissionScope[Candidate] = AdmissionScope()
 
 
 class _AdmissionRequiredError(Exception):
     """An encountered exact pin requires the admission search."""
+
+
+class _ReleaseSelection(Exception):  # noqa: N818 - A validated selection ends the paused query.
+    """A release checkpoint found a file selection for the target."""
+
+    def __init__(self, selected: dict[str, Candidate]) -> None:
+        super().__init__()
+        self.selected = selected
+
+
+def _checkpoint_file_resolver(
+    provider: ResolverProvider[FileSearchKey, int],
+    remaining: int,
+    *,
+    checkpoint: Callable[[int], int],
+) -> Resolver[FileSearchKey, int]:
+    return Resolver(
+        provider,
+        max_iterations=remaining,
+        range_type=CandidateTokenRange,
+        checkpoint=(_RELEASE_CHECKPOINT, checkpoint),
+    )
 
 
 class YankSearchProvider(
@@ -113,6 +145,11 @@ class YankSearchProvider(
         self._dependency_parents: dict[str, set[str]] = {}
         self._last_dependencies: dict[str, tuple[int, dict[str, Range[int]]]] = {}
         self.live_trial = False
+        self._look_ahead = False
+        self._release_checkpoint: Callable[[int], int] | None = None
+        self._live_blockers: dict[str, tuple[str, int, set[int]]] = {}
+        self._backtrack_counts: dict[str, int] = {}
+        self._backtracks: list[str] = []
         self._trial_pins = self.input_pins
         self._full_version_range = VersionRange.full()
         self._integer_membership = IntegerRangeMembership()
@@ -311,7 +348,39 @@ class YankSearchProvider(
             if candidate in self.catalogue.unavailable:
                 self.incomplete = True
             return None
+        if self._look_ahead:
+            self._note_live_blocker(candidate, token, data.dependencies)
         return 0 if self._integer_membership.contains(version_range, 0) else None
+
+    def _note_live_blocker(
+        self, candidate: Candidate, token: int, dependencies: Mapping[str, VersionRange]
+    ) -> None:
+        """Reconsider a decision shared by several incompatible file choices."""
+        for child, allowed in dependencies.items():
+            selected = self.decisions.get(child)
+            if selected is None or self.items[selected].version in allowed:
+                continue
+
+            evidence = self._live_blockers.get(candidate.package)
+            if evidence is None or evidence[:2] != (child, selected):
+                rejected: set[int] = set()
+                self._live_blockers[candidate.package] = (child, selected, rejected)
+            else:
+                rejected = evidence[2]
+
+            rejected.add(token)
+            if len(rejected) >= LOOKAHEAD_ABORT_THRESHOLD:
+                queue_blocker(child, self._backtrack_counts, self._backtracks)
+            return
+
+        self._live_blockers.pop(candidate.package, None)
+
+    @override
+    def consume_force_backtrack_targets(self) -> list[FileSearchKey]:
+        """Revisit blocked decisions without excluding any file choice."""
+        targets: list[FileSearchKey] = [*self._backtracks]
+        self._backtracks.clear()
+        return targets
 
     def _choose_candidate(
         self, package: str, version_range: RangeProtocol[int]
@@ -417,6 +486,12 @@ class YankSearchProvider(
         query._token_ranges = CandidateTokenRange
         query._metadata_version = CandidateTokenRange.singleton(0)
         query.live_trial = live_trial
+        query._look_ahead = live_trial and self._look_ahead
+        checkpoint = self._release_checkpoint
+        if live_trial and checkpoint is not None:
+            query.resolver_factory = partial(
+                _checkpoint_file_resolver, checkpoint=checkpoint
+            )
         return query.solve_query()
 
     def _failure_diagnostics(
@@ -472,6 +547,9 @@ class YankSearchProvider(
             if self.catalogue.preferences
             else None,
         )
+        self._look_ahead = withdrawal is not None
+        if withdrawal is not None:
+            self._release_checkpoint = session.release_checkpoint
         try:
             selected = session.select()
         except ResolutionError as exc:
@@ -487,6 +565,8 @@ class YankSearchProvider(
             error.verbose_message = message.render(verbose=True)
             raise error from exc
         finally:
+            self._look_ahead = False
+            self._release_checkpoint = None
             self._integer_membership.clear()
 
             merge_stats(self.catalogue.provider.stats, self.catalogue.child_stats)
@@ -494,7 +574,7 @@ class YankSearchProvider(
 
 
 class _NativeResolution(PythonFileResolution["Candidate"]):
-    """Use shared release ranges and the target's exact-file admission policy."""
+    """Try exact live files before widening the yank-admission search."""
 
     def __init__(
         self,
@@ -506,18 +586,52 @@ class _NativeResolution(PythonFileResolution["Candidate"]):
         super().__init__(query, preferred_candidate=preferred_candidate, try_live=True)
         self._query = query
         self._withdrawal = withdrawal
+        self._tried_releases = False
 
     @override
     def try_live_candidates(self) -> dict[str, Candidate] | None:
+        try:
+            return self._query.run_query(_ROOT_SCOPE, live_trial=True)
+        except _ReleaseSelection as result:
+            return result.selected
+        except _AdmissionRequiredError:
+            return self._try_release_alternatives()
+
+    def _try_release_alternatives(self) -> dict[str, Candidate] | None:
         withdrawal = self._withdrawal
         if (
-            withdrawal is not None
-            and self.remaining_rounds > 1
-            and self._has_live_release_alternative(withdrawal)
+            self._tried_releases
+            or withdrawal is None
+            or self.remaining_rounds <= 1
+            or not self._has_live_release_alternative(withdrawal)
         ):
-            return super().try_live_candidates()
+            return None
 
-        return self.try_live_files()
+        self._tried_releases = True
+        return super().try_live_candidates()
+
+    def release_checkpoint(self, budget: int) -> int:
+        """Try a compact search and charge its rounds before continuing."""
+        admission = self._query.admission
+        available = admission.remaining
+        limit = min(budget, _RELEASE_CHECKPOINT)
+        admission.remaining = limit
+        try:
+            selected = self._try_release_alternatives()
+        except ResolutionLimitError:
+            selected = None
+        finally:
+            spent = limit - admission.remaining
+            admission.remaining = available - spent
+
+        if selected is not None:
+            raise _ReleaseSelection(selected)
+
+        return spent
+
+    @override
+    def try_live_files(self) -> None:
+        """Continue at the native live-file boundary."""
 
     def _has_live_release_alternative(
         self, withdrawal: YankAdmissionRequiredError
@@ -528,10 +642,9 @@ class _NativeResolution(PythonFileResolution["Candidate"]):
             not choice.yanked and choice.version == withdrawal.version
             for choice in choices
         ):
-            # The blocked release has live and yanked files at the same version.
+            # A sibling file at the same version needs exact-file admission.
             return False
 
-        # Only the original target bounds are fixed across backtracking.
         allowed = self._query.roots.get(name, VersionRange.full())
         constraint = self._query.constraints.get(name)
         if constraint is not None:
@@ -540,11 +653,3 @@ class _NativeResolution(PythonFileResolution["Candidate"]):
         return any(
             not choice.yanked and choice.version in allowed for choice in choices
         )
-
-    @override
-    def try_live_files(self) -> dict[str, Candidate] | None:
-        try:
-            return self._query.run_query(_ROOT_SCOPE, live_trial=True)
-        except _AdmissionRequiredError:
-            # A matching pin makes the full admission proof relevant.
-            return None

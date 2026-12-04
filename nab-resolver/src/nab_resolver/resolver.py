@@ -32,14 +32,15 @@ __lazy_modules__ = (
 )
 
 from collections import defaultdict, deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from itertools import chain
 from typing import Any, Final, Generic, Protocol
 
 from . import conflict, decide, incompat_index, propagate
 from ._compat import override
 from .decision_queue import DecisionQueue
 from .deferred import DeferredChoices
-from .errors import ResolutionError, ResolutionLimitError
+from .errors import ResolutionError, ResolutionInvariantError, ResolutionLimitError
 from .partial_solution import PartialSolution
 from .ranges import Range
 from .result import build_solution_data
@@ -76,6 +77,15 @@ __all__ = [
 ]
 
 DEFAULT_MAX_ITERATIONS = 200_000
+
+
+def _after_checkpoint(budget: int, check: Callable[[int], int]) -> Iterator[int]:
+    spent = check(budget)
+    if not 0 <= spent <= budget:
+        msg = "A search checkpoint spent rounds outside the remaining budget"
+        raise ResolutionInvariantError(msg)
+
+    yield from range(budget - spent)
 
 
 class Solution(Generic[PackageType, VersionType]):
@@ -640,6 +650,7 @@ class Resolver(Generic[PackageType, VersionType]):
         format_range: Callable[[RangeProtocol[VersionType]], str] = str,
         *,
         availability_generation: Callable[[], int] | None = None,
+        checkpoint: tuple[int, Callable[[int], int]] | None = None,
     ) -> None:
         """Create a resolver with the given provider and optional observer.
 
@@ -666,6 +677,11 @@ class Resolver(Generic[PackageType, VersionType]):
         with ``range_type``: the default ``str`` reads well for
         :class:`~nab_resolver.ranges.Range`, while a range type whose ``str``
         is a debug representation needs its own.
+
+        A ``checkpoint`` pairs a positive round count with a callback. If the
+        search still needs work at that point, the callback receives the remaining
+        budget and returns the number of rounds it used. The search then resumes
+        with its decisions, learned clauses and remaining budget.
         """
         self.provider = provider
         self.preferred_trial_consumed = False
@@ -684,6 +700,7 @@ class Resolver(Generic[PackageType, VersionType]):
             observer or ResolverObserver()
         )
         self.max_iterations = max_iterations
+        self._checkpoint = checkpoint
         self.range_type = range_type
         self.root_version = root_version
         self.format_range = format_range
@@ -845,7 +862,7 @@ class Resolver(Generic[PackageType, VersionType]):
 
         changed_package: Any = ROOT
 
-        for _ in range(self.max_iterations):
+        for _ in self._round_iterations():
             self.stats.rounds += 1
 
             # Phase 1: Unit propagation.
@@ -893,6 +910,20 @@ class Resolver(Generic[PackageType, VersionType]):
 
         exceeded_message = f"Resolution exceeded {self.max_iterations} iterations"
         raise ResolutionLimitError(exceeded_message)
+
+    def _round_iterations(self) -> Iterable[int]:
+        checkpoint = self._checkpoint
+        if checkpoint is None or checkpoint[0] >= self.max_iterations:
+            return range(self.max_iterations)
+
+        after, check = checkpoint
+        if after <= 0:
+            msg = "A search checkpoint needs a positive round count"
+            raise ValueError(msg)
+
+        return chain(
+            range(after), _after_checkpoint(self.max_iterations - after, check)
+        )
 
     def try_resolve_preferred(
         self,

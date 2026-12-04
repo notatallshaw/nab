@@ -115,13 +115,15 @@ repeated blocker. The native provider fetches metadata and records explanations 
 An installer supplies its prepared metadata. Both use `nab_candidates.lookahead` to check
 dependencies against root requirements, selected versions and derived bounds.
 
-An installer with its own finder can use `nab_candidates.release_search.PythonFileResolution`. Nab
-uses the same release search when a wholly yanked release interrupts a target and its input bounds
-allow a live alternative. When the blocked release has both live and yanked files, the native
-provider checks the exact files directly. The catalogue retains each file’s original declarations
-across backtracking. If a different file at a discarded version could change the result, the
-remaining work budget carries over to the individual-file search. The native provider applies its
-prerelease ordering and checks which original pin permits a yanked file.
+An installer with its own finder can use `nab_candidates.release_search.PythonFileResolution` to try
+releases before widening to individual files. The catalogue retains each file’s original
+declarations across backtracking, and the searches share one work budget.
+
+Nab starts its native fallback with exact files. It can reconsider a selected dependency when
+several files already prepared by that search conflict with the same choice. If the search reaches
+yank admission or a long-search checkpoint, it can use `PythonFileResolution` to try remaining live
+releases. The provider applies the target’s prerelease ordering and checks which original pin
+permits a yanked file.
 
 ## Diagnostic suggestions
 

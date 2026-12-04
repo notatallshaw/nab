@@ -9,6 +9,7 @@ from packaging.version import Version
 
 from nab_candidates.lookahead import LOOKAHEAD_ABORT_THRESHOLD
 from nab_candidates.release_search import PythonFileResolution
+from nab_provider import yanked_resolution
 from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
 from nab_provider.policy import ExtrasMode
 from nab_provider.provider import Provider
@@ -164,6 +165,33 @@ def test_native_fallback_reconsiders_a_release_blocking_multiple_wheels() -> Non
     assert pins == {"runtime": Version("1"), "plugin": Version(str(latest))}
     prepared = [file for file in search.catalogue.facts if file.package == "plugin"]
     assert len(prepared) <= LOOKAHEAD_ABORT_THRESHOLD
+
+
+@pytest.mark.parametrize(("checkpoint", "rounds"), [(2, 7), (3, 6)])
+def test_native_checkpoint_keeps_the_live_plan(
+    monkeypatch: pytest.MonkeyPatch, checkpoint: int, rounds: int
+) -> None:
+    monkeypatch.setattr(yanked_resolution, "_RELEASE_CHECKPOINT", checkpoint)
+    app = make_wheel("2", package="app")
+    dep = make_wheel("1", package="dep")
+    assert app.metadata_url is not None
+    assert dep.metadata_url is not None
+    withdrawn = mark_yanked(make_wheel("3", package="app"), reason="withdrawn")
+    port = make_coordinator(
+        listings={"app": [withdrawn, app], "dep": [dep]},
+        metadata_by_url={
+            app.metadata_url: make_metadata("app", "2", "dep"),
+            dep.metadata_url: make_metadata("dep", "1"),
+        },
+    )
+    search = native_search(port, "app")
+
+    with pytest.raises(YankAdmissionRequiredError) as blocked:
+        search.catalogue.provider.get_dependencies("app", Version("3"))
+    pins, _ = search.resolve(withdrawal=blocked.value)
+
+    assert pins == {"app": Version("2"), "dep": Version("1")}
+    assert search.stats.rounds == rounds
 
 
 def test_direct_candidate_selection_cannot_read_with_an_exhausted_budget() -> None:

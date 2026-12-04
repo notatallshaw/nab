@@ -193,6 +193,30 @@ leaves unread dependencies unconstrained. An incompatibility found under those a
 valid as more metadata arrives. A check that finds no conflict may need to run again as the
 catalogue gains facts.
 
+### Native fallback after a yanked file
+
+When a file needs yank admission during the ordinary target search, `YankSearchProvider` first tries
+non-yanked files. Repeated conflicts in prepared metadata can move a blocked dependency earlier in
+the backtracking order.
+
+```text
+Ordinary target search encounters a file that needs yank admission
+  └── Search individual non-yanked files
+        ├── Find a selection or prove a conflict
+        │     └── Return the result
+        ├── Find a pin that may permit a yanked file
+        │     └── Try live releases, then check yank admission if needed
+        └── Reach the long-search checkpoint
+              └── Try live releases while retaining the exact-file search
+                    ├── Valid selection → use the selected files
+                    └── Trial ends → resume the exact-file search
+```
+
+The release attempt is available when the blocked version has no live sibling and the target's input
+bounds permit another live version. The checkpoint comes after a tenth of the regular solver round
+budget. The alternate search may spend at most that many of the remaining rounds. Resuming the file
+search retains its decisions and learned conflicts.
+
 ### Retry after discovering a source
 
 A dependency can name a direct URL when the installer prepares a file. If this adds a source,
