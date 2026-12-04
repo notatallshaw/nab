@@ -520,6 +520,31 @@ def test_release_scan_preserves_an_archive_when_the_conflict_has_two_parents() -
     assert archive in catalogue.reads
 
 
+@pytest.mark.parametrize("older_available", [True, False])
+def test_release_scan_can_reconsider_a_direct_root_before_an_archive(
+    older_available: bool,
+) -> None:
+    newer, older = File("runtime", "2"), File("runtime", "1")
+    plugin, archive = File("plugin", "2"), File("plugin", "1", "sdist")
+    runtimes = (newer, older) if older_available else (newer,)
+    catalogue = ArchiveCatalogue(*runtimes, plugin, archive)
+    catalogue.metadata[plugin] = VersionCandidateMetadata(
+        {"runtime": VersionRange.singleton(older.version)}, ()
+    )
+    roots = dict.fromkeys(("runtime", "plugin"), VersionRange.full())
+
+    result = PythonFileResolution.from_catalogue(
+        catalogue, roots, (), {}, try_live=True
+    ).solve()
+
+    if older_available:
+        assert result.candidates == {"runtime": older, "plugin": plugin}
+        assert archive not in catalogue.reads
+    else:
+        assert result.candidates == {"runtime": newer, "plugin": archive}
+        assert archive in catalogue.reads
+
+
 def test_second_conflict_does_not_hide_a_shared_runtime_requirement() -> None:
     runtime = File("runtime", "2"), File("runtime", "1")
     library = File("library", "2"), File("library", "1")

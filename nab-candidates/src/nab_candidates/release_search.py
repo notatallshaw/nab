@@ -349,10 +349,10 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
                     return True
         return False
 
-    def _range_blocking_parent(
+    def _blocking_decision(
         self, conflict: DecisionConflict | RangeConflict
     ) -> str | None:
-        """Find a selected file whose metadata imposes a disjoint child range."""
+        """Find a choice whose dependency conflict can be reconsidered."""
         child = conflict.package
         required = conflict.required
         root = self.roots.get(child)
@@ -364,6 +364,8 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         if required.is_empty:
             return None
 
+        reconsider_root = isinstance(conflict, DecisionConflict) and root is not None
+        allowed = required
         for name, version in self.decisions.items():
             if not isinstance(name, str):
                 continue
@@ -371,8 +373,19 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
             # Each release decision has already registered its exact file.
             data = self.catalogue.facts.get(self.files[name, version])
             imposed = data.dependencies.get(child) if data is not None else None
-            if imposed is not None and imposed.is_disjoint(required):
+            if imposed is None:
+                continue
+            if imposed.is_disjoint(required):
                 return name
+            if reconsider_root:
+                allowed &= imposed
+
+        # A selected root can change to a known live release that still fits
+        # the prepared requirements in this decision context.
+        if reconsider_root and any(
+            not choice.yanked for choice in self.catalogue.ordered(child, allowed)
+        ):
+            return child
 
         return None
 
@@ -387,7 +400,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         if choice in self.catalogue.facts:
             return False
 
-        blocker = self._range_blocking_parent(conflict)
+        blocker = self._blocking_decision(conflict)
         if blocker is None:
             return False
 
