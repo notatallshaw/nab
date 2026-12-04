@@ -121,7 +121,8 @@ declarations across backtracking, and the searches share one work budget.
 
 The catalogue also decides which files it can prepare during release lookahead. When preparing the
 next file requires a build, the search can use metadata it already has to revisit the selected
-parent that imposed a conflicting dependency range. The installer supplies the preparation policy.
+parent that imposed a conflicting dependency range or a direct root with a compatible alternative.
+The installer supplies the preparation policy.
 
 Nab starts its native fallback with exact files and lets PubGrub resolve conflicts from their
 prepared dependencies. The target provider can use `PythonFileResolution` to try remaining live

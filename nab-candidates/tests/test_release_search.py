@@ -525,23 +525,31 @@ def test_release_scan_can_reconsider_a_direct_root_before_an_archive(
     older_available: bool,
 ) -> None:
     newer, older = File("runtime", "2"), File("runtime", "1")
+    guard = File("guard", "1")
     plugin, archive = File("plugin", "2"), File("plugin", "1", "sdist")
     runtimes = (newer, older) if older_available else (newer,)
-    catalogue = ArchiveCatalogue(*runtimes, plugin, archive)
+    catalogue = ArchiveCatalogue(guard, *runtimes, plugin, archive)
+    catalogue.metadata[guard] = VersionCandidateMetadata(
+        {"runtime": Requirement("runtime>=1").specifier.to_range()}, ()
+    )
     catalogue.metadata[plugin] = VersionCandidateMetadata(
         {"runtime": VersionRange.singleton(older.version)}, ()
     )
-    roots = dict.fromkeys(("runtime", "plugin"), VersionRange.full())
+    roots = dict.fromkeys(("guard", "runtime", "plugin"), VersionRange.full())
 
     result = PythonFileResolution.from_catalogue(
         catalogue, roots, (), {}, try_live=True
     ).solve()
 
     if older_available:
-        assert result.candidates == {"runtime": older, "plugin": plugin}
+        assert result.candidates == {"guard": guard, "runtime": older, "plugin": plugin}
         assert archive not in catalogue.reads
     else:
-        assert result.candidates == {"runtime": newer, "plugin": archive}
+        assert result.candidates == {
+            "guard": guard,
+            "runtime": newer,
+            "plugin": archive,
+        }
         assert archive in catalogue.reads
 
 

@@ -193,18 +193,21 @@ leaves unread dependencies unconstrained. An incompatibility found under those a
 valid as more metadata arrives. A check that finds no conflict may need to run again as the
 catalogue gains facts.
 
-### Lookahead before a source build
+### Reconsidering release choices
+
+A root bound can rule out a release before the solver makes any choices. The scan uses conflicts
+with selected versions to decide whether revising an earlier choice could help.
 
 A catalogue can use `allows_metadata_lookahead()` to decide which files may be prepared during
-lookahead. For example, a wheel or a source archive with metadata served separately can supply
-dependencies without running a build backend.
+lookahead. A wheel or a source archive with metadata served separately can supply dependencies
+without running a build backend.
 
 ```text
 Prepared file requires a dependency range
-  └── Earlier selected parent requires a disjoint range for that dependency
+  └── A selected parent imposes a disjoint range or a direct root has a compatible alternative
         └── Next file would need a source build
               ├── Keep the incompatibility from the prepared file
-              └── Reconsider the selected parent with PubGrub
+              └── Reconsider the conflicting choice with PubGrub
 ```
 
 The installer supplies the preparation policy. Release search derives the conflict from the prepared
