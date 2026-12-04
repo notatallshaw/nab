@@ -224,18 +224,21 @@ Ordinary target search encounters a file that needs yank admission
   └── Search individual non-yanked files
         ├── Find a selection or prove a conflict
         │     └── Return the result
-        ├── Find a pin that may permit a yanked file
-        │     └── Try live releases, then check yank admission if needed
-        └── Reach the long-search checkpoint
-              └── Try live releases while retaining the exact-file search
-                    ├── Valid selection → use the selected files
-                    └── Trial ends → resume the exact-file search
+        └── Find a pin that may permit a yanked file
+              ├── Same release as in the ordinary search → check admission
+              └── Another yanked release → try live releases first
+
+An unrestricted file search reaches its checkpoint
+  └── Try live releases while retaining the exact-file search
+        ├── Valid selection → use the selected files
+        └── Trial ends → resume the exact-file search
 ```
 
 The target provider can try releases when all compatible files at the blocked version are yanked and
-the input bounds permit another live version. The checkpoint comes after a tenth of the regular
-solver round budget. The alternate search may spend at most that many of the remaining rounds.
-Resuming the file search retains its decisions and learned conflicts.
+the input bounds permit another live version. The checkpoint applies to the unrestricted file
+search, including after it starts checking yank admission. It comes after a tenth of the regular
+solver round budget. The alternate search may spend at most that many of the remaining rounds,
+and the resumed search keeps its decisions and learned conflicts.
 
 ### Retry after discovering a source
 

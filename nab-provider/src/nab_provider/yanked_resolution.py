@@ -82,6 +82,10 @@ _ROOT_SCOPE: AdmissionScope[Candidate] = AdmissionScope()
 class _AdmissionRequiredError(Exception):
     """An encountered exact pin requires the admission search."""
 
+    def __init__(self, candidate: Candidate) -> None:
+        super().__init__()
+        self.candidate = candidate
+
 
 class _ReleaseSelection(Exception):  # noqa: N818 - A validated selection ends the paused query.
     """A release checkpoint found a file selection for the target."""
@@ -91,7 +95,7 @@ class _ReleaseSelection(Exception):  # noqa: N818 - A validated selection ends t
         self.selected = selected
 
 
-class _LiveFileResolver(Resolver[FileSearchKey, int]):
+class _NativeFileResolver(Resolver[FileSearchKey, int]):
     """Pause a long native file search for an alternate release search."""
 
     def __init__(
@@ -210,14 +214,15 @@ class YankSearchProvider(
         )
         if self.live_trial and encoded.is_empty and self.decisions:
             yanked = [candidate for candidate in choices if candidate.yanked]
-            if yanked and self._selected_parent_declares_pin(yanked):
+            blocked = self._pinned_yanked_choice(yanked) if yanked else None
+            if blocked is not None:
                 # The admission search checks the witness against the final choices.
-                raise _AdmissionRequiredError
+                raise _AdmissionRequiredError(blocked)
 
         return encoded
 
-    def _selected_parent_declares_pin(self, yanked: Sequence[Candidate]) -> bool:
-        """Whether a reachable live decision declares a pin for this empty domain."""
+    def _pinned_yanked_choice(self, yanked: Sequence[Candidate]) -> Candidate | None:
+        """Find a yanked choice pinned by a reachable live decision."""
         pending = deque(self.roots)
         seen = set(pending)
         while pending:
@@ -235,19 +240,17 @@ class YankSearchProvider(
                     self.incomplete = True
                 continue
 
-            if any(
-                self.catalogue.pin_allows(pin, choice)
-                for pin in data.pins
-                for choice in yanked
-            ):
-                return True
+            for pin in data.pins:
+                for choice in yanked:
+                    if self.catalogue.pin_allows(pin, choice):
+                        return choice
 
             for child in data.dependencies:
                 if child not in seen:
                     seen.add(child)
                     pending.append(child)
 
-        return False
+        return None
 
     @override
     def receive_decision_scan_hint(
@@ -318,7 +321,7 @@ class YankSearchProvider(
                     self.catalogue.pin_allows(pin, candidate)
                     for pin in self._trial_pins
                 ):
-                    raise _AdmissionRequiredError
+                    raise _AdmissionRequiredError(candidate)
                 return False
             if candidate.base in self.scope.live:
                 return False
@@ -470,9 +473,14 @@ class YankSearchProvider(
         query._metadata_version = CandidateTokenRange.singleton(0)
         query.live_trial = live_trial
         checkpoint = self._release_checkpoint
-        if live_trial and checkpoint is not None:
-            query.resolver_factory = partial(_LiveFileResolver, checkpoint=checkpoint)
-        return query.solve_query()
+        # The release trial solves the original roots, outside scoped proofs.
+        if checkpoint is not None and scope == _ROOT_SCOPE:
+            query.resolver_factory = partial(_NativeFileResolver, checkpoint=checkpoint)
+
+        try:
+            return query.solve_query()
+        except _ReleaseSelection as result:
+            return result.selected
 
     def _failure_diagnostics(
         self, incompatibility: Incompatibility[FileSearchKey, int]
@@ -570,12 +578,22 @@ class _NativeResolution(PythonFileResolution["Candidate"]):
     def try_live_candidates(self) -> dict[str, Candidate] | None:
         try:
             return self._query.run_query(_ROOT_SCOPE, live_trial=True)
-        except _ReleaseSelection as result:
-            return result.selected
-        except _AdmissionRequiredError:
-            return self._try_release_alternatives()
+        except _AdmissionRequiredError as request:
+            withdrawal = self._withdrawal
+            candidate = request.candidate
+            # A repeated request can proceed directly to exact-file admission.
+            if withdrawal is None or (
+                candidate.base == withdrawal.package
+                and candidate.label == str(withdrawal.version)
+            ):
+                return None
 
-    def _try_release_alternatives(self) -> dict[str, Candidate] | None:
+            if not self._reserve_release_trial():
+                return None
+
+            return self.try_live_releases()
+
+    def _reserve_release_trial(self) -> bool:
         withdrawal = self._withdrawal
         if (
             self._tried_releases
@@ -583,19 +601,22 @@ class _NativeResolution(PythonFileResolution["Candidate"]):
             or self.remaining_rounds <= 1
             or not self._has_live_release_alternative(withdrawal)
         ):
-            return None
+            return False
 
         self._tried_releases = True
-        return self.try_live_releases()
+        return True
 
     def release_checkpoint(self, budget: int) -> int:
         """Try a compact search and charge its rounds before continuing."""
+        if budget <= 1 or not self._reserve_release_trial():
+            return 0
+
         admission = self._query.admission
         available = admission.remaining
         limit = min(budget, _RELEASE_CHECKPOINT)
         admission.remaining = limit
         try:
-            selected = self._try_release_alternatives()
+            selected = self.try_live_releases()
         except ResolutionLimitError:
             selected = None
         finally:

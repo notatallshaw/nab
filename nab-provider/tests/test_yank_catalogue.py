@@ -114,15 +114,20 @@ def test_prepared_release_search_honors_base_constraints_on_extra_queries() -> N
 
 
 def native_search(
-    port: FakeFetchPort, *packages: str, preferences: dict[str, Version] | None = None
+    port: FakeFetchPort,
+    *packages: str,
+    preferences: dict[str, Version] | None = None,
+    constraints: dict[str, VersionRange] | None = None,
 ) -> YankSearchProvider:
     bounds = dict.fromkeys(packages, VersionRange.full())
     preferences = {} if preferences is None else preferences
+    constraints = {} if constraints is None else constraints
     factory = partial(
         Provider,
         port,
         target=ResolveTarget.for_host(),
         root_requirements=bounds,
+        constraints=constraints,
         preferences=preferences,
         defer_yanked=True,
         extras_mode=ExtrasMode.BACKTRACK,
@@ -132,7 +137,7 @@ def native_search(
         factory,
         [RootRequirement(name, allowed) for name, allowed in bounds.items()],
         [Requirement(name) for name in packages],
-        {},
+        constraints,
         preferences=preferences,
     )
 
@@ -165,6 +170,72 @@ def test_native_fallback_can_change_runtime_to_keep_newest_plugin() -> None:
     assert pins == {"runtime": Version("1"), "plugin": Version(str(latest))}
 
 
+def test_native_admission_reuses_a_repeated_yanked_requirement() -> None:
+    app = make_wheel("1", package="app")
+    live = make_wheel("1", package="dep")
+    yanked = mark_yanked(make_wheel("2", package="dep"), reason="withdrawn")
+    assert app.metadata_url is not None
+    assert live.metadata_url is not None
+    assert yanked.metadata_url is not None
+    rounds = []
+
+    for report_withdrawal in (False, True):
+        port = make_coordinator(
+            listings={"app": [app], "dep": [yanked, live]},
+            metadata_by_url={
+                app.metadata_url: make_metadata("app", "1", "dep==2"),
+                live.metadata_url: make_metadata("dep", "1"),
+                yanked.metadata_url: make_metadata("dep", "2"),
+            },
+        )
+        search = native_search(port, "app")
+        withdrawal = None
+        if report_withdrawal:
+            with pytest.raises(YankAdmissionRequiredError) as blocked:
+                search.catalogue.provider.get_dependencies("dep", Version("2"))
+            withdrawal = blocked.value
+
+        pins, _ = search.resolve(withdrawal=withdrawal)
+
+        assert pins == {"app": Version("1"), "dep": Version("2")}
+        rounds.append(search.stats.rounds)
+
+    assert rounds[0] == rounds[1]
+
+
+@pytest.mark.parametrize(
+    ("live_version", "constrained", "expected_rounds"),
+    [("2", False, 10), ("1.0", False, 8), ("2", True, 8)],
+)
+def test_native_release_trial_checks_the_original_yanked_release(
+    live_version: str, *, constrained: bool, expected_rounds: int
+) -> None:
+    app = make_wheel("1", package="app")
+    dep = mark_yanked(make_wheel("2", package="dep"), reason="withdrawn")
+    old = mark_yanked(make_wheel("1", package="other"), reason="withdrawn")
+    live = make_wheel(live_version, package="other")
+    assert app.metadata_url is not None
+    assert dep.metadata_url is not None
+    port = make_coordinator(
+        listings={"app": [app], "dep": [dep], "other": [old, live]},
+        metadata_by_url={
+            app.metadata_url: make_metadata("app", "1", "dep==2"),
+            dep.metadata_url: make_metadata("dep", "2"),
+        },
+    )
+    constraints = (
+        {"other": Requirement("other==1").specifier.to_range()} if constrained else {}
+    )
+    search = native_search(port, "app", constraints=constraints)
+    with pytest.raises(YankAdmissionRequiredError) as blocked:
+        search.catalogue.provider.get_dependencies("other", Version("1"))
+
+    pins, _ = search.resolve(withdrawal=blocked.value)
+
+    assert pins == {"app": Version("1"), "dep": Version("2")}
+    assert search.stats.rounds == expected_rounds
+
+
 def checkpoint_search() -> YankSearchProvider:
     app = make_wheel("2", package="app")
     dep = make_wheel("1", package="dep")
@@ -183,7 +254,12 @@ def checkpoint_search() -> YankSearchProvider:
 
 @pytest.mark.parametrize(
     ("checkpoint", "budget", "rounds"),
-    [(2, DEFAULT_MAX_ITERATIONS, 7), (3, DEFAULT_MAX_ITERATIONS, 6), (5, 5, 5)],
+    [
+        (2, DEFAULT_MAX_ITERATIONS, 7),
+        (3, DEFAULT_MAX_ITERATIONS, 6),
+        (4, 5, 5),
+        (5, 5, 5),
+    ],
 )
 def test_native_checkpoint_keeps_the_live_plan(
     monkeypatch: pytest.MonkeyPatch, checkpoint: int, budget: int, rounds: int

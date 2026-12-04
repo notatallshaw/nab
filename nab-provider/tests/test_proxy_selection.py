@@ -146,10 +146,11 @@ def test_live_dependencies_recheck_a_withdrawn_only_requirement() -> None:
             "app": [app_wheel],
             "pin": [pin_wheel],
             "dep": [mark_yanked(make_wheel("2", package="dep"), reason="withdrawn")],
+            "support": [make_wheel("1", package="support")],
         },
         metadata_by_url={
             app_url: make_metadata("app", "1", "dep"),
-            pin_url: make_metadata("pin", "1", "dep==2"),
+            pin_url: make_metadata("pin", "1", "support==1", "dep==2"),
         },
     )
     requirements = [Requirement("app"), Requirement("pin")]
@@ -172,5 +173,7 @@ def test_live_dependencies_recheck_a_withdrawn_only_requirement() -> None:
     search.receive_decision_scan_hint(
         {}, {"app": app_token, "pin": search.identify(pin)}
     )
-    with pytest.raises(_AdmissionRequiredError):
+    with pytest.raises(_AdmissionRequiredError) as blocked:
         search.get_dependencies(proxy, 0)
+
+    assert blocked.value.candidate == Candidate("dep", Version("2"), yanked=True)
