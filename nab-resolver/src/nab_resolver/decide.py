@@ -10,12 +10,14 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab_resolver.incompat_index",
+    "nab_resolver.ranges",
     "nab_resolver.types",
 )
 
 from typing import TYPE_CHECKING, Any, cast
 
 from .incompat_index import add_incompatibility
+from .ranges import Range
 from .root import ROOT
 from .types import Incompatibility, IncompatibilityCause, RangeProtocol, Term
 
@@ -206,6 +208,12 @@ def absorb_redundant_requirement(
     """
     positive = resolver.solution.positive_range(package)
     if positive is None:
+        return
+
+    # Plain ranges carry only their version set. Redundant requirements leave
+    # that set unchanged.
+    plain_range_type: type[object] = Range
+    if type(positive) is plain_range_type and type(requirement) is plain_range_type:
         return
 
     # Intersect first: an unchanged range short-circuits before the costlier
