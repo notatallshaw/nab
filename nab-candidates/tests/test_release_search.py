@@ -78,6 +78,12 @@ class Wheels(VersionCandidateCatalogue[File, VersionCandidateMetadata]):
         return self.metadata[candidate]
 
 
+class ArchiveCatalogue(Wheels):
+    @override
+    def allows_metadata_lookahead(self, candidate: File) -> bool:
+        return candidate.filename != "sdist"
+
+
 def test_one_live_release_needs_no_separate_metadata_decision() -> None:
     wheel = File("lib", "1")
     catalogue = Wheels(wheel)
@@ -425,12 +431,10 @@ def test_repeated_dependency_conflict_reconsiders_the_selected_release() -> None
     assert set(plugins).intersection(catalogue.reads) == set(plugins[-4:])
 
 
-def test_conflicting_parent_is_reconsidered_before_building_an_archive() -> None:
-    class ArchiveCatalogue(Wheels):
-        @override
-        def allows_metadata_lookahead(self, candidate: File) -> bool:
-            return candidate.filename != "sdist"
-
+@pytest.mark.parametrize("context", ["reconsider", "prepared", "root", "constraint"])
+def test_release_scan_reconsiders_a_parent_when_it_can_avoid_building_an_archive(
+    context: str,
+) -> None:
     newer, older = File("runtime", "2"), File("runtime", "1")
     library = [File("lib", str(version)) for version in (1, 2, 3)]
     plugin, archive = File("plugin", "2"), File("plugin", "1", "sdist")
@@ -441,14 +445,66 @@ def test_conflicting_parent_is_reconsidered_before_building_an_archive() -> None
     catalogue.metadata[plugin] = VersionCandidateMetadata(
         {"lib": VersionRange.singleton(library[0].version)}, ()
     )
+    required = VersionRange.singleton(library[1].version)
+    catalogue.metadata[archive] = VersionCandidateMetadata({"lib": required}, ())
     roots = dict.fromkeys(("runtime", "plugin"), VersionRange.full())
+    constraints = {}
+    if context == "prepared":
+        catalogue.prepare(archive)
+        catalogue.reads.clear()
+    elif context == "root":
+        roots["lib"] = required
+    elif context == "constraint":
+        constraints["lib"] = required
+
+    result = PythonFileResolution.from_catalogue(
+        catalogue, roots, (), constraints, try_live=True
+    ).solve()
+
+    if context == "reconsider":
+        assert result.candidates == {
+            "runtime": older,
+            "plugin": plugin,
+            "lib": library[0],
+        }
+        assert archive not in catalogue.reads
+    else:
+        assert result.candidates == {
+            "runtime": newer,
+            "plugin": archive,
+            "lib": library[1],
+        }
+        assert older not in catalogue.reads
+        assert (archive in catalogue.reads) is (context != "prepared")
+
+
+def test_release_scan_preserves_an_archive_when_the_conflict_has_two_parents() -> None:
+    left, right = File("left", "1"), File("right", "1")
+    library = [File("lib", str(version)) for version in (1, 2, 3)]
+    plugin, archive = File("plugin", "2"), File("plugin", "1", "sdist")
+    catalogue = ArchiveCatalogue(left, right, *library, plugin, archive)
+    for candidate, requirement in (
+        (left, "lib<=2"),
+        (right, "lib>=2"),
+        (plugin, "lib!=2"),
+        (archive, "lib==2"),
+    ):
+        catalogue.metadata[candidate] = VersionCandidateMetadata(
+            {"lib": Requirement(requirement).specifier.to_range()}, ()
+        )
+    roots = dict.fromkeys(("left", "right", "plugin"), VersionRange.full())
 
     result = PythonFileResolution.from_catalogue(
         catalogue, roots, (), {}, try_live=True
     ).solve()
 
-    assert result.candidates == {"runtime": older, "plugin": plugin, "lib": library[0]}
-    assert archive not in catalogue.reads
+    assert result.candidates == {
+        "left": left,
+        "right": right,
+        "plugin": archive,
+        "lib": library[1],
+    }
+    assert archive in catalogue.reads
 
 
 def test_second_conflict_does_not_hide_a_shared_runtime_requirement() -> None:

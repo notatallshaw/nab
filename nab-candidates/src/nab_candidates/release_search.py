@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from nab_resolver.types import RangeProtocol
 
     from .admission import DependencyMetadata
+    from .lookahead import RangeConflict
 
 __all__ = ["PythonFileResolution"]
 
@@ -348,13 +349,12 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
                     return True
         return False
 
-    def _range_blocking_parent(self, dependency: Term[_Package, Version]) -> str | None:
+    def _range_blocking_parent(
+        self, conflict: DecisionConflict | RangeConflict
+    ) -> str | None:
         """Find a selected file whose metadata imposes a disjoint child range."""
-        child = dependency.package
-        if not isinstance(child, str):
-            return None
-
-        required = self._version_range(dependency.constraint)
+        child = conflict.package
+        required = conflict.required
         root = self.roots.get(child)
         if root is not None:
             required &= root
@@ -368,8 +368,8 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
             if not isinstance(name, str):
                 continue
 
-            file = self.files.get((name, version))
-            data = self.catalogue.facts.get(file) if file is not None else None
+            # Each release decision has already registered its exact file.
+            data = self.catalogue.facts.get(self.files[name, version])
             imposed = data.dependencies.get(child) if data is not None else None
             if imposed is not None and imposed.is_disjoint(required):
                 return name
@@ -377,23 +377,24 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         return None
 
     def _reconsider_before_preparing(
-        self, choice: _Choice, rejected: list[Incompatibility[_Package, Version]]
+        self,
+        choice: _Choice,
+        conflict: DecisionConflict | RangeConflict | None,
+        rejected: list[Incompatibility[_Package, Version]],
     ) -> bool:
-        if not rejected or self.catalogue.allows_metadata_lookahead(choice):
+        if conflict is None or self.catalogue.allows_metadata_lookahead(choice):
             return False
         if choice in self.catalogue.facts:
             return False
 
-        blocker = self._range_blocking_parent(rejected[0].terms[1])
+        blocker = self._range_blocking_parent(conflict)
         if blocker is None:
             return False
 
         queue_blocker(blocker, self.backtrack_counts, self.backtracks)
-        if blocker not in self.backtracks:
-            return False
 
-        # Keep the known dependency while revisiting the decision that made
-        # its range impossible. The next source file still has unknown metadata.
+        # Keep the dependency clause even if the parent cannot be revisited
+        # directly. The solver can use it during ordinary conflict resolution.
         self.clauses.extend(rejected)
         return True
 
@@ -402,14 +403,15 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
     ) -> Version | None:
         """Keep the dependency clauses for releases skipped during this scan."""
         rejected: list[Incompatibility[_Package, Version]] = []
-        first_rejected: _Choice | None = None
+        first_rejection: tuple[_Choice | None, DecisionConflict | RangeConflict | None]
+        first_rejection = (None, None)
         common_blocker: DecisionConflict | None = None
 
         def probe(
             name: str, choice: _Choice, *, check_decisions: bool
         ) -> bool | ReleaseProbeOutcome | None:
-            nonlocal first_rejected, common_blocker
-            if self._reconsider_before_preparing(choice, rejected):
+            nonlocal first_rejection, common_blocker
+            if self._reconsider_before_preparing(choice, first_rejection[1], rejected):
                 return ReleaseProbeOutcome.RECONSIDER
 
             data = self._prepare(choice)
@@ -426,7 +428,9 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
             if conflict is None or conflict.package == name:
                 return True
 
-            first_rejected = choice if first_rejected is None else first_rejected
+            first_rejection = (
+                (choice, conflict) if first_rejection[1] is None else first_rejection
+            )
             if not rejected and isinstance(conflict, DecisionConflict):
                 common_blocker = conflict
             elif (
@@ -467,7 +471,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
             package, chain((first,), rest), probe, reconsider=reconsider
         )
         if reconsidered:
-            selected = first_rejected
+            selected = first_rejection[0]
         else:
             self.clauses.extend(rejected)
         return None if selected is None else selected.version
