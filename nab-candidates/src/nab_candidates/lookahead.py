@@ -147,8 +147,8 @@ def scan_release_batch(
 ) -> tuple[_Choice, int, bool] | tuple[None, int, bool]:
     """Return a choice, the decision-rejection count, and whether to reconsider.
 
-    A probe can return None for a metadata rejection that contributes no
-    dependency conflict, or ``RECONSIDER`` to stop before it reads more metadata.
+    A probe can return None for a rejection that supplies no evidence about the
+    current decisions, or ``RECONSIDER`` to stop before it reads more metadata.
     The caller owns the prepared facts and clauses.
     """
     for choice in choices:

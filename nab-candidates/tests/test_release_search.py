@@ -411,7 +411,10 @@ def test_root_bound_skips_incompatible_release_files() -> None:
     assert rejected not in host.reads
 
 
-def test_repeated_dependency_conflict_reconsiders_the_selected_release() -> None:
+@pytest.mark.parametrize("root_rejection", [None, "13", "11.5"])
+def test_repeated_dependency_conflict_reconsiders_the_selected_release(
+    root_rejection: str | None,
+) -> None:
     preferred, compatible = File("runtime", "2"), File("runtime", "1")
     plugins = [File("plugin", str(version)) for version in range(1, 13)]
     catalogue = Wheels(preferred, compatible, *plugins)
@@ -419,16 +422,26 @@ def test_repeated_dependency_conflict_reconsiders_the_selected_release() -> None
         catalogue.metadata[plugin] = VersionCandidateMetadata(
             {"runtime": VersionRange.singleton(compatible.version)}, ()
         )
+    runtime_range = VersionRange.full()
+    expected = set(plugins[-4:])
+    if root_rejection is not None:
+        impossible = File("plugin", root_rejection)
+        catalogue.metadata[impossible] = VersionCandidateMetadata(
+            {"runtime": VersionRange.singleton(Version("3"))}, ()
+        )
+        runtime_range = Requirement("runtime<=2").specifier.to_range()
+        expected.add(impossible)
+
     session = PythonFileResolution.from_catalogue(
         catalogue,
-        {"runtime": VersionRange.full(), "plugin": VersionRange.full()},
+        {"runtime": runtime_range, "plugin": VersionRange.full()},
         (),
         {},
         try_live=True,
     )
 
     assert session.solve().candidates == {"runtime": compatible, "plugin": plugins[-1]}
-    assert set(plugins).intersection(catalogue.reads) == set(plugins[-4:])
+    assert {file for file in catalogue.reads if file.package == "plugin"} == expected
 
 
 @pytest.mark.parametrize("context", ["reconsider", "prepared", "root", "constraint"])

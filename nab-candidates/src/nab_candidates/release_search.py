@@ -22,6 +22,7 @@ from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 from ._compat import override
 from .lookahead import (
     DecisionConflict,
+    RangeConflict,
     ReleaseProbeOutcome,
     find_dependency_conflict,
     queue_blocker,
@@ -36,7 +37,6 @@ if TYPE_CHECKING:
     from nab_resolver.types import RangeProtocol
 
     from .admission import DependencyMetadata
-    from .lookahead import RangeConflict
 
 __all__ = ["PythonFileResolution"]
 
@@ -405,12 +405,13 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         rejected: list[Incompatibility[_Package, Version]] = []
         first_rejection: tuple[_Choice | None, DecisionConflict | RangeConflict | None]
         first_rejection = (None, None)
+        first_contextual_rejection: _Choice | None = None
         common_blocker: DecisionConflict | None = None
 
         def probe(
             name: str, choice: _Choice, *, check_decisions: bool
         ) -> bool | ReleaseProbeOutcome | None:
-            nonlocal first_rejection, common_blocker
+            nonlocal first_rejection, first_contextual_rejection, common_blocker
             if self._reconsider_before_preparing(choice, first_rejection[1], rejected):
                 return ReleaseProbeOutcome.RECONSIDER
 
@@ -431,10 +432,15 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
             first_rejection = (
                 (choice, conflict) if first_rejection[1] is None else first_rejection
             )
-            if not rejected and isinstance(conflict, DecisionConflict):
-                common_blocker = conflict
+            root_conflict = isinstance(conflict, RangeConflict) and conflict.root
+            if first_contextual_rejection is None and not root_conflict:
+                first_contextual_rejection = choice
+                common_blocker = (
+                    conflict if isinstance(conflict, DecisionConflict) else None
+                )
             elif (
                 common_blocker is not None
+                and not root_conflict
                 and conflict.package != common_blocker.package
             ):
                 # Another dependency can fail first. Reconsider the original decision
@@ -455,13 +461,16 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
             rejected.append(
                 Incompatibility([parent, child], cause=IncompatibilityCause.DEPENDENCY)
             )
-            return False
+            # A root bound rules out this release in every decision context.
+            return None if root_conflict else False
 
         def reconsider(_name: str) -> bool:
+            nonlocal first_rejection
             if common_blocker is None:
                 return False
 
             # Let the first blocked release's dependency drive the backjump.
+            first_rejection = first_contextual_rejection, common_blocker
             queue_blocker(
                 common_blocker.package, self.backtrack_counts, self.backtracks
             )
