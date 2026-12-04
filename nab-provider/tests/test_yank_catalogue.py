@@ -24,7 +24,8 @@ from nab_provider.testing import (
 from nab_provider.yank_catalogue import Candidate, ProviderCandidateCatalogue
 from nab_provider.yanked_resolution import YankSearchProvider
 from nab_provider.yanking import mark_yanked
-from nab_resolver.errors import ResolutionLimitError
+from nab_resolver.errors import ResolutionInvariantError, ResolutionLimitError
+from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS
 from nab_resolver.types import RootRequirement
 
 
@@ -167,11 +168,7 @@ def test_native_fallback_reconsiders_a_release_blocking_multiple_wheels() -> Non
     assert len(prepared) <= LOOKAHEAD_ABORT_THRESHOLD
 
 
-@pytest.mark.parametrize(("checkpoint", "rounds"), [(2, 7), (3, 6)])
-def test_native_checkpoint_keeps_the_live_plan(
-    monkeypatch: pytest.MonkeyPatch, checkpoint: int, rounds: int
-) -> None:
-    monkeypatch.setattr(yanked_resolution, "_RELEASE_CHECKPOINT", checkpoint)
+def checkpoint_search() -> YankSearchProvider:
     app = make_wheel("2", package="app")
     dep = make_wheel("1", package="dep")
     assert app.metadata_url is not None
@@ -184,7 +181,19 @@ def test_native_checkpoint_keeps_the_live_plan(
             dep.metadata_url: make_metadata("dep", "1"),
         },
     )
-    search = native_search(port, "app")
+    return native_search(port, "app")
+
+
+@pytest.mark.parametrize(
+    ("checkpoint", "budget", "rounds"),
+    [(2, DEFAULT_MAX_ITERATIONS, 7), (3, DEFAULT_MAX_ITERATIONS, 6), (5, 5, 5)],
+)
+def test_native_checkpoint_keeps_the_live_plan(
+    monkeypatch: pytest.MonkeyPatch, checkpoint: int, budget: int, rounds: int
+) -> None:
+    monkeypatch.setattr(yanked_resolution, "_RELEASE_CHECKPOINT", checkpoint)
+    search = checkpoint_search()
+    search.admission.remaining = budget
 
     with pytest.raises(YankAdmissionRequiredError) as blocked:
         search.catalogue.provider.get_dependencies("app", Version("3"))
@@ -192,6 +201,24 @@ def test_native_checkpoint_keeps_the_live_plan(
 
     assert pins == {"app": Version("2"), "dep": Version("1")}
     assert search.stats.rounds == rounds
+
+
+def test_native_checkpoint_rejects_work_outside_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(yanked_resolution, "_RELEASE_CHECKPOINT", 2)
+    monkeypatch.setattr(
+        yanked_resolution._NativeResolution,
+        "release_checkpoint",
+        lambda _session, budget: budget + 1,
+    )
+    search = checkpoint_search()
+
+    with pytest.raises(YankAdmissionRequiredError) as blocked:
+        search.catalogue.provider.get_dependencies("app", Version("3"))
+
+    with pytest.raises(ResolutionInvariantError):
+        search.resolve(withdrawal=blocked.value)
 
 
 def test_direct_candidate_selection_cannot_read_with_an_exhausted_budget() -> None:

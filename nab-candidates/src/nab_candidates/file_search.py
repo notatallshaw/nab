@@ -146,13 +146,17 @@ class YankAdmissionKey(HashableRecord):
 class FileMetadataKey(HashableRecord):
     """Expose a candidate's dependencies after establishing permission."""
 
-    __slots__ = __match_args__ = ("candidate",)
+    __slots__ = ("_hash", "candidate")
+    __match_args__ = ("candidate",)
 
     candidate: Final[int]
+    _hash: Final[int]
 
     def __init__(self, candidate: int) -> None:
         """Retain the selected candidate identifier."""
         self.candidate = candidate
+        # Propagation repeatedly hashes the same metadata key.
+        self._hash = hash((candidate,))
 
     @override
     def __hash__(self) -> int:
@@ -160,7 +164,7 @@ class FileMetadataKey(HashableRecord):
         if type(self) is not FileMetadataKey:
             return super().__hash__()
 
-        return hash((self.candidate,))
+        return self._hash
 
     @override
     def _comparison_values(self) -> tuple[object, ...]:
