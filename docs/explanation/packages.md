@@ -126,10 +126,10 @@ The installer supplies the preparation policy.
 
 Nab starts its native fallback with exact files and lets PubGrub resolve conflicts from their
 prepared dependencies. The target provider can use `PythonFileResolution` to try remaining live
-releases when the file search encounters a different admission requirement or reaches its checkpoint.
-When both searches reach the same yanked release, the provider checks admission in the exact-file
-search. It applies the target's prerelease ordering and checks which original pin permits any
-yanked file it selects.
+releases when the file search encounters a different admission requirement or reaches its
+checkpoint. When both searches reach the same yanked release, the provider checks admission in the
+exact-file search. It applies the target's prerelease ordering and checks which original pin permits
+any yanked file it selects.
 
 ## Diagnostic suggestions
 

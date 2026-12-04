@@ -237,8 +237,8 @@ An unrestricted file search reaches its checkpoint
 The target provider can try releases when all compatible files at the blocked version are yanked and
 the input bounds permit another live version. The checkpoint applies to the unrestricted file
 search, including after it starts checking yank admission. It comes after a tenth of the regular
-solver round budget. The alternate search may spend at most that many of the remaining rounds,
-and the resumed search keeps its decisions and learned conflicts.
+solver round budget. The alternate search may spend at most that many of the remaining rounds, and
+the resumed search keeps its decisions and learned conflicts.
 
 ### Retry after discovering a source
 
