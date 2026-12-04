@@ -7,7 +7,6 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_candidates.lookahead import LOOKAHEAD_ABORT_THRESHOLD
 from nab_candidates.release_search import PythonFileResolution
 from nab_provider import yanked_resolution
 from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
@@ -138,8 +137,8 @@ def native_search(
     )
 
 
-def test_native_fallback_reconsiders_a_release_blocking_multiple_wheels() -> None:
-    latest = 2 * LOOKAHEAD_ABORT_THRESHOLD
+def test_native_fallback_can_change_runtime_to_keep_newest_plugin() -> None:
+    latest = 8
     plugins = [make_wheel(str(v), package="plugin") for v in range(1, latest + 1)]
     runtimes = [make_wheel(str(v), package="runtime") for v in (1, 2)]
     metadata = {}
@@ -164,8 +163,6 @@ def test_native_fallback_reconsiders_a_release_blocking_multiple_wheels() -> Non
     pins, _ = search.resolve(withdrawal=blocked.value)
 
     assert pins == {"runtime": Version("1"), "plugin": Version(str(latest))}
-    prepared = [file for file in search.catalogue.facts if file.package == "plugin"]
-    assert len(prepared) <= LOOKAHEAD_ABORT_THRESHOLD
 
 
 def checkpoint_search() -> YankSearchProvider:

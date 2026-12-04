@@ -32,7 +32,6 @@ from nab_candidates.file_search import (
     FileSearchProvider,
     YankAdmissionKey,
 )
-from nab_candidates.lookahead import LOOKAHEAD_ABORT_THRESHOLD, queue_blocker
 from nab_candidates.release_search import PythonFileResolution
 from nab_candidates.versions import is_pin
 from nab_resolver.errors import (
@@ -165,11 +164,7 @@ class YankSearchProvider(
         self._dependency_parents: dict[str, set[str]] = {}
         self._last_dependencies: dict[str, tuple[int, dict[str, Range[int]]]] = {}
         self.live_trial = False
-        self._look_ahead = False
         self._release_checkpoint: Callable[[int], int] | None = None
-        self._live_blockers: dict[str, tuple[str, int, set[int]]] = {}
-        self._backtrack_counts: dict[str, int] = {}
-        self._backtracks: list[str] = []
         self._trial_pins = self.input_pins
         self._full_version_range = VersionRange.full()
         self._integer_membership = IntegerRangeMembership()
@@ -363,44 +358,12 @@ class YankSearchProvider(
                 self.incomplete |= status is AdmissionStatus.INCOMPLETE
                 self.block_context(package)
                 return None
-        data = self.catalogue.prepare(candidate)
-        if data is None:
+        if self.catalogue.prepare(candidate) is None:
             if candidate in self.catalogue.unavailable:
                 self.incomplete = True
             return None
-        if self._look_ahead:
-            self._note_live_blocker(candidate, token, data.dependencies)
+
         return 0 if self._integer_membership.contains(version_range, 0) else None
-
-    def _note_live_blocker(
-        self, candidate: Candidate, token: int, dependencies: Mapping[str, VersionRange]
-    ) -> None:
-        """Reconsider a decision shared by several incompatible file choices."""
-        for child, allowed in dependencies.items():
-            selected = self.decisions.get(child)
-            if selected is None or self.items[selected].version in allowed:
-                continue
-
-            evidence = self._live_blockers.get(candidate.package)
-            if evidence is None or evidence[:2] != (child, selected):
-                rejected: set[int] = set()
-                self._live_blockers[candidate.package] = (child, selected, rejected)
-            else:
-                rejected = evidence[2]
-
-            rejected.add(token)
-            if len(rejected) >= LOOKAHEAD_ABORT_THRESHOLD:
-                queue_blocker(child, self._backtrack_counts, self._backtracks)
-            return
-
-        self._live_blockers.pop(candidate.package, None)
-
-    @override
-    def consume_force_backtrack_targets(self) -> list[FileSearchKey]:
-        """Revisit blocked decisions without excluding any file choice."""
-        targets: list[FileSearchKey] = [*self._backtracks]
-        self._backtracks.clear()
-        return targets
 
     def _choose_candidate(
         self, package: str, version_range: RangeProtocol[int]
@@ -506,7 +469,6 @@ class YankSearchProvider(
         query._token_ranges = CandidateTokenRange
         query._metadata_version = CandidateTokenRange.singleton(0)
         query.live_trial = live_trial
-        query._look_ahead = live_trial and self._look_ahead
         checkpoint = self._release_checkpoint
         if live_trial and checkpoint is not None:
             query.resolver_factory = partial(
@@ -567,7 +529,6 @@ class YankSearchProvider(
             if self.catalogue.preferences
             else None,
         )
-        self._look_ahead = withdrawal is not None
         if withdrawal is not None:
             self._release_checkpoint = session.release_checkpoint
         try:
@@ -585,7 +546,6 @@ class YankSearchProvider(
             error.verbose_message = message.render(verbose=True)
             raise error from exc
         finally:
-            self._look_ahead = False
             self._release_checkpoint = None
             self._integer_membership.clear()
 
