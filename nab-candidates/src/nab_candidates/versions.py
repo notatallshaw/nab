@@ -164,6 +164,11 @@ class VersionCandidateCatalogue(ABC, Generic[CandidateType, CandidateDataType]):
         del package
         return None
 
+    def allows_metadata_lookahead(self, candidate: CandidateType) -> bool:
+        """Whether release lookahead may prepare metadata before a decision."""
+        del candidate
+        return True
+
     def order_candidate_batch(
         self, package: str, candidates: Sequence[CandidateType]
     ) -> list[CandidateType]:

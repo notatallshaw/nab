@@ -57,7 +57,7 @@ class CandidateCatalogue(
     AdmissionCatalogue[CandidateType, RangeType, PinnedRequirementType],
     Protocol[CandidateType, RangeType, PinnedRequirementType],
 ):
-    """A admission catalogue that can prepare a selected candidate's metadata."""
+    """An admission catalogue that can prepare a selected candidate's metadata."""
 
     @property
     def unavailable(self) -> AbstractSet[CandidateType]:
@@ -73,6 +73,10 @@ class CandidateCatalogue(
         self, candidate: CandidateType
     ) -> DependencyMetadata[RangeType, PinnedRequirementType] | None:
         """Prepare metadata only after the provider has established admission."""
+        ...
+
+    def allows_metadata_lookahead(self, candidate: CandidateType) -> bool:
+        """Whether release lookahead may prepare metadata before a decision."""
         ...
 
 

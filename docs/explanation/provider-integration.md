@@ -193,11 +193,28 @@ leaves unread dependencies unconstrained. An incompatibility found under those a
 valid as more metadata arrives. A check that finds no conflict may need to run again as the
 catalogue gains facts.
 
+### Lookahead before a source build
+
+A catalogue can use `allows_metadata_lookahead()` to decide which files may be prepared during
+lookahead. For example, a wheel or a source archive with metadata served separately can supply
+dependencies without running a build backend.
+
+```text
+Prepared file requires a dependency range
+  └── Earlier selected parent requires a disjoint range for that dependency
+        └── Next file would need a source build
+              ├── Keep the incompatibility from the prepared file
+              └── Reconsider the selected parent with PubGrub
+```
+
+The installer supplies the preparation policy. Release search derives the conflict from the prepared
+dependencies and carries the work into the rest of the solve.
+
 ### Native fallback after a yanked file
 
 When a file needs yank admission during the ordinary target search, `YankSearchProvider` first tries
-non-yanked files. Repeated conflicts in prepared metadata can move a blocked dependency earlier in
-the backtracking order.
+non-yanked files. PubGrub learns conflicts from each exact file's prepared dependencies and uses
+them when revising earlier choices.
 
 ```text
 Ordinary target search encounters a file that needs yank admission
@@ -212,10 +229,10 @@ Ordinary target search encounters a file that needs yank admission
                     └── Trial ends → resume the exact-file search
 ```
 
-The release attempt is available when the blocked version has no live sibling and the target's input
-bounds permit another live version. The checkpoint comes after a tenth of the regular solver round
-budget. The alternate search may spend at most that many of the remaining rounds. Resuming the file
-search retains its decisions and learned conflicts.
+The target provider can try releases when all compatible files at the blocked version are yanked and
+the input bounds permit another live version. The checkpoint comes after a tenth of the regular
+solver round budget. The alternate search may spend at most that many of the remaining rounds.
+Resuming the file search retains its decisions and learned conflicts.
 
 ### Retry after discovering a source
 

@@ -425,6 +425,32 @@ def test_repeated_dependency_conflict_reconsiders_the_selected_release() -> None
     assert set(plugins).intersection(catalogue.reads) == set(plugins[-4:])
 
 
+def test_conflicting_parent_is_reconsidered_before_building_an_archive() -> None:
+    class ArchiveCatalogue(Wheels):
+        @override
+        def allows_metadata_lookahead(self, candidate: File) -> bool:
+            return candidate.filename != "sdist"
+
+    newer, older = File("runtime", "2"), File("runtime", "1")
+    library = [File("lib", str(version)) for version in (1, 2, 3)]
+    plugin, archive = File("plugin", "2"), File("plugin", "1", "sdist")
+    catalogue = ArchiveCatalogue(newer, older, *library, plugin, archive)
+    catalogue.metadata[newer] = VersionCandidateMetadata(
+        {"lib": Requirement("lib>=2").specifier.to_range()}, ()
+    )
+    catalogue.metadata[plugin] = VersionCandidateMetadata(
+        {"lib": VersionRange.singleton(library[0].version)}, ()
+    )
+    roots = dict.fromkeys(("runtime", "plugin"), VersionRange.full())
+
+    result = PythonFileResolution.from_catalogue(
+        catalogue, roots, (), {}, try_live=True
+    ).solve()
+
+    assert result.candidates == {"runtime": older, "plugin": plugin, "lib": library[0]}
+    assert archive not in catalogue.reads
+
+
 def test_second_conflict_does_not_hide_a_shared_runtime_requirement() -> None:
     runtime = File("runtime", "2"), File("runtime", "1")
     library = File("library", "2"), File("library", "1")

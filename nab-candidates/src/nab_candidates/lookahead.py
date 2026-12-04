@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from enum import Enum, auto
 from typing import TYPE_CHECKING, NamedTuple, TypeVar
 
 from packaging.ranges import VersionRange
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
     class _ReleaseProbe(Protocol[_Choice_contra]):
         def __call__(
             self, package: str, candidate: _Choice_contra, /, *, check_decisions: bool
-        ) -> bool | None: ...
+        ) -> bool | ReleaseProbeOutcome | None: ...
 
     class _ScanStats(Protocol):
         look_ahead_rejections: int
@@ -35,6 +36,7 @@ __all__ = [
     "MAX_FORCE_BACKTRACKS_PER_PACKAGE",
     "DecisionConflict",
     "RangeConflict",
+    "ReleaseProbeOutcome",
     "find_dependency_conflict",
     "queue_blocker",
     "scan_release_batch",
@@ -45,6 +47,12 @@ __all__ = [
 LOOKAHEAD_ABORT_THRESHOLD = 4
 MAX_FORCE_BACKTRACKS_PER_PACKAGE = 3
 _Choice = TypeVar("_Choice")
+
+
+class ReleaseProbeOutcome(Enum):
+    """Request reconsideration without inspecting the next release."""
+
+    RECONSIDER = auto()
 
 
 class DecisionConflict(NamedTuple):
@@ -140,13 +148,16 @@ def scan_release_batch(
     """Return a choice, the decision-rejection count, and whether to reconsider.
 
     A probe can return None for a metadata rejection that contributes no
-    dependency conflict. The caller owns the prepared facts and clauses.
+    dependency conflict, or ``RECONSIDER`` to stop before it reads more metadata.
+    The caller owns the prepared facts and clauses.
     """
     for choice in choices:
         check_decisions = decision_limit is None or decision_rejections < decision_limit
         compatible = probe(package, choice, check_decisions=check_decisions)
         if compatible is True:
             return choice, decision_rejections, False
+        if compatible is ReleaseProbeOutcome.RECONSIDER:
+            return None, decision_rejections, True
 
         if stats is not None:
             stats.look_ahead_rejections += 1

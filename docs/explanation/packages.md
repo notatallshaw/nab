@@ -119,11 +119,14 @@ An installer with its own finder can use `nab_candidates.release_search.PythonFi
 releases before widening to individual files. The catalogue retains each file’s original
 declarations across backtracking, and the searches share one work budget.
 
-Nab starts its native fallback with exact files. It can reconsider a selected dependency when
-several files already prepared by that search conflict with the same choice. If the search reaches
-yank admission or a long-search checkpoint, it can use `PythonFileResolution` to try remaining live
-releases. The provider applies the target’s prerelease ordering and checks which original pin
-permits a yanked file.
+The catalogue also decides which files it can prepare during release lookahead. When preparing the
+next file requires a build, the search can use metadata it already has to revisit the selected
+parent that imposed a conflicting dependency range. The installer supplies the preparation policy.
+
+Nab starts its native fallback with exact files and lets PubGrub resolve conflicts from their
+prepared dependencies. The target provider can use `PythonFileResolution` to try remaining live
+releases when a pin could permit a yanked file or the search reaches its checkpoint. It applies the
+target’s prerelease ordering and checks which original pin permits any yanked file it selects.
 
 ## Diagnostic suggestions
 

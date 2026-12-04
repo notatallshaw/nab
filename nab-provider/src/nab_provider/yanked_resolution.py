@@ -91,7 +91,7 @@ class _ReleaseSelection(Exception):  # noqa: N818 - A validated selection ends t
         self.selected = selected
 
 
-class _CheckpointFileResolver(Resolver[FileSearchKey, int]):
+class _LiveFileResolver(Resolver[FileSearchKey, int]):
     """Pause a long native file search for an alternate release search."""
 
     def __init__(
@@ -107,9 +107,9 @@ class _CheckpointFileResolver(Resolver[FileSearchKey, int]):
         self._checkpoint = checkpoint
 
     @override
-    def iteration_budget(self) -> Iterable[int]:
+    def iter_rounds(self) -> Iterable[int]:
         if self.max_iterations <= _RELEASE_CHECKPOINT:
-            return super().iteration_budget()
+            return super().iter_rounds()
 
         remaining = self.max_iterations - _RELEASE_CHECKPOINT
         return chain(range(_RELEASE_CHECKPOINT), self._after_checkpoint(remaining))
@@ -471,9 +471,7 @@ class YankSearchProvider(
         query.live_trial = live_trial
         checkpoint = self._release_checkpoint
         if live_trial and checkpoint is not None:
-            query.resolver_factory = partial(
-                _CheckpointFileResolver, checkpoint=checkpoint
-            )
+            query.resolver_factory = partial(_LiveFileResolver, checkpoint=checkpoint)
         return query.solve_query()
 
     def _failure_diagnostics(
@@ -588,7 +586,7 @@ class _NativeResolution(PythonFileResolution["Candidate"]):
             return None
 
         self._tried_releases = True
-        return super().try_live_candidates()
+        return self.try_live_releases()
 
     def release_checkpoint(self, budget: int) -> int:
         """Try a compact search and charge its rounds before continuing."""
@@ -608,10 +606,6 @@ class _NativeResolution(PythonFileResolution["Candidate"]):
             raise _ReleaseSelection(selected)
 
         return spent
-
-    @override
-    def try_live_files(self) -> None:
-        """Continue at the native live-file boundary."""
 
     def _has_live_release_alternative(
         self, withdrawal: YankAdmissionRequiredError
