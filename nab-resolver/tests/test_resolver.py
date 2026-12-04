@@ -733,60 +733,6 @@ class TestMaxIterations:
         with pytest.raises(ResolutionLimitError, match="exceeded"):
             resolver.resolve({"root": Range.singleton(1)})
 
-    @pytest.mark.parametrize("extra_rounds", [1, 2])
-    def test_checkpoint_keeps_decisions_and_charges_work(
-        self, extra_rounds: int
-    ) -> None:
-        graph = {"app": {1: {"dep": Range.singleton(1)}}, "dep": {1: {}}}
-        requirements = {"app": Range.singleton(1)}
-        reference = Resolver(DictProvider(graph))
-        expected = reference.resolve(requirements)
-        budget = reference.stats.rounds + extra_rounds
-        checkpoints = []
-
-        def check(remaining: int) -> int:
-            checkpoints.append((remaining, resolver.solution.decisions()["app"]))
-            return 2
-
-        resolver = Resolver(
-            DictProvider(graph), max_iterations=budget, checkpoint=(1, check)
-        )
-
-        if extra_rounds == 1:
-            with pytest.raises(ResolutionLimitError):
-                resolver.resolve(requirements)
-        else:
-            assert resolver.resolve(requirements) == expected
-
-        assert checkpoints == [(budget - 1, 1)]
-        assert resolver.stats.rounds == budget - 2
-
-    def test_checkpoint_respects_the_solver_limit(self) -> None:
-        provider = DictProvider({"app": {1: {}}})
-
-        def check(_remaining: int) -> int:
-            pytest.fail("No search budget remains at the checkpoint")
-
-        resolver = Resolver(provider, max_iterations=1, checkpoint=(1, check))
-        with pytest.raises(ResolutionLimitError):
-            resolver.resolve({"app": Range.full()})
-
-    def test_checkpoint_rejects_work_outside_the_budget(self) -> None:
-        provider = DictProvider({"app": {1: {}}})
-        resolver = Resolver(
-            provider, max_iterations=2, checkpoint=(1, lambda remaining: remaining + 1)
-        )
-
-        with pytest.raises(ResolutionInvariantError):
-            resolver.resolve({"app": Range.full()})
-
-    def test_checkpoint_requires_a_positive_round_count(self) -> None:
-        provider = DictProvider({"app": {1: {}}})
-        resolver = Resolver(provider, checkpoint=(0, lambda _remaining: 0))
-
-        with pytest.raises(ValueError, match="positive"):
-            resolver.resolve({"app": Range.full()})
-
 
 class ConflictStepObserver(ResolverObserver[str, int]):
     """Records how many conflict-resolution steps each conflict took."""

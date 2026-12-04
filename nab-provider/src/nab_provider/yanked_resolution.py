@@ -17,6 +17,7 @@ __lazy_modules__ = (
 
 from collections import deque
 from functools import partial
+from itertools import chain
 from typing import TYPE_CHECKING
 
 from nab_candidates.admission import (
@@ -36,6 +37,7 @@ from nab_candidates.release_search import PythonFileResolution
 from nab_candidates.versions import is_pin
 from nab_resolver.errors import (
     ResolutionError,
+    ResolutionInvariantError,
     ResolutionLimitError,
     ResolutionTerminatedError,
 )
@@ -58,7 +60,7 @@ from .yank_catalogue import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
     from packaging.requirements import Requirement
     from packaging.version import Version
@@ -90,18 +92,36 @@ class _ReleaseSelection(Exception):  # noqa: N818 - A validated selection ends t
         self.selected = selected
 
 
-def _checkpoint_file_resolver(
-    provider: ResolverProvider[FileSearchKey, int],
-    remaining: int,
-    *,
-    checkpoint: Callable[[int], int],
-) -> Resolver[FileSearchKey, int]:
-    return Resolver(
-        provider,
-        max_iterations=remaining,
-        range_type=CandidateTokenRange,
-        checkpoint=(_RELEASE_CHECKPOINT, checkpoint),
-    )
+class _CheckpointFileResolver(Resolver[FileSearchKey, int]):
+    """Pause a long native file search for an alternate release search."""
+
+    def __init__(
+        self,
+        provider: ResolverProvider[FileSearchKey, int],
+        remaining: int,
+        *,
+        checkpoint: Callable[[int], int],
+    ) -> None:
+        super().__init__(
+            provider, max_iterations=remaining, range_type=CandidateTokenRange
+        )
+        self._checkpoint = checkpoint
+
+    @override
+    def iteration_budget(self) -> Iterable[int]:
+        if self.max_iterations <= _RELEASE_CHECKPOINT:
+            return super().iteration_budget()
+
+        remaining = self.max_iterations - _RELEASE_CHECKPOINT
+        return chain(range(_RELEASE_CHECKPOINT), self._after_checkpoint(remaining))
+
+    def _after_checkpoint(self, budget: int) -> Iterator[int]:
+        spent = self._checkpoint(budget)
+        if not 0 <= spent <= budget:
+            msg = "A release checkpoint spent rounds outside the remaining budget"
+            raise ResolutionInvariantError(msg)
+
+        yield from range(budget - spent)
 
 
 class YankSearchProvider(
@@ -490,7 +510,7 @@ class YankSearchProvider(
         checkpoint = self._release_checkpoint
         if live_trial and checkpoint is not None:
             query.resolver_factory = partial(
-                _checkpoint_file_resolver, checkpoint=checkpoint
+                _CheckpointFileResolver, checkpoint=checkpoint
             )
         return query.solve_query()
 
