@@ -59,6 +59,19 @@ def test_eligibility_keeps_scope_and_fixed_choices(
         )
 
 
+def test_native_file_search_keeps_the_fixed_candidate() -> None:
+    fixed, newer = (
+        Candidate("dep", Version(version), yanked=False) for version in ("1", "2")
+    )
+    search = proxy(scope=AdmissionScope(fixed=(fixed,)))
+    search.catalogue.candidates["dep"] = (newer, fixed)
+
+    token = search.choose_version("dep", Range.full())
+
+    assert token is not None
+    assert search.items[token] == fixed
+
+
 def test_encoded_defaults_do_not_narrow_after_an_intersection() -> None:
     search = proxy()
     choices = tuple(

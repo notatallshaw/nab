@@ -312,8 +312,10 @@ class Range(Generic[VersionType]):
             return True
         return False
 
-    def count_sorted_members(self, values: Sequence[VersionType], *, limit: int) -> int:
-        """Count members of an ascending sequence, up to the given limit."""
+    def count_sorted_members(
+        self: Range[int], values: Sequence[int], *, limit: int
+    ) -> int:
+        """Count members of an ascending integer sequence, up to the given limit."""
         if not values or limit <= 0:
             return 0
 
