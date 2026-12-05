@@ -107,16 +107,98 @@ def test_another_wheel_can_supply_metadata_at_the_same_release() -> None:
     assert catalogue.reads == [broken, usable]
 
 
-def test_only_rejected_file_leaves_older_release_in_the_release_search() -> None:
-    rejected, usable = File("lib", "2"), File("lib", "1")
-    catalogue = Wheels(rejected, usable)
-    catalogue.metadata[rejected] = None
+def test_rejected_files_leave_older_releases_in_the_release_search() -> None:
+    newest, older, usable = (File("lib", version) for version in ("3", "2", "1"))
+    catalogue = Wheels(newest, older, usable)
+    catalogue.metadata[newest] = catalogue.metadata[older] = None
     session = PythonFileResolution.from_catalogue(
         catalogue, {"lib": VersionRange.full()}, (), {}, try_live=True, max_rounds=2
     )
 
     assert session.solve().candidates == {"lib": usable}
-    assert catalogue.reads == [rejected, usable]
+    assert catalogue.reads == [newest, older, usable]
+
+
+def test_release_search_can_revisit_an_equal_version_with_a_different_label() -> None:
+    short, long = File("lib", "1"), File("lib", "1.0")
+    applications = [File("app", version) for version in ("2", "1")]
+    catalogue = Wheels(short, long, *applications)
+    required = Requirement("lib===1.0")
+    for app in applications:
+        catalogue.metadata[app] = VersionCandidateMetadata(
+            {"lib": required.specifier.to_range()}, (required,)
+        )
+    roots = dict.fromkeys(("lib", "app"), VersionRange.full())
+
+    result = PythonFileResolution.from_catalogue(
+        catalogue, roots, (), {}, try_live=True, max_rounds=100
+    ).solve()
+
+    assert result.candidates["lib"] == long
+
+
+def test_extra_requires_the_selected_dependency_to_match_its_literal_label() -> None:
+    lib, base, extra = File("lib", "1"), File("app", "2"), File("app[x]", "2")
+    catalogue = Wheels(lib, base, extra)
+    required = Requirement("lib===1.0")
+    catalogue.metadata[extra] = VersionCandidateMetadata(
+        {"lib": required.specifier.to_range()}, (required,)
+    )
+    roots = dict.fromkeys(("lib", "app[x]"), VersionRange.full())
+
+    with pytest.raises(ResolutionError) as caught:
+        PythonFileResolution.from_catalogue(
+            catalogue, roots, (), {}, try_live=True
+        ).solve()
+
+    assert caught.value.incompatibility is not None
+
+
+class FinalReleases(Wheels):
+    @override
+    def candidate_prereleases(self, package: str) -> bool:
+        return False
+
+
+@pytest.mark.parametrize("reject_metadata", [False, True])
+def test_preferred_and_exact_prereleases_follow_file_policy(
+    *, reject_metadata: bool
+) -> None:
+    stable, preview = File("lib", "1"), File("lib", "2rc1")
+    app = File("app", "1")
+    catalogue = FinalReleases(app, stable, preview)
+    if reject_metadata:
+        catalogue.metadata[preview] = None
+    full = VersionRange.full()
+    catalogue.metadata[app] = VersionCandidateMetadata({"lib": full}, ())
+
+    assert catalogue.ordered("lib", full) == [stable]
+
+    preferred = PythonFileResolution.from_catalogue(
+        catalogue,
+        {"lib": full},
+        (),
+        {},
+        preferred_candidate={"lib": preview}.get,
+        try_live=True,
+    ).solve()
+
+    assert preferred.candidates["lib"] == (stable if reject_metadata else preview)
+
+    exact = PythonFileResolution.from_catalogue(
+        catalogue,
+        {"app": full},
+        (),
+        {},
+        exact_dependencies=lambda candidate: (preview,) if candidate == app else (),
+        try_live=True,
+    )
+    if reject_metadata:
+        with pytest.raises(ResolutionError) as caught:
+            exact.solve()
+        assert caught.value.incompatibility is not None
+    else:
+        assert exact.solve().candidates["lib"] == preview
 
 
 def test_extra_metadata_waits_for_its_exact_base_wheel() -> None:

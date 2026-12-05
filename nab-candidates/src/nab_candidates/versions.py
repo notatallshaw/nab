@@ -160,7 +160,7 @@ class VersionCandidateCatalogue(ABC, Generic[CandidateType, CandidateDataType]):
         return type(candidate)(base, candidate.version, yanked=candidate.yanked)
 
     def candidate_prereleases(self, package: str) -> bool | None:
-        """Return the prerelease setting, or None for automatic selection."""
+        """Return the listing prerelease policy, or None for automatic selection."""
         del package
         return None
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Mapping
 from itertools import chain
 from typing import TYPE_CHECKING, Generic, TypeVar, cast
@@ -118,9 +119,7 @@ class PythonFileResolution(CandidateResolution[_Choice, VersionRange, Requiremen
                 for name, version in pins.items()
                 if isinstance(name, str)
             }
-            if not query.has_untried_alternatives(selected) and self.admits_selection(
-                selected
-            ):
+            if query.accepts_files(selected) and self.admits_selection(selected):
                 return selected
         finally:
             self.provider.admission.record_solver_stats(resolver.stats)
@@ -142,6 +141,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         self.exact_dependencies = session.provider.admission.exact_dependencies
 
         self.files: dict[tuple[str, Version], _Choice] = {}
+        self.files_by_version: dict[str, dict[Version, list[_Choice]]] = {}
         self.skipped_yanked: set[_Choice] = set()
         self.pins: dict[str, set[Requirement]] = {}
         for pin in session.provider.input_pins:
@@ -228,10 +228,18 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
 
     def _exclude_rejected_release(self, package: str, choice: _Choice) -> None:
         """Exclude a release only when every file has a definitive rejection."""
-        if not self._file_rejected(choice) or any(
-            candidate.version == choice.version and not self._file_rejected(candidate)
-            for candidate in self.catalogue.choices(package)
-        ):
+        if not self._file_rejected(choice):
+            raise _NeedsFileSearchError
+
+        # Listings are stable for the query. Index siblings only after a rejection.
+        groups = self.files_by_version.get(package)
+        if groups is None:
+            groups = defaultdict(list)
+            for candidate in self.catalogue.choices(package):
+                groups[candidate.version].append(candidate)
+            self.files_by_version[package] = groups
+
+        if any(not self._file_rejected(sibling) for sibling in groups[choice.version]):
             raise _NeedsFileSearchError
 
         term: Term[_Package, Version] = Term(
@@ -295,7 +303,8 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
                 self.skipped_yanked.add(choice)
                 continue
 
-            if self.files.setdefault((package, choice.version), choice) != choice:
+            known = self.files.setdefault((package, choice.version), choice)
+            if known is not choice and known != choice:
                 if self._file_rejected(choice):
                     continue
                 raise _NeedsFileSearchError
@@ -321,18 +330,29 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
             return base in facts and facts[base] is None
         return False
 
-    def has_untried_alternatives(self, selected: Mapping[str, _Choice]) -> bool:
-        """Check whether a discarded release still has another eligible file."""
+    def accepts_files(self, selected: Mapping[str, _Choice]) -> bool:
+        """Check the concrete labels and any alternatives hidden by release search."""
         # A pin can be discovered after the release scan skipped the yanked file.
         # The exact search still has to prove that a selected parent permits it.
         if any(self._matches_pin(file) for file in self.skipped_yanked):
-            return True
+            return False
 
         discarded: dict[str, dict[Version, _Choice]] = {}
         for (package, version), choice in self.files.items():
+            if selected.get(package) is choice:
+                # Root and constraint ranges filtered the choice. A dependency
+                # added later can distinguish equal versions by their label.
+                data = self.catalogue.facts[choice]
+                if data is None or any(
+                    selected[child].version not in required
+                    for child, required in data.dependencies.items()
+                ):
+                    return False
+                continue
+
             # An extra can lose on its required base version before its file's
             # metadata contributes any dependency to the search.
-            if selected.get(package) != choice and choice in self.catalogue.facts:
+            if choice in self.catalogue.facts:
                 discarded.setdefault(package, {})[version] = choice
 
         # A downstream conflict can eliminate the entire release without asking
@@ -346,8 +366,8 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
                 # A pin can permit a yanked file at this release. The file search
                 # checks whether the inputs or a selected parent supplied it.
                 if not file.yanked or self._matches_pin(file):
-                    return True
-        return False
+                    return False
+        return True
 
     def _blocking_decision(
         self, conflict: DecisionConflict | RangeConflict
@@ -411,6 +431,25 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         self.clauses.extend(rejected)
         return True
 
+    def _dependency_conflict(
+        self, dependencies: Mapping[str, VersionRange], *, check_decisions: bool
+    ) -> DecisionConflict | RangeConflict | None:
+        conflict = find_dependency_conflict(
+            dependencies,
+            self.roots,
+            self.decisions if check_decisions else None,
+            self.ranges,
+        )
+
+        # A literal can reject "1" while admitting "1.0". A clause about their
+        # shared numeric version would leave the same decision available.
+        if isinstance(conflict, DecisionConflict) and not conflict.required.is_disjoint(
+            VersionRange.singleton(conflict.version)
+        ):
+            raise _NeedsFileSearchError
+
+        return conflict
+
     def _scan_dependencies(
         self, package: str, first: _Choice, rest: Iterable[_Choice]
     ) -> Version | None:
@@ -433,11 +472,8 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
                 self._exclude_rejected_release(name, choice)
                 return None
 
-            conflict = find_dependency_conflict(
-                data.dependencies,
-                self.roots,
-                self.decisions if check_decisions else None,
-                self.ranges,
+            conflict = self._dependency_conflict(
+                data.dependencies, check_decisions=check_decisions
             )
             if conflict is None or conflict.package == name:
                 return True
