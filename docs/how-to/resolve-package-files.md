@@ -220,8 +220,8 @@ assert solution.candidates["renderer"] == second
   call `read_candidate()` before `read_choices()`, so the candidate must carry enough information to
   prepare its metadata.
 - Return `False` from `candidate_prereleases(package)` to offer only final releases from the
-  listing. An installed prerelease or an explicitly named wheel can still satisfy a requirement,
-  as with pip's `--only-final`. To reject prereleases from those sources too, return `None` from
+  listing. An installed prerelease or an explicitly named wheel can still satisfy a requirement, as
+  with pip's `--only-final`. To reject prereleases from those sources too, return `None` from
   `read_candidate()` for a disallowed version before fetching or building its metadata.
 - Pass `selection_policy(selected)` when checks such as source authorization need the complete
   reachable plan. Return whether the installer accepts those files. The solver may call the policy
