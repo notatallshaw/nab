@@ -8,6 +8,7 @@ from packaging.requirements import Requirement
 from packaging.version import Version
 
 from nab_candidates._compat import override
+from nab_candidates.release_search import PythonFileResolution
 from nab_candidates.resolution import CandidateResolution
 from nab_candidates.versions import (
     VersionCandidate,
@@ -15,6 +16,7 @@ from nab_candidates.versions import (
     VersionCandidateMetadata,
     is_pin,
 )
+from nab_resolver.errors import ResolutionError, ResolutionInvariantError
 
 
 class Catalogue(VersionCandidateCatalogue[VersionCandidate, VersionCandidateMetadata]):
@@ -90,21 +92,57 @@ def test_empty_listing_is_cached() -> None:
 
 
 def test_default_base_candidate_preserves_the_artifact_version() -> None:
-    class ExtraCandidate(VersionCandidate):
-        __slots__ = ()
-
-        @property
-        @override
-        def base(self) -> str:
-            return self.package.partition("[")[0]
-
     catalogue = Catalogue()
-    extra = ExtraCandidate("sample[feature]", Version("1.0"), yanked=True)
+    extra = VersionCandidate("sample[feature]", Version("1.0"), yanked=True)
 
     base = catalogue.base_candidate(extra)
 
-    assert base == ExtraCandidate("sample", Version("1.0"), yanked=True)
+    assert base == VersionCandidate("sample", Version("1.0"), yanked=True)
     assert catalogue.base_candidate(base) is base
+
+
+def test_inconsistent_base_is_rejected_before_metadata_is_read() -> None:
+    catalogue = Catalogue()
+    extra = VersionCandidate("sample[feature]", Version("1"), yanked=False)
+
+    with pytest.raises(ResolutionInvariantError):
+        catalogue.prepare(extra)
+
+    assert not catalogue.metadata_reads
+
+
+@pytest.mark.parametrize("try_live", [False, True])
+def test_bracketed_extra_respects_base_root_with_default_identity(
+    try_live: bool,
+) -> None:
+    base = VersionCandidate("app", Version("1"), yanked=False)
+    extra = VersionCandidate("app[x]", Version("2"), yanked=False)
+
+    class BracketedCatalogue(Catalogue):
+        @staticmethod
+        @override
+        def base_name(package: str) -> str:
+            return package.partition("[")[0]
+
+        @override
+        def read_choices(self, package: str) -> tuple[VersionCandidate, ...]:
+            return tuple(
+                choice for choice in (base, extra) if choice.package == package
+            )
+
+    host = BracketedCatalogue()
+    session = PythonFileResolution.from_catalogue(
+        host,
+        {"app": VersionRange.singleton(base.version), "app[x]": VersionRange.full()},
+        (),
+        {},
+        try_live=try_live,
+    )
+
+    with pytest.raises(ResolutionError) as caught:
+        session.solve()
+
+    assert caught.value.incompatibility is not None
 
 
 def test_extended_record_fields_distinguish_files_at_the_same_release() -> None:

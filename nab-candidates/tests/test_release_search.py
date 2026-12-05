@@ -469,6 +469,91 @@ def test_extra_can_bind_its_selected_base_file() -> None:
     assert host.reads == [base, extra]
 
 
+@pytest.mark.parametrize("with_callback", [False, True])
+def test_extra_alone_supplies_its_exact_base_file(with_callback: bool) -> None:
+    class DirectExtraCatalogue(Wheels):
+        @override
+        def read_choices(self, package: str) -> tuple[File, ...]:
+            if package == "app":
+                return ()
+
+            return super().read_choices(package)
+
+    base, extra = File("app", "2"), File("app[x]", "2")
+    host = DirectExtraCatalogue(base, extra)
+    session = PythonFileResolution.from_catalogue(
+        host,
+        {"app[x]": VersionRange.full()},
+        (),
+        {},
+        exact_dependencies=(lambda _: ()) if with_callback else None,
+    )
+
+    assert session.solve().candidates == {"app[x]": extra, "app": base}
+
+
+def test_release_lookahead_defers_unread_archives_until_each_decision() -> None:
+    runtime = File("runtime", "1")
+    archives = [File("app", str(version), "sdist") for version in (3, 2, 1)]
+    host = ArchiveCatalogue(runtime, *archives)
+    for archive in archives:
+        host.metadata[archive] = VersionCandidateMetadata(
+            {"runtime": VersionRange.singleton(Version("2"))}, ()
+        )
+    session = PythonFileResolution.from_catalogue(
+        host,
+        {
+            "runtime": VersionRange.singleton(runtime.version),
+            "app": VersionRange.full(),
+        },
+        (),
+        {},
+        try_live=True,
+        max_rounds=2,
+    )
+
+    with pytest.raises(ResolutionLimitError):
+        session.solve()
+
+    assert [choice for choice in host.reads if choice in archives] == archives[:1]
+
+
+def test_fallback_ranks_prereleases_using_the_selected_dependency() -> None:
+    bad, good = File("app", "1", "bad"), File("app", "1", "good")
+    stable, prerelease = File("runtime", "2"), File("runtime", "3rc1")
+    host = Wheels(bad, good, stable, prerelease)
+    host.metadata[bad] = VersionCandidateMetadata({"missing": VersionRange.full()}, ())
+    host.metadata[good] = VersionCandidateMetadata(
+        {"runtime": Requirement("runtime>=2rc1").specifier.to_range()}, ()
+    )
+    session = PythonFileResolution.from_catalogue(
+        host, {"app": VersionRange.full()}, (), {}, try_live=True
+    )
+
+    assert session.solve().candidates == {"app": good, "runtime": prerelease}
+
+
+def test_discarded_parent_cannot_change_prerelease_order() -> None:
+    first, second = File("app", "2"), File("app", "1")
+    stable, prerelease = File("runtime", "2"), File("runtime", "3rc1")
+    host = Wheels(first, second, stable, prerelease)
+    host.metadata[first] = VersionCandidateMetadata(
+        {
+            "runtime": Requirement("runtime>=2rc1").specifier.to_range(),
+            "missing": VersionRange.full(),
+        },
+        (),
+    )
+    host.metadata[second] = VersionCandidateMetadata(
+        {"runtime": Requirement("runtime>=2").specifier.to_range()}, ()
+    )
+    session = PythonFileResolution.from_catalogue(
+        host, {"app": VersionRange.full()}, (), {}
+    )
+
+    assert session.solve().candidates == {"app": second, "runtime": stable}
+
+
 def test_root_bound_skips_incompatible_release_files() -> None:
     newer, older = File("app", "2"), File("app", "1")
     rejected = File("app", "2", "rejected")

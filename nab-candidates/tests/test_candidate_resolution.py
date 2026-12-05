@@ -203,8 +203,9 @@ def test_live_trial_retains_input_pin_permission() -> None:
 
 
 def test_live_trial_uses_live_releases_without_reading_withdrawn_metadata() -> None:
-    live, yanked = Choice("dep", 1), Choice("dep", 2, yanked=True)
-    catalogue = Catalogue((yanked, live))
+    live, older = Choice("dep", 2), Choice("dep", 1)
+    yanked = Choice("dep", 3, yanked=True)
+    catalogue = Catalogue((yanked, live, older))
     session = CandidateResolution.from_catalogue(
         catalogue, {"dep": Range.full()}, (), {}, try_live=True
     )

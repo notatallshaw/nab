@@ -96,7 +96,9 @@ A root requirement asks the solver to include a package. A constraint narrows th
 if the package is needed. Pass exact pins from both inputs alongside their ranges. A range alone can
 lose the distinction between an exact pin and other declarations with the same bounds. The catalogue
 uses `VersionRange` and normalizes the project name in each pin. Implement `base_name()` for the
-keys your finder uses, including its representation of extras.
+keys your finder uses. The default `VersionCandidate` supports keys like
+`renderer[fast]`. If you use a different encoding for extras, override the
+candidate's `base` property to agree with your catalogue's `base_name()`.
 
 ```python
 def resolve(text):
@@ -202,7 +204,10 @@ assert solution.candidates["renderer"] == second
 - `VersionCandidate` distinguishes the package, version label and yanked status. If two files with
   the same values have different sources or dependencies, include the artifact in your candidate
   identity. Override `base_candidate()` if stripping extras needs to carry additional identity
-  fields, such as the wheel URL, across to the base candidate.
+  fields, such as the wheel URL, across to the base candidate. This callback binds an extra to
+  the base of the same file, including a file supplied directly by URL. The file search can use
+  that base identity without looking it up in a second listing. Apply any file eligibility
+  checks when supplying the extra and keep preparing its base metadata supported.
 - Keep file listings stable for one resolution. The catalogue caches the listing and each prepared
   candidate's dependencies. If a newly discovered source changes the available files, start a new
   resolution with a fresh catalogue.
@@ -212,6 +217,10 @@ assert solution.candidates["renderer"] == second
   file.
 - Override `order_candidate_batch()` to apply the finder's ordering within a batch. The default
   tries newer versions first and preserves the finder’s order for equal versions.
+  Exact-file search uses requirements from the roots and selected parents when ranking candidates,
+  including a dependency that explicitly requests a prerelease.
+- Return `False` from `allows_metadata_lookahead()` for a file that needs a source build. The
+  release trial can still select and prepare that file within its solver round budget.
 
 ### Supply installed choices and installer policy
 

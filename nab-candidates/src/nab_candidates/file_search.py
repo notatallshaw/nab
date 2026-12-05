@@ -238,6 +238,7 @@ class FileSearchProvider(
         self.package_tokens: dict[str, set[int]] = {}
         self.matching_counts: dict[tuple[str, RangeProtocol[int]], int] = {}
         self._metadata_dependencies: dict[int, dict[FileSearchKey, Range[int]]] = {}
+        self._dependency_ranges: dict[str, dict[int, RangeType]] = {}
         self.proofs: dict[YankAdmissionKey, dict[Support, int]] = {}
         self.supports: dict[int, Support] = {}
         self._grounded_choices: dict[str, int] | None = None
@@ -672,27 +673,26 @@ class FileSearchProvider(
     ) -> int | None:
         """Choose an identity without listing an already registered exact domain."""
         allowed = self.constraints.get(package, self.catalogue.full_range())
-        if self.admission.exact_dependencies is not None:
-            token = self._exact_token(package, version_range)
-            if token is not None:
-                candidate = self.items[token]
-                if (
-                    candidate in self.catalogue.facts
-                    and self.catalogue.facts[candidate] is None
-                ):
-                    self._reject_candidates(package, [token])
-                    return None
+        token = self._exact_token(package, version_range)
+        if token is not None:
+            candidate = self.items[token]
+            if (
+                candidate in self.catalogue.facts
+                and self.catalogue.facts[candidate] is None
+            ):
+                self._reject_candidates(package, [token])
+                return None
 
-                return (
-                    token
-                    if self.eligible(candidate)
-                    and self.catalogue.range_contains(candidate, allowed)
-                    else None
-                )
+            return (
+                token
+                if self.eligible(candidate)
+                and self.catalogue.range_contains(candidate, allowed)
+                else None
+            )
 
         rejected: list[int] = []
         chosen: int | None = None
-        for candidate in self.catalogue.ordered(package, allowed):
+        for candidate in self._ordered_candidates(package, allowed):
             if not self.eligible(candidate):
                 continue
             token = self.identify(candidate)
@@ -709,6 +709,25 @@ class FileSearchProvider(
         if rejected:
             self._reject_candidates(package, rejected)
         return chosen
+
+    def _ordered_candidates(
+        self, package: str, constraint: RangeType
+    ) -> Iterator[CandidateType]:
+        """Rank eligible identities using the requirements active on this trail."""
+        catalogue = self.catalogue
+        required = constraint
+        root = self.roots.get(package)
+        if root is not None:
+            required = catalogue.intersect_ranges(required, root)
+
+        for token, allowed in self._dependency_ranges.get(package, {}).items():
+            if FileMetadataKey(token) in self.decisions:
+                required = catalogue.intersect_ranges(required, allowed)
+
+        # The token range owns eligibility. These ranges only rank its choices.
+        if required != constraint:
+            yield from catalogue.ordered(package, required)
+        yield from catalogue.ordered(package, constraint)
 
     def _reject_candidates(self, package: str, tokens: Sequence[int]) -> None:
         """Publish final catalogue rejections before skipping their identities."""
@@ -813,6 +832,8 @@ class FileSearchProvider(
         # Metadata and registered identities keep their meaning within this query.
         encoded: dict[FileSearchKey, Range[int]] = dict(dependencies.items())
         self._metadata_dependencies[token] = encoded
+        for child, allowed in data.dependencies.items():
+            self._dependency_ranges.setdefault(child, {})[token] = allowed
         return encoded.copy()
 
     def widen_decision(self, package: FileSearchKey, version: int) -> None:

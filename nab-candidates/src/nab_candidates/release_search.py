@@ -409,27 +409,28 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
 
         return None
 
-    def _reconsider_before_preparing(
+    def _defer_preparation(
         self,
         choice: _Choice,
         conflict: DecisionConflict | RangeConflict | None,
         rejected: list[Incompatibility[_Package, Version]],
-    ) -> bool:
-        if conflict is None or self.catalogue.allows_metadata_lookahead(choice):
-            return False
-        if choice in self.catalogue.facts:
-            return False
+    ) -> bool | ReleaseProbeOutcome | None:
+        """Decide or reconsider before preparing build-backed metadata."""
+        if choice in self.catalogue.facts or self.catalogue.allows_metadata_lookahead(
+            choice
+        ):
+            return None
 
-        blocker = self._blocking_decision(conflict)
+        blocker = None if conflict is None else self._blocking_decision(conflict)
         if blocker is None:
-            return False
+            return True
 
         queue_blocker(blocker, self.backtrack_counts, self.backtracks)
 
         # Keep the dependency clause even if the parent cannot be revisited
         # directly. The solver can use it during ordinary conflict resolution.
         self.clauses.extend(rejected)
-        return True
+        return ReleaseProbeOutcome.RECONSIDER
 
     def _dependency_conflict(
         self, dependencies: Mapping[str, VersionRange], *, check_decisions: bool
@@ -464,8 +465,9 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
             name: str, choice: _Choice, *, check_decisions: bool
         ) -> bool | ReleaseProbeOutcome | None:
             nonlocal first_rejection, first_contextual_rejection, common_blocker
-            if self._reconsider_before_preparing(choice, first_rejection[1], rejected):
-                return ReleaseProbeOutcome.RECONSIDER
+            deferred = self._defer_preparation(choice, first_rejection[1], rejected)
+            if deferred is not None:
+                return deferred
 
             data = self._prepare(choice)
             if data is None:

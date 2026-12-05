@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, ClassVar, Final, Generic, TypeVar
 from packaging.ranges import VersionRange
 from packaging.utils import canonicalize_name
 
+from nab_resolver.errors import ResolutionInvariantError
+
 from ._compat import override
 from .records import CandidateIdentity, HashableRecord, Record
 
@@ -69,8 +71,8 @@ class VersionCandidate(HashableRecord, CandidateIdentity):
     @property
     @override
     def base(self) -> str:
-        """Return the project identifier for a candidate without an extras proxy."""
-        return self.package
+        """Strip a bracketed extra from the solver key."""
+        return self.package.partition("[")[0]
 
 
 class VersionCandidateMetadata(Record):
@@ -213,6 +215,8 @@ class VersionCandidateCatalogue(ABC, Generic[CandidateType, CandidateDataType]):
         cached = self.candidates.get(package)
         if cached is None:
             cached = tuple(dict.fromkeys(self.read_choices(package)))
+            for candidate in cached:
+                self._check_base(candidate)
             self.candidates[package] = cached
         return cached
 
@@ -234,11 +238,22 @@ class VersionCandidateCatalogue(ABC, Generic[CandidateType, CandidateDataType]):
         if candidate in self.unavailable:
             return None
 
+        self._check_base(candidate)
         data = self.read_candidate(candidate)
         # An unavailable read cannot certify that this candidate is rejected.
         if candidate not in self.unavailable:
             self.facts[candidate] = data
         return data
+
+    def _check_base(self, candidate: CandidateType) -> None:
+        """Validate the shared identifier before using a listing or direct file."""
+        expected = self.base_name(candidate.package)
+        if candidate.base != expected:
+            message = (
+                f"Candidate {candidate.package!r} has base {candidate.base!r}, "
+                f"but the catalogue reports {expected!r}"
+            )
+            raise ResolutionInvariantError(message)
 
     @abstractmethod
     def read_candidate(self, candidate: CandidateType) -> CandidateDataType | None:
