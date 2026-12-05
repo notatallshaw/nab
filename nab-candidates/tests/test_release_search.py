@@ -492,7 +492,10 @@ def test_extra_alone_supplies_its_exact_base_file(with_callback: bool) -> None:
     assert session.solve().candidates == {"app[x]": extra, "app": base}
 
 
-def test_release_lookahead_defers_unread_archives_until_each_decision() -> None:
+@pytest.mark.parametrize(("rounds", "prepared"), [(2, 1), (5, 2)])
+def test_release_lookahead_defers_unread_archives_until_each_decision(
+    rounds: int, prepared: int
+) -> None:
     runtime = File("runtime", "1")
     archives = [File("app", str(version), "sdist") for version in (3, 2, 1)]
     host = ArchiveCatalogue(runtime, *archives)
@@ -509,13 +512,14 @@ def test_release_lookahead_defers_unread_archives_until_each_decision() -> None:
         (),
         {},
         try_live=True,
-        max_rounds=2,
+        max_rounds=rounds,
     )
 
     with pytest.raises(ResolutionLimitError):
         session.solve()
 
-    assert [choice for choice in host.reads if choice in archives] == archives[:1]
+    prepared_archives = [choice for choice in host.reads if choice in archives]
+    assert prepared_archives == archives[:prepared]
 
 
 def test_fallback_ranks_prereleases_using_the_selected_dependency() -> None:
@@ -685,6 +689,70 @@ def test_release_scan_preserves_an_archive_when_the_conflict_has_two_parents() -
         "lib": library[1],
     }
     assert archive in catalogue.reads
+
+
+@pytest.mark.parametrize("pin_runtime", [None, "root", "constraint"])
+def test_archive_metadata_can_reconsider_a_parent_before_the_next_build(
+    pin_runtime: str | None,
+) -> None:
+    newer, older = File("runtime", "2"), File("runtime", "1")
+    library = [File("lib", str(version)) for version in (1, 2, 3)]
+    preferred = File("plugin", "2", "sdist")
+    fallback = File("plugin", "1", "sdist")
+    catalogue = ArchiveCatalogue(newer, older, *library, preferred, fallback)
+    for candidate, requirement in (
+        (newer, "lib>=2"),
+        (preferred, "lib==1"),
+        (fallback, "lib==2"),
+    ):
+        catalogue.metadata[candidate] = VersionCandidateMetadata(
+            {"lib": Requirement(requirement).specifier.to_range()}, ()
+        )
+    roots = dict.fromkeys(("runtime", "plugin"), VersionRange.full())
+    constraints = {}
+    fixed = VersionRange.singleton(newer.version)
+    if pin_runtime == "root":
+        roots["runtime"] = fixed
+    elif pin_runtime == "constraint":
+        constraints["runtime"] = fixed
+
+    session = PythonFileResolution.from_catalogue(
+        catalogue, roots, (), constraints, try_live=True
+    )
+    result = session.solve()
+
+    archives = [file for file in catalogue.reads if file.filename == "sdist"]
+    if pin_runtime is not None:
+        assert result.candidates == {
+            "runtime": newer,
+            "plugin": fallback,
+            "lib": library[1],
+        }
+        assert archives == [preferred, fallback]
+        assert session.stats.targeted_backtracks == 0
+    else:
+        assert result.candidates == {
+            "runtime": older,
+            "plugin": preferred,
+            "lib": library[0],
+        }
+        assert archives == [preferred]
+
+
+def test_unavailable_dependency_leaves_the_next_archive_available() -> None:
+    preferred = File("app", "2", "sdist")
+    fallback = File("app", "1", "sdist")
+    catalogue = ArchiveCatalogue(preferred, fallback)
+    catalogue.metadata[preferred] = VersionCandidateMetadata(
+        {"missing": VersionRange.full()}, ()
+    )
+    session = PythonFileResolution.from_catalogue(
+        catalogue, {"app": VersionRange.full()}, (), {}, try_live=True
+    )
+
+    assert session.solve().candidates == {"app": fallback}
+    assert catalogue.reads == [preferred, fallback]
+    assert session.stats.targeted_backtracks == 0
 
 
 @pytest.mark.parametrize("older_available", [True, False])

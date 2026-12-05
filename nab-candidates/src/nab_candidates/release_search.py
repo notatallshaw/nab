@@ -141,6 +141,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         self.exact_dependencies = session.provider.admission.exact_dependencies
 
         self.files: dict[tuple[str, Version], _Choice] = {}
+        self.prepared_sources: dict[str, Mapping[str, VersionRange]] = {}
         self.files_by_version: dict[str, dict[Version, list[_Choice]]] = {}
         self.skipped_yanked: set[_Choice] = set()
         self.pins: dict[str, set[Requirement]] = {}
@@ -421,7 +422,11 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         ):
             return None
 
-        blocker = None if conflict is None else self._blocking_decision(conflict)
+        if conflict is None:
+            self._reconsider_prepared_source(choice.package)
+            return True
+
+        blocker = self._blocking_decision(conflict)
         if blocker is None:
             return True
 
@@ -431,6 +436,38 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         # directly. The solver can use it during ordinary conflict resolution.
         self.clauses.extend(rejected)
         return ReleaseProbeOutcome.RECONSIDER
+
+    def _reconsider_prepared_source(self, package: str) -> None:
+        """Reuse the result of a deferred read before building the next file."""
+        dependencies = self.prepared_sources.pop(package, None)
+        if dependencies is None:
+            return
+
+        # The solver already has these dependencies. Only reconsider a choice
+        # if the conflict still applies to the current decisions and ranges.
+        conflict = find_dependency_conflict(
+            dependencies, self.roots, self.decisions, self.ranges
+        )
+        if conflict is None or conflict.package == package:
+            return
+
+        blocker = self._blocking_decision(conflict)
+        if blocker is None:
+            return
+
+        allowed = self.roots.get(blocker, VersionRange.full())
+        constraint = self.constraints.get(blocker)
+        if constraint is not None:
+            allowed &= constraint
+
+        selected = self.decisions[blocker]
+        if any(
+            not choice.yanked
+            and choice.version != selected
+            and not self._file_rejected(choice)
+            for choice in self.catalogue.ordered(blocker, allowed)
+        ):
+            queue_blocker(blocker, self.backtrack_counts, self.backtracks)
 
     def _dependency_conflict(
         self, dependencies: Mapping[str, VersionRange], *, check_decisions: bool
@@ -581,9 +618,13 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
             ):
                 raise _NeedsFileSearchError
 
+        deferred = isinstance(package, str) and choice not in self.catalogue.facts
         data = self._prepare(choice)
         if data is None:
             raise _NeedsFileSearchError
+
+        if deferred:
+            self.prepared_sources[choice.package] = data.dependencies
 
         dependencies: dict[_Package, RangeProtocol[Version]] = dict(
             data.dependencies.items()
