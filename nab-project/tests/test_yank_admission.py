@@ -1,4 +1,4 @@
-"""Scoped preference proofs use real candidate facts without preparing withdrawn files."""
+"""Scoped preference proofs use real candidate facts without preparing yanked files."""
 
 from __future__ import annotations
 
@@ -11,15 +11,16 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+from nab_candidates.admission import (
+    AdmissionScope,
+    AdmissionStatus,
+    IncompleteAdmissionError,
+)
+from nab_candidates.versions import is_pin
 from nab_provider.policy import ExtrasMode
 from nab_provider.provider import Provider
-from nab_provider.yank_candidates import Candidate, YankCandidates, is_pin
-from nab_provider.yank_preference import (
-    IncompletePreferenceError,
-    PreferenceScope,
-    PreparationStatus,
-    YankPreference,
-)
+from nab_provider.yank_admission import TargetYankAdmission
+from nab_provider.yank_catalogue import Candidate, ProviderCandidateCatalogue
 from nab_resolver.errors import (
     ResolutionError,
     ResolutionInvariantError,
@@ -38,15 +39,15 @@ def preference(
     *,
     max_steps: int = 100_000,
     extras: ReleaseExtras | None = None,
-) -> YankPreference:
+) -> TargetYankAdmission:
     """Keep real metadata and original declarations while testing the query protocol."""
     port = make_release_coordinator(rows, extras)
     factory = partial(
         Provider, port, defer_yanked=True, extras_mode=ExtrasMode.BACKTRACK
     )
-    catalogue = YankCandidates(factory(), factory, preferences={})
+    catalogue = ProviderCandidateCatalogue(factory(), factory, preferences={})
     requirements = [Requirement(root) for root in roots]
-    return YankPreference(
+    return TargetYankAdmission(
         catalogue,
         {req.name: req.specifier.to_range() for req in requirements},
         [req for req in requirements if is_pin(req)],
@@ -55,17 +56,17 @@ def preference(
     )
 
 
-def item(name: str, version: str = "1", *, withdrawn: bool = False) -> Candidate:
-    return Candidate(name, Version(version), withdrawn=withdrawn)
+def item(name: str, version: str = "1", *, yanked: bool = False) -> Candidate:
+    return Candidate(name, Version(version), yanked=yanked)
 
 
 def fail_live_then_check(
-    policy: YankPreference, candidate: Candidate, selected: dict[str, Candidate]
-) -> PreparationStatus:
+    policy: TargetYankAdmission, candidate: Candidate, selected: dict[str, Candidate]
+) -> AdmissionStatus:
     """Finish a deliberately refuted live query, then expose the context verdict."""
     statuses = []
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         if scope.target:
             raise ResolutionError("the fixture's live branch is impossible")
         statuses.append(policy.check(candidate, selected, scope))
@@ -77,12 +78,10 @@ def fail_live_then_check(
 
 def test_live_candidates_and_unmixed_yanks_need_no_query() -> None:
     policy = preference([("a", "1", True, [])], ["a==1"])
+    assert policy.check(item("live"), {}, AdmissionScope()) is AdmissionStatus.ALLOWED
     assert (
-        policy.check(item("live"), {}, PreferenceScope()) is PreparationStatus.ALLOWED
-    )
-    assert (
-        policy.check(item("a", withdrawn=True), {}, PreferenceScope())
-        is PreparationStatus.ALLOWED
+        policy.check(item("a", yanked=True), {}, AdmissionScope())
+        is AdmissionStatus.ALLOWED
     )
     assert not policy.catalogue.facts
 
@@ -100,7 +99,7 @@ def test_scope_preserves_only_independently_grounded_ancestors() -> None:
         ["app", "helper==1", "unrelated"],
     )
     selected = {
-        name: item(name, withdrawn=name in {"helper", "a"})
+        name: item(name, yanked=name in {"helper", "a"})
         for name in ("descendant", "helper", "a", "app", "unrelated")
     }
     for candidate in selected.values():
@@ -110,7 +109,7 @@ def test_scope_preserves_only_independently_grounded_ancestors() -> None:
     )
     seen = []
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         seen.append(scope)
         if scope.target:
             return {"a": item("a")}
@@ -132,8 +131,8 @@ def test_late_pin_admits_a_previously_demanded_ancestor() -> None:
         ],
         ["helper", "grant"],
     )
-    helper, grant = item("helper", withdrawn=True), item("grant")
-    target = item("target", withdrawn=True)
+    helper, grant = item("helper", yanked=True), item("grant")
+    target = item("target", yanked=True)
     for candidate in (helper, grant):
         assert policy.catalogue.prepare(candidate) is not None
 
@@ -146,7 +145,7 @@ def test_fixed_parent_requires_prepared_metadata() -> None:
         [("parent", "1", False, []), ("target", "1", True, [])], ["parent"]
     )
     with pytest.raises(ResolutionInvariantError, match="fixed parent parent==1"):
-        policy.fixed_range(item("target", withdrawn=True), frozenset({item("parent")}))
+        policy.fixed_range(item("target", yanked=True), frozenset({item("parent")}))
 
 
 def test_cached_unrooted_cycles_do_not_create_parent_assumptions() -> None:
@@ -159,8 +158,8 @@ def test_cached_unrooted_cycles_do_not_create_parent_assumptions() -> None:
         ["a", "b"],
     )
     selected = {
-        "a": item("a", withdrawn=True),
-        "b": item("b", withdrawn=True),
+        "a": item("a", yanked=True),
+        "b": item("b", yanked=True),
         "unused": item("unused"),
     }
     for candidate in selected.values():
@@ -183,32 +182,31 @@ def test_deeper_queries_keep_live_classes_but_reconsider_unrelated_fixed_choices
         ["a==1", "b==1"],
     )
     parent = item("parent")
-    initial = PreferenceScope(frozenset({parent}), frozenset({"a", "unselected"}), "a")
+    initial = AdmissionScope(frozenset({parent}), frozenset({"a", "unselected"}), "a")
     seen = []
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         if scope.target == "b":
             seen.append(scope)
             return {"a": item("a"), "b": item("b")}
         policy.check(
-            item("b", withdrawn=True),
-            {"a": item("a"), "b": item("b", withdrawn=True)},
+            item("b", yanked=True),
+            {"a": item("a"), "b": item("b", yanked=True)},
             initial,
         )
         pytest.fail("a new live family must suspend the query")
 
     assert policy.run(trial) == {"a": item("a"), "b": item("b")}
     assert seen == [
-        PreferenceScope(frozenset(), frozenset({"a", "b", "unselected"}), "b")
+        AdmissionScope(frozenset(), frozenset({"a", "b", "unselected"}), "b")
     ]
 
 
 def test_failed_live_proof_checks_context_without_preparing_unknown_metadata() -> None:
     policy = preference([("a", "1", False, []), ("a", "1", True, [])], ["a==1"])
-    selected = {"a": item("a", withdrawn=True)}
+    selected = {"a": item("a", yanked=True)}
     assert (
-        fail_live_then_check(policy, selected["a"], selected)
-        is PreparationStatus.ALLOWED
+        fail_live_then_check(policy, selected["a"], selected) is AdmissionStatus.ALLOWED
     )
     assert not policy.catalogue.facts
     port = policy.catalogue.provider.coordinator
@@ -218,8 +216,8 @@ def test_failed_live_proof_checks_context_without_preparing_unknown_metadata() -
     assert policy.stats.rounds > 0
     rounds = policy.stats.rounds
     assert (
-        policy.check(selected["a"], selected, PreferenceScope())
-        is PreparationStatus.ALLOWED
+        policy.check(selected["a"], selected, AdmissionScope())
+        is AdmissionStatus.ALLOWED
     )
     assert policy.stats.rounds == rounds
 
@@ -229,21 +227,20 @@ def test_new_facts_invalidate_positive_context_checks_but_not_refutations() -> N
         [("a", "1", False, []), ("a", "1", True, []), ("b", "1", False, ["missing"])],
         ["a==1", "b"],
     )
-    selected = {"a": item("a", withdrawn=True), "b": item("b")}
+    selected = {"a": item("a", yanked=True), "b": item("b")}
     assert (
-        fail_live_then_check(policy, selected["a"], selected)
-        is PreparationStatus.ALLOWED
+        fail_live_then_check(policy, selected["a"], selected) is AdmissionStatus.ALLOWED
     )
     assert policy.catalogue.prepare(selected["b"]) is not None
     assert (
         fail_live_then_check(policy, selected["a"], selected)
-        is PreparationStatus.IMPOSSIBLE
+        is AdmissionStatus.IMPOSSIBLE
     )
     rounds = policy.stats.rounds
     policy.catalogue.prepare(item("a"))
     assert (
-        policy.check(selected["a"], selected, PreferenceScope())
-        is PreparationStatus.IMPOSSIBLE
+        policy.check(selected["a"], selected, AdmissionScope())
+        is AdmissionStatus.IMPOSSIBLE
     )
     assert policy.stats.rounds == rounds
     assert selected["a"] not in policy.catalogue.facts
@@ -251,13 +248,13 @@ def test_new_facts_invalidate_positive_context_checks_but_not_refutations() -> N
 
 def test_offline_live_failure_remains_incomplete() -> None:
     policy = preference([("a", "1", False, []), ("a", "1", True, [])], ["a==1"])
-    selected = {"a": item("a", withdrawn=True)}
+    selected = {"a": item("a", yanked=True)}
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         if scope.target:
-            raise IncompletePreferenceError("missing live metadata")
+            raise IncompleteAdmissionError("missing live metadata")
         assert (
-            policy.check(selected["a"], selected, scope) is PreparationStatus.INCOMPLETE
+            policy.check(selected["a"], selected, scope) is AdmissionStatus.INCOMPLETE
         )
         return selected
 
@@ -273,21 +270,20 @@ def test_unknown_listing_cannot_refute_the_current_context() -> None:
     policy.catalogue.provider.coordinator.index.store_listing(
         "missing", [], offline_miss=True
     )
-    selected = {"a": item("a", withdrawn=True)}
+    selected = {"a": item("a", yanked=True)}
     assert (
-        fail_live_then_check(policy, selected["a"], selected)
-        is PreparationStatus.ALLOWED
+        fail_live_then_check(policy, selected["a"], selected) is AdmissionStatus.ALLOWED
     )
     assert "missing" in policy.catalogue.missing_listings
 
 
 @pytest.mark.parametrize(
-    "error", [ResolutionError("no graph"), IncompletePreferenceError("unknown graph")]
+    "error", [ResolutionError("no graph"), IncompleteAdmissionError("unknown graph")]
 )
 def test_root_failure_preserves_its_classification(error: ResolutionError) -> None:
     policy = preference([], [])
 
-    def trial(_scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(_scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         raise error
 
     with pytest.raises(type(error), match=str(error)):
@@ -298,10 +294,10 @@ def test_callback_unwinds_and_spends_before_running_the_next_query() -> None:
     policy = preference(
         [("a", "1", False, []), ("a", "1", True, [])], ["a==1"], max_steps=2
     )
-    selected = {"a": item("a", withdrawn=True)}
+    selected = {"a": item("a", yanked=True)}
     visits = []
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         visits.append(scope)
         try:
             policy.check(selected["a"], selected, scope)
@@ -311,7 +307,7 @@ def test_callback_unwinds_and_spends_before_running_the_next_query() -> None:
 
     with pytest.raises(ResolutionLimitError, match="search limit"):
         policy.run(trial)
-    assert visits == [PreferenceScope()]
+    assert visits == [AdmissionScope()]
     assert policy.remaining == 0
 
 
@@ -319,9 +315,9 @@ def test_context_request_also_unwinds_before_spending_its_budget() -> None:
     policy = preference(
         [("a", "1", False, []), ("a", "1", True, [])], ["a==1"], max_steps=3
     )
-    selected = {"a": item("a", withdrawn=True)}
+    selected = {"a": item("a", yanked=True)}
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         try:
             if scope.target:
                 raise ResolutionError("no live graph")
@@ -342,18 +338,16 @@ def test_excess_budget_and_cyclic_queries_have_distinct_terminal_types() -> None
     with pytest.raises(ResolutionLimitError, match="search limit"):
         policy.spend(2)
     with pytest.raises(ResolutionInvariantError, match="cyclic query"):
-        policy.check(
-            item("a", withdrawn=True), {}, PreferenceScope(live=frozenset({"a"}))
-        )
+        policy.check(item("a", yanked=True), {}, AdmissionScope(live=frozenset({"a"})))
 
 
 def test_successful_nested_query_must_still_require_its_target() -> None:
     policy = preference([("a", "1", False, []), ("a", "1", True, [])], ["a==1"])
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         if scope.target:
             return {}
-        policy.check(item("a", withdrawn=True), {}, scope)
+        policy.check(item("a", yanked=True), {}, scope)
         pytest.fail("a live proof must be requested")
 
     with pytest.raises(ResolutionInvariantError, match="target disappeared"):
@@ -389,11 +383,11 @@ def test_nested_live_queries_use_an_explicit_stack() -> None:
     policy = preference(rows, [])
     visits = []
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         visits.append(len(scope.live))
         if len(scope.live) == count:
             return {scope.target: item(scope.target)}
-        policy.check(item(f"p{len(scope.live)}", withdrawn=True), {}, scope)
+        policy.check(item(f"p{len(scope.live)}", yanked=True), {}, scope)
         pytest.fail("a new live class must suspend the query")
 
     original_limit = sys.getrecursionlimit()
@@ -411,7 +405,7 @@ def test_nested_live_queries_use_an_explicit_stack() -> None:
 def test_explain_input_or_constraint_pin_without_inventing_demand(root: str) -> None:
     policy = preference([("a", "1", True, [])], [root])
     policy.input_pins = [Requirement("a==1"), Requirement("unused==1")]
-    selected = {"a": item("a", withdrawn=True)}
+    selected = {"a": item("a", yanked=True)}
     assert policy.catalogue.prepare(selected["a"]) is not None
     assert policy.explain(selected) == {"a": ("input pin a==1",)}
     assert not policy.catalogue.provider.yank_admissions
@@ -432,7 +426,7 @@ def test_explain_late_transitive_pin_uses_a_selected_grounded_parent() -> None:
     )
     policy.input_pins = [Requirement("dep==2")]
     selected = {
-        "dep": item("dep", withdrawn=True),
+        "dep": item("dep", yanked=True),
         "helper": item("helper", "2"),
         "root": item("root"),
     }
@@ -451,7 +445,7 @@ def test_explain_extra_pin_names_the_selected_extra() -> None:
     selected = {
         "app": item("app"),
         "app[x]": item("app[x]"),
-        "dep": item("dep", withdrawn=True),
+        "dep": item("dep", yanked=True),
     }
     for candidate in selected.values():
         assert policy.catalogue.prepare(candidate) is not None
@@ -469,7 +463,7 @@ def test_only_rooted_cycles_have_admission_explanations(root: str) -> None:
     policy = preference(
         [("a", "1", True, ["b==1"]), ("b", "1", True, ["a==1"])], [root]
     )
-    selected = {"a": item("a", withdrawn=True), "b": item("b", withdrawn=True)}
+    selected = {"a": item("a", yanked=True), "b": item("b", yanked=True)}
     for candidate in selected.values():
         assert policy.catalogue.prepare(candidate) is not None
     if root == "a":
@@ -503,7 +497,7 @@ def test_missing_selected_metadata_or_required_dependency_is_not_explained(
 def test_unreachable_selection_cannot_be_explained_by_a_constraint() -> None:
     policy = preference([("a", "1", True, [])], [])
     policy.input_pins = [Requirement("a==1")]
-    selected = {"a": item("a", withdrawn=True)}
+    selected = {"a": item("a", yanked=True)}
     assert policy.catalogue.prepare(selected["a"]) is not None
     with pytest.raises(ResolutionInvariantError, match="not rooted"):
         policy.explain(selected)
@@ -515,7 +509,7 @@ def test_base_and_extra_share_one_rooted_explanation() -> None:
         [("a", "1", True, [])], ["a==1"], extras={("a", "1", True): ("x",)}
     )
     policy.roots = dict(policy.roots, **{"a[x]": VersionRange.full()})
-    selected = {"a": item("a", withdrawn=True), "a[x]": item("a[x]", withdrawn=True)}
+    selected = {"a": item("a", yanked=True), "a[x]": item("a[x]", yanked=True)}
     for candidate in selected.values():
         assert policy.catalogue.prepare(candidate) is not None
     assert policy.explain(selected) == {"a": ("input pin a==1",)}
@@ -530,11 +524,11 @@ def test_grounded_parent_pin_excludes_unrelated_live_versions_without_query() ->
         ],
         ["app"],
     )
-    selected = {"app": item("app"), "dep": item("dep", "2", withdrawn=True)}
+    selected = {"app": item("app"), "dep": item("dep", "2", yanked=True)}
     assert policy.catalogue.prepare(selected["app"]) is not None
     assert (
-        policy.check(selected["dep"], selected, PreferenceScope())
-        is PreparationStatus.ALLOWED
+        policy.check(selected["dep"], selected, AdmissionScope())
+        is AdmissionStatus.ALLOWED
     )
     assert not policy.outcomes
     assert policy.stats.rounds == 0
@@ -554,7 +548,7 @@ def test_only_required_target_ranges_can_exclude_live_choices(source: str) -> No
         ["dep"],
     )
     two = VersionRange.singleton(Version("2"))
-    selected = {"dep": item("dep", "2", withdrawn=True)}
+    selected = {"dep": item("dep", "2", yanked=True)}
     if source == "root":
         policy.roots = {"dep": two}
     elif source == "extra-root":
@@ -569,8 +563,8 @@ def test_only_required_target_ranges_can_exclude_live_choices(source: str) -> No
         selected["app"] = item("app")
         assert policy.catalogue.prepare(selected["app"]) is not None
     assert (
-        policy.check(selected["dep"], selected, PreferenceScope())
-        is PreparationStatus.ALLOWED
+        policy.check(selected["dep"], selected, AdmissionScope())
+        is AdmissionStatus.ALLOWED
     )
     assert not policy.outcomes
     assert selected["dep"] not in policy.catalogue.facts
@@ -579,10 +573,10 @@ def test_only_required_target_ranges_can_exclude_live_choices(source: str) -> No
 def test_inactive_extra_constraint_does_not_exclude_a_live_alternative() -> None:
     policy = preference([("a", "1", False, []), ("a", "1", True, [])], ["a==1"])
     policy.constraints = {"a[x]": VersionRange.singleton(Version("2"))}
-    selected = {"a": item("a", withdrawn=True)}
+    selected = {"a": item("a", yanked=True)}
     visited = []
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         visited.append(scope)
         if scope.target:
             return {"a": item("a")}
@@ -603,12 +597,12 @@ def test_cached_target_cycle_cannot_narrow_its_live_alternatives() -> None:
         ],
         ["a==2"],
     )
-    selected = {"a": item("a", "2", withdrawn=True), "b": item("b")}
+    selected = {"a": item("a", "2", yanked=True), "b": item("b")}
     for candidate in selected.values():
         assert policy.catalogue.prepare(candidate) is not None
     visited = []
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         visited.append(scope)
         if scope.target:
             return {"a": item("a", "2+live")}
@@ -624,11 +618,11 @@ def test_fixed_parent_requirement_blocks_a_mismatching_yank_before_preparation()
     None
 ):
     policy = preference([("app", "1", False, ["a==2"]), ("a", "1", True, [])], ["app"])
-    selected = {"app": item("app"), "a": item("a", withdrawn=True)}
+    selected = {"app": item("app"), "a": item("a", yanked=True)}
     assert policy.catalogue.prepare(selected["app"]) is not None
     assert (
-        policy.check(selected["a"], selected, PreferenceScope())
-        is PreparationStatus.IMPOSSIBLE
+        policy.check(selected["a"], selected, AdmissionScope())
+        is AdmissionStatus.IMPOSSIBLE
     )
     assert selected["a"] not in policy.catalogue.facts
     assert not policy.outcomes
@@ -638,8 +632,8 @@ def test_root_and_extra_intersection_can_refute_every_artifact() -> None:
     policy = preference([("a", "1", False, []), ("a", "2", True, [])], ["a==2"])
     policy.roots = dict(policy.roots, **{"a[x]": VersionRange.singleton(Version("1"))})
     assert (
-        policy.check(item("a", "2", withdrawn=True), {}, PreferenceScope())
-        is PreparationStatus.IMPOSSIBLE
+        policy.check(item("a", "2", yanked=True), {}, AdmissionScope())
+        is AdmissionStatus.IMPOSSIBLE
     )
     assert not policy.catalogue.facts
 
@@ -652,10 +646,10 @@ def test_nested_terminal_failures_do_not_refute_live_choices(
 ) -> None:
     policy = preference([("a", "1", False, []), ("a", "1", True, [])], ["a==1"])
 
-    def trial(scope: PreferenceScope) -> dict[str, Candidate]:
+    def trial(scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         if scope.target:
             raise error
-        policy.check(item("a", withdrawn=True), {}, scope)
+        policy.check(item("a", yanked=True), {}, scope)
         pytest.fail("a live proof must be requested")
 
     with pytest.raises(type(error), match=str(error)):

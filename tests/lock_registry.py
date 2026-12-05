@@ -29,7 +29,7 @@ class Registry:
             "b": {"1": ()},
         }
         self.requires_python: dict[tuple[str, str], str] = {}
-        self.withdrawn: set[tuple[str, str]] = set()
+        self.yanked: set[tuple[str, str]] = set()
         self.domain = "https://current.example"
         self.digest = "b" * 64
         self.upload_time: str | None = None
@@ -68,7 +68,7 @@ class Registry:
                     *dependencies,
                     requires_python=self.requires_python.get((package, version)),
                 )
-                if (package, version) in self.withdrawn:
+                if (package, version) in self.yanked:
                     files = append_yanked_file(files, wheel, reason="withdrawn")
                 else:
                     files.append(wheel)

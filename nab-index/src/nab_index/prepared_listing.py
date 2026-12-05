@@ -140,10 +140,14 @@ class _DecodedViews(NamedTuple):
 def _file_pairs(
     files: list[DistFile], aliases: JsonValue
 ) -> list[tuple[Version, DistFile]]:
+    saved_aliases = _list(aliases)
+    if not saved_aliases:
+        return [(intern_version(file.version), file) for file in files]
+
     # A wheel named 1.0 can belong to a release pinned as 1. Restore the
     # version the provider chose before filtering wheels by tag.
     labels = [file.version for file in files]
-    for alias in _list(aliases):
+    for alias in saved_aliases:
         position, label = _list(alias)
         slot = _count(position)
         text = _text(label)

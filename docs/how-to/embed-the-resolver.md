@@ -29,10 +29,9 @@ distinct package/version keys for candidates with different dependencies, or sta
 `widen_decision` may return a different parent range on a later decision, provided it still
 satisfies its contract.
 
-The stability rule applies to dependency declarations, not candidate eligibility. Prerelease and
-yanked-release admission can depend on active requirements and host policy, and must be checked
-before preparing candidates. Widened ranges must remain valid for versions that may become eligible
-later in the same resolution.
+Which candidates you can use may change as the resolver selects dependencies. Check the active
+requirements and your prerelease and yanked-file rules before preparing a candidate. If you widen a
+range, it must also be valid for versions that could become eligible later in the search.
 
 ## A provider over an in-memory graph
 
@@ -138,6 +137,13 @@ edge: http -> json
 later abandoned is filtered out. Building it walks the graph back through your provider, so cache
 `get_dependencies` by package and version.
 
+### Candidates discovered during resolution
+
+When reading metadata can reveal another candidate, pass `availability_generation` to `Resolver`.
+The callback returns an integer that increases when the provider discovers new choices. The solver
+retries a missing candidate after other packages make progress. Once all queries are exhausted, the
+provider must be able to rule out that candidate whenever the same decisions and requirements hold.
+
 ## Reading a failure
 
 The requirements below pin `http` to 2 and rule out the only `json` it can use. `ResolutionError`
@@ -182,22 +188,31 @@ diagnostic `incompatibility`, and these errors do not prove the requirements uns
 `Range` orders whatever it is handed, so integers suit a toy graph and `packaging.version.Version`
 suits a real Python one.
 
-A host with its own range algebra replaces `Range` outright: pass `Resolver` a `range_type`
-satisfying `RangeProtocol`, a `root_version` to decide the virtual root at, which
-`range_type.singleton()` has to accept, and a `format_range` unless that type's `str` already reads
-as a constraint. nab drives the resolver this way, with a PEP 440 range type. The constructor also
-accepts a `RangeFactory` that produces compatible ranges with `full()`, `empty()`, and
-`singleton(version)`. The host must use the same representation for decisions and the constraints it
-supplies.
+To use your own range type, pass it to `Resolver` as `range_type`. It must implement
+`RangeProtocol`. Pass a `root_version` that `range_type.singleton()` accepts for the virtual root.
+If the type's string representation is hard to read in a constraint, also pass `format_range`. Nab
+uses these arguments for PEP 440 version ranges.
+
+The constructor also accepts a `RangeFactory` that produces compatible ranges with `full()`,
+`empty()`, and `singleton(version)`. Use the same representation for solver decisions and the
+constraints you supply.
 
 Use `left.intersect(right)` or `left.union(right)` to combine terms for the same package. Both raise
 `ValueError` if the packages differ. Intersection returns a term even when its range is empty. Union
 returns `None` if every possible selection satisfies the combined term.
 
-For hosts that prefer non-yanked files, see
-[scoped artifact preferences](../explanation/provider-integration.md#reuse-scoped-artifact-preference).
+(resolve-a-prepared-catalogue)=
 
-## The supported API
+## Resolve Python package files
+
+If your installer already finds wheels and source distributions,
+[pass its files and metadata to nab-candidates](resolve-package-files.md). For a resolver with its
+own search loop, see
+[checking yanked files](../explanation/provider-integration.md#check-yanked-files-in-a-custom-search).
+
+(the-supported-api)=
+
+## Supported nab-resolver imports
 
 Import these names from the modules listed below. Import paths and APIs can change between 0.0.x
 releases, so pin the version you tested.
@@ -213,6 +228,9 @@ releases, so pin the version you tested.
   `ResolutionLimitError`, `ResolutionInvariantError`, `ResolutionStalledError`.
 - `nab_resolver.diagnostics` exports `DiagnosticMessage`, `Suggestion`, `error_message`,
   `suggestion_lines`.
+- `nab_resolver.proofs` exports `DependencyCause`, `dependency_terms`, `external_clauses` and
+  `select_dependency_causes`.
+- `nab_resolver.result` exports `IncompleteSelectionError` and `walk_selected`.
 - `nab_resolver.testing` exports `ProviderScenario`, `ProviderConformanceError`, `check_provider`,
   `check_provider_scenarios`.
 

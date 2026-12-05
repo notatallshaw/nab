@@ -161,24 +161,142 @@ Use the optional `lock` attribute when collecting just the successful targets.
 Declarations reflect the target, activated extras and metadata overrides. The underlying
 `lock.dependency_requirements` is `None` when collection is disabled.
 
-## Reuse scoped artifact preference
+## What each search can reuse
 
-`nab-provider` supplies `nab_provider.preference.PreferenceSearch` for hosts that prefer working
-non-yanked artifacts before admitting a permitted yanked artifact. It shares the ancestor proofs,
-scoped queries and known-metadata checks used by nab's Python provider. The module's runtime imports
-require only the standard library and `nab-resolver`; the host retains metadata preparation and
-acquisition policy.
+A resolution can run several searches over the same catalogue. Keep the catalogue's file identities
+stable and record prepared dependency metadata as it becomes available. The following diagram shows
+where the shared state ends.
 
-Implement `PreferenceCatalogue` for your candidate identities, dependency facts, version ranges and
-original pin declarations. Candidate listings and identities stay fixed during a search. Prepared
-facts are immutable and the cache may only gain entries. With `refresh_incomplete=True`, a larger
-cache permits rechecking an incomplete proof. Record missing listings before returning their
-queries.
+```text
+Catalogue for one set of sources
+  File listings and prepared metadata
+      │
+      ├── Release search
+      │     Version ranges and the file tried for each release
+      │
+      └── Exact-file searches
+            Stable file IDs shared across scopes
+            │
+            ├── One query's decisions and learned conflicts
+            │
+            └── A check of already prepared metadata
+                  Fixed choices and local file IDs
+```
 
-Subclass `PreferenceSearch` to expose your catalogue and retain solver statistics, then call `run`
-with a callback that resolves one `PreferenceScope`. Before preparing a yanked artifact, call
-`check` with that candidate and the selected assignment. Its result either allows preparation, rules
-out that assignment, or reports an incomplete proof. `run` schedules prerequisite queries and shares
-their work budget. Terminal resolver errors retain their classification. After resolution, `explain`
-identifies the selected input or dependency pins permitting each yank; the host constructs its own
-final result and diagnostics.
+Release search can reuse a file's prepared dependencies if the search widens to exact files. Each
+exact-file query starts fresh decisions and dependency ranges because its restrictions can differ.
+For example, a query that checks whether a yanked wheel is necessary may allow only non-yanked files
+for that project.
+
+A check of prepared metadata can rule out a selection without reading new dependencies. The check
+leaves unread dependencies unconstrained. An incompatibility found under those assumptions remains
+valid as more metadata arrives. A check that finds no conflict may need to run again as the
+catalogue gains facts.
+
+### Reconsidering release choices
+
+A root bound can rule out a release before the solver makes any choices. The scan uses conflicts
+with selected versions to decide whether revising an earlier choice could help.
+
+A catalogue can use `allows_metadata_lookahead()` to decide which files may be prepared during
+lookahead. A wheel or a source archive with metadata served separately can supply dependencies
+without running a build backend.
+
+```text
+Prepared file requires a dependency range
+  └── A selected parent imposes a disjoint range or a direct root has a compatible alternative
+        └── Next file would need a source build
+              ├── Keep the incompatibility from the prepared file
+              └── Reconsider the conflicting choice with PubGrub
+```
+
+The installer supplies the preparation policy. Release search derives the conflict from the prepared
+dependencies and carries the work into the rest of the solve.
+
+### Native fallback after a yanked file
+
+When a file needs yank admission during the ordinary target search, `YankSearchProvider` first tries
+non-yanked files. PubGrub learns conflicts from each exact file's prepared dependencies and uses
+them when revising earlier choices.
+
+```text
+Ordinary target search encounters a file that needs yank admission
+  └── Search individual non-yanked files
+        ├── Find a selection or prove a conflict
+        │     └── Return the result
+        └── Find a pin that may permit a yanked file
+              ├── Same release as in the ordinary search → check admission
+              └── Another yanked release → try live releases first
+
+An unrestricted file search reaches its checkpoint
+  └── Try live releases while retaining the exact-file search
+        ├── Valid selection → use the selected files
+        └── Trial ends → resume the exact-file search
+```
+
+The target provider can try releases when all compatible files at the blocked version are yanked and
+the input bounds permit another live version. The checkpoint applies to the unrestricted file
+search, including after it starts checking yank admission. It comes after a tenth of the regular
+solver round budget. The alternate search may spend at most that many of the remaining rounds, and
+the resumed search keeps its decisions and learned conflicts.
+
+### Retry after discovering a source
+
+A dependency can name a direct URL when the installer prepares a file. If this adds a source,
+restart with a fresh catalogue so the solver can see all choices for that project.
+
+```text
+Prepare a file
+  └── Read a dependency that names a new source
+        ├── Keep downloaded files and metadata for those files
+        └── Start a catalogue for the new source set
+              └── Rebuild file IDs, dependency ranges and proofs
+```
+
+An observed URL adds a choice. A root requirement, constraint or dependency of a selected file still
+determines whether the installer may use that choice. Carry the remaining work budget into the new
+search so discovering sources consumes the same overall resolution limit.
+
+## How the file search represents a yank
+
+The exact-file search gives a selected file a separate solver node for its metadata. A yanked file
+also has a node for the reason that permits it.
+
+```text
+Selected yanked wheel
+  ├── Metadata ────────────► Prepared dependencies
+  │   ready once an active pin permits the wheel
+  └── Admission reason ────► Exact parent choices that supply the pin
+```
+
+The admission reason can come directly from an input requirement or constraint. A dependency pin
+needs a path from an input requirement through selected files. The reason records those file
+choices, so backtracking over a parent also invalidates any permission that depended on it. If
+another selected parent supplies the pin, the solver can choose that reason instead.
+
+These nodes let the solver check permission before preparing a yanked wheel and reuse the
+dependencies it has already prepared. The install plan exposes the selected files, their dependency
+edges and the admission reasons.
+
+## Check yanked files in a custom search
+
+Use the lower-level `nab_candidates.admission.YankAdmissionSearch` if you already run the resolver
+yourself and need to check yanked files. For example, a selected version of `app` might require
+exactly `lib==2.0`. If the file for that version of `lib` is yanked, the search can report `app`'s
+dependency as the reason it was allowed.
+
+Implement `AdmissionCatalogue` to expose your candidates, their known dependencies, version ranges
+and original pins. Each candidate supplies its solver key, base project, release label and yank
+status as attributes that satisfy `nab_candidates.records.CandidateIdentity`. Metadata records
+supply dependency ranges and original pins. The host can keep its own fields on those records.
+
+Subclass `YankAdmissionSearch` to provide the catalogue. Pass `run()` a callback that resolves one
+`AdmissionScope`. The scope specifies which earlier choices must stay fixed and which packages need
+a non-yanked file. The searches share one work limit.
+
+Before reading a yanked file's metadata, call `check()` with the candidate, current selection and
+scope. It can allow the read, rule out that selection, or report that the available metadata is
+insufficient. Record missing listings in `missing_listings` before returning from the listing query.
+Keep previously cached facts unchanged. With `refresh_incomplete=True`, adding facts allows the
+search to revisit an inconclusive result. After a successful search, `explain()` returns the source
+of the pin for each selected yanked file.

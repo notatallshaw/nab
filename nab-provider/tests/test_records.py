@@ -155,13 +155,13 @@ def test_withdrawn_wheel_releases_the_original_record_slots() -> None:
         has_metadata=True,
         upload_time=None,
     )
-    withdrawn = mark_yanked(wheel, reason="withdrawn")
-    assert isinstance(withdrawn, WheelFile)
-    release_wheel_payload(withdrawn)
-    assert withdrawn.url == ""
-    assert not withdrawn.has_metadata
-    assert withdrawn.metadata_url is None
-    assert withdrawn.yanked == "withdrawn"
+    yanked = mark_yanked(wheel, reason="withdrawn")
+    assert isinstance(yanked, WheelFile)
+    release_wheel_payload(yanked)
+    assert yanked.url == ""
+    assert not yanked.has_metadata
+    assert yanked.metadata_url is None
+    assert yanked.yanked == "withdrawn"
 
 
 @pytest.mark.parametrize(

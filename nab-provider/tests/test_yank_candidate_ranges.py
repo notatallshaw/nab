@@ -9,12 +9,13 @@ import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+from nab_candidates.admission import AdmissionScope
+from nab_candidates.file_search import FileMetadataKey
 from nab_provider.policy import ResolutionStrategy
 from nab_provider.provider import Provider
 from nab_provider.testing import make_coordinator, make_wheel
-from nab_provider.yank_candidates import Candidate, CandidateData
-from nab_provider.yank_preference import PreferenceScope
-from nab_provider.yanked_resolution import MetadataProxy, YankProxyProvider
+from nab_provider.yank_catalogue import Candidate, CandidateMetadata
+from nab_provider.yanked_resolution import YankSearchProvider
 from nab_provider.yanking import mark_yanked
 from nab_resolver.ranges import Range
 from nab_resolver.types import RootRequirement
@@ -37,20 +38,20 @@ def test_encoding_keeps_sparse_candidate_identities(
     specifier: str, live_only: bool, expected: set[int]
 ) -> None:
     provider = Provider(make_coordinator())
-    search = YankProxyProvider(
+    search = YankSearchProvider(
         provider,
         lambda: provider,
         [],
         [],
         {"dep": Requirement("dep!=2").specifier.to_range()},
         preferences={},
-        scope=PreferenceScope(live=frozenset({"dep"}) if live_only else frozenset()),
+        scope=AdmissionScope(live=frozenset({"dep"}) if live_only else frozenset()),
     )
     candidates = (
-        Candidate("dep", Version("3"), withdrawn=False),
-        Candidate("dep", Version("2"), withdrawn=False),
-        Candidate("dep", Version("1"), withdrawn=False),
-        Candidate("dep", Version("3"), withdrawn=True),
+        Candidate("dep", Version("3"), yanked=False),
+        Candidate("dep", Version("2"), yanked=False),
+        Candidate("dep", Version("1"), yanked=False),
+        Candidate("dep", Version("3"), yanked=True),
     )
     search.catalogue.candidates["dep"] = candidates
     assert [search.identify(candidate) for candidate in candidates] == [1, 2, 3, 4]
@@ -71,7 +72,7 @@ def test_extra_candidates_respect_the_base_version(root_pin: bool) -> None:
     provider = Provider(make_coordinator(versions, package="dep"))
     requirement = Requirement("dep==3")
     pinned = requirement.specifier.to_range()
-    search = YankProxyProvider(
+    search = YankSearchProvider(
         provider,
         lambda: provider,
         [RootRequirement("dep", pinned)] if root_pin else [],
@@ -105,7 +106,7 @@ def test_root_requirement_orders_prereleases_with_final_candidates(
     provider = Provider(port, resolution_strategy=strategy)
     requirement = Requirement("dep>=0.1rc1")
     allowed = requirement.specifier.to_range()
-    search = YankProxyProvider(
+    search = YankSearchProvider(
         provider,
         lambda: provider,
         [RootRequirement("dep", allowed)],
@@ -122,18 +123,20 @@ def test_root_requirement_orders_prereleases_with_final_candidates(
 
 def test_backtracking_restores_the_order_for_the_selected_parent() -> None:
     provider = Provider(make_coordinator())
-    search = YankProxyProvider(provider, lambda: provider, [], [], {}, preferences={})
-    stable = Candidate("dep", Version("1"), withdrawn=False)
-    preview = Candidate("dep", Version("2rc1"), withdrawn=False)
-    older_dep = Candidate("dep", Version("0.5"), withdrawn=False)
+    search = YankSearchProvider(provider, lambda: provider, [], [], {}, preferences={})
+    stable = Candidate("dep", Version("1"), yanked=False)
+    preview = Candidate("dep", Version("2rc1"), yanked=False)
+    older_dep = Candidate("dep", Version("0.5"), yanked=False)
     search.catalogue.candidates["dep"] = (stable, preview, older_dep)
-    parent = Candidate("app", Version("2"), withdrawn=False)
-    older = Candidate("app", Version("1"), withdrawn=False)
+    parent = Candidate("app", Version("2"), yanked=False)
+    older = Candidate("app", Version("1"), yanked=False)
     parent_id = search.identify(parent)
     older_id = search.identify(older)
     requirement = Requirement("dep>=1rc1").specifier.to_range()
-    search.catalogue.facts[parent] = CandidateData(provider, {"dep": requirement}, ())
-    domain = search.get_dependencies(MetadataProxy(parent_id), 0)["dep"]
+    search.catalogue.facts[parent] = CandidateMetadata(
+        provider, {"dep": requirement}, ()
+    )
+    domain = search.get_dependencies(FileMetadataKey(parent_id), 0)["dep"]
 
     search.receive_decision_scan_hint({}, {"app": parent_id})
     assert search.choose_version("dep", domain) == search.identify(preview)
@@ -148,19 +151,19 @@ def test_backtracking_restores_the_order_for_the_selected_parent() -> None:
     # The replacement parent first has unread metadata, then no dependency on dep.
     search.receive_decision_scan_hint({}, {"app": older_id})
     assert search.choose_version("dep", domain) == search.identify(stable)
-    search.catalogue.facts[older] = CandidateData(provider, {}, ())
+    search.catalogue.facts[older] = CandidateMetadata(provider, {}, ())
     assert search.choose_version("dep", domain) == search.identify(stable)
 
 
 def test_completed_search_releases_membership_owners() -> None:
     provider = Provider(make_coordinator())
-    search = YankProxyProvider(provider, lambda: provider, [], [], {}, preferences={})
-    candidate = Candidate("dep", Version("1"), withdrawn=False)
+    search = YankSearchProvider(provider, lambda: provider, [], [], {}, preferences={})
+    candidate = Candidate("dep", Version("1"), yanked=False)
     search.catalogue.candidates["dep"] = (candidate,)
     bound = _TrackedFloat(0.5)
     allowed: Range[float] = Range.between(bound, 1.5)
     reference = weakref.ref(bound)
-    query = search.new_query(PreferenceScope())
+    query = search.new_query(AdmissionScope())
     assert query.choose_version("dep", allowed) == search.identify(candidate)
 
     del query, bound, allowed

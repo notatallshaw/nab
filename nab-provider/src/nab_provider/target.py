@@ -47,6 +47,7 @@ from packaging.specifiers import (
 )
 from packaging.version import InvalidVersion, Version
 
+from nab_candidates.records import HashableRecord, Record
 from nab_markersets.marker_syntax import requires_named_extra
 from nab_markersets.markersets import variable_names
 from nab_markersets.python_versions import validate_python_version
@@ -64,7 +65,7 @@ from .tags import (
     TagSet,
     supports_free_threading,
 )
-from .value import HashableRecord, Record, replace
+from .value import replace
 
 if TYPE_CHECKING:
     import re

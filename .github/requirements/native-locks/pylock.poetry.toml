@@ -888,6 +888,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "d25bf4983bd24458dfd467ee84a45a086ead9a2bc7e5d410649e6122f49d7d8b"
-selection-inputs-sha256 = "d0fc555216edb5a10c2b923d4b11b82772f64fa991461177a65b71320b61529b"
+all-inputs-sha256 = "8a1ae9e4efeea079fbbcd30fd9517c7860dee4d45635540afef7e2243bddadbe"
+selection-inputs-sha256 = "d703410a94f915a7e5fb8e24276743eb4d56a53f1febf4bebcb39feaff80daed"
 contents-sha256 = "a97e155e44f29e6e9e8fe10801123f2820bd169bfb14a9cd6006f5786d62f377"

@@ -37,6 +37,7 @@ project.
 
 ## Use nab in another tool
 
+- [Resolve Python package files with your own finder](resolve-package-files.md).
 - [Embed the resolver](embed-the-resolver.md).
 - [Read dependency inputs from source projects](dependency-inputs.md).
 - [Compare and simplify marker sets](reason-about-markers.md).

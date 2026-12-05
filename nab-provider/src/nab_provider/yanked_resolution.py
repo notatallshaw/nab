@@ -4,142 +4,132 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "collections",
+    "nab_candidates.candidate_tokens",
     "nab_provider._provider.listing_diagnosis",
-    "nab_provider.candidate_tokens",
     "nab_provider.diagnostics",
     "nab_provider.extra_keys",
     "nab_provider.ranges",
-    "nab_provider.yank_candidates",
+    "nab_provider.yank_catalogue",
     "nab_resolver.errors",
     "nab_resolver.ranges",
     "nab_resolver.types",
-    "packaging.utils",
 )
 
 from collections import deque
-from typing import TYPE_CHECKING, Final
+from functools import partial
+from itertools import chain
+from typing import TYPE_CHECKING
 
-from packaging.utils import canonicalize_name
-
-from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
+from nab_candidates.admission import (
+    AdmissionScope,
+    AdmissionStatus,
+    IncompleteAdmissionError,
+)
+from nab_candidates.candidate_tokens import CandidateTokenRange
+from nab_candidates.file_search import (
+    FileMetadataKey,
+    FileSearchKey,
+    FileSearchProvider,
+    YankAdmissionKey,
+)
+from nab_candidates.release_search import PythonFileResolution
+from nab_candidates.versions import is_pin
+from nab_resolver.errors import (
+    ResolutionError,
+    ResolutionInvariantError,
+    ResolutionLimitError,
+    ResolutionTerminatedError,
+)
 from nab_resolver.priority import TIER_AFFECTED, compute_tier
 from nab_resolver.ranges import IntegerRangeMembership, Range
-from nab_resolver.resolver import (
-    DEFAULT_MAX_ITERATIONS,
-    BaseProvider,
-    Resolver,
-    ResolverStats,
-)
-from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
+from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS, Resolver
+from nab_resolver.types import Incompatibility, IncompatibilityCause
 
 from ._compat import override
 from ._provider.listing_diagnosis import MetadataBlock, metadata_diagnostic
-from .candidate_tokens import CandidateTokenRange
 from .diagnostics import ResolutionMessage
 from .extra_keys import split_extra
 from .ranges import VersionRange, require_version_range
-from .value import HashableRecord
-from .yank_candidates import Candidate, YankCandidates, add_range, is_pin, merge_stats
-from .yank_preference import (
-    IncompletePreferenceError,
-    PreferenceScope,
-    PreparationStatus,
-    YankPreference,
+from .yank_admission import TargetYankAdmission
+from .yank_catalogue import (
+    Candidate,
+    ProviderCandidateCatalogue,
+    add_range,
+    merge_stats,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
     from packaging.requirements import Requirement
     from packaging.version import Version
 
+    from nab_resolver.resolver import ResolverProvider
     from nab_resolver.types import RangeProtocol, RootRequirement
 
     from .diagnostics import Diagnostic
+    from .errors import YankAdmissionRequiredError
     from .provider import Provider
 
-__all__ = ["YankProxyProvider"]
+__all__ = ["YankSearchProvider"]
 _MAX_SOLVER_ROUNDS = DEFAULT_MAX_ITERATIONS
-_ROOT_SCOPE = PreferenceScope()
-
-
-def _incomplete_query(detail: str) -> IncompletePreferenceError:
-    """Keep the reason a query stopped without a usable proof."""
-    message = "yanked dependency resolution is incomplete"
-    if detail:
-        message += f": {detail}"
-    return IncompletePreferenceError(message)
-
-
-def _query_roots(query: YankProxyProvider) -> dict[Package, Range[int]]:
-    """Encode root candidates before asking the solver to prove anything."""
-    try:
-        return {
-            name: query.encode_range(name, allowed)
-            for name, allowed in query.roots.items()
-        }
-    except ResolutionTerminatedError:
-        raise
-    except ResolutionError as exc:
-        # A proof from the host's own lookup does not describe this query.
-        raise _incomplete_query(str(exc)) from exc
+# Give exact files a tenth of the normal budget before trying releases.
+# The alternate can spend at most the work the file search has already done.
+_RELEASE_CHECKPOINT = DEFAULT_MAX_ITERATIONS // 10
+_ROOT_SCOPE: AdmissionScope[Candidate] = AdmissionScope()
 
 
 class _AdmissionRequiredError(Exception):
     """An encountered exact pin requires the admission search."""
 
-
-class PermissionProxy(HashableRecord):
-    """Choose selected parents that permit a yanked candidate."""
-
-    __slots__ = __match_args__ = ("candidate",)
-
-    candidate: Final[int]
-
-    def __init__(self, candidate: int) -> None:
+    def __init__(self, candidate: Candidate) -> None:
+        super().__init__()
         self.candidate = candidate
 
-    @override
-    def _comparison_values(self) -> tuple[object, ...]:
-        """Return fixed identity fields, honoring subclass comparison declarations."""
-        if type(self) is not PermissionProxy:
-            return super()._comparison_values()
 
-        return (self.candidate,)
+class _ReleaseSelection(Exception):  # noqa: N818 - A validated selection ends the paused query.
+    """A release checkpoint found a file selection for the target."""
+
+    def __init__(self, selected: dict[str, Candidate]) -> None:
+        super().__init__()
+        self.selected = selected
 
 
-class MetadataProxy(HashableRecord):
-    """Expose a candidate's dependencies after establishing permission."""
+class _NativeFileResolver(Resolver[FileSearchKey, int]):
+    """Pause a long native file search for an alternate release search."""
 
-    __slots__ = __match_args__ = ("candidate",)
-
-    candidate: Final[int]
-
-    def __init__(self, candidate: int) -> None:
-        self.candidate = candidate
-
-    @override
-    def __hash__(self) -> int:
-        """Hash the candidate tuple, retaining subclass comparison overrides."""
-        if type(self) is not MetadataProxy:
-            return super().__hash__()
-
-        return hash((self.candidate,))
+    def __init__(
+        self,
+        provider: ResolverProvider[FileSearchKey, int],
+        remaining: int,
+        *,
+        checkpoint: Callable[[int], int],
+    ) -> None:
+        super().__init__(
+            provider, max_iterations=remaining, range_type=CandidateTokenRange
+        )
+        self._checkpoint = checkpoint
 
     @override
-    def _comparison_values(self) -> tuple[object, ...]:
-        """Return fixed identity fields, honoring subclass comparison declarations."""
-        if type(self) is not MetadataProxy:
-            return super()._comparison_values()
+    def iter_rounds(self) -> Iterable[int]:
+        if self.max_iterations <= _RELEASE_CHECKPOINT:
+            return super().iter_rounds()
 
-        return (self.candidate,)
+        remaining = self.max_iterations - _RELEASE_CHECKPOINT
+        return chain(range(_RELEASE_CHECKPOINT), self._after_checkpoint(remaining))
+
+    def _after_checkpoint(self, budget: int) -> Iterator[int]:
+        spent = self._checkpoint(budget)
+        if not 0 <= spent <= budget:
+            msg = "A release checkpoint spent rounds outside the remaining budget"
+            raise ResolutionInvariantError(msg)
+
+        yield from range(budget - spent)
 
 
-Package = str | PermissionProxy | MetadataProxy
-Support = frozenset[int]
-
-
-class YankProxyProvider(BaseProvider[Package, int]):
+class YankSearchProvider(
+    FileSearchProvider["Candidate", "VersionRange", "Requirement"]
+):
     """Use internal packages to enforce yank permission in PubGrub."""
 
     def __init__(
@@ -151,61 +141,51 @@ class YankProxyProvider(BaseProvider[Package, int]):
         constraint_ranges: Mapping[str, VersionRange],
         *,
         preferences: Mapping[str, Version],
-        preference: YankPreference | None = None,
-        scope: PreferenceScope = _ROOT_SCOPE,
+        admission: TargetYankAdmission | None = None,
+        scope: AdmissionScope[Candidate] = _ROOT_SCOPE,
     ) -> None:
         """Retain original declarations and target policy for lazy admission."""
         self.root_requirements = tuple(roots)
-        if preference is None:
-            catalogue = YankCandidates(provider, factory, preferences=preferences)
+        if admission is None:
+            catalogue = ProviderCandidateCatalogue(
+                provider, factory, preferences=preferences
+            )
             root_ranges: dict[str, VersionRange] = {}
             for root in roots:
                 constraint = require_version_range(root.package, root.constraint)
                 add_range(root_ranges, root.package, constraint)
             pins = tuple(req for req in requirements if is_pin(req))
-            preference = YankPreference(
+            admission = TargetYankAdmission(
                 catalogue,
                 root_ranges,
                 pins,
                 constraint_ranges,
                 max_steps=_MAX_SOLVER_ROUNDS,
             )
-        self.preference = preference
-        self.catalogue = preference.catalogue
-        self.roots = preference.roots
-        self.constraints = preference.constraints
-        self.input_pins = preference.input_pins
-        self.scope = scope
-        self.fixed = {candidate.package: candidate for candidate in scope.fixed}
-        self.items: dict[int, Candidate] = {}
+        self._target_admission = admission
+        super().__init__(admission, scope=scope)
         self._mixed_release_packages: set[str] = set()
-        self.identities: dict[Candidate, int] = {}
-        self.proofs: dict[PermissionProxy, dict[Support, int]] = {}
-        self.supports: dict[int, Support] = {}
-        self.decisions: Mapping[Package, int] = {}
         self._dependency_parents: dict[str, set[str]] = {}
         self._last_dependencies: dict[str, tuple[int, dict[str, Range[int]]]] = {}
-        self.positive: Mapping[Package, RangeProtocol[int]] = {}
-        self.pending: list[Incompatibility[Package, int]] = []
-        self.incomplete = False
         self.live_trial = False
+        self._release_checkpoint: Callable[[int], int] | None = None
         self._trial_pins = self.input_pins
         self._full_version_range = VersionRange.full()
-        self._full_integer_range: Range[int] = Range.full()
-        self._token_ranges: type[Range[int]] = Range
-        self._metadata_version = self._token_ranges.singleton(0)
         self._integer_membership = IntegerRangeMembership()
-        self.stats: ResolverStats[Package] = preference.stats
 
-    def identify(self, candidate: Candidate) -> int:
-        """Assign a stable identity without relying on the size of the catalogue."""
-        token = self.identities.get(candidate)
-        if token is None:
-            token = len(self.items) + 1
-            self.identities[candidate] = token
-            self.items[token] = candidate
-        return token
+    @property
+    @override
+    def admission(self) -> TargetYankAdmission:
+        """The scoped search whose selected files the native provider can adopt."""
+        return self._target_admission
 
+    @property
+    @override
+    def catalogue(self) -> ProviderCandidateCatalogue:
+        """The native catalogue retaining fetched candidate metadata."""
+        return self.admission.catalogue
+
+    @override
     def encode_range(self, package: str, allowed: VersionRange) -> Range[int]:
         """Translate a version constraint into distinct candidate choices."""
         self.catalogue.choices(package)
@@ -233,15 +213,16 @@ class YankProxyProvider(BaseProvider[Package, int]):
             if self.eligible(candidate)
         )
         if self.live_trial and encoded.is_empty and self.decisions:
-            withdrawn = [candidate for candidate in choices if candidate.withdrawn]
-            if withdrawn and self._selected_parent_declares_pin(withdrawn):
+            yanked = [candidate for candidate in choices if candidate.yanked]
+            blocked = self._pinned_yanked_choice(yanked) if yanked else None
+            if blocked is not None:
                 # The admission search checks the witness against the final choices.
-                raise _AdmissionRequiredError
+                raise _AdmissionRequiredError(blocked)
 
         return encoded
 
-    def _selected_parent_declares_pin(self, withdrawn: Sequence[Candidate]) -> bool:
-        """Whether a reachable live decision declares a pin for this empty domain."""
+    def _pinned_yanked_choice(self, yanked: Sequence[Candidate]) -> Candidate | None:
+        """Find a yanked choice pinned by a reachable live decision."""
         pending = deque(self.roots)
         seen = set(pending)
         while pending:
@@ -251,7 +232,7 @@ class YankProxyProvider(BaseProvider[Package, int]):
                 continue
 
             # Live trials select only non-yanked candidates. Their metadata may
-            # still be pending when another parent requires a withdrawn release.
+            # still be pending when another parent requires a yanked release.
             candidate = self.items[token]
             data = self.catalogue.prepare(candidate)
             if data is None:
@@ -259,24 +240,23 @@ class YankProxyProvider(BaseProvider[Package, int]):
                     self.incomplete = True
                 continue
 
-            if any(
-                self.catalogue.pin_allows(pin, choice)
-                for pin in data.pins
-                for choice in withdrawn
-            ):
-                return True
+            for pin in data.pins:
+                for choice in yanked:
+                    if self.catalogue.pin_allows(pin, choice):
+                        return choice
 
             for child in data.dependencies:
                 if child not in seen:
                     seen.add(child)
                     pending.append(child)
 
-        return False
+        return None
 
+    @override
     def receive_decision_scan_hint(
         self,
-        positive_ranges: Mapping[Package, RangeProtocol[int]],
-        decisions: Mapping[Package, int],
+        positive_ranges: Mapping[FileSearchKey, RangeProtocol[int]],
+        decisions: Mapping[FileSearchKey, int],
     ) -> None:
         """Refresh permission and readiness after propagation or backtracking."""
         self.decisions = decisions
@@ -285,89 +265,23 @@ class YankProxyProvider(BaseProvider[Package, int]):
             return
         self.supports = self.ground()
         for token, support in self.supports.items():
-            if self.items[token].withdrawn:
-                proofs = self.proofs.setdefault(PermissionProxy(token), {})
+            if self.items[token].yanked:
+                proofs = self.proofs.setdefault(YankAdmissionKey(token), {})
                 if support not in proofs:
                     proofs[support] = len(proofs) + 1
 
-    def ground(self) -> dict[int, Support]:
-        """Derive permission from input pins and already-permitted parents."""
-        demand: dict[str, Support] = {name: frozenset() for name in self.roots}
-        pins: list[tuple[Requirement, Support]] = [
-            (req, frozenset()) for req in self.input_pins
-        ]
-        admitted: dict[int, Support] = {}
-        expanded: set[int] = set()
-        while True:
-            changed = False
-            for package, demand_support in tuple(demand.items()):
-                token = self.decisions.get(package)
-                if token is None:
-                    continue
-                candidate = self.items[token]
-                if token not in admitted:
-                    support = self.admission_support(candidate, demand_support, pins)
-                    if support is None:
-                        continue
-                    admitted[token] = support
-                    changed = True
-                data = self.catalogue.facts.get(candidate)
-                if token in expanded or data is None:
-                    continue
-                expanded.add(token)
-                support = admitted[token] | {token}
-                for child in data.dependencies:
-                    if child not in demand:
-                        demand[child] = support
-                        changed = True
-                pins.extend((req, support) for req in data.pins)
-                changed |= bool(data.pins)
-            if not changed:
-                return admitted
-
-    @staticmethod
-    def admission_support(
-        candidate: Candidate,
-        demand: Support,
-        pins: Sequence[tuple[Requirement, Support]],
-    ) -> Support | None:
-        """Combine the parents requiring a candidate with those supplying its pin."""
-        if not candidate.withdrawn:
-            return demand
-        for requirement, support in pins:
-            if canonicalize_name(
-                requirement.name
-            ) == candidate.base and requirement.specifier.contains(
-                candidate.version, prereleases=True
-            ):
-                return demand | support
-        return None
-
     @override
-    def begin_decision_scan(self) -> Callable[[Package], bool]:
-        """Permission readiness can change when another package is decided."""
-        return lambda _package: True
-
-    @override
-    def is_ready(self, package: Package) -> bool:
+    def is_ready(self, package: FileSearchKey) -> bool:
         """Wait for an exact-pin reason before preparing yanked metadata."""
-        if self.live_trial:
-            return True
-        if isinstance(package, MetadataProxy):
-            return package.candidate in self.supports
-        if isinstance(package, PermissionProxy):
-            allowed: RangeProtocol[int] = self.positive.get(
-                package, self._full_integer_range
-            )
-            return any(v in allowed for v in self.proofs.get(package, {}).values())
-        return True
+        return self.live_trial or super().is_ready(package)
 
+    @override
     def prioritize(
         self,
-        package: Package,
+        package: FileSearchKey,
         version_range: RangeProtocol[int],
-        conflict_counts: Mapping[Package, int],
-        culprit_counts: Mapping[Package, int] | None = None,
+        conflict_counts: Mapping[FileSearchKey, int],
+        culprit_counts: Mapping[FileSearchKey, int] | None = None,
     ) -> tuple[int, int]:
         """Propagate a conflicted live package's metadata before unrelated choices."""
         del version_range
@@ -385,7 +299,7 @@ class YankProxyProvider(BaseProvider[Package, int]):
                 return (0, tier)
             return (2 if package in self._mixed_release_packages else 0, tier)
 
-        if isinstance(package, MetadataProxy):
+        if isinstance(package, FileMetadataKey):
             if self.live_trial and conflict_counts:
                 # A different release of a package involved in a conflict can
                 # narrow the choices that would otherwise be made next.
@@ -398,36 +312,16 @@ class YankProxyProvider(BaseProvider[Package, int]):
 
         return (3, 0)
 
-    def block_context(self, package: Package) -> None:
-        """Reject selected choices without excluding a candidate globally."""
-        terms: list[Term[Package, int]] = [
-            Term(package, self._full_integer_range, positive=True)
-        ]
-        terms.extend(
-            Term(name, self._token_ranges.singleton(value), positive=True)
-            for name, value in self.decisions.items()
-            if isinstance(name, str)
-        )
-        self.pending.append(
-            Incompatibility(terms, cause=IncompatibilityCause.NO_VERSIONS)
-        )
-
     @override
-    def consume_pending_clauses(self) -> list[Incompatibility[Package, int]]:
-        """Return incompatibilities that depend on the selected candidates."""
-        pending = self.pending
-        self.pending = []
-        return pending
-
     def eligible(self, candidate: Candidate) -> bool:
         """Apply this check's parent versions and non-yanked restrictions."""
-        if candidate.withdrawn:
+        if candidate.yanked:
             if self.live_trial:
                 if any(
                     self.catalogue.pin_allows(pin, candidate)
                     for pin in self._trial_pins
                 ):
-                    raise _AdmissionRequiredError
+                    raise _AdmissionRequiredError(candidate)
                 return False
             if candidate.base in self.scope.live:
                 return False
@@ -435,8 +329,9 @@ class YankProxyProvider(BaseProvider[Package, int]):
         fixed = self.fixed.get(candidate.package)
         return fixed is None or fixed == candidate
 
+    @override
     def choose_version(
-        self, package: Package, version_range: RangeProtocol[int]
+        self, package: FileSearchKey, version_range: RangeProtocol[int]
     ) -> int | None:
         """Choose a candidate or explain why its current context cannot proceed."""
         if not self.is_ready(package):
@@ -444,7 +339,7 @@ class YankProxyProvider(BaseProvider[Package, int]):
             return None
         if isinstance(package, str):
             return self._choose_candidate(package, version_range)
-        if isinstance(package, PermissionProxy):
+        if isinstance(package, YankAdmissionKey):
             return next(
                 (
                     v
@@ -455,30 +350,32 @@ class YankProxyProvider(BaseProvider[Package, int]):
             )
         token = package.candidate
         candidate = self.items[token]
-        if candidate.withdrawn:
+        if candidate.yanked:
             selected = {
                 name: self.items[value]
                 for name, value in self.decisions.items()
                 if isinstance(name, str)
             }
-            status = self.preference.check(candidate, selected, self.scope)
-            if status is not PreparationStatus.ALLOWED:
-                self.incomplete |= status is PreparationStatus.INCOMPLETE
+            status = self.admission.check(candidate, selected, self.scope)
+            if status is not AdmissionStatus.ALLOWED:
+                self.incomplete |= status is AdmissionStatus.INCOMPLETE
                 self.block_context(package)
                 return None
-        data = self.catalogue.prepare(candidate)
-        if data is None:
+        if self.catalogue.prepare(candidate) is None:
             if candidate in self.catalogue.unavailable:
                 self.incomplete = True
             return None
+
         return 0 if self._integer_membership.contains(version_range, 0) else None
 
     def _choose_candidate(
         self, package: str, version_range: RangeProtocol[int]
     ) -> int | None:
         """Choose an eligible package candidate within the encoded range."""
-        for order in self._ordering_ranges(package):
-            for candidate in self.catalogue.ordered(package, order):
+        for index, order in enumerate(self._ordering_ranges(package)):
+            for candidate in self.scan_order(
+                package, order, version_range, primary=index == 0
+            ):
                 if not self.eligible(candidate):
                     continue
                 token = self.identify(candidate)
@@ -504,39 +401,17 @@ class YankProxyProvider(BaseProvider[Package, int]):
         # metadata read can tell us how to rank it before its clause is active.
         yield constraint
 
-    def has_satisfying_version(
-        self, package: Package, version_range: RangeProtocol[int]
-    ) -> bool:
-        """Probe the same domain used by candidate selection."""
-        return self.choose_version(package, version_range) is not None
-
+    @override
     def get_dependencies(
-        self, package: Package, version: int
-    ) -> dict[Package, Range[int]]:
-        """Return dependencies for a candidate or selected permission reason."""
-        if isinstance(package, str):
-            candidate = self.items[version]
-            result: dict[Package, Range[int]] = {
-                MetadataProxy(version): self._metadata_version
-            }
-            if candidate.withdrawn:
-                result[PermissionProxy(version)] = self._full_integer_range
-            base, extra = split_extra(package)
-            if extra is not None:
-                underlying = Candidate(
-                    base, candidate.version, withdrawn=candidate.withdrawn
-                )
-                result[base] = self._token_ranges.singleton(self.identify(underlying))
-            return result
-        if isinstance(package, PermissionProxy):
-            support = next(s for s, v in self.proofs[package].items() if v == version)
-            return {
-                self.items[i].package: self._token_ranges.singleton(i) for i in support
-            }
+        self, package: FileSearchKey, version: int
+    ) -> dict[FileSearchKey, Range[int]]:
+        """Record parent requirements for native prerelease ordering."""
+        if not isinstance(package, FileMetadataKey):
+            return super().get_dependencies(package, version)
 
         token = package.candidate
         parent = self.items[token]
-        dependencies: dict[Package, Range[int]] = {}
+        dependencies: dict[FileSearchKey, Range[int]] = {}
         for child, allowed in self._encode_dependencies(token, parent).items():
             if child in self._mixed_release_packages:
                 self._dependency_parents.setdefault(child, set()).add(parent.package)
@@ -561,7 +436,7 @@ class YankProxyProvider(BaseProvider[Package, int]):
         finally:
             self._trial_pins = self.input_pins
 
-        # A newly selected parent can authorize a withdrawn release when a
+        # A newly selected parent can authorize a yanked release when a
         # dependency has no live candidates. Recheck those domains on each visit.
         if self.live_trial and all(
             not allowed.is_empty for allowed in encoded.values()
@@ -569,99 +444,61 @@ class YankProxyProvider(BaseProvider[Package, int]):
             self._last_dependencies[parent.package] = token, encoded
         return encoded
 
-    def widen_decision(self, package: Package, version: int) -> None:
-        """Keep incompatibilities specific to a candidate or permission reason."""
-        del package, version
-
-    def new_query(self, scope: PreferenceScope) -> YankProxyProvider:
+    @override
+    def new_query(self, scope: AdmissionScope[Candidate]) -> YankSearchProvider:
         """Share cached metadata and candidate identities with a new provider."""
-        query = YankProxyProvider(
+        query = YankSearchProvider(
             self.catalogue.provider,
             self.catalogue.factory,
             self.root_requirements,
             self.input_pins,
             self.constraints,
             preferences=self.catalogue.preferences,
-            preference=self.preference,
+            admission=self.admission,
             scope=scope,
         )
         query.items = self.items
         query.identities = self.identities
+        query.package_tokens = self.package_tokens
         query._integer_membership = self._integer_membership
         return query
 
+    @override
     def run_query(
-        self, scope: PreferenceScope, *, live_trial: bool = False
+        self, scope: AdmissionScope[Candidate], *, live_trial: bool = False
     ) -> dict[str, Candidate]:
         """Resolve under one set of restrictions with the shared work budget."""
-        query: YankProxyProvider = self.new_query(scope)
+        query: YankSearchProvider = self.new_query(scope)
         # The public provider exposes exact points. Only this solver and its
         # private query exchange half-open cells, including the metadata token.
         query._token_ranges = CandidateTokenRange
         query._metadata_version = CandidateTokenRange.singleton(0)
         query.live_trial = live_trial
-        roots = _query_roots(query)
-        solver: Resolver[Package, int] = Resolver(
-            query,
-            range_type=CandidateTokenRange,
-            max_iterations=self.preference.remaining,
-        )
-        try:
-            selected = solver.resolve(roots)
-        except ResolutionTerminatedError:
-            raise
-        except ResolutionError as exc:
-            if not query.incomplete and exc.incompatibility is not None:
-                raise
-            detail = self.catalogue.unavailable_reason if query.incomplete else str(exc)
-            raise _incomplete_query(detail) from exc
-        finally:
-            self.preference.record_solver_stats(solver.stats)
-            self.preference.spend(solver.stats.rounds)
-        return {
-            name: self.items[token]
-            for name, token in selected.items()
-            if isinstance(name, str)
-        }
+        checkpoint = self._release_checkpoint
+        # The release trial solves the original roots, outside scoped proofs.
+        if checkpoint is not None and scope == _ROOT_SCOPE:
+            query.resolver_factory = partial(_NativeFileResolver, checkpoint=checkpoint)
 
-    def _empty_requirements(
-        self, node: Incompatibility[Package, int]
-    ) -> Iterator[tuple[str, VersionRange]]:
-        """Recover version constraints from empty encoded dependency domains."""
-        if node.cause not in (
-            IncompatibilityCause.ROOT,
-            IncompatibilityCause.DEPENDENCY,
-        ):
-            return
-        parent = node.terms[0].package
-        for term in node.terms[1:]:
-            if not isinstance(term.package, str) or not term.constraint.is_empty:
-                continue
-            if isinstance(parent, MetadataProxy):
-                data = self.catalogue.prepared_data(self.items[parent.candidate])
-                allowed = data.dependencies[term.package]
-            else:
-                allowed = self.roots[term.package]
-            yield (
-                term.package,
-                allowed & self.constraints.get(term.package, self._full_version_range),
-            )
+        try:
+            return query.solve_query()
+        except _ReleaseSelection as result:
+            return result.selected
 
     def _failure_diagnostics(
-        self, incompatibility: Incompatibility[Package, int]
+        self, incompatibility: Incompatibility[FileSearchKey, int]
     ) -> tuple[tuple[str, Diagnostic], ...]:
         """Translate final proof leaves into the original package requirements."""
         failures: dict[str, VersionRange] = {}
         rejections: dict[str, dict[Candidate, MetadataBlock]] = {}
         for node in incompatibility.walk():
-            for package, allowed in self._empty_requirements(node):
+            for package, allowed in self.empty_requirements(node):
                 failures[package] = (
                     failures.get(package, VersionRange.empty()) | allowed
                 )
             if node.cause is IncompatibilityCause.NO_VERSIONS:
                 for term in node.terms:
                     proxy = term.package
-                    if isinstance(proxy, MetadataProxy):
+                    if isinstance(proxy, FileMetadataKey):
                         candidate = self.items[proxy.candidate]
                         block = self.catalogue.rejections.get(candidate)
                         if block is not None:
@@ -689,23 +526,25 @@ class YankProxyProvider(BaseProvider[Package, int]):
         )
         return tuple(entries)
 
-    def _select(self) -> dict[str, Candidate]:
-        """Try live choices before entering scoped withdrawal proofs."""
-        if self.preference.remaining > 0:
-            try:
-                return self.run_query(_ROOT_SCOPE, live_trial=True)
-            except _AdmissionRequiredError:
-                pass
-        return self.preference.run(self.run_query)
-
-    def resolve(self) -> tuple[dict[str, Version], Provider]:
-        """Check non-yanked alternatives before adopting the selected candidates."""
+    def resolve(
+        self, *, withdrawal: YankAdmissionRequiredError | None = None
+    ) -> tuple[dict[str, Version], Provider]:
+        """Check alternatives to a yanked release before adopting exact files."""
+        session = _NativeResolution(
+            self,
+            withdrawal=withdrawal,
+            preferred_candidate=self.catalogue.preferred_candidate
+            if self.catalogue.preferences
+            else None,
+        )
+        if withdrawal is not None:
+            self._release_checkpoint = session.release_checkpoint
         try:
-            selected = self._select()
+            selected = session.select()
         except ResolutionError as exc:
             proof = exc.incompatibility
             if proof is None or isinstance(
-                exc, (IncompletePreferenceError, ResolutionTerminatedError)
+                exc, (IncompleteAdmissionError, ResolutionTerminatedError)
             ):
                 raise
             entries = self._failure_diagnostics(proof)
@@ -715,7 +554,99 @@ class YankProxyProvider(BaseProvider[Package, int]):
             error.verbose_message = message.render(verbose=True)
             raise error from exc
         finally:
+            self._release_checkpoint = None
             self._integer_membership.clear()
 
             merge_stats(self.catalogue.provider.stats, self.catalogue.child_stats)
-        return self.preference.adopt(selected)
+        return self.admission.adopt(selected)
+
+
+class _NativeResolution(PythonFileResolution["Candidate"]):
+    """Try exact live files before widening the yank-admission search."""
+
+    def __init__(
+        self,
+        query: YankSearchProvider,
+        *,
+        withdrawal: YankAdmissionRequiredError | None,
+        preferred_candidate: Callable[[str], Candidate | None] | None,
+    ) -> None:
+        super().__init__(query, preferred_candidate=preferred_candidate, try_live=True)
+        self._query = query
+        self._withdrawal = withdrawal
+        self._tried_releases = False
+
+    @override
+    def try_live_candidates(self) -> dict[str, Candidate] | None:
+        try:
+            return self._query.run_query(_ROOT_SCOPE, live_trial=True)
+        except _AdmissionRequiredError as request:
+            withdrawal = self._withdrawal
+            candidate = request.candidate
+            # A repeated request can proceed directly to exact-file admission.
+            if withdrawal is None or (
+                candidate.base == withdrawal.package
+                and candidate.label == str(withdrawal.version)
+            ):
+                return None
+
+            if not self._reserve_release_trial():
+                return None
+
+            return self.try_live_releases()
+
+    def _reserve_release_trial(self) -> bool:
+        withdrawal = self._withdrawal
+        if (
+            self._tried_releases
+            or withdrawal is None
+            or self.remaining_rounds <= 1
+            or not self._has_live_release_alternative(withdrawal)
+        ):
+            return False
+
+        self._tried_releases = True
+        return True
+
+    def release_checkpoint(self, budget: int) -> int:
+        """Try a compact search and charge its rounds before continuing."""
+        if budget <= 1 or not self._reserve_release_trial():
+            return 0
+
+        admission = self._query.admission
+        available = admission.remaining
+        limit = min(budget, _RELEASE_CHECKPOINT)
+        admission.remaining = limit
+        try:
+            selected = self.try_live_releases()
+        except ResolutionLimitError:
+            selected = None
+        finally:
+            spent = limit - admission.remaining
+            admission.remaining = available - spent
+
+        if selected is not None:
+            raise _ReleaseSelection(selected)
+
+        return spent
+
+    def _has_live_release_alternative(
+        self, withdrawal: YankAdmissionRequiredError
+    ) -> bool:
+        name = withdrawal.package
+        choices = self._query.catalogue.choices(name)
+        if any(
+            not choice.yanked and choice.version == withdrawal.version
+            for choice in choices
+        ):
+            # A sibling file at the same version needs exact-file admission.
+            return False
+
+        allowed = self._query.roots.get(name, VersionRange.full())
+        constraint = self._query.constraints.get(name)
+        if constraint is not None:
+            allowed &= constraint
+
+        return any(
+            not choice.yanked and choice.version in allowed for choice in choices
+        )

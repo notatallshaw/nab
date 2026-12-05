@@ -41,11 +41,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, TypeVar
 from urllib.parse import urlsplit
 
+from nab_candidates.records import HashableRecord, Record
 from nab_index.atomic import atomic_write
 from nab_index.client import AsyncSimpleClient
 from nab_index.local_index import parse_file_url
 from nab_provider.errors import HttpError
-from nab_provider.value import HashableRecord, Record, replace
+from nab_provider.value import replace
 
 from ._concurrency import validate_max_concurrency
 from .lockfile import ArchivePin, IndexPin, LocalPin, LockInput, VcsPin

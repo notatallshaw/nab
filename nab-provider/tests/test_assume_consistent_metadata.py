@@ -346,9 +346,9 @@ def test_different_releases_do_not_share_representatives() -> None:
 
 
 def test_explicit_yank_admission_is_retained_when_reusing_metadata() -> None:
-    withdrawn = mark_yanked(WINDOWS, reason="withdrawn")
+    yanked = mark_yanked(WINDOWS, reason="withdrawn")
     fetch = make_coordinator(
-        [LINUX, withdrawn], metadata_text=make_metadata("pkg", "1.0", "dep")
+        [LINUX, yanked], metadata_text=make_metadata("pkg", "1.0", "dep")
     )
     Provider(
         fetch, target("linux_x86_64"), assume_consistent_metadata=True

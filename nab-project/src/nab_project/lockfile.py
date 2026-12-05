@@ -34,14 +34,8 @@ from packaging.pylock import is_valid_pylock_path
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from nab_provider.value import (
-    FACTORY,
-    FactoryDefault,
-    HashableRecord,
-    Record,
-    factory_value,
-    replace,
-)
+from nab_candidates.records import HashableRecord, Record
+from nab_provider.value import FACTORY, FactoryDefault, factory_value, replace
 
 from ._lockfile.builder import (
     ArtifactMemo,

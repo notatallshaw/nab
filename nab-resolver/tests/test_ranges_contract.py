@@ -22,6 +22,8 @@ import collections
 import itertools
 from functools import cache
 
+import pytest
+
 from nab_resolver.ranges import (
     NEGATIVE_INFINITY,
     POSITIVE_INFINITY,
@@ -308,6 +310,16 @@ class TestPredicatesMatchSetAlgebra:
             if left.relation(right) is not oracle_relation(left, right)
         ]
         assert not mismatches, mismatches[:3]
+
+
+def test_count_sorted_members_agrees_with_membership() -> None:
+    for allowed in distinct_pool_ranges():
+        for values in ((), PROBES, PROBES[::2], (1, 1, 2, 4, 4, 8)):
+            count = sum(value in allowed for value in values)
+            for limit in (0, 1, 2, len(values)):
+                assert allowed.count_sorted_members(values, limit=limit) == min(
+                    count, limit
+                )
 
 
 class TestPredicatesMatchMembership:
@@ -632,3 +644,23 @@ class TestMembershipDoesNotNeedTheInvariant:
             parts: list[Range[int]] = [Range((interval,)) for interval in intervals]
             for probe in PROBES:
                 assert (probe in whole) == any(probe in part for part in parts)
+
+
+@pytest.mark.parametrize(
+    ("allowed", "point"),
+    [
+        (Range.empty(), None),
+        (Range.full(), None),
+        (Range.at_most(1), None),
+        (Range.at_least(1), None),
+        (Range.between(1, 2), None),
+        (Range.from_versions([1, 2]), None),
+        (Range.singleton(0), 0),
+        (Range.singleton("1.0"), "1.0"),
+        (Range.at_least(1) & Range.at_most(1), 1),
+    ],
+)
+def test_single_version_recognizes_only_a_closed_point(
+    allowed: Range[int] | Range[str], point: int | str | None
+) -> None:
+    assert allowed.single_version() == point

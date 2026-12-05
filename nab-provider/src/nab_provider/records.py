@@ -19,10 +19,11 @@ import sys
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlsplit, urlunsplit
 
+from nab_candidates.records import HashableRecord, Record
+
 from ._compat import override
 from .digest import is_hex_digest
 from .serialization import SimpleSerialization
-from .value import HashableRecord, Record
 
 if TYPE_CHECKING:
     from pathlib import Path

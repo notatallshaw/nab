@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
+from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
+from packaging.version import Version
 
+from nab_candidates.file_search import FileMetadataKey, YankAdmissionKey
+from nab_provider.errors import YankAdmissionRequiredError
 from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.policy import ExtrasMode
 from nab_provider.provider import Provider
@@ -16,14 +20,11 @@ from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.vcs_admission import VcsConfig
-from nab_provider.yank_candidates import Candidate
-from nab_provider.yanked_resolution import (
-    MetadataProxy,
-    PermissionProxy,
-    YankProxyProvider,
-)
+from nab_provider.yank_catalogue import Candidate
+from nab_provider.yanked_resolution import YankSearchProvider
 from nab_provider.yanking import mark_yanked
 from nab_resolver.errors import ResolutionError
+from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility
 from nab_test_support.coordinator import make_coordinator
 
@@ -32,8 +33,8 @@ from .yanking_model import Artifact, Case, Key, Node, Solution, live_completions
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from nab_provider.yank_candidates import CandidateData
-    from nab_provider.yank_preference import PreferenceScope
+    from nab_candidates.admission import AdmissionScope
+    from nab_provider.yank_catalogue import CandidateMetadata
 
 TARGETS = {
     "linux": ResolveTarget.for_declared(
@@ -55,23 +56,23 @@ class Observation:
 
     def __init__(
         self,
-        search: YankProxyProvider,
+        search: YankSearchProvider,
         candidate: Candidate,
         artifacts: dict[Key, Artifact],
     ) -> None:
         self.live_trial = search.live_trial
         # Metadata requests have a single solver value, zero.
         self.metadata_requested = any(
-            isinstance(package, MetadataProxy)
+            isinstance(package, FileMetadataKey)
             and search.items[package.candidate] == candidate
             and 0 in allowed
             for package, allowed in search.positive.items()
         )
         self.inherited = search.scope.live
         self.target = node_for(candidate.package)
-        self.artifact = artifacts[candidate.base, candidate.label, candidate.withdrawn]
+        self.artifact = artifacts[candidate.base, candidate.label, candidate.yanked]
         self.selected = {
-            node_for(name): artifacts[item.base, item.label, item.withdrawn]
+            node_for(name): artifacts[item.base, item.label, item.yanked]
             for name, token in search.decisions.items()
             if isinstance(name, str)
             for item in (search.items[token],)
@@ -104,7 +105,7 @@ class Harness:
                 requires_python=None,
                 upload_time=None,
             )
-            if artifact.withdrawn:
+            if artifact.yanked:
                 file = mark_yanked(file, reason="withdrawn")
             listings.setdefault(artifact.name, []).append(file)
             metadata[file.metadata_url] = (
@@ -153,7 +154,7 @@ class Harness:
             extras_mode=ExtrasMode.BACKTRACK,
             defer_yanked=True,
         )
-        self.search = YankProxyProvider(
+        self.search = YankSearchProvider(
             factory(),
             factory,
             prepared.roots,
@@ -161,29 +162,29 @@ class Harness:
             constraint_ranges,
             preferences={},
         )
-        self.original_prepare: Callable[[Candidate], CandidateData | None] = (
+        self.original_prepare: Callable[[Candidate], CandidateMetadata | None] = (
             self.search.catalogue.prepare
         )
-        self.original_clauses = YankProxyProvider.consume_pending_clauses
+        self.original_clauses = YankSearchProvider.consume_pending_clauses
         self.original_new_query = self.search.new_query
         self.current_query = self.search
         self.observations: list[Observation] = []
-        self.clauses: list[tuple[PreferenceScope, Incompatibility]] = []
+        self.clauses: list[tuple[AdmissionScope[Candidate], Incompatibility]] = []
         self.error: ResolutionError | None = None
 
-    def prepare(self, candidate: Candidate) -> CandidateData | None:
+    def prepare(self, candidate: Candidate) -> CandidateMetadata | None:
         self.observations.append(
             Observation(self.current_query, candidate, self.artifacts)
         )
         return self.original_prepare(candidate)
 
-    def new_query(self, scope: PreferenceScope) -> YankProxyProvider:
+    def new_query(self, scope: AdmissionScope[Candidate]) -> YankSearchProvider:
         """Observe the actual query that owns each preparation and conflict."""
         query = self.original_new_query(scope)
         self.current_query = query
         return query
 
-    def consume_clauses(self, query: YankProxyProvider) -> list[Incompatibility]:
+    def consume_clauses(self, query: YankSearchProvider) -> list[Incompatibility]:
         clauses = self.original_clauses(query)
         self.clauses.extend((query.scope, clause) for clause in clauses)
         return clauses
@@ -191,20 +192,53 @@ class Harness:
     def resolve(self, *, admission_only: bool = False) -> Solution | None:
         """Keep actual file identities and extras rather than comparing only versions."""
 
-        def observe_clauses(query: YankProxyProvider) -> list[Incompatibility]:
+        def observe_clauses(query: YankSearchProvider) -> list[Incompatibility]:
             return self.consume_clauses(query)
 
+        original_resolve = Resolver.resolve
+
+        def observe_resolution(
+            solver: Resolver[Any, Any], *args: Any, **kwargs: Any
+        ) -> dict[Any, Any]:
+            if solver.range_type is not VersionRange:
+                return original_resolve(solver, *args, **kwargs)
+
+            def prepare_live(candidate: Candidate) -> CandidateMetadata | None:
+                # Range lookahead may read a wheel before deciding its release.
+                allowed = solver.solution.get(candidate.package)
+                assert allowed is not None
+                assert candidate.version in allowed
+                assert not candidate.yanked
+                return self.original_prepare(candidate)
+
+            with patch.object(self.search.catalogue, "prepare", prepare_live):
+                return original_resolve(solver, *args, **kwargs)
+
         with (
+            patch.object(Resolver, "resolve", observe_resolution),
             patch.object(self.search.catalogue, "prepare", self.prepare),
             patch.object(self.search, "new_query", self.new_query),
-            patch.object(YankProxyProvider, "consume_pending_clauses", observe_clauses),
+            patch.object(
+                YankSearchProvider, "consume_pending_clauses", observe_clauses
+            ),
         ):
             try:
                 if admission_only:
-                    selected = self.search.preference.run(self.search.run_query)
-                    pins, provider = self.search.preference.adopt(selected)
+                    selected = self.search.admission.run(self.search.run_query)
+                    pins, provider = self.search.admission.adopt(selected)
                 else:
-                    pins, provider = self.search.resolve()
+                    # Supply a withdrawal only for a package requested by these roots.
+                    withdrawal = next(
+                        (
+                            YankAdmissionRequiredError(
+                                artifact.name, Version(artifact.version)
+                            )
+                            for artifact in self.artifacts.values()
+                            if artifact.yanked and artifact.name in self.search.roots
+                        ),
+                        None,
+                    )
+                    pins, provider = self.search.resolve(withdrawal=withdrawal)
             except ResolutionError as exc:
                 self.error = exc
                 return None
@@ -223,7 +257,7 @@ class Harness:
             if observation.live_trial:
                 # Backtracking can demand metadata before a new package decision.
                 # This first query may only read files that have not been yanked.
-                assert not observation.artifact.withdrawn, observation
+                assert not observation.artifact.yanked, observation
                 assert observation.metadata_requested, observation
                 continue
 
@@ -234,7 +268,7 @@ class Harness:
                 selection, frozenset(observation.selected), observation.available
             )
             assert observation.target in permitted, observation
-            if not observation.artifact.withdrawn:
+            if not observation.artifact.yanked:
                 continue
             assert not live_completions(
                 self.case,
@@ -254,7 +288,7 @@ class Harness:
         for scope, clause in self.clauses:
             assumed = {
                 node_for(candidate.package): self.artifacts[
-                    candidate.base, candidate.label, candidate.withdrawn
+                    candidate.base, candidate.label, candidate.yanked
                 ]
                 for candidate in scope.fixed
             }
@@ -266,8 +300,7 @@ class Harness:
                     for node, artifact in assumed.items()
                 )
                 and not any(
-                    name in scope.live and withdrawn
-                    for name, _, withdrawn in solution.files
+                    name in scope.live and yanked for name, _, yanked in solution.files
                 )
             )
             fixed: dict[Node, Artifact] = {}
@@ -275,7 +308,7 @@ class Harness:
             for term in clause.terms:
                 assert term.is_positive()
                 package = term.package
-                if isinstance(package, (MetadataProxy, PermissionProxy)):
+                if isinstance(package, (FileMetadataKey, YankAdmissionKey)):
                     candidates = (self.search.items[package.candidate],)
                 else:
                     candidates = tuple(
@@ -287,7 +320,7 @@ class Harness:
                 candidate = candidates[0]
                 node = node_for(candidate.package)
                 artifact = self.artifacts[
-                    candidate.base, candidate.label, candidate.withdrawn
+                    candidate.base, candidate.label, candidate.yanked
                 ]
                 if node in fixed and fixed[node] != artifact:
                     contradictory = True
