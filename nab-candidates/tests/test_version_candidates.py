@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import pytest
 from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
@@ -197,6 +199,49 @@ def test_release_batches_preserve_host_prerelease_policy_and_label_order(
     ] == expected
     assert catalogue.metadata_reads == []
     assert catalogue.order_candidates("sample", VersionRange.empty(), choices) == []
+
+
+def test_ordered_listing_tracks_prerelease_policy_and_replaced_listing() -> None:
+    class ChangingCatalogue(Catalogue):
+        prereleases: bool | None = None
+
+        @override
+        def candidate_prereleases(self, package: str) -> bool | None:
+            return self.prereleases
+
+    host = ChangingCatalogue()
+    stable = VersionCandidate("sample", Version("1"), yanked=False)
+    preview = VersionCandidate("sample", Version("2rc1"), yanked=False)
+    host.candidates["sample"] = (stable, preview)
+    allowed = VersionRange.full()
+
+    assert tuple(host.ordered("sample", allowed)) == (stable, preview)
+
+    host.prereleases = True
+    assert tuple(host.ordered("sample", allowed)) == (preview, stable)
+
+    host.candidates["sample"] = (stable,)
+    assert tuple(host.ordered("sample", allowed)) == (stable,)
+
+
+def test_ordered_rechecks_installer_batch_preferences() -> None:
+    class InstallerCatalogue(Catalogue):
+        reverse = False
+
+        @override
+        def order_candidate_batch(
+            self, package: str, candidates: Sequence[VersionCandidate]
+        ) -> list[VersionCandidate]:
+            return list(reversed(candidates)) if self.reverse else list(candidates)
+
+    host = InstallerCatalogue()
+    allowed = VersionRange.full()
+    listing = host.choices("sample")
+
+    assert tuple(host.ordered("sample", allowed)) == listing
+
+    host.reverse = True
+    assert tuple(host.ordered("sample", allowed)) == listing[::-1]
 
 
 def test_automatic_fallback_keeps_an_admitted_prerelease_without_a_final() -> None:

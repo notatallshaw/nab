@@ -372,8 +372,10 @@ class YankSearchProvider(
         self, package: str, version_range: RangeProtocol[int]
     ) -> int | None:
         """Choose an eligible package candidate within the encoded range."""
-        for order in self._ordering_ranges(package):
-            for candidate in self.catalogue.ordered(package, order):
+        for index, order in enumerate(self._ordering_ranges(package)):
+            for candidate in self.scan_order(
+                package, order, version_range, primary=index == 0
+            ):
                 if not self.eligible(candidate):
                     continue
                 token = self.identify(candidate)

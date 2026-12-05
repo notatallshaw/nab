@@ -1162,29 +1162,43 @@ def test_choice_priority_preserves_empty_forced_and_wide_domains(
     assert provider.prioritize("dep", allowed, {})[2] == min(len(versions), 2)
 
 
-def test_choice_priority_stops_after_two_matching_identities(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    choices = tuple(Choice("dep", version) for version in range(1, 49))
-    catalogue = Catalogue(choices)
+def test_choice_priority_counts_only_matching_package_identities() -> None:
+    dep, unrelated, other = Choice("dep", 1), Choice("other", 1), Choice("dep", 2)
+    catalogue = Catalogue((dep, unrelated, other))
     provider = FileSearchProvider.from_catalogue(
         catalogue, {"dep": Range.full()}, (), {}
     )
-    for choice in choices:
+    first = provider.identify(dep)
+    foreign = provider.identify(unrelated)
+    full = Range[int].full()
+    assert provider.prioritize("dep", full, {})[2] == 1
+
+    second = provider.identify(other)
+
+    assert provider.prioritize("dep", full, {})[2] == 2
+    assert provider.prioritize("dep", Range.singleton(foreign), {})[2] == 0
+    assert provider.prioritize("dep", Range.between(foreign, second + 1), {})[2] == 1
+    assert provider.prioritize("dep", Range.between(first, second + 1), {})[2] == 2
+
+
+def test_choice_priority_respects_custom_token_membership() -> None:
+    class OddTokens(Range[int]):
+        @override
+        def __contains__(self, token: object) -> bool:
+            return isinstance(token, int) and token % 2 == 1
+
+    choices = tuple(Choice("dep", version) for version in (1, 2, 3))
+    provider = FileSearchProvider.from_catalogue(
+        Catalogue(choices), {"dep": Range.full()}, (), {}
+    )
+    for choice in choices[:2]:
         provider.identify(choice)
-    allowed = Range[int].full()
-    contains = Range.__contains__
-    calls = 0
 
-    def counted(domain: Range[int], token: object) -> bool:
-        nonlocal calls
-        if domain is allowed:
-            calls += 1
-        return contains(domain, token)
+    allowed = OddTokens.full()
+    assert provider.prioritize("dep", allowed, {})[2] == 1
 
-    monkeypatch.setattr(Range, "__contains__", counted)
+    provider.identify(choices[2])
     assert provider.prioritize("dep", allowed, {})[2] == 2
-    assert calls == 2
 
 
 def test_metadata_dependency_cache_keeps_maps_independent_and_scopes_fresh() -> None:

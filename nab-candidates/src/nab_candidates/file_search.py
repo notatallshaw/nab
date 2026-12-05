@@ -235,9 +235,11 @@ class FileSearchProvider(
 
         self.items: dict[int, CandidateType] = {}
         self.identities: dict[CandidateType, int] = {}
-        self.package_tokens: dict[str, set[int]] = {}
-        self.matching_counts: dict[tuple[str, RangeProtocol[int]], int] = {}
+        self.package_tokens: dict[str, list[int]] = {}
         self._metadata_dependencies: dict[int, dict[FileSearchKey, Range[int]]] = {}
+        self._order_prefixes: dict[
+            tuple[str, bool], tuple[tuple[CandidateType, ...], int, int, int]
+        ] = {}
         self._dependency_ranges: dict[str, dict[int, RangeType]] = {}
         self.proofs: dict[YankAdmissionKey, dict[Support, int]] = {}
         self.supports: dict[int, Support] = {}
@@ -401,7 +403,7 @@ class FileSearchProvider(
             self.identities[candidate] = token
             self.items[token] = candidate
             package = candidate.package
-            self.package_tokens.setdefault(package, set()).add(token)
+            self.package_tokens.setdefault(package, []).append(token)
         return token
 
     def encode_range(self, package: str, allowed: RangeType) -> Range[int]:
@@ -573,7 +575,7 @@ class FileSearchProvider(
             return (
                 0,
                 tier,
-                min(self._matching_count(package, version_range), 2),
+                self._matching_count(package, version_range),
                 preferred_rank,
             )
         if isinstance(package, FileMetadataKey):
@@ -582,16 +584,18 @@ class FileSearchProvider(
 
     def _matching_count(self, package: str, allowed: RangeProtocol[int]) -> int:
         """Count up to two identities; priority only distinguishes forced domains."""
-        key = package, allowed
-        if key not in self.matching_counts:
-            count = 0
-            for token in self.package_tokens.get(package, ()):
-                if token in allowed:
-                    count += 1
-                    if count > 1:
-                        break
-            self.matching_counts[key] = count
-        return self.matching_counts[key]
+        tokens = self.package_tokens.get(package, ())
+        if isinstance(allowed, Range) and type(allowed) is Range:
+            return allowed.count_sorted_members(tokens, limit=2)
+
+        count = 0
+        for token in tokens:
+            if token in allowed:
+                count += 1
+                if count == 2:  # noqa: PLR2004 - priority caps the count here
+                    break
+
+        return count
 
     def _preferred_token(self, package: str) -> int | None:
         """Look up the preferred candidate's token without reading its metadata."""
@@ -661,7 +665,12 @@ class FileSearchProvider(
         if isinstance(allowed, Range) and type(allowed) is Range:
             token = allowed.single_version()
             if token is None or type(token) is int:
-                return token if token in tokens else None
+                candidate = self.items.get(token) if token is not None else None
+                return (
+                    token
+                    if candidate is not None and candidate.package == package
+                    else None
+                )
 
         # An alternative range can define equality with the solver's point ranges.
         return next(
@@ -692,7 +701,7 @@ class FileSearchProvider(
 
         rejected: list[int] = []
         chosen: int | None = None
-        for candidate in self._ordered_candidates(package, allowed):
+        for candidate in self._ordered_candidates(package, allowed, version_range):
             if not self.eligible(candidate):
                 continue
             token = self.identify(candidate)
@@ -711,7 +720,10 @@ class FileSearchProvider(
         return chosen
 
     def _ordered_candidates(
-        self, package: str, constraint: RangeType
+        self,
+        package: str,
+        constraint: RangeType,
+        version_range: RangeProtocol[int],
     ) -> Iterator[CandidateType]:
         """Rank eligible identities using the requirements active on this trail."""
         catalogue = self.catalogue
@@ -726,8 +738,62 @@ class FileSearchProvider(
 
         # The token range owns eligibility. These ranges only rank its choices.
         if required != constraint:
-            yield from catalogue.ordered(package, required)
-        yield from catalogue.ordered(package, constraint)
+            yield from self.scan_order(package, required, version_range, primary=True)
+        yield from self.scan_order(package, constraint, version_range, primary=False)
+
+    def scan_order(
+        self,
+        package: str,
+        allowed: RangeType,
+        version_range: RangeProtocol[int],
+        *,
+        primary: bool,
+    ) -> Iterator[CandidateType]:
+        """Reuse a stable order's prefix while its identities remain excluded."""
+        ordered = self.catalogue.ordered(package, allowed)
+        if (
+            type(ordered) is not tuple
+            or len(ordered) < 2  # noqa: PLR2004 - singleton orders need no prefix
+            or not isinstance(version_range, Range)
+            or type(version_range) is not Range
+        ):
+            yield from ordered
+            return
+
+        key = package, primary
+        cached = self._order_prefixes.get(key)
+        offset = 0
+        lower = upper = None
+        if cached is not None and cached[0] is ordered:
+            _, end, first, last = cached
+            # Checking the span can conservatively restart the scan after a
+            # backtrack or when another requirement changes the token domain.
+            if version_range.is_disjoint(Range.between(first, last + 1)):
+                offset, lower, upper = end, first, last
+
+        start = offset
+        while offset < len(ordered):
+            candidate = ordered[offset]
+            token = self.identities.get(candidate)
+            # Even an excluded yanked file can trigger an admission check.
+            if (
+                candidate.yanked
+                or token is None
+                or not version_range.is_disjoint(Range.singleton(token))
+            ):
+                break
+
+            lower = token if lower is None else min(lower, token)
+            upper = token if upper is None else max(upper, token)
+            offset += 1
+
+        if offset != start and lower is not None and upper is not None:
+            self._order_prefixes[key] = ordered, offset, lower, upper
+        if offset == 0:
+            yield from ordered
+        else:
+            for index in range(offset, len(ordered)):
+                yield ordered[index]
 
     def _reject_candidates(self, package: str, tokens: Sequence[int]) -> None:
         """Publish final catalogue rejections before skipping their identities."""

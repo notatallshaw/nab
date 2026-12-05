@@ -22,6 +22,7 @@ from nab_resolver.errors import (
     ResolutionInvariantError,
     ResolutionLimitError,
 )
+from nab_resolver.ranges import Range
 
 
 class File(VersionCandidate):
@@ -172,7 +173,7 @@ def test_preferred_and_exact_prereleases_follow_file_policy(
     full = VersionRange.full()
     catalogue.metadata[app] = VersionCandidateMetadata({"lib": full}, ())
 
-    assert catalogue.ordered("lib", full) == [stable]
+    assert tuple(catalogue.ordered("lib", full)) == (stable,)
 
     preferred = PythonFileResolution.from_catalogue(
         catalogue,
@@ -520,6 +521,23 @@ def test_release_lookahead_defers_unread_archives_until_each_decision(
 
     prepared_archives = [choice for choice in host.reads if choice in archives]
     assert prepared_archives == archives[:prepared]
+
+
+def test_file_order_restores_an_excluded_prefix_when_the_domain_widens() -> None:
+    first, second, third = (File("app", version) for version in ("3", "2", "1"))
+    host = Wheels(first, second, third)
+    session = PythonFileResolution.from_catalogue(
+        host, {"app": VersionRange.full()}, (), {}
+    )
+    provider = session.provider
+    allowed = provider.encode_range("app", VersionRange.full())
+    first_token = provider.identify(first)
+    second_token = provider.identify(second)
+
+    narrowed = allowed - Range.singleton(first_token)
+    assert provider.candidate_token("app", narrowed) == second_token
+    assert provider.candidate_token("app", Range.empty()) is None
+    assert provider.candidate_token("app", allowed) == first_token
 
 
 def test_fallback_ranks_prereleases_using_the_selected_dependency() -> None:

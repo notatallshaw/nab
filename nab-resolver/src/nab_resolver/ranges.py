@@ -15,14 +15,14 @@ from __future__ import annotations
 
 __lazy_modules__ = ("bisect",)
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from typing import TYPE_CHECKING, Any, Generic, TypeAlias, cast
 
 from ._compat import override
 from .types import RangeRelation, VersionType
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
 
     from .types import RangeProtocol
 
@@ -311,6 +311,27 @@ class Range(Generic[VersionType]):
                 continue
             return True
         return False
+
+    def count_sorted_members(self, values: Sequence[VersionType], *, limit: int) -> int:
+        """Count members of an ascending sequence, up to the given limit."""
+        if not values or limit <= 0:
+            return 0
+
+        count = 0
+        for lower, lower_inclusive, upper, upper_inclusive in self._intervals:
+            left = bisect_left if lower_inclusive else bisect_right
+            right = bisect_right if upper_inclusive else bisect_left
+            start = 0 if lower is NEGATIVE_INFINITY else left(values, lower)
+            end = (
+                len(values)
+                if upper is POSITIVE_INFINITY
+                else right(values, upper, start)
+            )
+            count += end - start
+            if count >= limit:
+                return limit
+
+        return count
 
     def __and__(self, other: object) -> Range[VersionType]:
         """Compute the intersection of two ranges (versions in both)."""

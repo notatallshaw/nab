@@ -312,6 +312,16 @@ class TestPredicatesMatchSetAlgebra:
         assert not mismatches, mismatches[:3]
 
 
+def test_count_sorted_members_agrees_with_membership() -> None:
+    for allowed in distinct_pool_ranges():
+        for values in ((), PROBES, PROBES[::2], (1, 1, 2, 4, 4, 8)):
+            count = sum(value in allowed for value in values)
+            for limit in (0, 1, 2, len(values)):
+                assert allowed.count_sorted_members(values, limit=limit) == min(
+                    count, limit
+                )
+
+
 class TestPredicatesMatchMembership:
     """A version one range holds and the other does not settles the predicate.
 

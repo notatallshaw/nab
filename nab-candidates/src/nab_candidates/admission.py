@@ -697,6 +697,7 @@ class _KnownFacts(
 
         self.items: dict[int, CandidateType] = {}
         self.identities: dict[CandidateType, int] = {}
+        self._exact_cells: dict[RangeProtocol[int], int] = {}
 
     def identify(self, candidate: CandidateType) -> int:
         token = self.identities.get(candidate)
@@ -704,6 +705,8 @@ class _KnownFacts(
             token = len(self.items) + 1
             self.items[token] = candidate
             self.identities[candidate] = token
+            if self.exact_dependencies is not None:
+                self._exact_cells[CandidateTokenRange.singleton(token)] = token
         return token
 
     def choices(self, package: str, allowed: RangeType) -> list[CandidateType]:
@@ -745,14 +748,11 @@ class _KnownFacts(
 
     def singleton_token(self, package: str, allowed: RangeProtocol[int]) -> int | None:
         """Recognize a registered exact domain without consulting the catalogue."""
-        return next(
-            (
-                token
-                for token, candidate in self.items.items()
-                if candidate.package == package
-                and allowed == CandidateTokenRange.singleton(token)
-            ),
-            None,
+        token = self._exact_cells.get(allowed)
+        return (
+            token
+            if token is not None and self.items[token].package == package
+            else None
         )
 
     def encode(self, package: str, allowed: RangeType) -> Range[int]:

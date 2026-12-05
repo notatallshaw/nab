@@ -114,6 +114,15 @@ class VersionCandidateCatalogue(ABC, Generic[CandidateType, CandidateDataType]):
     def __init__(self, *, unavailable_reason: str) -> None:
         """Start one empty snapshot and its unavailable-read explanation."""
         self.candidates: dict[str, tuple[CandidateType, ...]] = {}
+        self._orders: dict[
+            str,
+            tuple[
+                tuple[CandidateType, ...],
+                VersionRange,
+                bool | None,
+                tuple[CandidateType, ...],
+            ],
+        ] = {}
         self.facts: dict[CandidateType, CandidateDataType | None] = {}
         self.unavailable: set[CandidateType] = set()
         self.missing_listings: set[str] = set()
@@ -185,8 +194,19 @@ class VersionCandidateCatalogue(ABC, Generic[CandidateType, CandidateDataType]):
         choices: Sequence[CandidateType],
     ) -> list[CandidateType]:
         """Apply prerelease rules to each group, trying non-yanked files first."""
+        return self._order_candidates(
+            package, allowed, choices, prereleases=self.candidate_prereleases(package)
+        )
+
+    def _order_candidates(
+        self,
+        package: str,
+        allowed: VersionRange,
+        choices: Sequence[CandidateType],
+        *,
+        prereleases: bool | None,
+    ) -> list[CandidateType]:
         result: list[CandidateType] = []
-        prereleases = self.candidate_prereleases(package)
         for yanked in (False, True):
             remaining = [
                 candidate for candidate in choices if candidate.yanked == yanked
@@ -224,7 +244,32 @@ class VersionCandidateCatalogue(ABC, Generic[CandidateType, CandidateDataType]):
         self, package: str, allowed: VersionRange, /
     ) -> Sequence[CandidateType]:
         """Order the cached listing using the catalogue's release preferences."""
-        return self.order_candidates(package, allowed, self.choices(package))
+        choices = self.choices(package)
+        catalogue_type = type(self)
+        # An installer can change the inputs to its own ordering policy.
+        if (
+            catalogue_type.order_candidates
+            is not VersionCandidateCatalogue.order_candidates
+            or catalogue_type.order_candidate_batch
+            is not VersionCandidateCatalogue.order_candidate_batch
+        ):
+            return self.order_candidates(package, allowed, choices)
+
+        prereleases = self.candidate_prereleases(package)
+        cached = self._orders.get(package)
+        if (
+            cached is not None
+            and cached[0] is choices
+            and cached[1] == allowed
+            and cached[2] is prereleases
+        ):
+            return cached[3]
+
+        result = tuple(
+            self._order_candidates(package, allowed, choices, prereleases=prereleases)
+        )
+        self._orders[package] = choices, allowed, prereleases, result
+        return result
 
     @abstractmethod
     def read_choices(self, package: str) -> Sequence[CandidateType]:
