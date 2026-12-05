@@ -273,6 +273,30 @@ def test_preferred_graph_needs_no_full_listing() -> None:
     assert set(catalogue.facts) == {app, dep}
 
 
+@pytest.mark.parametrize("preferred_version", [1, 2])
+def test_preferred_extra_respects_constraint_on_implicit_base(
+    preferred_version: int,
+) -> None:
+    base = Choice("app", 1)
+    extra = Choice("app[x]", 1)
+    required_base = Choice("app", 2)
+    required_extra = Choice("app[x]", 2)
+    catalogue = ObservedCatalogue((base, extra, required_base, required_extra))
+    preferred = {name: Choice(name, preferred_version) for name in ("app", "app[x]")}
+
+    result = CandidateResolution.from_catalogue(
+        catalogue,
+        {"app[x]": Range.full()},
+        (),
+        {"app": Range.singleton(2)},
+        preferred_candidate=preferred.get,
+    ).solve()
+
+    assert result.candidates == {"app[x]": required_extra, "app": required_base}
+    assert base not in catalogue.facts
+    assert bool(catalogue.listed) == (preferred_version == 1)
+
+
 def test_preferred_refusal_keeps_full_domain_for_ordinary_search() -> None:
     app = Choice("app", 1)
     newer = Choice("app", 2)

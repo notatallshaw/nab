@@ -393,8 +393,14 @@ class _PreferredProvider(
     def preferred(self, package: str) -> CandidateType | None:
         if package not in self.preferred_choices:
             candidate = self.read_preferred(package)
-            if candidate is not None and candidate.yanked:
-                candidate = None
+            if candidate is not None:
+                # An extra can require its base file without calling encode_range.
+                constraint = self.constraints.get(package)
+                if candidate.yanked or (
+                    constraint is not None
+                    and not self.catalogue.range_contains(candidate, constraint)
+                ):
+                    candidate = None
             self.preferred_choices[package] = candidate
         return self.preferred_choices[package]
 
@@ -410,14 +416,9 @@ class _PreferredProvider(
     @override
     def encode_range(self, package: str, allowed: RangeType) -> Range[int]:
         candidate = self.preferred(package)
-        if candidate is None:
+        if candidate is None or not self.catalogue.range_contains(candidate, allowed):
             return Range[int].empty()
 
-        allowed = self.catalogue.intersect_ranges(
-            allowed, self.constraints.get(package, self.catalogue.full_range())
-        )
-        if not self.catalogue.range_contains(candidate, allowed):
-            return Range[int].empty()
         return Range[int].singleton(self.identify(candidate))
 
     @override
