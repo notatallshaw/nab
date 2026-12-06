@@ -66,6 +66,10 @@ and consumer outcomes, such as a parsed index record reaching a lockfile. Scope 
 smallest suite that uses them; return fresh mutable data for each case. Test lint settings are
 shared through `tests/ruff.toml`.
 
+Use real objects, files and public operations where they let a test observe the result. Use a test
+double for a boundary the test needs to control, such as a network response, a clock or a filesystem
+error that cannot be produced reliably on all supported platforms.
+
 Reuse `nab_provider.testing.make_wheel`, `make_sdist` and `make_metadata` for ordinary record and
 metadata setup. They construct real objects; targets, policies and the dependency scenario belong at
 the caller. Project lock tests can use the artifact factories in
@@ -157,11 +161,25 @@ single workspace, or all of them, with:
 
 `standalone` checks the marker algebra with only its own dependencies installed.
 
-Property-based tests are opt-in via marker:
+### Run generated tests
 
-```bash
-.venv/bin/python -m pytest -m property    # Hypothesis-only suites
-```
+| Suite      | Command                                                      | What it checks                                               |
+| ---------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
+| Hypothesis | `.venv/bin/python -m pytest -m property`                     | Generated inputs and sequences of operations against a model |
+| CrossHair  | `.venv/bin/python -m pytest -m crosshair nab-resolver/tests` | Symbolic inputs for bounded solver and range properties      |
+
+Install the `crosshair` group from `pylock.dev.toml` in a Python 3.12 development environment to use
+the same backend as the dedicated CI job. Hypothesis tests in CI use `HYPOTHESIS_PROFILE=ci` for
+repeatable inputs. Set `HYPOTHESIS_PROFILE=deep` for a longer search with larger budgets. Both
+profiles print a `@reproduce_failure` decorator when a failing case can be replayed. Keep a reduced
+failing input as a regular case or a Hypothesis `@example` when it belongs in the regression suite.
+
+Use a plain calculation or a small model to check a property independently of the implementation.
+Use a state machine when the result depends on a sequence, such as replacing or removing a cache
+entry. Keep a separate example for a known boundary or failure that needs an explicit expected
+result.
+
+### Run static checks
 
 Lint and format with ruff, out of the `lint` environment:
 

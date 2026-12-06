@@ -192,3 +192,18 @@ def test_complement_partition(kind: int, lo: int, hi: int, probe: int) -> None:
     range_ = _int_range_from_kind(kind, lo, hi)
     complement = ~range_
     assert (probe in range_) is not (probe in complement)
+
+
+@given(
+    lower=st.integers(min_value=-4, max_value=4),
+    upper=st.integers(min_value=-4, max_value=4),
+    limit=st.integers(min_value=0, max_value=6),
+)
+@CROSSHAIR_SETTINGS
+def test_count_across_open_bounds(lower: int, upper: int, limit: int) -> None:
+    """Count a sparse sequence with duplicates using direct integer comparisons."""
+    values = (-3, -1, -1, 0, 3)
+    range_ = Range.greater_than(lower) & Range.less_than(upper)
+    expected = min(limit, sum(lower < value < upper for value in values))
+
+    assert range_.count_sorted_members(values, limit=limit) == expected
