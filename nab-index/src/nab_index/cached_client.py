@@ -17,10 +17,10 @@ __lazy_modules__ = (
     "nab_index._json_decode",
     "nab_index._simple_media",
     "nab_index.cache",
+    "nab_index.cache._parsed_listing",
+    "nab_index.cache.prepared_listing",
     "nab_index.http.transport",
     "nab_index.lazy_wheel",
-    "nab_index.parsed_listing",
-    "nab_index.prepared_listing",
     "nab_index.urls",
     "nab_provider.records",
     "nab_provider.store",
@@ -55,6 +55,17 @@ from .cache import (
     OnDiskCache,
     is_sendable_etag,
 )
+from .cache._parsed_listing import (
+    ParsedListing,
+    decode_listing,
+)
+from .cache._parsed_listing import (
+    corruption_reason as _parsed_corruption,
+)
+from .cache._parsed_listing import (
+    encode as _encode_parsed,
+)
+from .cache.prepared_listing import PreparedListing, PreparedListingCache
 from .client import (
     _HTTP_NOT_FOUND,
     DEFAULT_INDEX,
@@ -82,17 +93,6 @@ from .lazy_wheel import (
     RangeOutcome,
     read_wheel_metadata_over_range,
 )
-from .parsed_listing import (
-    ParsedListing,
-    decode_listing,
-)
-from .parsed_listing import (
-    corruption_reason as _parsed_corruption,
-)
-from .parsed_listing import (
-    encode as _encode_parsed,
-)
-from .prepared_listing import PreparedListing, PreparedListingCache
 from .urls import url_for_diagnostic
 
 if TYPE_CHECKING:
@@ -312,7 +312,7 @@ def read_fresh_listing(
 
     The write-free subset of :meth:`CachedAsyncSimpleClient.get_files`' fresh-hit
     branch: same policy, same ``is_fresh() or offline`` test, same blob, same
-    :func:`parsed_listing.decode_listing`. A hit returns the same records, ZIP
+    parsed record decoder. A hit returns the same records, ZIP
     releases and withdrawal report as an asynchronous lookup. Every
     other case (no policy, stale-online, no blob, a non-binding digest, a
     corrupt blob, a blob holding no records) declines to ``None`` and, unlike

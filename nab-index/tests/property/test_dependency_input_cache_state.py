@@ -7,7 +7,7 @@ import pytest
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
-from nab_index import dependency_input_cache
+from nab_index.cache import dependency_inputs
 
 from .settings import PROPERTY_SETTINGS
 
@@ -23,7 +23,7 @@ class DependencyInputCache(RuleBasedStateMachine):
     def __init__(self) -> None:
         super().__init__()
         self.directory = TemporaryDirectory()
-        self.bucket = Path(self.directory.name) / dependency_input_cache.BUCKET
+        self.bucket = Path(self.directory.name) / dependency_inputs.BUCKET
         self.expected: dict[tuple[str, str], str] = {}
 
     @rule(
@@ -32,7 +32,7 @@ class DependencyInputCache(RuleBasedStateMachine):
         content=st.text(max_size=40),
     )
     def write(self, archive: str, declaration: str, content: str) -> None:
-        dependency_input_cache.write_text(self.bucket, archive, declaration, content)
+        dependency_inputs.write_text(self.bucket, archive, declaration, content)
         self.expected[archive, declaration] = content
 
     @rule(archive=st.sampled_from(ARCHIVES))
@@ -47,7 +47,7 @@ class DependencyInputCache(RuleBasedStateMachine):
     def reads_match_latest_writes(self) -> None:
         for archive in ARCHIVES:
             for declaration in DECLARATIONS:
-                assert dependency_input_cache.read_text(
+                assert dependency_inputs.read_text(
                     self.bucket, archive, declaration
                 ) == self.expected.get((archive, declaration))
 

@@ -4,8 +4,8 @@ import hashlib
 import json
 
 from nab_index.cache import CachePolicy
+from nab_index.cache._parsed_listing import decode, encode
 from nab_index.client import SdistFile, WheelFile, _parse_files
-from nab_index.parsed_listing import decode, encode
 from nab_provider.value import field_names
 
 INDEX = "https://pypi.org/simple/"

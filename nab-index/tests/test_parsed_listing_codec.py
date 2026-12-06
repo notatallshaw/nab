@@ -12,8 +12,7 @@ import sys
 import pytest
 
 from nab_index.cache import CachePolicy
-from nab_index.client import SdistFile, WheelFile
-from nab_index.parsed_listing import (
+from nab_index.cache._parsed_listing import (
     _TAG_SDIST,
     _TAG_WHEEL,
     CODEC,
@@ -23,6 +22,7 @@ from nab_index.parsed_listing import (
     decode,
     encode,
 )
+from nab_index.client import SdistFile, WheelFile
 from nab_provider.records import defer_hashes, defer_sidecar_hash, rehydrated_wheel
 from nab_provider.value import replace
 

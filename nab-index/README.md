@@ -23,3 +23,7 @@ The API is experimental. Pin an exact version when embedding it.
 
 The HTTP backends live under `nab_index.http`. Import the default adapter with
 `from nab_index.http.urllib3 import Urllib3AsyncTransport`.
+
+Import the disk cache from `nab_index.cache`. See the
+[cache storage reference](https://nab.readthedocs.io/en/stable/reference/cache-storage.html) for the
+on-disk format and how parsed listings are reused.

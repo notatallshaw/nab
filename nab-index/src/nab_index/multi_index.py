@@ -45,9 +45,9 @@ if TYPE_CHECKING:
     from packaging.utils import NormalizedName
     from typing_extensions import Self
 
+    from .cache.prepared_listing import PreparedListing, PreparedListingCache
     from .client import SdistFile, WheelFile
     from .lazy_wheel import RangeMetadataResult
-    from .prepared_listing import PreparedListing, PreparedListingCache
 
 __all__ = [
     "IndexClient",

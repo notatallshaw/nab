@@ -10,8 +10,8 @@ import pytest
 from packaging.version import Version
 
 from nab_index.cache import CachePolicy, OnDiskCache
-from nab_index.parsed_listing import encode
-from nab_index.prepared_listing import PreparedListingCache, corruption_reason
+from nab_index.cache._parsed_listing import encode
+from nab_index.cache.prepared_listing import PreparedListingCache, corruption_reason
 from nab_provider.store import FileFilterCounts, FileFilterKey, FileFilterResult
 from nab_provider.testing import make_wheel
 

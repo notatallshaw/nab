@@ -6,8 +6,8 @@ import re
 from functools import partial
 from typing import TYPE_CHECKING
 
-from nab_index import dependency_input_cache
 from nab_index.archive_files import read_archive_files, source_relative_path
+from nab_index.cache import dependency_inputs
 from nab_index.client import verify_sdist_hash
 from nab_index.urls import strip_userinfo
 from nab_provider.archive import ArchiveRequest
@@ -54,7 +54,7 @@ class DependencySourceReader:
         """Keep cache and network policy for one input preparation operation."""
         self.root = root
         self.cache_dir = (
-            None if cache_dir is None else cache_dir / dependency_input_cache.BUCKET
+            None if cache_dir is None else cache_dir / dependency_inputs.BUCKET
         )
         self.fetch = fetch
         self.offline = offline
@@ -104,9 +104,7 @@ class DependencySourceReader:
             nonlocal verified_archive
             relative = source_relative_path(relative)
             if self.cache_dir is not None:
-                cached = dependency_input_cache.read_text(
-                    self.cache_dir, digest, relative
-                )
+                cached = dependency_inputs.read_text(self.cache_dir, digest, relative)
                 if cached is not None:
                     return cached
             if self.offline:
@@ -121,9 +119,7 @@ class DependencySourceReader:
 
             text = read_archive_files(verified_archive, [relative])[relative]
             if self.cache_dir is not None:
-                dependency_input_cache.write_text(
-                    self.cache_dir, digest, relative, text
-                )
+                dependency_inputs.write_text(self.cache_dir, digest, relative, text)
             return text
 
         return read_archive

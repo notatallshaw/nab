@@ -30,6 +30,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 from nab_index.cache import CachePolicy, NullCache, OfflineError, OnDiskCache
+from nab_index.cache._parsed_listing import encode as encode_parsed
 from nab_index.cached_client import CachedAsyncSimpleClient, SdistArchiveHold
 from nab_index.client import (
     MalformedSimpleResponseError,
@@ -45,7 +46,6 @@ from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.lazy_wheel import RangeOutcome
 from nab_index.local_index import LocalIndexClient
 from nab_index.multi_index import IndexConfig, MultiIndexClient
-from nab_index.parsed_listing import encode as encode_parsed
 from nab_project import _fetch_requests as fetch_requests
 from nab_project.fetch import (
     _WARM_SYNC_MIN_BLOB_BYTES,

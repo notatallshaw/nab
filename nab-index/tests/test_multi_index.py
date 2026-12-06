@@ -9,13 +9,17 @@ from typing import TYPE_CHECKING
 import pytest
 from packaging.utils import canonicalize_name
 
-from nab_index.cache import CachePolicy, OfflineError, OnDiskCache
+from nab_index.cache import (
+    CachePolicy,
+    OfflineError,
+    OnDiskCache,
+)
+from nab_index.cache.prepared_listing import PreparedListing, PreparedListingCache
 from nab_index.cached_client import CachedAsyncSimpleClient
 from nab_index.client import SdistFile, WheelFile
 from nab_index.lazy_wheel import RangeMetadataResult, RangeOutcome
 from nab_index.local_index import LocalIndexClient
 from nab_index.multi_index import IndexConfig, MultiIndexClient
-from nab_index.prepared_listing import PreparedListing, PreparedListingCache
 from nab_provider.testing import make_wheel
 
 if TYPE_CHECKING:

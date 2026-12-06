@@ -22,11 +22,12 @@ from nab_provider.store import (
     FileFilterResult,
     ListingSnapshot,
 )
+from nab_provider.yanking import YankedListing
 
-from . import parsed_listing
-from ._json_decode import decode_json
-from ._version import __version__
-from .cache import CachePolicy
+from .._json_decode import decode_json
+from .._version import __version__
+from . import _parsed_listing
+from ._policy import CachePolicy, parse_body_digest
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -35,12 +36,14 @@ if TYPE_CHECKING:
 
     from nab_provider.records import DistFile
 
-    from ._json_decode import JsonValue
-    from ._listing import ListingDiagnostics
-    from .cache import OnDiskCache
+    from .._json_decode import JsonValue
+    from .._listing import ListingDiagnostics
+    from ._store import OnDiskCache
+
+__all__ = ["PreparedListing", "PreparedListingCache"]
 
 # Bump the version if a file filter changes its admission, ordering or counters.
-_FORMAT = (1, __version__, parsed_listing.FORMAT_VERSION, packaging.__version__)
+_FORMAT = (1, __version__, _parsed_listing.FORMAT_VERSION, packaging.__version__)
 
 
 class PreparedListing(NamedTuple):
@@ -52,7 +55,7 @@ class PreparedListing(NamedTuple):
 
 
 def _complete(blob: bytes, policy: CachePolicy) -> list[DistFile]:
-    listing = parsed_listing.decode_listing(blob, policy)
+    listing = _parsed_listing.decode_listing(blob, policy)
     if listing is None:
         msg = "Saved file filters reference an invalid parsed listing"
         raise ValueError(msg)
@@ -119,8 +122,8 @@ class _PageKey(NamedTuple):
 
 def _page_key(value: JsonValue) -> _PageKey:
     body, url, source, window = _list(value)
-    body_digest = parsed_listing.parse_body_digest(body)
-    source_digest = parsed_listing.parse_body_digest(source)
+    body_digest = parse_body_digest(body)
+    source_digest = parse_body_digest(source)
     if body_digest is None or source_digest is None:
         msg = "invalid source page digest"
         raise ValueError(msg)
@@ -172,7 +175,7 @@ def _unpack(saved: bytes, expected: _PageKey | None) -> _DecodedViews | None:
         return None
 
     policy = CachePolicy(0, 0, None, key.page_url, key.body_digest)
-    decoded = parsed_listing.decode_listing(pool, policy)
+    decoded = _parsed_listing.decode_listing(pool, policy)
     if decoded is None:
         msg = "invalid file pool"
         raise ValueError(msg)
@@ -239,7 +242,7 @@ def _pack(page: PreparedListing, key: _PageKey) -> bytes:
         aliases,
         views,
     )
-    pool = parsed_listing.encode(
+    pool = _parsed_listing.encode(
         records,
         key.body_digest,
         page.diagnostics.zip_sdists,
@@ -300,14 +303,18 @@ class PreparedListingCache:
                         snapshot, decoded.prefetch, decoded.diagnostics
                     )
         if page is None:
-            listing = parsed_listing.decode_listing(source, policy)
+            listing = _parsed_listing.decode_listing(source, policy)
             if listing is None or not listing.files:
                 return None
 
             files = listing.files
             snapshot = ListingSnapshot(
                 lambda: files,
-                withdrawn_versions=frozenset(getattr(files, "withdrawn_versions", ())),
+                withdrawn_versions=(
+                    frozenset(files.withdrawn_versions)
+                    if isinstance(files, YankedListing)
+                    else frozenset()
+                ),
             )
             page = PreparedListing(
                 snapshot, self._prefetch(files, self._wanted), listing.diagnostics

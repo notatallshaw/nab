@@ -3,6 +3,9 @@
 Supported imports:
 
     nab_index.archive_files  read_archive_files, source_relative_path
+    nab_index.cache  CacheBackend, CachePolicy, NullCache, OnDiskCache
+    nab_index.cache.dependency_inputs  read_text, write_text
+    nab_index.cache.prepared_listing  PreparedListing, PreparedListingCache
     nab_index.http.httpx  HttpxAsyncTransport
     nab_index.http.httpx2  Httpx2AsyncTransport
     nab_index.http.transport  AsyncHttpTransport, HttpResponse, IDENTITY_HEADERS,

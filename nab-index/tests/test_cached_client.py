@@ -21,7 +21,6 @@ import pytest
 from packaging.utils import canonicalize_name
 from urllib3 import HTTPHeaderDict
 
-import nab_index.cache as cache_mod
 import nab_index.cached_client as cached_client_mod
 from nab_index._pep503 import json_listing
 from nab_index.cache import (
@@ -31,6 +30,9 @@ from nab_index.cache import (
     OfflineError,
     OnDiskCache,
 )
+from nab_index.cache import _store as cache_mod
+from nab_index.cache._parsed_listing import encode as encode_parsed
+from nab_index.cache.prepared_listing import PreparedListing, PreparedListingCache
 from nab_index.cached_client import (
     CachedAsyncSimpleClient,
     ParsedCacheStats,
@@ -57,8 +59,6 @@ from nab_index.lazy_wheel import (
     RangeMetadataResult,
     RangeOutcome,
 )
-from nab_index.parsed_listing import encode as encode_parsed
-from nab_index.prepared_listing import PreparedListing, PreparedListingCache
 from nab_provider.errors import HttpError
 from nab_provider.metadata import parse_metadata
 from nab_provider.serialization import SimpleSerialization
@@ -3906,7 +3906,7 @@ class TestGetSdistFiles:
         )
         transport = _FakeTransport([_FakeResponse(body), _FakeResponse(body)])
 
-        real_atomic_write = cache_mod._atomic_write_record
+        real_atomic_write = cache_mod.write_record
         fail = {"active": True}
 
         def flaky_atomic_write(path: Path, data: bytes) -> bytes:
@@ -3915,7 +3915,7 @@ class TestGetSdistFiles:
                 raise OSError(msg)
             return real_atomic_write(path, data)
 
-        monkeypatch.setattr(cache_mod, "_atomic_write_record", flaky_atomic_write)
+        monkeypatch.setattr(cache_mod, "write_record", flaky_atomic_write)
 
         async def fetch() -> tuple[str | None, str | None]:
             client = CachedAsyncSimpleClient(transport, cache)
@@ -5515,8 +5515,8 @@ class TestPolicyWriteScheduling:
     ) -> None:
         cache = _make_cache(tmp_path)
         client = _revalidation_client(cache, requests=5)
-        probe = _PolicyWriteProbe(cache_mod._atomic_write_record)
-        monkeypatch.setattr(cache_mod, "_atomic_write_record", probe)
+        probe = _PolicyWriteProbe(cache_mod.write_record)
+        monkeypatch.setattr(cache_mod, "write_record", probe)
         caller = threading.get_ident()
 
         async def go() -> None:
@@ -5539,8 +5539,8 @@ class TestPolicyWriteScheduling:
     ) -> None:
         cache = _ThreadBoundCache(tmp_path, "https://pypi.org/simple/")
         client = _revalidation_client(cache)
-        probe = _PolicyWriteProbe(cache_mod._atomic_write_record)
-        monkeypatch.setattr(cache_mod, "_atomic_write_record", probe)
+        probe = _PolicyWriteProbe(cache_mod.write_record)
+        monkeypatch.setattr(cache_mod, "write_record", probe)
 
         async def go() -> None:
             try:
@@ -5557,8 +5557,8 @@ class TestPolicyWriteScheduling:
         cache = _make_cache(tmp_path)
         client = _revalidation_client(cache)
         before = cache.get_simple_policy("pkg")
-        probe = _PolicyWriteProbe(cache_mod._atomic_write_record, blocked=True)
-        monkeypatch.setattr(cache_mod, "_atomic_write_record", probe)
+        probe = _PolicyWriteProbe(cache_mod.write_record, blocked=True)
+        monkeypatch.setattr(cache_mod, "write_record", probe)
 
         async def go() -> None:
             read = asyncio.create_task(client.get_files("pkg"))
@@ -5597,7 +5597,7 @@ class TestPolicyWriteScheduling:
         def fail(_path: Path, _data: bytes) -> bytes:
             raise RuntimeError("policy write failed")
 
-        monkeypatch.setattr(cache_mod, "_atomic_write_record", fail)
+        monkeypatch.setattr(cache_mod, "write_record", fail)
 
         async def go() -> None:
             try:

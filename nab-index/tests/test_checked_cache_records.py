@@ -12,12 +12,8 @@ import pytest
 import respx
 
 from nab_index.atomic import atomic_write, atomic_write_chunks, atomic_write_text
-from nab_index.cache import (
-    BuildWheelCache,
-    CachePolicy,
-    OnDiskCache,
-    _encode_sdist_record,
-)
+from nab_index.cache import BuildWheelCache, CachePolicy, OnDiskCache
+from nab_index.cache._sdist import encode_sdist_record
 from nab_index.cached_client import CachedAsyncSimpleClient
 from nab_index.http.httpx import HttpxAsyncTransport
 
@@ -123,7 +119,7 @@ def test_revalidation_retains_the_body_binding(tmp_path: Path) -> None:
 
 def test_legacy_sdist_is_carried_forward_without_changing_it(tmp_path: Path) -> None:
     legacy = tmp_path / "sdist-v2/pypi/demo/1.record"
-    original = _encode_sdist_record(TEXT, None)
+    original = encode_sdist_record(TEXT, None)
     _write_legacy(legacy, original)
     cache = OnDiskCache(tmp_path, INDEX)
 

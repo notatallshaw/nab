@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 import pytest
 
-from nab_index import cache as cache_module
 from nab_index.cache import CachePolicy, OnDiskCache
+from nab_index.cache import _records as cache_module
 
 if TYPE_CHECKING:
     from collections.abc import Iterable

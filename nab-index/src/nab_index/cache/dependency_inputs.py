@@ -7,8 +7,8 @@ import json
 import re
 from pathlib import Path
 
-from ._json_decode import decode_json
-from .atomic import atomic_write_text
+from .._json_decode import decode_json
+from ..atomic import atomic_write_text
 
 __all__ = ["BUCKET", "read_text", "verify_record", "write_text"]
 

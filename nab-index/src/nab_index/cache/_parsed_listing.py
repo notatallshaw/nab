@@ -20,7 +20,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "json",
     "nab_index._json_decode",
-    "nab_provider.digest",
+    "nab_index.cache._policy",
     "nab_provider.records",
     "sys",
 )
@@ -29,7 +29,6 @@ import json
 import sys
 from typing import TYPE_CHECKING, NamedTuple
 
-from nab_provider.digest import is_hex_digest
 from nab_provider.records import (
     SdistFile,
     WheelFile,
@@ -37,14 +36,15 @@ from nab_provider.records import (
     rehydrated_wheel,
 )
 
-from ._json_decode import decode_json
-from ._listing import ListingDiagnostics, ListingResult
+from .._json_decode import decode_json
+from .._listing import ListingDiagnostics, ListingResult
+from ._policy import parse_body_digest
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from ._json_decode import JsonValue
-    from .cache import CachePolicy
+    from .._json_decode import JsonValue
+    from ._policy import CachePolicy
 
 __all__ = [
     "ParsedListing",
@@ -52,7 +52,6 @@ __all__ = [
     "decode",
     "decode_listing",
     "encode",
-    "parse_body_digest",
 ]
 
 # Record version, redundant with the bucket suffix but guards against a stale
@@ -262,20 +261,6 @@ def _current_header(value: JsonValue) -> list[JsonValue] | None:
     if page_url is not None and not isinstance(page_url, str):
         raise _InvalidRecordError
     return value
-
-
-_SHA256_HEX_LEN = 64
-
-
-def parse_body_digest(value: JsonValue) -> str | None:
-    """Return a stored Simple API response's SHA-256 digest when it is valid."""
-    if (
-        isinstance(value, str)
-        and len(value) == _SHA256_HEX_LEN
-        and is_hex_digest(value)
-    ):
-        return value
-    return None
 
 
 def _decode_zip_sdists(value: JsonValue) -> frozenset[str]:

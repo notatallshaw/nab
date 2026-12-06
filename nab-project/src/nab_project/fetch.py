@@ -14,12 +14,12 @@ from __future__ import annotations
 __lazy_modules__ = (
     "asyncio",
     "nab_index.cache",
+    "nab_index.cache.prepared_listing",
     "nab_index.cached_client",
     "nab_index.http.transport",
     "nab_index.lazy_wheel",
     "nab_index.local_index",
     "nab_index.multi_index",
-    "nab_index.prepared_listing",
     "nab_project._build.remote",
     "nab_project._sources",
     "nab_project.toml_io",
@@ -55,6 +55,7 @@ from nab_index.cache import (
     OnDiskCache,
     invalidate_cache_reads,
 )
+from nab_index.cache.prepared_listing import PreparedListing, PreparedListingCache
 from nab_index.cached_client import (
     CachedAsyncSimpleClient,
     ParsedCacheStats,
@@ -70,7 +71,6 @@ from nab_index.http.transport import (
 from nab_index.lazy_wheel import RangeCapabilityMemo
 from nab_index.local_index import LocalIndexClient, is_file_url, parse_file_url
 from nab_index.multi_index import MultiIndexClient
-from nab_index.prepared_listing import PreparedListing, PreparedListingCache
 from nab_provider.errors import IndexAccessError
 from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.metadata import static_project_from_table

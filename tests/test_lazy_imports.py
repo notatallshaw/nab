@@ -74,6 +74,34 @@ if sys.version_info >= (3, 15):
     )
 
 
+@pytest.mark.skipif(sys.implementation.name != "cpython", reason="uses -X importtime")
+def test_cache_verify_does_not_load_file_selection(tmp_path: Path) -> None:
+    result = subprocess.run(  # noqa: S603 - Run the cache command in a fresh interpreter.
+        [
+            sys.executable,
+            "-X",
+            "importtime",
+            "-m",
+            "nab",
+            "cache",
+            "verify",
+            "--cache-dir",
+            str(tmp_path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    modules = {
+        line.rpartition("|")[2].strip()
+        for line in result.stderr.splitlines()
+        if line.startswith("import time:")
+    }
+    assert "nab_index.cache._store" in modules
+    assert "nab_provider.store" not in modules
+
+
 @pytest.mark.parametrize("backend", ["httpx", "httpx2"])
 def test_process_entry_reports_an_absent_optional_backend(
     hermetic_roots: Path, backend: str

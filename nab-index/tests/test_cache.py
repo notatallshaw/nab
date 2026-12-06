@@ -10,28 +10,28 @@ import stat
 import subprocess
 import time
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
 from nab_index.atomic import atomic_write_text
 from nab_index.cache import (
     ARCHIVE_BUCKET,
-    CACHE_VERSION_METADATA,
-    CACHE_VERSION_SDIST,
-    CACHE_VERSION_SIMPLE,
-    CACHE_VERSION_SIMPLE_NEG,
-    CACHE_VERSION_SIMPLE_PARSED,
     VCS_BUCKET,
     CachePolicy,
     NullCache,
     OfflineError,
     OnDiskCache,
+)
+from nab_index.cache._policy import encode_policy
+from nab_index.cache._records import read_record, write_record
+from nab_index.cache._store import (
+    CACHE_VERSION_METADATA,
+    CACHE_VERSION_SDIST,
+    CACHE_VERSION_SIMPLE,
+    CACHE_VERSION_SIMPLE_NEG,
+    CACHE_VERSION_SIMPLE_PARSED,
     _add_owner_mode,
-    _atomic_write_record,
-    _encode_policy,
     _index_dirname,
-    _read_cache_record,
     _require_single_segment,
 )
 from nab_index.vcs import prepare_clone
@@ -88,9 +88,12 @@ class TestCachePolicy:
         assert policy.is_fresh(now=2000) is False
 
     def test_is_fresh_uses_real_clock_when_now_omitted(self) -> None:
-        with patch("nab_index.cache.time.time", return_value=1500.0):
-            policy = CachePolicy(fetched_at=1000, max_age=600, etag=None)
-            assert policy.is_fresh() is True
+        now = int(time.time())
+        fresh = CachePolicy(fetched_at=now - 60, max_age=3600, etag=None)
+        expired = CachePolicy(fetched_at=now - 3600, max_age=60, etag=None)
+
+        assert fresh.is_fresh() is True
+        assert expired.is_fresh() is False
 
 
 class TestIndexDirname:
@@ -121,18 +124,18 @@ class TestOfflineError:
 class TestCacheRecordWrite:
     def test_creates_parent_dirs(self, tmp_path: Path) -> None:
         target = tmp_path / "a" / "b" / "c.txt"
-        _atomic_write_record(target, b"hello")
-        assert _read_cache_record(target) == b"hello"
+        write_record(target, b"hello")
+        assert read_record(target) == b"hello"
 
     def test_overwrites_existing(self, tmp_path: Path) -> None:
         target = tmp_path / "x.txt"
         target.write_bytes(b"old")
-        _atomic_write_record(target, b"new")
-        assert _read_cache_record(target) == b"new"
+        write_record(target, b"new")
+        assert read_record(target) == b"new"
 
     def test_no_temp_left_after_success(self, tmp_path: Path) -> None:
         target = tmp_path / "x.txt"
-        _atomic_write_record(target, b"data")
+        write_record(target, b"data")
         leftovers = [p for p in tmp_path.iterdir() if p.name != "x.txt"]
         assert leftovers == []
 
@@ -147,7 +150,7 @@ class TestCacheRecordWrite:
 
         monkeypatch.setattr("nab_index.atomic.os.replace", fail_replace)
         with pytest.raises(OSError, match="boom"):
-            _atomic_write_record(target, b"data")
+            write_record(target, b"data")
         assert not target.exists()
         assert list(tmp_path.iterdir()) == []
 
@@ -166,7 +169,7 @@ class TestCacheRecordWrite:
 
         monkeypatch.setattr("nab_index.atomic.os.unlink", fail_unlink)
         with pytest.raises(RuntimeError, match="rep"):
-            _atomic_write_record(target, b"data")
+            write_record(target, b"data")
 
     def test_new_file_gets_the_mode_open_would_have_given_it(
         self, tmp_path: Path
@@ -174,7 +177,7 @@ class TestCacheRecordWrite:
         reference = tmp_path / "reference.txt"
         reference.write_bytes(b"x")
         target = tmp_path / "x.txt"
-        _atomic_write_record(target, b"data")
+        write_record(target, b"data")
         assert target.stat().st_mode == reference.stat().st_mode
 
     def test_mode_of_the_replaced_file_is_kept(self, tmp_path: Path) -> None:
@@ -182,7 +185,7 @@ class TestCacheRecordWrite:
         target.write_bytes(b"old")
         target.chmod(0o640)
         mode = target.stat().st_mode
-        _atomic_write_record(target, b"new")
+        write_record(target, b"new")
         assert target.stat().st_mode == mode
 
     def test_content_is_synced_before_the_rename(
@@ -280,40 +283,38 @@ class TestOnDiskCache:
         cache = self._make(tmp_path)
         body_path, _ = cache._simple_paths("foo")
         body_path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_record(body_path, b"{}")
+        write_record(body_path, b"{}")
         assert cache.get_simple("foo") is None
 
     def test_simple_miss_when_only_policy(self, tmp_path: Path) -> None:
         cache = self._make(tmp_path)
         _, policy_path = cache._simple_paths("foo")
         policy_path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_record(policy_path, b'{"fetched_at":1,"max_age":1,"etag":null}')
+        write_record(policy_path, b'{"fetched_at":1,"max_age":1,"etag":null}')
         assert cache.get_simple("foo") is None
 
     def test_simple_miss_on_corrupt_policy_json(self, tmp_path: Path) -> None:
         cache = self._make(tmp_path)
         body_path, policy_path = cache._simple_paths("foo")
         body_path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_record(body_path, b"{}")
-        _atomic_write_record(policy_path, b"not-json")
+        write_record(body_path, b"{}")
+        write_record(policy_path, b"not-json")
         assert cache.get_simple("foo") is None
 
     def test_simple_miss_on_policy_missing_keys(self, tmp_path: Path) -> None:
         cache = self._make(tmp_path)
         body_path, policy_path = cache._simple_paths("foo")
         body_path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_record(body_path, b"{}")
-        _atomic_write_record(policy_path, b'{"fetched_at":1}')
+        write_record(body_path, b"{}")
+        write_record(policy_path, b'{"fetched_at":1}')
         assert cache.get_simple("foo") is None
 
     def test_simple_miss_on_policy_wrong_types(self, tmp_path: Path) -> None:
         cache = self._make(tmp_path)
         body_path, policy_path = cache._simple_paths("foo")
         body_path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_record(body_path, b"{}")
-        _atomic_write_record(
-            policy_path, b'{"fetched_at":"x","max_age":"y","etag":null}'
-        )
+        write_record(body_path, b"{}")
+        write_record(policy_path, b'{"fetched_at":"x","max_age":"y","etag":null}')
         assert cache.get_simple("foo") is None
 
     def test_refresh_policy_keeps_body(self, tmp_path: Path) -> None:
@@ -411,7 +412,7 @@ class TestOnDiskCache:
         cache = self._make(tmp_path)
         path = cache._sdist_path("foo", "1.0")
         path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_record(path, raw)
+        write_record(path, raw)
         assert cache.get_sdist_files("foo", "1.0") is None
 
     def test_sdist_record_without_magic_is_a_miss(self, tmp_path: Path) -> None:
@@ -419,7 +420,7 @@ class TestOnDiskCache:
         cache = self._make(tmp_path)
         path = cache._sdist_path("foo", "1.0")
         path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_record(path, b"otherfmt1 5 -1\nhello")
+        write_record(path, b"otherfmt1 5 -1\nhello")
         assert cache.get_sdist_files("foo", "1.0") is None
 
     def test_sdist_json_record_not_json_is_a_miss(self, tmp_path: Path) -> None:
@@ -503,7 +504,7 @@ class TestOnDiskCache:
         cache = self._make(tmp_path)
         path = cache._neg_path("foo")
         path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_record(path, b"not-json")
+        write_record(path, b"not-json")
         assert cache.get_negative("foo") is None
 
     def test_put_negative_rejects_multi_segment_package(self, tmp_path: Path) -> None:
@@ -553,7 +554,7 @@ class TestUnwritableRoot:
         def denied(_path: Path, _data: bytes) -> bytes:
             raise PermissionError(13, "Permission denied")
 
-        monkeypatch.setattr("nab_index.cache._atomic_write_record", denied)
+        monkeypatch.setattr("nab_index.cache._store.write_record", denied)
         cache = OnDiskCache(tmp_path, "https://pypi.org/simple/")
         cache.put_metadata("foo", METADATA_URLS[0], "Name: foo\n")
         assert cache.get_metadata("foo", METADATA_URLS[0]) is None
@@ -597,9 +598,9 @@ class TestUnwritableRoot:
         def fail_body(path: Path, data: bytes) -> bytes:
             if path.suffix == ".json":
                 raise OSError(28, "No space left on device")
-            return _atomic_write_record(path, data)
+            return write_record(path, data)
 
-        monkeypatch.setattr("nab_index.cache._atomic_write_record", fail_body)
+        monkeypatch.setattr("nab_index.cache._store.write_record", fail_body)
         cache.put_simple(
             "foo",
             b"NEW-LISTING",
@@ -622,9 +623,9 @@ class TestUnwritableRoot:
         def fail_policy(path: Path, data: bytes) -> bytes:
             if path.suffix == ".policy":
                 raise OSError(28, "No space left on device")
-            return _atomic_write_record(path, data)
+            return write_record(path, data)
 
-        monkeypatch.setattr("nab_index.cache._atomic_write_record", fail_policy)
+        monkeypatch.setattr("nab_index.cache._store.write_record", fail_policy)
         digest = cache.put_simple(
             "foo",
             b"LISTING",
@@ -684,8 +685,8 @@ class TestCorruptEntryLogging:
         cache = self._make(tmp_path)
         body_path, policy_path = cache._simple_paths("foo")
         body_path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_record(body_path, b"{}")
-        _atomic_write_record(policy_path, b"not-json")
+        write_record(body_path, b"{}")
+        write_record(policy_path, b"not-json")
         with caplog.at_level(logging.WARNING, logger="nab_index.cache"):
             assert cache.get_simple("foo") is None
         warnings = _warnings(caplog)
@@ -698,7 +699,7 @@ class TestCorruptEntryLogging:
         cache = self._make(tmp_path)
         path = cache._neg_path("foo")
         path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_record(path, b"not-json")
+        write_record(path, b"not-json")
         with caplog.at_level(logging.WARNING, logger="nab_index.cache"):
             assert cache.get_negative("foo") is None
         warnings = _warnings(caplog)
@@ -711,7 +712,7 @@ class TestCorruptEntryLogging:
         cache = self._make(tmp_path)
         path = cache._sdist_path("foo", "1.0")
         path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_record(path, b"not a record")
+        write_record(path, b"not a record")
         with caplog.at_level(logging.WARNING, logger="nab_index.cache"):
             assert cache.get_sdist_files("foo", "1.0") is None
         warnings = _warnings(caplog)
@@ -740,8 +741,8 @@ class TestCorruptEntryLogging:
         cache = self._make(tmp_path)
         body_path, policy_path = cache._simple_paths("foo")
         body_path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_record(body_path, b"{}")
-        _atomic_write_record(policy_path, over_nested_json)
+        write_record(body_path, b"{}")
+        write_record(policy_path, over_nested_json)
         with caplog.at_level(logging.WARNING, logger="nab_index.cache"):
             assert cache.get_simple("foo") is None
         warnings = _warnings(caplog)
@@ -770,7 +771,7 @@ class TestCorruptEntryLogging:
         cache = self._make(tmp_path)
         path = cache._sdist_path("foo", "1.0")
         path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_record(path, b"nabsdist1 1 -1\n\xff")
+        write_record(path, b"nabsdist1 1 -1\n\xff")
         with caplog.at_level(logging.WARNING, logger="nab_index.cache"):
             assert cache.get_sdist_files("foo", "1.0") is None
         warnings = _warnings(caplog)
@@ -783,7 +784,7 @@ class TestCorruptEntryLogging:
         cache = self._make(tmp_path)
         path = cache._metadata_path("foo", METADATA_URLS[0])
         path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_record(path, b"\xff\xfe not utf-8")
+        write_record(path, b"\xff\xfe not utf-8")
         with caplog.at_level(logging.WARNING, logger="nab_index.cache"):
             assert cache.get_metadata("foo", METADATA_URLS[0]) is None
         warnings = _warnings(caplog)
@@ -828,7 +829,7 @@ class TestEncodePolicy:
         policy = CachePolicy(
             fetched_at=10, max_age=20, etag="x", page_url="https://e.test/simple/foo/"
         )
-        decoded = json.loads(_encode_policy(policy))
+        decoded = json.loads(encode_policy(policy))
         assert decoded == {
             "fetched_at": 10,
             "max_age": 20,
@@ -838,7 +839,7 @@ class TestEncodePolicy:
 
     def test_round_trip_without_etag(self) -> None:
         policy = CachePolicy(fetched_at=10, max_age=20, etag=None)
-        decoded = json.loads(_encode_policy(policy))
+        decoded = json.loads(encode_policy(policy))
         assert decoded == {
             "fetched_at": 10,
             "max_age": 20,
@@ -850,7 +851,7 @@ class TestEncodePolicy:
         cache = OnDiskCache(tmp_path, "https://pypi.org/simple")
         cache.put_simple("foo", b"{}", _FRESH)
         path = tmp_path / SIMPLE_BUCKET / "pypi" / "foo.policy"
-        _atomic_write_record(
+        write_record(
             path,
             json.dumps(
                 {
@@ -874,7 +875,7 @@ class TestEncodePolicy:
         cache = OnDiskCache(tmp_path, "https://pypi.org/simple")
         cache.put_simple("foo", b"{}", _FRESH)
         path = tmp_path / SIMPLE_BUCKET / "pypi" / "foo.policy"
-        _atomic_write_record(
+        write_record(
             path,
             json.dumps(
                 {
@@ -894,14 +895,14 @@ class TestEncodePolicy:
 
     def test_non_ascii_etag_is_not_stored(self) -> None:
         policy = CachePolicy(fetched_at=10, max_age=20, etag='"é"')
-        assert json.loads(_encode_policy(policy))["etag"] is None
+        assert json.loads(encode_policy(policy))["etag"] is None
 
     @pytest.mark.parametrize("etag", ['"é"', '"abc\r\n def"', 123, []])
     def test_unusable_etag_is_dropped(self, tmp_path: Path, etag: object) -> None:
         cache = OnDiskCache(tmp_path, "https://pypi.org/simple")
         cache.put_simple("foo", b"{}", _FRESH)
         path = tmp_path / SIMPLE_BUCKET / "pypi" / "foo.policy"
-        _atomic_write_record(
+        write_record(
             path,
             json.dumps(
                 {
@@ -927,7 +928,7 @@ class TestReadCacheEntry:
         cache = self._cache(tmp_path)
         path = tmp_path / SIMPLE_BUCKET / "pypi" / "foo.policy"
         path.parent.mkdir(parents=True)
-        _atomic_write_record(path, b"not json")
+        write_record(path, b"not json")
         assert cache.read_cache_entry(path) is not None
 
     @pytest.mark.parametrize(
@@ -944,7 +945,7 @@ class TestReadCacheEntry:
         cache = self._cache(tmp_path)
         path = tmp_path / SIMPLE_BUCKET / "pypi" / "foo.policy"
         path.parent.mkdir(parents=True)
-        _atomic_write_record(path, raw)
+        write_record(path, raw)
         assert cache.read_cache_entry(path) == "policy not decodable"
 
     def test_valid_policy(self, tmp_path: Path) -> None:
@@ -957,14 +958,14 @@ class TestReadCacheEntry:
         cache = self._cache(tmp_path)
         path = tmp_path / NEG_BUCKET / "pypi" / "bar.neg"
         path.parent.mkdir(parents=True)
-        _atomic_write_record(path, b"nope")
+        write_record(path, b"nope")
         assert cache.read_cache_entry(path) is not None
 
     def test_non_utf8_metadata(self, tmp_path: Path) -> None:
         cache = self._cache(tmp_path)
         path = tmp_path / METADATA_BUCKET / "pypi" / "foo" / "abc.metadata"
         path.parent.mkdir(parents=True)
-        _atomic_write_record(path, b"\xff\xfe")
+        write_record(path, b"\xff\xfe")
         assert cache.read_cache_entry(path) == "not valid UTF-8"
 
     def test_valid_metadata(self, tmp_path: Path) -> None:
@@ -977,7 +978,7 @@ class TestReadCacheEntry:
         cache = self._cache(tmp_path)
         path = tmp_path / SIMPLE_BUCKET / "pypi" / "foo.json"
         path.parent.mkdir(parents=True)
-        _atomic_write_record(path, b"{not json")
+        write_record(path, b"{not json")
         assert cache.read_cache_entry(path) == "not valid JSON"
 
     def test_over_nested_simple_json(
@@ -988,7 +989,7 @@ class TestReadCacheEntry:
         cache = self._cache(tmp_path)
         path = tmp_path / SIMPLE_BUCKET / "pypi" / "foo.json"
         path.parent.mkdir(parents=True)
-        _atomic_write_record(path, over_nested_json)
+        write_record(path, over_nested_json)
         assert cache.read_cache_entry(path) == "nested too deeply to decode"
 
     def test_over_nested_policy(
@@ -999,7 +1000,7 @@ class TestReadCacheEntry:
         cache = self._cache(tmp_path)
         path = tmp_path / SIMPLE_BUCKET / "pypi" / "foo.policy"
         path.parent.mkdir(parents=True)
-        _atomic_write_record(path, over_nested_json)
+        write_record(path, over_nested_json)
         assert cache.read_cache_entry(path) == "policy not decodable"
 
     def test_over_nested_parsed_blob(
@@ -1010,7 +1011,7 @@ class TestReadCacheEntry:
         cache = self._cache(tmp_path)
         path = tmp_path / PARSED_BUCKET / "pypi" / "foo.parsed"
         path.parent.mkdir(parents=True)
-        _atomic_write_record(path, over_nested_json)
+        write_record(path, over_nested_json)
         assert cache.read_cache_entry(path) == "nested too deeply to decode"
 
     def test_valid_simple_json_is_clean(self, tmp_path: Path) -> None:
@@ -1036,7 +1037,7 @@ class TestReadCacheEntry:
         cache = self._cache(tmp_path)
         path = tmp_path / SDIST_BUCKET / "pypi" / "foo" / "1.0.record"
         path.parent.mkdir(parents=True)
-        _atomic_write_record(path, b"nabsdist1 4 -1\nab")
+        write_record(path, b"nabsdist1 4 -1\nab")
         assert cache.read_cache_entry(path) == "sdist record not decodable"
 
     def test_unknown_suffix_is_clean(self, tmp_path: Path) -> None:

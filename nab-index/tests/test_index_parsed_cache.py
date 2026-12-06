@@ -26,25 +26,22 @@ from pathlib import Path
 import pytest
 import urllib3
 
-import nab_index.cache as cache_module
 from nab_index._listing import ListingResult
 from nab_index.cache import (
-    CACHE_VERSION_SIMPLE,
-    CACHE_VERSION_SIMPLE_PARSED,
     CachePolicy,
     NullCache,
     OfflineError,
     OnDiskCache,
-    _atomic_write_record,
-    _decode_policy,
-    _encode_policy,
-    _read_cache_record,
     is_recognized_bucket,
 )
+from nab_index.cache import _store as cache_module
+from nab_index.cache._parsed_listing import corruption_reason, decode, encode
+from nab_index.cache._policy import decode_policy, encode_policy
+from nab_index.cache._records import read_record, write_record
+from nab_index.cache._store import CACHE_VERSION_SIMPLE, CACHE_VERSION_SIMPLE_PARSED
 from nab_index.cached_client import CachedAsyncSimpleClient, ParsedCacheStats
 from nab_index.client import SdistFile, WheelFile, _parse_files
 from nab_index.http.urllib3 import _Urllib3Response
-from nab_index.parsed_listing import corruption_reason, decode, encode
 from nab_provider.errors import IndexAccessError
 
 # Derived so a bucket-version bump does not need every path updated.
@@ -241,7 +238,7 @@ def _decoded(blob: bytes | None, policy: CachePolicy) -> list[WheelFile | SdistF
     return parsed.files
 
 
-# A sha256 hex, the only body_digest shape _decode_policy keeps.
+# A sha256 hex, the only body_digest shape decode_policy keeps.
 _BODY_DIGEST = hashlib.sha256(b"body").hexdigest()
 
 # Sha256 length but not hex, the case only is_hex_digest rejects.
@@ -256,19 +253,19 @@ class TestBodyDigestPolicy:
         policy = CachePolicy(
             fetched_at=10, max_age=20, etag="x", body_digest=_BODY_DIGEST
         )
-        assert _decode_policy(_encode_policy(policy)) == policy
+        assert decode_policy(encode_policy(policy)) == policy
 
     def test_encode_omits_absent_body_digest(self) -> None:
         policy = CachePolicy(fetched_at=10, max_age=20, etag="x")
-        assert "body_digest" not in json.loads(_encode_policy(policy))
+        assert "body_digest" not in json.loads(encode_policy(policy))
 
     def test_encode_includes_present_body_digest(self) -> None:
         policy = CachePolicy(fetched_at=10, max_age=20, etag=None, body_digest="ff00")
-        assert json.loads(_encode_policy(policy))["body_digest"] == "ff00"
+        assert json.loads(encode_policy(policy))["body_digest"] == "ff00"
 
     def test_decode_absent_body_digest_is_none(self) -> None:
         raw = json.dumps({"fetched_at": 1, "max_age": 2, "etag": None}).encode("utf-8")
-        decoded = _decode_policy(raw)
+        decoded = decode_policy(raw)
         assert decoded is not None
         assert decoded.body_digest is None
 
@@ -286,7 +283,7 @@ class TestBodyDigestPolicy:
     )
     def test_decode_drops_non_sha256_hex_body_digest(self, cell: str) -> None:
         raw = f'{{"fetched_at": 1, "max_age": 2, "body_digest": {cell}}}'.encode()
-        decoded = _decode_policy(raw)
+        decoded = decode_policy(raw)
         assert decoded is not None
         assert decoded.body_digest is None
 
@@ -294,7 +291,7 @@ class TestBodyDigestPolicy:
         raw = json.dumps(
             {"fetched_at": 1, "max_age": 2, "body_digest": _BODY_DIGEST}
         ).encode("utf-8")
-        decoded = _decode_policy(raw)
+        decoded = decode_policy(raw)
         assert decoded is not None
         assert decoded.body_digest == _BODY_DIGEST
 
@@ -371,7 +368,7 @@ class TestGetSimplePolicy:
         cache = _cache(tmp_path)
         path = tmp_path / _SIMPLE_BUCKET / "pypi" / "foo.policy"
         path.parent.mkdir(parents=True)
-        _atomic_write_record(path, b"not json")
+        write_record(path, b"not json")
         with caplog.at_level(logging.WARNING):
             assert cache.get_simple_policy("foo") is None
         assert "Corrupt cache policy" in caplog.text
@@ -750,11 +747,11 @@ def _tamper_rows(blob: bytes, value: object) -> bytes:
 def _tamper_policy_digest(root: Path, value: object) -> None:
     """Rewrite the stored policy's ``body_digest`` cell to ``value`` on disk."""
     path = root.joinpath(*_POLICY_PATH_PARTS)
-    raw = _read_cache_record(path)
+    raw = read_record(path)
     assert raw is not None
     doc = json.loads(raw)
     doc["body_digest"] = value
-    _atomic_write_record(path, json.dumps(doc).encode("utf-8"))
+    write_record(path, json.dumps(doc).encode("utf-8"))
 
 
 class TestReadPathParsedHit:
@@ -1538,13 +1535,13 @@ def _read_listing_and_close(
 def _listing_record_writes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Count actual record publications without replacing their behavior."""
     writes: list[str] = []
-    original = cache_module._atomic_write_record
+    original = cache_module.write_record
 
     def write(path: Path, data: bytes) -> bytes:
         writes.append(path.suffix)
         return original(path, data)
 
-    monkeypatch.setattr(cache_module, "_atomic_write_record", write)
+    monkeypatch.setattr(cache_module, "write_record", write)
     return writes
 
 
@@ -1612,9 +1609,9 @@ def test_identical_200_repairs_invalid_cache(
             "pkg", encode(expected, digest, page_url="https://old.invalid/pkg/")
         )
     else:
-        _atomic_write_record(
+        write_record(
             policy_path,
-            _encode_policy(
+            encode_policy(
                 CachePolicy(fetched_at=0, max_age=0, etag="old", page_url=_PAGE_URL)
             ),
         )
