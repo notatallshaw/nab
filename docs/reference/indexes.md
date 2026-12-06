@@ -6,6 +6,9 @@ supplies its releases. To choose an index for a specific package, see
 
 When `[[tool.nab.indexes]]` is omitted entirely, nab defaults to a single PyPI entry.
 
+For HTTP Basic authentication, nab accepts a username and password in the index URL. Listing errors
+show the endpoint with the username and password removed.
+
 <a name="index-serialization"></a>
 
 ## Serialization

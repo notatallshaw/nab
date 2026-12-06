@@ -10,6 +10,7 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "asyncio",
+    "base64",
     "nab_index.retry",
     "nab_index.retry_limits",
     "nab_index.transport",
@@ -25,8 +26,9 @@ import http.client
 import ssl
 import threading
 import time
+from base64 import b64encode
 from typing import TYPE_CHECKING, Any, Final, cast
-from urllib.parse import urljoin
+from urllib.parse import unquote, urljoin, urlsplit
 
 import truststore
 import urllib3
@@ -151,6 +153,20 @@ class _HTTPSConnectionPool(urllib3.HTTPSConnectionPool):
     ConnectionCls: type[Any] = _HTTPSConnection
 
 
+def _authorization_headers(url: str, headers: dict[str, str]) -> dict[str, str]:
+    """Supply URL credentials when there is no explicit Authorization header."""
+    if "@" not in url or any(name.lower() == "authorization" for name in headers):
+        return headers
+
+    parts = urlsplit(url)
+    if not parts.username and not parts.password:
+        return headers
+
+    credentials = f"{unquote(parts.username or '')}:{unquote(parts.password or '')}"
+    token = b64encode(credentials.encode()).decode("ascii")
+    return {**headers, "Authorization": f"Basic {token}"}
+
+
 def _final_url(response: urllib3.BaseHTTPResponse, requested_url: str) -> str:
     """Return the absolute URL ``response`` was retrieved from.
 
@@ -262,6 +278,8 @@ class Urllib3AsyncTransport:
         statuses, not a body that decodes short, so that case is retried here
         on the same schedule.
         """
+        # PoolManager strips the request's authorization on cross-origin redirects.
+        headers = _authorization_headers(url, headers)
         pool = self._pool()
         decode = accepts_gzip(headers)
         failures = 0
@@ -320,7 +338,7 @@ class Urllib3AsyncTransport:
         with self._pool().request(
             "GET",
             url,
-            headers=headers,
+            headers=_authorization_headers(url, headers),
             timeout=self._timeout,
             retries=GET_RETRY,
             preload_content=False,

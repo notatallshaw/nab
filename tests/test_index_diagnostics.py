@@ -62,12 +62,14 @@ def index_port() -> Iterator[int]:
         ("malformed", "malformed Simple-API response"),
     ],
 )
+@pytest.mark.parametrize("backend", ["httpx", "urllib3"])
 def test_index_error_hides_credentials_but_shows_the_endpoint(
     hermetic_roots: Path,
     index_port: int,
     capsys: pytest.CaptureFixture[str],
     case: str,
     reason: str,
+    backend: str,
 ) -> None:
     endpoint = f"127.0.0.1:{index_port}/{case}/simple/"
     project = hermetic_roots / "pyproject.toml"
@@ -78,7 +80,7 @@ def test_index_error_hides_credentials_but_shows_the_endpoint(
         encoding="utf-8",
     )
 
-    status = run(["lock", str(project), "--http-backend", "httpx", "--no-cache"])
+    status = run(["lock", str(project), "--http-backend", backend, "--no-cache"])
     captured = capsys.readouterr()
 
     assert status == 1
