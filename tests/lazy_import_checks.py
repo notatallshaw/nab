@@ -132,15 +132,14 @@ CASES: dict[str, Callable[[], None]] = {
 def main(case: str) -> None:
     """Run one case and check that the interpreter's import policy survives."""
     check = CASES[case]
-    if sys.version_info < (3, 15):
+    if sys.version_info >= (3, 15):
+        assert sys.get_lazy_imports() == "normal"
+        import_filter = sys.get_lazy_imports_filter()
         check()
-        return
-
-    assert sys.get_lazy_imports() == "normal"
-    import_filter = sys.get_lazy_imports_filter()
-    check()
-    assert sys.get_lazy_imports() == "normal"
-    assert sys.get_lazy_imports_filter() is import_filter
+        assert sys.get_lazy_imports() == "normal"
+        assert sys.get_lazy_imports_filter() is import_filter
+    else:
+        check()
 
 
 if __name__ == "__main__":
