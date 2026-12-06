@@ -11,6 +11,7 @@ __lazy_modules__ = (
     "bisect",
     "collections",
     "itertools",
+    "nab_candidates.admission",
     "nab_provider._provider.candidate_views",
     "nab_provider._provider.record_counts",
     "nab_provider.conflict_kind",
@@ -20,11 +21,9 @@ __lazy_modules__ = (
     "nab_provider.extra_keys",
     "nab_provider.fetch_port",
     "nab_provider.metadata",
-    "nab_provider.preference",
     "nab_provider.ranges",
     "nab_provider.records",
     "nab_provider.vcs_admission",
-    "nab_provider.yank_candidates",
     "nab_resolver.diagnostics",
     "packaging.markers",
     "packaging.specifiers",
@@ -47,6 +46,14 @@ from packaging.markers import prepare_environment
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
+from nab_candidates.admission import UnavailableMetadataError
+from nab_candidates.lookahead import (
+    LOOKAHEAD_ABORT_THRESHOLD,
+    MAX_FORCE_BACKTRACKS_PER_PACKAGE,
+    queue_blocker,
+    scan_release_batch,
+)
+from nab_candidates.records import Record
 from nab_resolver import priority as decision_priority
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 from nab_resolver.root import ROOT
@@ -103,17 +110,15 @@ from .policy import (
     SourceRequest,
     VcsSource,
 )
-from .preference import UnavailableMetadataError
 from .ranges import VersionRange, narrow_over_listing, require_version_range
 from .records import DistFile, SdistFile, WheelFile
 from .store import FileFilterCounts, FileFilterKey, FileFilterResult, ListingSnapshot
-from .value import Record, field_names
+from .value import field_names
 from .vcs_admission import (
     UnsupportedVcsError,
     VcsConfig,
     VcsPolicy,
 )
-from .yank_candidates import is_pin
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -782,7 +787,7 @@ class Provider:
     package on whether its listing has landed yet.  See
     :meth:`settled_listing`.
 
-    ``defer_yanked`` retains withdrawn candidates for a caller that resolves
+    ``defer_yanked`` retains yanked candidates for a caller that resolves
     their admission. It does not permit metadata preparation by itself.
     Like dist policy, this setting must agree across a shared listing filter cache.
 
@@ -825,12 +830,12 @@ class Provider:
     # Set low because the trigger is conservative: a unique
     # ``(blocker_pkg, blocker_version)`` repeating across every rejection
     # is already a strong signal.
-    _LOOKAHEAD_ABORT_THRESHOLD = 4
+    _LOOKAHEAD_ABORT_THRESHOLD = LOOKAHEAD_ABORT_THRESHOLD
 
     # Max force-backtracks one blocker can drive per resolution.
     # One-shot misses sustained culprits; unlimited oscillates on
     # blockers that are also the right pin.
-    _MAX_FORCE_BACKTRACKS_PER_PKG = 3
+    _MAX_FORCE_BACKTRACKS_PER_PKG = MAX_FORCE_BACKTRACKS_PER_PACKAGE
 
     TIER_AFFECTED = decision_priority.TIER_AFFECTED
     TIER_NORMAL = decision_priority.TIER_NORMAL
@@ -2278,19 +2283,19 @@ class Provider:
         files: list[tuple[Version, DistFile]],
         candidates: Iterator[Version],
     ) -> Iterator[Version]:
-        """Keep releases with a live file ahead of wholly withdrawn releases."""
-        withdrawn: list[Version] = []
+        """Keep releases with a live file ahead of wholly yanked releases."""
+        yanked: list[Version] = []
         for version in candidates:
             # A mixed release keeps its place because its live file may be usable.
             if (package, version) in self.yanked_versions and all(
                 file.yanked
                 for file in _metadata_resolver.dists_at_version(files, version)
             ):
-                withdrawn.append(version)
+                yanked.append(version)
             else:
                 yield version
 
-        yield from withdrawn
+        yield from yanked
 
     def _postpone_withdrawn_blocker(
         self, package: str, first: Version, files: list[tuple[Version, DistFile]]
@@ -2341,7 +2346,7 @@ class Provider:
     def postpone_withdrawn_blockers(
         self, requirements: Iterable[Requirement]
     ) -> Generator[None, None, None]:
-        """Check for a pin before accepting a search that postponed a withdrawn file."""
+        """Check for a pin before accepting a search that postponed a yanked file."""
         self._searching_live_blockers = (
             self._resolution_strategy is ResolutionStrategy.HIGHEST
         )
@@ -2353,6 +2358,9 @@ class Provider:
 
         if not self._postponed_yank:
             return
+
+        # The admission predicate is needed only after a release was postponed.
+        from nab_candidates.versions import is_pin  # noqa: PLC0415
 
         # A different parent, including one explored later, may have supplied a pin.
         withdrawn_names = {name for name, _ in self.yanked_versions}
@@ -2632,28 +2640,24 @@ class Provider:
         Winner is the first compatible candidate, or ``first_candidate``
         when the abort fires, or None to keep scanning further batches.
         """
-        for version in batch:
-            check_decisions = (
-                self._probing_satisfiable
-                or broad_rejections < self._BROAD_LA_REJECT_CAP
-            )
-            if self._look_ahead_ok(
-                normalized, version, check_decisions=check_decisions
-            ):
-                return version, broad_rejections
-            self.stats.look_ahead_rejections += 1
-            if not check_decisions:
-                continue
-            broad_rejections += 1
-            if first_candidate is None:
-                continue
-            if broad_rejections < self._LOOKAHEAD_ABORT_THRESHOLD:
-                continue
-            if self._probing_satisfiable:
-                continue
-            if self._try_abort_lookahead(normalized):
-                return first_candidate, broad_rejections
-        return None, broad_rejections
+        selected, broad_rejections, reconsidered = scan_release_batch(
+            normalized,
+            batch,
+            self._look_ahead_ok,
+            decision_rejections=broad_rejections,
+            decision_limit=None
+            if self._probing_satisfiable
+            else self._BROAD_LA_REJECT_CAP,
+            reconsider_after=self._LOOKAHEAD_ABORT_THRESHOLD,
+            reconsider=(
+                None
+                if first_candidate is None or self._probing_satisfiable
+                else self._try_abort_lookahead
+            ),
+            stats=self.stats,
+        )
+
+        return (first_candidate if reconsidered else selected), broad_rejections
 
     def _discard_shared_range_block(self) -> bool:
         """Whether the first live candidate can expose the sole propagated blocker."""
@@ -2682,13 +2686,12 @@ class Provider:
             return False
         self._discard_pending_decision_blocks(normalized)
         blocker_pkg, _ = blocker
-        prior_fires = self._force_backtrack_counts.get(blocker_pkg, 0)
-        if (
-            blocker_pkg not in self._force_backtrack_targets
-            and prior_fires < self._MAX_FORCE_BACKTRACKS_PER_PKG
-        ):
-            self._force_backtrack_targets.append(blocker_pkg)
-            self._force_backtrack_counts[blocker_pkg] = prior_fires + 1
+        queue_blocker(
+            blocker_pkg,
+            self._force_backtrack_counts,
+            self._force_backtrack_targets,
+            limit=self._MAX_FORCE_BACKTRACKS_PER_PKG,
+        )
         return True
 
     def _should_abort_lookahead(self, normalized: str) -> tuple[str, Version] | None:
@@ -3455,7 +3458,7 @@ class Provider:
 
         The reversed ``versions_only`` view of the post-filter listing, so
         pre-release, dev, post, and local versions all fence widening.
-        A withdrawn version retained for admission also bounds the gap
+        A yanked version retained for admission also bounds the gap
         around its neighbors.
         """
         cached = self._ascending_versions_cache.get(normalized)
@@ -4006,7 +4009,7 @@ class Provider:
         return self.vcs_pins.get(canonicalize_name(canonical_name))
 
     def has_withdrawn_alternative(self) -> bool:
-        """Check whether metadata or a version alias warrants a withdrawn-file trial."""
+        """Check whether metadata or a version alias warrants a yanked-file trial."""
         if self._postponed_yank:
             return True
 

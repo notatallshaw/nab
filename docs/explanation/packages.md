@@ -1,64 +1,46 @@
-# The six distributions
+# Distribution responsibilities
 
-Installing `nab` installs all six distributions. This is how a command reaches them:
+Installing `nab` brings in the libraries used by the CLI.
 
 ```text
-nab CLI
-   |
-   v
-nab-project: resolve_for_targets
-   |
-   v
-nab-resolver <----> nab-provider ----> nab-markersets
-                         |
-                      FetchPort
-                         |
-                         v
-             nab-project: FetchCoordinator
-                         |
-                         v
-                     nab-index
+nab CLI → nab-project → nab-provider
+                             ├── nab-markersets
+                             ├── nab-candidates → nab-resolver
+                             └── FetchPort → FetchCoordinator → nab-index
 ```
 
-`nab_provider.fetch_port.FetchPort` is the interface the provider uses to ask for package files and
-metadata. Nab supplies a `FetchCoordinator` that handles those requests using `nab-index`.
+The provider uses `FetchPort` to request listings and file metadata. Nab's `FetchCoordinator`
+handles those requests with `nab-index`.
 
-The CLI loads configuration and writes output; `nab-project` orchestrates resolution and builds
-lockfile data. Library APIs, including import paths, can change between 0.0.x releases. When
-embedding a component, pin the version you tested.
+Library APIs can change between 0.0.x releases. Pin the version you tested when embedding a
+component.
 
 ## Package responsibilities
 
-| Distribution     | Owns                                                                                                         |
-| ---------------- | ------------------------------------------------------------------------------------------------------------ |
-| `nab-resolver`   | Generic PubGrub solving over abstract versions and ranges; standard library only                             |
-| `nab-markersets` | Marker parsing, composition, algebra and bounded conversion reuse; callers own reuse lifetimes               |
-| `nab-provider`   | Candidate/dependency selection, targets, tags, extras, metadata parsing, policies and result storage; no I/O |
-| `nab-index`      | Simple API, HTTP cache, wheel range reads, archive/VCS fetches and local indexes                             |
-| `nab-project`    | Fetch coordination, workspaces, PEP 517 builds, locks, downloads and resolve orchestration                   |
-| `nab`            | Configuration, CLI commands and output                                                                       |
+| Distribution     | Owns                                                                                                      |
+| ---------------- | --------------------------------------------------------------------------------------------------------- |
+| `nab-resolver`   | Generic PubGrub solving over abstract versions and ranges; standard library only                          |
+| `nab-markersets` | Marker parsing, composition, algebra and bounded conversion reuse; callers own reuse lifetimes            |
+| `nab-candidates` | Searches releases and individual files, tracks their dependencies, and proves admission for yanked files  |
+| `nab-provider`   | Target and tag compatibility, active requirements, metadata preparation and Nab's file-selection policies |
+| `nab-index`      | Simple API, HTTP cache, wheel range reads, archive/VCS fetches and local indexes                          |
+| `nab-project`    | Fetch coordination, workspaces, PEP 517 builds, locks, downloads and resolve orchestration                |
+| `nab`            | Configuration, CLI commands and output                                                                    |
 
-`nab-project` reads project files and PEP 723 script metadata into the declaration view used by
-resolution and saved-lock validation. The CLI selects the input format and applies configuration
-layers, including a script's inline `[tool.nab]`. Script parsing never imports the script, and
-selecting a script does not discover an enclosing workspace.
+### Preparing project inputs
 
-Dependency input imports also belong to `nab-project`: it reads selected project, group, extra and
-static build declarations from local trees or pinned source archives. `nab-index` reads archive
-members without extracting a tree; `nab-provider` expands references between the separately
-installed projects and carries their extra conditions. Imported project configuration and build
-backends are never executed.
-
-The CLI compiles lock plan configuration into project declarations. `nab-project` owns the prepared
-declaration view and checks its original inputs during resolution and saved-lock validation.
-`nab-index` stores the declaration files read from source archives so cache maintenance and offline
-reads use the same record format. The project’s selection planner checks conflicts and combines the
-selected roots for one installation. The provider binds selected extra markers while preserving
-their environment conditions.
-
-`nab-project` also emits its generated TOML. Its writer uses a fixed layout for locks and synthetic
-build projects; it does not preserve source formatting or comments. Datetime values use a `T`
-separator.
+- The CLI selects the input format and applies configuration, including a script's inline
+  `[tool.nab]`.
+- `nab-project` reads project files and PEP 723 script metadata without importing the script. A
+  script selected directly does not trigger workspace discovery.
+- `nab-project` owns prepared declarations and validates their source inputs when a lock is reused.
+  For dependency imports, it reads selected projects, groups, extras and static build requirements.
+  Imported configuration and build backends are never executed.
+- `nab-index` reads declaration files from archives without extracting a tree and stores them for
+  offline use. `nab-provider` expands dependency references between the imported projects and keeps
+  the conditions on their extras.
+- `nab-project` combines the selected roots and checks conflicts. Its TOML writer produces locks and
+  synthetic build projects in a fixed layout. Datetimes use a `T` separator.
 
 ### Matrix ownership
 
@@ -82,23 +64,36 @@ results can share a lock.
 
 ```text
 nab-resolver   ->  standard library
-nab-markersets ->  nab-resolver; packaging, or nab-provider, by extra
-nab-provider   ->  nab-markersets, nab-resolver
-nab-index      ->  nab-provider, nab-resolver, packaging
-nab-project    ->  nab-markersets, nab-provider, nab-index, nab-resolver, packaging
-nab            ->  nab-markersets, nab-provider, nab-index, nab-project, nab-resolver
+nab-candidates ->  nab-resolver, packaging
+nab-markersets ->  nab-resolver, packaging
+nab-provider   ->  nab-candidates, nab-markersets, nab-resolver, packaging
+nab-index      ->  nab-candidates, nab-provider, nab-resolver, packaging
+nab-project    ->  nab-candidates, nab-markersets, nab-provider, nab-index, nab-resolver, packaging
+nab            ->  nab-candidates, nab-markersets, nab-provider, nab-index, nab-project, nab-resolver
 ```
 
-This shows only internal dependencies and `packaging`, which exists in two copies. `nab-index` uses
-the provider's file records, index configuration and fetch errors. Its Simple API client uses
-`nab_resolver.diagnostics` to explain malformed index responses. `nab_provider.value` supplies
-shared record behavior; concrete record types belong to their domain package. Fixed fields use
-`Final` annotations without runtime write guards.
+`nab-index` imports the provider's file records, index configuration and fetch errors. It uses
+`nab_resolver.diagnostics` to report malformed index responses. Candidate and file records share
+comparison helpers from `nab_candidates.records`.
 
-The resolver counts discarded decisions for each package and records which earlier packages it
-blames for them. The Python provider uses `nab_resolver.priority.compute_tier` to rank packages by
-those counts. Within a tier it considers the number of candidates, then tries an extra before its
-base package if the counts are equal.
+## Finding compatible files
+
+| Library          | Work during candidate search                                                                                                              |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `nab-provider`   | Supplies compatible files and active dependencies for the target Python, platform and extras. Applies native ordering and metadata rules. |
+| `nab-candidates` | Checks release and file choices. Tracks the exact pin that can permit a yanked file.                                                      |
+| `nab-resolver`   | Applies the ranges and learns which earlier choices must change when they conflict.                                                       |
+
+The native provider and `PythonFileResolution` share the release scan. If the next source file needs
+a build, a conflict from prepared metadata can let the solver revisit an earlier choice first. The
+catalogue decides which files can be prepared early.
+
+Nab's fallback starts with exact files. A checkpoint or a different yanked release can trigger a
+trial of non-yanked releases. For the phase order and checkpoint budget, see
+[native fallback after a yanked file](provider-integration.md#native-fallback-after-a-yanked-file).
+
+An installer with its own finder can use the same solver with
+[its own catalogue](../how-to/resolve-package-files.md).
 
 ## Diagnostic suggestions
 

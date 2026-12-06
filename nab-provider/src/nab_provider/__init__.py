@@ -9,7 +9,4 @@ Supported imports:
     nab_provider.target  ResolveTarget
     nab_provider.environment  classify_dependency, marker_environment
     nab_provider.requirements_file  expand_project_requirements
-    nab_provider.preference  PreferenceSearch, PreferenceScope, PreparationStatus,
-                             PreferenceCatalogue, DependencyData,
-                             IncompletePreferenceError, UnavailableMetadataError
 """

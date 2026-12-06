@@ -53,6 +53,7 @@ from packaging.pylock import Pylock, PylockValidationError
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
+from nab_candidates.records import HashableRecord
 from nab_provider.marker_holds import (
     IntractableMarkerError,
     UnevaluableMarkerError,
@@ -61,7 +62,6 @@ from nab_provider.marker_holds import (
 from nab_provider.metadata import validate_specifier_versions
 from nab_provider.pep508 import parse_requirement
 from nab_provider.target import NonIntervalMarkerError, micro_boundaries
-from nab_provider.value import HashableRecord
 
 from .. import toml_io, toml_writer
 

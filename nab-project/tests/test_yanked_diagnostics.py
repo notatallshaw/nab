@@ -17,7 +17,7 @@ from nab_provider.resolver_inputs import build_resolver_inputs
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_sdist
 from nab_provider.vcs_admission import VcsConfig
-from nab_provider.yanked_resolution import YankProxyProvider
+from nab_provider.yanked_resolution import YankSearchProvider
 from nab_resolver.errors import ResolutionError
 from nab_resolver.types import RootRequirement
 
@@ -61,8 +61,8 @@ def test_admission_failure_reports_transitive_listing_refusal(
     compact = str(error)
     verbose = error.verbose_message
     assert verbose is not None
-    assert "MetadataProxy" not in compact
-    assert "PermissionProxy" not in compact
+    assert "FileMetadataKey" not in compact
+    assert "YankAdmissionKey" not in compact
     assert "grounded yanked-file admission" not in compact
     assert "leaf:" in compact
     if refusal == "zip":
@@ -113,7 +113,7 @@ def test_failure_ignores_rejections_outside_its_proof() -> None:
         marker_holds=dependency_marker_holds,
     )
     factory = partial(Provider, port, defer_yanked=True)
-    search = YankProxyProvider(
+    search = YankSearchProvider(
         factory(), factory, inputs.roots, declarations, {}, preferences={}
     )
     discarded = search.catalogue.choices("discarded")[0]
@@ -173,7 +173,7 @@ def test_root_failure_with_a_nonempty_listing_reports_the_original_domain(
         marker_holds=dependency_marker_holds,
     )
     factory = partial(Provider, port, defer_yanked=True)
-    search = YankProxyProvider(
+    search = YankSearchProvider(
         factory(), factory, inputs.roots, declarations, {}, preferences={}
     )
 
@@ -182,7 +182,7 @@ def test_root_failure_with_a_nonempty_listing_reports_the_original_domain(
 
     assert "leaf:" in str(caught.value)
     assert "no version matches" in str(caught.value)
-    assert "MetadataProxy" not in str(caught.value)
+    assert "FileMetadataKey" not in str(caught.value)
 
 
 def test_an_earlier_broad_failure_does_not_supply_a_zip_remedy_for_a_narrow_root() -> (
@@ -206,7 +206,7 @@ def test_an_earlier_broad_failure_does_not_supply_a_zip_remedy_for_a_narrow_root
         provider.choose_version("leaf", Requirement("leaf").specifier.to_range())
         is None
     )
-    search = YankProxyProvider(
+    search = YankSearchProvider(
         provider, factory, inputs.roots, declarations, {}, preferences={}
     )
 
@@ -233,7 +233,7 @@ def test_install_artifact_identity_failure_does_not_invent_a_listing_refusal() -
         dist_policy=DistPolicy.SDIST_ONLY,
         metadata_policy=MetadataPolicy.PREFER_WHEEL,
     )
-    search = YankProxyProvider(
+    search = YankSearchProvider(
         factory(),
         factory,
         [RootRequirement("leaf", allowed)],

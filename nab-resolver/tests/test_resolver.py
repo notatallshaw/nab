@@ -3033,7 +3033,7 @@ class TestClassifyRelation:
 class TestRelationCache:
     @staticmethod
     def _token_key(
-        resolver: Resolver[str, Any], term: Term[str, Any]
+        resolver: Resolver[str, int], term: Term[str, int]
     ) -> tuple[bool, int, int]:
         """Return the relation-cache key a positive ``term`` probes for."""
         assignment = resolver.solution.get(term.package)
@@ -3047,7 +3047,7 @@ class TestRelationCache:
     def test_caches_relation_and_reuses_it(self) -> None:
         resolver: Resolver[str, int] = Resolver(DictProvider({}))
         resolver.solution.decide("foo", 2)
-        term = Term("foo", Range.at_least(1), positive=True)
+        term = Term("foo", Range[int].at_least(1), positive=True)
 
         assert resolver.relation_cache == {}
         first = term_relation(resolver, term)
@@ -3060,8 +3060,8 @@ class TestRelationCache:
     def test_equal_ranges_share_a_token(self) -> None:
         resolver: Resolver[str, int] = Resolver(DictProvider({}))
         resolver.solution.decide("foo", 2)
-        term = Term("foo", Range.at_least(1), positive=True)
-        equal_term = Term("foo", Range.at_least(1), positive=True)
+        term = Term("foo", Range[int].at_least(1), positive=True)
+        equal_term = Term("foo", Range[int].at_least(1), positive=True)
         assert equal_term.constraint is not term.constraint
 
         first = term_relation(resolver, term)
@@ -3076,7 +3076,7 @@ class TestRelationCache:
         # Filler for another range pair, to put the cache at its cap.
         resolver.relation_cache[(False, 0, 0)] = SetRelation.SATISFIED
 
-        term = Term("foo", Range.at_least(1), positive=True)
+        term = Term("foo", Range[int].at_least(1), positive=True)
         result = term_relation(resolver, term)
 
         assert resolver.relation_cache == {self._token_key(resolver, term): result}
@@ -3085,12 +3085,12 @@ class TestRelationCache:
         """A token is minted once, so a wipe cannot point it at another range."""
         resolver: Resolver[str, int] = Resolver(DictProvider({}))
         resolver.solution.decide("foo", 2)
-        term_relation(resolver, Term("foo", Range.at_least(1), positive=True))
+        term_relation(resolver, Term("foo", Range[int].at_least(1), positive=True))
         minted = set(resolver.range_tokens.values())
 
         resolver.range_tokens.clear()
         resolver.range_token_by_id.clear()
-        term_relation(resolver, Term("foo", Range.at_least(3), positive=True))
+        term_relation(resolver, Term("foo", Range[int].at_least(3), positive=True))
 
         assert minted
         assert minted.isdisjoint(resolver.range_tokens.values())
@@ -3101,7 +3101,7 @@ class TestRelationCache:
         monkeypatch.setattr(propagate, "RANGE_ID_MEMO_MAX", 1)
         resolver: Resolver[str, int] = Resolver(DictProvider({}))
         resolver.solution.decide("foo", 2)
-        term = Term("foo", Range.at_least(1), positive=True)
+        term = Term("foo", Range[int].at_least(1), positive=True)
 
         first = term_relation(resolver, term)
         key = self._token_key(resolver, term)
@@ -3119,7 +3119,7 @@ class TestRelationCache:
 
         A ``lower`` not used before misses; a repeat hits while the memo is on.
         """
-        term_relation(resolver, Term("foo", Range.at_least(lower), positive=True))
+        term_relation(resolver, Term("foo", Range[int].at_least(lower), positive=True))
 
     def test_gate_switches_the_memo_off_when_probes_mostly_miss(
         self, monkeypatch: pytest.MonkeyPatch
@@ -3209,14 +3209,14 @@ class TestRelationCache:
         assert resolver.relation_cache_on is True
         assert resolver.relation_cache == {}
 
-        term = Term("foo", Range.at_least(11), positive=True)
+        term = Term("foo", Range[int].at_least(11), positive=True)
         result = term_relation(resolver, term)
         assert resolver.relation_cache == {self._token_key(resolver, term): result}
 
     def test_relation_is_unchanged_while_the_memo_is_off(self) -> None:
         resolver: Resolver[str, int] = Resolver(DictProvider({}))
         resolver.solution.decide("foo", 2)
-        term = Term("foo", Range.at_least(1), positive=True)
+        term = Term("foo", Range[int].at_least(1), positive=True)
         expected = term_relation(resolver, term)
 
         resolver.relation_cache_on = False
@@ -3272,10 +3272,12 @@ def stamp_stands(
         return False
     entry, index, epoch = stamp
     trail = solution._assignments
-    return (
-        epoch == solution.contradiction_epoch
-        and index < len(trail)
-        and trail[index] is entry
+    if index >= len(trail) or trail[index] is not entry:
+        return False
+
+    allowed = solution._effective_range_cache.get(entry.package)
+    return epoch == solution.contradiction_epoch or (
+        allowed is not None and not allowed.is_empty
     )
 
 
@@ -3407,6 +3409,18 @@ class TestSettledClauseSkip:
         solution.derive("y", Range.at_least(2), positive=True, cause=cause)
 
         assert propagate.unit_propagation(resolver, "y") is None
+        assert evaluated == [clause]
+
+    def test_emptying_an_unrelated_package_keeps_the_clause_settled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        resolver, clause, evaluated, cause = self._settled_by_x(monkeypatch, x_level=1)
+        solution = resolver.solution
+        emptied = solution.derive("z", Range.full(), positive=False, cause=cause)
+        assert emptied.is_empty
+
+        assert propagate.unit_propagation(resolver, "y") is None
+
         assert evaluated == [clause]
 
     def test_a_rollback_past_the_contradiction_re_evaluates_the_clause(

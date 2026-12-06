@@ -62,6 +62,7 @@ class Profile(NamedTuple):
 
 
 # Root and dependency clauses reuse their decision's singleton and cached hash.
+# Built-in ranges skip policy refinement when the solver records a dependency.
 SUITE_PROFILE = {
     "wrong-package-backtracking": Profile(
         rounds=40,
@@ -71,7 +72,7 @@ SUITE_PROFILE = {
         intervals_seen=755,
         largest_range=8,
         hash_misses=47,
-        equality_calls=144,
+        equality_calls=135,
     ),
     "conflict-free-fanout": Profile(
         rounds=8,
@@ -91,7 +92,7 @@ SUITE_PROFILE = {
         intervals_seen=1300,
         largest_range=6,
         hash_misses=10,
-        equality_calls=44,
+        equality_calls=38,
     ),
 }
 

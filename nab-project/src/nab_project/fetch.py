@@ -47,6 +47,7 @@ from urllib.parse import urlsplit
 
 from packaging.utils import canonicalize_name
 
+from nab_candidates.records import Record
 from nab_index.cache import (
     CacheBackend,
     NullCache,
@@ -90,7 +91,6 @@ from nab_provider.store import (
     range_pending_key,
     sdist_artifact_key,
 )
-from nab_provider.value import Record
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from . import _fetch_requests as fetch_requests

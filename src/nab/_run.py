@@ -37,13 +37,13 @@ from typing import TYPE_CHECKING, NoReturn
 
 import tomli
 
+from nab_candidates.records import Record
 from nab_markersets.python_versions import validate_python_version
 from nab_project import toml_io
 from nab_project.input_source import InputFormat
 from nab_project.lock_policy import LockPolicy
 from nab_project.paths import PathState, path_state, realpath
 from nab_provider.policy import ResolveMode
-from nab_provider.value import Record
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from . import env
