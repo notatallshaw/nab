@@ -11,6 +11,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "hashlib",
     "io",
+    "nab_index._filenames",
     "nab_index._json_decode",
     "nab_index._pep503",
     "nab_index._repository_version",
@@ -21,7 +22,6 @@ __lazy_modules__ = (
     "nab_provider.serialization",
     "nab_resolver.diagnostics",
     "packaging.utils",
-    "packaging.version",
     "shutil",
     "stat",
     "sys",
@@ -36,13 +36,10 @@ import shutil
 import stat
 import sys
 import zlib
-from collections.abc import Mapping
-from functools import lru_cache
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 
 from packaging.utils import canonicalize_name
-from packaging.version import Version
 
 from nab_provider.errors import (
     MalformedSimpleResponseError,
@@ -60,6 +57,12 @@ from nab_provider.records import (
 from nab_provider.serialization import SimpleSerialization
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
+from ._filenames import (
+    is_readable_filename,
+    parse_sdist_filename,
+    parse_wheel_filename,
+    zip_sdist_version,
+)
 from ._json_decode import decode_json
 from ._pep503 import json_listing
 from ._repository_version import check_repository_version
@@ -97,9 +100,8 @@ __all__ = [
     "zip_sdist_versions",
 ]
 
-# One decoded PEP 691 ``files`` entry.  Neither its keys nor its values
-# have been checked, so every field is narrowed where it is read.
-_FileEntry = Mapping[Any, object]
+# JSON object keys are strings. Narrow each field where it is read.
+_FileEntry = dict[str, object]
 
 # The tar ``data`` filter (PEP 706) landed in 3.12 and was backported to
 # 3.10.12 / 3.11.4; sdist extraction requires it (see extract_sdist_archive).
@@ -109,155 +111,9 @@ _FileEntry = Mapping[Any, object]
 _SUPPORTS_DATA_FILTER: bool | None = None
 
 
-# Mirrors packaging.utils._build_tag_regex: PEP 427 build numbers start with a digit.
-_BUILD_TAG_RE = re.compile(r"(\d+)(.*)", re.ASCII)
-# Mirrors packaging.utils' PEP 427 project-name check. One character minimum, so
-# an empty name is rejected, and ``\Z`` rather than ``$`` so a trailing newline is
-# not accepted as the end of the name.
-_WHEEL_NAME_RE = re.compile(r"^[\w._]+\Z", re.UNICODE)
-# A wheel filename has 4 dashes, or 5 when it carries a build tag.
-_WHEEL_DASHES = (4, 5)
-_WHEEL_DASHES_WITH_BUILD = 5
-
 # The pre-PEP 714 key.  PEP 714 defines no ``data-`` prefixed JSON key,
 # so it is never read.
 _LEGACY_METADATA_KEY = "dist-info-metadata"
-
-
-@lru_cache(maxsize=65536)
-def _canonical_version(version: str) -> str:
-    """Return a cached canonical version string."""
-    return str(Version(version))
-
-
-@lru_cache(maxsize=65536)
-def _intern_name(name: str) -> NormalizedName:
-    """Return a cached canonical name."""
-    return canonicalize_name(name)
-
-
-def _tag_triple_is_parseable(tag_str: str) -> bool:
-    """Whether ``parse_tag`` would expand this ``python-abi-platform`` triple.
-
-    ``tag_str`` must carry exactly two dashes. Each field may be a PEP 425
-    compressed set with no empty member, and an interpreter names an
-    implementation and a version, so it is an identifier.
-    """
-    interpreters, abis, platforms = tag_str.split("-")
-    if not all(part.isidentifier() for part in interpreters.split(".")):
-        return False
-    return all("" not in field.split(".") for field in (abis, platforms))
-
-
-def _parse_wheel_filename(filename: str) -> tuple[NormalizedName, str] | None:
-    """Parse a wheel filename per PEP 427.
-
-    Returns ``(canonical_name, version_string)`` or ``None`` for any
-    filename packaging rejects (wrong extension, malformed, etc.), for a
-    version digit run past CPython's int-from-string limit, and for a
-    filename holding a NUL or with no UTF-8 form.  Never raises.
-    The version string is the canonical form produced by
-    :class:`packaging.version.Version`, so trailing-zero handling
-    matches what packaging records on the file; e.g. a wheel
-    declaring ``2.0.0`` in its filename comes back as ``"2.0.0"``,
-    not ``"2"``.
-
-    This accepts the wheel tags that packaging accepts without building a tag set.
-
-    A build tag past that same digit limit is admitted rather than rejected:
-    ``parse_wheel_filename`` raises ``ValueError`` out of ``int()`` on one, but
-    nab reads a build tag only to sort by it and sorts an unconvertible run
-    lowest.
-    """
-    if not filename.endswith(".whl") or "\x00" in filename:
-        return None
-
-    stem = filename[:-4]
-    dashes = stem.count("-")
-    if dashes not in _WHEEL_DASHES:
-        return None
-
-    parts = stem.split("-", dashes - 2)
-    name_part = parts[0]
-    if "__" in name_part or _WHEEL_NAME_RE.match(name_part) is None:
-        return None
-
-    try:
-        # Encode only to reject a string with no UTF-8 form.
-        filename.encode()
-        version = _canonical_version(parts[1])
-    except ValueError:
-        # UnicodeEncodeError, InvalidVersion, or int() refusing a digit run
-        # past CPython's limit.
-        return None
-
-    bad_build = (
-        dashes == _WHEEL_DASHES_WITH_BUILD and _BUILD_TAG_RE.match(parts[2]) is None
-    )
-
-    # parts[-1] holds the tag triple and the two separators that
-    # _tag_triple_is_parseable unpacks.
-    if bad_build or not _tag_triple_is_parseable(parts[-1]):
-        return None
-
-    return (_intern_name(name_part), version)
-
-
-def _parse_sdist_filename(filename: str) -> tuple[NormalizedName, str] | None:
-    """Parse a ``.tar.gz`` or ``.zip`` sdist filename to ``(canonical_name, version)``.
-
-    Accepts what packaging's ``parse_sdist_filename`` accepts,
-    except filenames holding a NUL or with no UTF-8 form. Returns ``None`` for
-    everything else, including a version digit run past CPython's int-from-string
-    limit, and never raises.
-
-    Legacy filenames with embedded build tags (e.g. ``cffi-1.0.2-2.tar.gz``)
-    parse to a surprising ``(name="cffi-1-0-2", version="2")``, so callers
-    MUST drop files whose canonical name does not match the queried
-    package.  See :func:`_parse_files`.
-    """
-    if "\x00" in filename:
-        return None
-    if filename.endswith(".tar.gz"):
-        stem = filename[: -len(".tar.gz")]
-    elif filename.endswith(".zip"):
-        stem = filename[: -len(".zip")]
-    else:
-        return None
-    name_part, sep, version_part = stem.rpartition("-")
-    if not sep or not name_part:
-        return None
-
-    try:
-        # Encode only to reject a string with no UTF-8 form.
-        filename.encode()
-        version = _canonical_version(version_part)
-    except ValueError:
-        # UnicodeEncodeError, InvalidVersion, or int() refusing a digit run
-        # past CPython's limit.
-        return None
-
-    return (_intern_name(name_part), version)
-
-
-def zip_sdist_version(filename: str, canonical: str) -> str | None:
-    """Return the version when ``filename`` is ``canonical``'s ``.zip`` sdist.
-
-    ``canonical`` is the queried package's already-canonicalized name.
-
-    Returns the canonical version string, and ``None`` for any other suffix,
-    a stem carrying no version, a version that will not parse (including a
-    digit run past CPython's int-from-string limit), and a file belonging to
-    another project.  Never raises.
-    """
-    if not filename.endswith(".zip"):
-        return None
-
-    parsed = _parse_sdist_filename(filename)
-    if parsed is None:
-        return None
-    name, version = parsed
-    return version if name == canonical else None
 
 
 def _listed_entries(data: object) -> Iterator[_FileEntry]:
@@ -352,14 +208,6 @@ def holds_only_yanked(data: object) -> bool:
             return False
         saw_entry = True
     return saw_entry
-
-
-def is_readable_filename(filename: str) -> bool:
-    """Whether ``filename`` names a wheel or a supported sdist format."""
-    return (
-        _parse_wheel_filename(filename) is not None
-        or _parse_sdist_filename(filename) is not None
-    )
 
 
 _HTTP_NOT_FOUND = 404
@@ -542,7 +390,7 @@ def _parse_files(
     ``package`` is the package the index was queried for; files whose
     parsed canonical name does not match are dropped.  PyPI hosts a
     handful of legacy sdists with embedded build tags
-    (``cffi-1.0.2-2.tar.gz`` and similar) that :func:`_parse_sdist_filename`
+    (``cffi-1.0.2-2.tar.gz`` and similar) that :func:`parse_sdist_filename`
     interprets as a different project (``cffi-1-0-2`` at version ``2``).
     Without the name check those leak into the listing as a phantom
     version, and show up in the resolved lockfile as ``cffi==2``.
@@ -749,7 +597,7 @@ def _parse_file_entry(
 
     raw_hashes = file_info.get("hashes")
 
-    wheel_parsed = _parse_wheel_filename(filename)
+    wheel_parsed = parse_wheel_filename(filename)
     if wheel_parsed is not None:
         parsed_name, version = wheel_parsed
         if parsed_name != expected:
@@ -777,7 +625,7 @@ def _parse_file_entry(
             metadata_hash=sidecar if isinstance(sidecar, dict) else None,
         )
 
-    sdist_parsed = _parse_sdist_filename(filename)
+    sdist_parsed = parse_sdist_filename(filename)
     if sdist_parsed is None:
         return None
     parsed_name, version = sdist_parsed

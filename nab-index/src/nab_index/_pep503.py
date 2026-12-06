@@ -10,6 +10,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "hashlib",
     "json",
+    "nab_index._filenames",
     "nab_provider.digest",
     "urllib.parse",
 )
@@ -21,6 +22,7 @@ from urllib.parse import unquote, urlsplit
 
 from nab_provider.digest import is_hex_digest
 
+from ._filenames import is_readable_filename
 from ._urljoin import join_url
 
 if TYPE_CHECKING:
@@ -121,9 +123,6 @@ def _file_entry(anchor: Anchor, base_url: str) -> dict[str, object] | None:
         else:
             filename = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
     except ValueError:
-        # Deferred because nab_index.client imports this module.
-        from .client import is_readable_filename  # noqa: PLC0415
-
         url, _, fragment = anchor.href.partition("#")
         filename = unquote(url.rsplit("/", 1)[-1])
         if not is_readable_filename(filename):

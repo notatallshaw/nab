@@ -20,6 +20,7 @@ multi-index router can treat local and remote indexes uniformly.
 from __future__ import annotations
 
 __lazy_modules__ = (
+    "nab_index._filenames",
     "nab_index._pep503",
     "nab_index.client",
     "nab_index.file_urls",
@@ -43,6 +44,12 @@ from packaging.utils import canonicalize_name as _canonical
 from nab_provider.errors import IndexAccessError, UnsupportedWheelError
 from nab_provider.value import replace
 
+from ._filenames import (
+    is_readable_filename,
+    parse_sdist_filename,
+    parse_wheel_filename,
+    zip_sdist_version,
+)
 from ._listing import ListingDiagnostics, ListingReports, ListingResult
 from ._pep503 import hash_fragment, metadata_declaration, read_page
 from .client import (
@@ -50,10 +57,6 @@ from .client import (
     WheelFile,
     _extract_sdist_files,
     _normalized_url,
-    _parse_sdist_filename,
-    _parse_wheel_filename,
-    is_readable_filename,
-    zip_sdist_version,
 )
 from .file_urls import _parsed_file_url_path, is_file_url, parse_file_url
 
@@ -621,7 +624,7 @@ def _make_record(
     dropped; see :func:`nab_index.client._parse_files` for the
     phantom-version failure this prevents.
     """
-    parsed = _parse_wheel_filename(filename)
+    parsed = parse_wheel_filename(filename)
     if parsed is not None:
         parsed_name, version = parsed
         if parsed_name != expected:
@@ -636,7 +639,8 @@ def _make_record(
             hashes=hashes,
             local_path=local_path,
         )
-    parsed = _parse_sdist_filename(filename)
+
+    parsed = parse_sdist_filename(filename)
     if parsed is not None:
         parsed_name, version = parsed
         if parsed_name != expected:
@@ -666,7 +670,7 @@ def read_wheel_metadata(wheel_path: Path) -> str | None:
     :class:`UnreadableLocalIndexError` instead, so a permission or mount fault
     is not read as a wheel that declares nothing.
     """
-    parsed = _parse_wheel_filename(wheel_path.name)
+    parsed = parse_wheel_filename(wheel_path.name)
     if parsed is None:
         return None
 

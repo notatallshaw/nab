@@ -9,7 +9,7 @@ from packaging import utils as upstream_utils
 from packaging.utils import InvalidWheelFilename
 from packaging.version import InvalidVersion
 
-from nab_index.client import _parse_wheel_filename
+from nab_index._filenames import parse_wheel_filename
 from nab_provider.tags import wheel_tag_set
 
 from .settings import PROPERTY_SETTINGS
@@ -83,6 +83,6 @@ class TestAdmittedWheelsCarryTags:
     @given(filename=wheel_filenames(compressed))
     @PROPERTY_SETTINGS
     def test_readable_wheel_has_tags(self, filename: str) -> None:
-        if _parse_wheel_filename(filename) is None:
+        if parse_wheel_filename(filename) is None:
             return
         assert wheel_tag_set(filename) is not None
