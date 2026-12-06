@@ -8,9 +8,9 @@ navigates the ZIP with the standard library's :class:`zipfile.ZipFile` over a
 sparse buffer so no EOCD scan, deflate, or CRC logic is hand-rolled.
 
 Three kinds of exception travel outward: a
-:class:`~nab_index.client.WheelHashMismatchError` when a full-body wheel
+:class:`~nab_provider.errors.WheelHashMismatchError` when a full-body wheel
 disagrees with the digest its listing published, a
-:class:`~nab_index.client.MalformedSimpleResponseError` for METADATA bytes
+:class:`~nab_provider.errors.MalformedSimpleResponseError` for METADATA bytes
 that are not valid UTF-8, and the transport's error when the wheel URL itself
 cannot be served (a 404 on the file, a failing plain GET).  A server that
 merely refuses the Range mechanism is stepped down instead, from a suffix
@@ -25,7 +25,6 @@ __lazy_modules__ = (
     "bisect",
     "hashlib",
     "io",
-    "nab_index.client",
     "nab_index.http.transport",
     "nab_index.local_index",
     "nab_provider.errors",
@@ -43,10 +42,9 @@ import re
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from nab_provider.errors import WheelHashMismatchError
+from nab_provider.errors import MalformedSimpleResponseError, WheelHashMismatchError
 from nab_provider.records import RangeMetadataResult, RangeOutcome
 
-from .client import MalformedSimpleResponseError
 from .http.transport import IDENTITY_HEADERS
 from .local_index import UnsupportedWheelError, wheel_metadata_member
 
@@ -629,9 +627,9 @@ async def read_wheel_metadata_over_range(
     ranged read is left unverified, even one whose window grew to cover the
     whole file.
 
-    Raises :class:`~nab_index.client.WheelHashMismatchError` when a full-body
+    Raises :class:`~nab_provider.errors.WheelHashMismatchError` when a full-body
     wheel fails ``wheel_hash``, and
-    :class:`~nab_index.client.MalformedSimpleResponseError` when the recovered
+    :class:`~nab_provider.errors.MalformedSimpleResponseError` when the recovered
     METADATA is not valid UTF-8.  Re-raises a transport error when the wheel URL
     itself cannot be served (a 404, a failing plain GET).  A refused Range
     mechanism is stepped down, not raised.  Every other failure to obtain

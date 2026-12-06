@@ -13,8 +13,7 @@ live in the parent package.
 | `_response.py`                  | Adapt native response metadata and buffered bodies.                                                      |
 
 Import a backend from `nab_index.http.urllib3`, `nab_index.http.httpx` or `nab_index.http.httpx2`.
-HTTPX and HTTPX2 each need their matching `nab-index` extra. The older
-`nab_index.urllib3_async_transport` import still resolves to `Urllib3AsyncTransport`.
+HTTPX and HTTPX2 each need their matching `nab-index` extra.
 
 Each adapter returns the status and final URL after redirects. The caller decides whether the status
 supplies the content it asked for. Use `IDENTITY_HEADERS` from `transport.py` for a download or

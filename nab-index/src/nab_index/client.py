@@ -9,8 +9,6 @@ implementing the :class:`AsyncHttpTransport` protocol can be used.
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "hashlib",
-    "io",
     "nab_index._filenames",
     "nab_index._json_decode",
     "nab_index._pep503",
@@ -22,33 +20,19 @@ __lazy_modules__ = (
     "nab_provider.records",
     "nab_provider.serialization",
     "packaging.utils",
-    "shutil",
-    "stat",
     "sys",
     "urllib.parse",
-    "zlib",
 )
 
-import hashlib
-import io
 import re
-import shutil
-import stat
 import sys
-import zlib
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 
 from packaging.utils import canonicalize_name
 
-from nab_provider.errors import (
-    MalformedSimpleResponseError,
-    MetadataHashMismatchError,
-    SdistHashMismatchError,
-    WheelHashMismatchError,
-)
+from nab_provider.errors import MalformedSimpleResponseError
 from nab_provider.records import (
-    ACCEPTED_HASH_ALGORITHMS,
     SdistFile,
     WheelFile,
     defer_hashes,
@@ -72,8 +56,6 @@ from .urls import url_for_diagnostic
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
-    from zipfile import ZipInfo
 
     from packaging.utils import NormalizedName
     from typing_extensions import Self
@@ -82,33 +64,18 @@ if TYPE_CHECKING:
     from .http.transport import AsyncHttpTransport, HttpResponse
 
 __all__ = [
-    "ACCEPTED_HASH_ALGORITHMS",
     "DEFAULT_INDEX",
     "AsyncSimpleClient",
-    "MalformedSimpleResponseError",
-    "MetadataHashMismatchError",
     "SdistFile",
-    "SdistHashMismatchError",
     "WheelFile",
-    "WheelHashMismatchError",
-    "extract_sdist_archive",
     "holds_named_files",
     "holds_unreachable_link",
     "holds_unreadable_format",
     "is_readable_filename",
     "malformed_listing_error",
-    "verify_sdist_hash",
     "zip_sdist_version",
     "zip_sdist_versions",
 ]
-
-# The tar ``data`` filter (PEP 706) landed in 3.12 and was backported to
-# 3.10.12 / 3.11.4; sdist extraction requires it (see extract_sdist_archive).
-# data_filter appears with the same change, so its presence detects support.
-# ``None`` leaves that check to extract_sdist_archive, which imports tarfile;
-# a bool overrides it.
-_SUPPORTS_DATA_FILTER: bool | None = None
-
 
 # The pre-PEP 714 key.  PEP 714 defines no ``data-`` prefixed JSON key,
 # so it is never read.
@@ -624,311 +591,3 @@ def _parse_file_entry(
     )
     defer_hashes(sdist, raw_hashes)
     return sdist
-
-
-def _verify_metadata_hash(content: bytes, metadata_hash: tuple[str, str]) -> None:
-    """Raise :class:`MetadataHashMismatchError` if ``content`` fails the hash."""
-    algo, expected = metadata_hash
-    actual = hashlib.new(algo, content).hexdigest()
-    if actual != expected:
-        msg = f"metadata {algo} mismatch: expected {expected}, got {actual}"
-        raise MetadataHashMismatchError(msg)
-
-
-def verify_sdist_hash(content: bytes, sdist_hash: tuple[str, str]) -> None:
-    """Raise :class:`SdistHashMismatchError` if ``content`` fails the hash."""
-    algo, expected = sdist_hash
-    actual = hashlib.new(algo, content).hexdigest()
-    if actual != expected:
-        msg = f"sdist {algo} mismatch: expected {expected}, got {actual}"
-        raise SdistHashMismatchError(msg)
-
-
-def _extract_sdist_files(data: bytes) -> tuple[str | None, str | None]:
-    """Extract PKG-INFO and pyproject.toml from a tarball or ZIP sdist.
-
-    Returns ``(pkg_info, pyproject_toml)``. Either may be ``None`` if
-    the archive cannot be read or the file is absent. PEP 643 static
-    metadata detection requires both: PKG-INFO carries the ``Dynamic``
-    field that says which values are not authoritative, and
-    pyproject.toml's ``[project].dynamic`` is the static-metadata
-    fallback when PKG-INFO marks dependencies dynamic.
-    """
-    files = _extract_sdist_files_if_readable(data)
-    return (None, None) if files is None else files
-
-
-def _extract_sdist_files_if_readable(
-    data: bytes,
-) -> tuple[str | None, str | None] | None:
-    """Extract the sdist pair, or ``None`` if the archive could not be read.
-
-    A readable archive answers ``(None, None)`` when
-    :func:`_select_sdist_root` takes no PKG-INFO from it.  Caching that
-    answer freezes that choice of root, so changing it means bumping
-    ``CACHE_VERSION_SDIST``.
-    """
-    # Deferred so importing this module does not load tarfile.
-    import tarfile  # noqa: PLC0415
-    import zipfile  # noqa: PLC0415 - optional archive reader
-
-    try:
-        if zipfile.is_zipfile(io.BytesIO(data)):
-            return _read_zip_sdist_files(data)
-        return _read_tar_sdist_files(data)
-    except (
-        tarfile.TarError,
-        zipfile.BadZipFile,
-        OSError,
-        # tarfile converts archive-controlled header text with int(), and a
-        # member's bad UTF-8 fails decode(); both surface as ValueError.
-        ValueError,
-        KeyError,
-        EOFError,
-        zlib.error,
-        # tarfile resolves a link member by recursing on its target, so a
-        # cycle of links only ends at the recursion limit.
-        RecursionError,
-        RuntimeError,
-    ):
-        return None
-
-
-def _read_tar_sdist_files(data: bytes) -> tuple[str | None, str | None]:
-    # Deferred so importing this module does not load tarfile.
-    import tarfile  # noqa: PLC0415
-
-    pkg_infos: dict[str, str] = {}
-    pyprojects: dict[str, str] = {}
-
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
-        for member in tar:
-            depth, top_dir, basename = _sdist_member_top_level(member.name)
-            if depth != 1:
-                continue
-            target = (
-                pkg_infos
-                if basename == "PKG-INFO"
-                else pyprojects
-                if basename == "pyproject.toml"
-                else None
-            )
-            if target is None or top_dir in target:
-                continue
-            extracted = tar.extractfile(member)
-            if extracted is not None:
-                target[top_dir] = extracted.read().decode("utf-8")
-
-    return _select_sdist_root(pkg_infos, pyprojects)
-
-
-def _read_zip_sdist_files(data: bytes) -> tuple[str | None, str | None]:
-    """Read the metadata pair from one ZIP root, retaining the first duplicate."""
-    import zipfile  # noqa: PLC0415 - optional archive reader
-
-    pkg_infos: dict[str, str] = {}
-    pyprojects: dict[str, str] = {}
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        for member in archive.infolist():
-            depth, top_dir, basename = _sdist_member_top_level(member.filename)
-            if (
-                depth != 1
-                or member.is_dir()
-                or stat.S_IFMT(member.external_attr >> 16) not in (0, stat.S_IFREG)
-            ):
-                continue
-
-            target = (
-                pkg_infos
-                if basename == "PKG-INFO"
-                else pyprojects
-                if basename == "pyproject.toml"
-                else None
-            )
-            if target is not None and top_dir not in target:
-                target[top_dir] = archive.read(member).decode("utf-8")
-
-    return _select_sdist_root(pkg_infos, pyprojects)
-
-
-def _select_sdist_root(
-    pkg_infos: dict[str, str], pyprojects: dict[str, str]
-) -> tuple[str | None, str | None]:
-    """Pick PKG-INFO and pyproject.toml from one ``<name>-<version>/`` root.
-
-    A conformant sdist has a single top-level directory holding both
-    files.  PKG-INFO is the defining file, so its directory is the root;
-    pyproject.toml counts only when it shares that directory.  If several
-    top-level directories carry a PKG-INFO the root is ambiguous, so both
-    return ``None`` rather than risk pairing files from different roots.
-    """
-    if len(pkg_infos) != 1:
-        return (None, None)
-    root, pkg_info = next(iter(pkg_infos.items()))
-    return (pkg_info, pyprojects.get(root))
-
-
-def _sdist_member_top_level(name: str) -> tuple[int, str, str]:
-    """Return ``(depth, top_dir, basename)`` for a tar member.
-
-    Strips a single leading ``./``.  Depth 0 means the file sits at the
-    archive root; depth 1 means it sits directly under a top-level
-    directory, whose name is ``top_dir`` (empty at depth 0).  Anything
-    deeper is reported as-is so callers can ignore it.
-    """
-    stripped = name.removeprefix("./")
-    if not stripped or stripped.startswith("/"):
-        return (-1, "", "")
-    parts = stripped.split("/")
-    top_dir = parts[0] if len(parts) > 1 else ""
-    return (len(parts) - 1, top_dir, parts[-1])
-
-
-def extract_sdist_archive(
-    data: bytes, target_dir: Path, *, allow_zip: bool = True
-) -> Path:
-    """Extract a tarball or ZIP sdist and return its source root.
-
-    Unreadable archives and escaping paths raise ``ValueError``.
-    ZIP entries must be regular files or directories.
-    Tarballs require the tar data filter (Python 3.10.12+ / 3.11.4+ / 3.12+).
-    """
-    import zipfile  # noqa: PLC0415 - optional archive reader
-
-    if allow_zip and zipfile.is_zipfile(io.BytesIO(data)):
-        return _extract_zip_sdist_archive(data, target_dir)
-    return _extract_tar_sdist_archive(data, target_dir)
-
-
-# The tar data filter (PEP 706) this extraction requires ships in 3.10.12 /
-# 3.11.4 / 3.12. The guard below raises on older patch releases and never
-# extracts, so the CI cell still on 3.10.11 exercises only one side of it and
-# cannot reach the extraction path. Drop the pragma when that cell moves to a
-# build carrying the filter or 3.10 reaches EOL (2026-10).
-def _extract_tar_sdist_archive(
-    data: bytes, target_dir: Path
-) -> Path:  # pragma: no cover (tar data filter)
-    """Extract a tarball and return its source root.
-
-    Anything the extractor cannot read raises :class:`ValueError`: a corrupt or
-    truncated stream, a tar that will not open, a chain of link members long
-    enough to exhaust the stack, and a member the tar ``data`` filter
-    (:pep:`706`) refuses.  The filter refuses any member that would write
-    outside ``target_dir`` (absolute paths, ``..``, escaping links), is a special
-    file (device node, FIFO), or is a hard link whose target the archive does not
-    carry.  A lone top-level directory that wraps every member is the source
-    root; otherwise (top-level files, as in a flat sdist, or several top-level
-    directories) the root is ``target_dir``.
-
-    The data filter is required; a Python that lacks it (before 3.10.12 /
-    3.11.4 / 3.12) is unsupported and extraction raises.
-    """
-    # Deferred so importing this module does not load tarfile.
-    import tarfile  # noqa: PLC0415
-
-    supports_data_filter = _SUPPORTS_DATA_FILTER
-    if supports_data_filter is None:
-        supports_data_filter = hasattr(tarfile, "data_filter")
-    if not supports_data_filter:
-        msg = (
-            "extracting an sdist archive requires the tar data filter;"
-            " upgrade to Python 3.10.12+ / 3.11.4+ / 3.12+"
-        )
-        raise ValueError(msg)
-
-    target_dir = target_dir.resolve()
-    try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
-            tar.extractall(target_dir, filter="data")
-    except tarfile.FilterError as exc:
-        msg = f"unsafe sdist member: {exc}"
-        raise ValueError(msg) from exc
-    except KeyError as exc:
-        msg = f"broken link in sdist member: {exc}"
-        raise ValueError(msg) from exc
-    except (
-        tarfile.TarError,
-        OSError,
-        EOFError,
-        zlib.error,
-        RecursionError,
-        ValueError,
-    ) as exc:
-        # gzip raises BadGzipFile (an OSError) on a bad header, a bare EOFError on
-        # a truncated stream, and zlib.error on a corrupt deflate block; none of
-        # them is a TarError.  RecursionError comes from tarfile recursing once
-        # per link to resolve a chain of link members, and tarfile converts header
-        # text with int(), so a bad value arrives as ValueError.
-        msg = f"unreadable sdist archive: {exc}"
-        raise ValueError(msg) from exc
-
-    # A lone wrapping directory is the source root; top-level files (a flat
-    # sdist) leave it at target_dir. Read from disk, not member names, so a
-    # sanitised name cannot mislead the choice.
-    entries = list(target_dir.iterdir())
-    if len(entries) == 1 and entries[0].is_dir() and not entries[0].is_symlink():
-        return entries[0]
-    return target_dir
-
-
-def _extract_zip_sdist_archive(data: bytes, target_dir: Path) -> Path:
-    """Extract regular ZIP entries after checking their destinations."""
-    import zipfile  # noqa: PLC0415 - optional archive reader
-
-    target_dir = target_dir.resolve()
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            # Validate every destination before writing the first archive member.
-            destinations = [
-                (_zip_member_destination(member, target_dir), member)
-                for member in archive.infolist()
-            ]
-
-            for destination, member in destinations:
-                if member.is_dir():
-                    destination.mkdir(parents=True, exist_ok=True)
-                    continue
-
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                with archive.open(member) as source, destination.open("wb") as output:
-                    shutil.copyfileobj(source, output)
-
-                executable = (member.external_attr >> 16) & 0o111
-                if executable:
-                    destination.chmod(destination.stat().st_mode | executable)
-    except (
-        zipfile.BadZipFile,
-        OSError,
-        EOFError,
-        zlib.error,
-        RuntimeError,
-    ) as exc:
-        msg = f"unreadable sdist archive: {exc}"
-        raise ValueError(msg) from exc
-
-    entries = list(target_dir.iterdir())
-    if len(entries) == 1 and entries[0].is_dir() and not entries[0].is_symlink():
-        return entries[0]
-    return target_dir
-
-
-def _zip_member_destination(member: ZipInfo, target_dir: Path) -> Path:
-    """Return a ZIP destination that needs no platform-specific sanitization."""
-    name = member.orig_filename
-    parts = name.split("/")
-    kind = stat.S_IFMT(member.external_attr >> 16)
-    destination = target_dir / name
-    if (
-        "\x00" in name
-        or "\\" in name
-        or name.startswith("/")
-        or ".." in parts
-        or any(character in name for character in ':<>|?*"')
-        or any(part not in ("", ".") and part.endswith((".", " ")) for part in parts)
-        or kind not in (0, stat.S_IFREG, stat.S_IFDIR)
-        or not destination.resolve().is_relative_to(target_dir)
-    ):
-        msg = f"unsafe sdist member: {name!r}"
-        raise ValueError(msg)
-
-    return destination

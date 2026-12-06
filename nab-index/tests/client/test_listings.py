@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from nab_index.client import (
+from nab_index.client import SdistFile, WheelFile, _parse_files
+from nab_provider.errors import (
+    HttpError,
+    IndexAccessError,
     MalformedSimpleResponseError,
-    SdistFile,
-    WheelFile,
-    _parse_files,
 )
-from nab_provider.errors import HttpError, IndexAccessError
 
 INDEX = "https://example.com/"
 

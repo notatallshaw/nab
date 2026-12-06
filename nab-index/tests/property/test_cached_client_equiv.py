@@ -24,11 +24,8 @@ from hypothesis import strategies as st
 
 from nab_index.cache import CachePolicy
 from nab_index.cached_client import CachedAsyncSimpleClient
-from nab_index.client import (
-    AsyncSimpleClient,
-    MetadataHashMismatchError,
-    _parse_files,
-)
+from nab_index.client import AsyncSimpleClient, _parse_files
+from nab_provider.errors import MetadataHashMismatchError
 from nab_provider.value import replace
 
 from .settings import PROPERTY_SETTINGS

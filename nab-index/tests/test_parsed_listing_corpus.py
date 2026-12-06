@@ -8,7 +8,8 @@ import pytest
 
 from nab_index.cache import CachePolicy
 from nab_index.cache._parsed_listing import decode, encode
-from nab_index.client import MalformedSimpleResponseError, _parse_files
+from nab_index.client import _parse_files
+from nab_provider.errors import MalformedSimpleResponseError
 
 from .listing_roundtrip import INDEX, assert_listing_roundtrip
 

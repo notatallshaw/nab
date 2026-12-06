@@ -6,9 +6,9 @@ import re
 from functools import partial
 from typing import TYPE_CHECKING
 
-from nab_index.archive_files import read_archive_files, source_relative_path
+from nab_index.archive.files import read_archive_files, source_relative_path
+from nab_index.archive.sdist import verify_sdist_hash
 from nab_index.cache import dependency_inputs
-from nab_index.client import verify_sdist_hash
 from nab_index.urls import strip_userinfo
 from nab_provider.archive import ArchiveRequest
 

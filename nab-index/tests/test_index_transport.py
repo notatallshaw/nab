@@ -6,9 +6,6 @@ from importlib.metadata import version
 
 from nab_index.http._wire import DEFAULT_HEADERS, USER_AGENT
 from nab_index.http.urllib3 import Urllib3AsyncTransport
-from nab_index.urllib3_async_transport import (
-    Urllib3AsyncTransport as LegacyUrllib3AsyncTransport,
-)
 
 
 def test_pool_reused_within_thread() -> None:
@@ -18,10 +15,6 @@ def test_pool_reused_within_thread() -> None:
     first = transport._pool()
     second = transport._pool()
     assert first is second
-
-
-def test_legacy_urllib3_import_resolves_to_the_same_adapter() -> None:
-    assert LegacyUrllib3AsyncTransport is Urllib3AsyncTransport
 
 
 def test_user_agent_names_nab_index_and_its_version() -> None:

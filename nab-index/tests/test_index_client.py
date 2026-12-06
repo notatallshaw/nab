@@ -10,7 +10,6 @@ from packaging.utils import parse_sdist_filename
 from nab_index._filenames import parse_sdist_filename as nab_parse_sdist_filename
 from nab_index.client import (
     _parse_files,
-    _sdist_member_top_level,
     holds_named_files,
     holds_only_yanked,
     holds_unreachable_link,
@@ -394,17 +393,6 @@ def test_parse_sdist_filename_parity(filename: str) -> None:
         expected = (name, str(version)) if name else None
 
     assert nab_parse_sdist_filename(filename) == expected
-
-
-def test_sdist_member_top_level_normal() -> None:
-    assert _sdist_member_top_level("foo-1.0/PKG-INFO") == (1, "foo-1.0", "PKG-INFO")
-
-
-@pytest.mark.parametrize("name", ["", "./", "/abs", "/"])
-def test_sdist_member_top_level_rejects_empty_or_absolute(name: str) -> None:
-    # A member that strips to nothing, or points at an absolute path, is
-    # reported at depth -1 so callers skip it rather than treat it as a root.
-    assert _sdist_member_top_level(name) == (-1, "", "")
 
 
 @pytest.mark.parametrize("reason", [True, "withdrawn", 1, False, "", None])

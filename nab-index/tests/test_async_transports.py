@@ -5,11 +5,9 @@ from __future__ import annotations
 import asyncio
 import gzip
 import hashlib
-import io
 import itertools
 import json
 import ssl
-import tarfile
 from base64 import b64encode
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
@@ -31,13 +29,7 @@ from urllib3.util.retry import RequestHistory
 
 from nab_index.cache import NullCache, OnDiskCache
 from nab_index.cached_client import CachedAsyncSimpleClient
-from nab_index.client import (
-    AsyncSimpleClient,
-    MalformedSimpleResponseError,
-    SdistFile,
-    WheelFile,
-    _extract_sdist_files,
-)
+from nab_index.client import AsyncSimpleClient, SdistFile, WheelFile
 from nab_index.http._retry import GET_RETRY, next_delay
 from nab_index.http._retry_limits import MAX_REDIRECTS, MAX_RETRIES, RETRY_STATUSES
 from nab_index.http._wire import (
@@ -57,8 +49,14 @@ from nab_index.http.urllib3 import (
     _SSLContext,
     _Urllib3Response,
 )
-from nab_provider.errors import HttpError, UnserveableUrlError
+from nab_provider.errors import (
+    HttpError,
+    MalformedSimpleResponseError,
+    UnserveableUrlError,
+)
 from nab_test_support import get_int_max_str_digits
+
+from .archives import build_tarball
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
@@ -1971,47 +1969,7 @@ class TestAsyncSimpleClient:
         assert asyncio.run(go()) == "Metadata-Version: 2.1\n"
 
 
-def _build_tarball(members: list[tuple[str, bytes | None]]) -> bytes:
-    """Build a tar.gz with the given (name, data-or-None) members.
-
-    ``data is None`` produces a directory entry rather than a file.
-    """
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for name, data in members:
-            info = tarfile.TarInfo(name=name)
-            if data is None:
-                info.type = tarfile.DIRTYPE
-                tar.addfile(info)
-            else:
-                info.size = len(data)
-                tar.addfile(info, io.BytesIO(data))
-    return buf.getvalue()
-
-
-# A digit run just past CPython's int-from-string limit.
-_OVERSIZED_DIGITS = "1" * (get_int_max_str_digits() or 4300) + "1"
-
-
-def _build_pax_sparse_map_tarball(sparse_map: str) -> bytes:
-    """Build a tar.gz whose first member carries a PAX ``GNU.sparse.map`` record.
-
-    The PKG-INFO after it is valid, so a ``(None, None)`` result comes from the
-    sparse map rather than from absent metadata.
-    """
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.PAX_FORMAT) as tar:
-        sparse = tarfile.TarInfo("pkg-1.0/sparse")
-        sparse.pax_headers = {"GNU.sparse.map": sparse_map}
-        tar.addfile(sparse, io.BytesIO(b""))
-        pkg_info = b"Metadata-Version: 2.1\nName: pkg\n"
-        info = tarfile.TarInfo("pkg-1.0/PKG-INFO")
-        info.size = len(pkg_info)
-        tar.addfile(info, io.BytesIO(pkg_info))
-    return buf.getvalue()
-
-
-SDIST_BODY = _build_tarball(
+SDIST_BODY = build_tarball(
     [
         ("demo-1.0/PKG-INFO", b"Metadata-Version: 2.2\nName: demo\nVersion: 1.0\n"),
         ("demo-1.0/pyproject.toml", b"[project]\nname = 'demo'\n"),
@@ -2366,183 +2324,3 @@ class TestRetriedProjectPage:
             assert index.seen[-1] == "/pypi/simple/pkg/"
 
         assert wheel.url == f"{root}/pypi/simple/pkg/pkg-1.0-py3-none-any.whl"
-
-
-class TestExtractSdistFiles:
-    """Tests for ``_extract_sdist_files``: PKG-INFO + pyproject.toml extraction."""
-
-    def test_returns_pkg_info_text(self) -> None:
-        body = _build_tarball(
-            [("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: pkg\n")]
-        )
-        pkg_info, pyproject = _extract_sdist_files(body)
-        assert pkg_info is not None
-        assert "Name: pkg" in pkg_info
-        assert pyproject is None
-
-    def test_iterates_past_non_pkg_info_members(self) -> None:
-        body = _build_tarball(
-            [
-                ("pkg-1.0/setup.py", b"# setup"),
-                ("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\n"),
-            ]
-        )
-        pkg_info, _ = _extract_sdist_files(body)
-        assert pkg_info == "Metadata-Version: 2.1\n"
-
-    def test_skips_directory_named_pkg_info(self) -> None:
-        """A depth-1 directory named PKG-INFO yields no metadata text."""
-        body = _build_tarball(
-            [
-                ("pkg-1.0/PKG-INFO", None),
-                ("pkg-1.0/setup.py", b"# something"),
-            ]
-        )
-        pkg_info, _ = _extract_sdist_files(body)
-        assert pkg_info is None
-
-    def test_ignores_pkg_info_below_top_level(self) -> None:
-        """A PKG-INFO buried below the conventional ``<name>-<version>/`` is ignored."""
-        body = _build_tarball(
-            [("pkg-1.0/sub/PKG-INFO", b"Metadata-Version: 2.1\nName: deep\n")]
-        )
-        pkg_info, _ = _extract_sdist_files(body)
-        assert pkg_info is None
-
-    def test_ignores_pyproject_below_top_level(self) -> None:
-        """A pyproject.toml buried below the top level is ignored."""
-        body = _build_tarball(
-            [("pkg-1.0/sub/pyproject.toml", b"[project]\nname = 'deep'\n")]
-        )
-        _, pyproject = _extract_sdist_files(body)
-        assert pyproject is None
-
-    def test_ignores_pkg_info_at_archive_root(self) -> None:
-        """A PKG-INFO at archive root never shadows the real one under the root dir."""
-        body = _build_tarball(
-            [
-                ("PKG-INFO", b"Metadata-Version: 2.1\nName: stray\n"),
-                ("realpkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: realpkg\n"),
-            ]
-        )
-        pkg_info, _ = _extract_sdist_files(body)
-        assert pkg_info is not None
-        assert "Name: realpkg" in pkg_info
-
-    def test_drops_metadata_when_top_level_dir_is_ambiguous(self) -> None:
-        """Two sibling top-level dirs each with a PKG-INFO has no canonical root."""
-        body = _build_tarball(
-            [
-                ("zzz/PKG-INFO", b"Metadata-Version: 2.1\nName: wrong\n"),
-                ("realpkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: realpkg\n"),
-                ("realpkg-1.0/pyproject.toml", b"[project]\nname = 'realpkg'\n"),
-            ]
-        )
-        pkg_info, pyproject = _extract_sdist_files(body)
-        assert pkg_info is None
-        assert pyproject is None
-
-    def test_pyproject_must_share_pkg_info_top_level_dir(self) -> None:
-        """A pyproject.toml from a sibling dir does not pair with the real PKG-INFO."""
-        body = _build_tarball(
-            [
-                ("realpkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: realpkg\n"),
-                ("other-2.0/pyproject.toml", b"[project]\nname = 'other'\n"),
-            ]
-        )
-        pkg_info, pyproject = _extract_sdist_files(body)
-        assert pkg_info is not None
-        assert "Name: realpkg" in pkg_info
-        assert pyproject is None
-
-    def test_first_member_wins_within_one_root(self) -> None:
-        """A duplicate basename in the same root keeps the first occurrence."""
-        body = _build_tarball(
-            [
-                ("realpkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: first\n"),
-                ("realpkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: second\n"),
-            ]
-        )
-        pkg_info, _ = _extract_sdist_files(body)
-        assert pkg_info is not None
-        assert "Name: first" in pkg_info
-
-    def test_pairs_pkg_info_and_pyproject_from_same_root(self) -> None:
-        """PKG-INFO and pyproject.toml under one root pair normally."""
-        body = _build_tarball(
-            [
-                ("realpkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: realpkg\n"),
-                ("realpkg-1.0/pyproject.toml", b"[project]\nname = 'realpkg'\n"),
-            ]
-        )
-        pkg_info, pyproject = _extract_sdist_files(body)
-        assert pkg_info is not None
-        assert "Name: realpkg" in pkg_info
-        assert pyproject == "[project]\nname = 'realpkg'\n"
-
-    def test_returns_none_on_tar_error(self) -> None:
-        assert _extract_sdist_files(b"not-a-tarball") == (None, None)
-
-    @pytest.mark.parametrize(
-        "sparse_map",
-        [
-            pytest.param(
-                _OVERSIZED_DIGITS + ",1",
-                marks=requires_int_limit,
-            ),
-            "nope,1",
-        ],
-        ids=["digits-past-int-limit", "non-numeric"],
-    )
-    def test_returns_none_when_gnu_sparse_map_will_not_convert(
-        self, sparse_map: str
-    ) -> None:
-        """A ``GNU.sparse.map`` that tarfile cannot convert reads as unreadable."""
-        body = _build_pax_sparse_map_tarball(sparse_map)
-        assert _extract_sdist_files(body) == (None, None)
-
-    def test_returns_none_when_pkg_info_missing(self) -> None:
-        body = _build_tarball([("pkg-1.0/setup.py", b"# nothing")])
-        pkg_info, pyproject = _extract_sdist_files(body)
-        assert pkg_info is None
-        assert pyproject is None
-
-    @pytest.mark.parametrize("link_type", [tarfile.SYMTYPE, tarfile.LNKTYPE])
-    def test_returns_none_when_pkg_info_is_a_broken_link(
-        self, link_type: bytes
-    ) -> None:
-        """A PKG-INFO that is a link to an absent member is treated as absent."""
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            directory = tarfile.TarInfo("pkg-1.0")
-            directory.type = tarfile.DIRTYPE
-            tar.addfile(directory)
-            link = tarfile.TarInfo("pkg-1.0/PKG-INFO")
-            link.type = link_type
-            link.linkname = "pkg-1.0/absent"
-            tar.addfile(link)
-        assert _extract_sdist_files(buf.getvalue()) == (None, None)
-
-    @pytest.mark.parametrize(
-        "links",
-        [
-            [("pkg-1.0/PKG-INFO", "PKG-INFO")],
-            [("pkg-1.0/PKG-INFO", "other"), ("pkg-1.0/other", "PKG-INFO")],
-        ],
-        ids=["self", "two-member-cycle"],
-    )
-    def test_returns_none_when_pkg_info_symlinks_form_a_cycle(
-        self, links: list[tuple[str, str]]
-    ) -> None:
-        """A PKG-INFO symlink cycle never resolves, so it is treated as absent."""
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            directory = tarfile.TarInfo("pkg-1.0")
-            directory.type = tarfile.DIRTYPE
-            tar.addfile(directory)
-            for name, linkname in links:
-                link = tarfile.TarInfo(name)
-                link.type = tarfile.SYMTYPE
-                link.linkname = linkname
-                tar.addfile(link)
-        assert _extract_sdist_files(buf.getvalue()) == (None, None)

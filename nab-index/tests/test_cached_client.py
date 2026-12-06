@@ -7,7 +7,6 @@ import hashlib
 import io
 import json
 import logging
-import tarfile
 import threading
 import time
 import zipfile
@@ -42,16 +41,7 @@ from nab_index.cached_client import (
     _header,
     _parse_age,
 )
-from nab_index.client import (
-    MalformedSimpleResponseError,
-    MetadataHashMismatchError,
-    SdistFile,
-    SdistHashMismatchError,
-    WheelFile,
-    WheelHashMismatchError,
-    _normalized_url,
-    _parse_files,
-)
+from nab_index.client import SdistFile, WheelFile, _normalized_url, _parse_files
 from nab_index.http.transport import AsyncHttpTransport
 from nab_index.lazy_wheel import (
     RangeCapability,
@@ -59,12 +49,20 @@ from nab_index.lazy_wheel import (
     RangeMetadataResult,
     RangeOutcome,
 )
-from nab_provider.errors import HttpError
+from nab_provider.errors import (
+    HttpError,
+    MalformedSimpleResponseError,
+    MetadataHashMismatchError,
+    SdistHashMismatchError,
+    WheelHashMismatchError,
+)
 from nab_provider.metadata import parse_metadata
 from nab_provider.serialization import SimpleSerialization
 from nab_provider.store import sdist_artifact_key
 from nab_provider.value import replace
 from nab_test_support import get_int_max_str_digits
+
+from .archives import build_tarball, build_zip
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
@@ -267,25 +265,6 @@ class _MemoryPolicyCache(OnDiskCache):
         if entry is None:
             return None
         return entry[0], self._policies.get(package, entry[1])
-
-
-def _build_tarball(members: list[tuple[str, bytes]]) -> bytes:
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for name, data in members:
-            info = tarfile.TarInfo(name=name)
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
-    return buf.getvalue()
-
-
-def _build_zip(members: list[tuple[str, bytes]]) -> bytes:
-    """Return a ZIP archive containing the named member payloads."""
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as archive:
-        for name, data in members:
-            archive.writestr(name, data)
-    return buf.getvalue()
 
 
 def _parsed_wheel(file_info: Mapping[Any, object]) -> WheelFile:
@@ -3731,7 +3710,7 @@ class TestGetSdistFiles:
 
     def test_cold_cache_fetches_and_stores_both(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
-        body = _build_tarball(
+        body = build_tarball(
             [
                 ("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: pkg\n"),
                 ("pkg-1.0/pyproject.toml", b'[project]\nname = "pkg"\n'),
@@ -3764,7 +3743,7 @@ class TestGetSdistFiles:
         self, tmp_path: Path, written_version: str, read_version: str
     ) -> None:
         metadata = "Metadata-Version: 2.2\nName: pkg\nVersion: 1\n"
-        body = _build_tarball([("pkg-1/PKG-INFO", metadata.encode())])
+        body = build_tarball([("pkg-1/PKG-INFO", metadata.encode())])
         transport = _FakeTransport([_FakeResponse(body)])
         url = "https://x/pkg-1.0.tar.gz"
 
@@ -3852,7 +3831,7 @@ class TestGetSdistFiles:
         self, tmp_path: Path, members: list[tuple[str, bytes]]
     ) -> None:
         cache = _make_cache(tmp_path)
-        transport = _FakeTransport([_FakeResponse(_build_tarball(members))])
+        transport = _FakeTransport([_FakeResponse(build_tarball(members))])
 
         async def go() -> list[tuple[str | None, str | None]]:
             client = CachedAsyncSimpleClient(transport, cache)
@@ -3898,7 +3877,7 @@ class TestGetSdistFiles:
         cache = _make_cache(tmp_path)
         marker = b"partial-write-marker"
         pyproject = b"[project]\nname = 'pkg'\n# " + marker + b"\n"
-        body = _build_tarball(
+        body = build_tarball(
             [
                 ("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: pkg\n"),
                 ("pkg-1.0/pyproject.toml", pyproject),
@@ -3945,7 +3924,7 @@ class TestGetSdistFiles:
 
     def test_matching_hash_returns_and_caches(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
-        body = _build_tarball(
+        body = build_tarball(
             [("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: pkg\n")]
         )
         digest = hashlib.sha256(body).hexdigest()
@@ -3969,11 +3948,11 @@ class TestGetSdistFiles:
 
     def test_mismatching_hash_raises_and_skips_cache(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
-        published = _build_tarball(
+        published = build_tarball(
             [("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: pkg\n")]
         )
         digest = hashlib.sha256(published).hexdigest()
-        tampered = _build_tarball(
+        tampered = build_tarball(
             [("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: evil\n")]
         )
         transport = _FakeTransport([_FakeResponse(tampered)])
@@ -3998,7 +3977,7 @@ class TestGetSdistFiles:
 
     def test_no_published_hash_skips_verification(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
-        body = _build_tarball(
+        body = build_tarball(
             [("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: pkg\n")]
         )
         transport = _FakeTransport([_FakeResponse(body)])
@@ -4018,7 +3997,7 @@ class TestGetSdistFiles:
 
     def test_only_unacceptable_hash_skips_verification(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
-        body = _build_tarball(
+        body = build_tarball(
             [("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: pkg\n")]
         )
         transport = _FakeTransport([_FakeResponse(body)])
@@ -4069,7 +4048,7 @@ class TestSdistArchiveHold:
 class TestGetSdistArchive:
     def test_matching_hash_returns_bytes(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
-        body = _build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
+        body = build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
         digest = hashlib.sha256(body).hexdigest()
         transport = _FakeTransport([_FakeResponse(body)])
 
@@ -4086,9 +4065,9 @@ class TestGetSdistArchive:
 
     def test_mismatching_hash_raises(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
-        published = _build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
+        published = build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
         digest = hashlib.sha256(published).hexdigest()
-        tampered = _build_tarball([("pkg-1.0/PKG-INFO", b"Name: evil\n")])
+        tampered = build_tarball([("pkg-1.0/PKG-INFO", b"Name: evil\n")])
         transport = _FakeTransport([_FakeResponse(tampered)])
 
         async def go() -> bytes:
@@ -4105,7 +4084,7 @@ class TestGetSdistArchive:
 
     def test_no_published_hash_returns_bytes(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
-        body = _build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
+        body = build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
         transport = _FakeTransport([_FakeResponse(body)])
 
         async def go() -> bytes:
@@ -4140,7 +4119,7 @@ class TestGetSdistArchive:
         self, tmp_path: Path, read_version: str
     ) -> None:
         cache = _make_cache(tmp_path)
-        body = _build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
+        body = build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
         transport = _FakeTransport([_FakeResponse(body)])
         hold = SdistArchiveHold()
 
@@ -4168,9 +4147,9 @@ class TestGetSdistArchive:
             f"Name: pkg\nVersion: 1.0\nRequires-Dist: {dependency}\n"
             for dependency in ("live-dependency", "withdrawn-dependency")
         )
-        second_builder = _build_tarball if second_suffix == "tar.gz" else _build_zip
+        second_builder = build_tarball if second_suffix == "tar.gz" else build_zip
         bodies = (
-            _build_tarball([("pkg-1.0/PKG-INFO", metadata[0].encode())]),
+            build_tarball([("pkg-1.0/PKG-INFO", metadata[0].encode())]),
             second_builder([("pkg-1.0/PKG-INFO", metadata[1].encode())]),
         )
         transport = _FakeTransport([_FakeResponse(body) for body in bodies])
@@ -4220,8 +4199,8 @@ class TestGetSdistArchive:
     ) -> None:
         """Held bytes go through the same digest check a downloaded body does."""
         cache = _make_cache(tmp_path)
-        published = _build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
-        tampered = _build_tarball([("pkg-1.0/PKG-INFO", b"Name: evil\n")])
+        published = build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
+        tampered = build_tarball([("pkg-1.0/PKG-INFO", b"Name: evil\n")])
         transport = _FakeTransport([])
         hold = SdistArchiveHold()
         hold.put("pkg", sdist_artifact_key("1.0", "https://x/pkg.tar.gz"), tampered)
@@ -4247,7 +4226,7 @@ class TestGetSdistArchive:
     ) -> None:
         """The hold is keyed by version, so a sibling's archive is not served."""
         cache = _make_cache(tmp_path)
-        body = _build_tarball([("pkg-2.0/PKG-INFO", b"Name: pkg\n")])
+        body = build_tarball([("pkg-2.0/PKG-INFO", b"Name: pkg\n")])
         transport = _FakeTransport([_FakeResponse(body)])
         hold = SdistArchiveHold()
         hold.put("pkg", "1.0", b"the other version")

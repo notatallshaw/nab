@@ -13,7 +13,6 @@ from packaging.utils import canonicalize_name
 
 from nab_index import lazy_wheel
 from nab_index._json_decode import decode_json
-from nab_index.client import MalformedSimpleResponseError, WheelHashMismatchError
 from nab_index.lazy_wheel import (
     _DEFAULT_TAIL,
     RangeCapability,
@@ -24,7 +23,11 @@ from nab_index.lazy_wheel import (
     _SparseFile,
     read_wheel_metadata_over_range,
 )
-from nab_provider.errors import HttpError
+from nab_provider.errors import (
+    HttpError,
+    MalformedSimpleResponseError,
+    WheelHashMismatchError,
+)
 from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(

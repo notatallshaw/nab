@@ -16,6 +16,7 @@ __lazy_modules__ = (
     "hashlib",
     "nab_index._json_decode",
     "nab_index._simple_media",
+    "nab_index.archive.sdist",
     "nab_index.cache",
     "nab_index.cache._parsed_listing",
     "nab_index.cache.prepared_listing",
@@ -40,6 +41,7 @@ from typing import TYPE_CHECKING, ParamSpec, overload
 from packaging.utils import canonicalize_name
 
 from nab_candidates.records import Record
+from nab_provider.errors import MalformedSimpleResponseError, MetadataHashMismatchError
 from nab_provider.records import ACCEPTED_HASH_ALGORITHMS, select_artifact_hash
 from nab_provider.serialization import SimpleSerialization
 from nab_provider.store import sdist_artifact_key
@@ -48,6 +50,7 @@ from nab_provider.value import replace
 from ._json_decode import decode_json
 from ._listing import ListingDiagnostics, ListingReports, ListingResult
 from ._simple_media import simple_accept_header
+from .archive.sdist import read_sdist_metadata, verify_sdist_hash
 from .cache import (
     CacheBackend,
     CachePolicy,
@@ -69,21 +72,16 @@ from .cache.prepared_listing import PreparedListing, PreparedListingCache
 from .client import (
     _HTTP_NOT_FOUND,
     DEFAULT_INDEX,
-    MalformedSimpleResponseError,
-    MetadataHashMismatchError,
     SdistFile,
     WheelFile,
-    _extract_sdist_files_if_readable,
     _header,
     _listing_body,
     _parse_files,
-    _verify_metadata_hash,
     holds_named_files,
     holds_only_yanked,
     holds_unreachable_link,
     holds_unreadable_format,
     malformed_listing_error,
-    verify_sdist_hash,
     zip_sdist_versions,
 )
 from .http.transport import IDENTITY_HEADERS, raise_unless_ok
@@ -406,6 +404,15 @@ class _VersionSidecars:
     def __init__(self, version: str) -> None:
         self.version = version
         self.texts: dict[tuple[str, str], str] = {}
+
+
+def _verify_metadata_hash(content: bytes, metadata_hash: tuple[str, str]) -> None:
+    """Raise :class:`MetadataHashMismatchError` if the sidecar fails the hash."""
+    algorithm, expected = metadata_hash
+    actual = hashlib.new(algorithm, content).hexdigest()
+    if actual != expected:
+        msg = f"metadata {algorithm} mismatch: expected {expected}, got {actual}"
+        raise MetadataHashMismatchError(msg)
 
 
 def _read_prepared_metadata(
@@ -1243,7 +1250,7 @@ class CachedAsyncSimpleClient(ListingReports):
         selected = select_artifact_hash(sdist_hashes)
         if selected is not None:
             verify_sdist_hash(response.content, selected)
-        files = _extract_sdist_files_if_readable(response.content)
+        files = read_sdist_metadata(response.content)
 
         if self._sdist_archive_hold is not None:
             self._sdist_archive_hold.put(package, source_key, response.content)

@@ -32,13 +32,7 @@ from packaging.version import Version
 from nab_index.cache import CachePolicy, NullCache, OfflineError, OnDiskCache
 from nab_index.cache._parsed_listing import encode as encode_parsed
 from nab_index.cached_client import CachedAsyncSimpleClient, SdistArchiveHold
-from nab_index.client import (
-    MalformedSimpleResponseError,
-    MetadataHashMismatchError,
-    SdistFile,
-    SdistHashMismatchError,
-    WheelFile,
-)
+from nab_index.client import SdistFile, WheelFile
 from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.http.httpx2 import Httpx2AsyncTransport
 from nab_index.http.transport import AsyncHttpTransport, HttpResponse
@@ -58,7 +52,13 @@ from nab_project.fetch import (
 )
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_for_targets
-from nab_provider.errors import HttpError, IndexAccessError
+from nab_provider.errors import (
+    HttpError,
+    IndexAccessError,
+    MalformedSimpleResponseError,
+    MetadataHashMismatchError,
+    SdistHashMismatchError,
+)
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import (

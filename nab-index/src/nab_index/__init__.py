@@ -2,7 +2,9 @@
 
 Supported imports:
 
-    nab_index.archive_files  read_archive_files, source_relative_path
+    nab_index.archive.extract  extract_sdist_archive
+    nab_index.archive.files  read_archive_files, source_relative_path
+    nab_index.archive.sdist  read_sdist_metadata, verify_sdist_hash
     nab_index.cache  CacheBackend, CachePolicy, NullCache, OnDiskCache
     nab_index.cache.dependency_inputs  read_text, write_text
     nab_index.cache.prepared_listing  PreparedListing, PreparedListingCache

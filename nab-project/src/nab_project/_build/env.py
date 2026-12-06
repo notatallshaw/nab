@@ -26,8 +26,8 @@ __lazy_modules__ = (
     "installer.sources",
     "installer.utils",
     "json",
+    "nab_index.archive.extract",
     "nab_index.cache",
-    "nab_index.client",
     "nab_index.http.urllib3",
     "nab_index.local_index",
     "nab_markersets.markersets",
@@ -89,8 +89,8 @@ from packaging.utils import (
 from packaging.version import Version
 
 from nab_candidates.records import Record
+from nab_index.archive.extract import extract_sdist_archive
 from nab_index.cache import BuildWheelCache, OnDiskCache, invalidate_cache_reads
-from nab_index.client import extract_sdist_archive
 from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.local_index import UnreadableLocalIndexError, read_wheel_metadata
 from nab_markersets.markersets import variable_names

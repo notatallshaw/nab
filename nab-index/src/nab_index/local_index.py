@@ -22,6 +22,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "nab_index._filenames",
     "nab_index._pep503",
+    "nab_index.archive.sdist",
     "nab_index.client",
     "nab_index.file_urls",
     "nab_provider.value",
@@ -52,10 +53,10 @@ from ._filenames import (
 )
 from ._listing import ListingDiagnostics, ListingReports, ListingResult
 from ._pep503 import hash_fragment, metadata_declaration, read_page
+from .archive.sdist import read_sdist_metadata
 from .client import (
     SdistFile,
     WheelFile,
-    _extract_sdist_files,
     _normalized_url,
 )
 from .file_urls import _parsed_file_url_path, is_file_url, parse_file_url
@@ -568,7 +569,7 @@ def _read_sdist_requires_python(sdist_path: Path) -> str | None:
     except OSError:
         return None
 
-    pkg_info, _ = _extract_sdist_files(data)
+    pkg_info, _ = read_sdist_metadata(data) or (None, None)
     if pkg_info is None:
         return None
 
@@ -848,7 +849,7 @@ class LocalIndexClient(ListingReports):
         client signature but is not verified.
         """
         path = _resolve_served_path(sdist_url)
-        return _extract_sdist_files(_read_served_bytes(path, "sdist"))
+        return read_sdist_metadata(_read_served_bytes(path, "sdist")) or (None, None)
 
     async def get_sdist_archive(
         self,
