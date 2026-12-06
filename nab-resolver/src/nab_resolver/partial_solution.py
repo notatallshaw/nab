@@ -36,7 +36,7 @@ from .ranges import Range
 from .types import PackageType, RangeFactory, RangeProtocol, VersionType
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, ItemsView, Iterator, Sequence
     from collections.abc import Set as AbstractSet
     from typing import Literal, TypeAlias
 
@@ -100,14 +100,18 @@ class _Snapshot(Mapping[PackageType, _ValueType]):
         Backtracking rewrites most of the map at once, where one copy beats
         recording each package on its way out.
         """
-        frozen = dict(self._live)
+        self._live = self._frozen_map()
+        self._shadow = {}
+
+    def _frozen_map(self) -> dict[PackageType, _ValueType]:
+        """Copy the original entries in insertion order."""
+        frozen = self._live.copy()
         for package, value in self._shadow.items():
             if value is _ABSENT:
                 frozen.pop(package, None)
             else:
                 frozen[package] = value
-        self._live = frozen
-        self._shadow = {}
+        return frozen
 
     @override
     def __getitem__(self, package: PackageType) -> _ValueType:
@@ -155,6 +159,11 @@ class _Snapshot(Mapping[PackageType, _ValueType]):
         # New keys are appended until backtracking detaches the map. Copy its
         # original prefix so the iterator can outlive the next assignment.
         return iter(tuple(islice(self._live, self._size)))
+
+    @override
+    def items(self) -> ItemsView[PackageType, _ValueType]:
+        """Keep the entries stable while an iterator is suspended between decisions."""
+        return self._frozen_map().items()
 
     @override
     def __len__(self) -> int:

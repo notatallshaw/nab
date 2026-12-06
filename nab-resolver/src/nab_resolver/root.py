@@ -13,10 +13,11 @@ from ._compat import override
 
 __all__ = [
     "ROOT",
+    "RootPackage",
 ]
 
 
-class _RootPackage:
+class RootPackage:
     """Singleton sentinel for the virtual root package.
 
     Uses object identity so it can never collide with user package names.
@@ -34,7 +35,8 @@ class _RootPackage:
 
     @override
     def __repr__(self) -> str:
+        """Label the virtual root in diagnostic output."""
         return "<root>"
 
 
-ROOT: Final[object] = _RootPackage()
+ROOT: Final[object] = RootPackage()

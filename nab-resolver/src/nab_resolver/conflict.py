@@ -13,7 +13,6 @@ __lazy_modules__ = (
     "nab_resolver.errors",
     "nab_resolver.incompat_index",
     "nab_resolver.partial_solution",
-    "nab_resolver.report",
     "nab_resolver.root",
     "nab_resolver.types",
 )
@@ -23,7 +22,6 @@ from typing import TYPE_CHECKING, Any
 from .errors import ResolutionInvariantError, ResolutionStalledError
 from .incompat_index import add_incompatibility
 from .partial_solution import PartialSolution
-from .report import explain_failure
 from .root import ROOT
 from .types import Incompatibility, IncompatibilityCause
 
@@ -93,11 +91,7 @@ def conflict_resolution(
 
     for _ in range(step_budget):
         if is_terminal_incompatibility(current_incompatibility):
-            raise explain_failure(
-                current_incompatibility,
-                resolver.provider.narrow_for_display,
-                resolver.format_range,
-            )
+            break
 
         satisfier_result = find_most_recent_satisfier(
             resolver.solution, current_incompatibility
@@ -153,11 +147,7 @@ def conflict_resolution(
             backjump_target = max(backjump_target, 0)
 
             if backjump_target == 0:
-                raise explain_failure(
-                    current_incompatibility,
-                    resolver.provider.narrow_for_display,
-                    resolver.format_range,
-                )
+                break
 
             from_level = resolver.solution.decision_level
             resolver.solution.backtrack(backjump_target)
@@ -204,13 +194,21 @@ def conflict_resolution(
             cause_right=cause,
         )
 
-    stalled_message = (
-        f"Conflict resolution made no progress in {step_budget} steps; this is "
-        "a resolver bug rather than an unsatisfiable requirement. Stalled on "
-        f"{current_incompatibility!r}"
-    )
-    raise ResolutionStalledError(
-        stalled_message, incompatibility=current_incompatibility
+    else:
+        stalled_message = (
+            f"Conflict resolution made no progress in {step_budget} steps. "
+            f"This is a resolver bug. Stalled on {current_incompatibility!r}"
+        )
+        raise ResolutionStalledError(
+            stalled_message, incompatibility=current_incompatibility
+        )
+
+    from .report import explain_failure  # noqa: PLC0415 - format only terminal proofs.
+
+    raise explain_failure(
+        current_incompatibility,
+        resolver.provider.narrow_for_display,
+        resolver.format_range,
     )
 
 

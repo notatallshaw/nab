@@ -13,7 +13,7 @@ from __future__ import annotations
 __lazy_modules__ = ("collections",)
 
 from collections import deque
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .types import IncompatibilityState, SetRelation, Term
 
@@ -55,8 +55,9 @@ RANGE_ID_MEMO_MAX = 8_192
 
 
 def unit_propagation(
-    resolver: Resolver[Any, Any], changed_package: Any
-) -> Incompatibility[Any, Any] | None:
+    resolver: Resolver[PackageType, VersionType],
+    changed_package: object,
+) -> Incompatibility[PackageType, VersionType] | None:
     """Propagate constraints from incompatibilities.
 
     When an incompatibility has all but one term satisfied, the
@@ -68,18 +69,21 @@ def unit_propagation(
     narrows.  Ranges only narrow until a backtrack, and a backtrack removes a
     suffix of the trail, so each clause records the trail entry that was its
     contradicting package's latest when the contradiction was read, and is
-    skipped while that entry survives.  An emptied range reads as both subset
-    and disjoint, so the contradiction epoch it advances voids every stamp.
+    skipped while that entry survives and its package has a nonempty range.
+    An emptied range reads as both subset and disjoint. The contradiction
+    epoch tells us when to recheck the range of the package that settled
+    each clause.
 
     Reference: https://github.com/dart-lang/pub/blob/master/doc/solver.md#unit-propagation
     """
-    propagation_queue: deque[Any] = deque()
-    in_queue: set[Any] = set()
+    propagation_queue: deque[PackageType] = deque()
+    in_queue: set[PackageType] = set()
 
     solution = resolver.solution
     stamps = resolver.clause_contradicted_by
     trail = solution._assignments  # noqa: SLF001 - same package
     by_package = solution._assignments_by_package  # noqa: SLF001
+    effective_ranges = solution._effective_range_cache  # noqa: SLF001
     epoch = solution.contradiction_epoch
     incompatibilities = resolver.incompatibilities
 
@@ -88,13 +92,19 @@ def unit_propagation(
     )
     while True:
         for incompatibility_index in related_indices:
-            # (entry, its trail index, epoch): skip while the entry stands.
+            # A surviving stamp still holds after an unrelated range empties.
             stamp = stamps[incompatibility_index]
             if (
                 stamp is not None
-                and stamp[2] == epoch
                 and stamp[1] < len(trail)
                 and trail[stamp[1]] is stamp[0]
+                and (
+                    stamp[2] == epoch
+                    or (
+                        (current := effective_ranges.get(stamp[0].package)) is not None
+                        and not current.is_empty
+                    )
+                )
             ):
                 continue
 
@@ -132,19 +142,17 @@ def unit_propagation(
             return None
 
 
-_UNIT = object()
-
-
 def _evaluate(
-    resolver: Resolver[Any, Any], incompatibility: Incompatibility[Any, Any]
-) -> tuple[Any, Term[Any, Any] | None]:
+    resolver: Resolver[PackageType, VersionType],
+    incompatibility: Incompatibility[PackageType, VersionType],
+) -> tuple[IncompatibilityState | None, Term[PackageType, VersionType] | None]:
     """Evaluate a clause and return the term that decided it.
 
-    ``(CONTRADICTED, term)`` names the contradicted term, ``(_UNIT, term)``
+    ``(CONTRADICTED, term)`` names the contradicted term, ``(None, term)``
     the single undetermined term, ``(CONFLICT, None)`` a satisfied clause and
     ``(None, None)`` two or more undetermined terms.
     """
-    undetermined_term: Term[Any, Any] | None = None
+    undetermined_term: Term[PackageType, VersionType] | None = None
 
     for term in incompatibility.terms:
         relation = term_relation(resolver, term)
@@ -157,7 +165,8 @@ def _evaluate(
         undetermined_term = term
 
     if undetermined_term is not None:
-        return _UNIT, undetermined_term
+        return None, undetermined_term
+
     return _CONFLICT_STATE, None
 
 
@@ -181,8 +190,9 @@ def _derive_term(
 
 
 def evaluate_incompatibility(
-    resolver: Resolver[Any, Any], incompatibility: Incompatibility[Any, Any]
-) -> IncompatibilityState | Term[Any, Any] | None:
+    resolver: Resolver[PackageType, VersionType],
+    incompatibility: Incompatibility[PackageType, VersionType],
+) -> IncompatibilityState | Term[PackageType, VersionType] | None:
     """Evaluate an incompatibility against the current partial solution.
 
     Returns:
@@ -192,10 +202,12 @@ def evaluate_incompatibility(
       ``None``: two or more undetermined terms (nothing to do yet)
     """
     state, term = _evaluate(resolver, incompatibility)
-    return term if state is _UNIT else state
+    return term if state is None else state
 
 
-def _intern_range(resolver: Resolver[Any, Any], range_: RangeProtocol[Any]) -> int:
+def _intern_range(
+    resolver: Resolver[PackageType, VersionType], range_: RangeProtocol[VersionType]
+) -> int:
     """Return the token for ``range_``, minting one the first time it is seen.
 
     Equal ranges share a token, so the relation cache keys on range value
@@ -220,7 +232,7 @@ def _intern_range(resolver: Resolver[Any, Any], range_: RangeProtocol[Any]) -> i
     return token
 
 
-def _resample_relation_gate(resolver: Resolver[Any, Any]) -> None:
+def _resample_relation_gate(resolver: Resolver[PackageType, VersionType]) -> None:
     """Judge the window of probes that just ended and open the next one.
 
     While the memo is on, the window counts hits, and too few switch the memo
@@ -239,7 +251,9 @@ def _resample_relation_gate(resolver: Resolver[Any, Any]) -> None:
     resolver.relation_gate_probes_left = window
 
 
-def term_relation(resolver: Resolver[Any, Any], term: Term[Any, Any]) -> SetRelation:
+def term_relation(
+    resolver: Resolver[PackageType, VersionType], term: Term[PackageType, VersionType]
+) -> SetRelation:
     """Check how the partial solution relates to this term.
 
     A term can only be satisfied or contradicted when the package has a
@@ -305,7 +319,7 @@ def term_relation(resolver: Resolver[Any, Any], term: Term[Any, Any]) -> SetRela
 
 
 def classify_relation(
-    term: Term[Any, Any],
+    term: Term[PackageType, VersionType],
     *,
     subset: bool,
     disjoint: bool,
