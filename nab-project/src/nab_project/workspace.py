@@ -37,9 +37,9 @@ import tomli
 from packaging.requirements import InvalidRequirement
 from packaging.utils import InvalidName, canonicalize_name
 
+from nab_candidates.records import HashableRecord
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import LocalSource, workspace_requirement
-from nab_provider.value import HashableRecord
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from . import toml_io

@@ -26,8 +26,10 @@ from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.version import InvalidVersion, Version
 
+from nab_candidates.records import Record
+
 from .pep508 import parse_requirement
-from .value import FACTORY, FactoryDefault, Record, factory_value
+from .value import FACTORY, FactoryDefault, factory_value
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

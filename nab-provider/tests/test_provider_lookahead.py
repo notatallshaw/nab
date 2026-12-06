@@ -35,10 +35,12 @@ class TestLookAhead:
         """choose_version skips candidates whose deps conflict with root reqs."""
         wheels = [make_wheel("2.0"), make_wheel("1.0")]
         meta_v2 = (
-            "Metadata-Version: 2.1\nName: foo\nVersion: 2.0\nRequires-Dist: bar>=5.0\n"
+            "Metadata-Version: 2.1\nName: foo\nVersion: 2.0\n"
+            "Requires-Dist: Render_Lib>=5.0\n"
         )
         meta_v1 = (
-            "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\nRequires-Dist: bar>=1.0\n"
+            "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\n"
+            "Requires-Dist: render.lib>=1.0\n"
         )
         coordinator = make_coordinator(
             wheels,
@@ -46,7 +48,7 @@ class TestLookAhead:
             package="foo",
         )
 
-        root_reqs = {"bar": SpecifierSet("<2.0").to_range()}
+        root_reqs = {"render-lib": SpecifierSet("<2.0").to_range()}
         provider = Provider(coordinator, target=_PY312, root_requirements=root_reqs)
         spec = SpecifierSet("")
         assert provider.choose_version("foo", spec.to_range()) == V("1.0")

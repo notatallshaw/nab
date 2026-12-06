@@ -88,6 +88,7 @@ from packaging.utils import (
 )
 from packaging.version import Version
 
+from nab_candidates.records import Record
 from nab_index.cache import BuildWheelCache, OnDiskCache, invalidate_cache_reads
 from nab_index.client import extract_sdist_archive
 from nab_index.local_index import UnreadableLocalIndexError, read_wheel_metadata
@@ -107,7 +108,7 @@ from nab_provider.policy import BuildPolicy, DistPolicy
 from nab_provider.requirements_file import InvalidProjectRequirementError
 from nab_provider.tags import TagSet
 from nab_provider.target import ResolveTarget, host_environment
-from nab_provider.value import Record, replace
+from nab_provider.value import replace
 from nab_provider.vcs_admission import UnsupportedVcsError
 from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError

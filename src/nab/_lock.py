@@ -61,6 +61,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, TypeVar
 import tomli
 from packaging.utils import InvalidName, canonicalize_name
 
+from nab_candidates.records import Record
 from nab_index.atomic import create_staging_file, default_file_mode
 from nab_project import toml_io
 from nab_project.input_source import (
@@ -123,7 +124,7 @@ from nab_provider.requirements_file import (
     iter_group_requirements,
 )
 from nab_provider.target import IntractableMarkerError, UnevaluableMarkerError
-from nab_provider.value import Record, replace
+from nab_provider.value import replace
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from ._cli.parse import is_option, option_tokens

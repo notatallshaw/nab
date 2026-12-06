@@ -28,6 +28,8 @@ from typing import TYPE_CHECKING, Final, TypeGuard
 from packaging.specifiers import SpecifierSet
 from packaging.version import InvalidVersion, Version
 
+from nab_candidates.records import HashableRecord
+
 from ..errors import (
     ForeignMetadataError,
     IncompatiblePythonError,
@@ -40,7 +42,6 @@ from ..metadata import intern_version as _intern_version
 from ..policy import DistPolicy, MetadataPolicy
 from ..records import SdistFile, WheelFile, release_wheel_payload
 from ..tags import TagSet
-from ..value import HashableRecord
 from ..vcs_admission import UnsupportedVcsError
 from .metadata_resolver import (
     is_bare_remote_wheel,

@@ -13,7 +13,7 @@ from packaging.version import Version
 
 from nab_provider.provider import Provider, ResolutionStrategy
 from nab_provider.testing import make_coordinator
-from nab_provider.yank_candidates import Candidate, YankCandidates
+from nab_provider.yank_catalogue import Candidate, ProviderCandidateCatalogue
 
 
 @pytest.mark.parametrize(
@@ -41,13 +41,13 @@ def test_order_retains_equal_version_text_and_prerelease_batches(
         if lowest
         else ResolutionStrategy.HIGHEST,
     )
-    facts = YankCandidates(
+    facts = ProviderCandidateCatalogue(
         provider,
         lambda: provider,
         preferences={} if preferred is None else {"dep": Version(preferred)},
     )
     choices = [
-        Candidate("dep", Version(text), withdrawn=False)
+        Candidate("dep", Version(text), yanked=False)
         for text in ("1.0", "2rc1", "1", "1rc1", "2")
     ]
     allowed = Requirement("dep" + specifier).specifier.to_range()
@@ -60,41 +60,41 @@ def test_order_retains_equal_version_text_and_prerelease_batches(
 
 def test_order_keeps_withdrawn_candidates_separate_and_last() -> None:
     provider = Provider(make_coordinator())
-    facts = YankCandidates(provider, lambda: provider, preferences={})
-    live = Candidate("dep", Version("1"), withdrawn=False)
-    withdrawn = Candidate("dep", Version("1"), withdrawn=True)
-    replacement = Candidate("dep", Version("1"), withdrawn=False)
+    facts = ProviderCandidateCatalogue(provider, lambda: provider, preferences={})
+    live = Candidate("dep", Version("1"), yanked=False)
+    yanked = Candidate("dep", Version("1"), yanked=True)
+    replacement = Candidate("dep", Version("1"), yanked=False)
 
     actual = facts.ordered(
         "dep",
         Requirement("dep").specifier.to_range(),
-        choices=[live, withdrawn, replacement],
+        choices=[live, yanked, replacement],
     )
 
     assert len(actual) == 2
     assert actual[0] is replacement
-    assert actual[1] is withdrawn
+    assert actual[1] is yanked
 
 
 @pytest.fixture
-def catalogue() -> YankCandidates:
-    """Retain one listing with equal version text, pre-releases and withdrawn files."""
+def catalogue() -> ProviderCandidateCatalogue:
+    """Retain one listing with equal version text, pre-releases and yanked files."""
     provider = Provider(make_coordinator())
-    facts = YankCandidates(provider, lambda: provider, preferences={})
+    facts = ProviderCandidateCatalogue(provider, lambda: provider, preferences={})
     facts.candidates["dep"] = tuple(
-        Candidate("dep", Version(text), withdrawn=withdrawn)
-        for withdrawn in (False, True)
+        Candidate("dep", Version(text), yanked=yanked)
+        for yanked in (False, True)
         for text in ("1", "1.0", "2rc1", "2", "3rc1", "3")
     )
     return facts
 
 
 def ordered_with_filter_count(
-    catalogue: YankCandidates,
+    catalogue: ProviderCandidateCatalogue,
     allowed: VersionRange,
     *,
     choices: Sequence[Candidate] | None = None,
-) -> tuple[list[Candidate], int]:
+) -> tuple[tuple[Candidate, ...], int]:
     """Count range filtering through the actual ordering entry point."""
     with Profile() as profile:
         result = catalogue.ordered("dep", allowed, choices=choices)
@@ -106,27 +106,25 @@ def ordered_with_filter_count(
     return result, calls
 
 
-def test_default_order_reuses_equal_ranges_and_returns_a_copy(
-    catalogue: YankCandidates,
+def test_default_order_reuses_equal_ranges(
+    catalogue: ProviderCandidateCatalogue,
 ) -> None:
     allowed = SpecifierSet(">=1,<3").to_range()
     equivalent = SpecifierSet("<3,>=1").to_range()
     assert allowed == equivalent
     assert allowed is not equivalent
     first, first_calls = ordered_with_filter_count(catalogue, allowed)
-    expected = first.copy()
-    first.clear()
 
     second, second_calls = ordered_with_filter_count(catalogue, equivalent)
 
-    assert second == expected
-    assert second is not first
+    assert isinstance(first, tuple)
+    assert second is first
     assert first_calls > 0
     assert second_calls == 0
 
 
 def test_unrestricted_order_survives_requirement_filtering(
-    catalogue: YankCandidates,
+    catalogue: ProviderCandidateCatalogue,
 ) -> None:
     unrestricted = VersionRange.full()
     limited = SpecifierSet(">=2").to_range()
@@ -142,7 +140,7 @@ def test_unrestricted_order_survives_requirement_filtering(
 
 
 def test_only_the_latest_restricted_order_is_retained(
-    catalogue: YankCandidates,
+    catalogue: ProviderCandidateCatalogue,
 ) -> None:
     unrestricted = VersionRange.full()
     first = SpecifierSet(">=2").to_range()
@@ -161,8 +159,8 @@ def test_only_the_latest_restricted_order_is_retained(
 
 
 def ordered_with_sort_count(
-    catalogue: YankCandidates, allowed: VersionRange
-) -> tuple[list[Candidate], int]:
+    catalogue: ProviderCandidateCatalogue, allowed: VersionRange
+) -> tuple[tuple[Candidate, ...], int]:
     """Count initial sorting while exercising the production ordering method."""
     with Profile() as profile:
         result = catalogue.ordered("dep", allowed)
@@ -174,7 +172,9 @@ def ordered_with_sort_count(
     return result, calls
 
 
-def test_requirement_changes_reuse_sorted_candidates(catalogue: YankCandidates) -> None:
+def test_requirement_changes_reuse_sorted_candidates(
+    catalogue: ProviderCandidateCatalogue,
+) -> None:
     first = SpecifierSet(">=1").to_range()
     second = SpecifierSet("<3").to_range()
     expected = catalogue.ordered("dep", second, choices=catalogue.choices("dep"))
@@ -188,10 +188,10 @@ def test_requirement_changes_reuse_sorted_candidates(catalogue: YankCandidates) 
 
 
 def test_listing_replacement_rebuilds_sorted_candidates(
-    catalogue: YankCandidates,
+    catalogue: ProviderCandidateCatalogue,
 ) -> None:
     catalogue.ordered("dep", SpecifierSet("<3").to_range())
-    replacement = Candidate("dep", Version("4"), withdrawn=False)
+    replacement = Candidate("dep", Version("4"), yanked=False)
     catalogue.candidates["dep"] = (*catalogue.choices("dep"), replacement)
 
     actual, calls = ordered_with_sort_count(catalogue, SpecifierSet(">=2").to_range())
@@ -214,7 +214,7 @@ def test_listing_replacement_rebuilds_sorted_candidates(
     ],
 )
 def test_default_order_rechecks_filter_policy(
-    catalogue: YankCandidates, first: VersionRange, second: VersionRange
+    catalogue: ProviderCandidateCatalogue, first: VersionRange, second: VersionRange
 ) -> None:
     catalogue.ordered("dep", first)
     expected = catalogue.ordered("dep", second, choices=catalogue.choices("dep"))
@@ -225,10 +225,12 @@ def test_default_order_rechecks_filter_policy(
     assert calls > 0
 
 
-def test_default_order_rechecks_listing_identity(catalogue: YankCandidates) -> None:
+def test_default_order_rechecks_listing_identity(
+    catalogue: ProviderCandidateCatalogue,
+) -> None:
     allowed = VersionRange.full()
     catalogue.ordered("dep", allowed)
-    replacement = Candidate("dep", Version("4"), withdrawn=False)
+    replacement = Candidate("dep", Version("4"), yanked=False)
     catalogue.candidates["dep"] = (*catalogue.choices("dep"), replacement)
 
     actual, calls = ordered_with_filter_count(catalogue, allowed)
@@ -238,24 +240,26 @@ def test_default_order_rechecks_listing_identity(catalogue: YankCandidates) -> N
 
 
 def test_explicit_choices_do_not_use_or_replace_default_order(
-    catalogue: YankCandidates,
+    catalogue: ProviderCandidateCatalogue,
 ) -> None:
     allowed = VersionRange.full()
     expected = catalogue.ordered("dep", allowed)
-    candidate = Candidate("dep", Version("4"), withdrawn=False)
+    candidate = Candidate("dep", Version("4"), yanked=False)
 
     explicit, explicit_calls = ordered_with_filter_count(
         catalogue, allowed, choices=[candidate]
     )
     default, default_calls = ordered_with_filter_count(catalogue, allowed)
 
-    assert explicit == [candidate]
+    assert explicit == (candidate,)
     assert explicit_calls > 0
     assert default == expected
     assert default_calls == 0
 
 
-def test_preferred_choices_bypass_default_order(catalogue: YankCandidates) -> None:
+def test_preferred_choices_bypass_default_order(
+    catalogue: ProviderCandidateCatalogue,
+) -> None:
     allowed = VersionRange.full()
     expected = catalogue.ordered("dep", allowed)
     preferences = {"dep": Version("1.0")}
@@ -276,7 +280,7 @@ def test_preferred_choices_bypass_default_order(catalogue: YankCandidates) -> No
 
 
 def test_default_order_rechecks_lowest_direct_policy(
-    catalogue: YankCandidates,
+    catalogue: ProviderCandidateCatalogue,
 ) -> None:
     provider = Provider(
         make_coordinator(), resolution_strategy=ResolutionStrategy.LOWEST_DIRECT

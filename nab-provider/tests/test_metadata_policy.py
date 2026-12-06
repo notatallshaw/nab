@@ -23,7 +23,7 @@ from nab_provider.testing import (
     make_wheel,
     pkg_override,
 )
-from nab_provider.yank_candidates import YankCandidates
+from nab_provider.yank_catalogue import ProviderCandidateCatalogue
 from nab_provider.yanking import mark_yanked
 
 _TARGET = ResolveTarget.for_declared(
@@ -139,7 +139,7 @@ def test_yank_preparation_preserves_metadata_policy(
         dist_policy=DistPolicy.SDIST_ONLY,
         metadata_policy=metadata_policy,
     )
-    facts = YankCandidates(factory(), factory, preferences={})
+    facts = ProviderCandidateCatalogue(factory(), factory, preferences={})
     (candidate,) = facts.choices("demo")
     data = facts.prepare(candidate)
 

@@ -71,8 +71,9 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
 
+from nab_candidates.records import HashableRecord
 from nab_provider.serialization import SimpleSerialization
-from nab_provider.value import HashableRecord, replace
+from nab_provider.value import replace
 
 from . import dependency_input_cache
 from ._json_decode import decode_json

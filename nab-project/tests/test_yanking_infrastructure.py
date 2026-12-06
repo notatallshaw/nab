@@ -10,6 +10,7 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+from nab_candidates.versions import is_pin
 from nab_project._resolve.engine import _warn_selected_yanks
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import IndexPin, LocalPin, LockValidationError, TargetLock
@@ -19,7 +20,7 @@ from nab_provider.policy import DistPolicy, ExtrasMode, MetadataPolicy
 from nab_provider.provider import Provider, ResolutionStrategy
 from nab_provider.records import SdistFile
 from nab_provider.target import ResolveTarget
-from nab_provider.yank_candidates import Candidate, YankCandidates, add_range, is_pin
+from nab_provider.yank_catalogue import Candidate, ProviderCandidateCatalogue, add_range
 from nab_provider.yanking import mark_yanked
 from nab_resolver.errors import ResolutionInvariantError
 
@@ -29,13 +30,13 @@ if TYPE_CHECKING:
     from nab_provider.testing import FakeFetchPort
 
 
-def catalogue(releases: list[ReleaseRow]) -> YankCandidates:
+def catalogue(releases: list[ReleaseRow]) -> ProviderCandidateCatalogue:
     """Create a real deferred provider while leaving selection policy to its caller."""
     port = make_release_coordinator(releases)
     factory = partial(
         Provider, port, defer_yanked=True, extras_mode=ExtrasMode.BACKTRACK
     )
-    return YankCandidates(factory(), factory, preferences={})
+    return ProviderCandidateCatalogue(factory(), factory, preferences={})
 
 
 @pytest.mark.parametrize("requirement", ["dep", "dep==2"])
@@ -115,20 +116,18 @@ def test_yank_warning_reports_inconsistent_lock_state(*, confirmed: bool) -> Non
 def test_fact_catalogue_separates_file_classes_and_adopts_the_chosen_one() -> None:
     facts = catalogue([("dep", "2", True, []), ("dep", "2", False, ["missing"])])
     ordered = facts.ordered("dep", VersionRange.full())
-    assert [c.withdrawn for c in ordered] == [False, True]
-    live, withdrawn = ordered
-    assert facts.ordered("dep", VersionRange.full(), choices=(withdrawn,)) == [
-        withdrawn
-    ]
+    assert [c.yanked for c in ordered] == [False, True]
+    live, yanked = ordered
+    assert facts.ordered("dep", VersionRange.full(), choices=(yanked,)) == (yanked,)
     live_data = facts.prepare(live)
-    withdrawn_data = facts.prepare(withdrawn)
+    withdrawn_data = facts.prepare(yanked)
     assert live_data is not None
     assert set(live_data.dependencies) == {"missing"}
     assert withdrawn_data is not None
     assert not withdrawn_data.dependencies
-    assert facts.prepare(withdrawn) is withdrawn_data
+    assert facts.prepare(yanked) is withdrawn_data
     sources = {"dep": ("input pin dep==2",)}
-    pins, provider = facts.adopt({"dep": withdrawn}, sources)
+    pins, provider = facts.adopt({"dep": yanked}, sources)
     assert pins == {"dep": Version("2")}
     assert provider.yank_admissions == {("dep", Version("2")): sources["dep"]}
     assert all(file.yanked for file in provider.dist_files_for("dep", Version("2")))
@@ -202,7 +201,7 @@ def test_cached_declared_extras_keep_only_their_active_pin_syntax() -> None:
     factory = partial(
         Provider, port, defer_yanked=True, extras_mode=ExtrasMode.BACKTRACK
     )
-    facts = YankCandidates(factory(), factory, preferences={})
+    facts = ProviderCandidateCatalogue(factory(), factory, preferences={})
     base = facts.prepare(facts.choices("dep")[0])
     extra = facts.prepare(facts.choices("dep[x]")[0])
     assert base is not None
@@ -247,14 +246,16 @@ def test_fact_ordering_preserves_preferences_and_strategy(
         if lowest
         else ResolutionStrategy.HIGHEST,
     )
-    facts = YankCandidates(factory(), factory, preferences={"dep": Version(preference)})
+    facts = ProviderCandidateCatalogue(
+        factory(), factory, preferences={"dep": Version(preference)}
+    )
     actual = [c.label for c in facts.ordered("dep", VersionRange.full())]
     if not lowest:
         assert actual[0] == preference
         assert set(actual) == set(expected)
     else:
         assert actual == expected
-    assert facts.ordered("dep", VersionRange.empty()) == []
+    assert not facts.ordered("dep", VersionRange.empty())
 
 
 def test_source_install_requires_a_source_in_the_selected_file_class() -> None:
@@ -264,12 +265,10 @@ def test_source_install_requires_a_source_in_the_selected_file_class() -> None:
     source = withdrawn_sdist()
     version = Version("2")
     files = [(version, source)]
-    assert facts.installable(Candidate("dep", version, withdrawn=True), files)
-    assert not facts.installable(Candidate("dep", version, withdrawn=False), files)
-    assert not facts.installable(Candidate("dep", Version("1"), withdrawn=True), files)
-    assert not facts.installable(
-        Candidate("dep", Version("2.0"), withdrawn=True), files
-    )
+    assert facts.installable(Candidate("dep", version, yanked=True), files)
+    assert not facts.installable(Candidate("dep", version, yanked=False), files)
+    assert not facts.installable(Candidate("dep", Version("1"), yanked=True), files)
+    assert not facts.installable(Candidate("dep", Version("2.0"), yanked=True), files)
 
 
 def test_source_install_accepts_unordered_files() -> None:
@@ -281,11 +280,11 @@ def test_source_install_accepts_unordered_files() -> None:
         (Version("2"), withdrawn_sdist()),
         (Version("3"), withdrawn_sdist("3")),
     ]
-    assert facts.installable(Candidate("dep", Version("2"), withdrawn=True), files)
+    assert facts.installable(Candidate("dep", Version("2"), yanked=True), files)
 
 
 def source_install_port(release_count: int) -> FakeFetchPort:
-    """Serve wheel/sdist pairs with only the newest release withdrawn."""
+    """Serve wheel/sdist pairs with only the newest release yanked."""
     port = make_release_coordinator(
         [
             ("dep", str(version), version == release_count, [])
@@ -365,7 +364,7 @@ def test_prepared_live_metadata_reports_a_withdrawn_alternative() -> None:
     facts = catalogue([("dep", "2", False, []), ("dep", "2", True, [])])
     choices = facts.choices("dep")
     assert not facts.provider.has_withdrawn_alternative()
-    live = next(c for c in choices if not c.withdrawn)
+    live = next(c for c in choices if not c.yanked)
     data = facts.prepare(live)
     assert data is not None
     facts.provider.metadata_cache[("dep", Version("2"))] = data.provider.metadata_cache[
@@ -375,7 +374,7 @@ def test_prepared_live_metadata_reports_a_withdrawn_alternative() -> None:
 
 
 def withdrawn_sdist(version: str = "2") -> SdistFile:
-    """Return the withdrawn archive used to test preparation and install policy."""
+    """Return the yanked archive used to test preparation and install policy."""
     file = mark_yanked(
         SdistFile(
             filename=f"dep-{version}.tar.gz",

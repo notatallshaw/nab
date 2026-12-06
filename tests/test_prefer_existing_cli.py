@@ -308,7 +308,7 @@ def test_current_changes_repair_the_model(registry: Registry, change: str) -> No
         del registry.declarations["a"]["1"]
         expected["a"] = "2"
     elif change == "yanked":
-        registry.withdrawn.add(("a", "1"))
+        registry.yanked.add(("a", "1"))
         expected["a"] = "2"
     else:
         registry.declarations["a"]["1"] = ("new-package",)
@@ -399,7 +399,7 @@ def test_reuse_keeps_a_valid_file_without_remote_discovery(
     elif change == "metadata":
         registry.declarations["a"]["1"] = ("b==2",)
     elif change == "yank":
-        registry.withdrawn.add(("a", "1"))
+        registry.yanked.add(("a", "1"))
     elif change == "deletion":
         del registry.declarations["a"]["1"]
     else:

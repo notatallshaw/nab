@@ -12,7 +12,7 @@ from packaging.version import Version
 
 from nab_provider.records import WheelFile
 from nab_provider.target import ResolveTarget
-from nab_provider.yanked_resolution import YankProxyProvider
+from nab_provider.yanked_resolution import YankSearchProvider
 from nab_provider.yanking import mark_yanked
 from nab_resolver.errors import (
     ResolutionInvariantError,
@@ -30,6 +30,7 @@ from .test_benchmark_parse_requirements import _harness
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from nab_provider.errors import YankAdmissionRequiredError
     from nab_provider.provider import Provider
     from nab_provider.testing import FakeFetchPort
     from nab_resolver.types import RangeProtocol, RootRequirement
@@ -111,16 +112,20 @@ def test_runners_admit_only_original_exact_pins(
 ) -> None:
     module = _harness(runner)
     proxy_decisions: list[int] = []
-    original_resolve = YankProxyProvider.resolve
+    original_resolve = YankSearchProvider.resolve
 
-    def counted_resolve(self: YankProxyProvider) -> tuple[dict[str, Version], Provider]:
+    def counted_resolve(
+        self: YankSearchProvider,
+        *,
+        withdrawal: YankAdmissionRequiredError | None = None,
+    ) -> tuple[dict[str, Version], Provider]:
         """Record decisions from the real admission solve, including failures."""
         try:
-            return original_resolve(self)
+            return original_resolve(self, withdrawal=withdrawal)
         finally:
             proxy_decisions.append(self.stats.decisions)
 
-    monkeypatch.setattr(YankProxyProvider, "resolve", counted_resolve)
+    monkeypatch.setattr(YankSearchProvider, "resolve", counted_resolve)
     files = {}
     metadata = {}
     for name, declarations in (("app", (dependency,)), ("dep", ())):
@@ -209,7 +214,7 @@ def test_retry_counters_include_every_actual_solve(
             ("right", "1", False, ["leaf==2"]),
             ("leaf", "1", False, []),
             ("leaf", "2", False, []),
-            ("withdrawn", "1", True, []),
+            ("yanked", "1", True, []),
         ]
     )
     coordinator = make_release_coordinator(releases)
@@ -227,7 +232,7 @@ def test_retry_counters_include_every_actual_solve(
         indexes=[], trust_unverified_sdist_deps=False
     )
     requirements = module.parse_requirements(
-        [*(f"noise{i}" for i in range(5)), "app", "withdrawn==1"]
+        [*(f"noise{i}" for i in range(5)), "app", "yanked==1"]
     )
     execute = module.resolve_scenario if runner == "scenarios" else module.run_one
     result = execute(requirements, None, config=config, target=host.target, host=host)

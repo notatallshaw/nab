@@ -66,6 +66,7 @@ from packaging.markers import Marker
 from packaging.ranges import VersionRange
 from packaging.utils import canonicalize_name
 
+from nab_candidates.records import HashableRecord, Record
 from nab_provider.errors import ConfigError
 from nab_provider.marker_holds import DependencyMarkerEvaluator, dependency_marker_holds
 from nab_provider.pep508 import parse_requirement
@@ -87,13 +88,7 @@ from nab_provider.target import (
     marker_variables,
     micro_boundaries,
 )
-from nab_provider.value import (
-    FACTORY,
-    FactoryDefault,
-    HashableRecord,
-    Record,
-    factory_value,
-)
+from nab_provider.value import FACTORY, FactoryDefault, factory_value
 from nab_resolver.errors import ResolutionError
 
 from . import pyproject_files
