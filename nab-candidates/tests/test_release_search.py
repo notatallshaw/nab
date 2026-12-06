@@ -30,16 +30,21 @@ from nab_resolver.ranges import Range
 class File(VersionCandidate):
     __slots__ = ("filename",)
     __record_compare_fields__ = ("package", "version", "yanked", "label", "filename")
+    __record_init_fields__ = ("package", "version", "yanked", "filename")
 
     def __init__(
         self,
         package: str,
-        version: str,
+        version: str | Version,
         filename: str = "wheel",
         *,
         yanked: bool = False,
     ) -> None:
-        super().__init__(package, Version(version), yanked=yanked)
+        super().__init__(
+            package,
+            Version(version) if isinstance(version, str) else version,
+            yanked=yanked,
+        )
         self.filename = filename
 
 
@@ -50,16 +55,6 @@ class Wheels(VersionCandidateCatalogue[File, VersionCandidateMetadata]):
             f: VersionCandidateMetadata({}, ()) for f in files
         }
         self.reads: list[File] = []
-
-    @staticmethod
-    @override
-    def base_candidate(candidate: File) -> File:
-        return File(
-            candidate.base,
-            candidate.label,
-            candidate.filename,
-            yanked=candidate.yanked,
-        )
 
     @override
     def read_choices(self, package: str) -> tuple[File, ...]:

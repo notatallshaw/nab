@@ -183,9 +183,10 @@ assert solution.candidates["renderer"] == second
 
 - **Identify each file.** The default identity uses the package, version label and yanked status.
   Include the URL or another file identifier if those fields can describe two different files.
-- **Keep extras tied to the same file.** If you add identity fields, override `base_candidate()` to
-  keep them when dropping extras. Make the matching base metadata readable even for a direct file
-  that the finder does not list.
+- **Keep extras tied to the same file.** If a candidate subclass takes additional constructor
+  arguments, list all its constructor argument names in `__record_init_fields__`. The default
+  `base_candidate()` changes only `package`. Override it if the subclass needs a different
+  conversion. Make the base metadata readable even for direct files absent from the finder.
 - **Keep listings stable.** The catalogue caches listings and prepared dependencies. If the
   installer adds a source to a listing, start a new search with a fresh catalogue.
 

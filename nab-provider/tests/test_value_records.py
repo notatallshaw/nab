@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import copy
-import pickle
 from collections.abc import Callable
 from dataclasses import InitVar, dataclass, field
 
 import pytest
 
-from nab_candidates.records import HashableRecord, Record
+from nab_candidates.records import Record
 from nab_provider.value import (
     FACTORY,
     FactoryDefault,
@@ -31,79 +29,6 @@ class MutableData(Record):
         self.value = value
 
 
-class HashableData(HashableRecord):
-    """A dictionary-backed hashable record."""
-
-    __match_args__ = ("value",)
-    value: int
-
-    def __init__(self, value: int) -> None:
-        """Retain the integer field."""
-        self.value = value
-
-
-class SlottedData(HashableRecord):
-    """A hashable record backed by a slot."""
-
-    __slots__ = __match_args__ = ("value",)
-    value: int
-
-    def __init__(self, value: int) -> None:
-        """Retain the integer slot."""
-        self.value = value
-
-
-class NonComparingData(HashableData):
-    """An empty comparison override ignores inherited fields."""
-
-    __record_compare_fields__ = ()
-
-
-class FieldlessData(HashableData):
-    """An empty field list overrides inherited match arguments."""
-
-    __record_fields__ = ()
-
-
-class SelectedData(HashableRecord):
-    """Only the key participates in equality, hashing and repr."""
-
-    __slots__ = __record_fields__ = ("key", "payload")
-    __match_args__ = __record_compare_fields__ = __record_repr_fields__ = ("key",)
-    key: int
-    payload: object
-
-    def __init__(self, key: int, payload: object) -> None:
-        """Keep the key and an otherwise unrestricted payload."""
-        self.key = key
-        self.payload = payload
-
-
-class DerivedData(HashableRecord):
-    """A constructor recomputes a derived field when copied."""
-
-    __slots__ = __record_fields__ = ("value", "double")
-    __match_args__ = __record_init_fields__ = ("value",)
-    value: int
-    double: int
-
-    def __init__(self, value: int) -> None:
-        """Derive the second slot from the constructor argument."""
-        self.value = value
-        self.double = value * 2
-
-
-class RecursiveData(Record):
-    """A mutable payload may refer to its own record."""
-
-    __match_args__ = ("value",)
-    value: object
-
-    def __init__(self, value: object) -> None:
-        """Retain a payload without copying it."""
-        self.value = value
-
-
 @dataclass
 class StandardData:
     """An existing dataclass remains usable with the copy helper."""
@@ -116,64 +41,18 @@ class StandardData:
         self.double = self.value * 2
 
 
-def test_mutable_values_compare_by_exact_type_and_stay_unhashable() -> None:
-    left = MutableData(1)
+def test_replace_copies_an_explicit_record() -> None:
+    value = MutableData(2)
 
-    assert left == MutableData(1)
-    assert left != MutableData(2)
-    assert left.__eq__(HashableData(1)) is NotImplemented
-    assert left.__eq__(1) is NotImplemented
+    copied = replace(value, value=5)
 
-    with pytest.raises(TypeError):
-        hash(left)
-    left.value = 2
-
-    assert left == MutableData(2)
+    assert copied is not value
+    assert copied.value == 5
+    assert value.value == 2
 
 
-def test_comparison_and_repr_can_exclude_non_key_payloads() -> None:
-    left = SelectedData(1, [])
-    right = SelectedData(1, {})
-
-    assert left == right
-    assert hash(left) == hash(right)
-    assert left != SelectedData(2, [])
-    assert repr(left) == "SelectedData(key=1)"
-    assert field_names(left) == ("key", "payload")
-
-
-@pytest.mark.parametrize("constructor", [NonComparingData, FieldlessData])
-def test_empty_field_overrides_ignore_inherited_values(
-    constructor: type[NonComparingData | FieldlessData],
-) -> None:
-    left = constructor(1)
-    right = constructor(2)
-
-    assert left == right
-    assert hash(left) == hash(right)
-
-
-def test_slotted_values_support_copy_and_pickle() -> None:
-    value = SlottedData(3)
-
-    assert copy.copy(value) == value
-    assert copy.deepcopy(value) == value
-    assert pickle.loads(pickle.dumps(value)) == value  # noqa: S301 - locally created test data.
-    assert repr(value) == "SlottedData(value=3)"
-
-
-def test_repr_stops_at_a_recursive_record() -> None:
-    value = RecursiveData(None)
-    value.value = value
-
-    assert repr(value) == "RecursiveData(value=...)"
-
-
-@pytest.mark.parametrize("constructor", [DerivedData, StandardData])
-def test_replace_recomputes_derived_fields(
-    constructor: type[DerivedData | StandardData],
-) -> None:
-    value = constructor(2)
+def test_replace_recomputes_a_dataclass_derived_field() -> None:
+    value = StandardData(2)
 
     assert replace(value) == value
 

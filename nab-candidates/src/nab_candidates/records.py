@@ -4,11 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Hashable
 from reprlib import recursive_repr
-from typing import ClassVar, Protocol
+from typing import ClassVar, Protocol, TypeVar
 
 from ._compat import override
 
-__all__ = ["CandidateIdentity", "HashableRecord", "Record", "record_fields"]
+__all__ = [
+    "CandidateIdentity",
+    "HashableRecord",
+    "Record",
+    "record_fields",
+    "replace_record",
+]
 
 
 class CandidateIdentity(Hashable, Protocol):
@@ -91,9 +97,35 @@ class HashableRecord(Record):
 
 
 def record_fields(value: Record | type[Record]) -> tuple[str, ...]:
-    """Return the data fields declared by a record in constructor order."""
+    """Return the fields a record exposes for inspection."""
     return (
         value.__match_args__
         if value.__record_fields__ is None
         else value.__record_fields__
     )
+
+
+_RecordType = TypeVar("_RecordType", bound=Record)
+
+
+def replace_record(value: _RecordType, /, **changes: object) -> _RecordType:
+    """Reconstruct a record with changes to its declared constructor arguments."""
+    fields = record_fields(value)
+    init_fields = value.__record_init_fields__
+    if init_fields is None:
+        init_fields = fields
+    else:
+        for name in changes:
+            if name not in init_fields and name in fields:
+                msg = (
+                    f"field {name} is declared with init=False, "
+                    "it cannot be specified with replace()"
+                )
+                raise ValueError(msg)
+
+    # Constructors can take inputs that equality and repr intentionally omit.
+    for name in init_fields:
+        if name not in changes:
+            changes[name] = getattr(value, name)
+
+    return type(value)(**changes)
