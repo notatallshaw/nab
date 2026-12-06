@@ -22,7 +22,7 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "hashlib",
-    "nab_index._mercurial",
+    "nab_index.vcs._mercurial",
     "nab_provider.vcs_request",
     "os",
     "pathlib",
@@ -56,16 +56,10 @@ from . import _mercurial
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-__all__ = [
-    "FULL_GIT_SHA_RE",
-    "VcsClone",
-    "VcsCloneError",
-    "VcsRequest",
-    "prepare_clone",
-]
+__all__ = ["prepare_clone"]
 
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("nab_index.vcs")
 
 
 # Written inside ``.git`` after checkout.  ``git init`` creates ``.git``

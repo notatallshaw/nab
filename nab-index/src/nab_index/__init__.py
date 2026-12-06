@@ -11,4 +11,5 @@ Supported imports:
     nab_index.http.urllib3  Urllib3AsyncTransport
     nab_index.multi_index  IndexConfig
     nab_index.urls  strip_userinfo
+    nab_index.vcs  prepare_clone
 """

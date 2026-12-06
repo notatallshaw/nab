@@ -11,7 +11,6 @@ from packaging.requirements import Requirement
 from packaging.version import Version
 
 from nab_index.http.httpx import HttpxAsyncTransport
-from nab_index.vcs import VcsClone, VcsCloneError, VcsRequest
 from nab_project._resolve.cache import resolve_cache_scope
 from nab_project.fetch import FetchCoordinator
 from nab_project.inputs import ResolveInputs
@@ -29,6 +28,7 @@ from nab_provider.provider import (
 )
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import FakeFetchPort
+from nab_provider.vcs_request import VcsClone, VcsCloneError, VcsRequest
 from nab_test_support.coordinator import make_coordinator
 
 from .vcs_fixtures import cached_git_checkout

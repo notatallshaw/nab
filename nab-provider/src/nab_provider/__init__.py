@@ -10,4 +10,5 @@ Supported imports:
     nab_provider.target  ResolveTarget
     nab_provider.environment  classify_dependency, marker_environment
     nab_provider.requirements_file  expand_project_requirements
+    nab_provider.vcs_request  VcsClone, VcsCloneError, VcsRequest
 """

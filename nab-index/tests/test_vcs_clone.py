@@ -11,15 +11,14 @@ from typing import Any
 
 import pytest
 
-from nab_index.vcs import (
+from nab_index.vcs import prepare_clone
+from nab_index.vcs._checkout import (
     _COMPLETE_MARKER,
     _REPO_SELECTION_VARS,
-    VcsCloneError,
-    VcsRequest,
     _clone_complete,
     _resolve_sha,
-    prepare_clone,
 )
+from nab_provider.vcs_request import VcsCloneError, VcsRequest
 
 
 def _mark_complete(clone_dir: Path) -> None:
@@ -269,7 +268,9 @@ class TestPrepareClone:
         dest = tmp_path / "vcs" / "1234567890abcdef" / sha
         _mark_complete(dest)
 
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: "1234567890abcdef")
+        monkeypatch.setattr(
+            "nab_index.vcs._checkout._repo_key", lambda _url: "1234567890abcdef"
+        )
 
         def boom(*_args: object, **_kwargs: object) -> object:
             raise AssertionError("subprocess.run should not be called")
@@ -294,7 +295,7 @@ class TestPrepareClone:
         (dest / "garbage.txt").parent.mkdir(parents=True)
         (dest / "garbage.txt").write_text("stale")
 
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: repo_key)
+        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: repo_key)
 
         run_calls: list[list[str]] = []
 
@@ -389,7 +390,7 @@ class TestPrepareClone:
         sha = "f" * 40
         dest = tmp_path / "vcs" / "k" / sha
         _mark_complete(dest)
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: "k")
+        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: "k")
         req = VcsRequest("git", "https://example/r.git", sha, "subpkg")
         clone = prepare_clone(tmp_path, req, require_pin=True)
         assert clone.subdirectory == "subpkg"
@@ -408,7 +409,7 @@ class TestPrepareClone:
         repo_key = "aaaa0000bbbb1111"
         dest = tmp_path / "vcs" / repo_key / sha
         (dest / ".git").mkdir(parents=True)
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: repo_key)
+        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: repo_key)
 
         def fake_run(cmd: list[str], **kwargs: object) -> object:
             cwd = Path(str(kwargs["cwd"]))
@@ -433,7 +434,7 @@ class TestPrepareClone:
         sha = "e" * 40
         repo_key = "cccc2222dddd3333"
         dest = tmp_path / "vcs" / repo_key / sha
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: repo_key)
+        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: repo_key)
         dest_seen_during_fetch: list[bool] = []
 
         def fake_run(cmd: list[str], **kwargs: object) -> object:
@@ -462,7 +463,7 @@ class TestPrepareClone:
         sha = "f" * 40
         repo_key = "eeee4444ffff5555"
         dest = tmp_path / "vcs" / repo_key / sha
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: repo_key)
+        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: repo_key)
 
         def fake_run(cmd: list[str], **kwargs: object) -> object:
             cwd = Path(str(kwargs["cwd"]))
@@ -491,7 +492,7 @@ class TestPrepareClone:
         sha = "a" * 40
         repo_key = "9999888877776666"
         dest = tmp_path / "vcs" / repo_key / sha
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: repo_key)
+        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: repo_key)
 
         def fake_run(cmd: list[str], **kwargs: object) -> object:
             cwd = Path(str(kwargs["cwd"]))
@@ -524,7 +525,7 @@ class TestPrepareClone:
         _mark_complete(dest)
         payload = dest / "content.txt"
         payload.write_text("kept")
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: repo_key)
+        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: repo_key)
 
         checks = {"count": 0}
 
@@ -534,7 +535,9 @@ class TestPrepareClone:
                 return False
             return _clone_complete(target)
 
-        monkeypatch.setattr("nab_index.vcs._clone_complete", racy_clone_complete)
+        monkeypatch.setattr(
+            "nab_index.vcs._checkout._clone_complete", racy_clone_complete
+        )
 
         def fake_run(cmd: list[str], **kwargs: object) -> object:
             cwd = Path(str(kwargs["cwd"]))
@@ -648,7 +651,7 @@ class TestUnusableCacheEntry:
         sha = "c" * 40
         repo_key = "5555666677778888"
         (tmp_path / "vcs" / repo_key / sha / "objects").mkdir(parents=True)
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: repo_key)
+        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: repo_key)
 
         def failing_rmtree(
             path: object, *, ignore_errors: bool = False, **_kwargs: object
@@ -1008,7 +1011,7 @@ class TestOfflineClone:
         sha = "b" * 40
         dest = tmp_path / "vcs" / "k" / sha
         _mark_complete(dest)
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: "k")
+        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: "k")
         monkeypatch.setattr(subprocess, "run", _refuse_git)
         req = VcsRequest("git", "https://example.com/repo.git", sha, "")
         clone = prepare_clone(tmp_path, req, require_pin=True, offline=True)
@@ -1023,7 +1026,7 @@ class TestOfflineClone:
         """A warm clone cache does not allow an ls-remote for a branch."""
         sha = "c" * 40
         _mark_complete(tmp_path / "vcs" / "k" / sha)
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: "k")
+        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: "k")
         monkeypatch.setattr(subprocess, "run", _refuse_git)
         req = VcsRequest("git", "https://example.com/repo.git", "main", "")
         with pytest.raises(VcsCloneError, match="offline"):
@@ -1084,7 +1087,7 @@ class TestOfflineClone:
     ) -> None:
         sha = "e" * 40
         _mark_complete(tmp_path / "vcs" / "k" / sha)
-        monkeypatch.setattr("nab_index.vcs._repo_key", lambda _url: "k")
+        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: "k")
 
         def fake_run(cmd: list[str], **_kwargs: object) -> object:
             assert cmd[:2] == ["git", "ls-remote"]

@@ -34,7 +34,7 @@ _SOURCE_TREES = {
 # --help path. Library readers build the environment for their own subprocesses.
 _ENVIRONMENT_READERS = {
     "nab": {"nab/env.py", "nab/_cli/render.py"},
-    "nab_index": {"nab_index/_mercurial.py", "nab_index/vcs.py"},
+    "nab_index": {"nab_index/vcs/_checkout.py", "nab_index/vcs/_mercurial.py"},
     "nab_markersets": set[str](),
     "nab_project": {"nab_project/_build/env.py"},
     "nab_provider": set[str](),
