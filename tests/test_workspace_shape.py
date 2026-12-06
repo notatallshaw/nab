@@ -556,11 +556,9 @@ def test_declared_packaging_ranges_are_the_ones_recorded_here() -> None:
 
 
 def test_the_standalone_session_installs_the_algebra_alone() -> None:
-    """The algebra and shared diagnostic core leave nab-provider absent."""
+    """The algebra's test session installs only its distribution."""
     assert _session_installs("standalone") == [
         "--no-build-isolation",
-        "-e",
-        "nab-resolver",
         "-e",
         "nab-markersets",
     ]

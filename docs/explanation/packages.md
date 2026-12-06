@@ -65,7 +65,7 @@ results can share a lock.
 ```text
 nab-resolver   ->  standard library
 nab-candidates ->  nab-resolver, packaging
-nab-markersets ->  nab-resolver, packaging
+nab-markersets ->  packaging
 nab-provider   ->  nab-candidates, nab-markersets, nab-resolver, packaging
 nab-index      ->  nab-candidates, nab-provider, nab-resolver, packaging
 nab-project    ->  nab-candidates, nab-markersets, nab-provider, nab-index, nab-resolver, packaging

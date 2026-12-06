@@ -271,13 +271,11 @@ def tests(session: nox.Session) -> None:
 
 @nox.session
 def standalone(session: nox.Session) -> None:
-    """Run nab-markersets' suite with nab-provider absent."""
+    """Run nab-markersets' suite with no other nab distributions installed."""
     _install_lock(session, "tests")
 
     # Let pip resolve the marker algebra's declared dependencies.
-    session.install(
-        "--no-build-isolation", "-e", "nab-resolver", "-e", "nab-markersets"
-    )
+    session.install("--no-build-isolation", "-e", "nab-markersets")
 
     session.run("python", "-m", "pytest", "-n", "auto", "nab-markersets/tests")
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from packaging._parser import Value, Variable
 from packaging.markers import Marker
@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
 __all__ = ["extra_equality_name", "requires_named_extra"]
 
-NATIVE_MARKER_STR: object = Marker.__str__
+NATIVE_MARKER_STR: Final = Marker.__str__
 
 
 def marker_terms(marker: Marker) -> MarkerList:

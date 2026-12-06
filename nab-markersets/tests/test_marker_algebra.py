@@ -381,7 +381,7 @@ def test_from_marker_rejects_malformed_string() -> None:
 def test_direct_construction_is_refused() -> None:
     # The op-tree is private; a set is built only through the factories.
     with pytest.raises(TypeError, match="from_marker"):
-        MarkerSet()  # type: ignore[call-arg]
+        MarkerSet()
 
 
 def test_pickle_writes_but_load_is_refused() -> None:

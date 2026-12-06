@@ -283,9 +283,7 @@ jobs:
       - name: Install nox
         run: pip install --group pylock.dev.toml:nox
 
-      # Without nab-provider installed the algebra binds released packaging,
-      # which no other job reaches.
-      - name: Run the marker-set suite without nab-provider
+      - name: Run the standalone marker algebra suite
         run: nox -s standalone
 
   pass:

@@ -156,7 +156,7 @@ single workspace, or all of them, with:
 ```bash
 .venv/bin/nox -s tests                    # every workspace, each gated
 .venv/bin/nox -s tests -- project         # just one workspace
-.venv/bin/nox -s standalone               # nab-markersets without nab-provider
+.venv/bin/nox -s standalone               # marker algebra alone
 ```
 
 `standalone` checks the marker algebra with only its own dependencies installed.
