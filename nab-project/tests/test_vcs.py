@@ -10,7 +10,7 @@ import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_index.httpx_async_transport import HttpxAsyncTransport
+from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.vcs import VcsClone, VcsCloneError, VcsRequest
 from nab_project._resolve.cache import resolve_cache_scope
 from nab_project.fetch import FetchCoordinator

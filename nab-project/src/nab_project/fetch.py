@@ -19,7 +19,7 @@ __lazy_modules__ = (
     "nab_index.local_index",
     "nab_index.multi_index",
     "nab_index.prepared_listing",
-    "nab_index.transport",
+    "nab_index.http.transport",
     "nab_project._build.remote",
     "nab_project._sources",
     "nab_project.toml_io",
@@ -61,16 +61,16 @@ from nab_index.cached_client import (
     SdistArchiveHold,
     read_fresh_listing,
 )
-from nab_index.lazy_wheel import RangeCapabilityMemo
-from nab_index.local_index import LocalIndexClient, is_file_url, parse_file_url
-from nab_index.multi_index import MultiIndexClient
-from nab_index.prepared_listing import PreparedListing, PreparedListingCache
-from nab_index.transport import (
+from nab_index.http.transport import (
     IDENTITY_HEADERS,
     IdleClosableTransport,
     TunedHttpTransport,
     raise_unless_ok,
 )
+from nab_index.lazy_wheel import RangeCapabilityMemo
+from nab_index.local_index import LocalIndexClient, is_file_url, parse_file_url
+from nab_index.multi_index import MultiIndexClient
+from nab_index.prepared_listing import PreparedListing, PreparedListingCache
 from nab_provider.errors import IndexAccessError
 from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.metadata import static_project_from_table
@@ -135,7 +135,7 @@ _WARM_SYNC_MIN_BLOB_BYTES = 64 * 1024
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from nab_index.transport import AsyncHttpTransport
+    from nab_index.http.transport import AsyncHttpTransport
     from nab_provider.metadata import WheelMetadata
     from nab_provider.policy import SourceMaterialization, SourceRequest
 

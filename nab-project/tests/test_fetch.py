@@ -16,6 +16,7 @@ import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from types import CoroutineType
 from typing import Any, NoReturn
@@ -37,15 +38,14 @@ from nab_index.client import (
     SdistHashMismatchError,
     WheelFile,
 )
-from nab_index.httpx2_async_transport import Httpx2AsyncTransport
-from nab_index.httpx_async_transport import HttpxAsyncTransport
+from nab_index.http.httpx import HttpxAsyncTransport
+from nab_index.http.httpx2 import Httpx2AsyncTransport
+from nab_index.http.transport import AsyncHttpTransport, HttpResponse
+from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.lazy_wheel import RangeOutcome
 from nab_index.local_index import LocalIndexClient
 from nab_index.multi_index import IndexConfig, MultiIndexClient
 from nab_index.parsed_listing import encode as encode_parsed
-from nab_index.response import ResponseBody
-from nab_index.transport import AsyncHttpTransport, HttpError, HttpResponse
-from nab_index.urllib3_async_transport import Urllib3AsyncTransport
 from nab_project import _fetch_requests as fetch_requests
 from nab_project.fetch import (
     _WARM_SYNC_MIN_BLOB_BYTES,
@@ -58,7 +58,7 @@ from nab_project.fetch import (
 )
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_for_targets
-from nab_provider.errors import IndexAccessError
+from nab_provider.errors import HttpError, IndexAccessError
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import (
@@ -80,6 +80,7 @@ from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_metadata, make_wheel, pkg_override
 from nab_provider.yanking import mark_yanked
+from nab_test_support.http import FixtureResponse
 
 
 def _coord(**kwargs: object) -> FetchCoordinator:
@@ -2919,17 +2920,7 @@ def _parse_range(value: str) -> tuple[str, int, int]:
     return ("absolute", int(start), int(end))
 
 
-class _FakeRangeResponse(ResponseBody):
-    def __init__(self, status: int, headers: dict[str, str], content: bytes) -> None:
-        super().__init__(content)
-        self.status_code = status
-        self.headers = headers
-        self.url = _RANGE_URL
-
-    def raise_for_status(self) -> None:
-        if self.status_code >= 400:
-            msg = f"HTTP {self.status_code}"
-            raise HttpError(msg)
+_range_response = partial(FixtureResponse, url=_RANGE_URL)
 
 
 class FakeRangeTransport:
@@ -2943,7 +2934,7 @@ class FakeRangeTransport:
 
     async def get(
         self, url: str, *, headers: dict[str, str] | None = None
-    ) -> _FakeRangeResponse:
+    ) -> FixtureResponse:
         await asyncio.sleep(0)
         range_header = (headers or {})["Range"]
         self.requests.append(range_header)
@@ -2955,17 +2946,15 @@ class FakeRangeTransport:
     async def aclose(self) -> None:
         return None
 
-    def _partial(
-        self, start: int, end: int, *, gzip: bool = False
-    ) -> _FakeRangeResponse:
+    def _partial(self, start: int, end: int, *, gzip: bool = False) -> FixtureResponse:
         end = min(end, self.total - 1)
         data = self.wheel[start : end + 1]
         headers = {"content-range": f"bytes {start}-{end}/{self.total}"}
         if gzip:
             headers["content-encoding"] = "gzip"
-        return _FakeRangeResponse(206, headers, data)
+        return _range_response(206, headers, data)
 
-    def _respond(self, rng: str) -> _FakeRangeResponse:
+    def _respond(self, rng: str) -> FixtureResponse:
         kind, a, b = _parse_range(rng)
         if self.mode == "well_behaved":
             if kind == "suffix":
@@ -2976,9 +2965,10 @@ class FakeRangeTransport:
                 return self._partial(max(0, self.total - a), self.total - 1, gzip=True)
             return self._partial(a, b, gzip=True)
         if self.mode == "ignore_range":
-            return _FakeRangeResponse(200, {}, self.wheel)
+            return _range_response(200, {}, self.wheel)
         if self.mode == "error_500":
-            return _FakeRangeResponse(500, {}, b"")
+            return _range_response(500, {}, b"")
+
         msg = f"unknown mode {self.mode}"
         raise AssertionError(msg)
 
@@ -3007,7 +2997,7 @@ class TestRangeMetadataCoordinator:
 
             async def get(
                 self, url: str, *, headers: dict[str, str] | None = None
-            ) -> _FakeRangeResponse:
+            ) -> FixtureResponse:
                 await asyncio.to_thread(release.wait, 5)
                 return await super().get(url, headers=headers)
 

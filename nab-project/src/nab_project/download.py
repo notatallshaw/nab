@@ -56,7 +56,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from nab_index.cache import BuildWheelCache
-    from nab_index.transport import AsyncHttpTransport
+    from nab_index.http.transport import AsyncHttpTransport
 
     from .lockfile import PinShape
 

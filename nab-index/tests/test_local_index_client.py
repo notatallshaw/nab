@@ -31,8 +31,7 @@ from nab_index.local_index import (
     parse_file_url,
     read_wheel_metadata,
 )
-from nab_index.transport import HttpError
-from nab_provider.errors import IndexAccessError
+from nab_provider.errors import HttpError, IndexAccessError
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

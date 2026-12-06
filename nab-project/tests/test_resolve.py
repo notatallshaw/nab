@@ -21,8 +21,8 @@ from packaging.requirements import Requirement
 from packaging.version import Version
 
 from nab_index.client import SdistFile, WheelFile
-from nab_index.httpx_async_transport import HttpxAsyncTransport
-from nab_index.transport import AsyncHttpTransport, HttpError
+from nab_index.http.httpx import HttpxAsyncTransport
+from nab_index.http.transport import AsyncHttpTransport
 from nab_project._resolve.engine import (
     _augment_resolution_error,
     _raise_for_source_python,
@@ -60,7 +60,7 @@ from nab_project.resolve import (
     resolve_for_targets,
     resolve_with_coordinator,
 )
-from nab_provider.errors import ConfigError
+from nab_provider.errors import ConfigError, HttpError
 from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride, PackageOverride

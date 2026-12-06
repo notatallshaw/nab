@@ -44,8 +44,8 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.multi_index import IndexConfig
-from nab_index.urllib3_async_transport import Urllib3AsyncTransport
 from nab_project.build_policy import enforce_build_policy_for_targets
 from nab_project.fetch import FetchCoordinator
 from nab_project.inputs import ResolveInputs

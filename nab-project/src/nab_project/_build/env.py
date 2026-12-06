@@ -29,7 +29,7 @@ __lazy_modules__ = (
     "nab_index.cache",
     "nab_index.client",
     "nab_index.local_index",
-    "nab_index.urllib3_async_transport",
+    "nab_index.http.urllib3",
     "nab_markersets.markersets",
     "nab_project._build.errors",
     "nab_project._build.wheel_image",
@@ -91,8 +91,8 @@ from packaging.version import Version
 from nab_candidates.records import Record
 from nab_index.cache import BuildWheelCache, OnDiskCache, invalidate_cache_reads
 from nab_index.client import extract_sdist_archive
+from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.local_index import UnreadableLocalIndexError, read_wheel_metadata
-from nab_index.urllib3_async_transport import Urllib3AsyncTransport
 from nab_markersets.markersets import variable_names
 from nab_provider.errors import MissingExtraError, UnsupportedWheelError
 from nab_provider.fetch_port import PrefetchSettings
@@ -131,7 +131,7 @@ if TYPE_CHECKING:
     from installer.utils import Scheme
     from typing_extensions import Self
 
-    from nab_index.transport import AsyncHttpTransport, HttpResponse
+    from nab_index.http.transport import AsyncHttpTransport, HttpResponse
     from nab_provider.overrides import IndexOverride
 
     from ..lockfile import LockInput, PinShape, SdistArtifact, TargetLock, WheelArtifact

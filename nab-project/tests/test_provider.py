@@ -31,12 +31,11 @@ from nab_index.client import (
     SdistHashMismatchError,
     WheelFile,
 )
-from nab_index.httpx_async_transport import HttpxAsyncTransport
+from nab_index.http.httpx import HttpxAsyncTransport
+from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.lazy_wheel import RangeMetadataResult, RangeOutcome
 from nab_index.local_index import LocalIndexClient, UnreadableLocalIndexError
 from nab_index.multi_index import IndexConfig
-from nab_index.transport import HttpError
-from nab_index.urllib3_async_transport import Urllib3AsyncTransport
 from nab_project._build import remote as project_remote_build
 from nab_project._resolve.engine import _raise_for_source_python
 from nab_project.fetch import (
@@ -46,7 +45,7 @@ from nab_project.fetch import (
 )
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_with_coordinator
-from nab_provider.errors import YankAdmissionRequiredError
+from nab_provider.errors import HttpError, YankAdmissionRequiredError
 from nab_provider.marker_holds import UnevaluableMarkerError, dependency_marker_holds
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride

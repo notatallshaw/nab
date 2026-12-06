@@ -38,29 +38,26 @@ from nab_index.client import (
     WheelFile,
     _extract_sdist_files,
 )
-from nab_index.httpx2_async_transport import Httpx2AsyncTransport
-from nab_index.httpx_async_transport import HttpxAsyncTransport
-from nab_index.retry import GET_RETRY, next_delay
-from nab_index.retry_limits import MAX_REDIRECTS, MAX_RETRIES, RETRY_STATUSES
-from nab_index.transport import (
+from nab_index.http._retry import GET_RETRY, next_delay
+from nab_index.http._retry_limits import MAX_REDIRECTS, MAX_RETRIES, RETRY_STATUSES
+from nab_index.http._wire import (
     DEFAULT_HEADERS,
-    IDENTITY_HEADERS,
     USER_AGENT,
-    AsyncHttpTransport,
     ContentDecodingError,
-    HttpError,
-    HttpResponse,
-    UnserveableUrlError,
     accepts_gzip,
     decode_body,
     raise_for_error_status,
 )
-from nab_index.urllib3_async_transport import (
+from nab_index.http.httpx import HttpxAsyncTransport
+from nab_index.http.httpx2 import Httpx2AsyncTransport
+from nab_index.http.transport import IDENTITY_HEADERS, AsyncHttpTransport, HttpResponse
+from nab_index.http.urllib3 import (
     Urllib3AsyncTransport,
     _FinalStatusResponse,
     _SSLContext,
     _Urllib3Response,
 )
+from nab_provider.errors import HttpError, UnserveableUrlError
 from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
@@ -368,7 +365,7 @@ def thread_slept(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """Record the urllib3 transport's retry sleeps instead of taking them."""
     delays: list[float] = []
     monkeypatch.setattr(
-        "nab_index.urllib3_async_transport.time.sleep",
+        "nab_index.http.urllib3.time.sleep",
         delays.append,
     )
     return delays
@@ -754,7 +751,7 @@ class TestHttpxAsyncTransport:
     ) -> None:
         """AsyncClient follows redirects with the policy's budget."""
         cls = MagicMock()
-        monkeypatch.setattr("nab_index.httpx_async_transport.httpx.AsyncClient", cls)
+        monkeypatch.setattr("nab_index.http.httpx.httpx.AsyncClient", cls)
         HttpxAsyncTransport()
         assert cls.call_args.kwargs["follow_redirects"] is True
         assert cls.call_args.kwargs["max_redirects"] == MAX_REDIRECTS
@@ -814,7 +811,7 @@ class TestHttpxAsyncTransport:
     def test_uses_truststore_ssl_context(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """AsyncClient gets a truststore SSLContext via verify=."""
         cls = MagicMock()
-        monkeypatch.setattr("nab_index.httpx_async_transport.httpx.AsyncClient", cls)
+        monkeypatch.setattr("nab_index.http.httpx.httpx.AsyncClient", cls)
         HttpxAsyncTransport()
         verify = cls.call_args.kwargs["verify"]
         assert isinstance(verify, truststore.SSLContext)
@@ -1205,7 +1202,7 @@ class TestUrllib3AsyncTransport:
     ) -> None:
         pool = self._fake_pool(b"world")
         monkeypatch.setattr(
-            "nab_index.urllib3_async_transport.urllib3.PoolManager",
+            "nab_index.http.urllib3.urllib3.PoolManager",
             lambda **kw: pool,
         )
 
@@ -1236,7 +1233,7 @@ class TestUrllib3AsyncTransport:
         pool = MagicMock(spec=urllib3.PoolManager)
         pool.request.side_effect = urllib3.exceptions.MaxRetryError(pool, "https://x/")
         monkeypatch.setattr(
-            "nab_index.urllib3_async_transport.urllib3.PoolManager",
+            "nab_index.http.urllib3.urllib3.PoolManager",
             lambda **kw: pool,
         )
 
@@ -1261,7 +1258,7 @@ class TestUrllib3AsyncTransport:
 
         pool.request.side_effect = follow_redirect
         monkeypatch.setattr(
-            "nab_index.urllib3_async_transport.urllib3.PoolManager",
+            "nab_index.http.urllib3.urllib3.PoolManager",
             lambda **kw: pool,
         )
 
@@ -1289,7 +1286,7 @@ class TestUrllib3AsyncTransport:
         """
         pool = self._fake_pool(b"{}")
         monkeypatch.setattr(
-            "nab_index.urllib3_async_transport.urllib3.PoolManager",
+            "nab_index.http.urllib3.urllib3.PoolManager",
             lambda **kw: pool,
         )
 
@@ -1316,7 +1313,7 @@ class TestUrllib3AsyncTransport:
         """A caller-supplied Accept-Encoding overrides the gzip default."""
         pool = self._fake_pool(b"{}")
         monkeypatch.setattr(
-            "nab_index.urllib3_async_transport.urllib3.PoolManager",
+            "nab_index.http.urllib3.urllib3.PoolManager",
             lambda **kw: pool,
         )
 
@@ -1345,7 +1342,7 @@ class TestUrllib3AsyncTransport:
         """The default request carries a finite timeout."""
         pool = self._fake_pool(b"{}")
         monkeypatch.setattr(
-            "nab_index.urllib3_async_transport.urllib3.PoolManager",
+            "nab_index.http.urllib3.urllib3.PoolManager",
             lambda **kw: pool,
         )
 
@@ -1363,7 +1360,7 @@ class TestUrllib3AsyncTransport:
         """A caller-chosen timeout reaches the underlying request."""
         pool = self._fake_pool(b"{}")
         monkeypatch.setattr(
-            "nab_index.urllib3_async_transport.urllib3.PoolManager",
+            "nab_index.http.urllib3.urllib3.PoolManager",
             lambda **kw: pool,
         )
 
@@ -1729,7 +1726,7 @@ class TestUrllib3AsyncTransport:
             return MagicMock(spec=urllib3.PoolManager)
 
         monkeypatch.setattr(
-            "nab_index.urllib3_async_transport.urllib3.PoolManager",
+            "nab_index.http.urllib3.urllib3.PoolManager",
             fake_pool_manager,
         )
         # Pools are created lazily per worker thread, so build one.
@@ -1739,7 +1736,7 @@ class TestUrllib3AsyncTransport:
     def test_pool_is_per_thread(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Each thread gets its own PoolManager so the truststore context is unshared."""
         monkeypatch.setattr(
-            "nab_index.urllib3_async_transport.urllib3.PoolManager",
+            "nab_index.http.urllib3.urllib3.PoolManager",
             lambda **kw: MagicMock(spec=urllib3.PoolManager),
         )
         transport = Urllib3AsyncTransport()

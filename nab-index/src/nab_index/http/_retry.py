@@ -23,8 +23,8 @@ from typing import TYPE_CHECKING
 import urllib3
 from urllib3.exceptions import InvalidHeader
 
-from ._compat import override
-from .retry_limits import MAX_REDIRECTS, MAX_RETRIES, RETRY_STATUSES
+from .._compat import override
+from ._retry_limits import MAX_REDIRECTS, MAX_RETRIES, RETRY_STATUSES
 
 if TYPE_CHECKING:
     from urllib3.util.retry import RequestHistory

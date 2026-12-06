@@ -43,8 +43,8 @@ from nab_index.cache import (
 )
 from nab_index.cached_client import CachedAsyncSimpleClient, ParsedCacheStats
 from nab_index.client import SdistFile, WheelFile, _parse_files
+from nab_index.http.urllib3 import _Urllib3Response
 from nab_index.parsed_listing import corruption_reason, decode, encode
-from nab_index.urllib3_async_transport import _Urllib3Response
 from nab_provider.errors import IndexAccessError
 
 # Derived so a bucket-version bump does not need every path updated.

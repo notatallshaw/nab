@@ -9,8 +9,8 @@ from zipfile import ZipFile
 
 import pytest
 
+from nab_index.http.transport import HttpResponse
 from nab_index.multi_index import IndexConfig
-from nab_index.transport import HttpResponse
 from nab_project.declarations import DependencyDeclaration
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import (

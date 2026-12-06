@@ -10,10 +10,10 @@ from pathlib import Path
 import pytest
 import respx
 
-from nab_index.httpx2_async_transport import Httpx2AsyncTransport
-from nab_index.httpx_async_transport import HttpxAsyncTransport
-from nab_index.transport import AsyncHttpTransport
-from nab_index.urllib3_async_transport import Urllib3AsyncTransport
+from nab_index.http.httpx import HttpxAsyncTransport
+from nab_index.http.httpx2 import Httpx2AsyncTransport
+from nab_index.http.transport import AsyncHttpTransport
+from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_project.fetch import FetchCoordinator
 
 

@@ -133,7 +133,7 @@ if TYPE_CHECKING:
     from packaging.version import Version
 
     from nab_index.cache import OnDiskCache
-    from nab_index.transport import AsyncHttpTransport
+    from nab_index.http.transport import AsyncHttpTransport
     from nab_provider.fetch_port import PrefetchSettings
     from nab_provider.provider import ResolutionStrategy
     from nab_provider.resolver_inputs import MarkerHolds

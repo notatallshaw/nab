@@ -11,7 +11,7 @@ import urllib3
 
 from nab_index.cache import NullCache, OfflineError, OnDiskCache
 from nab_index.cached_client import CachedAsyncSimpleClient
-from nab_index.urllib3_async_transport import _Urllib3Response
+from nab_index.http.urllib3 import _Urllib3Response
 from nab_provider.errors import MetadataHashMismatchError
 
 if TYPE_CHECKING:

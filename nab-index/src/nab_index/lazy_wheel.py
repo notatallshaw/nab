@@ -2,7 +2,7 @@
 
 Recovers a wheel's ``METADATA`` by ranged reads of the remote ZIP when the
 index publishes no PEP 658 sidecar. The reader drives an
-:class:`~nab_index.transport.AsyncHttpTransport`, learns each host's range
+:class:`~nab_index.http.transport.AsyncHttpTransport`, learns each host's range
 capability once per run through a shared :class:`RangeCapabilityMemo`, and
 navigates the ZIP with the standard library's :class:`zipfile.ZipFile` over a
 sparse buffer so no EOCD scan, deflate, or CRC logic is hand-rolled.
@@ -27,7 +27,7 @@ __lazy_modules__ = (
     "io",
     "nab_index.client",
     "nab_index.local_index",
-    "nab_index.transport",
+    "nab_index.http.transport",
     "nab_provider.errors",
     "nab_provider.records",
     "urllib.parse",
@@ -47,15 +47,15 @@ from nab_provider.errors import WheelHashMismatchError
 from nab_provider.records import RangeMetadataResult, RangeOutcome
 
 from .client import MalformedSimpleResponseError
+from .http.transport import IDENTITY_HEADERS
 from .local_index import UnsupportedWheelError, wheel_metadata_member
-from .transport import IDENTITY_HEADERS
 
 if TYPE_CHECKING:
     import zipfile
 
     from packaging.utils import NormalizedName
 
-    from .transport import AsyncHttpTransport, HttpResponse
+    from .http.transport import AsyncHttpTransport, HttpResponse
 
 __all__ = [
     "RangeCapability",

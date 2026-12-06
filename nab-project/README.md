@@ -10,7 +10,7 @@ experimental. Pin an exact version when embedding it.
 ```python
 from pathlib import Path
 
-from nab_index.urllib3_async_transport import Urllib3AsyncTransport
+from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_for_targets
 from nab_provider.target import ResolveTarget

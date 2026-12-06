@@ -10,8 +10,7 @@ from nab_index.client import (
     WheelFile,
     _parse_files,
 )
-from nab_index.transport import HttpError
-from nab_provider.errors import IndexAccessError
+from nab_provider.errors import HttpError, IndexAccessError
 
 INDEX = "https://example.com/"
 

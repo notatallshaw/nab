@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from nab_index.httpx_async_transport import HttpxAsyncTransport
+from nab_index.http.httpx import HttpxAsyncTransport
 from nab_project.fetch import FetchCoordinator
 from nab_provider.fetch_port import (
     BoundedListingPrefetch,

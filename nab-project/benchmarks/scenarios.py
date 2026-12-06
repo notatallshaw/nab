@@ -72,7 +72,7 @@ from packaging.ranges import VersionRange
 from packaging.utils import canonicalize_name
 from standard_result import valid_outcome, valid_statistics
 
-from nab_index.httpx_async_transport import HttpxAsyncTransport
+from nab_index.http.httpx import HttpxAsyncTransport
 from nab_project.fetch import (
     FetchCoordinator,
     IndexRoute,

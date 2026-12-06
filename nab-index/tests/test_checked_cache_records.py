@@ -19,7 +19,7 @@ from nab_index.cache import (
     _encode_sdist_record,
 )
 from nab_index.cached_client import CachedAsyncSimpleClient
-from nab_index.httpx_async_transport import HttpxAsyncTransport
+from nab_index.http.httpx import HttpxAsyncTransport
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

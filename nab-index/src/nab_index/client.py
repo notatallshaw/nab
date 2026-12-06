@@ -16,7 +16,7 @@ __lazy_modules__ = (
     "nab_index._pep503",
     "nab_index._repository_version",
     "nab_index._simple_media",
-    "nab_index.transport",
+    "nab_index.http.transport",
     "nab_index.urls",
     "nab_provider.errors",
     "nab_provider.records",
@@ -67,7 +67,7 @@ from ._pep503 import json_listing
 from ._repository_version import check_repository_version
 from ._simple_media import is_html_listing, simple_accept_header
 from ._urljoin import join_url
-from .transport import IDENTITY_HEADERS, raise_unless_ok
+from .http.transport import IDENTITY_HEADERS, raise_unless_ok
 from .urls import url_for_diagnostic
 
 if TYPE_CHECKING:
@@ -79,7 +79,7 @@ if TYPE_CHECKING:
     from typing_extensions import Self
 
     from ._json_decode import JsonValue
-    from .transport import AsyncHttpTransport, HttpResponse
+    from .http.transport import AsyncHttpTransport, HttpResponse
 
 __all__ = [
     "ACCEPTED_HASH_ALGORITHMS",

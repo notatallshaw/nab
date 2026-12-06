@@ -2,26 +2,20 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = ("json", "nab_index.transport")
+__lazy_modules__ = ("json", "nab_index.http._wire")
 
 import json
 from typing import TYPE_CHECKING
 
-from . import transport
+from ._wire import raise_for_error_status
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from typing import Protocol
 
-    class _ResponseMetadata(Protocol):
-        @property
-        def status_code(self) -> int: ...
+    import httpx
+    import httpx2
 
-        @property
-        def headers(self) -> Mapping[str, str]: ...
-
-        @property
-        def url(self) -> object: ...
+    from .._json_decode import JsonValue
 
 
 __all__ = ["HttpxResponse", "ResponseBody"]
@@ -46,9 +40,9 @@ class ResponseBody:
         """Read the body as UTF-8 text."""
         return self._content.decode("utf-8")
 
-    def json(self) -> transport.JsonValue:
+    def json(self) -> JsonValue:
         """Parse the body with the standard JSON decoder."""
-        value: transport.JsonValue = json.loads(self._content)
+        value: JsonValue = json.loads(self._content)
         return value
 
 
@@ -57,7 +51,9 @@ class HttpxResponse(ResponseBody):
 
     __slots__ = ("_response",)
 
-    def __init__(self, response: _ResponseMetadata, content: bytes) -> None:
+    def __init__(
+        self, response: httpx.Response | httpx2.Response, content: bytes
+    ) -> None:
         """Retain the response metadata after its stream closes."""
         super().__init__(content)
         self._response = response
@@ -79,4 +75,4 @@ class HttpxResponse(ResponseBody):
 
     def raise_for_status(self) -> None:
         """Raise HttpError for a client or server error status."""
-        transport.raise_for_error_status(self.status_code, self.url)
+        raise_for_error_status(self.status_code, self.url)

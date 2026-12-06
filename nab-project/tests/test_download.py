@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 
 from nab_index.cache import BuildWheelCache
-from nab_index.transport import HttpError
 from nab_project.download import (
     DownloadEntry,
     DownloadError,
@@ -31,6 +30,7 @@ from nab_project.lockfile import (
     VcsPin,
     WheelArtifact,
 )
+from nab_provider.errors import HttpError
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 

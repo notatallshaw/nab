@@ -15,7 +15,7 @@ from nab_project import toml_io
 from nab_provider.testing import make_coordinator, make_metadata, make_wheel
 
 if TYPE_CHECKING:
-    from nab_index.transport import AsyncHttpTransport
+    from nab_index.http.transport import AsyncHttpTransport
     from nab_provider.testing import FakeFetchPort
 
 

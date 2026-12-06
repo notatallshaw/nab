@@ -12,7 +12,7 @@ import pytest
 from packaging.version import Version
 
 from nab_index.cache import OnDiskCache
-from nab_index.httpx_async_transport import HttpxAsyncTransport
+from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.vcs import VcsClone
 from nab_project._resolve.cache import resolve_cache_scope
 from nab_project._sources import extract_source_metadata

@@ -13,12 +13,12 @@ import pytest
 from nab._resolve import _make_resolve_transport
 from nab_index.cache import CachePolicy, OnDiskCache
 from nab_index.cached_client import CachedAsyncSimpleClient
-from nab_index.response import HttpxResponse
+from nab_index.http._response import HttpxResponse
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from nab_index.transport import HttpResponse
+    from nab_index.http.transport import HttpResponse
 
 _INDEX = "https://example.invalid/simple/"
 _BODY = json.dumps(

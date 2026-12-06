@@ -3,6 +3,7 @@
 Supported imports:
 
     nab_provider.diagnostics  Diagnostic, ResolutionMessage
+    nab_provider.errors  HttpError, UnserveableUrlError
     nab_provider.priority  compute_tier
     nab_provider.ranges  VersionRange
     nab_provider.records  IndexConfig

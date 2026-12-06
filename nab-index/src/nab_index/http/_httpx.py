@@ -4,17 +4,17 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "asyncio",
-    "nab_index.retry",
-    "nab_index.retry_limits",
-    "nab_index.transport",
+    "nab_index.http._retry",
+    "nab_index.http._retry_limits",
+    "nab_index.http._wire",
 )
 
 import asyncio
 from typing import TYPE_CHECKING
 
-from .retry import is_certificate_error, next_delay
-from .retry_limits import MAX_RETRIES, RETRY_STATUSES
-from .transport import (
+from ._retry import is_certificate_error, next_delay
+from ._retry_limits import MAX_RETRIES, RETRY_STATUSES
+from ._wire import (
     ContentDecodingError,
     accepts_gzip,
     decode_body,

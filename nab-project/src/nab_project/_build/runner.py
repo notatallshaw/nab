@@ -79,7 +79,7 @@ if TYPE_CHECKING:
 
     from packaging.requirements import Requirement
 
-    from nab_index.transport import AsyncHttpTransport
+    from nab_index.http.transport import AsyncHttpTransport
 
     from ..inputs import ResolveInputs
 

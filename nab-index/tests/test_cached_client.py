@@ -50,6 +50,7 @@ from nab_index.client import (
     _normalized_url,
     _parse_files,
 )
+from nab_index.http.transport import AsyncHttpTransport
 from nab_index.lazy_wheel import (
     RangeCapability,
     RangeCapabilityMemo,
@@ -58,7 +59,7 @@ from nab_index.lazy_wheel import (
 )
 from nab_index.parsed_listing import encode as encode_parsed
 from nab_index.prepared_listing import PreparedListing, PreparedListingCache
-from nab_index.transport import AsyncHttpTransport, HttpError
+from nab_provider.errors import HttpError
 from nab_provider.metadata import parse_metadata
 from nab_provider.serialization import SimpleSerialization
 from nab_provider.store import sdist_artifact_key

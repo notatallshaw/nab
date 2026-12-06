@@ -44,7 +44,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from nab_index.cache import OnDiskCache
-    from nab_index.transport import AsyncHttpTransport
+    from nab_index.http.transport import AsyncHttpTransport
     from nab_provider.fetch_port import FetchPort
     from nab_provider.metadata import WheelMetadata
 

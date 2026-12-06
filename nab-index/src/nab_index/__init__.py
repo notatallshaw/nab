@@ -3,7 +3,12 @@
 Supported imports:
 
     nab_index.archive_files  read_archive_files, source_relative_path
+    nab_index.http.httpx  HttpxAsyncTransport
+    nab_index.http.httpx2  Httpx2AsyncTransport
+    nab_index.http.transport  AsyncHttpTransport, HttpResponse, IDENTITY_HEADERS,
+                              IdleClosableTransport, JsonValue, TunedHttpTransport,
+                              prefetch_settings_for_backend, raise_unless_ok
+    nab_index.http.urllib3  Urllib3AsyncTransport
     nab_index.multi_index  IndexConfig
-    nab_index.urllib3_async_transport  Urllib3AsyncTransport
     nab_index.urls  strip_userinfo
 """

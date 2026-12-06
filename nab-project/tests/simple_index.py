@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING
 import respx
 
 from nab_index.client import AsyncSimpleClient, SdistFile, WheelFile
-from nab_index.httpx_async_transport import HttpxAsyncTransport
+from nab_index.http.httpx import HttpxAsyncTransport
 
 if TYPE_CHECKING:
-    from nab_index.transport import JsonValue
+    from nab_index.http.transport import JsonValue
 
 
 def read_listing(data: JsonValue, package: str) -> list[WheelFile | SdistFile]:

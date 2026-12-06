@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from contextlib import ExitStack
     from pathlib import Path
 
-    from nab_index.transport import AsyncHttpTransport
+    from nab_index.http.transport import AsyncHttpTransport
     from nab_project.dependency_sources import DependencySourceReader
     from nab_project.inputs import ResolveInputs
     from nab_project.lockfile import LockInput

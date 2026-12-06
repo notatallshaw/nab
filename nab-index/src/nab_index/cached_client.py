@@ -1,6 +1,6 @@
 """Disk-cached PyPI Simple API client.
 
-Drives an :class:`~nab_index.transport.AsyncHttpTransport` and consults a
+Drives an :class:`~nab_index.http.transport.AsyncHttpTransport` and consults a
 :class:`~nab_index.cache.CacheBackend` before any HTTP call. Honors a small
 subset of RFC 9111: fresh entries are served directly, stale entries are
 revalidated with ``If-None-Match``, a listing the origin marks ``no-cache`` or
@@ -20,7 +20,7 @@ __lazy_modules__ = (
     "nab_index.lazy_wheel",
     "nab_index.parsed_listing",
     "nab_index.prepared_listing",
-    "nab_index.transport",
+    "nab_index.http.transport",
     "nab_index.urls",
     "nab_provider.records",
     "nab_provider.store",
@@ -75,6 +75,7 @@ from .client import (
     verify_sdist_hash,
     zip_sdist_versions,
 )
+from .http.transport import IDENTITY_HEADERS, raise_unless_ok
 from .lazy_wheel import (
     RangeCapabilityMemo,
     RangeMetadataResult,
@@ -92,7 +93,6 @@ from .parsed_listing import (
     encode as _encode_parsed,
 )
 from .prepared_listing import PreparedListing, PreparedListingCache
-from .transport import IDENTITY_HEADERS, raise_unless_ok
 from .urls import url_for_diagnostic
 
 if TYPE_CHECKING:
@@ -102,7 +102,7 @@ if TYPE_CHECKING:
     from typing_extensions import Self
 
     from ._json_decode import JsonValue
-    from .transport import AsyncHttpTransport, HttpResponse
+    from .http.transport import AsyncHttpTransport, HttpResponse
 
 __all__ = [
     "CachedAsyncSimpleClient",

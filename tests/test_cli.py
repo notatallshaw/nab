@@ -62,11 +62,11 @@ from nab.config.model import plan_targets, read_pyproject_config
 from nab.output import Printer, ProgressReporter, Verbosity
 from nab_index.atomic import atomic_write_text
 from nab_index.client import AsyncSimpleClient
-from nab_index.httpx2_async_transport import Httpx2AsyncTransport
-from nab_index.httpx_async_transport import HttpxAsyncTransport
+from nab_index.http.httpx import HttpxAsyncTransport
+from nab_index.http.httpx2 import Httpx2AsyncTransport
+from nab_index.http.transport import IdleClosableTransport
+from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.local_index import LocalIndexClient, UnreadableLocalIndexError
-from nab_index.transport import HttpError, IdleClosableTransport
-from nab_index.urllib3_async_transport import Urllib3AsyncTransport
 from nab_project.download import DownloadError, DownloadResult
 from nab_project.fetch import DEFAULT_MAX_CONCURRENCY, FetchCoordinator
 from nab_project.lockfile import (
@@ -89,7 +89,7 @@ from nab_project.resolve import (
     env_signature,
     resolve_for_targets,
 )
-from nab_provider.errors import ConfigError
+from nab_provider.errors import ConfigError, HttpError
 from nab_provider.provider import (
     InvalidUploadTimeError,
     MissingExtraError,
@@ -8004,7 +8004,7 @@ class TestMakeTransport:
         original_import = builtins.__import__
 
         def fake_import(name: str, *args: object, **kwargs: object) -> object:
-            if name == f"nab_index.{backend}_async_transport":
+            if name == f"nab_index.http.{backend}":
                 raise ImportError("incompatible dependency")
             return original_import(name, *args, **kwargs)
 

@@ -19,8 +19,9 @@ from urllib.parse import urlsplit
 from packaging.utils import canonicalize_name
 
 from nab_index.cache import BuildWheelCache, OnDiskCache
-from nab_index.transport import HttpError, raise_unless_ok
-from nab_index.urllib3_async_transport import Urllib3AsyncTransport
+from nab_index.http.transport import raise_unless_ok
+from nab_index.http.urllib3 import Urllib3AsyncTransport
+from nab_provider.errors import HttpError
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import BuildPolicy, DecisionOrder, MetadataPolicy
 from nab_provider.records import IndexConfig
@@ -36,7 +37,7 @@ if TYPE_CHECKING:
 
     from packaging.requirements import Requirement
 
-    from nab_index.transport import HttpResponse
+    from nab_index.http.transport import HttpResponse
     from nab_provider.policy import LocalSource
 
     from ..lockfile import WheelArtifact

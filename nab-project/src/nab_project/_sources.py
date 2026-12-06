@@ -82,7 +82,7 @@ from .paths import PathState, path_state, realpath
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Mapping
 
-    from nab_index.transport import AsyncHttpTransport
+    from nab_index.http.transport import AsyncHttpTransport
     from nab_provider.fetch_port import FetchPort
     from nab_provider.metadata import WheelMetadata
     from nab_provider.policy import ArchiveSource, SourceRequest

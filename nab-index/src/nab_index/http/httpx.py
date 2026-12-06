@@ -4,10 +4,10 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "httpx",
-    "nab_index._httpx",
-    "nab_index.response",
-    "nab_index.retry_limits",
-    "nab_index.transport",
+    "nab_index.http._httpx",
+    "nab_index.http._response",
+    "nab_index.http._retry_limits",
+    "nab_index.http.transport",
     "ssl",
     "truststore",
 )
@@ -18,8 +18,8 @@ import httpx
 import truststore
 
 from ._httpx import get_with_retries
-from .response import HttpxResponse
-from .retry_limits import MAX_REDIRECTS
+from ._response import HttpxResponse
+from ._retry_limits import MAX_REDIRECTS
 from .transport import prefetch_settings_for_backend
 
 __all__ = [

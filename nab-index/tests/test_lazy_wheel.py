@@ -24,7 +24,7 @@ from nab_index.lazy_wheel import (
     _SparseFile,
     read_wheel_metadata_over_range,
 )
-from nab_index.transport import HttpError
+from nab_provider.errors import HttpError
 from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
@@ -34,7 +34,8 @@ requires_int_limit = pytest.mark.skipif(
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from nab_index.transport import AsyncHttpTransport, JsonValue
+    from nab_index._json_decode import JsonValue
+    from nab_index.http.transport import AsyncHttpTransport
 
     ResponseScript = Callable[["_ScriptedTransport", str, int, int], "_FakeResponse"]
 
@@ -1312,8 +1313,8 @@ def test_reject_416_does_not_latch_netloc() -> None:
 
 def test_reject_statuses_disjoint_from_transport_retries() -> None:
     """A refused range must come back on the first answer, never retried."""
+    from nab_index.http._retry_limits import RETRY_STATUSES
     from nab_index.lazy_wheel import _RANGE_REJECT_STATUSES
-    from nab_index.retry_limits import RETRY_STATUSES
 
     assert _RANGE_REJECT_STATUSES.isdisjoint(RETRY_STATUSES)
 
