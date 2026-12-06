@@ -1,33 +1,35 @@
-"""nab_resolver must not pull ``dataclasses`` into an importing interpreter.
-
-Importing it also loads ``inspect``, ``ast``, ``dis``, ``tokenize``,
-``linecache``, ``opcode``, ``token`` and ``copy``, which a consumer that wants
-only the resolver pays for at startup.  The package's value types are written
-out by hand so that none of it arrives.
-"""
+"""Check the modules loaded by a fresh resolver import."""
 
 from __future__ import annotations
 
 import subprocess
 import sys
-
-_PROBE = """
-import importlib
-import pkgutil
-import sys
-
-# A None entry makes ``import dataclasses`` raise ImportError.
-sys.modules["dataclasses"] = None
-
-import nab_resolver
-
-names = sorted(module.name for module in pkgutil.iter_modules(nab_resolver.__path__))
-assert names, "found no nab_resolver submodules to import"
-for name in names:
-    importlib.import_module(f"nab_resolver.{name}")
-"""
+from importlib import import_module
+from importlib.util import find_spec
+from pkgutil import walk_packages
 
 
-def test_imports_without_dataclasses() -> None:
-    """Every submodule imports with dataclasses blocked."""
-    subprocess.run([sys.executable, "-c", _PROBE], check=True)  # noqa: S603
+def test_resolver_import_footprint() -> None:
+    """Import the resolver and check that it leaves unused modules unloaded."""
+    subprocess.run([sys.executable, __file__], check=True)  # noqa: S603
+
+
+def check_resolver_imports(*, stdlib_only: bool) -> None:
+    """Import every resolver module in the fresh interpreter."""
+    if stdlib_only:
+        assert find_spec("typing_extensions") is None
+
+    resolver = import_module("nab_resolver")
+    modules = sorted(
+        module.name for module in walk_packages(resolver.__path__, "nab_resolver.")
+    )
+    assert modules, "resolver installation exposes no submodules"
+    for name in modules:
+        import_module(name)
+
+    assert "dataclasses" not in sys.modules
+    assert "typing_extensions" not in sys.modules
+
+
+if __name__ == "__main__":
+    check_resolver_imports(stdlib_only="--stdlib-only" in sys.argv[1:])

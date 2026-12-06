@@ -1,0 +1,147 @@
+"""Exercise one library import and its first use in a fresh interpreter."""
+
+from __future__ import annotations
+
+import sys
+from contextlib import contextmanager
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
+from zipfile import ZipFile
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Generator
+
+
+@contextmanager
+def _first_use(dependency: str) -> Generator[None, None, None]:
+    # Before Python 3.15 these imports are eager.
+    assert (dependency in sys.modules) == (sys.version_info < (3, 15)), dependency
+    yield  # noqa: RUF075 - propagate first-use failures before checking imports
+    assert dependency in sys.modules, dependency
+
+
+def _resolver_decision() -> None:
+    from nab_resolver import decide
+
+    with _first_use("nab_resolver.incompat_index"):
+        from packaging.ranges import VersionRange
+        from packaging.version import Version
+
+        from nab_provider.provider import Provider
+        from nab_provider.testing import make_coordinator
+        from nab_resolver.resolver import Resolver
+
+        provider = Provider(make_coordinator())
+        resolver = Resolver(
+            provider, range_type=VersionRange, root_version=Version("0")
+        )
+        decide.record_no_versions(resolver, "missing", had_pending=False)
+        assert len(resolver.incompatibilities) == 1
+
+
+def _marker_python_versions() -> None:
+    from nab_markersets import python_versions
+
+    with _first_use("packaging.version"):
+        python_versions.validate_python_version("3.12")
+
+
+def _provider_extra_keys() -> None:
+    from nab_provider import extra_keys
+
+    with _first_use("packaging.utils"):
+        assert extra_keys.join_extra("pkg", "SOME_Extra") == "pkg[some-extra]"
+
+
+def _index_json() -> None:
+    from nab_index import _json_decode
+
+    with _first_use("json"):
+        assert _json_decode.decode_json(b"[]") == []
+
+
+def _remote_build() -> None:
+    from nab_project._build import remote
+
+    with _first_use("nab_resolver.diagnostics"):
+        from nab_provider.errors import UnsupportedSdistError
+        from nab_provider.testing import make_coordinator
+
+        archive = BytesIO()
+        with ZipFile(archive, "w") as sdist:
+            sdist.writestr("example-1/pyproject.toml", "[")
+        port = make_coordinator(sdist_archive=archive.getvalue())
+        try:
+            remote.build_remote_sdist(
+                port, "example", "1", "https://example.invalid/example-1.zip", (), None
+            )
+        except UnsupportedSdistError as exc:
+            assert "could not read pyproject.toml" in str(exc)
+        else:
+            msg = "building a source archive with invalid TOML succeeded"
+            raise AssertionError(msg)
+
+
+def _project_dependencies() -> None:
+    from nab_project import pyproject_files
+
+    with _first_use("nab_provider.requirements_file"):
+        requirements = pyproject_files.project_dependencies(
+            {"project": {"dependencies": ["foo==1"]}}
+        )
+        assert requirements[0].name == "foo"
+
+
+def _cli_lock() -> None:
+    from nab import _lock
+
+    with _first_use("nab_project.lockfile"), TemporaryDirectory() as temporary:
+        project = Path(temporary)
+        source = project / "pyproject.toml"
+        source.write_text(
+            '[project]\nname = "example"\nversion = "1"\n', encoding="utf-8"
+        )
+        output = project / "pylock.toml"
+
+        _lock.lock(source, output=output, offline=True, cache=False)
+        assert output.is_file()
+
+
+def _lock_policy() -> None:
+    from nab_project.lock_policy import LockPolicy
+
+    assert LockPolicy.RESOLVE.value == "resolve"
+    assert "nab_project.lock_check" not in sys.modules
+    assert "packaging.pylock" not in sys.modules
+
+
+CASES: dict[str, Callable[[], None]] = {
+    "resolver-decision": _resolver_decision,
+    "marker-python-versions": _marker_python_versions,
+    "provider-extra-keys": _provider_extra_keys,
+    "index-json": _index_json,
+    "remote-build": _remote_build,
+    "project-dependencies": _project_dependencies,
+    "cli-lock": _cli_lock,
+    "lock-policy": _lock_policy,
+}
+
+
+def main(case: str) -> None:
+    """Run one case and check that the interpreter's import policy survives."""
+    check = CASES[case]
+    if sys.version_info < (3, 15):
+        check()
+        return
+
+    assert sys.get_lazy_imports() == "normal"
+    import_filter = sys.get_lazy_imports_filter()
+    check()
+    assert sys.get_lazy_imports() == "normal"
+    assert sys.get_lazy_imports_filter() is import_filter
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

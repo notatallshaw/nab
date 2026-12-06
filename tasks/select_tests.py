@@ -229,6 +229,16 @@ def _auxiliary_outputs(paths: list[str] | None) -> dict[str, str]:
         elif _documentation(path):
             if Path(path).name == "README.md":
                 selected.add("dists")
+        elif path in {
+            "LICENSE",
+            "LICENSE.txt",
+            "nab-resolver/tests/test_import_footprint.py",
+            "tasks/build_dists.py",
+            "tasks/check_dists.py",
+            "tasks/check_installed.py",
+            "tasks/verify_published.py",
+        }:
+            selected.add("dists")
         elif package in {
             "nab-resolver",
             "nab-markersets",
@@ -243,13 +253,6 @@ def _auxiliary_outputs(paths: list[str] | None) -> dict[str, str]:
                 selected.update({"benchmarks", "dists"})
             if package == "nab-markersets":
                 selected.add("standalone")
-        elif path in {"README.md", "LICENSE", "LICENSE.txt"} or path in {
-            "tasks/build_dists.py",
-            "tasks/check_dists.py",
-            "tasks/check_installed.py",
-            "tasks/verify_published.py",
-        }:
-            selected.add("dists")
         else:
             selected = jobs
             break
