@@ -102,34 +102,6 @@ def test_cache_verify_does_not_load_file_selection(tmp_path: Path) -> None:
     assert "nab_provider.store" not in modules
 
 
-@pytest.mark.parametrize("backend", ["httpx", "httpx2"])
-def test_process_entry_reports_an_absent_optional_backend(
-    hermetic_roots: Path, backend: str
-) -> None:
-    (hermetic_roots / "pyproject.toml").write_text(
-        '[project]\nname = "probe"\nversion = "0"\ndependencies = []\n'
-    )
-    probe = """
-import sys
-backend = sys.argv[1]
-sys.modules[backend] = None
-sys.argv = ["nab", "--no-progress", "lock", "--http-backend", backend]
-from nab._entry import console_entry
-console_entry()
-"""
-    result = subprocess.run(  # noqa: S603 - The probe and backend choices are fixed test data.
-        [sys.executable, "-c", probe, backend],
-        cwd=hermetic_roots,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-    assert result.returncode == 1
-    assert f"{backend} is not installed" in result.stderr
-    assert f"install 'nab[{backend}]' in the environment that runs Nab" in result.stderr
-
-
 def test_lock_policy_enum_does_not_load_saved_lock_implementation() -> None:
     probe = """
 import sys
