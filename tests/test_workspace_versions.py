@@ -100,6 +100,29 @@ def test_member_inherits_policy_but_nonmember_does_not(
     assert "ignore-version-bounds" not in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "separate_config", [False, True], ids=["pyproject", "nab-toml"]
+)
+def test_nested_project_can_lock_under_empty_workspace(
+    tmp_path: Path, *, separate_config: bool
+) -> None:
+    root = tmp_path / "pyproject.toml"
+    root_text = '[project]\nname="root"\nversion="1"\n'
+    if separate_config:
+        root.with_name("nab.toml").write_text("[workspace]\n", encoding="utf-8")
+    else:
+        root_text += "[tool.nab.workspace]\n"
+    root.write_text(root_text, encoding="utf-8")
+
+    nested = tmp_path / "nested" / "pyproject.toml"
+    nested.parent.mkdir()
+    nested.write_text('[project]\nname="child"\nversion="1"\n', encoding="utf-8")
+    output = nested.with_name("pylock.toml")
+
+    assert run(("lock", str(nested), "--offline", "--output", str(output))) == 0
+    assert toml_io.load_path(output)["packages"] == []
+
+
 def test_registry_bound_still_applies(
     checkout: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

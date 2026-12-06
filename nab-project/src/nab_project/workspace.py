@@ -73,25 +73,21 @@ class WorkspaceDiscoveryError(ValueError):
 _PROJECT_TOML = "nab.toml"
 
 
-def _load_member_toml(pyproject: Path) -> dict[str, Any]:
-    """Parse ``pyproject``, raising :class:`WorkspaceDiscoveryError` on a bad read.
-
-    :func:`discover_workspace_root` swallows read and parse errors while
-    walking, but a chosen root and its declared members must parse, so an
-    unreadable or malformed file here is a hard error.
-    """
+def _read_workspace_toml(path: Path) -> Mapping[str, object]:
+    """Read a selected workspace root or member and report config errors."""
     try:
-        with pyproject.open("rb") as f:
-            return toml_io.load(f)
+        return toml_io.load_path(path)
     except (UnicodeDecodeError, tomli.TOMLDecodeError) as exc:
-        msg = f"{pyproject} is not valid TOML: {exc}"
+        msg = f"{path} is not valid TOML: {exc}"
         raise WorkspaceDiscoveryError(msg) from exc
     except OSError as exc:
-        msg = f"cannot read {pyproject}: {exc}"
+        msg = f"cannot read {path}: {exc}"
         raise WorkspaceDiscoveryError(msg) from exc
 
 
-def _workspace_declaration(data: dict[str, Any], project_file: Path) -> tuple[Any, str]:
+def _workspace_declaration(
+    data: Mapping[str, object], project_file: Path
+) -> tuple[object, str]:
     """Return the workspace table ``project_file`` declares, and its name.
 
     A ``pyproject.toml`` spells it ``[tool.nab.workspace]``; the
@@ -160,9 +156,7 @@ class WorkspaceConfig(HashableRecord):
         self.members = members
 
     @classmethod
-    def from_table(
-        cls, value: object, where: str, *, require_members: bool = False
-    ) -> WorkspaceConfig:
+    def from_table(cls, value: object, where: str) -> WorkspaceConfig:
         """Parse the same declaration whether read directly or inherited."""
         if not isinstance(value, dict):
             msg = f"{where} must be a table, got {type(value).__name__}"
@@ -173,7 +167,7 @@ class WorkspaceConfig(HashableRecord):
             msg = f"{where} has unknown keys: {unknown!r}; expected 'members'"
             raise WorkspaceDiscoveryError(msg)
 
-        members = value.get("members", None if require_members else [])
+        members = value.get("members", [])
         if not isinstance(members, list):
             msg = f"{where}.members must be a list, got {type(members).__name__}"
             raise WorkspaceDiscoveryError(msg)
@@ -255,10 +249,10 @@ def discover_workspace_root(member_pyproject: Path) -> Path | None:
                 continue
 
             try:
-                with candidate.open("rb") as f:
-                    data = toml_io.load(f)
+                data = toml_io.load_path(candidate)
             except (OSError, UnicodeDecodeError, tomli.TOMLDecodeError):
                 continue
+
             declared, _label = _workspace_declaration(data, candidate)
             if declared is not None:
                 return candidate
@@ -267,7 +261,7 @@ def discover_workspace_root(member_pyproject: Path) -> Path | None:
 
 def _member_name(member_pyproject: Path) -> tuple[str, str]:
     """Read the declared name and its canonical key for member lookup."""
-    member_data = _load_member_toml(member_pyproject)
+    member_data = _read_workspace_toml(member_pyproject)
     project_table = member_data.get("project", {})
     if not isinstance(project_table, dict):
         msg = (
@@ -396,11 +390,9 @@ def workspace_local_sources(
 
 def read_workspace_config(root_file: Path) -> WorkspaceConfig:
     """Read the workspace settings inherited from an ancestor."""
-    root_data = _load_member_toml(root_file)
+    root_data = _read_workspace_toml(root_file)
     raw_workspace, label = _workspace_declaration(root_data, root_file)
-    return WorkspaceConfig.from_table(
-        raw_workspace, f"{root_file}: {label}", require_members=True
-    )
+    return WorkspaceConfig.from_table(raw_workspace, f"{root_file}: {label}")
 
 
 def read_workspace_members(root_file: Path) -> tuple[LocalSource, ...]:
