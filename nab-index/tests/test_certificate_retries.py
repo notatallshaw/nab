@@ -87,9 +87,7 @@ def test_httpx_stops_at_wrapped_certificate_error(
     async def unexpected_sleep(delay: float) -> None:
         pytest.fail(f"certificate failure scheduled a {delay} second retry")
 
-    monkeypatch.setattr(
-        "nab_index.httpx_async_transport.asyncio.sleep", unexpected_sleep
-    )
+    monkeypatch.setattr("asyncio.sleep", unexpected_sleep)
 
     async def request() -> None:
         transport = HttpxAsyncTransport(http2=False)

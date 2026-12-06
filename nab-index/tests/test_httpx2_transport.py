@@ -6,7 +6,6 @@ import asyncio
 import gzip
 import ssl
 from collections.abc import Callable
-from typing import Any
 
 import httpx2
 import pytest
@@ -28,7 +27,7 @@ def slept(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     async def sleep(delay: float) -> None:
         delays.append(delay)
 
-    monkeypatch.setattr("nab_index.httpx2_async_transport.asyncio.sleep", sleep)
+    monkeypatch.setattr("asyncio.sleep", sleep)
     return delays
 
 
@@ -42,12 +41,25 @@ def connect(
     def make(
         handler: Callable[[httpx2.Request], httpx2.Response],
     ) -> Httpx2AsyncTransport:
-        def client(**kwargs: Any) -> httpx2.AsyncClient:
-            assert kwargs["http2"] is True
-            assert kwargs["follow_redirects"] is True
-            assert kwargs["max_redirects"] == MAX_REDIRECTS
-            assert isinstance(kwargs["verify"], truststore.SSLContext)
-            return client_type(transport=httpx2.MockTransport(handler), **kwargs)
+        def client(
+            *,
+            http2: bool,
+            follow_redirects: bool,
+            max_redirects: int,
+            verify: ssl.SSLContext,
+        ) -> httpx2.AsyncClient:
+            assert http2
+            assert follow_redirects
+            assert max_redirects == MAX_REDIRECTS
+            assert isinstance(verify, truststore.SSLContext)
+
+            return client_type(
+                http2=http2,
+                follow_redirects=follow_redirects,
+                max_redirects=max_redirects,
+                verify=verify,
+                transport=httpx2.MockTransport(handler),
+            )
 
         monkeypatch.setattr(httpx2, "AsyncClient", client)
         return Httpx2AsyncTransport()
@@ -140,6 +152,30 @@ def test_final_status_body(connect: Connect, slept: list[float], status: int) ->
     expected = MAX_RETRIES if status == 503 else 0
     assert len(slept) == expected
     assert len(requests) == expected + 1
+
+
+def test_close_during_backoff_prevents_the_next_request(
+    connect: Connect, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requests: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return _response(503)
+
+    transport = connect(handle)
+
+    async def close(_delay: float) -> None:
+        await transport.aclose()
+
+    monkeypatch.setattr(asyncio, "sleep", close)
+
+    with pytest.raises(HttpError) as caught:
+        asyncio.run(transport.get("https://example.com/"))
+
+    assert isinstance(caught.value.__cause__, RuntimeError)
+    assert str(caught.value.__cause__) == "HTTP transport is closed"
+    assert len(requests) == 1
 
 
 @pytest.mark.parametrize("recover", [True, False])

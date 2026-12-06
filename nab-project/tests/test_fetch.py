@@ -82,12 +82,6 @@ from nab_provider.testing import make_metadata, make_wheel, pkg_override
 from nab_provider.yanking import mark_yanked
 
 
-@pytest.fixture
-def no_retries(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Exhaust the transport's retry budget on the first attempt, so no backoff."""
-    monkeypatch.setattr("nab_index.httpx_async_transport.MAX_RETRIES", 0)
-
-
 def _coord(**kwargs: object) -> FetchCoordinator:
     """Build a FetchCoordinator wired to httpx so respx can mock it.
 
@@ -628,8 +622,9 @@ class TestFetchCoordinator:
         assert not older_prefetched
 
     @respx.mock
-    def test_fetch_error_logged_not_raised(self, no_retries: None) -> None:
-        respx.get("https://pypi.org/simple/bad/").mock(return_value=httpx.Response(500))
+    def test_fetch_error_logged_not_raised(self) -> None:
+        # Use a terminal server error so this test exercises the coordinator.
+        respx.get("https://pypi.org/simple/bad/").mock(return_value=httpx.Response(501))
         with _coord() as coord:
             event = coord.request_listing("bad")
             assert event.wait(timeout=2)
@@ -665,10 +660,9 @@ class TestFetchCoordinator:
         kind: str,
         request_fetch: Callable[[FetchCoordinator], threading.Event],
         caplog: pytest.LogCaptureFixture,
-        no_retries: None,
     ) -> None:
         """A failed fetch warns with its cause, and no traceback."""
-        respx.get(url__regex=r".*").mock(return_value=httpx.Response(500))
+        respx.get(url__regex=r".*").mock(return_value=httpx.Response(501))
 
         with (
             caplog.at_level(logging.DEBUG, logger="nab_project.fetch"),
@@ -685,16 +679,14 @@ class TestFetchCoordinator:
         assert failures[0].levelno == logging.WARNING
         assert failures[0].exc_info is None
         assert failures[0].args[0] == kind
-        assert "500" in failures[0].getMessage()
+        assert "501" in failures[0].getMessage()
 
     @respx.mock
-    def test_listing_transport_error_not_masked_as_empty(
-        self, no_retries: None
-    ) -> None:
+    def test_listing_transport_error_not_masked_as_empty(self) -> None:
         """A 5xx on a listing fetch stores an error, not an empty listing.
         A genuine 404 (no candidates) is distinct and handled inside get_files.
         """
-        respx.get("https://pypi.org/simple/bad/").mock(return_value=httpx.Response(500))
+        respx.get("https://pypi.org/simple/bad/").mock(return_value=httpx.Response(501))
         with _coord() as coord:
             event = coord.request_listing("bad")
             assert event.wait(timeout=5)
@@ -703,10 +695,10 @@ class TestFetchCoordinator:
             assert coord.index.get_listing_error("bad") is not None
 
     @respx.mock
-    def test_sdist_fetch_failure_records_error(self, no_retries: None) -> None:
+    def test_sdist_fetch_failure_records_error(self) -> None:
         """A 5xx on an sdist records an error, not an archive without PKG-INFO."""
         respx.get("https://files.example.com/broken.tar.gz").mock(
-            return_value=httpx.Response(500)
+            return_value=httpx.Response(501)
         )
         with _coord() as coord:
             event = coord.request_sdist(
@@ -730,10 +722,10 @@ class TestFetchCoordinator:
             assert isinstance(error, HttpError)
 
     @respx.mock
-    def test_metadata_fetch_failure_records_error(self, no_retries: None) -> None:
+    def test_metadata_fetch_failure_records_error(self) -> None:
         """A 5xx on a sidecar records an error, not an absent sidecar."""
         sidecar = "https://files.example.com/broken-1.0.whl.metadata"
-        respx.get(sidecar).mock(return_value=httpx.Response(500))
+        respx.get(sidecar).mock(return_value=httpx.Response(501))
         with _coord() as coord:
             event = coord.request_metadata("broken", "1.0", sidecar)
             event.wait(timeout=5)

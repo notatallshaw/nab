@@ -353,7 +353,7 @@ def slept(monkeypatch: pytest.MonkeyPatch) -> list[float]:
         delays.append(delay)
 
     monkeypatch.setattr(
-        "nab_index.httpx_async_transport.asyncio.sleep",
+        "asyncio.sleep",
         fake_sleep,
     )
     return delays
