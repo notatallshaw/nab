@@ -149,7 +149,7 @@ cache provenance, and toolchain metadata to support a performance claim.
 ## Yanked candidates
 
 Standard and canary runs retain the original requirement text to recognize exact pins. When yanked
-candidates need consideration, they invoke `YankProxyProvider`, matching project resolution. A
+candidates need consideration, they invoke `YankSearchProvider`, matching project resolution. A
 singleton version range alone does not count as an exact pin.
 
 The existing PubGrub counters include every fallback resolve, non-yanked alternative check and

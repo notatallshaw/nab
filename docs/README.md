@@ -40,4 +40,5 @@ Nab runs on CPython 3.10 and newer. The tool and its multi-target locking suppor
 ## Use nab as a library
 
 See [the package map](explanation/packages.md) to choose a library, or follow the
-[resolver example](how-to/embed-the-resolver.md) to use your own provider.
+[resolver example](how-to/embed-the-resolver.md) to use your own provider. If your installer already
+finds wheels and source distributions, [resolve those files](how-to/resolve-package-files.md).
