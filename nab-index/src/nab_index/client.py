@@ -78,6 +78,7 @@ if TYPE_CHECKING:
     from packaging.utils import NormalizedName
     from typing_extensions import Self
 
+    from ._json_decode import JsonValue
     from .transport import AsyncHttpTransport, HttpResponse
 
 __all__ = [
@@ -100,9 +101,6 @@ __all__ = [
     "zip_sdist_versions",
 ]
 
-# JSON object keys are strings. Narrow each field where it is read.
-_FileEntry = dict[str, object]
-
 # The tar ``data`` filter (PEP 706) landed in 3.12 and was backported to
 # 3.10.12 / 3.11.4; sdist extraction requires it (see extract_sdist_archive).
 # data_filter appears with the same change, so its presence detects support.
@@ -116,7 +114,7 @@ _SUPPORTS_DATA_FILTER: bool | None = None
 _LEGACY_METADATA_KEY = "dist-info-metadata"
 
 
-def _listed_entries(data: object) -> Iterator[_FileEntry]:
+def _listed_entries(data: JsonValue) -> Iterator[dict[str, JsonValue]]:
     """Yield the unyanked file entries a Simple-API body offers.
 
     A body that is not a list of file entries yields nothing.
@@ -132,7 +130,7 @@ def _listed_entries(data: object) -> Iterator[_FileEntry]:
             yield file_info
 
 
-def _listed_filenames(data: object) -> Iterator[str]:
+def _listed_filenames(data: JsonValue) -> Iterator[str]:
     """Yield the unyanked filenames a Simple-API body offers."""
     for file_info in _listed_entries(data):
         filename = file_info.get("filename")
@@ -140,13 +138,13 @@ def _listed_filenames(data: object) -> Iterator[str]:
             yield filename
 
 
-def holds_named_files(data: object) -> bool:
+def holds_named_files(data: JsonValue) -> bool:
     """Whether a Simple-API body names at least one unyanked file."""
     return next(_listed_filenames(data), None) is not None
 
 
 def holds_unreachable_link(
-    data: object, index_url: str, package: str, *, page_url: str | None = None
+    data: JsonValue, index_url: str, package: str, *, page_url: str | None = None
 ) -> bool:
     """Whether a Simple-API body offers a file behind a URL nab cannot use.
 
@@ -163,7 +161,7 @@ def holds_unreachable_link(
     )
 
 
-def holds_unreadable_format(data: object) -> bool:
+def holds_unreadable_format(data: JsonValue) -> bool:
     """Whether a Simple-API body offers a file nab cannot read.
 
     Wheels and ``.tar.gz`` or ``.zip`` sdists are readable; formats such as
@@ -174,7 +172,7 @@ def holds_unreadable_format(data: object) -> bool:
     )
 
 
-def zip_sdist_versions(data: object, package: str) -> frozenset[str]:
+def zip_sdist_versions(data: JsonValue, package: str) -> frozenset[str]:
     """Versions of ``package`` a Simple-API body offers as ``.zip`` sdists.
 
     This includes files a listing parser drops for another reason, such as
@@ -188,7 +186,7 @@ def zip_sdist_versions(data: object, package: str) -> frozenset[str]:
     )
 
 
-def holds_only_yanked(data: object) -> bool:
+def holds_only_yanked(data: JsonValue) -> bool:
     """Whether a Simple-API body served file entries and yanked every one.
 
     Check the raw entries because the parser can discard a live file whose
@@ -383,7 +381,7 @@ class AsyncSimpleClient:
 
 
 def _parse_files(
-    data: object, index_url: str, package: str, *, page_url: str | None = None
+    data: JsonValue, index_url: str, package: str, *, page_url: str | None = None
 ) -> list[WheelFile | SdistFile]:
     """Parse distribution files from a Simple API JSON response.
 
@@ -556,7 +554,7 @@ def _resolve_file_url(raw_url: str, base_url: str) -> str | None:
 
 
 def _parse_file_entry(
-    file_info: _FileEntry,
+    file_info: dict[str, JsonValue],
     filename: str,
     raw_url: str,
     base_url: str,
