@@ -13,6 +13,7 @@ __lazy_modules__ = (
     "nab_index.retry",
     "nab_index.retry_limits",
     "nab_index.transport",
+    "nab_index.urls",
     "ssl",
     "threading",
     "time",
@@ -44,7 +45,9 @@ from .transport import (
     merge_request_headers,
     prefetch_settings_for_backend,
     raise_for_error_status,
+    request_failure,
 )
+from .urls import url_for_diagnostic
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -309,8 +312,7 @@ class Urllib3AsyncTransport:
             # A malformed IPv6 host in a redirect's Location makes urllib3's
             # urljoin re-parse raise a bare ValueError, outside its HTTPError
             # hierarchy.
-            msg = f"GET {url} failed: {exc}"
-            raise HttpError(msg) from exc
+            raise request_failure(url, exc) from exc
 
     def _bounded_request(
         self, url: str, headers: dict[str, str], limit: int
@@ -326,7 +328,7 @@ class Urllib3AsyncTransport:
         ) as response:
             content = response.read(limit + 1, decode_content=False)
             if len(content) > limit:
-                msg = f"Response exceeds {limit} bytes for {url}"
+                msg = f"Response exceeds {limit} bytes for {url_for_diagnostic(url)}"
                 raise HttpError(msg)
 
             return _Urllib3Response(response, content, url)
@@ -341,8 +343,7 @@ class Urllib3AsyncTransport:
                 self._bounded_request, url, request_headers, limit
             )
         except Exception as exc:
-            msg = f"GET {url} failed: {exc}"
-            raise HttpError(msg) from exc
+            raise request_failure(url, exc) from exc
 
     async def aclose(self) -> None:
         """Release this run's pools so a later run starts with fresh connections."""

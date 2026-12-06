@@ -21,6 +21,7 @@ __lazy_modules__ = (
     "nab_index.parsed_listing",
     "nab_index.prepared_listing",
     "nab_index.transport",
+    "nab_index.urls",
     "nab_provider.records",
     "nab_provider.store",
     "packaging.utils",
@@ -70,6 +71,7 @@ from .client import (
     holds_only_yanked,
     holds_unreachable_link,
     holds_unreadable_format,
+    malformed_listing_error,
     verify_sdist_hash,
     zip_sdist_versions,
 )
@@ -91,6 +93,7 @@ from .parsed_listing import (
 )
 from .prepared_listing import PreparedListing, PreparedListingCache
 from .transport import IDENTITY_HEADERS, raise_unless_ok
+from .urls import url_for_diagnostic
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -478,6 +481,7 @@ class CachedAsyncSimpleClient(ListingReports):
         self._cache = cache
         self._prepared_metadata = prepared_metadata
         self._index_url = index_url.rstrip("/") + "/"
+        self._display_index_url = url_for_diagnostic(self._index_url)
         self._offline = offline
         self._serialization = serialization
         self._range_memo = (
@@ -617,7 +621,7 @@ class CachedAsyncSimpleClient(ListingReports):
             self._min_fresh_seconds,
             kind,
             package,
-            self._index_url,
+            self._display_index_url,
             age,
             policy.max_age,
         )
@@ -675,7 +679,7 @@ class CachedAsyncSimpleClient(ListingReports):
             logger.warning(
                 "Corrupt parsed-listing cache blob for %r from %s: %s; ignoring it",
                 package,
-                self._index_url,
+                self._display_index_url,
                 reason,
             )
         return None
@@ -721,7 +725,7 @@ class CachedAsyncSimpleClient(ListingReports):
                 self._parsed_store_failed = True
 
             logger.warning(
-                "cannot store parsed listings for %s: %s", self._index_url, exc
+                "cannot store parsed listings for %s: %s", self._display_index_url, exc
             )
 
     def _rebuild_parsed(
@@ -772,7 +776,7 @@ class CachedAsyncSimpleClient(ListingReports):
                 "Corrupt cached Simple-API body for %r from %s: %s; "
                 "treating as a miss and re-fetching",
                 package,
-                self._index_url,
+                self._display_index_url,
                 exc,
             )
             return None
@@ -787,11 +791,9 @@ class CachedAsyncSimpleClient(ListingReports):
         try:
             data = decode_json(body)
         except ValueError as exc:
-            msg = (
-                f"{self._index_url} served a malformed Simple-API response for "
-                f"{package!r}: body is {exc}"
-            )
-            raise MalformedSimpleResponseError(msg) from exc
+            raise malformed_listing_error(
+                self._index_url, package, f"body is {exc}"
+            ) from exc
         return self._parse_body(data, package, page_url=page_url)
 
     def _parse_body(

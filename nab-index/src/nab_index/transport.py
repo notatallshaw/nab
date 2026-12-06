@@ -10,6 +10,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "gzip",
     "nab_index.retry_limits",
+    "nab_index.urls",
     "nab_provider.errors",
     "nab_provider.fetch_port",
     "zlib",
@@ -25,6 +26,7 @@ from nab_provider.fetch_port import PrefetchSettings
 from ._json_decode import JsonValue
 from ._version import __version__
 from .retry_limits import RETRY_STATUSES
+from .urls import url_for_diagnostic
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -47,6 +49,7 @@ __all__ = [
     "prefetch_settings_for_backend",
     "raise_for_error_status",
     "raise_unless_ok",
+    "request_failure",
 ]
 
 # The name PyPI's API guidelines ask a client to send.
@@ -260,7 +263,8 @@ def raise_for_error_status(status: int, url: str) -> None:
     """
     if status < _HTTP_BAD_REQUEST:
         return
-    msg = f"HTTP {status} for {url}"
+
+    msg = f"HTTP {status} for {url_for_diagnostic(url)}"
     if status < _HTTP_SERVER_ERROR and status not in RETRY_STATUSES:
         raise UnserveableUrlError(msg)
     raise HttpError(msg)
@@ -277,5 +281,20 @@ def raise_unless_ok(response: HttpResponse, url: str) -> None:
     """
     response.raise_for_status()
     if response.status_code not in _CONTENT_STATUSES:
-        msg = f"HTTP {response.status_code} for {url} is not the requested content"
+        msg = (
+            f"HTTP {response.status_code} for {url_for_diagnostic(url)} "
+            "is not the requested content"
+        )
         raise HttpError(msg)
+
+
+def request_failure(url: str, cause: Exception) -> HttpError:
+    """Report a failed GET without credentials from the requested URL."""
+    display_url = url_for_diagnostic(url)
+    detail = str(cause)
+
+    # Some backends repeat the requested URL in the exception detail.
+    if url and display_url != url:
+        detail = detail.replace(url, display_url)
+
+    return HttpError(f"GET {display_url} failed: {detail}")

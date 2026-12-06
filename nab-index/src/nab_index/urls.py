@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit, urlunsplit
 
-__all__ = ["strip_userinfo"]
+__all__ = ["strip_userinfo", "url_for_diagnostic"]
 
 
 def strip_userinfo(url: str) -> str:
@@ -20,3 +20,11 @@ def strip_userinfo(url: str) -> str:
         host = f"{login}@{host}"
 
     return urlunsplit(parts._replace(netloc=host))
+
+
+def url_for_diagnostic(url: str) -> str:
+    """Describe a URL without credentials, even when the URL cannot be parsed."""
+    try:
+        return strip_userinfo(url)
+    except ValueError:
+        return "<invalid URL>"
