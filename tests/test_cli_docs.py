@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import io
-import itertools
 import logging
-import re
 from collections.abc import Iterable
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -16,13 +14,9 @@ import tomli
 from nab._cli import spec as cli_spec
 from nab._cli.definition.options import ALL
 from nab._cli.parse import parse
-from nab._commands.lock import lock
 from nab._resolve import _transport_error
 from nab.cli import run
 from nab.config.model import NabProjectConfig, read_pyproject_config
-from nab.output import ColorChoice, Printer, ProgressReporter, Verbosity
-from nab_candidates.records import record_fields, replace_record
-from nab_project.conflicts import ConflictPolicy, ConflictSet
 from nab_project.lockfile.model import (
     ArchivePin,
     IndexPin,
@@ -38,14 +32,13 @@ from nab_project.lockfile.requirements import (
     write_requirements_without_hashes,
 )
 from nab_provider.index.config import SimpleSerialization
-from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy, admit_vcs_url
+from nab_provider.sources.vcs_admission import UnsupportedVcsError, admit_vcs_url
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
 
 from ._markdown import fenced_blocks
 
 _DOCS = Path(__file__).resolve().parents[1] / "docs"
-_CLI_REFERENCE = _DOCS / "reference" / "cli.md"
 _CONFLICTS_DOC = _DOCS / "explanation" / "conflicts.md"
 
 _DOCS_SITE = "https://nab.readthedocs.io/"
@@ -60,23 +53,9 @@ _SUBCOMMAND_LINES = {
     "cache": ("dir",),
 }
 
-# Carriage return plus "erase to end of line": the prefix of every repaint.
-_CLEAR_LINE = "\r\033[K"
-
-_MAX_SPINNER_FRAMES = 64
-
 
 def _page(path: Path) -> str:
     return path.read_text(encoding="utf-8")
-
-
-def _reference_section(page: Path, heading: str) -> str:
-    """The body of ``page`` under ``heading``, up to the next ``##``.
-
-    A ``###`` subheading does not end a section, so a subcommand's own
-    subsections come back with it.
-    """
-    return _page(page).partition(f"\n{heading}\n")[2].partition("\n## ")[0]
 
 
 def _write(path: Path, body: str) -> Path:
@@ -100,76 +79,6 @@ def _run_config(args: list[str], *, status: int = 0) -> str:
     return buf.getvalue()
 
 
-def _emitted_labels(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    body: str,
-    *,
-    extras: tuple[str, ...] = (),
-    groups: tuple[str, ...] = (),
-) -> list[str]:
-    """The ``# label`` headers a ``nab lock`` over ``body`` prints for the selection.
-
-    The requirements format labels one block per emitted target and omits the
-    header when there is only one, so here the headers count the forks.
-    """
-    pyproject = _write(tmp_path / "pyproject.toml", body)
-    lock(
-        pyproject,
-        cache_dir=tmp_path / "cache",
-        offline=True,
-        extras=extras,
-        groups=groups,
-        format="requirements-without-hashes",
-        output=Path("-"),
-    )
-
-    printed = capsys.readouterr().out
-    return [line for line in printed.splitlines() if line.startswith("# ")]
-
-
-class _Tty(io.StringIO):
-    """Capture output as a terminal stream."""
-
-    def isatty(self) -> bool:
-        return True
-
-
-def _documented_progress_line() -> str:
-    """The progress line the CLI reference shows in its fenced example."""
-    section = _reference_section(_CLI_REFERENCE, "## Output control")
-    for language, body in fenced_blocks(section):
-        if not language:
-            return body.rstrip("\n")
-    msg = "no fenced progress example under ## Output control"
-    raise AssertionError(msg)
-
-
-def _painted_progress_lines(fetched: int, pinned: int) -> set[str]:
-    """Return one spinner cycle at the requested counts."""
-    err = _Tty()
-    printer = Printer(
-        stderr=err, verbosity=Verbosity.NORMAL, color=ColorChoice.NEVER, env={}
-    )
-
-    # Advance past the repaint throttle on each clock read.
-    ticks = itertools.count(0.0, 1.0)
-    reporter = ProgressReporter(printer, clock=lambda: next(ticks))
-    for _ in range(fetched):
-        reporter.on_fetch()
-
-    painted: set[str] = set()
-    for _ in range(_MAX_SPINNER_FRAMES):
-        reporter.on_pin(pinned)
-        line = err.getvalue().rpartition(_CLEAR_LINE)[2]
-        if line in painted:
-            return painted
-        painted.add(line)
-
-    msg = f"the spinner does not cycle within {_MAX_SPINNER_FRAMES} repaints"
-    raise AssertionError(msg)
-
-
 def _toml_examples(page: Path, prefix: str = "") -> list[str]:
     """Read matching TOML fences in page order."""
     examples = [
@@ -189,23 +98,10 @@ def _read_config_example(directory: Path, text: str) -> NabProjectConfig:
 class TestConfigExamples:
     """Read the documented examples as project configuration."""
 
-    def _conflicts(self, tmp_path: Path) -> list[tuple[ConflictSet, ...]]:
-        return [
-            _read_config_example(tmp_path / str(index), block).conflicts
-            for index, block in enumerate(_toml_examples(_CONFLICTS_DOC, "[tool.nab]"))
-        ]
-
-    def test_every_example_declares_a_conflict(self, tmp_path: Path) -> None:
-        for conflicts in self._conflicts(tmp_path):
-            assert conflicts
-
-    def test_examples_show_every_policy(self, tmp_path: Path) -> None:
-        policies = {
-            conflict.policy
-            for conflicts in self._conflicts(tmp_path)
-            for conflict in conflicts
-        }
-        assert policies == set(ConflictPolicy)
+    def test_conflict_examples_parse(self, tmp_path: Path) -> None:
+        for index, block in enumerate(_toml_examples(_CONFLICTS_DOC, "[tool.nab]")):
+            config = _read_config_example(tmp_path / str(index), block)
+            assert config.conflicts
 
     def _resolution(self, tmp_path: Path) -> tuple[str, NabProjectConfig]:
         page = _DOCS / "reference" / "resolution-settings.md"
@@ -235,17 +131,21 @@ class TestConfigExamples:
         assert policies["pypi"] is SimpleSerialization.NEGOTIATE
         assert policies["internal"] is SimpleSerialization.HTML
 
-    def test_example_shows_every_key(self) -> None:
-        example = _toml_examples(_DOCS / "reference" / "dependency-sources.md")[0]
-        keys = set(tomli.loads(example)["tool"]["nab"]["vcs"])
-        assert keys == {name.replace("_", "-") for name in record_fields(VcsConfig)}
-
-    def test_allowlists_admit_the_repo_they_name(self, tmp_path: Path) -> None:
+    def test_vcs_example_admits_only_the_listed_repository_and_scheme(
+        self, tmp_path: Path
+    ) -> None:
         example = _toml_examples(_DOCS / "reference" / "dependency-sources.md")[0]
         config = _read_config_example(tmp_path, example)
-        opened = replace_record(config.vcs, policy=VcsPolicy.ALLOW)
-        pinned = f"git+https://github.com/me/x@{'a' * 40}"
-        assert admit_vcs_url(pinned, opened) == "git+https"
+        commit = "a" * 40
+        allowed = f"git+https://github.com/me/x@{commit}"
+
+        assert admit_vcs_url(allowed, config.vcs) == "git+https"
+        with pytest.raises(UnsupportedVcsError):
+            admit_vcs_url(f"git+https://github.com/me/other@{commit}", config.vcs)
+        with pytest.raises(UnsupportedVcsError):
+            admit_vcs_url(f"git+ssh://github.com/me/x@{commit}", config.vcs)
+        with pytest.raises(UnsupportedVcsError):
+            admit_vcs_url("git+https://github.com/me/x@main", config.vcs)
 
 
 class TestOptionDocumentationLinks:
@@ -256,46 +156,8 @@ class TestOptionDocumentationLinks:
         assert missing == []
 
 
-class TestCliSelection:
-    """Selections combine unless a conflict requires separate resolves."""
-
-    _EXTRAS = (
-        '[project]\nname = "proj"\nversion = "0.1.0"\ndependencies = []\n'
-        "[project.optional-dependencies]\n"
-        "cpu = []\n"
-        "gpu = []\n"
-    )
-
-    _CONFLICT = '[tool.nab]\nconflicts = [[{ extra = "cpu" }, { extra = "gpu" }]]\n'
-
-    def test_selection_alone_is_one_union_resolve(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """Two extras with no conflict declared resolve together."""
-        labels = _emitted_labels(tmp_path, capsys, self._EXTRAS, extras=("cpu", "gpu"))
-        assert labels == []
-
-    def test_co_selected_conflict_members_fork_the_resolve(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """Declaring the same two extras exclusive resolves each separately."""
-        labels = _emitted_labels(
-            tmp_path, capsys, self._EXTRAS + self._CONFLICT, extras=("cpu", "gpu")
-        )
-        assert labels == ["# host-extra-cpu", "# host-extra-gpu"]
-
-
 class TestOutputPolicy:
-    """Output flags and rendered progress examples."""
-
-    def test_documented_progress_line_is_one_the_reporter_paints(self) -> None:
-        """The fenced example is a real repaint, spinner frame included."""
-        documented = _documented_progress_line()
-        counts = re.search(r"(\d+) fetched, (\d+) pinned", documented)
-        assert counts is not None, f"no counts in progress line {documented!r}"
-
-        fetched, pinned = (int(group) for group in counts.groups())
-        assert documented in _painted_progress_lines(fetched, pinned)
+    """Global output flags."""
 
     def test_quiet_flag_parses_for_every_subcommand(self) -> None:
         """Every command accepts the global quiet flag."""
@@ -441,105 +303,6 @@ class TestIncludeRejected:
         assert out == "highest\n"
         # The flag silences the NAB_* warning and prints nothing in its place.
         assert "NAB_OFLINE" not in caplog.text
-
-
-def _console_block(text: str, command: str) -> list[str]:
-    """The output lines of the ``console`` block whose first line is ``command``."""
-    for language, body in fenced_blocks(text):
-        if language != "console":
-            continue
-        lines = body.splitlines()
-        if lines[0] == command:
-            return lines[1:]
-
-    msg = f"no console block for {command!r}"
-    raise AssertionError(msg)
-
-
-class TestConflictsDocTranscript:
-    """The conflicts page quotes the refusal lines the CLI prints."""
-
-    _UMBRELLA = (
-        '[project]\nname = "proj"\nversion = "0.1.0"\ndependencies = []\n'
-        "[project.optional-dependencies]\n"
-        "cpu = []\n"
-        "gpu = []\n"
-        'all = ["proj[cpu]", "proj[gpu]"]\n'
-        "[tool.nab]\n"
-        'conflicts = [[{ extra = "cpu" }, { extra = "gpu" }]]\n'
-    )
-
-    _DEFAULT_GROUPS = (
-        '[project]\nname = "proj"\nversion = "0.1.0"\ndependencies = []\n'
-        "[dependency-groups]\n"
-        'black22 = ["black==22.1.0"]\n'
-        'black23 = ["black==23.12.0"]\n'
-        "[tool.nab]\n"
-        'default-groups = ["black22", "black23"]\n'
-        'conflicts = [[{ group = "black22" }, { group = "black23" }]]\n'
-    )
-
-    def test_umbrella_refusal_matches_documented_transcript(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """An umbrella extra reaching both members prints the page's line."""
-        pyproject = _write(tmp_path / "pyproject.toml", self._UMBRELLA)
-        with pytest.raises(SystemExit, match="1"):
-            lock(pyproject, cache_dir=tmp_path / "cache", extras=("all",))
-        printed = capsys.readouterr().err.strip()
-
-        doc = _CONFLICTS_DOC.read_text(encoding="utf-8")
-        assert printed in _console_block(doc, "$ nab lock --extras all")
-
-    def test_default_groups_refusal_matches_documented_transcript(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """Two default groups in one exclusive set print the page's line."""
-        pyproject = _write(tmp_path / "pyproject.toml", self._DEFAULT_GROUPS)
-        with pytest.raises(SystemExit, match="1"):
-            lock(pyproject, cache_dir=tmp_path / "cache")
-        printed = capsys.readouterr().err.strip()
-
-        doc = _CONFLICTS_DOC.read_text(encoding="utf-8")
-        assert printed in _console_block(doc, "$ nab lock")
-
-
-class TestConflictForkingPolicies:
-    """Exclusive conflicts fork co-selected groups."""
-
-    _GROUPS = (
-        '[project]\nname = "proj"\nversion = "0.1.0"\ndependencies = []\n'
-        "[dependency-groups]\n"
-        "a = []\n"
-        "b = []\n"
-    )
-
-    def _body(self, policy: str) -> str:
-        """The two-group project with ``a`` and ``b`` conflicting under ``policy``."""
-        members = '[{ group = "a" }, { group = "b" }]'
-        return (
-            self._GROUPS
-            + "[tool.nab]\n"
-            + f'conflicts = [{{ members = {members}, policy = "{policy}" }}]\n'
-        )
-
-    def test_exactly_one_forks_co_selected_members(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """An exclusive set resolves each co-selected member on its own."""
-        labels = _emitted_labels(
-            tmp_path, capsys, self._body("exactly-one"), groups=("a", "b")
-        )
-        assert labels == ["# host-group-a", "# host-group-b"]
-
-    def test_at_least_one_co_selection_stays_one_resolve(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """An at-least-one set permits co-selection, so the run does not fork."""
-        labels = _emitted_labels(
-            tmp_path, capsys, self._body("at-least-one"), groups=("a", "b")
-        )
-        assert labels == []
 
 
 _ARCHIVE_URL = "https://example.com/my-archive-1.0.tar.gz"

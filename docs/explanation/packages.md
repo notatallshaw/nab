@@ -1,23 +1,14 @@
 # Distribution responsibilities
 
-Installing `nab` brings in the libraries used by the CLI.
-
-```text
-nab CLI → nab-project → nab-provider
-                             ├── nab-markersets
-                             ├── nab-candidates → nab-resolver
-                             └── FetchPort → FetchCoordinator → nab-index
-```
-
-The provider uses `FetchPort` to request listings and file metadata. Nab's `FetchCoordinator`
-handles those requests with `nab-index`.
+Installing `nab` brings in the libraries used by the CLI. Libraries such as `nab-resolver` and
+`nab-markersets` can also be installed on their own.
 
 Library APIs can change between 0.0.x releases. Pin the version you tested when embedding a
 component.
 
 ## Package responsibilities
 
-| Distribution     | Responsibility                                                                                        | Other nab libraries used                                   |
+| Distribution     | Responsibility                                                                                        | Direct nab dependencies                                    |
 | ---------------- | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
 | `nab-resolver`   | PubGrub solving over abstract versions and ranges                                                     | None                                                       |
 | `nab-markersets` | Parsing and combining PEP 508 markers, with reusable conversions                                      | None                                                       |
@@ -69,6 +60,19 @@ parses and renders the declarations. The project layer checks project metadata a
 results can share a lock.
 
 ## Index and source interfaces
+
+The project layer gives the provider a `FetchCoordinator` that implements the provider's `FetchPort`
+interface. During resolution, requests travel through those roles in this order.
+
+```text
+Provider (nab-provider)
+  │ requests listings and metadata through FetchPort
+  ▼
+FetchCoordinator (nab-project)
+  │ fetches and caches data through index clients
+  ▼
+nab-index
+```
 
 Index configuration, file records, and listing reports live in `nab_provider.index`. The index
 client fills these records from remote and cached listings, and the provider uses the listing report

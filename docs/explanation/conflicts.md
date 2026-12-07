@@ -161,22 +161,20 @@ selections stay active in every fork.
 
 ### Indirect selections
 
-Forking needs one member per fork. If a single selection forces two members of one exclusive set
-together, no fork can separate them, so the resolve is refused before any network work:
+If one selection brings in two members of an exclusive set, nab refuses the request before
+contacting an index.
 
 ```console
 $ nab lock --extras all
 error: extra 'cpu', extra 'gpu' cannot be selected together: declared mutually exclusive (at-most-one) in [tool.nab].conflicts
 ```
 
-This happens when an umbrella extra self-references both members
-(`all = ["proj[cpu]", "proj[gpu]"]`) or an umbrella group includes both member groups. Co-selecting
-the members directly still forks. The all-in-one umbrella cannot resolve disjointly, so it is
-rejected.
+This can happen when an umbrella extra includes both `proj[cpu]` and `proj[gpu]`, or when one group
+includes both member groups. Select the members directly with `nab lock --extras cpu gpu` or
+`nab lock --groups <group-a> <group-b>` to write separate forks.
 
-The require-one policies still raise. Declaring `exactly-one` or `at-least-one` and selecting none
-of its members is rejected before the resolve, regardless of mode. Co-selection forks under
-`exactly-one`; `at-least-one` permits it, so its members stay active together in one resolve.
+With `exactly-one` or `at-least-one`, select at least one member. When you select several,
+`exactly-one` resolves each separately and `at-least-one` resolves them together.
 
 ### Default groups
 
@@ -194,9 +192,8 @@ $ nab lock
 error: default-groups activates 'black22', 'black23', which are declared mutually exclusive in [tool.nab].conflicts
 ```
 
-A default install activates every default group at once. The emit-time disjointness check prunes any
-context that activates two members of an exclusive set, so that install is never checked against the
-declared conflict. `at-least-one` permits co-selection, so all of its members may be defaults.
+A default install activates every default group at once. Pick at most one default from each
+exclusive set. All members of an `at-least-one` set may be defaults.
 
 For the markers written for shared dependencies and unselected members, see
 [conflict selections in the lockfile](../reference/lockfile-groups.md#conflict-selections).
