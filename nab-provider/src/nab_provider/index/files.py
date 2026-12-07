@@ -11,7 +11,7 @@ __lazy_modules__ = (
 )
 
 import sys
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, overload
 from urllib.parse import urlsplit, urlunsplit
 
 from nab_candidates.records import HashableRecord
@@ -22,8 +22,12 @@ from .hashes import parse_hash_table, sidecar_hash
 if TYPE_CHECKING:
     from pathlib import Path
 
-    _RawHashTable = dict[object, object]
-    _StoredHashTable = str | tuple[str, object] | _RawHashTable
+    from .json_values import JsonObject, JsonValue
+
+    _StoredHashTable = str | tuple[str, JsonValue] | JsonObject
+    _FileHashes = tuple[tuple[str, str], ...]
+    _HashesForRehydration = _FileHashes | JsonObject | str
+    _SidecarForRehydration = tuple[str, str] | JsonObject | str | None
 
 __all__ = [
     "DistFile",
@@ -38,7 +42,7 @@ __all__ = [
 
 
 def _compact_table(
-    table: _RawHashTable, *, intern_algorithm: bool = False
+    table: JsonObject, *, intern_algorithm: bool = False
 ) -> _StoredHashTable:
     """Return the form of ``table`` a record holds until something reads it.
 
@@ -59,7 +63,15 @@ def _compact_table(
     return table
 
 
-def _expand_table(held: _StoredHashTable | None) -> _RawHashTable | None:
+@overload
+def _expand_table(held: _StoredHashTable) -> JsonObject: ...
+
+
+@overload
+def _expand_table(held: None) -> None: ...
+
+
+def _expand_table(held: _StoredHashTable | None) -> JsonObject | None:
     """Return ``held`` as the index served it, undoing :func:`_compact_table`."""
     if isinstance(held, str):
         return {"sha256": held}
@@ -69,9 +81,9 @@ def _expand_table(held: _StoredHashTable | None) -> _RawHashTable | None:
     return held
 
 
-def _compact_rehydration_cell(raw: object) -> object:
+def _compact_rehydration_cell(raw: JsonObject) -> JsonObject | str:
     """Keep a raw SHA256 table in the form the rehydration factories accept."""
-    if isinstance(raw, dict) and len(raw) == 1:
+    if len(raw) == 1:
         digest = raw.get("sha256")
         if type(digest) is str:
             return digest
@@ -94,6 +106,7 @@ class _DeferredIntegrity:
     __slots__ = ("_raw_hashes",)
 
     _raw_hashes: _StoredHashTable | None
+    hashes: _FileHashes
 
     def __getattr__(self, name: str) -> object:
         if name != "hashes":
@@ -103,14 +116,14 @@ class _DeferredIntegrity:
         setattr(self, name, value)
         return value
 
-    def raw_hashes(self) -> object:
+    def raw_hashes(self) -> JsonObject | None:
         """Return the ``hashes`` table this record was built from, else ``None``."""
         try:
             return _expand_table(self._raw_hashes)
         except AttributeError:
             return None
 
-    def hashes_for_rehydration(self) -> object:
+    def hashes_for_rehydration(self) -> _HashesForRehydration:
         """Return hashes as a parsed value or an unparsed rehydration cell."""
         record_type = type(self)
         if record_type is not WheelFile and record_type is not SdistFile:
@@ -130,7 +143,7 @@ class _DeferredIntegrity:
         return _compact_rehydration_cell(_expand_table(held))
 
 
-def defer_hashes(record: WheelFile | SdistFile, table: object) -> None:
+def defer_hashes(record: WheelFile | SdistFile, table: JsonValue) -> None:
     """Hold ``table`` unparsed, so ``record.hashes`` parses it on first read.
 
     Only a PEP 691 table has pairs to defer; any other value leaves
@@ -142,7 +155,7 @@ def defer_hashes(record: WheelFile | SdistFile, table: object) -> None:
     record._raw_hashes = _compact_table(table, intern_algorithm=True)
 
 
-def defer_sidecar_hash(wheel: WheelFile, table: object) -> None:
+def defer_sidecar_hash(wheel: WheelFile, table: JsonValue) -> None:
     """Hold ``table`` unparsed, so ``wheel.metadata_hash`` parses it on first read.
 
     PEP 714's bare ``true`` promises a sidecar without publishing a digest, so
@@ -199,7 +212,7 @@ class WheelFile(_DeferredIntegrity, HashableRecord):
     requires_python: str | None
     has_metadata: bool
     upload_time: str | None
-    hashes: tuple[tuple[str, str], ...]
+    hashes: _FileHashes
     size: int | None
     local_path: Path | None
     metadata_hash: tuple[str, str] | None
@@ -215,7 +228,7 @@ class WheelFile(_DeferredIntegrity, HashableRecord):
         requires_python: str | None,
         has_metadata: bool,
         upload_time: str | None,
-        hashes: tuple[tuple[str, str], ...] = (),
+        hashes: _FileHashes = (),
         size: int | None = None,
         local_path: Path | None = None,
         metadata_hash: tuple[str, str] | None = None,
@@ -242,14 +255,14 @@ class WheelFile(_DeferredIntegrity, HashableRecord):
         setattr(self, name, value)
         return value
 
-    def raw_sidecar(self) -> object:
+    def raw_sidecar(self) -> JsonObject | None:
         """Return the sidecar value this wheel was built from, else ``None``."""
         try:
             return _expand_table(self._raw_metadata)
         except AttributeError:
             return None
 
-    def sidecar_for_rehydration(self) -> object:
+    def sidecar_for_rehydration(self) -> _SidecarForRehydration:
         """Return a parsed sidecar hash or its unparsed rehydration cell."""
         if type(self) is not WheelFile:
             # Custom records retain the raw-reader override contract.
@@ -322,9 +335,9 @@ def rehydrated_wheel(  # noqa: PLR0913, PLR0917 - the record's fields, in its ow
     requires_python: str | None,
     has_metadata: bool,  # noqa: FBT001 - Serialized record field, not a behavior flag.
     upload_time: str | None,
-    hashes: tuple[tuple[str, str], ...] | dict[Any, Any] | str,
+    hashes: _HashesForRehydration,
     size: int | None,
-    metadata_hash: tuple[str, str] | dict[Any, Any] | str | None,
+    metadata_hash: _SidecarForRehydration,
 ) -> WheelFile:
     """Return a wheel from decoded remote listing fields.
 
@@ -386,7 +399,7 @@ class SdistFile(_DeferredIntegrity, HashableRecord):
     version: str
     requires_python: str | None
     upload_time: str | None
-    hashes: tuple[tuple[str, str], ...]
+    hashes: _FileHashes
     size: int | None
     local_path: Path | None
 
@@ -399,7 +412,7 @@ class SdistFile(_DeferredIntegrity, HashableRecord):
         version: str,
         requires_python: str | None,
         upload_time: str | None,
-        hashes: tuple[tuple[str, str], ...] = (),
+        hashes: _FileHashes = (),
         size: int | None = None,
         local_path: Path | None = None,
     ) -> None:
@@ -420,7 +433,7 @@ def rehydrated_sdist(
     version: str,
     requires_python: str | None,
     upload_time: str | None,
-    hashes: tuple[tuple[str, str], ...] | dict[Any, Any] | str,
+    hashes: _HashesForRehydration,
     size: int | None,
 ) -> SdistFile:
     """Return a source distribution rebuilt from a cached listing row.

@@ -2,19 +2,15 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = (
-    "json",
-    "typing",
-)
+__lazy_modules__ = ("json",)
 
 import json
-from typing import TypeAlias
+from typing import TYPE_CHECKING
 
-__all__ = ["JsonValue", "decode_json", "json_array", "json_bool", "json_text"]
+if TYPE_CHECKING:
+    from nab_provider.index.json_values import JsonValue
 
-JsonValue: TypeAlias = (
-    bool | int | float | str | list["JsonValue"] | dict[str, "JsonValue"] | None
-)
+__all__ = ["decode_json", "json_array", "json_bool", "json_text"]
 
 
 def decode_json(raw: bytes | str) -> JsonValue:

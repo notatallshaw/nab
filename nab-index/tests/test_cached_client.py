@@ -19,7 +19,6 @@ import pytest
 from packaging.utils import canonicalize_name
 from urllib3 import HTTPHeaderDict
 
-from nab_index._json_decode import JsonValue
 from nab_index.cache import (
     CacheBackend,
     CachePolicy,
@@ -55,6 +54,7 @@ from nab_provider.errors import (
 from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
 from nab_provider.index.config import SimpleSerialization
 from nab_provider.index.files import SdistFile, WheelFile
+from nab_provider.index.json_values import JsonValue
 from nab_provider.index.listing import ListingResult
 from nab_provider.index.store import sdist_artifact_key
 from nab_provider.metadata import parse_metadata

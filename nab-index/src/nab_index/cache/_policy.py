@@ -14,7 +14,7 @@ from nab_provider.digest import is_hex_digest
 from .._json_decode import decode_json
 
 if TYPE_CHECKING:
-    from .._json_decode import JsonValue
+    from nab_provider.index.json_values import JsonValue
 
 
 class CachePolicy(HashableRecord):

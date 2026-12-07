@@ -43,7 +43,8 @@ from ._policy import parse_body_digest
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from .._json_decode import JsonValue
+    from nab_provider.index.json_values import JsonValue
+
     from ._policy import CachePolicy
 
 __all__ = [

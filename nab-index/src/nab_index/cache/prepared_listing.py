@@ -35,9 +35,9 @@ if TYPE_CHECKING:
     from packaging.version import Version
 
     from nab_provider.index.files import DistFile
+    from nab_provider.index.json_values import JsonValue
     from nab_provider.index.listing import ListingDiagnostics
 
-    from .._json_decode import JsonValue
     from ._store import OnDiskCache
 
 __all__ = ["PreparedListing", "PreparedListingCache"]

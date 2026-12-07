@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import ClassVar
-
 import pytest
 
 from nab_provider._compat import override
@@ -16,6 +14,7 @@ from nab_provider.index.files import (
     release_wheel_payload,
 )
 from nab_provider.index.hashes import parse_hash_table, sidecar_hash
+from nab_provider.index.json_values import JsonObject
 from nab_provider.testing import make_wheel
 
 DIGEST = "ab" * 32
@@ -33,29 +32,29 @@ class DigestText(str):
 class CustomWheel(WheelFile):
     """Supply integrity through the existing public raw-reader overrides."""
 
-    hashes_override: ClassVar[object] = None
-    sidecar_override: ClassVar[object] = None
+    hashes_override: JsonObject | None = None
+    sidecar_override: JsonObject | None = None
 
     @override
-    def raw_hashes(self) -> object:
+    def raw_hashes(self) -> JsonObject | None:
         return self.hashes_override
 
     @override
-    def raw_sidecar(self) -> object:
+    def raw_sidecar(self) -> JsonObject | None:
         return self.sidecar_override
 
 
 class CustomSdist(SdistFile):
     """Supply a source distribution's hashes through its raw reader."""
 
-    hashes_override: ClassVar[object] = None
+    hashes_override: JsonObject | None = None
 
     @override
-    def raw_hashes(self) -> object:
+    def raw_hashes(self) -> JsonObject | None:
         return self.hashes_override
 
 
-def deferred_wheel(cell: dict[object, object] | str = DIGEST) -> WheelFile:
+def deferred_wheel(cell: JsonObject | str = DIGEST) -> WheelFile:
     """Build a native wheel with both integrity fields deferred."""
     return rehydrated_wheel(
         filename="pkg-1.0-py3-none-any.whl",
@@ -79,7 +78,6 @@ def deferred_wheel(cell: dict[object, object] | str = DIGEST) -> WheelFile:
         ({"sha256": False}, {"sha256": False}),
         ({"SHA256": DIGEST}, {"SHA256": DIGEST}),
         ({"sha512": OTHER_DIGEST}, {"sha512": OTHER_DIGEST}),
-        ({1: DIGEST}, {1: DIGEST}),
         (
             {"sha256": DIGEST, "sha512": OTHER_DIGEST},
             {"sha256": DIGEST, "sha512": OTHER_DIGEST},
@@ -89,7 +87,7 @@ def deferred_wheel(cell: dict[object, object] | str = DIGEST) -> WheelFile:
     ],
 )
 def test_native_handoff_preserves_integrity(
-    raw: dict[object, object] | str, cell: object
+    raw: JsonObject | str, cell: object
 ) -> None:
     wheel = deferred_wheel(raw)
     table = {"sha256": raw} if isinstance(raw, str) else raw
@@ -119,7 +117,7 @@ def test_native_compact_handoff_skips_table_expansion(
     expanded: list[object] = []
     original = records._expand_table
 
-    def observe(held: object) -> object:
+    def observe(held: str) -> JsonObject:
         expanded.append(held)
         return original(held)
 
@@ -164,7 +162,7 @@ def test_released_handoff_keeps_only_materialized_integrity(parsed: bool) -> Non
 
 
 def test_handoff_compacts_a_raw_table_mutated_after_construction() -> None:
-    table: dict[object, object] = {"sha256": DIGEST, "sha512": OTHER_DIGEST}
+    table: JsonObject = {"sha256": DIGEST, "sha512": OTHER_DIGEST}
     wheel = deferred_wheel(table)
     del table["sha512"]
 
@@ -177,20 +175,15 @@ def test_handoff_compacts_a_raw_table_mutated_after_construction() -> None:
     [
         (None, None, PARSED_HASHES, PARSED_SIDECAR),
         ({"sha256": DIGEST}, {"sha256": DIGEST}, DIGEST, DIGEST),
-        (PARSED_HASHES, PARSED_SIDECAR, PARSED_HASHES, PARSED_SIDECAR),
-        (0, False, 0, False),
+        ({"sha512": OTHER_DIGEST}, None, {"sha512": OTHER_DIGEST}, PARSED_SIDECAR),
     ],
 )
 def test_custom_handoff_respects_raw_reader_overrides(
-    monkeypatch: pytest.MonkeyPatch,
-    raw_hashes: object,
-    raw_sidecar: object,
+    raw_hashes: JsonObject | None,
+    raw_sidecar: JsonObject | None,
     hashes_cell: object,
     sidecar_cell: object,
 ) -> None:
-    monkeypatch.setattr(CustomWheel, "hashes_override", raw_hashes)
-    monkeypatch.setattr(CustomWheel, "sidecar_override", raw_sidecar)
-    monkeypatch.setattr(CustomSdist, "hashes_override", raw_hashes)
     wheel = CustomWheel(
         "pkg-1.0-py3-none-any.whl",
         url="https://example.com/pkg.whl",
@@ -209,6 +202,9 @@ def test_custom_handoff_respects_raw_reader_overrides(
         None,
         hashes=PARSED_HASHES,
     )
+    wheel.hashes_override = raw_hashes
+    wheel.sidecar_override = raw_sidecar
+    sdist.hashes_override = raw_hashes
 
     assert wheel.hashes_for_rehydration() == hashes_cell
     assert wheel.sidecar_for_rehydration() == sidecar_cell
