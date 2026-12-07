@@ -17,7 +17,8 @@ from typing import TYPE_CHECKING
 import pytest
 from packaging.markers import Marker
 
-from nab_markersets._algebra import formula, partitions, rendering
+from nab_markersets._algebra import clauses as clause_forms
+from nab_markersets._algebra import formula, partitions, rendering, work
 from nab_markersets._algebra import operations as engine
 from nab_markersets._algebra import rows as row_operations
 from nab_markersets.errors import IntractableMarkerSet, UnserializableMarkerSet
@@ -555,7 +556,7 @@ def test_work_budget_overrun_raises() -> None:
 def test_work_meter_is_unset_outside_a_simplify() -> None:
     within = _narrow_universe()
     ms(_narrow_linux_span()).simplify(within=within)
-    assert getattr(engine.work_meter, "remaining", None) is None
+    assert getattr(work.meter, "remaining", None) is None
 
 
 def _partition_counter(monkeypatch: pytest.MonkeyPatch) -> Callable[[], int]:
@@ -798,11 +799,11 @@ def test_clause_decisions_reuse_work_across_atom_orders(
     store = engine.Memo()
     decisions = _decision_counter(monkeypatch)
 
-    forward = row_operations._clause_formula(atoms)
+    forward = clause_forms.clause_formula(atoms)
     assert engine.is_empty(forward, _MAX_CELLS, store) is False
     first = decisions()
 
-    backward = row_operations._clause_formula(reversed(atoms))
+    backward = clause_forms.clause_formula(reversed(atoms))
     assert engine.is_empty(backward, _MAX_CELLS, store) is False
     assert first == 1
     assert decisions() == first

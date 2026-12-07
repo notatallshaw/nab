@@ -13,12 +13,12 @@ __lazy_modules__ = (
     "nab_markersets._algebra.environment",
     "nab_markersets._algebra.formula",
     "nab_markersets._algebra.partitions",
+    "nab_markersets._algebra.work",
     "nab_markersets._compat",
     "nab_markersets.errors",
     "nab_markersets.python_versions",
 )
 
-import threading
 from itertools import islice, product
 from math import prod
 from typing import TYPE_CHECKING, NamedTuple
@@ -30,6 +30,7 @@ from ..errors import IntractableMarkerSet
 from ..python_versions import validate_python_environment
 from . import environment as marker_env
 from . import partitions as domain_partitions
+from . import work
 from .formula import (
     AXIS_SET,
     AndNode,
@@ -128,29 +129,6 @@ class Memo:
             # The caller keeps the same store and any subclass state.
             Memo.__init__(self)
         return self
-
-
-class _WorkMeter(threading.local):
-    """Per-thread remaining logical work, or None for unmetered operations."""
-
-    # Slots on threading.local subclasses would share this field between threads.
-    remaining: int | None = None
-
-
-work_meter = _WorkMeter()
-
-
-def charge_work(units: int) -> None:
-    """Charge logical work to the current bounded operation, if any."""
-    remaining = work_meter.remaining
-    if remaining is None:
-        return
-
-    remaining -= units
-    work_meter.remaining = remaining
-    if remaining < 0:
-        msg = "marker operation work exceeds max_work"
-        raise IntractableMarkerSet(msg)
 
 
 def partition_axis(
@@ -273,7 +251,7 @@ def cell_space(node: Formula, max_cells: int, store: Memo) -> CellSpace:
         return CellSpace(axes, atomlists, [], 0, max_cells)
 
     partitions, units = _cell_partitions(axes, atomlists, len(atoms), max_cells, store)
-    charge_work(units)
+    work.charge_work(units)
     return CellSpace(axes, atomlists, partitions, units, max_cells)
 
 
@@ -458,7 +436,7 @@ def is_empty(node: Formula, max_cells: int, store: Memo | None = None) -> bool:
     if decided is None:
         decided = store.decisions[key] = _decide_empty(node, max_cells, store)
     else:
-        charge_work(decided.units)
+        work.charge_work(decided.units)
 
     return decided.empty
 

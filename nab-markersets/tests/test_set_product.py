@@ -7,7 +7,7 @@ from math import prod
 
 import pytest
 
-from nab_markersets._algebra import formula, partitions
+from nab_markersets._algebra import formula, partitions, work
 from nab_markersets._algebra import operations as engine
 from nab_markersets._compat import get_int_max_str_digits
 from nab_markersets.errors import IntractableMarkerSet
@@ -71,18 +71,18 @@ def test_product_boundary_defers_only_refused_subsets(
 ) -> None:
     node = formula.parse('"a" in extras and sys_platform == "linux"')
     store = engine.Memo()
-    monkeypatch.setattr(engine.work_meter, "remaining", 100, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", 100, raising=False)
     if max_cells == 7:
         with pytest.raises(IntractableMarkerSet, match="cell product exceeds"):
             engine.cell_space(node, max_cells, store)
         assert subsets == []
-        assert engine.work_meter.remaining == 100
+        assert work.meter.remaining == 100
         assert all(key[0][0] != formula.AXIS_SET for key in store.partitions)
     else:
         space = engine.cell_space(node, max_cells, store)
         assert space.units == 8
         assert subsets == [frozenset(), frozenset({"a"})]
-        assert engine.work_meter.remaining == 92
+        assert work.meter.remaining == 92
         assert len(store.partitions) == 2
 
 
@@ -132,11 +132,11 @@ def test_axis_guards_keep_encounter_order_before_product_refusal(
     error: str,
 ) -> None:
     store = engine.Memo()
-    monkeypatch.setattr(engine.work_meter, "remaining", -1, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", -1, raising=False)
     with pytest.raises(IntractableMarkerSet, match=error):
         engine.cell_space(formula.parse(text), max_cells, store)
     assert subsets == []
-    assert engine.work_meter.remaining == -1
+    assert work.meter.remaining == -1
     assert all(key[0][0] != formula.AXIS_SET for key in store.partitions)
 
 
@@ -198,26 +198,26 @@ def test_work_refusal_happens_after_admitted_set_is_cached(
 ) -> None:
     node = formula.parse('"a" in extras')
     store = engine.Memo()
-    monkeypatch.setattr(engine.work_meter, "remaining", 1, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", 1, raising=False)
     with pytest.raises(IntractableMarkerSet, match="marker operation work exceeds"):
         engine.cell_space(node, 100, store)
     assert len(subsets) == 2
     assert len(store.partitions) == 1
-    assert engine.work_meter.remaining == -1
+    assert work.meter.remaining == -1
 
     with pytest.raises(IntractableMarkerSet, match="marker operation work exceeds"):
         engine.cell_space(node, 100, store)
     assert len(subsets) == 2
-    assert engine.work_meter.remaining == -3
+    assert work.meter.remaining == -3
 
 
 def test_constant_space_keeps_zero_units_without_charging_a_negative_meter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(engine.work_meter, "remaining", -1, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", -1, raising=False)
     space = engine.cell_space(formula.FALSE, -1, engine.Memo())
     assert space == engine.CellSpace([], [], [], 0, -1)
-    assert engine.work_meter.remaining == -1
+    assert work.meter.remaining == -1
 
 
 def test_two_names_keep_subset_and_vector_order(
@@ -323,8 +323,8 @@ def test_numeric_literal_and_set_guard_keep_original_priority(
         if set_first and max_cells == 3
         else "version literal numeric component"
     )
-    monkeypatch.setattr(engine.work_meter, "remaining", -1, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", -1, raising=False)
     with pytest.raises(IntractableMarkerSet, match=expected):
         engine.cell_space(node, max_cells, engine.Memo())
     assert subsets == []
-    assert engine.work_meter.remaining == -1
+    assert work.meter.remaining == -1

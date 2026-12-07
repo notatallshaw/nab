@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from nab_markersets._algebra import formula, rendering
+from nab_markersets._algebra import formula, rendering, work
 from nab_markersets._algebra import operations as engine
 from nab_markersets._algebra import rows as row_operations
 from nab_markersets.markersets import MarkerSet
@@ -179,29 +179,29 @@ def test_nonseparable_equivalence_uses_original_formulas(equal: bool) -> None:
 def test_owned_comparison_budget_restores_unset_meter(
     monkeypatch: pytest.MonkeyPatch, budget: int
 ) -> None:
-    monkeypatch.setattr(engine.work_meter, "remaining", None, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", None, raising=False)
     with pytest.raises(engine.IntractableMarkerSet, match="max_work"):
         row_operations.equivalent_within_rows(
             formula.TRUE, formula.TRUE, formula.FALSE, 100_000, max_work=budget
         )
-    assert engine.work_meter.remaining is None
+    assert work.meter.remaining is None
 
 
 def test_comparison_borrows_and_consumes_outer_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(engine.work_meter, "remaining", 10_000, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", 10_000, raising=False)
     source = formula.parse('"a" in extras')
     assert row_operations.equivalent_within_rows(
         source, source, formula.TRUE, 100_000, max_work=0
     )
-    assert 0 < engine.work_meter.remaining < 10_000
-    monkeypatch.setattr(engine.work_meter, "remaining", -1)
+    assert 0 < work.meter.remaining < 10_000
+    monkeypatch.setattr(work.meter, "remaining", -1)
     with pytest.raises(engine.IntractableMarkerSet, match="max_work"):
         row_operations.equivalent_within_rows(
             source, source, formula.FALSE, 100_000, max_work=10_000
         )
-    assert engine.work_meter.remaining < -1
+    assert work.meter.remaining < -1
 
 
 def test_partial_attempt_does_not_reset_fallback_work(
@@ -217,17 +217,17 @@ def test_partial_attempt_does_not_reset_fallback_work(
         max_cells: int,
         store: engine.Memo,
     ) -> bool:
-        remaining.append(engine.work_meter.remaining)
+        remaining.append(work.meter.remaining)
         return original(left, rows, right, max_cells, store)
 
     monkeypatch.setattr(row_operations, "_rows_equivalent", fallback)
-    monkeypatch.setattr(engine.work_meter, "remaining", 10_000, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", 10_000, raising=False)
     source = formula.parse('"a" in extras')
     assert row_operations.equivalent_within_rows(
         source, source, formula.TRUE, 16, max_work=10_000
     )
     assert len(remaining) == 1
-    assert 0 < engine.work_meter.remaining <= remaining[0] < 10_000
+    assert 0 < work.meter.remaining <= remaining[0] < 10_000
 
 
 def test_repeated_source_leaves_are_charged_before_comparison(
@@ -236,12 +236,12 @@ def test_repeated_source_leaves_are_charged_before_comparison(
     source = formula.parse('"a" in extras')
     # Deliberately retain repeated executable leaves instead of parser normalization.
     repeated = formula.AndNode((source,) * 100)
-    monkeypatch.setattr(engine.work_meter, "remaining", None, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", None, raising=False)
     with pytest.raises(engine.IntractableMarkerSet, match="max_work"):
         row_operations.equivalent_within_rows(
             repeated, repeated, formula.TRUE, 100_000, max_work=1_000
         )
-    assert engine.work_meter.remaining is None
+    assert work.meter.remaining is None
 
 
 def _forbid_column_builds(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -415,14 +415,14 @@ def test_original_node_work_prices_repeated_complements(
     for _ in range(40):
         nested = formula.NotNode(nested)
     charges: list[int] = []
-    original = engine.charge_work
+    original = work.charge_work
 
     def charge(units: int) -> None:
         charges.append(units)
         original(units)
 
-    monkeypatch.setattr(engine, "charge_work", charge)
-    monkeypatch.setattr(engine.work_meter, "remaining", None, raising=False)
+    monkeypatch.setattr(work, "charge_work", charge)
+    monkeypatch.setattr(work.meter, "remaining", None, raising=False)
     assert row_operations.equivalent_within_rows(
         nested, source, formula.TRUE, 100_000, max_work=100_000
     )
@@ -495,13 +495,13 @@ def test_scalar_projection_work_prices_every_column_width(
     assert columns is not None
     assert membership is not None
     charges: list[int] = []
-    original = engine.charge_work
+    original = work.charge_work
 
     def charge(units: int) -> None:
         charges.append(units)
         original(units)
 
-    monkeypatch.setattr(engine, "charge_work", charge)
+    monkeypatch.setattr(work, "charge_work", charge)
     assert row_operations._compare_independent_row(
         source, source, axis, membership, columns, 8
     )

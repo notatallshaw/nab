@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from nab_markersets._algebra import environment as marker_env
-from nab_markersets._algebra import formula, rendering
+from nab_markersets._algebra import formula, rendering, work
 from nab_markersets._algebra import operations as engine
 from nab_markersets._algebra import rows as row_operations
 from nab_markersets.markersets import DecisionStore, MarkerSet
@@ -147,14 +147,14 @@ def test_buffer_refusal_preserves_the_remaining_work(
     size: int,
     limit: int,
 ) -> None:
-    monkeypatch.setattr(engine.work_meter, "remaining", 10_000, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", 10_000, raising=False)
     assert (
         row_operations._split_row_patterns(
             row_operations._RowTruth(columns, within, size), 0, limit
         )
         is None
     )
-    assert 0 < engine.work_meter.remaining <= 10_000
+    assert 0 < work.meter.remaining <= 10_000
 
 
 def test_prefix_payload_work_has_an_exact_exhaustion_boundary(
@@ -163,12 +163,12 @@ def test_prefix_payload_work_has_an_exact_exhaustion_boundary(
     row = row_operations._RowTruth(
         tuple(1 if index % 2 else 2 for index in range(70)), 3, 2
     )
-    monkeypatch.setattr(engine.work_meter, "remaining", 1676, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", 1676, raising=False)
     with pytest.raises(engine.IntractableMarkerSet, match="work exceeds"):
         row_operations._split_row_patterns(row, 0, 100_000)
-    monkeypatch.setattr(engine.work_meter, "remaining", 1677)
+    monkeypatch.setattr(work.meter, "remaining", 1677)
     assert row_operations._split_row_patterns(row, 0, 100_000) is not None
-    assert engine.work_meter.remaining == 0
+    assert work.meter.remaining == 0
 
 
 def test_varying_suffix_keeps_forbidden_patterns_from_the_constant_prefix() -> None:
@@ -198,7 +198,7 @@ def test_fully_bound_varying_predicates_avoid_dnf_expansion() -> None:
 def test_inadmissible_set_or_column_work_declines(
     monkeypatch: pytest.MonkeyPatch, limit: int
 ) -> None:
-    monkeypatch.setattr(engine.work_meter, "remaining", 1_000_000, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", 1_000_000, raising=False)
     atoms = row_operations._prepare_cover(
         formula.parse(" and ".join(f'"e{index}" in extras' for index in range(6)))
     ).atoms
@@ -242,14 +242,14 @@ def test_cross_axis_cell_refusal_keeps_the_remaining_meter(
             ' and "a" in dependency_groups and "b" in dependency_groups and "c" in dependency_groups'
         )
     ).atoms
-    monkeypatch.setattr(engine.work_meter, "remaining", 10_000, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", 10_000, raising=False)
     assert (
         row_operations._row_pattern_columns(
             atoms, row_operations.Row({}, formula.TRUE), 64, engine.Memo()
         )
         is None
     )
-    assert 0 < engine.work_meter.remaining < 10_000
+    assert 0 < work.meter.remaining < 10_000
 
 
 def test_row_work_exhaustion_never_starts_greedy_fallback(
@@ -262,7 +262,7 @@ def test_row_work_exhaustion_never_starts_greedy_fallback(
     def exhaust(
         node: formula.Formula, max_cells: int, store: engine.Memo
     ) -> engine.CellSpace:
-        engine.charge_work(1_000_001)
+        work.charge_work(1_000_001)
         return original(node, max_cells, store)
 
     def fallback(
@@ -276,13 +276,13 @@ def test_row_work_exhaustion_never_starts_greedy_fallback(
 
     monkeypatch.setattr(engine, "cell_space", exhaust)
     monkeypatch.setattr(row_operations, "_simplify_greedy", fallback)
-    monkeypatch.setattr(engine.work_meter, "remaining", 777, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", 777, raising=False)
     with pytest.raises(engine.IntractableMarkerSet, match="work exceeds"):
         row_operations.simplify_within(
             formula.parse('"a" in extras'), formula.TRUE, 100_000, 1_000_000
         )
     assert fallback_calls == []
-    assert engine.work_meter.remaining == 777
+    assert work.meter.remaining == 777
 
 
 @pytest.mark.parametrize("reason", ["buffers", "aggregate"])
@@ -312,7 +312,7 @@ def test_optional_refusal_carries_spent_work_into_fallback(
             " or ".join(f'sys_platform == "p{index}"' for index in range(4))
         )
     charges, remaining = [], []
-    original_charge = engine.charge_work
+    original_charge = work.charge_work
     greedy = row_operations._simplify_greedy
 
     def charge(units: int) -> None:
@@ -325,13 +325,13 @@ def test_optional_refusal_carries_spent_work_into_fallback(
         max_cells: int,
         store: engine.Memo,
     ) -> formula.Formula:
-        assert engine.work_meter.remaining == 1_000_000 - sum(charges)
-        remaining.append(engine.work_meter.remaining)
+        assert work.meter.remaining == 1_000_000 - sum(charges)
+        remaining.append(work.meter.remaining)
         return greedy(node, rows, max_cells, store)
 
-    monkeypatch.setattr(engine, "charge_work", charge)
+    monkeypatch.setattr(work, "charge_work", charge)
     monkeypatch.setattr(row_operations, "_simplify_greedy", fallback)
-    monkeypatch.setattr(engine.work_meter, "remaining", 777, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", 777, raising=False)
     if reason == "buffers":
         with pytest.raises(engine.IntractableMarkerSet):
             row_operations.simplify_within(source, within, 512, 1_000_000)
@@ -340,13 +340,13 @@ def test_optional_refusal_carries_spent_work_into_fallback(
         assert MarkerSet._wrap(result).is_full()
     assert len(remaining) == 1
     assert 0 < remaining[0] < 1_000_000
-    assert engine.work_meter.remaining == 777
+    assert work.meter.remaining == 777
 
 
 def test_known_doomed_powerset_does_not_start_cell_preparation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(engine.work_meter, "remaining", 1_000_000, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", 1_000_000, raising=False)
     calls = []
     original = engine.cell_space
 

@@ -9,9 +9,8 @@ import pytest
 from packaging.markers import Marker
 
 from nab_markersets import markersets
-from nab_markersets._algebra import formula, rendering
-from nab_markersets._algebra import operations as engine
-from nab_markersets._algebra import rows as row_operations
+from nab_markersets._algebra import clauses as clause_forms
+from nab_markersets._algebra import formula, rendering, work
 from nab_markersets.errors import IntractableMarkerSet
 from nab_markersets.markersets import MarkerSet, factor_membership_marker
 
@@ -101,15 +100,17 @@ def test_work_refusal_does_not_contaminate_the_next_operation(
     with monkeypatch.context() as limits:
         limits.setattr(markersets, "_MAX_WORK", 1)
         assert factor_membership_marker(text) == text
-    assert engine.work_meter.remaining is None
+    assert work.meter.remaining is None
     assert len(factor_membership_marker(text)) < len(text)
 
 
-def test_an_existing_work_budget_is_consumed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(engine.work_meter, "remaining", 1)
+def test_an_existing_work_budget_is_consumed() -> None:
     text = _one_hot("extras")
-    assert factor_membership_marker(text) == text
-    assert engine.work_meter.remaining < 0
+    with work.budget(1):
+        assert factor_membership_marker(text) == text
+        assert work.meter.remaining < 0
+
+    assert work.meter.remaining is None
 
 
 @pytest.mark.parametrize(
@@ -135,13 +136,13 @@ def test_deep_factoring_refusal_keeps_original_text(
     def refuse(_clauses: object) -> formula.Formula:
         raise RecursionError
 
-    monkeypatch.setattr(row_operations, "_factor_repeated_atoms", refuse)
+    monkeypatch.setattr(clause_forms, "_factor_repeated_atoms", refuse)
     text = _one_hot("extras")
     assert factor_membership_marker(text) == text
 
 
 def test_empty_clause_list_is_false() -> None:
-    assert row_operations._factor_repeated_atoms(()) is formula.FALSE
+    assert clause_forms._factor_repeated_atoms(()) is formula.FALSE
 
 
 def test_all_two_clause_formulas_over_three_memberships() -> None:
@@ -181,7 +182,7 @@ def test_dnf_product_refuses_before_reading_an_oversized_product(
     left = formula.parse('"a" in extras or "b" in extras')
     right = formula.parse('"c" in extras or "d" in extras')
     source = formula.make_and((left, right))
-    convert = row_operations._to_clauses
+    convert = clause_forms.to_clauses
     reads: list[int] = []
 
     class RecordedClauses(list[frozenset[formula.Atom]]):
@@ -198,7 +199,7 @@ def test_dnf_product_refuses_before_reading_an_oversized_product(
         clauses = convert(node, maximum, max_literal_references=max_literal_references)
         return RecordedClauses(clauses) if node is right else clauses
 
-    monkeypatch.setattr(row_operations, "_to_clauses", observed)
+    monkeypatch.setattr(clause_forms, "to_clauses", observed)
     with pytest.raises(IntractableMarkerSet, match="DNF clause count"):
         observed(source, 3)
     assert reads == []
@@ -214,15 +215,13 @@ def test_dnf_product_refuses_before_reading_an_oversized_product(
 )
 def test_dnf_literal_reference_limit(text: str, limit: int) -> None:
     with pytest.raises(IntractableMarkerSet, match="literal references"):
-        row_operations._to_clauses(
-            formula.parse(text), 100, max_literal_references=limit
-        )
+        clause_forms.to_clauses(formula.parse(text), 100, max_literal_references=limit)
 
 
 def test_dnf_literal_reference_boundary_is_inclusive() -> None:
     tree = formula.parse(
         '("a" in extras or "b" in extras) and ("c" in extras or "d" in extras)'
     )
-    clauses = row_operations._to_clauses(tree, 4, max_literal_references=8)
+    clauses = clause_forms.to_clauses(tree, 4, max_literal_references=8)
     assert len(clauses) == 4
     assert sum(map(len, clauses)) == 8

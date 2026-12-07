@@ -143,12 +143,27 @@ def _quote(literal: str) -> str:
     raise UnserializableMarkerSet(msg)  # pragma: no cover
 
 
-def _render_atom(atom: Atom) -> str:
+def _membership_operator(atom: Atom) -> str:
+    """Choose the marker operator for a membership predicate."""
     if atom.kind == AXIS_SET and atom.origin == "extra":
-        op = "==" if atom.positive else "!="
-        return f"extra {op} {_quote(atom.literal)}"
+        return "==" if atom.positive else "!="
+    return "in" if atom.positive else "not in"
+
+
+def canonical_marker_atom(atom: Atom) -> Atom:
+    """Use the operator that rendering and reparsing the predicate requires."""
+    if atom.kind not in (AXIS_SET, AXIS_CONTAINS):
+        return atom
+
+    op = _membership_operator(atom)
+    return atom if atom.op == op else atom.replaced(op=op)
+
+
+def _render_atom(atom: Atom) -> str:
     if atom.kind in (AXIS_SET, AXIS_CONTAINS):
-        op = "in" if atom.positive else "not in"
+        op = _membership_operator(atom)
+        if atom.kind == AXIS_SET and atom.origin == "extra":
+            return f"extra {op} {_quote(atom.literal)}"
         return f"{_quote(atom.literal)} {op} {atom.origin}"
     if atom.swapped:
         return f"{_quote(atom.literal)} {atom.op} {atom.origin}"

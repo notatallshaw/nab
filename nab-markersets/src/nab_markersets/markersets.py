@@ -14,6 +14,7 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "functools",
+    "nab_markersets._algebra.clauses",
     "nab_markersets._algebra.rows",
     "nab_markersets.errors",
     "packaging.markers",
@@ -24,7 +25,7 @@ from typing import TYPE_CHECKING, ParamSpec, TypeVar, overload
 
 from packaging.markers import Marker
 
-from ._algebra import environment, formula, operations, rendering, rows
+from ._algebra import clauses, environment, formula, operations, rendering, rows
 from ._algebra.formula import variable_names
 from ._compat import override
 from .errors import IntractableMarkerSet, UnserializableMarkerSet
@@ -195,7 +196,7 @@ def factor_membership_marker(marker: str | Marker) -> str:
     """
     text = str(marker)
     try:
-        return rows.factor_membership_marker(text, _MAX_WORK)
+        return clauses.factor_membership_marker(text, _MAX_WORK)
     except (
         IntractableMarkerSet,
         UnserializableMarkerSet,

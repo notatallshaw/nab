@@ -6,7 +6,7 @@ from itertools import product
 
 import pytest
 
-from nab_markersets._algebra import formula
+from nab_markersets._algebra import formula, work
 from nab_markersets._algebra import operations as engine
 from nab_markersets._algebra import rows as row_operations
 
@@ -14,7 +14,7 @@ from nab_markersets._algebra import rows as row_operations
 @pytest.fixture(autouse=True)
 def _meter(monkeypatch: pytest.MonkeyPatch) -> None:
     """Give each row comparison an independent work meter."""
-    monkeypatch.setattr(engine.work_meter, "remaining", None, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", None, raising=False)
 
 
 def test_restricted_constants_use_one_empty_decision(
@@ -68,7 +68,7 @@ def test_identical_constants_preserve_work_and_refusal(
     store = engine.Memo()
     if warm:
         assert engine.is_empty(formula.FALSE, 1000, store)
-    monkeypatch.setattr(engine.work_meter, "remaining", remaining)
+    monkeypatch.setattr(work.meter, "remaining", remaining)
     node = formula.TRUE if value else formula.FALSE
     row = row_operations.Row({}, formula.TRUE)
 
@@ -77,7 +77,7 @@ def test_identical_constants_preserve_work_and_refusal(
             row_operations._rows_equivalent(node, [row], [node], 1000, store)
     else:
         assert row_operations._rows_equivalent(node, [row], [node], 1000, store)
-    assert engine.work_meter.remaining == remaining
+    assert work.meter.remaining == remaining
 
 
 def test_identical_constants_retain_the_zero_work_decision(
@@ -89,7 +89,7 @@ def test_identical_constants_retain_the_zero_work_decision(
         formula.TRUE, [row], [formula.TRUE], 1000, store
     )
 
-    monkeypatch.setattr(engine.work_meter, "remaining", -1)
+    monkeypatch.setattr(work.meter, "remaining", -1)
     with pytest.raises(engine.IntractableMarkerSet):
         engine.is_empty(formula.FALSE, 1000, store)
 

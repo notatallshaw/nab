@@ -15,6 +15,8 @@ The `_algebra` package groups the internal formula and decision code.
 | `partitions.py`  | Build cells for scalar, membership, and boolean axes using bounded samples.    |
 | `operations.py`  | Reuse decisions and partitions and find witnesses over bounded cells.          |
 | `rows.py`        | Compare and simplify formulas within pinned environment rows.                  |
+| `clauses.py`     | Expand and factor clauses, including membership markers.                       |
+| `work.py`        | Account for formula work and manage nested work budgets.                       |
 
 Each cell represents values for which the relevant comparisons have the same answers. Decision and
 simplification work is bounded. A decision store shares reusable work for related queries and resets

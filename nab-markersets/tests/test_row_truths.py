@@ -9,7 +9,7 @@ import pytest
 from packaging.markers import UndefinedComparison
 
 from nab_markersets._algebra import environment as marker_env
-from nab_markersets._algebra import formula, partitions
+from nab_markersets._algebra import formula, partitions, work
 from nab_markersets._algebra import operations as engine
 from nab_markersets._algebra import rows as row_operations
 
@@ -250,9 +250,9 @@ def test_row_helpers_share_truths_without_changing_work(
     remaining = []
     results = []
     for _ in range(2):
-        monkeypatch.setattr(engine.work_meter, "remaining", 100_000, raising=False)
+        monkeypatch.setattr(work.meter, "remaining", 100_000, raising=False)
         results.append(operation((atom,), row, 1000, store))
-        remaining.append(engine.work_meter.remaining)
+        remaining.append(work.meter.remaining)
     assert results[0] == results[1]
     assert remaining[0] == remaining[1]
     assert calls == [(atom, "linux")]
@@ -335,7 +335,7 @@ def test_row_comparisons_use_the_shared_string_truths(
     row = row_operations.Row({"sys_platform": "linux"}, formula.TRUE)
     calls = _row_walks(monkeypatch)
 
-    monkeypatch.setattr(engine.work_meter, "remaining", 100_000, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", 100_000, raising=False)
     assert operation(source, [row], [formula.TRUE], 1000, store)
     assert calls == [(source, store)]
 
@@ -350,7 +350,7 @@ def test_equivalence_prepares_both_sides_with_the_same_store(
     row_operations._decompose_rows(universe, store)
     calls = _row_walks(monkeypatch)
 
-    monkeypatch.setattr(engine.work_meter, "remaining", 100_000, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", 100_000, raising=False)
     assert row_operations.equivalent_within_rows(left, right, universe, 1000, store)
     assert calls == [(right, store), (left, store)]
 
@@ -362,7 +362,7 @@ def test_universe_decomposition_shares_the_store(
     universe = formula.parse('sys_platform == "linux"')
     calls = _row_walks(monkeypatch)
 
-    monkeypatch.setattr(engine.work_meter, "remaining", 100_000, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", 100_000, raising=False)
     assert row_operations._decompose_rows(universe, store)
     assert [memo for _node, memo in calls] == [store]
 
@@ -376,7 +376,7 @@ def test_greedy_source_restriction_uses_the_row_store(
     row = row_operations.Row({"sys_platform": "linux"}, formula.TRUE)
     calls = _row_walks(monkeypatch)
 
-    monkeypatch.setattr(engine.work_meter, "remaining", 100_000, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", 100_000, raising=False)
     assert row_operations._simplify_greedy(source, [row], 1000, store) is formula.TRUE
     assert any(
         isinstance(node, formula.AtomLeaf)
