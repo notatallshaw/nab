@@ -18,8 +18,8 @@ from installer.sources import WheelFile
 from installer.utils import get_launcher_kind
 
 from nab_index.cache import UNPACKED_WHEEL_BUCKET, OnDiskCache
-from nab_project._build import wheel_image
-from nab_project._build.wheel_image import install_library_wheel
+from nab_project._build.env import wheel_image
+from nab_project._build.env.wheel_image import install_library_wheel
 
 from .data.backends.wheels import make_installable_wheel
 

@@ -272,14 +272,15 @@ async def _prepare_wheel(wheel: WheelArtifact, cache: BuildWheelCache) -> None:
 
 
 def _prepare_metadata(requirement: str, inputs: ResolveInputs, directory: Path) -> None:
-    from .env import NabBuildEnv
+    # The nested resolver can start a preparation worker itself.
+    from .env.requirements import BuildRequirements
 
     name = canonicalize_name(parse_requirement(requirement).name)
     listing = inputs.indexes[0].url.rstrip("/") + f"/{name}/"
     directory.mkdir()
     # A verified sidecar is still useful if subsequent demand exceeded the budget.
     with suppress(Exception):
-        selected = NabBuildEnv.prepare_requirement_metadata(
+        selected = BuildRequirements.prepare_requirement_metadata(
             requirement, inputs, directory, partial(_MetadataTransport, listing)
         )
         if selected is not None:

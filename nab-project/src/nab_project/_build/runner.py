@@ -6,7 +6,7 @@ contains fields nab cannot read statically, run_build_backend:
 
 1. Reads ``[build-system].requires`` and ``[build-system].build-backend``
    (defaulting to ``setuptools.build_meta:__legacy__`` per PEP 517).
-2. Opens a :class:`~nab_project._build.env.NabBuildEnv` populated with
+2. Opens a :class:`~nab_project._build.env.environment.NabBuildEnv` populated with
    those requirements.
 3. Calls the backend's wheel metadata hook with the venv's interpreter.
    When that optional hook is absent, builds a wheel and reads its METADATA.
@@ -23,7 +23,8 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab_index.wheel.metadata",
-    "nab_project._build.env",
+    "nab_project._build.env.environment",
+    "nab_project._build.env.requirements",
     "nab_project._build.errors",
     "nab_project._build.metadata",
     "nab_project._build.pyproject",
@@ -57,8 +58,9 @@ from nab_resolver.diagnostics import DiagnosticMessage, Suggestion, error_messag
 from nab_resolver.errors import ResolutionError
 
 from ..paths import path_state
-from .env import BuildChain, BuildEnvError, NabBuildEnv, needs_build_install
-from .errors import BuildBackendError
+from .env.environment import NabBuildEnv
+from .env.requirements import needs_build_install
+from .errors import BuildBackendError, BuildEnvError
 from .metadata import parse_backend_metadata
 from .pyproject import build_system, read_build_pyproject
 
@@ -69,6 +71,7 @@ if TYPE_CHECKING:
     from nab_provider.metadata import WheelMetadata
 
     from ..inputs import ResolveInputs
+    from .env.requirements import BuildChain
 
 __all__ = [
     "build_wheel_for_install",
@@ -105,7 +108,7 @@ def run_build_backend(
     for build-dependency resolution and downloads.
 
     ``chain`` names the builds this one is nested inside; see
-    :data:`~nab_project._build.env.BuildChain`.
+    :data:`~nab_project._build.env.requirements.BuildChain`.
     """
     data = read_build_pyproject(source_dir)
 

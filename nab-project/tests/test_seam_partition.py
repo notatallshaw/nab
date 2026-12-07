@@ -12,7 +12,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from nab_project._build.env import _inner_resolve_inputs, _without_build_permission
+from nab_project._build.env.requirements import (
+    _inner_resolve_inputs,
+    _without_build_permission,
+)
 from nab_project.conflicts import ConflictKind, ConflictMember, ConflictSet
 from nab_project.inputs import ResolveInputs
 from nab_provider.index.config import IndexConfig

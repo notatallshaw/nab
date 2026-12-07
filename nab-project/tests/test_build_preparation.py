@@ -16,7 +16,10 @@ from packaging.requirements import Requirement
 from nab_index.cache import BuildWheelCache, OnDiskCache
 from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_project._build import preparation as preparation_module
-from nab_project._build.env import NabBuildEnv, _promote_prepared_wheels
+from nab_project._build.env.requirements import (
+    BuildRequirements,
+    _promote_prepared_wheels,
+)
 from nab_project._build.preparation import (
     BuildInputPreparation,
     _MetadataTransport,
@@ -384,11 +387,11 @@ def test_worker_declines_non_index_pins(
         }
     )
     monkeypatch.setattr(
-        NabBuildEnv, "_resolve_requirements", lambda *_args, **_kwargs: lock
+        BuildRequirements, "_resolve_requirements", lambda *_args, **_kwargs: lock
     )
 
     assert (
-        NabBuildEnv.prepare_requirement_metadata(
+        BuildRequirements.prepare_requirement_metadata(
             "builder", ResolveInputs(), tmp_path, Urllib3AsyncTransport
         )
         is None
