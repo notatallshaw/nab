@@ -21,7 +21,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-import build_dists
+from . import build_dists
 
 # The checked artifacts are the set the release publishes.
 PACKAGES = build_dists.PACKAGES

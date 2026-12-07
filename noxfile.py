@@ -346,4 +346,4 @@ def locks(session: nox.Session) -> None:
 def dists(session: nox.Session) -> None:
     """Build every distribution and prove each sdist and wheel installs."""
     _install_lock(session, "dists")
-    session.run("python", "tasks/check_dists.py")
+    session.run("python", "-m", "tasks.check_dists")
