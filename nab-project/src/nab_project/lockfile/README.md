@@ -6,6 +6,7 @@ document, or checks whether an existing document can be used for the current pro
 | Work                                                                       | Modules                             |
 | -------------------------------------------------------------------------- | ----------------------------------- |
 | Assemble selected pins and artifact records from each target               | `builder.py` and `model.py`         |
+| Project packages across targets and selections                             | [`_emission/`](_emission/)          |
 | Emit PEP 751 or pip requirements                                           | `pylock.py` and `requirements.py`   |
 | Check that package rows cover resolved install contexts and do not overlap | `coverage.py` and `disjointness.py` |
 | Write or read uv, PDM and Poetry lockfiles                                 | `native/`                           |

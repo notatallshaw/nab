@@ -18,8 +18,8 @@ from nab_provider.value import replace
 
 from ...paths import relative_lock_path
 from ...project_input.pyproject import project_name, project_optional_dependencies
+from .._emission.markers import finalize_marker
 from ..errors import LockValidationError
-from ..pylock import finalize_marker, project_packages
 from .common import (
     configuration_table,
     distribution_files,
@@ -27,6 +27,7 @@ from .common import (
     install_contexts,
     tool_configuration,
 )
+from .projection import project_packages
 from .saved import write_native_document
 
 if TYPE_CHECKING:
@@ -36,7 +37,7 @@ if TYPE_CHECKING:
     from packaging.pylock import Package
 
     from ..model import LockInput
-    from ..pylock import ProjectedPackage
+    from .projection import ProjectedPackage
 
     _PoetrySource = dict[str, bool | Mapping[str, str | None] | list[dict[str, str]]]
 

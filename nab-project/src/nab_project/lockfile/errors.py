@@ -19,3 +19,11 @@ class MissingVcsCommitError(ValueError):
 
 class LockValidationError(ValueError):
     """A lock writer rejected the document it was about to emit."""
+
+
+class UnsoundSimplificationError(ValueError):
+    """A serialized marker changes the environments that install a package."""
+
+
+class DivergentBaseDependencyError(ValueError):
+    """Conflict forks in one environment pin a base dependency differently."""

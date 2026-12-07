@@ -75,7 +75,11 @@ from nab_project import toml_io
 from nab_project.lockfile.builder import read_lockfile_anchor
 from nab_project.lockfile.check import can_reuse_saved_lock, check_saved_lock
 from nab_project.lockfile.disjointness import DisjointnessError
-from nab_project.lockfile.errors import LockValidationError, MissingHashError
+from nab_project.lockfile.errors import (
+    DivergentBaseDependencyError,
+    LockValidationError,
+    MissingHashError,
+)
 from nab_project.lockfile.evidence import snapshot_inputs
 from nab_project.lockfile.model import (
     LockInput,
@@ -92,7 +96,6 @@ from nab_project.lockfile.preferences import (
     read_lockfile_packages,
 )
 from nab_project.lockfile.pylock import (
-    DivergentBaseDependencyError,
     render_lock,
     write_lock,
 )

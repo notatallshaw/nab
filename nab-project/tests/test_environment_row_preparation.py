@@ -9,6 +9,8 @@ from packaging.markers import Marker, UndefinedComparison
 
 from nab_markersets.markersets import DecisionStore, MarkerSet
 from nab_project.lockfile import coverage, pylock
+from nab_project.lockfile._emission import markers as emission_markers
+from nab_project.lockfile._emission import projection
 from nab_project.lockfile.model import LockInput, TargetLock
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import (
@@ -54,8 +56,8 @@ def test_rows_are_fresh_and_collect_names_until_projection_is_needed(
 
     monkeypatch.setattr(MarkerSet, "from_marker_with_variables", classmethod(joint))
     monkeypatch.setattr(MarkerSet, "from_marker", classmethod(ordinary))
-    first, flag = pylock._prepare_environment_rows(markers)
-    second, again = pylock._prepare_environment_rows(markers)
+    first, flag = emission_markers.prepare_environment_rows(markers)
+    second, again = emission_markers.prepare_environment_rows(markers)
 
     assert flag is again is expected
     assert converted_inputs == markers[:joint_calls] * 2
@@ -69,7 +71,7 @@ def test_rows_are_fresh_and_collect_names_until_projection_is_needed(
 
 def test_later_conversion_still_fails_after_projection_flag_is_known() -> None:
     with pytest.raises(UndefinedComparison):
-        pylock._prepare_environment_rows(
+        emission_markers.prepare_environment_rows(
             [Marker('implementation_version >= "3.11"'), Marker('os_name ~= "posix"')]
         )
 
@@ -90,7 +92,7 @@ def test_prepared_flag_preserves_mirrored_coverage_and_real_holes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     targets, markers = _sliced_rows()
-    rows, flag = pylock._prepare_environment_rows(markers)
+    rows, flag = emission_markers.prepare_environment_rows(markers)
     assert flag
 
     def unexpected(_marker: str | Marker) -> frozenset[str]:
@@ -116,7 +118,7 @@ def test_omitted_flag_queries_rows_but_explicit_false_does_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     markers = [Marker('sys_platform == "linux"')]
-    rows, flag = pylock._prepare_environment_rows(markers)
+    rows, flag = emission_markers.prepare_environment_rows(markers)
     assert not flag
     queried: list[Marker] = []
     original = coverage.variable_names
@@ -157,7 +159,7 @@ def test_build_passes_its_own_row_snapshot_to_coverage(
         environments=markers,
     )
     snapshots: list[tuple[Sequence[Marker], Sequence[MarkerSet], bool]] = []
-    original = pylock.validate_marker_coverage
+    original = projection.validate_marker_coverage
 
     def observed(
         targets: Sequence[ResolveTarget],
@@ -178,7 +180,7 @@ def test_build_passes_its_own_row_snapshot_to_coverage(
             uses_implementation_version=uses_implementation_version,
         )
 
-    monkeypatch.setattr(pylock, "validate_marker_coverage", observed)
+    monkeypatch.setattr(projection, "validate_marker_coverage", observed)
     pylock.build_pylock(lock)
     pylock.build_pylock(lock)
     assert len(snapshots) == 2

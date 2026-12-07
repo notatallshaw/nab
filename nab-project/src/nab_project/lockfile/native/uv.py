@@ -37,10 +37,11 @@ from ...project_input.pyproject import (
     project_optional_dependencies,
 )
 from ...project_input.workspace import workspace_document
+from .._emission.markers import finalize_marker
 from ..errors import LockValidationError
 from ..model import drop_workspace_pins
-from ..pylock import finalize_marker, project_packages
 from .common import file_digest
+from .projection import project_packages
 from .saved import uv_project_identity, write_native_document
 
 if TYPE_CHECKING:
@@ -53,7 +54,7 @@ if TYPE_CHECKING:
     from nab_provider.sources.model import LocalSource
 
     from ..model import LockInput, TargetLock
-    from ..pylock import ProjectedPackage
+    from .projection import ProjectedPackage
 
     _UvArtifact = dict[str, str | int | None]
 
