@@ -17,13 +17,13 @@ from packaging.utils import (
 )
 from packaging.version import InvalidVersion, Version
 
-from nab_index._filenames import (
+from nab_index.simple._filenames import (
     _canonical_version,
     _intern_name,
 )
-from nab_index._filenames import parse_sdist_filename as nab_parse_sdist_filename
-from nab_index._filenames import parse_wheel_filename as nab_parse_wheel_filename
-from nab_index.client import _parse_files
+from nab_index.simple._filenames import parse_sdist_filename as nab_parse_sdist_filename
+from nab_index.simple._filenames import parse_wheel_filename as nab_parse_wheel_filename
+from nab_index.simple._records import parse_files
 from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
@@ -205,7 +205,7 @@ def test_oversized_version_is_skipped(
     )
     index = "https://example.com/"
     entries = [{"filename": filename, "url": f"{index}foo/{filename}"}, wheel_entry]
-    files = _parse_files({"files": entries}, index, "foo")
+    files = parse_files({"files": entries}, index, "foo")
 
     assert [file.filename for file in files] == [wheel_entry["filename"]]
 

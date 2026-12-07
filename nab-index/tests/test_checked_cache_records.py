@@ -14,8 +14,8 @@ import respx
 from nab_index.atomic import atomic_write, atomic_write_chunks, atomic_write_text
 from nab_index.cache import BuildWheelCache, CachePolicy, OnDiskCache
 from nab_index.cache._sdist import encode_sdist_record
-from nab_index.cached_client import CachedAsyncSimpleClient
 from nab_index.http.httpx import HttpxAsyncTransport
+from nab_index.simple.cached import CachedAsyncSimpleClient
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

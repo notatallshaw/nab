@@ -15,13 +15,14 @@ __lazy_modules__ = (
     "datetime",
     "hashlib",
     "nab_index._json_decode",
-    "nab_index._simple_media",
     "nab_index.archive.sdist",
     "nab_index.cache",
     "nab_index.cache._parsed_listing",
     "nab_index.cache.prepared_listing",
     "nab_index.http.transport",
     "nab_index.lazy_wheel",
+    "nab_index.simple._records",
+    "nab_index.simple._response",
     "nab_index.urls",
     "nab_provider.records",
     "nab_provider.store",
@@ -42,54 +43,53 @@ from packaging.utils import canonicalize_name
 
 from nab_candidates.records import Record
 from nab_provider.errors import MalformedSimpleResponseError, MetadataHashMismatchError
-from nab_provider.records import ACCEPTED_HASH_ALGORITHMS, select_artifact_hash
+from nab_provider.records import (
+    ACCEPTED_HASH_ALGORITHMS,
+    DEFAULT_INDEX_URL,
+    SdistFile,
+    WheelFile,
+    select_artifact_hash,
+)
 from nab_provider.serialization import SimpleSerialization
 from nab_provider.store import sdist_artifact_key
 from nab_provider.value import replace
 
-from ._json_decode import decode_json
-from ._listing import ListingDiagnostics, ListingReports, ListingResult
-from ._simple_media import simple_accept_header
-from .archive.sdist import read_sdist_metadata, verify_sdist_hash
-from .cache import (
+from .._json_decode import decode_json
+from ..archive.sdist import read_sdist_metadata, verify_sdist_hash
+from ..cache import (
     CacheBackend,
     CachePolicy,
     OfflineError,
     OnDiskCache,
     is_sendable_etag,
 )
-from .cache._parsed_listing import (
+from ..cache._parsed_listing import (
     corruption_reason as _parsed_corruption,
 )
-from .cache._parsed_listing import (
+from ..cache._parsed_listing import (
     decode_listing,
 )
-from .cache._parsed_listing import (
+from ..cache._parsed_listing import (
     encode as _encode_parsed,
 )
-from .cache.prepared_listing import PreparedListing, PreparedListingCache
-from .client import (
-    _HTTP_NOT_FOUND,
-    DEFAULT_INDEX,
-    SdistFile,
-    WheelFile,
-    _header,
-    _listing_body,
-    _parse_files,
-    holds_named_files,
-    holds_only_yanked,
-    holds_unreachable_link,
-    holds_unreadable_format,
-    malformed_listing_error,
-)
-from .http.transport import IDENTITY_HEADERS, raise_unless_ok
-from .lazy_wheel import (
+from ..cache.prepared_listing import PreparedListing, PreparedListingCache
+from ..http.transport import IDENTITY_HEADERS, raise_unless_ok
+from ..lazy_wheel import (
     RangeCapabilityMemo,
     RangeMetadataResult,
     RangeOutcome,
     read_wheel_metadata_over_range,
 )
-from .urls import url_for_diagnostic
+from ..urls import url_for_diagnostic
+from ._records import parse_listing, parse_listing_bytes
+from ._response import (
+    HTTP_NOT_FOUND,
+    header_value,
+    listing_body,
+    listing_url,
+    simple_accept_header,
+)
+from .listing import ListingReports, ListingResult
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -97,8 +97,8 @@ if TYPE_CHECKING:
     from packaging.utils import NormalizedName
     from typing_extensions import Self
 
-    from ._json_decode import JsonValue
-    from .http.transport import AsyncHttpTransport, HttpResponse
+    from .._json_decode import JsonValue
+    from ..http.transport import AsyncHttpTransport, HttpResponse
 
 __all__ = [
     "CachedAsyncSimpleClient",
@@ -219,7 +219,7 @@ def _freshness_start(response: HttpResponse) -> int:
     Only the Age term of RFC 9111 4.2.3 is applied; the apparent age computed
     from the Date header is not.
     """
-    return int(time.time()) - _parse_age(_header(response, "age"))
+    return int(time.time()) - _parse_age(header_value(response, "age"))
 
 
 def _http_date_seconds(value: str | None) -> int | None:
@@ -267,8 +267,8 @@ def _expires_lifetime(expires: str, date: str | None) -> int:
 def _states_freshness(response: HttpResponse) -> bool:
     """Whether ``response`` carries a freshness field of its own."""
     return (
-        _header(response, "cache-control") is not None
-        or _header(response, "expires") is not None
+        header_value(response, "cache-control") is not None
+        or header_value(response, "expires") is not None
     )
 
 
@@ -280,14 +280,14 @@ def _freshness_lifetime(response: HttpResponse) -> int:
     for a response stating no expiry at all, and a response barred from
     unvalidated reuse gets no window whatever else it states.
     """
-    lifetime = _cache_control_lifetime(_header(response, "cache-control"))
+    lifetime = _cache_control_lifetime(header_value(response, "cache-control"))
     if lifetime is not None:
         return lifetime
 
-    expires = _header(response, "expires")
+    expires = header_value(response, "expires")
     if expires is None:
         return _DEFAULT_MAX_AGE
-    return _expires_lifetime(expires, _header(response, "date"))
+    return _expires_lifetime(expires, header_value(response, "date"))
 
 
 def read_fresh_listing(
@@ -418,7 +418,7 @@ class CachedAsyncSimpleClient(ListingReports):
         self,
         transport: AsyncHttpTransport,
         cache: CacheBackend,
-        index_url: str = DEFAULT_INDEX,
+        index_url: str | None = None,
         *,
         offline: bool = False,
         prepared_metadata: OnDiskCache | None = None,
@@ -464,7 +464,8 @@ class CachedAsyncSimpleClient(ListingReports):
         self._owns_transport = owns_transport
         self._cache = cache
         self._prepared_metadata = prepared_metadata
-        self._index_url = index_url.rstrip("/") + "/"
+        base_url = DEFAULT_INDEX_URL if index_url is None else index_url
+        self._index_url = base_url.rstrip("/") + "/"
         self._display_index_url = url_for_diagnostic(self._index_url)
         self._offline = offline
         self._serialization = serialization
@@ -569,7 +570,9 @@ class CachedAsyncSimpleClient(ListingReports):
                 body, policy = cached
                 data = self._decode_cached_listing(body, package)
                 if data is not None:
-                    listing = self._parse_body(data, package, page_url=policy.page_url)
+                    listing = parse_listing(
+                        data, self._index_url, package, page_url=policy.page_url
+                    )
                     self._rebuild_parsed(package, body, policy, listing)
                     return listing
                 corrupt_positive = True
@@ -764,45 +767,6 @@ class CachedAsyncSimpleClient(ListingReports):
             )
             return None
 
-    def _parse_listing(self, body: bytes, package: str, page_url: str) -> ListingResult:
-        """Parse a Simple-API listing body served from ``page_url``.
-
-        A body that will not decode raises the same
-        :class:`MalformedSimpleResponseError` as a valid-JSON body of the
-        wrong shape, not a raw decode error.
-        """
-        try:
-            data = decode_json(body)
-        except ValueError as exc:
-            raise malformed_listing_error(
-                self._index_url, package, f"body is {exc}"
-            ) from exc
-        return self._parse_body(data, package, page_url=page_url)
-
-    def _parse_body(
-        self, data: JsonValue, package: str, *, page_url: str | None = None
-    ) -> ListingResult:
-        """Parse a decoded listing body, recording what nab could not read in it.
-
-        ``page_url`` is the URL the body was served from, which its relative
-        entries resolve against.
-        """
-        files = _parse_files(data, self._index_url, package, page_url=page_url)
-        if files:
-            # An ordinary retained file rules out a fully withdrawn page.
-            all_yanked = bool(files[0].yanked) and holds_only_yanked(data)
-            return ListingResult(files, ListingDiagnostics(all_yanked=all_yanked))
-
-        diagnostics = ListingDiagnostics(
-            unreadable_only=holds_unreadable_format(data),
-            unreachable_only=holds_unreachable_link(
-                data, self._index_url, package, page_url=page_url
-            ),
-            all_yanked=holds_only_yanked(data),
-            no_usable_file=holds_named_files(data),
-        )
-        return ListingResult(files, diagnostics)
-
     def _unmodified_records(
         self,
         package: str,
@@ -829,7 +793,7 @@ class CachedAsyncSimpleClient(ListingReports):
         data = self._decode_cached_listing(body, package)
         if data is None:
             return None
-        return self._parse_body(data, package, page_url=policy.page_url)
+        return parse_listing(data, self._index_url, package, page_url=policy.page_url)
 
     async def _revalidate_simple(
         self,
@@ -842,7 +806,7 @@ class CachedAsyncSimpleClient(ListingReports):
         A 304 confirms the cached page. A 200 with the same bytes can also
         reuse its records. A changed page is parsed again.
         """
-        url = f"{self._index_url}{canonicalize_name(package)}/"
+        url = listing_url(self._index_url, package)
         headers = {"Accept": simple_accept_header(self._serialization)}
 
         # Older cache entries may have an ETag without the page that supplied it.
@@ -867,7 +831,7 @@ class CachedAsyncSimpleClient(ListingReports):
                     if _states_freshness(response)
                     else policy.max_age
                 ),
-                etag=_header(response, "etag") or policy.etag,
+                etag=header_value(response, "etag") or policy.etag,
                 page_url=response.url,
                 body_digest=policy.body_digest,
             )
@@ -884,19 +848,17 @@ class CachedAsyncSimpleClient(ListingReports):
             await self._refresh_simple_policy(package, refreshed_policy)
             return unmodified
 
-        if response.status_code == _HTTP_NOT_FOUND:
+        if response.status_code == HTTP_NOT_FOUND:
             self._cache.put_negative(package, self._negative_policy(response))
             return ListingResult([])
 
         raise_unless_ok(response, url)
-        new_body = _listing_body(
-            response, self._index_url, package, self._serialization
-        )
+        new_body = listing_body(response, self._index_url, package, self._serialization)
 
         new_policy = CachePolicy(
             fetched_at=_freshness_start(response),
             max_age=_freshness_lifetime(response),
-            etag=_header(response, "etag"),
+            etag=header_value(response, "etag"),
             page_url=response.url,
         )
         if (
@@ -913,7 +875,9 @@ class CachedAsyncSimpleClient(ListingReports):
                     return reused
 
         # Parse before caching so a bad body never poisons the cache.
-        listing = self._parse_listing(new_body, package, response.url)
+        listing = parse_listing_bytes(
+            new_body, self._index_url, package, page_url=response.url
+        )
         digest = self._cache.put_simple(package, new_body, new_policy)
         self._store_parsed(package, digest, listing, page_url=new_policy.page_url)
         return listing
@@ -950,22 +914,24 @@ class CachedAsyncSimpleClient(ListingReports):
             task.exception()
 
     async def _fetch_simple(self, package: str) -> ListingResult:
-        url = f"{self._index_url}{canonicalize_name(package)}/"
+        url = listing_url(self._index_url, package)
         accept = simple_accept_header(self._serialization)
         response = await self._transport.get(url, headers={"Accept": accept})
-        if response.status_code == _HTTP_NOT_FOUND:
+        if response.status_code == HTTP_NOT_FOUND:
             self._cache.put_negative(package, self._negative_policy(response))
             return ListingResult([])
         raise_unless_ok(response, url)
-        body = _listing_body(response, self._index_url, package, self._serialization)
+        body = listing_body(response, self._index_url, package, self._serialization)
 
         # Parse before caching so a bad body never poisons the cache.
-        listing = self._parse_listing(body, package, response.url)
+        listing = parse_listing_bytes(
+            body, self._index_url, package, page_url=response.url
+        )
 
         policy = CachePolicy(
             fetched_at=_freshness_start(response),
             max_age=_freshness_lifetime(response),
-            etag=_header(response, "etag"),
+            etag=header_value(response, "etag"),
             page_url=response.url,
         )
         await self._write_cache(self._store_listing, package, body, policy, listing)

@@ -37,7 +37,7 @@ if TYPE_CHECKING:
     from nab_provider.records import DistFile
 
     from .._json_decode import JsonValue
-    from .._listing import ListingDiagnostics
+    from ..simple.listing import ListingDiagnostics
     from ._store import OnDiskCache
 
 __all__ = ["PreparedListing", "PreparedListingCache"]

@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING
 
 import respx
 
-from nab_index.client import AsyncSimpleClient, SdistFile, WheelFile
 from nab_index.http.httpx import HttpxAsyncTransport
+from nab_index.simple.client import AsyncSimpleClient
+from nab_provider.records import SdistFile, WheelFile
 
 if TYPE_CHECKING:
     from nab_index.http.transport import JsonValue

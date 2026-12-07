@@ -8,7 +8,7 @@ import pytest
 
 from nab_index.cache import CachePolicy
 from nab_index.cache._parsed_listing import decode_listing, encode
-from nab_index.client import _parse_files
+from nab_index.simple._records import parse_files
 from nab_provider.errors import MalformedSimpleResponseError
 
 from .listing_roundtrip import INDEX, assert_listing_roundtrip
@@ -32,7 +32,7 @@ def test_empty_listing_roundtrips() -> None:
 def _sample_blob() -> tuple[bytes, CachePolicy]:
     body = (CORPUS_DIR / "boto3.json").read_bytes()
     digest = hashlib.sha256(body).hexdigest()
-    parsed = _parse_files(json.loads(body), INDEX, "boto3")
+    parsed = parse_files(json.loads(body), INDEX, "boto3")
     policy = CachePolicy(fetched_at=0, max_age=0, etag=None, body_digest=digest)
     return encode(parsed, digest), policy
 
@@ -115,4 +115,4 @@ def test_malformed_body_never_reaches_encode() -> None:
     """A malformed Simple body raises at parse, so no parsed blob is written."""
     for body in (b'{"files": 5}', b"[]", b'"scalar"'):
         with pytest.raises(MalformedSimpleResponseError):
-            _parse_files(json.loads(body), INDEX, "pkg")
+            parse_files(json.loads(body), INDEX, "pkg")

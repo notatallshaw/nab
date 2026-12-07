@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from nab_index.local_index import read_wheel_metadata
+from nab_index.simple.local import read_wheel_metadata
 from nab_project._build.remote import build_remote_sdist
 from nab_project._sources import materialize_source
 from nab_project.toml_io import loads_if_valid

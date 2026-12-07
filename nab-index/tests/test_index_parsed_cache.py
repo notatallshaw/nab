@@ -26,7 +26,6 @@ from pathlib import Path
 import pytest
 import urllib3
 
-from nab_index._listing import ListingResult
 from nab_index.cache import (
     CachePolicy,
     NullCache,
@@ -39,10 +38,12 @@ from nab_index.cache._parsed_listing import corruption_reason, decode_listing, e
 from nab_index.cache._policy import decode_policy, encode_policy
 from nab_index.cache._records import read_record, write_record
 from nab_index.cache._store import CACHE_VERSION_SIMPLE, CACHE_VERSION_SIMPLE_PARSED
-from nab_index.cached_client import CachedAsyncSimpleClient, ParsedCacheStats
-from nab_index.client import SdistFile, WheelFile, _parse_files
 from nab_index.http.urllib3 import _Urllib3Response
+from nab_index.simple._records import parse_files
+from nab_index.simple.cached import CachedAsyncSimpleClient, ParsedCacheStats
+from nab_index.simple.listing import ListingResult
 from nab_provider.errors import IndexAccessError
+from nab_provider.records import SdistFile, WheelFile
 
 # Derived so a bucket-version bump does not need every path updated.
 _SIMPLE_BUCKET = f"simple-{CACHE_VERSION_SIMPLE}"
@@ -51,7 +52,7 @@ _FRESH = CachePolicy(fetched_at=0, max_age=600, etag=None)
 
 
 # Constructor form and the trailing-slash form the client normalizes to and
-# feeds _parse_files; the cache maps both to the "pypi" index dir.
+# feeds parse_files; the cache maps both to the "pypi" index dir.
 _INDEX = "https://pypi.org/simple"
 _INDEX_NORM = "https://pypi.org/simple/"
 # The page a warm entry was fetched from, which its policy records.
@@ -151,7 +152,7 @@ def test_failed_writers_do_not_wait_for_another_writers_warning(
         entered.set()
         assert release.wait(timeout=10)
 
-    monkeypatch.setattr("nab_index.cached_client.logger.warning", warning)
+    monkeypatch.setattr("nab_index.simple.cached.logger.warning", warning)
     digest = hashlib.sha256(_LISTING_BYTES).hexdigest()
 
     with ThreadPoolExecutor(max_workers=2) as workers:
@@ -559,7 +560,7 @@ class TestWritePathParsedBlob:
         assert blob is not None
         decoded = _decoded(blob, policy)
         assert decoded == files
-        assert decoded == _parse_files(json.loads(body), _INDEX_NORM, "pkg")
+        assert decoded == parse_files(json.loads(body), _INDEX_NORM, "pkg")
 
     def test_revalidate_200_writes_bound_parsed_blob(self, tmp_path: Path) -> None:
         cache = _cache(tmp_path)
@@ -592,7 +593,7 @@ class TestWritePathParsedBlob:
             body,
             CachePolicy(fetched_at=0, max_age=0, etag="e1", page_url=_PAGE_URL),
         )
-        old_files = _parse_files(json.loads(body), _INDEX_NORM, "pkg")
+        old_files = parse_files(json.loads(body), _INDEX_NORM, "pkg")
         old_blob = encode(old_files, digest, page_url=_PAGE_URL)
         cache.put_simple_parsed("pkg", old_blob)
         transport = _FakeTransport(
@@ -624,7 +625,7 @@ class TestWritePathParsedBlob:
             CachePolicy(fetched_at=0, max_age=0, etag="e1", page_url=_PAGE_URL),
         )
         old_blob = encode(
-            _parse_files(listing, _INDEX_NORM, "pkg", page_url=_PAGE_URL),
+            parse_files(listing, _INDEX_NORM, "pkg", page_url=_PAGE_URL),
             digest,
             page_url=_PAGE_URL,
         )
@@ -709,7 +710,7 @@ class TestSurrogateInListingString:
         assert (stats.hit, stats.miss, stats.rebuild) == (1, 0, 0)
 
 
-_PARSED = _parse_files(json.loads(_LISTING_BYTES), _INDEX_NORM, "pkg")
+_PARSED = parse_files(json.loads(_LISTING_BYTES), _INDEX_NORM, "pkg")
 
 _JSON_PATH_PARTS = (_SIMPLE_BUCKET, "pypi", "pkg.json")
 _POLICY_PATH_PARTS = (_SIMPLE_BUCKET, "pypi", "pkg.policy")
@@ -726,7 +727,7 @@ def _warm_bound(
         page_url=_PAGE_URL,
     )
     digest = cache.put_simple("pkg", body, policy)
-    files = _parse_files(json.loads(body), _INDEX_NORM, "pkg")
+    files = parse_files(json.loads(body), _INDEX_NORM, "pkg")
     cache.put_simple_parsed("pkg", encode(files, digest, page_url=_PAGE_URL))
     return files, digest
 
@@ -1065,7 +1066,7 @@ class TestReadPathOffline:
         cache = _cache(tmp_path)
         body = json.dumps({**_LISTING, "meta": {"api-version": "2.0"}}).encode()
         digest = cache.put_simple("pkg", body, _FRESH)
-        files = _parse_files(_LISTING, _INDEX_NORM, "pkg")
+        files = parse_files(_LISTING, _INDEX_NORM, "pkg")
 
         # Format 9 stored rows before Nab checked the page's API version.
         header, rows = json.loads(encode(files, digest))
@@ -1677,9 +1678,7 @@ def test_identical_200_redirect_rebuilds_relative_urls(tmp_path: Path) -> None:
 
     files = _read_listing_and_close(client)
     assert files != previous
-    assert files == _parse_files(
-        json.loads(body), _INDEX_NORM, "pkg", page_url=page_url
-    )
+    assert files == parse_files(json.loads(body), _INDEX_NORM, "pkg", page_url=page_url)
     stored = cache.get_simple("pkg")
     blob = cache.get_simple_parsed("pkg")
     assert stored is not None

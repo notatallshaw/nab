@@ -10,7 +10,6 @@ from zipfile import ZipFile
 import pytest
 
 from nab_index.http.transport import HttpResponse
-from nab_index.multi_index import IndexConfig
 from nab_project.declarations import DependencyDeclaration
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import (
@@ -20,6 +19,7 @@ from nab_project.lockfile import (
 from nab_project.resolve import TargetResult, resolve_for_targets
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import LocalSource
+from nab_provider.records import IndexConfig
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import (

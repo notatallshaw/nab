@@ -138,8 +138,8 @@ _RESOLVE_STACK = (
 # Reading an index URL only needs to know whether it says ``file:``, which
 # is why :mod:`nab_index.file_urls` exists apart from the client.
 _INDEX_READER = (
-    "nab_index.local_index",
-    "nab_index.client",
+    "nab_index.simple.local",
+    "nab_index.simple.client",
     "zipfile",
 )
 
@@ -259,7 +259,7 @@ def test_a_settings_command_loads_no_index_reader(
 def test_a_lock_command_holds_no_email_module(tmp_path: Path) -> None:
     """Probe G: locking leaves the header and HTTP-date readers unloaded.
 
-    :mod:`nab_index.cached_client` and :mod:`nab_index.local_index` are held
+    :mod:`nab_index.simple.cached` and :mod:`nab_index.simple.local` are held
     by the line even under ``--offline``, which keeps the probe off the
     network. They reach :mod:`email` only from the branch that reads an
     ``Expires`` header and the two that read a metadata block.
@@ -272,8 +272,8 @@ def test_a_lock_command_holds_no_email_module(tmp_path: Path) -> None:
 def test_a_lock_command_holds_no_archive_reader(tmp_path: Path) -> None:
     """Probe H: locking loads neither stdlib archive reader.
 
-    :mod:`nab_index.client`, :mod:`nab_index.lazy_wheel` and
-    :mod:`nab_index.local_index` are all held by the line even under
+    :mod:`nab_index.simple.client`, :mod:`nab_index.lazy_wheel` and
+    :mod:`nab_index.simple.local` are all held by the line even under
     ``--offline``, and each reaches :mod:`tarfile` or :mod:`zipfile` only
     from a branch that opens an archive.
     """

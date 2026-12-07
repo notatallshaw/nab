@@ -947,7 +947,7 @@ def _finish_lock(
 
 
 async def _fetch_dependency_input(url: str, backend: str) -> bytes:
-    from nab_index.client import AsyncSimpleClient  # noqa: PLC0415 - imported sources only
+    from nab_index.simple.client import AsyncSimpleClient  # noqa: PLC0415 - imported sources only
 
     async with AsyncSimpleClient(_make_resolve_transport(backend)) as client:
         return await client.download(url)

@@ -45,7 +45,6 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from nab_index.http.urllib3 import Urllib3AsyncTransport
-from nab_index.multi_index import IndexConfig
 from nab_project.build_policy import enforce_build_policy_for_targets
 from nab_project.fetch import FetchCoordinator
 from nab_project.inputs import ResolveInputs
@@ -61,6 +60,7 @@ from nab_project.resolve import (
     resolve_with_coordinator,
 )
 from nab_provider.provider import ResolutionStrategy
+from nab_provider.records import IndexConfig
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import Matrix, ResolveTarget, environment_declaration
 from nab_resolver.errors import ResolutionError

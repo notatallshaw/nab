@@ -15,11 +15,11 @@ __lazy_modules__ = (
     "asyncio",
     "nab_index.cache",
     "nab_index.cache.prepared_listing",
-    "nab_index.cached_client",
     "nab_index.http.transport",
     "nab_index.lazy_wheel",
-    "nab_index.local_index",
-    "nab_index.multi_index",
+    "nab_index.simple.cached",
+    "nab_index.simple.local",
+    "nab_index.simple.routing",
     "nab_project._build.remote",
     "nab_project._sources",
     "nab_project.toml_io",
@@ -56,12 +56,7 @@ from nab_index.cache import (
     invalidate_cache_reads,
 )
 from nab_index.cache.prepared_listing import PreparedListing, PreparedListingCache
-from nab_index.cached_client import (
-    CachedAsyncSimpleClient,
-    ParsedCacheStats,
-    SdistArchiveHold,
-    read_fresh_listing,
-)
+from nab_index.file_urls import is_file_url, parse_file_url
 from nab_index.http.transport import (
     IDENTITY_HEADERS,
     IdleClosableTransport,
@@ -69,8 +64,14 @@ from nab_index.http.transport import (
     raise_unless_ok,
 )
 from nab_index.lazy_wheel import RangeCapabilityMemo
-from nab_index.local_index import LocalIndexClient, is_file_url, parse_file_url
-from nab_index.multi_index import MultiIndexClient
+from nab_index.simple.cached import (
+    CachedAsyncSimpleClient,
+    ParsedCacheStats,
+    SdistArchiveHold,
+    read_fresh_listing,
+)
+from nab_index.simple.local import LocalIndexClient
+from nab_index.simple.routing import MultiIndexClient
 from nab_provider.errors import IndexAccessError
 from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.metadata import static_project_from_table
@@ -104,7 +105,7 @@ if TYPE_CHECKING:
 
     from typing_extensions import Self
 
-    from nab_index.cached_client import ListingResult
+    from nab_index.simple.listing import ListingResult
     from nab_provider.overrides import IndexOverride, PackageOverride
 
 __all__ = [

@@ -7,7 +7,7 @@ import re
 
 from nab_provider.errors import IndexAccessError
 
-from .urls import strip_userinfo
+from ..urls import strip_userinfo
 
 _LOGGER = logging.getLogger(__name__)
 _MAJOR_MINOR = re.compile(r"([0-9]+)\.([0-9]+)")

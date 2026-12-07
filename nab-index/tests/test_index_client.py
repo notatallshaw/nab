@@ -1,4 +1,4 @@
-"""Tests for nab_index.client helpers."""
+"""Tests for nab_index.simple.client helpers."""
 
 from __future__ import annotations
 
@@ -7,14 +7,14 @@ import json
 import pytest
 from packaging.utils import parse_sdist_filename
 
-from nab_index._filenames import parse_sdist_filename as nab_parse_sdist_filename
-from nab_index.client import (
-    _parse_files,
+from nab_index.simple._filenames import is_readable_filename
+from nab_index.simple._filenames import parse_sdist_filename as nab_parse_sdist_filename
+from nab_index.simple._records import (
     holds_named_files,
     holds_only_yanked,
     holds_unreachable_link,
     holds_unreadable_format,
-    is_readable_filename,
+    parse_files,
 )
 from nab_provider.yanking import YankedListing
 from nab_test_support import get_int_max_str_digits
@@ -116,7 +116,7 @@ def test_listing_drops_a_file_with_no_utf8_form() -> None:
         ' "url": "https://e.example/foo-1.0.whl"}]}'
     )
 
-    assert _parse_files(body, "https://e.example/simple/", "foo") == []
+    assert parse_files(body, "https://e.example/simple/", "foo") == []
     assert holds_unreadable_format(body)
 
 
@@ -259,7 +259,7 @@ def test_holds_unreachable_link_finds_an_unusable_url(url: str) -> None:
     """The entry is dropped, so the page it is alone on parses to nothing."""
     data = {"files": [{"filename": "foo-1.0-py3-none-any.whl", "url": url}]}
 
-    assert _parse_files(data, INDEX_URL, "foo") == []
+    assert parse_files(data, INDEX_URL, "foo") == []
     assert holds_unreachable_link(data, INDEX_URL, "foo")
 
 
@@ -364,7 +364,7 @@ def test_parsed_withdrawal_preserves_record_fields(
         ]
     }
 
-    files = _parse_files(data, INDEX_URL, "Foo", page_url="https://e.example/page/")
+    files = parse_files(data, INDEX_URL, "Foo", page_url="https://e.example/page/")
 
     assert [file.version for file in files] == ["0.5", "1.0", "2.0"]
     first = files[1]
@@ -401,7 +401,7 @@ def test_invalid_withdrawn_entry_does_not_mark_live_listing(
         ]
     }
 
-    files = _parse_files(data, INDEX_URL, "foo")
+    files = parse_files(data, INDEX_URL, "foo")
 
     assert [file.version for file in files] == ["2.0"]
     assert not files[0].yanked

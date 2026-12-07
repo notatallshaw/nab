@@ -12,7 +12,7 @@ import pytest
 
 from nab._resolve import _make_resolve_transport
 from nab_index.cache import CachePolicy, OnDiskCache
-from nab_index.cached_client import CachedAsyncSimpleClient
+from nab_index.simple.cached import CachedAsyncSimpleClient
 from nab_test_support.http import FixtureResponse
 
 if TYPE_CHECKING:

@@ -7,7 +7,7 @@ the cached parse, via 200 must equal the new body's parse.  PEP 658
 metadata is immutable once verified; a hash mismatch must raise and must
 not poison the cache.
 
-Also fuzzes ``_parse_files`` over random PEP 691 JSON: preserves yank flags,
+Also fuzzes ``parse_files`` over random PEP 691 JSON: preserves yank flags,
 drops name-mismatched files, lowercases hex digests, never keeps a negative size.
 """
 
@@ -23,8 +23,9 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from nab_index.cache import CachePolicy
-from nab_index.cached_client import CachedAsyncSimpleClient
-from nab_index.client import AsyncSimpleClient, _parse_files
+from nab_index.simple._records import parse_files
+from nab_index.simple.cached import CachedAsyncSimpleClient
+from nab_index.simple.client import AsyncSimpleClient
 from nab_provider.errors import MetadataHashMismatchError
 from nab_provider.value import replace
 
@@ -285,7 +286,7 @@ def test_stale_200_revalidation_serves_new_body(
     cached = CachedAsyncSimpleClient(transport, DictCache(), INDEX)
     run(cached.get_files(package))
     second = run(cached.get_files(package))
-    assert second == _parse_files(json.loads(body2), INDEX, package)
+    assert second == parse_files(json.loads(body2), INDEX, package)
     # New body cached as fresh: third call hits cache and equals it.
     n_calls = len(transport.calls)
     assert run(cached.get_files(package)) == second
@@ -332,12 +333,12 @@ def test_parse_files_postconditions(data: tuple[str, bytes]) -> None:
     """Retain withdrawal state while rejecting foreign names and invalid fields."""
     package, body = data
     payload = json.loads(body)
-    files = _parse_files(payload, INDEX, package)
+    files = parse_files(payload, INDEX, package)
     live_payload = {
         **payload,
         "files": [{**entry, "yanked": False} for entry in payload["files"]],
     }
-    live_files = _parse_files(live_payload, INDEX, package)
+    live_files = parse_files(live_payload, INDEX, package)
     assert [(file.filename, file.url) for file in files] == [
         (file.filename, file.url) for file in live_files
     ]

@@ -20,8 +20,8 @@ __lazy_modules__ = (
     "contextvars",
     "hashlib",
     "nab_index.atomic",
-    "nab_index.client",
-    "nab_index.local_index",
+    "nab_index.simple.client",
+    "nab_index.simple.local",
     "nab_project._concurrency",
     "nab_project.lockfile",
     "nab_provider.errors",
@@ -43,8 +43,8 @@ from urllib.parse import urlsplit
 
 from nab_candidates.records import HashableRecord, Record
 from nab_index.atomic import atomic_write
-from nab_index.client import AsyncSimpleClient
-from nab_index.local_index import parse_file_url
+from nab_index.file_urls import parse_file_url
+from nab_index.simple.client import AsyncSimpleClient
 from nab_provider.errors import HttpError
 from nab_provider.value import replace
 

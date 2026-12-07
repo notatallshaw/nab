@@ -10,7 +10,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "hashlib",
     "json",
-    "nab_index._filenames",
+    "nab_index.simple._filenames",
     "nab_provider.digest",
     "urllib.parse",
 )
@@ -167,7 +167,7 @@ def json_listing(text: str, page_url: str) -> bytes:
     Also raises :class:`ValueError` for a page carrying neither a link nor
     the :pep:`629` ``pypi:repository-version`` marker, since nothing in it
     says it is a project page. An empty listing means "package absent" to
-    the multi-index router (see :func:`nab_index.client._parse_files`), so a
+    the multi-index router (see :func:`nab_index.simple._records.parse_files`), so a
     site error page served with a 200 would otherwise fall through to a
     lower-priority index and risk pinning a different version.
     """

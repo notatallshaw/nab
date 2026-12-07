@@ -37,7 +37,7 @@ from nab_provider.records import (
 )
 
 from .._json_decode import decode_json
-from .._listing import ListingDiagnostics, ListingResult
+from ..simple.listing import ListingDiagnostics, ListingResult
 from ._policy import parse_body_digest
 
 if TYPE_CHECKING:

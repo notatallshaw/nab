@@ -32,8 +32,8 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from nab_index.client import SdistFile, WheelFile
 from nab_project.fetch import FetchCoordinator
+from nab_provider.records import SdistFile, WheelFile
 from nab_provider.store import sdist_artifact_key
 
 pytestmark = pytest.mark.property

@@ -25,8 +25,8 @@ from typing import TYPE_CHECKING, NamedTuple
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from nab_index.multi_index import IndexConfig
     from nab_project.inputs import ResolveInputs
+    from nab_provider.records import IndexConfig
     from nab_provider.target import ResolveTarget
 
 if sys.version_info >= (3, 11):

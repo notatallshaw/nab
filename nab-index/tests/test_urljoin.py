@@ -8,7 +8,7 @@ from urllib import parse
 
 import pytest
 
-from nab_index import _urljoin
+from nab_index.simple import _urljoin
 
 if TYPE_CHECKING:
     from collections.abc import Callable

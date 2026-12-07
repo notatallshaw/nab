@@ -1,4 +1,4 @@
-"""Tests for nab_index.multi_index.MultiIndexClient."""
+"""Tests for nab_index.simple.routing.MultiIndexClient."""
 
 from __future__ import annotations
 
@@ -15,11 +15,11 @@ from nab_index.cache import (
     OnDiskCache,
 )
 from nab_index.cache.prepared_listing import PreparedListing, PreparedListingCache
-from nab_index.cached_client import CachedAsyncSimpleClient
-from nab_index.client import SdistFile, WheelFile
 from nab_index.lazy_wheel import RangeMetadataResult, RangeOutcome
-from nab_index.local_index import LocalIndexClient
-from nab_index.multi_index import IndexConfig, MultiIndexClient
+from nab_index.simple.cached import CachedAsyncSimpleClient
+from nab_index.simple.local import LocalIndexClient
+from nab_index.simple.routing import MultiIndexClient
+from nab_provider.records import IndexConfig, SdistFile, WheelFile
 from nab_provider.testing import make_wheel
 
 if TYPE_CHECKING:

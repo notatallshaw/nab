@@ -28,8 +28,6 @@ import urllib3
 from urllib3.util.retry import RequestHistory
 
 from nab_index.cache import NullCache, OnDiskCache
-from nab_index.cached_client import CachedAsyncSimpleClient
-from nab_index.client import AsyncSimpleClient, SdistFile, WheelFile
 from nab_index.http._retry import GET_RETRY, next_delay
 from nab_index.http._retry_limits import MAX_REDIRECTS, MAX_RETRIES, RETRY_STATUSES
 from nab_index.http._wire import (
@@ -49,11 +47,14 @@ from nab_index.http.urllib3 import (
     _SSLContext,
     _Urllib3Response,
 )
+from nab_index.simple.cached import CachedAsyncSimpleClient
+from nab_index.simple.client import AsyncSimpleClient
 from nab_provider.errors import (
     HttpError,
     MalformedSimpleResponseError,
     UnserveableUrlError,
 )
+from nab_provider.records import SdistFile, WheelFile
 from nab_test_support import get_int_max_str_digits
 
 from .archives import build_tarball

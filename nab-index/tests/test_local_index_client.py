@@ -1,4 +1,4 @@
-"""Tests for nab_index.local_index.LocalIndexClient."""
+"""Tests for nab_index.simple.local.LocalIndexClient."""
 
 from __future__ import annotations
 
@@ -17,9 +17,9 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 import pytest
 
-from nab_index import local_index
-from nab_index.client import SdistFile, WheelFile
-from nab_index.local_index import (
+from nab_index.file_urls import parse_file_url
+from nab_index.simple import local as local_index
+from nab_index.simple.local import (
     LocalIndexClient,
     LocalIndexError,
     MalformedLocalListingError,
@@ -28,10 +28,10 @@ from nab_index.local_index import (
     UnsupportedWheelError,
     _make_record,
     _read_sdist_requires_python,
-    parse_file_url,
     read_wheel_metadata,
 )
 from nab_provider.errors import HttpError, IndexAccessError
+from nab_provider.records import SdistFile, WheelFile
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

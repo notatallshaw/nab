@@ -4,8 +4,8 @@ Two flavours, both keyed off a ``file://`` URL pointing at a directory:
 
 * PEP 503 directory: ``<root>/<package>/index.html`` HTML listings,
   same anchor-tag shape that pip and uv recognise. Synthesised
-  :class:`~nab_index.client.WheelFile` /
-  :class:`~nab_index.client.SdistFile` records mirror what an HTTPS
+  :class:`~nab_provider.records.WheelFile` /
+  :class:`~nab_provider.records.SdistFile` records mirror what an HTTPS
   Simple API returns.
 * Flat wheelhouse: a directory containing ``.whl``, ``.tar.gz`` and ``.zip``
   files at the top level (pip's ``--find-links ./wheels`` shape).
@@ -20,11 +20,11 @@ multi-index router can treat local and remote indexes uniformly.
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "nab_index._filenames",
-    "nab_index._pep503",
     "nab_index.archive.sdist",
-    "nab_index.client",
     "nab_index.file_urls",
+    "nab_index.simple._filenames",
+    "nab_index.simple._links",
+    "nab_index.simple._pep503",
     "nab_provider.value",
     "os",
     "packaging.utils",
@@ -43,29 +43,26 @@ from urllib.parse import unquote, urljoin, urlparse, urlsplit
 from packaging.utils import canonicalize_name as _canonical
 
 from nab_provider.errors import IndexAccessError, UnsupportedWheelError
+from nab_provider.records import SdistFile, WheelFile
 from nab_provider.value import replace
 
+from ..archive.sdist import read_sdist_metadata
+from ..file_urls import _parsed_file_url_path, parse_file_url
 from ._filenames import (
     is_readable_filename,
     parse_sdist_filename,
     parse_wheel_filename,
 )
-from ._listing import ListingDiagnostics, ListingReports, ListingResult
+from ._links import normalize_url
 from ._pep503 import hash_fragment, metadata_declaration, read_page
-from .archive.sdist import read_sdist_metadata
-from .client import (
-    SdistFile,
-    WheelFile,
-    _normalized_url,
-)
-from .file_urls import _parsed_file_url_path, is_file_url, parse_file_url
+from .listing import ListingDiagnostics, ListingReports, ListingResult
 
 if TYPE_CHECKING:
     from packaging.utils import NormalizedName
     from typing_extensions import Self
 
+    from ..lazy_wheel import RangeMetadataResult
     from ._html_page import Anchor
-    from .lazy_wheel import RangeMetadataResult
 
 __all__ = [
     "LocalIndexClient",
@@ -74,8 +71,6 @@ __all__ = [
     "NonLocalArtifactError",
     "UnreadableLocalIndexError",
     "UnsupportedWheelError",
-    "is_file_url",
-    "parse_file_url",
     "read_wheel_metadata",
     "wheel_metadata_member",
 ]
@@ -333,7 +328,7 @@ def _resolve_local_link(
         if absolute is None:
             url = _joined_url(base_url, href_no_frag)
         else:
-            url = _normalized_url(absolute)
+            url = normalize_url(absolute)
         parsed = urlparse(url)
         page = urlparse(base_url)
     except ValueError:
@@ -380,11 +375,11 @@ def _resolve_local_link(
 def _joined_url(base_url: str, href: str) -> str:
     """Resolve and normalize a link while preserving a ``//`` path root."""
     if not href.startswith("////"):
-        return _normalized_url(urljoin(base_url, href))
+        return normalize_url(urljoin(base_url, href))
 
     # Some urljoin versions discard the empty authority before a // path.
     escaped_path = f"/%2F{href[4:]}"
-    joined = _normalized_url(urljoin(base_url, f"//{escaped_path}"))
+    joined = normalize_url(urljoin(base_url, f"//{escaped_path}"))
     return joined.replace("/%2F", "//", 1)
 
 
@@ -610,7 +605,7 @@ def _make_record(
     """Build a file record, or ``None`` for unusable filenames.
 
     Files whose parsed canonical name does not match ``expected`` are
-    dropped; see :func:`nab_index.client._parse_files` for the
+    dropped; see :func:`nab_index.simple._records.parse_files` for the
     phantom-version failure this prevents.
     """
     parsed = parse_wheel_filename(filename)
@@ -869,6 +864,6 @@ class LocalIndexClient(ListingReports):
         """
         # Imported inside the method to break the lazy_wheel <-> local_index
         # import cycle: lazy_wheel imports this module's shared member selector.
-        from .lazy_wheel import RangeMetadataResult, RangeOutcome  # noqa: PLC0415
+        from ..lazy_wheel import RangeMetadataResult, RangeOutcome  # noqa: PLC0415
 
         return RangeMetadataResult(None, RangeOutcome.UNSUPPORTED)

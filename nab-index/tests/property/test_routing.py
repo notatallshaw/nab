@@ -11,9 +11,9 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from nab_index.cache import NullCache
-from nab_index.cached_client import CachedAsyncSimpleClient
 from nab_index.http._response import HttpxResponse
-from nab_index.multi_index import MultiIndexClient
+from nab_index.simple.cached import CachedAsyncSimpleClient
+from nab_index.simple.routing import MultiIndexClient
 
 pytestmark = pytest.mark.property
 

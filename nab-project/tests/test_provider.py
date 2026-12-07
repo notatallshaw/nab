@@ -24,12 +24,10 @@ from packaging.specifiers import SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 from nab_index.cache import CachePolicy, OnDiskCache
-from nab_index.client import SdistFile, WheelFile
 from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.lazy_wheel import RangeMetadataResult, RangeOutcome
-from nab_index.local_index import LocalIndexClient, UnreadableLocalIndexError
-from nab_index.multi_index import IndexConfig
+from nab_index.simple.local import LocalIndexClient, UnreadableLocalIndexError
 from nab_project._build import remote as project_remote_build
 from nab_project._resolve.engine import _raise_for_source_python
 from nab_project.fetch import (
@@ -62,7 +60,7 @@ from nab_provider.provider import (
     UnsupportedSdistError,
     VcsConfig,
 )
-from nab_provider.records import rehydrated_wheel
+from nab_provider.records import IndexConfig, SdistFile, WheelFile, rehydrated_wheel
 from nab_provider.resolver_inputs import build_resolver_inputs
 from nab_provider.store import sdist_artifact_key
 from nab_provider.tags import PlatformSpec

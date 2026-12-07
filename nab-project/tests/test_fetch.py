@@ -31,15 +31,14 @@ from packaging.version import Version
 
 from nab_index.cache import CachePolicy, NullCache, OfflineError, OnDiskCache
 from nab_index.cache._parsed_listing import encode as encode_parsed
-from nab_index.cached_client import CachedAsyncSimpleClient, SdistArchiveHold
-from nab_index.client import SdistFile, WheelFile
 from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.http.httpx2 import Httpx2AsyncTransport
 from nab_index.http.transport import AsyncHttpTransport, HttpResponse
 from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.lazy_wheel import RangeOutcome
-from nab_index.local_index import LocalIndexClient
-from nab_index.multi_index import IndexConfig, MultiIndexClient
+from nab_index.simple.cached import CachedAsyncSimpleClient, SdistArchiveHold
+from nab_index.simple.local import LocalIndexClient
+from nab_index.simple.routing import MultiIndexClient
 from nab_project import _fetch_requests as fetch_requests
 from nab_project.fetch import (
     _WARM_SYNC_MIN_BLOB_BYTES,
@@ -69,6 +68,7 @@ from nab_provider.policy import (
     SourceRequest,
 )
 from nab_provider.provider import ListingFilterCache, Provider
+from nab_provider.records import IndexConfig, SdistFile, WheelFile
 from nab_provider.serialization import SimpleSerialization
 from nab_provider.store import (
     ListingSnapshot,

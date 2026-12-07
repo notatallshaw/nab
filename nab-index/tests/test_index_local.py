@@ -1,4 +1,4 @@
-"""Tests for nab_index.local_index PEP 503 directory scanning."""
+"""Tests for nab_index.simple.local PEP 503 directory scanning."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ from urllib.parse import urljoin
 
 import pytest
 
-from nab_index import local_index
-from nab_index._pep503 import read_page
-from nab_index.local_index import (
+from nab_index.simple import local as local_index
+from nab_index.simple._pep503 import read_page
+from nab_index.simple.local import (
     LocalIndexClient,
     _listing_bases,
     _merged_href,

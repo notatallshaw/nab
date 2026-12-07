@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from nab_index.client import SdistFile, WheelFile, _parse_files
+from nab_index.simple._records import parse_files
 from nab_provider.errors import (
     HttpError,
     IndexAccessError,
     MalformedSimpleResponseError,
 )
+from nab_provider.records import SdistFile, WheelFile
 
 INDEX = "https://example.com/"
 
@@ -28,7 +29,7 @@ def test_malformed_body_raises_index_error(body: object) -> None:
     with pytest.raises(
         MalformedSimpleResponseError, match="malformed Simple-API"
     ) as caught:
-        _parse_files(body, INDEX, "foo")
+        parse_files(body, INDEX, "foo")
 
     assert isinstance(caught.value, HttpError)
 
@@ -38,21 +39,20 @@ def test_newer_repository_major_version_is_refused(version: str) -> None:
     with pytest.raises(
         IndexAccessError, match=f"requires Simple API version {version}"
     ):
-        _parse_files({"meta": {"api-version": version}, "files": []}, INDEX, "foo")
+        parse_files({"meta": {"api-version": version}, "files": []}, INDEX, "foo")
 
 
 @pytest.mark.parametrize("version", ["1", "1.0rc1", 2])
 def test_invalid_repository_versions_are_reported(version: str | int) -> None:
     with pytest.raises(IndexAccessError, match="invalid Simple API version"):
-        _parse_files({"meta": {"api-version": version}, "files": []}, INDEX, "foo")
+        parse_files({"meta": {"api-version": version}, "files": []}, INDEX, "foo")
 
 
 def test_newer_minor_version_warns_and_reads_the_listing(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     assert (
-        _parse_files({"meta": {"api-version": "01.05"}, "files": []}, INDEX, "foo")
-        == []
+        parse_files({"meta": {"api-version": "01.05"}, "files": []}, INDEX, "foo") == []
     )
     assert "Simple API version 01.05" in caplog.text
 
@@ -60,16 +60,16 @@ def test_newer_minor_version_warns_and_reads_the_listing(
 def test_missing_version_in_metadata_keeps_the_files() -> None:
     filename = "foo-1.0-py3-none-any.whl"
     data = {"meta": {}, "files": [{"filename": filename, "url": filename}]}
-    (wheel,) = _parse_files(data, INDEX, "foo")
+    (wheel,) = parse_files(data, INDEX, "foo")
     assert wheel.filename == filename
 
 
 def test_empty_listing() -> None:
-    assert _parse_files({"files": []}, INDEX, "foo") == []
+    assert parse_files({"files": []}, INDEX, "foo") == []
 
 
 def test_valid_entry(file_entry: dict[str, object]) -> None:
-    files = _parse_files({"files": [file_entry]}, INDEX, "foo")
+    files = parse_files({"files": [file_entry]}, INDEX, "foo")
 
     assert len(files) == 1
     expected_type = (
@@ -104,7 +104,7 @@ def test_malformed_entry_is_skipped(
     wheel_entry: dict[str, object], bad_entry: object, bad_first: bool
 ) -> None:
     entries = [bad_entry, wheel_entry] if bad_first else [wheel_entry, bad_entry]
-    files = _parse_files({"files": entries}, INDEX, "foo")
+    files = parse_files({"files": entries}, INDEX, "foo")
 
     assert [file.filename for file in files] == [wheel_entry["filename"]]
 
@@ -123,6 +123,6 @@ def test_malformed_entry_is_skipped(
 )
 def test_unusable_url_is_skipped(file_entry: dict[str, object], bad_url: str) -> None:
     entries = [file_entry | {"url": bad_url}, file_entry]
-    files = _parse_files({"files": entries}, INDEX, "foo")
+    files = parse_files({"files": entries}, INDEX, "foo")
 
     assert [file.url for file in files] == [file_entry["url"]]

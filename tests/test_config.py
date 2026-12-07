@@ -43,7 +43,6 @@ from nab.config.values import (
     SourceConfigError,
     parse_decision_order,
 )
-from nab_index.multi_index import IndexConfig
 from nab_project.conflicts import (
     ConflictKind,
     ConflictMember,
@@ -76,6 +75,7 @@ from nab_provider.provider import (
     VcsPolicy,
     VcsSource,
 )
+from nab_provider.records import IndexConfig
 from nab_provider.serialization import SimpleSerialization
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import (

@@ -22,11 +22,11 @@ from nab_index.cache import CachePolicy, OnDiskCache
 from nab_index.cache._parsed_listing import encode
 from nab_index.cache._records import write_record
 from nab_index.cache._store import CACHE_VERSION_SIMPLE
-from nab_index.cached_client import (
+from nab_index.simple._records import parse_files
+from nab_index.simple.cached import (
     CachedAsyncSimpleClient,
     read_fresh_listing,
 )
-from nab_index.client import _parse_files
 
 _INDEX = "https://pypi.org/simple"
 _INDEX_NORM = "https://pypi.org/simple/"
@@ -50,7 +50,7 @@ _LISTING = {
     ],
 }
 _LISTING_BYTES = json.dumps(_LISTING).encode()
-_PARSED = _parse_files(json.loads(_LISTING_BYTES), _INDEX_NORM, "pkg")
+_PARSED = parse_files(json.loads(_LISTING_BYTES), _INDEX_NORM, "pkg")
 
 
 # A page of only formats nab does not read, so it parses to zero files.
@@ -125,7 +125,7 @@ def _warm_bound(
         page_url=_INDEX_NORM + "pkg/",
     )
     digest = cache.put_simple("pkg", body, policy)
-    files = _parse_files(json.loads(body), _INDEX_NORM, "pkg")
+    files = parse_files(json.loads(body), _INDEX_NORM, "pkg")
     cache.put_simple_parsed("pkg", encode(files, digest, page_url=policy.page_url))
     return files, digest
 

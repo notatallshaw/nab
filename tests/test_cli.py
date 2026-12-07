@@ -61,12 +61,12 @@ from nab.config.ladder import SourceRoots
 from nab.config.model import plan_targets, read_pyproject_config
 from nab.output import Printer, ProgressReporter, Verbosity
 from nab_index.atomic import atomic_write_text
-from nab_index.client import AsyncSimpleClient
 from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.http.httpx2 import Httpx2AsyncTransport
 from nab_index.http.transport import IdleClosableTransport
 from nab_index.http.urllib3 import Urllib3AsyncTransport
-from nab_index.local_index import LocalIndexClient, UnreadableLocalIndexError
+from nab_index.simple.client import AsyncSimpleClient
+from nab_index.simple.local import LocalIndexClient, UnreadableLocalIndexError
 from nab_project.download import DownloadError, DownloadResult
 from nab_project.fetch import DEFAULT_MAX_CONCURRENCY, FetchCoordinator
 from nab_project.lockfile import (

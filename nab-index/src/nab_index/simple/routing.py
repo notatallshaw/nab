@@ -22,8 +22,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "asyncio",
     "nab_index.cache",
-    "nab_index.cached_client",
-    "nab_provider.records",
+    "nab_index.simple.cached",
     "packaging.utils",
     "threading",
 )
@@ -34,10 +33,8 @@ from typing import TYPE_CHECKING, Protocol, overload
 
 from packaging.utils import canonicalize_name as _normalise_name
 
-from nab_provider.records import IndexConfig
-
-from .cache import OfflineError
-from .cached_client import CachedAsyncSimpleClient
+from ..cache import OfflineError
+from .cached import CachedAsyncSimpleClient
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -45,13 +42,13 @@ if TYPE_CHECKING:
     from packaging.utils import NormalizedName
     from typing_extensions import Self
 
-    from .cache.prepared_listing import PreparedListing, PreparedListingCache
-    from .client import SdistFile, WheelFile
-    from .lazy_wheel import RangeMetadataResult
+    from nab_provider.records import SdistFile, WheelFile
+
+    from ..cache.prepared_listing import PreparedListing, PreparedListingCache
+    from ..lazy_wheel import RangeMetadataResult
 
 __all__ = [
     "IndexClient",
-    "IndexConfig",
     "MultiIndexClient",
 ]
 
@@ -60,8 +57,8 @@ class IndexClient(Protocol):
     """Structural protocol satisfied by Simple-API clients.
 
     The concrete implementations are
-    :class:`~nab_index.cached_client.CachedAsyncSimpleClient` and
-    :class:`~nab_index.local_index.LocalIndexClient`; tests can also
+    :class:`~nab_index.simple.cached.CachedAsyncSimpleClient` and
+    :class:`~nab_index.simple.local.LocalIndexClient`; tests can also
     supply a duck-typed stand-in.
     """
 

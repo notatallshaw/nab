@@ -5,7 +5,7 @@ from html import escape
 
 import pytest
 
-from nab_index._pep503 import json_listing
+from nab_index.simple._pep503 import json_listing
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])

@@ -26,7 +26,7 @@ __lazy_modules__ = (
     "hashlib",
     "io",
     "nab_index.http.transport",
-    "nab_index.local_index",
+    "nab_index.simple.local",
     "nab_provider.errors",
     "nab_provider.records",
     "urllib.parse",
@@ -46,7 +46,7 @@ from nab_provider.errors import MalformedSimpleResponseError, WheelHashMismatchE
 from nab_provider.records import RangeMetadataResult, RangeOutcome
 
 from .http.transport import IDENTITY_HEADERS
-from .local_index import UnsupportedWheelError, wheel_metadata_member
+from .simple.local import UnsupportedWheelError, wheel_metadata_member
 
 if TYPE_CHECKING:
     import zipfile

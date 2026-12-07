@@ -20,7 +20,6 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_index.client import SdistFile, WheelFile
 from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.http.transport import AsyncHttpTransport
 from nab_project._resolve.engine import (
@@ -73,7 +72,13 @@ from nab_provider.provider import (
     UnsupportedVcsError,
     VcsConfig,
 )
-from nab_provider.records import IndexConfig, RangeMetadataResult, RangeOutcome
+from nab_provider.records import (
+    IndexConfig,
+    RangeMetadataResult,
+    RangeOutcome,
+    SdistFile,
+    WheelFile,
+)
 from nab_provider.requirements_file import (
     InvalidProjectRequirementError,
     expand_extra_requirements,

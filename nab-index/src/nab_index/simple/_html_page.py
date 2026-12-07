@@ -9,7 +9,7 @@ from html.parser import HTMLParser
 
 from nab_candidates.records import Record
 
-from ._compat import override
+from .._compat import override
 from ._repository_version import check_repository_version
 
 __all__ = [

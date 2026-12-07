@@ -27,8 +27,6 @@ from packaging.version import Version
 
 from nab_index import vcs as vcs_mod
 from nab_index.cache import ARCHIVE_BUCKET, VCS_BUCKET
-from nab_index.client import SdistFile, WheelFile
-from nab_index.multi_index import IndexConfig
 from nab_markersets.markersets import MarkerSet
 from nab_project import resolve as resolve_mod
 from nab_project._resolve import engine as engine_mod
@@ -89,6 +87,7 @@ from nab_provider.provider import (
     VcsPolicy,
     VcsSource,
 )
+from nab_provider.records import IndexConfig, SdistFile, WheelFile
 from nab_provider.requirements_file import expand_extra_requirements
 from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
 from nab_provider.tags import PlatformSpec

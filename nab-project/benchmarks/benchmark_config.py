@@ -10,8 +10,7 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.utils import InvalidName, canonicalize_name
 
-from nab_index.local_index import is_file_url
-from nab_index.multi_index import IndexConfig
+from nab_index.file_urls import is_file_url
 from nab_project.fetch import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexRoute
 from nab_project.inputs import ResolveInputs
 from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
@@ -27,6 +26,7 @@ from nab_provider.provider import (
     join_extra,
     split_extra,
 )
+from nab_provider.records import IndexConfig
 from nab_provider.requirements_file import expand_self_extras
 from nab_provider.serialization import SimpleSerialization
 from nab_provider.vcs_admission import admit_vcs_url
