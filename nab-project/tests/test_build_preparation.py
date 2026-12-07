@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import pytest
 from packaging.requirements import Requirement
@@ -107,6 +108,36 @@ def builder_sidecar(tmp_path: Path) -> str:
         encoding="utf-8",
     )
     return text
+
+
+@pytest.mark.usefixtures("builder_sidecar")
+def test_preparation_skips_a_newer_source_release(
+    tmp_path: Path, build_index_url: str
+) -> None:
+    directory = tmp_path / "index" / "builder"
+    source = directory / "builder-2.zip"
+    with ZipFile(source, "w") as archive:
+        archive.writestr(
+            "builder-2/PKG-INFO", "Metadata-Version: 2.2\nName: builder\nVersion: 2\n"
+        )
+
+    listing = directory / "index.html"
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    link = f'<a href="{source.name}#sha256={digest}">{source.name}</a>'
+    listing.write_text(
+        listing.read_text(encoding="utf-8").replace("</body>", f"{link}</body>"),
+        encoding="utf-8",
+    )
+    inputs = ResolveInputs(
+        allow_zip_sdists=True, indexes=(IndexConfig("fixture", build_index_url),)
+    )
+
+    wheel = BuildRequirements.prepare_requirement_metadata(
+        "builder>=1", inputs, tmp_path, Urllib3AsyncTransport
+    )
+
+    assert wheel is not None
+    assert wheel.filename == "builder-1-py3-none-any.whl"
 
 
 @pytest.mark.parametrize("missing_worker", [False, True])

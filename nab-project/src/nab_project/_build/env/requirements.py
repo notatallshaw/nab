@@ -263,7 +263,9 @@ class BuildRequirements:
         synthetic = synthetic_dir / "pyproject.toml"
         synthetic.write_text(_render_synthetic_pyproject(requires), encoding="utf-8")
 
-        inner_inputs = _inner_resolve_inputs(self._config)
+        inner_inputs = _inner_resolve_inputs(
+            self._config, dist_policy=DistPolicy.WHEEL_OR_SDIST
+        )
         # A lone root has no other root requirements to check the first
         # candidate against. Demand can fetch later versions if it is rejected.
         prefetch = (
@@ -378,7 +380,7 @@ class BuildRequirements:
         )
         lock = requirements._resolve_requirements(
             synthetic,
-            _inner_resolve_inputs(inputs).replace(dist_policy=DistPolicy.WHEEL_ONLY),
+            _inner_resolve_inputs(inputs, dist_policy=DistPolicy.WHEEL_ONLY),
             prefetch=PrefetchSettings(
                 metadata_versions=0, root_metadata_versions=1, lookahead_versions=0
             ),
@@ -742,7 +744,9 @@ class _BuildRequirementInputs(ResolveInputs):
     defer_sdist_python_to_install = True
 
 
-def _inner_resolve_inputs(inputs: ResolveInputs) -> ResolveInputs:
+def _inner_resolve_inputs(
+    inputs: ResolveInputs, *, dist_policy: DistPolicy
+) -> ResolveInputs:
     """Return the settings the build-requires resolve runs under.
 
     Only the fields named here cross into it: build deps come from the
@@ -763,7 +767,7 @@ def _inner_resolve_inputs(inputs: ResolveInputs) -> ResolveInputs:
         },
         uploaded_prior_to=inputs.uploaded_prior_to,
         decision_order=inputs.decision_order,
-        dist_policy=DistPolicy.WHEEL_OR_SDIST,
+        dist_policy=dist_policy,
         metadata_policy=inputs.metadata_policy,
         build_policy=BuildPolicy.NEVER,
     )
