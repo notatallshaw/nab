@@ -8,7 +8,7 @@ from packaging.requirements import Requirement
 from packaging.version import Version
 
 from nab_project.inputs import ResolveInputs
-from nab_project.resolve import resolve_with_coordinator
+from nab_project.resolve import ProjectFetchPort, resolve_with_coordinator
 from nab_provider.policy import LocalSource
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_coordinator, make_wheel
@@ -23,6 +23,8 @@ def test_project_resolves_with_a_port_that_cannot_prepare_builds(
     port = make_coordinator(
         [make_wheel("1", package="demo")], package="demo", auto_metadata=True
     )
+    assert isinstance(port, ProjectFetchPort)
+
     sources = []
     for name in ("local-one", "local-two"):
         source = tmp_path / name

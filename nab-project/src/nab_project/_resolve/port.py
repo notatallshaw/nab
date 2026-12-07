@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from nab_provider.fetch_port import FetchPort
 
@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 __all__ = ["ProjectFetchPort"]
 
 
+@runtime_checkable
 class ProjectFetchPort(FetchPort, Protocol):
     """The fetch handle for resolving requirements and building target locks."""
 
