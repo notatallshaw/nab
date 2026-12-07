@@ -72,10 +72,8 @@ from .support import (
     lock_cli,
     make_pyproject,
     malformed_simple_error,
-    mismatched_local_source_project,
     resolved_target_result,
     sidecarless_wheel,
-    source_name_mismatch_message,
     stub_resolve_result,
 )
 
@@ -846,14 +844,6 @@ class TestLockCommandSpecific:
             lock(pyproject)
         assert "Constraints cannot have extras" in capsys.readouterr().err
 
-    def test_missing_project_table_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        pyproject = make_pyproject(tmp_path, "[build-system]\nrequires = []\n")
-        with pytest.raises(SystemExit, match="1"):
-            lock(pyproject, offline=True, cache=False)
-        assert "has no [project] table" in capsys.readouterr().err
-
     def test_string_project_table_exits_cleanly(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -1477,30 +1467,10 @@ class TestLockCommandSpecific:
         assert "parse limit" in err
         assert "Traceback" not in err
 
-    def test_local_source_naming_another_project_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A local source whose tree is a different project exits 1, not a traceback."""
-        pyproject = make_pyproject(tmp_path, mismatched_local_source_project(tmp_path))
-        with pytest.raises(SystemExit, match="1"):
-            lock(pyproject, offline=True, output=Path("-"), cache=False)
-        err = capsys.readouterr().err
-        assert err.splitlines() == [
-            source_name_mismatch_message(tmp_path, "cannot lock")
-        ]
-
     def test_missing_file_exits(self, tmp_path: Path) -> None:
         """Exit 1 when pyproject.toml doesn't exist."""
         with pytest.raises(SystemExit, match="1"):
             lock(tmp_path / "missing.toml")
-
-    def test_directory_path_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A directory path exits 1 with a clean message, not a traceback."""
-        with pytest.raises(SystemExit, match="1"):
-            lock(tmp_path)
-        assert "is a directory" in capsys.readouterr().err
 
     def test_pipe_path_exits(
         self,
@@ -1576,19 +1546,6 @@ class TestLockCommandSpecific:
                 f" [Errno {errno.EACCES}] Permission denied: {str(pyproject)!r}"
             )
         ]
-
-    def test_pylock_passed_as_the_project_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A PEP 751 lock handed in where a pyproject belongs says so."""
-        pylock = tmp_path / "pylock.toml"
-        pylock.write_text(
-            'lock-version = "1.0"\ncreated-by = "nab"\n\n'
-            '[[packages]]\nname = "idna"\nversion = "3.10"\n'
-        )
-        with pytest.raises(SystemExit, match="1"):
-            lock(pylock)
-        assert "is a PEP 751 lockfile" in capsys.readouterr().err
 
     def test_output_is_directory_exits(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

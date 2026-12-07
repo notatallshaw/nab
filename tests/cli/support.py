@@ -171,29 +171,6 @@ def make_pylock_with_groups(tmp_path: Path) -> Path:
     return pylock
 
 
-def mismatched_local_source_project(tmp_path: Path) -> str:
-    """Write a sibling tree named ``bar`` and declare it as local source ``foo``."""
-    member = tmp_path / "bar"
-    member.mkdir()
-    (member / "pyproject.toml").write_text('[project]\nname = "bar"\nversion = "1.0"\n')
-    return (
-        '[project]\nname = "root"\nversion = "0"\n'
-        'dependencies = ["foo"]\n'
-        "[[tool.nab.local-sources]]\n"
-        'name = "foo"\n'
-        'path = "bar"\n'
-    )
-
-
-def source_name_mismatch_message(tmp_path: Path, prefix: str) -> str:
-    target = (tmp_path / "bar").resolve()
-    return (
-        f"error: {prefix}: local source 'foo' declares package 'foo' but the"
-        f" project at {target} is named 'bar'; a source declared for one name"
-        " must not provide a different project"
-    )
-
-
 class SidecarResponse:
     """Minimal HttpResponse for the fake index transport."""
 

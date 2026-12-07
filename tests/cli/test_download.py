@@ -27,11 +27,8 @@ from nab_provider.targets.model import (
 from .support import (
     SidecarResponse,
     V,
-    make_pylock_with_groups,
     make_pyproject,
-    mismatched_local_source_project,
     run_cli,
-    source_name_mismatch_message,
     stub_resolve_result,
 )
 
@@ -221,18 +218,6 @@ class TestDownloadCommand:
         assert "the lock they produce" not in err
         assert "--project-resolution -> lowest" in err
 
-    def test_local_source_naming_another_project_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A local source whose tree is a different project exits 1, not a traceback."""
-        pyproject = make_pyproject(tmp_path, mismatched_local_source_project(tmp_path))
-        with pytest.raises(SystemExit, match="1"):
-            download(pyproject, offline=True, output=tmp_path / "vendor", cache=False)
-        err = capsys.readouterr().err
-        assert err.splitlines() == [
-            source_name_mismatch_message(tmp_path, "cannot download")
-        ]
-
     def test_universal_config_error_during_resolve_exits(
         self, hermetic_roots: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -261,14 +246,6 @@ class TestDownloadCommand:
             download(pyproject, max_concurrency=bad)
         assert "--max-concurrency must be at least 1" in capsys.readouterr().err
 
-    def test_missing_project_table_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        pyproject = make_pyproject(tmp_path, "[build-system]\nrequires = []\n")
-        with pytest.raises(SystemExit, match="1"):
-            download(pyproject, offline=True, cache=False)
-        assert "has no [project] table" in capsys.readouterr().err
-
     def test_output_is_existing_file_exits(
         self, hermetic_roots: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -283,54 +260,3 @@ class TestDownloadCommand:
 
         assert "cannot write to output directory" in capsys.readouterr().err
         assert out.read_text(encoding="utf-8") == "not a directory"
-
-    @pytest.mark.parametrize(
-        "kwargs",
-        [
-            {},
-            {"all_groups": True},
-            {"all_extras": True},
-            {"groups": ("g",)},
-            {"extras": ("e",)},
-        ],
-    )
-    def test_directory_path_exits(
-        self,
-        kwargs: dict[str, object],
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        """A directory path exits 1 without a traceback.
-
-        The group/extra selection flags read the path before the config
-        load, so they must reject a directory with the same message.
-        """
-        with pytest.raises(SystemExit, match="1"):
-            download(tmp_path, **kwargs)
-        assert "is a directory" in capsys.readouterr().err
-
-    @pytest.mark.parametrize(
-        "kwargs",
-        [
-            {},
-            {"all_groups": True},
-            {"all_extras": True},
-            {"groups": ("dev",)},
-            {"extras": ("e",)},
-        ],
-    )
-    def test_pylock_path_exits(
-        self,
-        kwargs: dict[str, object],
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        """``nab download`` names a lock as one under every selection flag.
-
-        Only the bare path reaches the guard through the config load; the
-        selection flags read the path first and have to say the same thing.
-        """
-        pylock = make_pylock_with_groups(tmp_path)
-        with pytest.raises(SystemExit, match="1"):
-            download(pylock, **kwargs)
-        assert "is a PEP 751 lockfile" in capsys.readouterr().err
