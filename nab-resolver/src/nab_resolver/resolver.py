@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from collections.abc import Hashable
 
     from ._search.partial_solution import Assignment
+    from .types import DecisionPriority
 
 __all__ = [
     "DEFAULT_MAX_ITERATIONS",
@@ -231,10 +232,11 @@ class ResolverProvider(Protocol[PackageType, VersionType]):
         version_range: RangeProtocol[VersionType],
         conflict_counts: Mapping[PackageType, int],
         culprit_counts: Mapping[PackageType, int] | None = None,
-    ) -> Any:
+    ) -> DecisionPriority:
         """Return a sort key for deciding which package to resolve next.
 
-        Lower values resolve first.  ``conflict_counts`` tracks how often a
+        Lower values resolve first. Keys from one provider must be mutually
+        comparable. ``conflict_counts`` tracks how often a
         decision on this package was discarded; ``culprit_counts`` tracks how
         often this package was decided earlier and caused another's decision
         to be discarded.

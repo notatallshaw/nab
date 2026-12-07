@@ -25,7 +25,7 @@ version you tested.
 | `nab_resolver.root`        | `ROOT`, `RootPackage`                                                                                                        |
 | `nab_resolver.priority`    | `compute_tier`                                                                                                               |
 | `nab_resolver.ranges`      | `Range`, `IntegerRangeMembership`                                                                                            |
-| `nab_resolver.types`       | `RootRequirement`, `Term`, `Incompatibility`, `IncompatibilityCause`, `RangeFactory`, `RangeProtocol`                        |
+| `nab_resolver.types`       | `RootRequirement`, `Term`, `Incompatibility`, `IncompatibilityCause`, `RangeFactory`, `RangeProtocol`, `DecisionPriority`    |
 | `nab_resolver.proofs`      | `DependencyCause`, `dependency_terms`, `external_clauses`, `select_dependency_causes`                                        |
 | `nab_resolver.result`      | `IncompleteSelectionError`, `walk_selected`                                                                                  |
 | `nab_resolver.errors`      | `ResolutionError`, `ResolutionTerminatedError`, `ResolutionLimitError`, `ResolutionInvariantError`, `ResolutionStalledError` |

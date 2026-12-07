@@ -44,6 +44,7 @@ SUPPORTED_API = {
     "nab_resolver.result": {"IncompleteSelectionError", "walk_selected"},
     "nab_resolver.root": {"ROOT", "RootPackage"},
     "nab_resolver.types": {
+        "DecisionPriority",
         "Incompatibility",
         "IncompatibilityCause",
         "RangeFactory",
