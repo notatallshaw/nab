@@ -378,6 +378,11 @@ class FakeFetchPort:
         self._calls: dict[str, list[tuple[object, ...]]] = {n: [] for n in REQUESTS}
         self._overrides: dict[str, Callable[..., Any]] = {}
 
+    @property
+    def can_prepare_build_metadata(self) -> bool:
+        """Build metadata is prepared on request through this port's handler."""
+        return False
+
     def calls_to(self, name: str) -> list[tuple[object, ...]]:
         """Return the arguments of each call to request ``name``, oldest first."""
         return list(self._calls[self._checked(name)])

@@ -28,6 +28,7 @@ __lazy_modules__ = (
     "nab_project",
     "nab_project._resolve.cache",
     "nab_project._resolve.engine",
+    "nab_project._resolve.port",
     "nab_project.conflicts",
     "nab_project.inputs",
     "nab_project.lockfile",
@@ -104,6 +105,7 @@ from ._resolve.engine import (
     _resolve_with_micro_narrowing,
     env_signature,
 )
+from ._resolve.port import ProjectFetchPort
 from .conflicts import (
     ConflictFork,
     ConflictKind,
@@ -145,6 +147,7 @@ if TYPE_CHECKING:
 __all__ = [
     "InstallContexts",
     "ProgressSink",
+    "ProjectFetchPort",
     "ResolveBatch",
     "ResolveFork",
     "ResolveResult",
@@ -404,7 +407,7 @@ def plan_project_inputs(
 
 
 def resolve_with_coordinator(  # noqa: PLR0913 - the knobs of a bare resolve
-    coordinator: FetchCoordinator,
+    coordinator: ProjectFetchPort,
     targets: Sequence[ResolveTarget],
     requirements: Sequence[Requirement] = (),
     *,

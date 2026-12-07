@@ -135,6 +135,10 @@ directly. `build_sdist_metadata(...)` returns the built metadata. The provider c
 version and URL and checks it for each target. Use `nab_project.resolve.resolve_for_targets` when
 resolving a project.
 
+Use `nab_project.resolve.resolve_with_coordinator()` when you already have an open fetch handle
+and the requirements to resolve. The handle implements `nab_project.resolve.ProjectFetchPort`,
+which adds index names, prefetch settings, and a build-preparation capability to `FetchPort`.
+
 ### Collect active dependency declarations
 
 ```python
