@@ -58,7 +58,7 @@ from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility, IncompatibilityCause
 from nab_test_support.coordinator import make_coordinator
 
-from .yanked_releases import ReleaseExtras, ReleaseRow, make_release_coordinator
+from ..yanked_releases import ReleaseExtras, ReleaseRow, make_release_coordinator
 
 
 def run_graph(

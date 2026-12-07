@@ -17,7 +17,7 @@ from nab_provider.targets.selectors import (
 )
 from nab_provider.targets.tags import PlatformSpec
 
-from .lock_artifacts import make_wheel_artifact
+from ..lock_artifacts import make_wheel_artifact
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, ValuesView

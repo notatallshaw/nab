@@ -43,7 +43,8 @@ from nab_provider.sources.model import LocalSource
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.testing import pkg_override
 
-from .lock_artifacts import make_sdist_artifact, make_wheel_artifact
+from ..data import DATA_DIR
+from ..lock_artifacts import make_sdist_artifact, make_wheel_artifact
 
 
 @pytest.mark.parametrize(
@@ -163,7 +164,7 @@ def test_worker_prepares_a_sidecar_without_priming_the_parent_listing(
     current = tmp_path / "first"
     inputs = ResolveInputs(indexes=(IndexConfig("fixture", build_index_url),))
     destination = tmp_path / "actual"
-    shadow = Path(__file__).with_name("data") / "shadowed_modules" / "nab_project.py"
+    shadow = DATA_DIR / "shadowed_modules" / "nab_project.py"
     shutil.copyfile(shadow, tmp_path / shadow.name)
     monkeypatch.chdir(tmp_path)
 
@@ -384,7 +385,7 @@ def test_close_cancels_a_running_worker(tmp_path: Path) -> None:
     preparation = BuildInputPreparation(
         (tmp_path / "first", tmp_path / "later"), ResolveInputs(), tmp_path / "cache"
     )
-    script = Path(__file__).with_name("data") / "wait_for_input.py"
+    script = DATA_DIR / "wait_for_input.py"
     with subprocess.Popen(  # noqa: S603 - the current interpreter and checked test file
         [sys.executable, "-I", str(script)], stdin=subprocess.PIPE
     ) as process:

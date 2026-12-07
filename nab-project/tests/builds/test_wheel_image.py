@@ -21,7 +21,7 @@ from nab_index.cache import UNPACKED_WHEEL_BUCKET, OnDiskCache
 from nab_project._build.env import wheel_image
 from nab_project._build.env.wheel_image import install_library_wheel
 
-from .data.backends.wheels import make_installable_wheel
+from ..data.backends.wheels import make_installable_wheel
 
 if TYPE_CHECKING:
     from collections.abc import Callable

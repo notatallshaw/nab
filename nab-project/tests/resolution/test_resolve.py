@@ -100,8 +100,8 @@ from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 from nab_test_support.coordinator import make_coordinator
 
-from .data.backends.wheels import make_installable_wheel
-from .yanked_releases import make_release_coordinator
+from ..data.backends.wheels import make_installable_wheel
+from ..yanked_releases import make_release_coordinator
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator

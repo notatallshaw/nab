@@ -30,7 +30,7 @@ from nab_resolver.resolver import Resolver
 from nab_resolver.root import ROOT
 from nab_test_support.coordinator import make_coordinator
 
-from .packaging_provider import PackagingProvider
+from ..packaging_provider import PackagingProvider
 
 if TYPE_CHECKING:
     from pathlib import Path

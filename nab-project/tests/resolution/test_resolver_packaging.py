@@ -17,7 +17,7 @@ from nab_resolver.resolver import Resolver
 from nab_resolver.types import Term
 from nab_test_support.conflicts import resolve_or_prove_conflict
 
-from .packaging_provider import PackagingProvider
+from ..packaging_provider import PackagingProvider
 
 V = Version
 

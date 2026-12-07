@@ -33,10 +33,12 @@ from nab_provider.targets.model import (
 )
 from nab_provider.targets.tags import PlatformSpec
 
-if TYPE_CHECKING:
-    from .data.backends.cache_backend import CacheBackendSettings
+from ..data import DATA_DIR
 
-_BACKEND = Path(__file__).with_name("data") / "backends" / "cache_backend.py"
+if TYPE_CHECKING:
+    from ..data.backends.cache_backend import CacheBackendSettings
+
+_BACKEND = DATA_DIR / "backends" / "cache_backend.py"
 _GIT = shutil.which("git")
 
 

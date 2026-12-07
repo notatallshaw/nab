@@ -12,7 +12,6 @@ import json
 import sys
 from collections import Counter
 from functools import reduce
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -63,6 +62,8 @@ from nab_provider.targets.selectors import (
     environment_declaration,
 )
 from nab_provider.targets.tags import PlatformSpec
+
+from ..data import DATA_DIR
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -772,9 +773,7 @@ def test_finalized_sets_reach_sorted_validation_only_within_their_build(
     assert all(additional == 0 for _, additional in validations)
 
 
-_LOCK_MARKERS = json.loads(
-    (Path(__file__).parent / "data" / "ci_lock_markers.json").read_text()
-)
+_LOCK_MARKERS = json.loads((DATA_DIR / "ci_lock_markers.json").read_text())
 
 # The seven universal locks span five platforms and five Python minors,
 # with Python 3.10 split at 3.10.2. The docs lock has a single environment.

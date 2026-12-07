@@ -104,7 +104,7 @@ from nab_resolver.errors import ResolutionError, ResolutionLimitError
 from nab_resolver.resolver import Resolver
 from nab_test_support.coordinator import make_coordinator
 
-from .vcs_fixtures import cached_git_checkout
+from ..vcs_fixtures import cached_git_checkout
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping

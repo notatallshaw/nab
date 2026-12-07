@@ -22,7 +22,7 @@ from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError
 from nab_resolver.types import RootRequirement
 
-from .yanked_releases import make_release_coordinator
+from ..yanked_releases import make_release_coordinator
 
 
 @pytest.mark.parametrize("dependency", ["leaf", "leaf[x]"])

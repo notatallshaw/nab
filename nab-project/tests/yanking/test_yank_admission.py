@@ -30,7 +30,7 @@ from nab_resolver.errors import (
 )
 from nab_resolver.resolver import ResolverStats
 
-from .yanked_releases import ReleaseExtras, ReleaseRow, make_release_coordinator
+from ..yanked_releases import ReleaseExtras, ReleaseRow, make_release_coordinator
 
 
 def preference(

@@ -39,7 +39,7 @@ from nab_provider.testing import (
 from nab_provider.yanked.files import append_yanked_file
 from nab_resolver.errors import ResolutionTerminatedError
 
-from .yanked_releases import make_release_coordinator
+from ..yanked_releases import make_release_coordinator
 
 
 def wheel_package(

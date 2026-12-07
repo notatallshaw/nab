@@ -23,8 +23,8 @@ from nab_provider.policy import MetadataPolicy
 from nab_provider.targets.environment import marker_environment
 from nab_test_support import get_int_max_str_digits
 
-from .lock_artifacts import make_sdist_artifact, make_wheel_artifact
-from .simple_index import read_listing
+from ..lock_artifacts import make_sdist_artifact, make_wheel_artifact
+from ..simple_index import read_listing
 
 if sys.version_info >= (3, 11):
     import tomllib

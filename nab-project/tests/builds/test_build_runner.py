@@ -108,11 +108,12 @@ from nab_resolver.errors import ResolutionError, ResolutionLimitError
 from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator
 
-from .data.backends.wheels import make_installable_wheel, wheel_record_hash
+from ..data import DATA_DIR
+from ..data.backends.wheels import make_installable_wheel, wheel_record_hash
 
 if TYPE_CHECKING:
-    from .data.backends.project_backend import BackendSettings
-    from .data.backends.sdist_backend import SdistSettings
+    from ..data.backends.project_backend import BackendSettings
+    from ..data.backends.sdist_backend import SdistSettings
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
@@ -137,7 +138,7 @@ def _unpack_fixture_sdist(data: bytes, target_dir: Path) -> Path:
     return entries[0] if len(entries) == 1 and entries[0].is_dir() else target_dir
 
 
-_BACKENDS = Path(__file__).with_name("data") / "backends"
+_BACKENDS = DATA_DIR / "backends"
 
 
 def _make_pep643_sdist(path: Path, name: str, version: str) -> None:
@@ -1791,7 +1792,7 @@ class TestDeclaredInstallerFloor:
     _LAST_RELEASE_WITH_PATH_WORK = "1.0.1"
 
     def test_floor_excludes_releases_with_disabled_compile_path_work(self) -> None:
-        pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+        pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
         declared = tomli.loads(pyproject.read_text(encoding="utf-8"))["project"][
             "dependencies"
         ]
@@ -4631,7 +4632,7 @@ class TestVenvSchemeProbeIsolation:
     def test_sysconfig_module_on_the_inherited_import_path_is_ignored(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        shadowed = Path(__file__).with_name("data") / "shadowed_modules"
+        shadowed = DATA_DIR / "shadowed_modules"
         monkeypatch.setenv("PYTHONPATH", str(shadowed))
 
         paths = venv_scheme_paths(Path(sys.executable))

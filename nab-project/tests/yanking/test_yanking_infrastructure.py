@@ -29,7 +29,7 @@ from nab_provider.yanked.catalogue import (
 from nab_provider.yanked.files import mark_yanked
 from nab_resolver.errors import ResolutionInvariantError
 
-from .yanked_releases import ReleaseRow, make_release_coordinator
+from ..yanked_releases import ReleaseRow, make_release_coordinator
 
 if TYPE_CHECKING:
     from nab_provider.testing import FakeFetchPort

@@ -30,7 +30,7 @@ from nab_provider.targets.model import ResolveTarget
 from nab_provider.testing import FakeFetchPort
 from nab_test_support.coordinator import make_coordinator
 
-from .vcs_fixtures import cached_git_checkout
+from ..vcs_fixtures import cached_git_checkout
 
 _GIT_REPO = "https://example.com/foo.git"
 _RUN = subprocess.run
