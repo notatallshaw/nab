@@ -12,7 +12,7 @@ import pytest
 from tasks import select_tests
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-WORKSPACES = select_tests.workspace_inputs(REPO_ROOT)
+WORKSPACES = select_tests.workspace_inputs(REPO_ROOT / "noxfile.py")
 GIT = shutil.which("git")
 assert GIT is not None
 
@@ -249,9 +249,11 @@ def test_main_and_failed_comparisons_run_everything(
 
 
 def test_missing_workspace_definition_fails(tmp_path: Path) -> None:
-    (tmp_path / "noxfile.py").write_text("", encoding="utf-8")
+    noxfile = tmp_path / "noxfile.py"
+    noxfile.write_text("", encoding="utf-8")
+
     with pytest.raises(ValueError, match="defines no WORKSPACES"):
-        select_tests.workspace_inputs(tmp_path)
+        select_tests.workspace_inputs(noxfile)
 
 
 def test_pr_comparison_writes_selected_arguments(repository: Path) -> None:
@@ -338,6 +340,8 @@ def test_auxiliary_jobs_and_allowed_skips(
     ],
 )
 def test_invalid_workspace_table_fails(tmp_path: Path, value: str) -> None:
-    (tmp_path / "noxfile.py").write_text(f"WORKSPACES = {value}\n", encoding="utf-8")
+    noxfile = tmp_path / "noxfile.py"
+    noxfile.write_text(f"WORKSPACES = {value}\n", encoding="utf-8")
+
     with pytest.raises(ValueError, match="WORKSPACES|workspace"):
-        select_tests.workspace_inputs(tmp_path)
+        select_tests.workspace_inputs(noxfile)
