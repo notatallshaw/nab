@@ -213,16 +213,18 @@ def test_a_windows_relative_path_reads_as_a_manifest_path() -> None:
     """
     root = r"C:\repo"
 
-    inside = ntpath.relpath(ntpath.join(root, "tests", "test_cli.py"), root)
+    inside = ntpath.relpath(
+        ntpath.join(root, "tests", "cli", "test_transport.py"), root
+    )
     outside = ntpath.relpath(ntpath.join(root, "..", "docs", "index.md"), root)
 
-    assert inside == r"tests\test_cli.py"
+    assert inside == r"tests\cli\test_transport.py"
     assert outside == r"..\docs\index.md"
 
     shipped = _as_posix(inside, PureWindowsPath)
     reaching = _as_posix(outside, PureWindowsPath)
 
-    assert shipped == "tests/test_cli.py"
+    assert shipped == "tests/cli/test_transport.py"
     assert reaching == "../docs/index.md"
 
     assert _is_shipped(shipped)
