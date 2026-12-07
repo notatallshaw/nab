@@ -94,7 +94,7 @@ TYPED_TREES = [
     "src",
 ]
 
-# Check the generated CLI bijection and the Python scripts tests run separately.
+# Check the CLI bijection, CI scripts, and standalone test programs.
 TYPED_TEST_FILES = [
     "tests/_dispatch_fixture.py",
     "tests/cli_bijection.py",
@@ -103,6 +103,8 @@ TYPED_TEST_FILES = [
     "tests/entry_import_failure.py",
     "tests/lazy_import_checks.py",
     "tests/native_install_checks.py",
+    "tasks/ci/check_test_results.py",
+    "tasks/ci/select_tests.py",
     "tasks/engine_markersets_fixtures/deferred.py",
     "tasks/engine_markersets_fixtures/eager.py",
     "nab-candidates/tests/test_solver_only.py",

@@ -66,6 +66,7 @@ exclude = [
     "tests/test_build_dists.py",
     "tests/test_check_boundaries.py",
     "tests/test_check_engine_markersets.py",
+    "tests/test_check_test_results.py",
     "tests/test_cli_bijection.py",
     "tests/test_classifiers.py",
     "tests/test_cli_docs.py",
@@ -603,7 +604,7 @@ reportUnnecessaryIsInstance = "none"
 executionEnvironments = [
     { root = "nab-resolver/tests", reportMissingParameterType = "none", reportMissingTypeArgument = "none", reportUnknownLambdaType = "none" },
 ]
-# Include the generated CLI bijection and the Python scripts tests run separately.
+# Include the CLI bijection, CI scripts, and standalone test programs.
 include = [
     "nab-resolver/src",
     "nab-resolver/tests",
@@ -620,6 +621,8 @@ include = [
     "tests/entry_import_failure.py",
     "tests/lazy_import_checks.py",
     "tests/native_install_checks.py",
+    "tasks/ci/check_test_results.py",
+    "tasks/ci/select_tests.py",
     "tasks/engine_markersets_fixtures/deferred.py",
     "tasks/engine_markersets_fixtures/eager.py",
     "nab-candidates/tests/test_solver_only.py",

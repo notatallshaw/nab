@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKSPACE_FIELDS = 3
 PYTHON_VERSIONS = ("3.10", "3.11", "3.12", "3.13", "3.14", "3.15")
 
@@ -72,12 +72,8 @@ def _benchmark_matrix(paths: list[str] | None) -> list[dict[str, str | bool]]:
         or path.startswith((".github/", "tasks/"))
         for path in paths
     ):
-        runners.extend(
-            (
-                {"os": "ubuntu", "python": PYTHON_VERSIONS[0]},
-                {"os": "windows", "python": newest},
-            )
-        )
+        runners.append({"os": "ubuntu", "python": PYTHON_VERSIONS[0]})
+        runners.append({"os": "windows", "python": newest})
     return runners
 
 
