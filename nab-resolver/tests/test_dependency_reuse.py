@@ -13,15 +13,15 @@ from nab_resolver.types import IncompatibilityCause, RangeProtocol, SelfDependen
 from .solver_fixtures import DecisionLogObserver, DictProvider, LogEntry
 
 
-class CountedDependencies(UserDict[str, Range]):
+class CountedDependencies(UserDict[str, RangeProtocol[int]]):
     """Count reads of requirement ranges without counting the final edge walk."""
 
-    def __init__(self, dependencies: Mapping[str, Range]) -> None:
+    def __init__(self, dependencies: Mapping[str, RangeProtocol[int]]) -> None:
         super().__init__(dependencies)
         self.reads = 0
 
     @override
-    def items(self) -> ItemsView[str, Range]:
+    def items(self) -> ItemsView[str, RangeProtocol[int]]:
         self.reads += 1
         return super().items()
 
@@ -34,7 +34,9 @@ class CountingProvider(DictProvider):
         self.returned_mappings: list[CountedDependencies] = []
 
     @override
-    def get_dependencies(self, package: str, version: int) -> Mapping[str, Range]:
+    def get_dependencies(
+        self, package: str, version: int
+    ) -> Mapping[str, RangeProtocol[int]]:
         dependencies = super().get_dependencies(package, version)
         if (package, version) != ("d", 4):
             return dependencies
