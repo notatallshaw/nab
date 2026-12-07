@@ -27,7 +27,6 @@ from nab_index.simple._records import parse_files
 from nab_index.simple.cached import CachedAsyncSimpleClient
 from nab_index.simple.client import AsyncSimpleClient
 from nab_provider.errors import MetadataHashMismatchError
-from nab_provider.value import replace
 
 from .settings import PROPERTY_SETTINGS
 
@@ -99,7 +98,7 @@ class DictCache:
 
     def put_simple(self, package: str, body: bytes, policy: CachePolicy) -> str:
         digest = hashlib.sha256(body).hexdigest()
-        self.simple[package] = (body, replace(policy, body_digest=digest))
+        self.simple[package] = (body, policy.with_body_digest(digest))
         return digest
 
     def refresh_simple_policy(self, package: str, policy: CachePolicy) -> None:

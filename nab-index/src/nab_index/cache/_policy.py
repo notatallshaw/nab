@@ -6,18 +6,19 @@ __lazy_modules__ = ("json", "nab_index._json_decode", "nab_provider.digest", "ti
 
 import json
 import time
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, final
 
-from nab_candidates.records import HashableRecord
 from nab_provider.digest import is_hex_digest
 
+from .._compat import override
 from .._json_decode import decode_json
 
 if TYPE_CHECKING:
     from nab_provider.index.json_values import JsonValue
 
 
-class CachePolicy(HashableRecord):
+@final
+class CachePolicy:
     """RFC 9111-style freshness policy for one Simple API entry.
 
     ``fetched_at`` is the start of the freshness window: when nab received the
@@ -36,13 +37,7 @@ class CachePolicy(HashableRecord):
     characters is dropped.
     """
 
-    __slots__ = __match_args__ = (
-        "fetched_at",
-        "max_age",
-        "etag",
-        "page_url",
-        "body_digest",
-    )
+    __slots__ = ("body_digest", "etag", "fetched_at", "max_age", "page_url")
 
     fetched_at: Final[int]
     max_age: Final[int]
@@ -64,6 +59,29 @@ class CachePolicy(HashableRecord):
         self.etag = etag
         self.page_url = page_url
         self.body_digest = body_digest
+
+    def _key(self) -> tuple[int, int, str | None, str | None, str | None]:
+        """Return the freshness fields used in comparisons and hashes."""
+        return self.fetched_at, self.max_age, self.etag, self.page_url, self.body_digest
+
+    @override
+    def __eq__(self, other: object) -> bool:
+        """Compare policies by their freshness inputs and representation."""
+        if type(other) is not CachePolicy:
+            return NotImplemented
+
+        return self._key() == other._key()
+
+    @override
+    def __hash__(self) -> int:
+        """Hash the same fields used in comparisons."""
+        return hash(self._key())
+
+    def with_body_digest(self, digest: str | None) -> CachePolicy:
+        """Bind this freshness policy to the stored response body."""
+        return CachePolicy(
+            self.fetched_at, self.max_age, self.etag, self.page_url, digest
+        )
 
     def is_fresh(self, now: int | None = None) -> bool:
         """Return True if the entry is still within its freshness window."""

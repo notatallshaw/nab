@@ -23,7 +23,7 @@ component.
 | `nab-markersets` | Parsing and combining PEP 508 markers, with reusable conversions                                      | None                                                       |
 | `nab-candidates` | Release and file searches, dependency tracking and yanked-file admission                              | resolver                                                   |
 | `nab-provider`   | Target and tag compatibility, active requirements, metadata preparation and file selection            | candidates, markersets, resolver                           |
-| `nab-index`      | Simple API, HTTP cache, wheel range reads, archives, repository clones and local indexes              | candidates, provider                                       |
+| `nab-index`      | Simple API, HTTP cache, wheel range reads, archives, repository clones and local indexes              | provider                                                   |
 | `nab-project`    | Fetch coordination, project inputs, PEP 517 builds, resolve orchestration, lock writing and downloads | candidates, markersets, provider, index, resolver          |
 | `nab`            | Configuration, CLI commands and output                                                                | candidates, markersets, provider, index, project, resolver |
 

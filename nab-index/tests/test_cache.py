@@ -37,7 +37,6 @@ from nab_index.cache._store import (
 from nab_index.vcs import prepare_clone
 from nab_provider.index.config import SimpleSerialization
 from nab_provider.sources.vcs_request import VcsRequest
-from nab_provider.value import replace
 
 # Derived so a bucket-version bump does not need every path updated.
 SIMPLE_BUCKET = f"simple-{CACHE_VERSION_SIMPLE}"
@@ -249,9 +248,11 @@ class TestOnDiskCache:
         got_body, got_policy = result
         assert got_body == body
         # put_simple stamps the body digest into the stored policy.
-        assert got_policy == replace(
-            policy, body_digest=hashlib.sha256(body).hexdigest()
+        expected = CachePolicy(
+            1000, 600, "abc", body_digest=hashlib.sha256(body).hexdigest()
         )
+        assert got_policy in {expected}
+        assert got_policy != body
 
     def test_simple_layout_uses_pypi_dirname(self, tmp_path: Path) -> None:
         cache = self._make(tmp_path)
@@ -327,7 +328,9 @@ class TestOnDiskCache:
         assert result is not None
         body, got = result
         assert body == b"BODY"
-        assert got == replace(new, body_digest=hashlib.sha256(b"BODY").hexdigest())
+        assert got == CachePolicy(
+            2000, 600, "new", body_digest=hashlib.sha256(b"BODY").hexdigest()
+        )
 
     def test_metadata_round_trip(self, tmp_path: Path) -> None:
         cache = self._make(tmp_path)
@@ -607,7 +610,7 @@ class TestUnwritableRoot:
             CachePolicy(fetched_at=int(time.time()), max_age=600, etag="E2"),
         )
 
-        stored = replace(old_policy, body_digest=old_digest)
+        stored = CachePolicy(0, 600, "E1", body_digest=old_digest)
         assert cache.get_simple("foo") == (b"OLD-LISTING", stored)
 
     def test_dropped_policy_write_hands_back_no_digest(

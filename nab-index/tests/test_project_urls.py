@@ -21,7 +21,6 @@ from nab_provider.errors import HttpError, IndexAccessError
 from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.provider import Provider
 from nab_provider.testing import make_coordinator, make_wheel
-from nab_provider.value import replace
 
 _INDEX = "https://primary.example/simple/"
 _PROJECT_URL = f"{_INDEX}foo-bar/"
@@ -491,7 +490,8 @@ def test_304_from_normalized_url_replaces_old_parsed_file_urls(tmp_path: Path) -
     old_parsed = decode_listing(old_blob, policy)
     assert old_parsed is not None
     assert old_parsed.files == old_files
-    cache.refresh_simple_policy(package, replace(policy, fetched_at=0, max_age=0))
+    stale = CachePolicy(0, 0, policy.etag, policy.page_url, policy.body_digest)
+    cache.refresh_simple_policy(package, stale)
 
     transport = _RoutedTransport({_PROJECT_URL: (200, body)})
     files = asyncio.run(fetch(transport))
