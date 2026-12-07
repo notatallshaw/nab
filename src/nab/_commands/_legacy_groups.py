@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from nab_provider.pep508 import parse_requirement
-from nab_provider.requirements_file import iter_group_requirements
+from nab_provider.requirements.expand import iter_group_requirements
+from nab_provider.requirements.pep508 import parse_requirement
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 if TYPE_CHECKING:

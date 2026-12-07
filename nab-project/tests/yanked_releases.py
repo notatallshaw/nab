@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from packaging.utils import canonicalize_name
 
-from nab_provider.pep508 import parse_requirement
+from nab_provider.requirements.pep508 import parse_requirement
 from nab_provider.testing import make_metadata, make_wheel
 from nab_provider.yanked.files import mark_yanked
 from nab_test_support.coordinator import make_coordinator

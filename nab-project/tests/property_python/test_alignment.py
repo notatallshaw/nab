@@ -29,7 +29,7 @@ from nab_project.resolve import (
     TargetResult,
     build_lock_input,
 )
-from nab_provider.resolver_inputs import build_resolver_inputs
+from nab_provider.requirements.inputs import build_resolver_inputs
 from nab_provider.sources.vcs_admission import VcsConfig
 from nab_provider.targets.markers import dependency_marker_holds
 from nab_provider.targets.model import ResolveTarget

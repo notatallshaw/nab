@@ -12,8 +12,8 @@ so a distribution cannot join the release without also joining this check.
     decode errors. Other modules may use ``tomli.TOMLDecodeError``.
 
 ``requirements``
-    Parse PEP 508 requirements through ``nab_provider.pep508.parse_requirement``
-    so callers receive the same error for an invalid requirement.
+    Use ``nab_provider.requirements.pep508.parse_requirement`` to get consistent
+    errors when a PEP 508 requirement cannot be parsed.
 
 ``declared``
     A package may import a sibling only when it depends on it. The allowed
@@ -253,7 +253,10 @@ def _direct_requirement_calls(
     package: Package, path: Path, tree: ast.Module
 ) -> list[int]:
     """Find constructor calls, including calls through an imported alias."""
-    if package.module == "nab_provider" and path == package.source / "pep508.py":
+    if (
+        package.module == "nab_provider"
+        and path == package.source / "requirements" / "pep508.py"
+    ):
         return []
 
     aliases = {
@@ -286,7 +289,7 @@ def violations(package: Package, modules: dict[str, Package]) -> list[str]:
         )
         found.extend(
             f"{location}:{line}: parse requirements through "
-            "nab_provider.pep508.parse_requirement"
+            "nab_provider.requirements.pep508.parse_requirement"
             for line in _direct_requirement_calls(package, path, tree)
         )
 

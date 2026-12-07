@@ -33,7 +33,7 @@ from nab_markersets.marker_syntax import requires_named_extra
 from nab_markersets.python_versions import validate_python_version
 
 from ..conflict_kind import EMPTY_MEMBERSHIP_SETS, MARKER_VARIABLE_FOR_KIND
-from ..pep508 import MARKER_COMPARISON
+from ..requirements.pep508 import MARKER_COMPARISON
 from .boundaries import (
     LOCAL_BUILD,
     PUBLIC_BUILD,

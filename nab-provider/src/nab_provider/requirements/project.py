@@ -4,7 +4,7 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab_provider.metadata",
-    "nab_provider.pep508",
+    "nab_provider.requirements.pep508",
     "packaging.specifiers",
     "packaging.utils",
 )
@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from packaging.specifiers import SpecifierSet
 from packaging.utils import InvalidName, canonicalize_name
 
-from .metadata import validate_specifier_versions
+from ..metadata import validate_specifier_versions
 from .pep508 import parse_requirement
 
 if TYPE_CHECKING:

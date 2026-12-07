@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from nab_project.project_input.pyproject import (
+    InvalidProjectTableError,
     MissingProjectTableError,
     build_system_requires,
     dependency_groups,
@@ -15,10 +16,7 @@ from nab_project.project_input.pyproject import (
     project_optional_dependencies,
 )
 from nab_project.toml_io import load_path
-from nab_provider.requirements_file import (
-    InvalidProjectRequirementError,
-    InvalidProjectTableError,
-)
+from nab_provider.requirements.project import InvalidProjectRequirementError
 from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(

@@ -10,7 +10,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "contextlib",
     "logging",
-    "nab_provider.pep508",
+    "nab_provider.requirements.pep508",
     "packaging.requirements",
     "packaging.specifiers",
     "packaging.version",
@@ -28,7 +28,7 @@ from packaging.version import InvalidVersion, Version
 
 from nab_candidates.records import Record
 
-from .pep508 import parse_requirement
+from .requirements.pep508 import parse_requirement
 from .value import FACTORY, FactoryDefault, factory_value
 
 if TYPE_CHECKING:

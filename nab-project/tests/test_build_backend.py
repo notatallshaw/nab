@@ -26,7 +26,7 @@ from nab_project.build_backend import (
     extract_static_metadata,
 )
 from nab_provider.metadata import parse_metadata
-from nab_provider.requirements_file import InvalidProjectRequirementError
+from nab_provider.requirements.project import InvalidProjectRequirementError
 from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(

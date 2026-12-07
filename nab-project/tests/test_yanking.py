@@ -10,7 +10,7 @@ from unittest.mock import ANY, patch
 
 if TYPE_CHECKING:
     from nab_project.resolve import TargetResult
-    from nab_provider.resolver_inputs import MarkerHolds
+    from nab_provider.requirements.inputs import MarkerHolds
 
 import sys
 
@@ -30,7 +30,7 @@ from nab_provider.index.files import SdistFile
 from nab_provider.overrides import PackageOverride
 from nab_provider.policy import BuildPolicy, DistPolicy, ExtrasMode, MetadataPolicy
 from nab_provider.provider import Provider, ResolutionStrategy
-from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
+from nab_provider.requirements.inputs import ProxyConstraints, build_resolver_inputs
 from nab_provider.sources.vcs_admission import VcsConfig
 from nab_provider.targets.markers import dependency_marker_holds
 from nab_provider.targets.matrix import (

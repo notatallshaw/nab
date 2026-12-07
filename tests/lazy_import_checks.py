@@ -90,11 +90,14 @@ def _remote_build() -> None:
 def _project_dependencies() -> None:
     from nab_project.project_input import pyproject as pyproject_files
 
-    with _first_use("nab_provider.requirements_file"):
+    with _first_use("nab_provider.requirements.project"):
         requirements = pyproject_files.project_dependencies(
             {"project": {"dependencies": ["foo==1"]}}
         )
         assert requirements[0].name == "foo"
+
+    if sys.version_info >= (3, 15):
+        assert "nab_provider.requirements.expand" not in sys.modules
 
 
 def _cli_lock() -> None:

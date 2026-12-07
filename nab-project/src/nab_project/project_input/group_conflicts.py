@@ -70,7 +70,7 @@ def _group_package_ranges(
     """Fold one group's direct requirements into per-package ranges.
 
     Filter markers, canonicalise names, and intersect ranges as in
-    :func:`nab_provider.resolver_inputs.build_resolver_inputs`. Skip URL
+    :func:`nab_provider.requirements.inputs.build_resolver_inputs`. Skip URL
     requirements and retain requirement strings for conflict messages.
     """
     ranges: dict[str, VersionRange] = {}

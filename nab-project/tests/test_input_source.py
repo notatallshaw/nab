@@ -12,7 +12,7 @@ from nab_project.project_input.document import InputFormat, read_input_document
 from nab_project.project_input.errors import ScriptMetadataError
 from nab_project.project_input.plan import plan_project_inputs
 from nab_project.project_input.script import read_script_metadata
-from nab_provider.project_requirements import InvalidProjectRequirementError
+from nab_provider.requirements.project import InvalidProjectRequirementError
 
 
 def _script(tmp_path: Path, block: str, body: str = "") -> Path:

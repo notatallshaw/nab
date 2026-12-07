@@ -81,8 +81,8 @@ from nab_provider.provider import (
     ResolutionStrategy,
     UnsupportedSdistError,
 )
-from nab_provider.requirements_file import expand_extra_requirements
-from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
+from nab_provider.requirements.expand import expand_extra_requirements
+from nab_provider.requirements.inputs import ProxyConstraints, build_resolver_inputs
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import UnsupportedVcsError, VcsConfig, VcsPolicy
 from nab_provider.sources.vcs_request import VcsRequest
@@ -898,7 +898,9 @@ class TestDroppedMembershipMarkerWarnedOnce:
     def test_warned_once_across_targets_forks_and_base_pass(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        with caplog.at_level(logging.WARNING, logger="nab_provider.resolver_inputs"):
+        with caplog.at_level(
+            logging.WARNING, logger="nab_provider.requirements.inputs"
+        ):
             result = resolve_with_coordinator(
                 self._coordinator(),
                 self._two_targets(),
@@ -914,7 +916,9 @@ class TestDroppedMembershipMarkerWarnedOnce:
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         reqs = _reqs("base", 'gated ; extra == "test"', 'other ; "dev" in extras')
-        with caplog.at_level(logging.WARNING, logger="nab_provider.resolver_inputs"):
+        with caplog.at_level(
+            logging.WARNING, logger="nab_provider.requirements.inputs"
+        ):
             result = resolve_with_coordinator(
                 self._coordinator(),
                 self._two_targets(),
@@ -940,7 +944,9 @@ class TestDroppedMembershipMarkerWarnedOnce:
             ResolveFork((("extra", "cpu"),), plain),
             ResolveFork((("extra", "gpu"),), plain),
         ]
-        with caplog.at_level(logging.WARNING, logger="nab_provider.resolver_inputs"):
+        with caplog.at_level(
+            logging.WARNING, logger="nab_provider.requirements.inputs"
+        ):
             result = resolve_with_coordinator(
                 self._coordinator(),
                 self._two_targets(),

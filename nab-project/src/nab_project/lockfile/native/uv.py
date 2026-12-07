@@ -19,7 +19,7 @@ from nab_markersets.markersets import (
     intersect_markers,
     union_markers,
 )
-from nab_provider.requirements_file import (
+from nab_provider.requirements.expand import (
     expand_extra_requirements,
     iter_group_requirements,
 )

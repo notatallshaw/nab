@@ -19,7 +19,7 @@ __lazy_modules__ = (
     "nab_provider.index.files",
     "nab_provider.index.store",
     "nab_provider.overrides",
-    "nab_provider.pep508",
+    "nab_provider.requirements.pep508",
     "packaging.utils",
 )
 
@@ -35,7 +35,7 @@ from .index.config import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexConfig
 from .index.files import SdistFile, WheelFile
 from .index.store import InMemoryIndex, sdist_artifact_key
 from .overrides import PackageOverride
-from .pep508 import parse_requirement
+from .requirements.pep508 import parse_requirement
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence

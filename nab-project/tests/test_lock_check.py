@@ -48,8 +48,8 @@ from nab_project.resolve import (
 from nab_provider.index.config import IndexConfig
 from nab_provider.metadata import parse_metadata
 from nab_provider.overrides import PackageOverride
-from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import DecisionOrder
+from nab_provider.requirements.pep508 import parse_requirement
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.targets.matrix import (
     Matrix,

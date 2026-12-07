@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "nab_provider.requirements_file",
+    "nab_provider.requirements.expand",
+    "nab_provider.requirements.project",
     "packaging.utils",
 )
 
@@ -11,10 +12,9 @@ from typing import TYPE_CHECKING
 
 from packaging.utils import canonicalize_name
 
-from nab_provider.requirements_file import (
+from nab_provider.requirements.expand import expand_project_requirements
+from nab_provider.requirements.project import (
     InvalidProjectRequirementError,
-    InvalidProjectTableError,
-    expand_project_requirements,
     parse_requirements,
     require_string_list,
 )
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from packaging.requirements import Requirement
 
 __all__ = [
+    "InvalidProjectTableError",
     "MissingProjectTableError",
     "build_system_requires",
     "dependency_groups",
@@ -36,6 +37,10 @@ __all__ = [
     "project_name",
     "project_optional_dependencies",
 ]
+
+
+class InvalidProjectTableError(TypeError):
+    """A pyproject.toml field declared as a table contains another type."""
 
 
 class MissingProjectTableError(KeyError):

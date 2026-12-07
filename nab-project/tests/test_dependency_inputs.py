@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from nab_project.project_input.dependencies import dependency_input_requirements
-from nab_provider.requirements_file import InvalidProjectRequirementError
+from nab_provider.requirements.project import InvalidProjectRequirementError
 
 
 def test_monorepo_groups_expand_local_extras_without_pulling_published_projects(

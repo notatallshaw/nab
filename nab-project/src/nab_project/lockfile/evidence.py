@@ -21,7 +21,6 @@ from nab_index.file_urls import is_local_file_authority, parse_file_url
 from nab_index.urls import strip_userinfo
 from nab_provider.index.config import IndexConfig, SimpleSerialization
 from nab_provider.overrides import IndexOverride, PackageOverride
-from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import (
     BuildPolicy,
     DecisionOrder,
@@ -29,12 +28,12 @@ from nab_provider.policy import (
     MetadataPolicy,
     ResolutionStrategy,
 )
-from nab_provider.requirements_file import (
-    InvalidProjectTableError,
+from nab_provider.requirements.expand import (
     expand_extra_requirements,
     iter_group_requirements,
-    require_string_list,
 )
+from nab_provider.requirements.pep508 import parse_requirement
+from nab_provider.requirements.project import require_string_list
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
 from nab_provider.targets.tags import PlatformSpec
@@ -43,6 +42,7 @@ from .. import toml_io
 from ..conflicts import ConflictKind, ConflictMember, ConflictPolicy, ConflictSet
 from ..project_input.document import InputFormat, read_input_document
 from ..project_input.pyproject import (
+    InvalidProjectTableError,
     build_system_requires,
     dependency_groups,
     expand_group_extras,

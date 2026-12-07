@@ -11,7 +11,7 @@ from nab_candidates.release_search import PythonFileResolution
 from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
 from nab_provider.policy import ExtrasMode
 from nab_provider.provider import Provider
-from nab_provider.resolver_inputs import ProxyConstraints
+from nab_provider.requirements.inputs import ProxyConstraints
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.testing import (
     FakeFetchPort,

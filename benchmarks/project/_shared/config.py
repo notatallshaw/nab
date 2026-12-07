@@ -29,7 +29,7 @@ from nab_provider.provider import (
     join_extra,
     split_extra,
 )
-from nab_provider.requirements_file import expand_self_extras
+from nab_provider.requirements.expand import expand_self_extras
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy, admit_vcs_url
 from nab_provider.targets.markers import dependency_marker_holds, marker_uses_extra
 from nab_provider.yanked.search import YankSearchProvider

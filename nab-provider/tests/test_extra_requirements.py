@@ -7,10 +7,10 @@ from packaging.requirements import Requirement
 from packaging.utils import InvalidName
 
 from nab_provider._provider.metadata_resolver import extend_with_extras
-from nab_provider.project_requirements import add_extra_marker
-from nab_provider.requirements_file import (
+from nab_provider.requirements.expand import expand_extra_requirements
+from nab_provider.requirements.project import (
     InvalidProjectRequirementError,
-    expand_extra_requirements,
+    add_extra_marker,
     parse_project_requirement,
 )
 from nab_provider.targets.environment import (
@@ -238,7 +238,7 @@ class TestExpandExtraRequirements:
             return req
 
         monkeypatch.setattr(
-            "nab_provider.project_requirements.parse_requirement", reversed_extras
+            "nab_provider.requirements.project.parse_requirement", reversed_extras
         )
         out = expand_extra_requirements(opt, "mypkg", ["all"])
         assert [r.name for r in out] == ["depA", "depB", "depC"]

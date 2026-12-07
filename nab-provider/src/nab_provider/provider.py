@@ -16,13 +16,13 @@ __lazy_modules__ = (
     "nab_provider._provider.listings.candidate_views",
     "nab_provider._provider.listings.record_counts",
     "nab_provider.conflict_kind",
-    "nab_provider.declarations",
     "nab_provider.errors",
     "nab_provider.extra_keys",
     "nab_provider.fetch_port",
     "nab_provider.index.files",
     "nab_provider.metadata",
     "nab_provider.ranges",
+    "nab_provider.requirements.declarations",
     "nab_provider.sources.vcs_admission",
     "nab_provider.stats",
     "nab_provider.targets.environment",
@@ -69,7 +69,6 @@ from ._provider.listings.cache import ListingFilterCache, get_listing_index
 from ._provider.listings.candidate_views import CandidateView
 from ._provider.listings.record_counts import RecordCounter
 from .conflict_kind import EMPTY_MEMBERSHIP_SETS
-from .declarations import DependencyDeclaration
 from .errors import (
     ForeignMetadataError,
     IncompatiblePythonError,
@@ -112,6 +111,7 @@ from .policy import (
     ResolutionStrategy,
 )
 from .ranges import VersionRange, narrow_over_listing, require_version_range
+from .requirements.declarations import DependencyDeclaration
 from .sources.model import ArchiveSource, LocalSource, SourceRequest, VcsSource
 from .sources.vcs_admission import (
     UnsupportedVcsError,

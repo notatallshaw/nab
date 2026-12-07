@@ -32,8 +32,8 @@ __lazy_modules__ = (
     "nab_project.inputs",
     "nab_project.lockfile",
     "nab_project.project_input.plan",
-    "nab_provider.pep508",
     "nab_provider.provider",
+    "nab_provider.requirements.pep508",
     "nab_provider.targets.markers",
     "nab_provider.targets.model",
     "nab_provider.targets.selectors",
@@ -58,8 +58,8 @@ from typing import TYPE_CHECKING
 
 from packaging.markers import Marker
 
-from nab_provider.pep508 import parse_requirement
 from nab_provider.provider import ListingFilterCache
+from nab_provider.requirements.pep508 import parse_requirement
 from nab_provider.targets.markers import DependencyMarkerEvaluator
 from nab_provider.targets.selectors import (
     UNBOUNDABLE_MARKER_VARIABLES,
@@ -98,7 +98,7 @@ if TYPE_CHECKING:
     from nab_index.http.transport import AsyncHttpTransport
     from nab_provider.fetch_port import PrefetchSettings
     from nab_provider.provider import ResolutionStrategy
-    from nab_provider.resolver_inputs import MarkerHolds
+    from nab_provider.requirements.inputs import MarkerHolds
     from nab_provider.targets.model import (
         ResolveTarget,
     )

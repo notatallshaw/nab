@@ -6,9 +6,8 @@ __lazy_modules__ = (
     "collections",
     "collections.abc",
     "nab_markersets.markersets",
-    "nab_provider.pep508",
-    "nab_provider.project_requirements",
-    "nab_provider.resolver_inputs",
+    "nab_provider.requirements.pep508",
+    "nab_provider.requirements.project",
     "nab_provider.targets.markers",
     "packaging.errors",
     "packaging.utils",
@@ -26,21 +25,17 @@ from nab_markersets.markersets import (
     intersect_markers,
 )
 
-from .pep508 import NESTED_MARKER_MESSAGE, parse_requirement
-from .project_requirements import (
-    InvalidProjectRequirementError,
-    parse_project_requirement,
-    parse_requirements,
-    require_string_list,
-)
-from .resolver_inputs import (
-    raise_for_unsatisfiable,
-)
-from .targets.markers import (
+from ..targets.markers import (
     dependency_marker_holds,
     intractable_as_error,
     marker_set,
     marker_uses_extra,
+)
+from .pep508 import NESTED_MARKER_MESSAGE, parse_requirement
+from .project import (
+    InvalidProjectRequirementError,
+    parse_requirements,
+    require_string_list,
 )
 
 if TYPE_CHECKING:
@@ -51,32 +46,16 @@ if TYPE_CHECKING:
     from packaging.requirements import Requirement
 
 __all__ = [
-    "InvalidProjectRequirementError",
-    "InvalidProjectTableError",
     "expand_extra_requirements",
     "expand_group_includes",
     "expand_project_requirements",
     "expand_self_extras",
     "iter_group_requirements",
-    "parse_project_requirement",
-    "parse_requirements",
-    "raise_for_unsatisfiable",
-    "require_string_list",
     "resolve_groups_to_requirements",
     "self_extra_markers",
 ]
 
 _GROUP_LOADER_FILE = DependencyGroupResolver.resolve.__code__.co_filename
-
-
-class InvalidProjectTableError(TypeError):
-    """A pyproject.toml table such as ``[project]`` is not a table.
-
-    A subclass of :class:`TypeError`, so existing ``except TypeError`` and
-    ``pytest.raises(TypeError)`` sites keep working, but the CLI catches it
-    specifically so an unrelated internal ``TypeError`` is not mislabelled
-    as a user-file error.
-    """
 
 
 def _canonicalize_optional_deps(
@@ -100,33 +79,21 @@ def expand_self_extras(
 ) -> list[str]:
     """Return ``selected`` plus every extra reachable through self-references.
 
-    When an extra's contents include a requirement of the form
-    ``{project_name}[a, b]`` (the project depending on itself with
-    other extras activated), the referenced extras are walked
-    transitively.  Without this, an ``[all] = ["{name}[graphviz, otel,
-    ...]"]`` self-reference leaves the actual third-party deps
-    (graphviz, opentelemetry-api, etc.) out of the resolver's root
-    requirements and look-ahead loses the ability to predict
-    candidates.
+    For example, an ``all`` extra containing ``pkg[fast]`` activates the
+    ``fast`` extra and any extras it references. With an environment,
+    follow a reference only if its marker holds with ``extra`` bound to
+    the extra containing that reference. With no environment, follow
+    every reference so callers can evaluate markers for each target.
 
-    A self-reference carrying a PEP 508 marker (``{name}[fast];
-    python_version < "3.10"``) activates its extra only when the marker
-    evaluates true under ``environment``.  ``extra`` binds to the
-    one-name set of the extra being walked, so ``extra == "all"``
-    resolves against it.  ``environment`` ``None`` skips that check and
-    walks every self-reference, which is what a caller that defers
-    marker evaluation to each target wants.
-
-    The original ``selected`` order is preserved at the front of the
-    result; reachable extras are appended in BFS order without
-    duplicates.  ``project_name`` ``None`` short-circuits to the
-    input list (no project name = nothing to self-reference).
-    Unknown extras are tolerated here; the caller is expected to
-    feed the result into :func:`expand_extra_requirements`, which raises
-    if an extra is not declared.
+    With a project name, return the normalized selections in input order
+    and append reachable extras in breadth-first order without duplicates.
+    With no project name, return the input list as given.
+    :func:`expand_extra_requirements` reports unknown extras when reading
+    their requirements.
     """
     if project_name is None:
         return list(selected)
+
     canonical_project = canonicalize_name(project_name)
     canonical_deps = _canonicalize_optional_deps(optional_deps)
     out: list[str] = []
@@ -160,10 +127,10 @@ def _self_references(
     canonical_project: str,
     extra: str,
 ) -> Iterator[Requirement]:
-    """Yield the requirements of ``extra`` that name the project itself.
+    """Yield requirements in ``extra`` that refer to the project itself.
 
-    An unparseable requirement is skipped rather than raised on: this walk
-    only decides which extras are reachable.
+    Skip invalid requirements while discovering reachable extras. The
+    requirement reader reports invalid syntax when it expands the extras.
     """
     for req_str in canonical_deps.get(extra, ()):
         try:
@@ -179,13 +146,14 @@ def self_extra_markers(
     project_name: str | None,
     selected: Sequence[str],
 ) -> list[Marker]:
-    """Return the markers gating the self-references ``selected`` reaches.
+    """Return the markers on self-references reachable from ``selected``.
 
     The closure is walked without an environment, so the result holds every
     clause :func:`expand_self_extras` could read under any environment.
     """
     if project_name is None:
         return []
+
     canonical_project = canonicalize_name(project_name)
     canonical_deps = _canonicalize_optional_deps(optional_deps)
     return [
@@ -197,21 +165,11 @@ def self_extra_markers(
 
 
 def _environment_residual(marker: Marker, extra: str) -> str | bool:
-    """Reduce a self-ref activation marker against a bound ``extra``.
+    """Bind an extra's activation marker to that extra.
 
-    A self-reference is reached only because its extra is selected, so its
-    ``extra == "<extra>"`` clause is already decided at expansion.  Restricts
-    the marker's environment set with ``extra`` bound to that one name and
-    reads off what survives: ``True`` (tautology, a bare dep), ``False``
-    (contradiction, does not activate), or a residual marker string of the
-    surviving environment conditions.
-
-    ``extra`` binds as a one-name set, the PEP 685 set model the algebra
-    evaluates ``extra ==`` / ``extra !=`` under.  Environment variables the
-    binding leaves untouched stay in the residual, so a
-    variable-vs-variable clause naming ``extra`` (``sys_platform ==
-    extra``) is kept as a residual atom over the target's own value rather
-    than decided against the machine running nab.
+    Return a boolean when the binding decides the whole marker. Otherwise
+    return a marker string for the remaining target variables. For example,
+    ``sys_platform == extra`` still depends on the target platform.
     """
     with intractable_as_error():
         residual = marker_set(marker).restrict({"extra": frozenset({extra})})
@@ -238,8 +196,7 @@ def expand_extra_requirements(
     marker onto the requirements it pulls in.  With
     ``all = ["pkg[fast]; python_version < '3.10'"]`` and ``fast =
     ["dep"]``, selecting ``all`` yields ``dep; python_version < '3.10'``
-    rather than a bare ``dep`` that survives on every environment, so the
-    per-tuple universal parser drops the dep on the tuples it excludes.
+    so the requirement applies only to the matching targets.
 
     Each activation path is walked separately, so a dep reachable through
     two markers is required under their disjunction.  Unknown extras
@@ -248,6 +205,7 @@ def expand_extra_requirements(
     """
     if not selected:
         return []
+
     canonical_project = (
         canonicalize_name(project_name) if project_name is not None else None
     )
@@ -394,10 +352,9 @@ def expand_group_includes(
     """Return ``selected`` plus every group reached through ``include-group``.
 
     PEP 735 lets one group pull in another with
-    ``{include-group = "other"}``.  A conflict declared on a group must
-    see the groups an umbrella group includes, so the membership test
-    runs over the transitive closure rather than the literal selection.
-    Group names compare canonicalised (PEP 503), matching the loaders.
+    ``{include-group = "other"}``. Conflict checks consider every group
+    reached by following those includes. Group names use the same PEP 503
+    normalization as the requirements loader.
 
     Unknown or cyclic includes are tolerated here;
     :func:`resolve_groups_to_requirements` raises on them when the

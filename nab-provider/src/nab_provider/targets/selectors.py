@@ -17,7 +17,7 @@ from packaging.version import Version
 
 from nab_markersets.markersets import variable_names
 
-from ..pep508 import MARKER_COMPARISON
+from ..requirements.pep508 import MARKER_COMPARISON
 from .boundaries import (
     NonIntervalMarkerError,
     clause_parts,

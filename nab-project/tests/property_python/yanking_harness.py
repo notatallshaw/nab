@@ -15,7 +15,7 @@ from nab_provider.errors import YankAdmissionRequiredError
 from nab_provider.index.files import WheelFile
 from nab_provider.policy import ExtrasMode
 from nab_provider.provider import Provider
-from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
+from nab_provider.requirements.inputs import ProxyConstraints, build_resolver_inputs
 from nab_provider.sources.vcs_admission import VcsConfig
 from nab_provider.targets.markers import dependency_marker_holds
 from nab_provider.targets.model import ResolveTarget

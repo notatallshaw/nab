@@ -6,12 +6,12 @@ import sys
 
 import pytest
 
-from nab_provider.requirements_file import (
-    InvalidProjectRequirementError,
+from nab_provider.requirements.expand import (
     expand_group_includes,
     iter_group_requirements,
     resolve_groups_to_requirements,
 )
+from nab_provider.requirements.project import InvalidProjectRequirementError
 
 from .integer_limits import AT_DIGIT_LIMIT, OVER_DIGIT_LIMIT, requires_int_limit
 

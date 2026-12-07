@@ -4,7 +4,7 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab_provider.metadata",
-    "nab_provider.project_requirements",
+    "nab_provider.requirements.project",
     "packaging.specifiers",
     "tokenize",
     "tomli",
@@ -19,7 +19,7 @@ from packaging.specifiers import SpecifierSet
 
 from nab_candidates.records import HashableRecord
 from nab_provider.metadata import validate_specifier_versions
-from nab_provider.project_requirements import (
+from nab_provider.requirements.project import (
     InvalidProjectRequirementError,
     parse_requirements,
     require_string_list,

@@ -18,7 +18,7 @@ __lazy_modules__ = (
     "nab_provider.index.store",
     "nab_provider.metadata",
     "nab_provider.policy",
-    "nab_provider.project_requirements",
+    "nab_provider.requirements.project",
     "nab_provider.sources.vcs_admission",
     "nab_provider.targets.environment",
     "nab_provider.targets.tags",
@@ -63,7 +63,7 @@ from ..metadata import (
     parse_metadata,
 )
 from ..policy import BuildPolicy
-from ..project_requirements import (
+from ..requirements.project import (
     InvalidProjectRequirementError,
     normalize_project_extra,
     parse_project_requirement,

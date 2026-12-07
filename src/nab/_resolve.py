@@ -22,7 +22,7 @@ __lazy_modules__ = (
     "nab_project.resolve",
     "nab_provider.errors",
     "nab_provider.provider",
-    "nab_provider.requirements_file",
+    "nab_provider.requirements.project",
     "nab_provider.targets.boundaries",
     "nab_provider.targets.environment",
     "nab_provider.targets.markers",
@@ -45,6 +45,7 @@ from nab_project.lockfile.errors import MissingHashError, MissingSdistError
 from nab_project.project_input.document import InputFormat
 from nab_project.project_input.errors import InputChangedError, ScriptMetadataError
 from nab_project.project_input.pyproject import (
+    InvalidProjectTableError,
     MissingProjectTableError,
     dependency_groups,
     project_optional_dependencies,
@@ -65,10 +66,7 @@ from nab_provider.provider import (
     SiblingMetadataDivergenceError,
     SourceNameMismatchError,
 )
-from nab_provider.requirements_file import (
-    InvalidProjectRequirementError,
-    InvalidProjectTableError,
-)
+from nab_provider.requirements.project import InvalidProjectRequirementError
 from nab_provider.sources.vcs_admission import UnsupportedVcsError
 from nab_provider.targets.boundaries import (
     NonIntervalMarkerError,
@@ -101,8 +99,8 @@ if TYPE_CHECKING:
     from nab_project.lockfile.preferences import SavedPreferences
     from nab_project.project_input.prepared import PreparedProjectInput
     from nab_project.resolve import ResolveResult
-    from nab_provider.declarations import DependencyDeclaration
     from nab_provider.provider import ResolutionStrategy
+    from nab_provider.requirements.declarations import DependencyDeclaration
 
     from .config.ladder import Layer
     from .output import ProgressReporter

@@ -5,8 +5,9 @@ from __future__ import annotations
 __lazy_modules__ = (
     "nab_project.conflicts",
     "nab_project.project_input.workspace",
-    "nab_provider.pep508",
-    "nab_provider.requirements_file",
+    "nab_provider.requirements.expand",
+    "nab_provider.requirements.pep508",
+    "nab_provider.requirements.project",
     "nab_provider.targets.markers",
     "packaging.utils",
 )
@@ -17,15 +18,15 @@ from packaging.utils import canonicalize_name
 
 from nab_candidates.records import Record
 from nab_provider.errors import ConfigError
-from nab_provider.pep508 import parse_requirement
-from nab_provider.requirements_file import (
-    InvalidProjectRequirementError,
+from nab_provider.requirements.expand import (
     expand_extra_requirements,
     expand_group_includes,
     expand_self_extras,
     iter_group_requirements,
     self_extra_markers,
 )
+from nab_provider.requirements.pep508 import parse_requirement
+from nab_provider.requirements.project import InvalidProjectRequirementError
 from nab_provider.targets.markers import dependency_marker_holds
 from nab_provider.value import FACTORY, FactoryDefault, factory_value
 
@@ -647,7 +648,7 @@ def _extra_requirements(
     A self-reference (``{project_name}[a, b]`` inside an extra) is walked
     transitively, and its PEP 508 marker is carried onto the
     requirements it reaches (see
-    :func:`~nab_provider.requirements_file.expand_extra_requirements`).
+    :func:`~nab_provider.requirements.expand.expand_extra_requirements`).
     """
     if not selected:
         return []

@@ -19,9 +19,9 @@ __lazy_modules__ = (
     "nab_provider.errors",
     "nab_provider.fetch_port",
     "nab_provider.metadata",
-    "nab_provider.pep508",
     "nab_provider.policy",
-    "nab_provider.requirements_file",
+    "nab_provider.requirements.pep508",
+    "nab_provider.requirements.project",
     "nab_provider.sources.vcs_admission",
     "nab_provider.targets.environment",
     "nab_provider.targets.markers",
@@ -61,9 +61,9 @@ from nab_provider.errors import (
 from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.metadata import validate_specifier_versions
 from nab_provider.overrides import PackageOverride
-from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import BuildPolicy, DistPolicy
-from nab_provider.requirements_file import InvalidProjectRequirementError
+from nab_provider.requirements.pep508 import parse_requirement
+from nab_provider.requirements.project import InvalidProjectRequirementError
 from nab_provider.sources.vcs_admission import UnsupportedVcsError
 from nab_provider.targets.environment import (
     UnevaluableMarkerError,

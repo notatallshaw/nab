@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from packaging.requirements import Requirement
 
-from nab_provider.requirements_file import (
+from nab_provider.requirements.expand import (
     expand_self_extras,
     self_extra_markers,
 )
@@ -53,7 +53,7 @@ class TestExpandSelfExtras:
             return req
 
         monkeypatch.setattr(
-            "nab_provider.requirements_file.parse_requirement", reversed_extras
+            "nab_provider.requirements.expand.parse_requirement", reversed_extras
         )
         assert expand_self_extras(opt, "mypkg", ["all"]) == ["all", "a", "b", "c"]
 

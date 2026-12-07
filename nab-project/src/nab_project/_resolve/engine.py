@@ -24,7 +24,7 @@ __lazy_modules__ = (
     "nab_provider.policy",
     "nab_provider.provider",
     "nab_provider.ranges",
-    "nab_provider.resolver_inputs",
+    "nab_provider.requirements.inputs",
     "nab_provider.targets.boundaries",
     "nab_provider.targets.model",
     "nab_resolver.diagnostics",
@@ -55,7 +55,7 @@ from nab_provider.errors import (
 from nab_provider.policy import BuildPolicy, ResolutionStrategy
 from nab_provider.provider import ListingFilterCache, Provider, join_extra, split_extra
 from nab_provider.ranges import VersionRange
-from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
+from nab_provider.requirements.inputs import ProxyConstraints, build_resolver_inputs
 from nab_provider.targets.boundaries import MicroBoundaries, micro_boundaries
 from nab_provider.value import FACTORY, FactoryDefault, factory_value
 from nab_resolver.diagnostics import Suggestion
@@ -80,9 +80,9 @@ if TYPE_CHECKING:
     from packaging.requirements import Requirement
     from packaging.version import Version
 
-    from nab_provider.declarations import DependencyDeclaration
     from nab_provider.diagnostics import Diagnostic
-    from nab_provider.resolver_inputs import MarkerHolds
+    from nab_provider.requirements.declarations import DependencyDeclaration
+    from nab_provider.requirements.inputs import MarkerHolds
     from nab_provider.sources.model import ArchiveMaterializations
     from nab_provider.targets.model import ResolveTarget
     from nab_resolver.resolver import ResolverStats

@@ -28,7 +28,7 @@ from nab_project.lockfile.model import (
     WheelArtifact,
 )
 from nab_project.lockfile.native.uv import read_uv_packages, write_uv_lock
-from nab_provider.declarations import DependencyDeclaration
+from nab_provider.requirements.declarations import DependencyDeclaration
 from nab_provider.sources.model import LocalSource
 from nab_provider.targets.boundaries import (
     slices_from_points,
