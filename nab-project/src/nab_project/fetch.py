@@ -24,12 +24,12 @@ __lazy_modules__ = (
     "nab_project._sources",
     "nab_project.toml_io",
     "nab_provider.fetch_port",
+    "nab_provider.index.config",
+    "nab_provider.index.files",
+    "nab_provider.index.store",
     "nab_provider.metadata",
     "nab_provider.policy",
     "nab_provider.project_requirements",
-    "nab_provider.records",
-    "nab_provider.serialization",
-    "nab_provider.store",
     "nab_provider.yanked.files",
     "nab_resolver.diagnostics",
     "packaging.utils",
@@ -74,25 +74,23 @@ from nab_index.simple.local import LocalIndexClient
 from nab_index.simple.routing import MultiIndexClient
 from nab_index.wheel.range import WheelRangeReader
 from nab_provider.errors import IndexAccessError
-from nab_provider.fetch_port import PrefetchSettings
-from nab_provider.metadata import static_project_from_table
-from nab_provider.policy import BuildPolicy
-from nab_provider.project_requirements import project_with_static_requires_python
-from nab_provider.records import (
+from nab_provider.fetch_port import PrefetchSettings, RangeOutcome
+from nab_provider.index.config import (
     DEFAULT_INDEX_NAME,
     DEFAULT_INDEX_URL,
     IndexConfig,
-    RangeOutcome,
-    SdistFile,
-    WheelFile,
+    SimpleSerialization,
 )
-from nab_provider.serialization import SimpleSerialization
-from nab_provider.store import (
+from nab_provider.index.files import SdistFile, WheelFile
+from nab_provider.index.store import (
     InMemoryIndex,
     metadata_pending_key,
     range_pending_key,
     sdist_artifact_key,
 )
+from nab_provider.metadata import static_project_from_table
+from nab_provider.policy import BuildPolicy
+from nab_provider.project_requirements import project_with_static_requires_python
 from nab_provider.yanked.files import YankedListing
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
@@ -107,7 +105,7 @@ if TYPE_CHECKING:
 
     from typing_extensions import Self
 
-    from nab_index.simple.listing import ListingResult
+    from nab_provider.index.listing import ListingResult
     from nab_provider.overrides import IndexOverride, PackageOverride
 
 __all__ = [
@@ -1583,16 +1581,12 @@ class FetchCoordinator:
         files = (
             listing.snapshot if isinstance(listing, PreparedListing) else listing.files
         )
-        diagnostics = listing.diagnostics
 
         self.index.store_listing(
             package,
             files,
             has_yanked_files=isinstance(files, YankedListing),
-            unreadable_only=diagnostics.unreadable_only,
-            unreachable_only=diagnostics.unreachable_only,
-            no_usable_file=diagnostics.no_usable_file,
-            all_yanked=diagnostics.all_yanked,
+            diagnostics=listing.diagnostics,
         )
 
     def set_metadata_prefetch_filters(
@@ -1650,7 +1644,7 @@ class FetchCoordinator:
 
         The resolver thread filters these same records while this walk
         runs, so a wheel it releases mid-walk answers no metadata URL and
-        is skipped (:func:`~nab_provider.records.release_wheel_payload`).
+        is skipped (:func:`~nab_provider.index.files.release_wheel_payload`).
         """
         newest = _metadata_prefetch_groups(files, self._prefetch_count, metadata_filter)
 

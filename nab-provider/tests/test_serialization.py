@@ -1,8 +1,8 @@
-"""Tests for nab_provider.serialization."""
+"""Tests for nab_provider.index.config."""
 
 from __future__ import annotations
 
-from nab_provider.serialization import SimpleSerialization
+from nab_provider.index.config import SimpleSerialization
 
 
 def test_values_are_the_config_vocabulary() -> None:

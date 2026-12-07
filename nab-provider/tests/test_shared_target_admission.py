@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING
 import pytest
 from packaging.version import Version
 
+from nab_provider.index.files import DistFile, SdistFile
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import DistPolicy, MetadataPolicy
 from nab_provider.provider import ListingFilterCache, Provider
-from nab_provider.records import DistFile, SdistFile
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_coordinator, make_sdist, make_wheel, pkg_override

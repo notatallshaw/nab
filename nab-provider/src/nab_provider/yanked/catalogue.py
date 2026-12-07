@@ -8,9 +8,9 @@ __lazy_modules__ = (
     "nab_provider._provider.metadata_resolver",
     "nab_provider.errors",
     "nab_provider.extra_keys",
+    "nab_provider.index.files",
     "nab_provider.metadata",
     "nab_provider.policy",
-    "nab_provider.records",
     "packaging.utils",
 )
 
@@ -34,9 +34,9 @@ from .._provider.listings.diagnostics import MetadataBlock
 from .._provider.metadata_resolver import classify_requirement, dists_at_version
 from ..errors import MetadataError, MissingExtraError
 from ..extra_keys import split_extra
+from ..index.files import SdistFile, WheelFile
 from ..metadata import intern_version
 from ..policy import DistPolicy, ExtrasMode, MetadataPolicy
-from ..records import SdistFile, WheelFile
 from ..value import field_names
 
 __all__ = [

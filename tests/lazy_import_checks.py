@@ -167,11 +167,23 @@ def _plan_schema() -> None:
     assert "nab_project.project_input.sources" not in sys.modules
 
 
+def _index_configuration() -> None:
+    from nab_provider.index.config import IndexConfig, SimpleSerialization
+
+    index = IndexConfig("example", "https://example.org/simple/")
+
+    assert index.serialization is SimpleSerialization.NEGOTIATE
+    assert "nab_provider.index.files" not in sys.modules
+    assert "nab_provider.index.snapshot" not in sys.modules
+    assert "nab_provider.index.store" not in sys.modules
+
+
 CASES: dict[str, Callable[[], None]] = {
     "cli-plain-output": _cli_plain_output,
     "cli-option-registry": _cli_option_registry,
     "cli-flagtypes": _cli_flagtypes,
     "plan-schema": _plan_schema,
+    "index-configuration": _index_configuration,
     "resolver-decision": _resolver_decision,
     "marker-python-versions": _marker_python_versions,
     "provider-extra-keys": _provider_extra_keys,

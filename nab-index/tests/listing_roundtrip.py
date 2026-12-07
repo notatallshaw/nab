@@ -6,7 +6,7 @@ import json
 from nab_index.cache import CachePolicy
 from nab_index.cache._parsed_listing import decode_listing, encode
 from nab_index.simple._records import parse_files
-from nab_provider.records import SdistFile, WheelFile
+from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.value import field_names
 
 INDEX = "https://pypi.org/simple/"

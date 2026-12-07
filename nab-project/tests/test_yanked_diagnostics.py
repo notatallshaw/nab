@@ -9,10 +9,10 @@ from packaging.requirements import Requirement
 
 from nab_project.diagnostics import ResolutionMessage
 from nab_project.resolve import resolve_with_coordinator
+from nab_provider.index.files import SdistFile
 from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.policy import DistPolicy, MetadataPolicy
 from nab_provider.provider import Provider
-from nab_provider.records import SdistFile
 from nab_provider.resolver_inputs import build_resolver_inputs
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_sdist

@@ -7,7 +7,8 @@ from pathlib import Path
 
 from nab.cli import run
 from nab_project import toml_io
-from nab_provider.records import DistFile, IndexConfig
+from nab_provider.index.config import IndexConfig
+from nab_provider.index.files import DistFile
 from nab_provider.testing import (
     FakeFetchPort,
     make_coordinator,

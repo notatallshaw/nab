@@ -9,9 +9,10 @@ from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
+from nab_provider.index.config import DEFAULT_INDEX_NAME
+from nab_provider.index.files import release_wheel_payload
 from nab_provider.metadata import parse_metadata
 from nab_provider.policy import BuildPolicy, LocalSource, SourceRequest
-from nab_provider.records import DEFAULT_INDEX_NAME, release_wheel_payload
 from nab_provider.testing import make_coordinator, make_metadata, make_sdist, make_wheel
 
 if TYPE_CHECKING:

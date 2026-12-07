@@ -19,6 +19,7 @@ from nab_provider._provider.metadata_resolver import (
     dists_at_version,
     pick_dist_for_metadata,
 )
+from nab_provider.index.files import DistFile, SdistFile, WheelFile
 from nab_provider.provider import (
     BuildPolicy,
     LocalSource,
@@ -28,7 +29,6 @@ from nab_provider.provider import (
     VcsPolicy,
     VcsSource,
 )
-from nab_provider.records import DistFile, SdistFile, WheelFile
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_coordinator, make_metadata, make_sdist, make_wheel

@@ -10,9 +10,9 @@ from nab_provider.errors import (
     MetadataHashMismatchError,
     SdistHashMismatchError,
 )
+from nab_provider.fetch_port import RangeOutcome
+from nab_provider.index.store import InMemoryIndex
 from nab_provider.metadata import parse_metadata
-from nab_provider.records import RangeOutcome
-from nab_provider.store import InMemoryIndex
 from nab_provider.testing import make_metadata
 
 _RANGE_URL_A = "https://files.example.org/packages/widget-1.0-cp312-linux.whl"

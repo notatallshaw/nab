@@ -18,6 +18,7 @@ from packaging.version import Version
 
 from nab_index.file_urls import is_local_file_authority, parse_file_url
 from nab_index.urls import strip_userinfo
+from nab_provider.index.config import IndexConfig, SimpleSerialization
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import (
@@ -30,14 +31,12 @@ from nab_provider.policy import (
     ResolutionStrategy,
     VcsSource,
 )
-from nab_provider.records import IndexConfig
 from nab_provider.requirements_file import (
     InvalidProjectTableError,
     expand_extra_requirements,
     iter_group_requirements,
     require_string_list,
 )
-from nab_provider.serialization import SimpleSerialization
 from nab_provider.tags import PlatformSpec
 from nab_provider.value import replace
 from nab_provider.vcs_admission import VcsConfig, VcsPolicy

@@ -10,8 +10,8 @@ from packaging.tags import Tag
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.pylock import build_pylock
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
+from nab_provider.index.files import WheelFile
 from nab_provider.provider import BuildPolicy
-from nab_provider.records import WheelFile
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import Matrix, MatrixInclude, ResolveTarget
 from nab_provider.testing import FakeFetchPort, make_metadata, make_wheel

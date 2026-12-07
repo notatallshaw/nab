@@ -7,8 +7,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from nab_provider import records
-from nab_provider.records import (
+from nab_provider.index import files as records
+from nab_provider.index.files import (
     SdistFile,
     WheelFile,
     defer_hashes,

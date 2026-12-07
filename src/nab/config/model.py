@@ -59,6 +59,7 @@ from nab_project.project_input.workspace import (
 )
 from nab_project.value import ValueType
 from nab_provider.errors import ConfigError
+from nab_provider.index.config import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexConfig
 from nab_provider.policy import (
     ArchiveSource,
     BuildPolicy,
@@ -70,7 +71,6 @@ from nab_provider.policy import (
     ResolveMode,
     VcsSource,
 )
-from nab_provider.records import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexConfig
 from nab_provider.target import (
     PLATFORM_MARKERS,
     ResolveTarget,

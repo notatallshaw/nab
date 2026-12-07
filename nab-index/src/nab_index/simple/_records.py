@@ -7,7 +7,7 @@ __lazy_modules__ = (
     "nab_index.simple._links",
     "nab_index.simple._repository_version",
     "nab_index.simple._response",
-    "nab_provider.records",
+    "nab_provider.index.files",
     "packaging.utils",
     "sys",
 )
@@ -17,13 +17,18 @@ from typing import TYPE_CHECKING
 
 from packaging.utils import canonicalize_name
 
-from nab_provider.records import SdistFile, WheelFile, defer_hashes, rehydrated_wheel
+from nab_provider.index.files import (
+    SdistFile,
+    WheelFile,
+    defer_hashes,
+    rehydrated_wheel,
+)
+from nab_provider.index.listing import ListingDiagnostics, ListingResult
 
 from ._filenames import is_readable_filename, parse_sdist_filename, parse_wheel_filename
 from ._links import listing_base_url, resolve_file_url
 from ._repository_version import check_repository_version
 from ._response import decode_listing_json, malformed_listing_error
-from .listing import ListingDiagnostics, ListingResult
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

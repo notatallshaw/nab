@@ -23,7 +23,7 @@ from nab_provider.errors import (
     MalformedSimpleResponseError,
     WheelHashMismatchError,
 )
-from nab_provider.records import RangeMetadataResult, RangeOutcome
+from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
 from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(

@@ -13,11 +13,12 @@ __lazy_modules__ = (
     "nab_provider.environment",
     "nab_provider.errors",
     "nab_provider.extra_keys",
+    "nab_provider.fetch_port",
+    "nab_provider.index.files",
+    "nab_provider.index.store",
     "nab_provider.metadata",
     "nab_provider.policy",
     "nab_provider.project_requirements",
-    "nab_provider.records",
-    "nab_provider.store",
     "nab_provider.tags",
     "nab_provider.value",
     "nab_provider.vcs_admission",
@@ -51,6 +52,9 @@ from ..errors import (
     YankAdmissionRequiredError,
 )
 from ..extra_keys import join_extra
+from ..fetch_port import RangeOutcome
+from ..index.files import SdistFile, WheelFile
+from ..index.store import sdist_artifact_key
 from ..metadata import (
     DEPENDENCY_FIELDS,
     WheelMetadata,
@@ -68,8 +72,6 @@ from ..project_requirements import (
     project_with_static_requires_python,
     require_string_list,
 )
-from ..records import RangeOutcome, SdistFile, WheelFile
-from ..store import sdist_artifact_key
 from ..tags import python_axis_accepts
 from ..value import replace
 from ..vcs_admission import admit_vcs_url
@@ -80,8 +82,8 @@ if TYPE_CHECKING:
     from packaging.markers import Marker
     from packaging.requirements import Requirement
 
+    from ..index.store import InMemoryIndex, WheelMetadataContext
     from ..provider import DistFile, Provider
-    from ..store import InMemoryIndex, WheelMetadataContext
     from ..tags import TagSet
     from ..target import ResolveTarget
 
@@ -1229,7 +1231,7 @@ def parse_and_cache_metadata(
     :class:`UnsupportedSdistError` under :class:`BuildPolicy.NEVER`.
 
     The parsed :class:`WheelMetadata` is shared via the
-    :class:`~nab_provider.store.InMemoryIndex`, keyed by the text it was
+    :class:`~nab_provider.index.store.InMemoryIndex`, keyed by the text it was
     parsed from, so a universal-mode resolve runs :func:`parse_metadata`
     once per distinct text, however many tuples read it.
 

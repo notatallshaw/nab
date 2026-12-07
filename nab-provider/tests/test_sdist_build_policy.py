@@ -11,11 +11,11 @@ from packaging.version import Version
 
 from nab_provider._provider import build_remote, metadata_resolver
 from nab_provider.errors import UnsupportedSdistError
+from nab_provider.index.files import DistFile
+from nab_provider.index.store import sdist_artifact_key
 from nab_provider.metadata import WheelMetadata
 from nab_provider.policy import BuildPolicy
 from nab_provider.provider import Provider
-from nab_provider.records import DistFile
-from nab_provider.store import sdist_artifact_key
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_coordinator, make_sdist, make_wheel, pkg_override

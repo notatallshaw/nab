@@ -15,7 +15,7 @@ from nab_resolver.resolver import Resolver
 from nab_resolver.testing import ProviderScenario, check_provider_scenarios
 
 if TYPE_CHECKING:
-    from nab_provider.records import WheelFile
+    from nab_provider.index.files import WheelFile
     from nab_resolver.types import RangeProtocol
 
 _PACKAGES = ("contractfirst", "contractsecond", "contractthird")

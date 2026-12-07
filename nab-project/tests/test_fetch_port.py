@@ -22,7 +22,7 @@ from nab_provider.fetch_port import (
     RequiredWheelPrefetch,
     Waitable,
 )
-from nab_provider.store import sdist_artifact_key
+from nab_provider.index.store import sdist_artifact_key
 from nab_provider.testing import FakeFetchPort
 from nab_test_support.coordinator import make_coordinator
 

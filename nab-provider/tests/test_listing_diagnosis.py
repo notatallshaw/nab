@@ -28,6 +28,7 @@ from nab_provider._provider.listings.diagnostics import (
 )
 from nab_provider.diagnostics import Diagnostic
 from nab_provider.errors import InvalidUploadTimeError
+from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import MetadataPolicy
 from nab_provider.provider import (
@@ -36,7 +37,6 @@ from nab_provider.provider import (
     Provider,
     ProviderStats,
 )
-from nab_provider.records import SdistFile, WheelFile
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_coordinator, make_sdist, make_wheel, pkg_override

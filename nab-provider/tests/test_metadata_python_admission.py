@@ -8,9 +8,9 @@ from collections.abc import Callable
 
 import pytest
 
+from nab_provider.index.files import WheelFile
+from nab_provider.index.store import InMemoryIndex
 from nab_provider.provider import Provider
-from nab_provider.records import WheelFile
-from nab_provider.store import InMemoryIndex
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import (

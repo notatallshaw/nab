@@ -89,6 +89,7 @@ from nab_project.resolve import (
     resolve_for_targets,
 )
 from nab_provider.errors import ConfigError, HttpError
+from nab_provider.index.files import WheelFile
 from nab_provider.provider import (
     InvalidUploadTimeError,
     MissingExtraError,
@@ -96,7 +97,6 @@ from nab_provider.provider import (
     SiblingMetadataDivergenceError,
     UnsupportedVcsError,
 )
-from nab_provider.records import WheelFile
 from nab_provider.requirements_file import InvalidProjectRequirementError
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import IntractableMarkerError, ResolveTarget, host_environment

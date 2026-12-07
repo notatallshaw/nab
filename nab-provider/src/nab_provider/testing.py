@@ -1,7 +1,7 @@
 """Test a provider with package listings and metadata supplied in memory.
 
 :func:`make_coordinator` builds a :class:`FakeFetchPort` that answers the
-provider's fetch requests using an :class:`~nab_provider.store.InMemoryIndex`.
+provider's fetch requests using an :class:`~nab_provider.index.store.InMemoryIndex`.
 Preloaded listings are available immediately. Use ``pending_listings`` to
 publish a listing when the provider waits for it.
 
@@ -14,10 +14,12 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab_provider.errors",
+    "nab_provider.fetch_port",
+    "nab_provider.index.config",
+    "nab_provider.index.files",
+    "nab_provider.index.store",
     "nab_provider.overrides",
     "nab_provider.pep508",
-    "nab_provider.records",
-    "nab_provider.store",
     "packaging.utils",
 )
 
@@ -29,16 +31,11 @@ from packaging.utils import canonicalize_name
 from ._compat import override
 from .errors import IndexAccessError
 from .fetch_port import PrefetchSettings
+from .index.config import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexConfig
+from .index.files import SdistFile, WheelFile
+from .index.store import InMemoryIndex, sdist_artifact_key
 from .overrides import PackageOverride
 from .pep508 import parse_requirement
-from .records import (
-    DEFAULT_INDEX_NAME,
-    DEFAULT_INDEX_URL,
-    IndexConfig,
-    SdistFile,
-    WheelFile,
-)
-from .store import InMemoryIndex, sdist_artifact_key
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -48,6 +45,7 @@ if TYPE_CHECKING:
     from packaging.requirements import Requirement
     from typing_extensions import Unpack
 
+    from .fetch_port import RangeMetadataResult
     from .metadata import WheelMetadata
     from .policy import (
         BuildPolicy,
@@ -56,7 +54,6 @@ if TYPE_CHECKING:
         SourceMaterialization,
         SourceRequest,
     )
-    from .records import RangeMetadataResult
 
 __all__ = [
     "REQUESTS",

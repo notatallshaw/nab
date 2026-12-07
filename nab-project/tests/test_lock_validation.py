@@ -30,6 +30,7 @@ from nab_project.lockfile.evidence import (
 from nab_project.lockfile.pylock import build_pylock, render_lock
 from nab_project.project_input.document import InputFormat
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
+from nab_provider.index.config import IndexConfig
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import (
@@ -42,7 +43,6 @@ from nab_provider.policy import (
     ResolutionStrategy,
     VcsSource,
 )
-from nab_provider.records import IndexConfig
 from nab_provider.requirements_file import InvalidProjectTableError
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import Matrix, MatrixInclude, ResolveTarget

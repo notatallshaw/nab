@@ -45,7 +45,6 @@ from nab_index.simple.cached import (
     _freshness_lifetime,
     _parse_age,
 )
-from nab_index.simple.listing import ListingResult
 from nab_index.wheel.range import WheelRangeReader
 from nab_provider.errors import (
     HttpError,
@@ -54,10 +53,12 @@ from nab_provider.errors import (
     SdistHashMismatchError,
     WheelHashMismatchError,
 )
+from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
+from nab_provider.index.config import SimpleSerialization
+from nab_provider.index.files import SdistFile, WheelFile
+from nab_provider.index.listing import ListingResult
+from nab_provider.index.store import sdist_artifact_key
 from nab_provider.metadata import parse_metadata
-from nab_provider.records import RangeMetadataResult, RangeOutcome, SdistFile, WheelFile
-from nab_provider.serialization import SimpleSerialization
-from nab_provider.store import sdist_artifact_key
 from nab_provider.value import replace
 from nab_test_support import get_int_max_str_digits
 

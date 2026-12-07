@@ -23,8 +23,9 @@ __lazy_modules__ = (
     "nab_index.simple._response",
     "nab_index.urls",
     "nab_index.wheel.range",
-    "nab_provider.records",
-    "nab_provider.store",
+    "nab_provider.fetch_port",
+    "nab_provider.index.hashes",
+    "nab_provider.index.store",
     "time",
 )
 
@@ -39,15 +40,11 @@ from typing import TYPE_CHECKING, ParamSpec, overload
 
 from nab_candidates.records import Record
 from nab_provider.errors import MalformedSimpleResponseError, MetadataHashMismatchError
-from nab_provider.records import (
-    ACCEPTED_HASH_ALGORITHMS,
-    DEFAULT_INDEX_URL,
-    RangeMetadataResult,
-    RangeOutcome,
-    select_artifact_hash,
-)
-from nab_provider.serialization import SimpleSerialization
-from nab_provider.store import sdist_artifact_key
+from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
+from nab_provider.index.config import DEFAULT_INDEX_URL, SimpleSerialization
+from nab_provider.index.hashes import ACCEPTED_HASH_ALGORITHMS, select_artifact_hash
+from nab_provider.index.listing import ListingResult
+from nab_provider.index.store import sdist_artifact_key
 from nab_provider.value import replace
 
 from .._json_decode import decode_json
@@ -79,7 +76,6 @@ from ._response import (
     listing_url,
     simple_accept_header,
 )
-from .listing import ListingResult
 
 if TYPE_CHECKING:
     from collections.abc import Callable

@@ -35,7 +35,7 @@ from nab_index.cache._store import (
     _require_single_segment,
 )
 from nab_index.vcs import prepare_clone
-from nab_provider.serialization import SimpleSerialization
+from nab_provider.index.config import SimpleSerialization
 from nab_provider.value import replace
 from nab_provider.vcs_request import VcsRequest
 

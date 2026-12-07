@@ -22,11 +22,10 @@ from nab_index.cache import BuildWheelCache, OnDiskCache
 from nab_index.http.transport import raise_unless_ok
 from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_provider.errors import HttpError
+from nab_provider.index.config import IndexConfig, SimpleSerialization
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import BuildPolicy, DecisionOrder, MetadataPolicy
-from nab_provider.records import IndexConfig
 from nab_provider.requirements_file import InvalidProjectRequirementError
-from nab_provider.serialization import SimpleSerialization
 
 from ..inputs import ResolveInputs
 from .errors import BuildBackendError

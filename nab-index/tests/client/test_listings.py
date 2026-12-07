@@ -10,7 +10,7 @@ from nab_provider.errors import (
     IndexAccessError,
     MalformedSimpleResponseError,
 )
-from nab_provider.records import SdistFile, WheelFile
+from nab_provider.index.files import SdistFile, WheelFile
 
 INDEX = "https://example.com/"
 

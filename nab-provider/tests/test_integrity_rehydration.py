@@ -6,17 +6,16 @@ from typing import ClassVar
 
 import pytest
 
-from nab_provider import records
 from nab_provider._compat import override
-from nab_provider.records import (
+from nab_provider.index import files as records
+from nab_provider.index.files import (
     SdistFile,
     WheelFile,
-    parse_hash_table,
     rehydrated_sdist,
     rehydrated_wheel,
     release_wheel_payload,
-    sidecar_hash,
 )
+from nab_provider.index.hashes import parse_hash_table, sidecar_hash
 from nab_provider.testing import make_wheel
 
 DIGEST = "ab" * 32

@@ -11,10 +11,11 @@ from packaging.version import Version
 
 from nab_provider._provider import metadata_resolver
 from nab_provider.errors import OverrideConflictError, UnsupportedSdistError
+from nab_provider.index.files import SdistFile
+from nab_provider.index.listing import ListingDiagnostics
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import DistPolicy
 from nab_provider.provider import ListingFilterCache, Provider
-from nab_provider.records import SdistFile
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import (
@@ -180,7 +181,9 @@ def test_effective_default_without_overrides(*, allowed: bool) -> None:
 
 def test_unreadable_non_zip_page_keeps_its_format_diagnostic() -> None:
     coordinator = make_coordinator()
-    coordinator.index.store_listing("pkg", [], unreadable_only=True)
+    coordinator.index.store_listing(
+        "pkg", [], diagnostics=ListingDiagnostics(unreadable_only=True)
+    )
     diagnostic = failure(Provider(coordinator))
 
     assert diagnostic.short == "no file the index served is one nab can read"

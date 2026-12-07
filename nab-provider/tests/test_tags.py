@@ -22,7 +22,7 @@ from unittest.mock import patch
 import pytest
 from packaging.tags import Tag
 
-from nab_provider.records import WheelFile
+from nab_provider.index.files import WheelFile
 from nab_provider.tags import (
     _PLATFORM_ARCH,
     _PLATFORM_KIND,

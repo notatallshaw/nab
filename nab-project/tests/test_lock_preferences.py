@@ -21,10 +21,11 @@ from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.preferences import LockPreferences, read_lock_preferences
 from nab_project.resolve import resolve_with_coordinator
 from nab_provider.environment import marker_environment
+from nab_provider.index.config import IndexConfig
+from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.metadata import parse_metadata
 from nab_provider.policy import BuildPolicy, DecisionOrder
 from nab_provider.provider import Provider
-from nab_provider.records import IndexConfig, SdistFile, WheelFile
 from nab_provider.tags import PlatformSpec, TagSet
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import (

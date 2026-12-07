@@ -15,7 +15,7 @@ __lazy_modules__ = (
     "nab_index.http.transport",
     "nab_index.wheel.metadata",
     "nab_provider.errors",
-    "nab_provider.records",
+    "nab_provider.fetch_port",
     "urllib.parse",
 )
 
@@ -34,7 +34,7 @@ from nab_provider.errors import (
     UnsupportedWheelError,
     WheelHashMismatchError,
 )
-from nab_provider.records import RangeMetadataResult, RangeOutcome
+from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
 
 from ..http.transport import IDENTITY_HEADERS
 from .metadata import wheel_metadata_member

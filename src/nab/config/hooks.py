@@ -10,7 +10,7 @@ __lazy_modules__ = (
     "datetime",
     "nab.config",
     "nab.config.values",
-    "nab_provider.serialization",
+    "nab_provider.index.config",
 )
 
 from contextlib import contextmanager
@@ -21,8 +21,7 @@ from urllib.parse import urlsplit
 
 from nab_index.file_urls import parse_file_url
 from nab_project.toml_writer import dumps_value
-from nab_provider.records import IndexConfig
-from nab_provider.serialization import SimpleSerialization
+from nab_provider.index.config import IndexConfig, SimpleSerialization
 
 from . import values
 from .values import SourceConfigError

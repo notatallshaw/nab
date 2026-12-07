@@ -23,8 +23,8 @@ __lazy_modules__ = (
     "json",
     "nab_provider._provider",
     "nab_provider.errors",
+    "nab_provider.index.files",
     "nab_provider.policy",
-    "nab_provider.records",
     "packaging.version",
     "re",
 )
@@ -39,8 +39,8 @@ from nab_resolver.diagnostics import DiagnosticMessage, Suggestion, error_messag
 
 from ...diagnostics import Diagnostic
 from ...errors import InvalidUploadTimeError, MetadataError, MissingExtraError
+from ...index.files import SdistFile, WheelFile
 from ...policy import DistPolicy
-from ...records import SdistFile, WheelFile
 from . import filtering as _listing
 from .filtering import DropCause
 

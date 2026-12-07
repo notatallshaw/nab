@@ -30,7 +30,7 @@ from nab_provider.yanked.files import mark_yanked
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from nab_provider.records import SdistFile, WheelFile
+    from nab_provider.index.files import SdistFile, WheelFile
 
 VERSION = Version("1.0")
 LINUX = make_wheel(tag="py3-none-manylinux_2_17_x86_64")

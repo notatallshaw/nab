@@ -15,6 +15,7 @@ from typing import Any, NewType
 from nab_project.conflicts import ConflictSet
 from nab_project.lockfile.policy import LockPolicy
 from nab_project.project_input.workspace import WorkspaceConfig
+from nab_provider.index.config import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexConfig
 from nab_provider.policy import (
     ArchiveSource,
     BuildPolicy,
@@ -26,7 +27,6 @@ from nab_provider.policy import (
     ResolveMode,
     VcsSource,
 )
-from nab_provider.records import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexConfig
 from nab_provider.vcs_admission import VcsConfig
 
 from ... import env

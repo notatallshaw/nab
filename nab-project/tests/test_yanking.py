@@ -26,11 +26,11 @@ from nab_project.lockfile.model import IndexPin
 from nab_project.lockfile.pylock import build_pylock
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
 from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
+from nab_provider.index.files import SdistFile
 from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.overrides import PackageOverride
 from nab_provider.policy import BuildPolicy, DistPolicy, ExtrasMode, MetadataPolicy
 from nab_provider.provider import Provider, ResolutionStrategy
-from nab_provider.records import SdistFile
 from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import Matrix, ResolveTarget

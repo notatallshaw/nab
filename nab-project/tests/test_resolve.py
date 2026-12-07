@@ -62,6 +62,9 @@ from nab_project.resolve import (
 )
 from nab_project.toml_io import load_path
 from nab_provider.errors import ConfigError, HttpError
+from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
+from nab_provider.index.config import IndexConfig
+from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride, PackageOverride
@@ -73,13 +76,6 @@ from nab_provider.provider import (
     ResolutionStrategy,
     UnsupportedVcsError,
     VcsConfig,
-)
-from nab_provider.records import (
-    IndexConfig,
-    RangeMetadataResult,
-    RangeOutcome,
-    SdistFile,
-    WheelFile,
 )
 from nab_provider.requirements_file import (
     InvalidProjectRequirementError,

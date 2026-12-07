@@ -22,7 +22,7 @@ from nab_index.cache._parsed_listing import (
     decode_listing,
     encode,
 )
-from nab_provider.records import (
+from nab_provider.index.files import (
     SdistFile,
     WheelFile,
     defer_hashes,

@@ -57,6 +57,16 @@ from nab_provider.errors import (
     MetadataHashMismatchError,
     SdistHashMismatchError,
 )
+from nab_provider.fetch_port import RangeOutcome
+from nab_provider.index.config import IndexConfig, SimpleSerialization
+from nab_provider.index.files import SdistFile, WheelFile
+from nab_provider.index.listing import ListingDiagnostics
+from nab_provider.index.snapshot import ListingSnapshot
+from nab_provider.index.store import (
+    metadata_pending_key,
+    range_pending_key,
+    sdist_artifact_key,
+)
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import (
@@ -67,14 +77,6 @@ from nab_provider.policy import (
     SourceRequest,
 )
 from nab_provider.provider import ListingFilterCache, Provider
-from nab_provider.records import IndexConfig, RangeOutcome, SdistFile, WheelFile
-from nab_provider.serialization import SimpleSerialization
-from nab_provider.store import (
-    ListingSnapshot,
-    metadata_pending_key,
-    range_pending_key,
-    sdist_artifact_key,
-)
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_metadata, make_wheel, pkg_override
@@ -1447,18 +1449,16 @@ class TestFetchCoordinator:
         )
 
         serving_at_event: list[str | None] = []
+        empty_diagnostics = ListingDiagnostics()
 
         class RecordingIndex(InMemoryIndex):
             def store_listing(
                 self,
                 package: str,
-                data: Sequence[WheelFile | SdistFile],
+                data: Sequence[WheelFile | SdistFile] | ListingSnapshot,
                 *,
                 offline_miss: bool = False,
-                unreadable_only: bool = False,
-                unreachable_only: bool = False,
-                no_usable_file: bool = False,
-                all_yanked: bool = False,
+                diagnostics: ListingDiagnostics = empty_diagnostics,
                 has_yanked_files: bool | None = None,
             ) -> None:
                 serving_at_event.append(self.get_listing_index(package))
@@ -1466,11 +1466,8 @@ class TestFetchCoordinator:
                     package,
                     data,
                     offline_miss=offline_miss,
-                    unreadable_only=unreadable_only,
-                    unreachable_only=unreachable_only,
-                    no_usable_file=no_usable_file,
-                    all_yanked=all_yanked,
                     has_yanked_files=has_yanked_files,
+                    diagnostics=diagnostics,
                 )
 
         with _coord() as coord:
@@ -2494,7 +2491,7 @@ class TestMultiIndexCoordinator:
                 "foo-1.0-py3-none-any.whl",
                 "foo-1.0.zip",
             }
-            assert not coord.index.is_unreadable_only_listing("foo")
+            assert not coord.index.listing_diagnostics("foo").unreadable_only
 
     @respx.mock
     def test_zip_with_an_unsupported_url_is_stored_as_unreachable(self) -> None:
@@ -2514,8 +2511,8 @@ class TestMultiIndexCoordinator:
         with _coord() as coord:
             coord.request_listing("foo").wait(timeout=5)
             assert coord.index.get_listing("foo") == []
-            assert coord.index.is_unreachable_only_listing("foo")
-            assert not coord.index.is_unreadable_only_listing("foo")
+            assert coord.index.listing_diagnostics("foo").unreachable_only
+            assert not coord.index.listing_diagnostics("foo").unreadable_only
 
     def test_local_index_without_authority(self, tmp_path: Path) -> None:
         """A file:/path index URL without an authority is still a local index."""
@@ -3384,7 +3381,7 @@ def test_prepared_routed_page_keeps_reports_from_skipped_indexes(
             Version("2")
         ]
         assert isinstance(coord.index.listing_source("pkg"), ListingSnapshot)
-        assert coord.index.is_unreachable_only_listing("pkg")
+        assert coord.index.listing_diagnostics("pkg").unreachable_only
 
 
 @pytest.mark.parametrize("speculative", [False, True])
@@ -4027,7 +4024,7 @@ class TestWarmSyncListingPath:
         with _coord(cache_dir=tmp_path) as coord:
             assert coord.request_listing("pkg").is_set()
             assert coord.warm_sync_stats.listing_hits == 1
-            assert coord.index.is_all_yanked_listing("pkg")
+            assert coord.index.listing_diagnostics("pkg").all_yanked
 
     def test_skew_reader_never_serves_torn_pair(self, tmp_path: Path) -> None:
         """Interleaved writer/reader: every non-None probe is a bound pair."""

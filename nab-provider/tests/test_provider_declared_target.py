@@ -24,6 +24,7 @@ from packaging.version import Version
 
 from nab_provider._provider.listings import filtering as listing_mod
 from nab_provider._provider.listings.prefetch import parse_prefetched_metadata
+from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.overrides import IndexOverride
 from nab_provider.provider import (
     BuildPolicy,
@@ -37,7 +38,6 @@ from nab_provider.provider import (
     VcsPolicy,
     VcsSource,
 )
-from nab_provider.records import SdistFile, WheelFile
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import (

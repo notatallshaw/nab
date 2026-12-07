@@ -6,10 +6,10 @@ __lazy_modules__ = (
     "functools",
     "nab_provider._provider.listings.prefetch",
     "nab_provider.errors",
+    "nab_provider.index.files",
     "nab_provider.iso8601",
     "nab_provider.metadata",
     "nab_provider.policy",
-    "nab_provider.records",
     "nab_provider.tags",
     "packaging.specifiers",
     "packaging.version",
@@ -27,10 +27,10 @@ from ...errors import (
     IndexAccessError,
     InvalidUploadTimeError,
 )
+from ...index.files import SdistFile, WheelFile, release_wheel_payload
 from ...iso8601 import fast_iso_parser, parse_iso_datetime
 from ...metadata import intern_version as _intern_version
 from ...policy import DistPolicy, MetadataPolicy
-from ...records import SdistFile, WheelFile, release_wheel_payload
 from ...tags import TagSet
 from .prefetch import speculative_prefetch
 

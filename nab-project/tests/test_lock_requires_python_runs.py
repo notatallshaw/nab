@@ -10,7 +10,7 @@ from types import FrameType
 import pytest
 
 from nab_project.lockfile import builder
-from nab_provider.records import SdistFile, WheelFile
+from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.testing import make_sdist, make_wheel
 
 

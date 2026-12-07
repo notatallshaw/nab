@@ -63,6 +63,8 @@ from nab_project.resolve import (
 )
 from nab_project.toml_io import load_path
 from nab_provider.errors import ConfigError
+from nab_provider.index.config import IndexConfig
+from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.marker_holds import DependencyMarkerEvaluator, dependency_marker_holds
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride, PackageOverride
@@ -83,7 +85,6 @@ from nab_provider.provider import (
     VcsPolicy,
     VcsSource,
 )
-from nab_provider.records import IndexConfig, SdistFile, WheelFile
 from nab_provider.requirements_file import expand_extra_requirements
 from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
 from nab_provider.tags import PlatformSpec

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, TypeVar
 import pytest
 from packaging.version import Version
 
-from nab_provider.records import WheelFile
+from nab_provider.index.files import WheelFile
 from nab_provider.target import ResolveTarget
 from nab_provider.yanked.files import mark_yanked
 from nab_provider.yanked.search import YankSearchProvider

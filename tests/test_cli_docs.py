@@ -37,7 +37,7 @@ from nab_project.lockfile.requirements import (
     write_requirements_with_hashes,
     write_requirements_without_hashes,
 )
-from nab_provider.serialization import SimpleSerialization
+from nab_provider.index.config import SimpleSerialization
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.value import field_names, replace

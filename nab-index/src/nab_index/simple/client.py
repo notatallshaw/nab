@@ -6,14 +6,13 @@ __lazy_modules__ = (
     "nab_index.http.transport",
     "nab_index.simple._records",
     "nab_index.simple._response",
-    "nab_provider.records",
-    "nab_provider.serialization",
+    "nab_provider.index.config",
 )
 
 from typing import TYPE_CHECKING
 
-from nab_provider.records import DEFAULT_INDEX_URL
-from nab_provider.serialization import SimpleSerialization
+from nab_provider.index.config import DEFAULT_INDEX_URL, SimpleSerialization
+from nab_provider.index.listing import ListingResult
 
 from ..http.transport import IDENTITY_HEADERS, raise_unless_ok
 from ._records import parse_listing_bytes
@@ -23,7 +22,6 @@ from ._response import (
     listing_url,
     simple_accept_header,
 )
-from .listing import ListingResult
 
 if TYPE_CHECKING:
     from typing_extensions import Self

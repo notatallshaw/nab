@@ -21,7 +21,7 @@ __lazy_modules__ = (
     "json",
     "nab_index._json_decode",
     "nab_index.cache._policy",
-    "nab_provider.records",
+    "nab_provider.index.files",
     "sys",
 )
 
@@ -29,15 +29,15 @@ import json
 import sys
 from typing import TYPE_CHECKING
 
-from nab_provider.records import (
+from nab_provider.index.files import (
     SdistFile,
     WheelFile,
     rehydrated_sdist,
     rehydrated_wheel,
 )
+from nab_provider.index.listing import ListingDiagnostics, ListingResult
 
 from .._json_decode import decode_json
-from ..simple.listing import ListingDiagnostics, ListingResult
 from ._policy import parse_body_digest
 
 if TYPE_CHECKING:

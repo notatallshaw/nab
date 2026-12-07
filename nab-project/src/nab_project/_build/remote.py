@@ -17,8 +17,8 @@ __lazy_modules__ = (
     "nab_project._build.cache",
     "nab_project._build.errors",
     "nab_provider.errors",
-    "nab_provider.records",
-    "nab_provider.store",
+    "nab_provider.index.hashes",
+    "nab_provider.index.store",
     "nab_resolver.diagnostics",
     "packaging.version",
     "pathlib",
@@ -35,8 +35,8 @@ from packaging.version import Version
 from nab_index.archive.extract import extract_sdist_archive
 from nab_index.archive.sdist import verify_sdist_hash
 from nab_provider.errors import UnsupportedSdistError
-from nab_provider.records import select_artifact_hash
-from nab_provider.store import sdist_artifact_key
+from nab_provider.index.hashes import select_artifact_hash
+from nab_provider.index.store import sdist_artifact_key
 from nab_resolver.diagnostics import error_message
 
 from .cache import BuildMetadataEntry

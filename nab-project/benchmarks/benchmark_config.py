@@ -14,6 +14,7 @@ from nab_index.file_urls import is_file_url
 from nab_project.fetch import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexRoute
 from nab_project.inputs import ResolveInputs
 from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
+from nab_provider.index.config import IndexConfig, SimpleSerialization
 from nab_provider.marker_holds import dependency_marker_holds, marker_uses_extra
 from nab_provider.overrides import PackageOverride
 from nab_provider.provider import (
@@ -26,9 +27,7 @@ from nab_provider.provider import (
     join_extra,
     split_extra,
 )
-from nab_provider.records import IndexConfig
 from nab_provider.requirements_file import expand_self_extras
-from nab_provider.serialization import SimpleSerialization
 from nab_provider.vcs_admission import admit_vcs_url
 from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError

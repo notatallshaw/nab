@@ -31,8 +31,8 @@ from nab_provider.errors import (
     UnserveableUrlError,
     WheelHashMismatchError,
 )
+from nab_provider.index.files import WheelFile
 from nab_provider.provider import Provider
-from nab_provider.records import WheelFile
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_coordinator, make_wheel
 from nab_resolver.resolver import Resolver

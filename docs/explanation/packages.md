@@ -72,10 +72,11 @@ nab-project    ->  nab-candidates, nab-markersets, nab-provider, nab-index, nab-
 nab            ->  nab-candidates, nab-markersets, nab-provider, nab-index, nab-project, nab-resolver
 ```
 
-`nab-index` uses the provider's file records, index configuration and fetch errors. The index reads
-response headers to choose a decoder, and the provider explains how to fix a serialization pin that
-disagrees with the response. Candidate and file records share comparison helpers from
-`nab_candidates.records`.
+Index configuration, file records, and listing reports live in `nab_provider.index`. The index
+client fills these records from remote and cached listings, and the provider uses the listing report
+in its diagnostics. The index reads response headers to choose a decoder, and the provider explains
+how to fix a serialization pin that disagrees with the response. Candidate and file records share
+comparison helpers from `nab_candidates.records`.
 
 ## Finding compatible files
 

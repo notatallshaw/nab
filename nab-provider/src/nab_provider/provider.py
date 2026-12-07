@@ -20,9 +20,9 @@ __lazy_modules__ = (
     "nab_provider.errors",
     "nab_provider.extra_keys",
     "nab_provider.fetch_port",
+    "nab_provider.index.files",
     "nab_provider.metadata",
     "nab_provider.ranges",
-    "nab_provider.records",
     "nab_provider.vcs_admission",
     "nab_resolver.diagnostics",
     "packaging.markers",
@@ -98,6 +98,13 @@ from .fetch_port import (
     MetadataPrefetchDeferral,
     MetadataPrefetchHints,
 )
+from .index.files import DistFile, SdistFile, WheelFile
+from .index.snapshot import (
+    FileFilterCounts,
+    FileFilterKey,
+    FileFilterResult,
+    ListingSnapshot,
+)
 from .metadata import WheelMetadata
 from .policy import (
     ArchiveSource,
@@ -112,8 +119,6 @@ from .policy import (
     VcsSource,
 )
 from .ranges import VersionRange, narrow_over_listing, require_version_range
-from .records import DistFile, SdistFile, WheelFile
-from .store import FileFilterCounts, FileFilterKey, FileFilterResult, ListingSnapshot
 from .value import field_names
 from .vcs_admission import (
     UnsupportedVcsError,
@@ -143,10 +148,10 @@ if TYPE_CHECKING:
 
     from .diagnostics import Diagnostic
     from .fetch_port import FetchPort, Waitable
+    from .index.store import WheelMetadataContext
     from .overrides import IndexOverride, PackageOverride
     from .policy import ArchiveMaterializations
     from .ranges import DisplayNarrowing
-    from .store import WheelMetadataContext
     from .tags import TagSet
     from .target import ResolveTarget
 
@@ -794,7 +799,7 @@ class Provider:
 
     ``release_refused_wheels`` lets the wheel-tag filter drop the payload
     of the wheels it refuses
-    (:func:`nab_provider.records.release_wheel_payload`).  Only the caller
+    (:func:`nab_provider.index.files.release_wheel_payload`).  Only the caller
     that builds the providers knows whether that is safe: pass it when no
     other reader of this coordinator's listings needs the URL, hashes or
     sidecar of a wheel these tags refuse.
@@ -2872,14 +2877,14 @@ class Provider:
         the bare fact that it named files last.  ``None`` when no index
         marked a page for ``normalized``.
         """
-        index = self.coordinator.index
-        if index.is_unreadable_only_listing(normalized):
+        diagnostics = self.coordinator.index.listing_diagnostics(normalized)
+        if diagnostics.unreadable_only:
             return _diagnosis.UNREADABLE_ONLY
-        if index.is_unreachable_only_listing(normalized):
+        if diagnostics.unreachable_only:
             return _diagnosis.UNREACHABLE_ONLY
-        if index.is_all_yanked_listing(normalized):
+        if diagnostics.all_yanked:
             return _diagnosis.YANKED_ONLY
-        if index.is_no_usable_file_listing(normalized):
+        if diagnostics.no_usable_file:
             return _diagnosis.NONE_USABLE
         return None
 

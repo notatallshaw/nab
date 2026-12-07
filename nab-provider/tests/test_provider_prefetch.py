@@ -14,6 +14,7 @@ from packaging.version import Version
 
 from nab_provider._provider.listings.prefetch import parse_prefetched_metadata
 from nab_provider.errors import MetadataHashMismatchError
+from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.marker_holds import UnevaluableMarkerError
 from nab_provider.provider import (
     BuildPolicy,
@@ -26,7 +27,6 @@ from nab_provider.provider import (
     VcsConfig,
     VcsPolicy,
 )
-from nab_provider.records import SdistFile, WheelFile
 from nab_provider.testing import (
     FakeFetchPort,
     make_coordinator,
