@@ -438,7 +438,8 @@ def _charge_universe_work(universe: Formula, store: operations.Memo) -> int:
     """Price a raw universe traversal inside the active work budget."""
     record = store.row_work
     if record is not None:
-        key = universe._key  # noqa: SLF001 - key() can traverse an uncharged tree.
+        # Reading the cached key avoids traversing an uncharged formula.
+        key = universe.cached_key
         if record.key is key and record.units is not None:
             work.charge_work(record.units)
             return record.units

@@ -310,87 +310,88 @@ def _holds_value(atom: Atom, text: str) -> bool:
 # --------------------------------------------------------------------- the op-tree
 
 # Two trees with the same ``key()`` have the same shape and atoms, so a decision
-# recorded under one key serves the other.
+# recorded under one key serves the other. Budgeted callers can check
+# ``cached_key`` before paying to walk the tree.
 
 
 class BoolConst:
     """A TRUE or FALSE constant."""
 
-    __slots__ = ("_key", "value")
+    __slots__ = ("cached_key", "value")
 
     def __init__(self, *, value: bool) -> None:
         self.value = value
-        self._key: NodeKey | None = None
+        self.cached_key: NodeKey | None = None
 
     def key(self) -> NodeKey:
         """Structural key."""
-        if self._key is None:
-            self._key = ("c", self.value)
-        return self._key
+        if self.cached_key is None:
+            self.cached_key = ("c", self.value)
+        return self.cached_key
 
 
 class AtomLeaf:
     """A single atom."""
 
-    __slots__ = ("_key", "atom")
+    __slots__ = ("atom", "cached_key")
 
     def __init__(self, atom: Atom) -> None:
         self.atom = atom
-        self._key: NodeKey | None = None
+        self.cached_key: NodeKey | None = None
 
     def key(self) -> NodeKey:
         """Structural key."""
-        if self._key is None:
-            self._key = ("a", self.atom)
-        return self._key
+        if self.cached_key is None:
+            self.cached_key = ("a", self.atom)
+        return self.cached_key
 
 
 class AndNode:
     """A conjunction of two or more non-constant formulas."""
 
-    __slots__ = ("_key", "children")
+    __slots__ = ("cached_key", "children")
 
     def __init__(self, children: tuple[Formula, ...]) -> None:
         self.children = children
-        self._key: NodeKey | None = None
+        self.cached_key: NodeKey | None = None
 
     def key(self) -> NodeKey:
         """Structural key."""
-        if self._key is None:
-            self._key = ("&", tuple(child.key() for child in self.children))
-        return self._key
+        if self.cached_key is None:
+            self.cached_key = ("&", tuple(child.key() for child in self.children))
+        return self.cached_key
 
 
 class OrNode:
     """A disjunction of two or more non-constant formulas."""
 
-    __slots__ = ("_key", "children")
+    __slots__ = ("cached_key", "children")
 
     def __init__(self, children: tuple[Formula, ...]) -> None:
         self.children = children
-        self._key: NodeKey | None = None
+        self.cached_key: NodeKey | None = None
 
     def key(self) -> NodeKey:
         """Structural key."""
-        if self._key is None:
-            self._key = ("|", tuple(child.key() for child in self.children))
-        return self._key
+        if self.cached_key is None:
+            self.cached_key = ("|", tuple(child.key() for child in self.children))
+        return self.cached_key
 
 
 class NotNode:
     """A structural complement."""
 
-    __slots__ = ("_key", "child")
+    __slots__ = ("cached_key", "child")
 
     def __init__(self, child: Formula) -> None:
         self.child = child
-        self._key: NodeKey | None = None
+        self.cached_key: NodeKey | None = None
 
     def key(self) -> NodeKey:
         """Structural key."""
-        if self._key is None:
-            self._key = ("n", self.child.key())
-        return self._key
+        if self.cached_key is None:
+            self.cached_key = ("n", self.child.key())
+        return self.cached_key
 
 
 Formula = BoolConst | AtomLeaf | AndNode | OrNode | NotNode
