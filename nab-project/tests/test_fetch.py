@@ -292,22 +292,34 @@ class TestFetchCoordinator:
             event.wait(timeout=5)
         assert calls == [1]
 
-    @respx.mock
-    def test_listing_survives_a_failure_raised_after_it_is_stored(self) -> None:
-        """A failure raised after the listing is stored records no error."""
-        respx.get("https://pypi.org/simple/testpkg/").mock(
-            return_value=httpx.Response(200, json=LISTING_JSON)
+    @pytest.mark.parametrize("failure", [RuntimeError, OfflineError])
+    def test_listing_survives_a_failure_raised_after_it_is_stored(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, failure: type[Exception]
+    ) -> None:
+        package = tmp_path / "testpkg"
+        package.mkdir()
+        (package / "index.html").write_text(
+            '<a href="testpkg-1.0-py3-none-any.whl">testpkg-1.0-py3-none-any.whl</a>',
+            encoding="utf-8",
         )
 
         def on_fetch() -> None:
             msg = "progress sink closed"
-            raise RuntimeError(msg)
+            raise failure(msg)
 
-        with _coord(on_fetch=on_fetch) as coord:
+        with FetchCoordinator(
+            HttpxAsyncTransport(),
+            indexes=[IndexConfig("local", tmp_path.as_uri())],
+            on_fetch=on_fetch,
+        ) as coord:
             assert coord.request_listing("testpkg").wait(timeout=5)
 
-        assert coord.index.get_listing("testpkg") is not None
+        listing = coord.index.get_listing("testpkg")
+        assert listing is not None
+        assert [file.version for file in listing] == ["1.0"]
+        assert not coord.index.is_offline_listing_miss("testpkg")
         assert coord.index.get_listing_error("testpkg") is None
+        assert "progress sink closed" in caplog.text
 
     @respx.mock
     def test_request_listing_cached(self) -> None:

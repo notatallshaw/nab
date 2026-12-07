@@ -1465,9 +1465,8 @@ class FetchCoordinator:
         listing advertised and the index then failed to serve is not the same as
         a file that does not exist.
 
-        A listing that is already stored keeps it: the fetch succeeded, and the
-        work that raised ran after the waiter woke, so recording an error would
-        make the outcome depend on which thread reads the index first.
+        Listing callbacks and speculative prefetch run after publication and
+        handle their own failures.
         """
         offline = isinstance(exc, OfflineError)
 
@@ -1477,7 +1476,7 @@ class FetchCoordinator:
                 # pending event (see _fetch_listing).
                 self._record_serving_index(client, req.package)
                 self.index.store_listing(req.package, [], offline_miss=True)
-            elif self.index.listing_source(req.package) is None:
+            else:
                 self.index.store_listing_error(req.package, exc)
             return
 
@@ -1562,18 +1561,16 @@ class FetchCoordinator:
         else:
             listing = await client.get_listing(req.package)
 
+        if isinstance(listing, PreparedListing):
+            records = listing.prefetch
+        else:
+            records = listing.files
+            logger.debug("fetched listing: %s (%d files)", req.package, len(records))
+
         # Publish the serving index before waking a waiter that uses its policy.
         self._record_serving_index(client, req.package)
         self._publish_listing_result(req.package, listing)
-        if isinstance(listing, PreparedListing):
-            self._run_listing_tail(req.package, listing.prefetch, req.metadata_filter)
-            return
-
-        files = listing.files
-        logger.debug("fetched listing: %s (%d files)", req.package, len(files))
-        if self._on_fetch is not None:
-            self._on_fetch()
-        self._prefetch_metadata_after_listing(req.package, files, req.metadata_filter)
+        self._run_listing_tail(req.package, records, req.metadata_filter)
 
     def _publish_listing_result(
         self, package: str, listing: ListingResult | PreparedListing
@@ -1680,12 +1677,7 @@ class FetchCoordinator:
         records: Sequence[WheelFile | SdistFile],
         metadata_filter: Callable[[str], bool] | None = None,
     ) -> None:
-        """Run the post-listing tail on the fetcher loop: tick then prefetch.
-
-        Mirrors the tail of the async ``_fetch_listing``. A failure is swallowed
-        rather than turned into a listing error: the pending has already fired,
-        so the served listing must not be overwritten.
-        """
+        """Run callbacks and prefetch after the listing is available to waiters."""
         try:
             if self._on_fetch is not None:
                 self._on_fetch()
