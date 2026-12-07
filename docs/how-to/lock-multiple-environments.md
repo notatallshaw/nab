@@ -36,11 +36,11 @@ python = "==3.11"
 implementations = ["pypy"]
 ```
 
-For both CPython builds from 3.14 onward, use a feature list in the base matrix:
+To lock both CPython builds for 3.14 and 3.15, use a feature list in the base matrix.
 
 ```toml
 [tool.nab.matrix]
-python = ">=3.14,<3.18"
+python = ">=3.14,<3.16"
 platforms = ["linux_x86_64", "windows_amd64"]
 free-threaded = [false, true]
 ```

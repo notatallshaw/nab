@@ -34,9 +34,8 @@ __all__ = [
 ]
 
 
-# The Python minors a :class:`Matrix` can expand to.  A minor outside this
-# set cannot be modelled (nab has no tag knobs for it), so a declared range
-# that names one raises rather than silently skipping it.
+# A matrix expands its Python specifier against these minors. A specifier
+# with no matching minor raises during target expansion.
 KNOWN_PYTHON_MINORS: tuple[str, ...] = (
     "3.8",
     "3.9",

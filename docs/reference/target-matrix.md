@@ -8,10 +8,10 @@ python = ">=3.10,<3.16"
 platforms = ["linux_x86_64", "macos_arm64"]
 ```
 
-Nab resolves every Python/platform combination. CPython is the default implementation; targets must
-satisfy the project's `requires-python`. The multi-target lockfile format is experimental. For
-commands and output formats, see
-[Lock for multiple environments](../how-to/lock-multiple-environments.md).
+Nab expands the range over the Python minors it supports as targets. Each selected minor is paired
+with each platform. CPython is the default implementation. Targets must satisfy the project's
+`requires-python`. The multi-target lockfile format is experimental. For commands and output
+formats, see [Lock for multiple environments](../how-to/lock-multiple-environments.md).
 
 <a name="matrix-include"></a>
 
@@ -39,11 +39,11 @@ different platform settings remain distinct.
 
 ## Select Python builds
 
-Select both ABI values across the Python range:
+Use `free-threaded` to select both CPython builds for 3.14 and 3.15.
 
 ```toml
 [tool.nab.matrix]
-python = ">=3.14,<3.18"
+python = ">=3.14,<3.16"
 platforms = ["linux_x86_64", "windows_amd64"]
 free-threaded = [false, true]
 ```
