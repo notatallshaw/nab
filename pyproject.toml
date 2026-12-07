@@ -109,7 +109,6 @@ tests = [
 ]
 hatch-test = [
     {include-group = "tests"},
-    "coverage-enable-subprocess==1.0",
     "coverage[toml]~=7.11",
     "pytest~=9.0",
     "pytest-mock>=3.17.0",
@@ -329,6 +328,7 @@ markers = [
 branch = true
 relative_files = true
 parallel = true
+patch = ["subprocess"]
 concurrency = ["thread", "multiprocessing"]
 sigterm = true
 # Per-workspace runs import only one workspace, so coverage would warn about

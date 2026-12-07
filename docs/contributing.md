@@ -129,6 +129,10 @@ before reporting:
 .venv/bin/python -m coverage report       # fails below 100 percent
 ```
 
+Coverage also measures the worker and CLI commands that tests start in subprocesses. Tests that
+inspect startup imports run their child interpreter with coverage disabled to keep that observation
+focused on nab's imports.
+
 ### Test native lockfiles
 
 The root `pyproject.toml` declares a dependency group and a lock plan for each native reader. The

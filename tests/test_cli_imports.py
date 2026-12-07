@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -10,6 +9,8 @@ from pathlib import Path
 import pytest
 
 import nab
+
+from ._subprocess import unmeasured_subprocess_env
 
 pytestmark = pytest.mark.skipif(
     sys.implementation.name != "cpython", reason="uses CPython's -X importtime"
@@ -82,7 +83,9 @@ def _trace_imports(
 ) -> set[str]:
     """Trace imports in the same process that serves the command."""
     env = {
-        name: value for name, value in os.environ.items() if not name.startswith("NAB_")
+        name: value
+        for name, value in unmeasured_subprocess_env().items()
+        if not name.startswith("NAB_")
     }
     env["XDG_CONFIG_HOME"] = str(cwd / "config")
     env["XDG_CACHE_HOME"] = str(cwd / "cache")
