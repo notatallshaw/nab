@@ -7,7 +7,7 @@ from math import prod
 
 import pytest
 
-from nab_markersets._algebra import formula
+from nab_markersets._algebra import formula, partitions
 from nab_markersets._algebra import operations as engine
 from nab_markersets._compat import get_int_max_str_digits
 from nab_markersets.errors import IntractableMarkerSet
@@ -23,7 +23,7 @@ def subsets(monkeypatch: pytest.MonkeyPatch) -> list[frozenset[str]]:
         seen.append(result)
         return result
 
-    monkeypatch.setattr(engine, "frozenset", observed, raising=False)
+    monkeypatch.setattr(partitions, "frozenset", observed, raising=False)
     return seen
 
 
@@ -274,16 +274,16 @@ def test_repeated_refusal_reuses_the_later_scalar_partition(
 ) -> None:
     node = formula.parse('"a" in extras and sys_platform == "linux"')
     store = engine.Memo()
-    real = engine.partition_value_axis
+    real = partitions.partition_value_axis
     calls: list[str] = []
 
     def observed(
         variable: str, atoms: Iterable[formula.Atom], max_cells: int, memo: engine.Memo
-    ) -> list[engine.Cell]:
+    ) -> list[partitions.Cell]:
         calls.append(variable)
         return real(variable, list(atoms), max_cells, memo)
 
-    monkeypatch.setattr(engine, "partition_value_axis", observed)
+    monkeypatch.setattr(partitions, "partition_value_axis", observed)
     for _ in range(2):
         with pytest.raises(IntractableMarkerSet, match="cell product exceeds"):
             engine._cell_space(node, 7, store)

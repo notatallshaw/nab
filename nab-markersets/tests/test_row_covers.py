@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from nab_markersets._algebra import formula, rendering
+from nab_markersets._algebra import formula, partitions, rendering
 from nab_markersets._algebra import operations as engine
 from nab_markersets.errors import IntractableMarkerSet
 from nab_markersets.markersets import DecisionStore, MarkerSet
@@ -320,19 +320,19 @@ def test_compiled_partitions_serve_the_emission_equivalence_guard(
         'python_version == "3.9" or python_version == "3.10"'
     )
     store = DecisionStore()
-    original = engine._partition_axis
+    original = partitions.build_partition
     calls = []
 
     def record_partition(
-        axis: engine.Axis,
+        axis: partitions.Axis,
         atoms: Sequence[formula.Atom],
         max_cells: int,
         shared: engine.Memo,
-    ) -> list[engine.Cell]:
+    ) -> list[partitions.Cell]:
         calls.append(axis)
         return original(axis, atoms, max_cells, shared)
 
-    monkeypatch.setattr(engine, "_partition_axis", record_partition)
+    monkeypatch.setattr(partitions, "build_partition", record_partition)
     result = source.simplify(within=within, store=store)
     text = result.to_marker_string(store=store)
     assert text is not None

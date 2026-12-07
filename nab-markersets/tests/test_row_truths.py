@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 from packaging.markers import UndefinedComparison
 
-from nab_markersets._algebra import formula
+from nab_markersets._algebra import formula, partitions
 from nab_markersets._algebra import operations as engine
 
 if TYPE_CHECKING:
@@ -95,7 +95,7 @@ def test_existing_partition_truth_survives_closed_admission(
 ) -> None:
     atom = _atom('sys_platform == "linux"')
     store = engine.Memo()
-    assert engine._truth(atom, "win32", store) is False
+    assert partitions._truth(atom, "win32", store) is False
     calls = _holds_calls(monkeypatch)
     monkeypatch.setattr(engine, "_ROW_TRUTH_INSERTION_MAX_ENTRIES", 0)
     monkeypatch.setattr(engine, "_ROW_TRUTH_INSERTION_MAX_COMBINED_CHARS", 0)
@@ -200,7 +200,7 @@ def test_version_restriction_still_reads_current_digit_limit() -> None:
     store = engine.Memo()
     try:
         sys.set_int_max_str_digits(0)
-        assert engine._truth(atom, point, store) is False
+        assert partitions._truth(atom, point, store) is False
         sys.set_int_max_str_digits(640)
         with pytest.raises(ValueError, match="limit"):
             engine._restrict_row_value(atom, {"python_full_version": point}, store)

@@ -17,16 +17,16 @@ from typing import TYPE_CHECKING
 import pytest
 from packaging.markers import Marker
 
-from nab_markersets._algebra import formula, rendering
+from nab_markersets._algebra import formula, partitions, rendering
 from nab_markersets._algebra import operations as engine
 from nab_markersets.errors import IntractableMarkerSet, UnserializableMarkerSet
 from nab_markersets.markersets import _MAX_CELLS, _MAX_WORK, DecisionStore, MarkerSet
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
     from nab_markersets._algebra.formula import Atom
-    from nab_markersets._algebra.operations import Cell
+    from nab_markersets._algebra.partitions import Cell, CellPoint
 
 _spec = importlib.util.spec_from_file_location(
     "simplify_corpus_fixtures",
@@ -558,22 +558,23 @@ def test_work_meter_is_unset_outside_a_simplify() -> None:
 
 
 def _partition_counter(monkeypatch: pytest.MonkeyPatch) -> Callable[[], int]:
-    """Start counting axis partitions, and return a reader for the count.
-
-    Counts the calls that reach :func:`_partition_axis`, so a partition served
-    from an operation's store adds nothing.
-    """
+    """Count fresh truth-vector reductions for axis partitions."""
     calls = 0
-    real = engine._partition_axis
+    real = partitions._reduce_cells
 
     def counting(
-        axis: tuple, atoms: Sequence[Atom], max_cells: int, memo: engine.Memo
+        points: Iterable[CellPoint],
+        atoms: Sequence[Atom],
+        max_cells: int,
+        memo: engine.Memo,
+        *,
+        value_points: bool = False,
     ) -> list[Cell]:
         nonlocal calls
         calls += 1
-        return real(axis, atoms, max_cells, memo)
+        return real(points, atoms, max_cells, memo, value_points=value_points)
 
-    monkeypatch.setattr(engine, "_partition_axis", counting)
+    monkeypatch.setattr(partitions, "_reduce_cells", counting)
     return lambda: calls
 
 

@@ -20,7 +20,7 @@ from packaging.markers import InvalidMarker, Marker, UndefinedEnvironmentName
 from packaging.version import Version
 
 from nab_markersets import errors, markersets
-from nab_markersets._algebra import formula
+from nab_markersets._algebra import formula, partitions
 from nab_markersets._algebra import operations as engine
 from nab_markersets._compat import get_int_max_str_digits
 from nab_markersets.errors import IntractableMarkerSet, UnserializableMarkerSet
@@ -1305,7 +1305,7 @@ def test_unserializable_ordered_version_complement() -> None:
 def test_release_between_reads_both_epochs_and_widths() -> None:
     # Two branches the marker-level tests do not separate: the padding width is
     # vhigh's only inside one epoch, and the prefix is vlow's epoch, not vhigh's.
-    between = engine._release_between
+    between = partitions._release_between
 
     assert between(Version("1!3"), Version("1!3.1")) == "1!3.0.1"
     assert between(Version("3"), Version("3.1.1.1")) == "3.0.0.0.1"
@@ -1496,7 +1496,7 @@ def test_guard_set_axis_work(
         subsets.append(subset)
         return subset
 
-    monkeypatch.setattr(engine, "frozenset", observed_subset, raising=False)
+    monkeypatch.setattr(partitions, "frozenset", observed_subset, raising=False)
     if error is None:
         assert marker.is_empty()
         assert subsets == [frozenset(), frozenset({"a"})]
@@ -1518,7 +1518,7 @@ def test_axis_work_materializes_points_before_refusing() -> None:
             yield point
 
     with pytest.raises(IntractableMarkerSet, match="axis work 2x1 atoms"):
-        engine._reduce_cells(points(), atoms, 1, engine.Memo())
+        partitions._reduce_cells(points(), atoms, 1, engine.Memo())
     assert yielded == ["linux", "win32"]
 
 
