@@ -1079,7 +1079,7 @@ class TestFetchCoordinator:
             encoding="utf-8",
         )
         sidecar = package / f"{wheel}.metadata"
-        sidecar.write_text(METADATA_TEXT, encoding="utf-8")
+        sidecar.write_bytes(METADATA_TEXT.encode("utf-8"))
         callback_finished = threading.Event()
 
         def on_fetch() -> None:
