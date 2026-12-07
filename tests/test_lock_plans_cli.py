@@ -11,12 +11,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import respx
 from packaging.pylock import Pylock
 
 from nab.cli import run
 from nab_project import resolve, toml_io, toml_writer
-from nab_provider.testing import FakeFetchPort
+from nab_provider.testing import FakeFetchPort, make_metadata
 
+from ._http_server import serve_directory
+from ._local_artifacts import make_wheel_archive, publish_artifacts
 from .lock_registry import Registry
 
 
@@ -264,43 +267,74 @@ def test_source_change_during_resolution_preserves_the_previous_lock(
     assert "inputs changed" in capsys.readouterr().err
 
 
-def test_archive_inputs_follow_offline_cache_and_backend_controls(
-    named: Registry, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_lock_imports_and_caches_archive_requirements(
+    hermetic_roots: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    buffer = io.BytesIO()
-    metadata = (
-        b'[project]\nname="upstream"\ndependencies=["a"]\n[build-system]\nrequires=[]\n'
-    )
-    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+    source = hermetic_roots / "source"
+    source.mkdir()
+    archive_path = source / "release.tar.gz"
+    metadata = b'[project]\nname = "upstream"\ndependencies = ["imported"]\n'
+    with tarfile.open(archive_path, mode="w:gz") as archive:
         info = tarfile.TarInfo("release/pyproject.toml")
         info.size = len(metadata)
         archive.addfile(info, io.BytesIO(metadata))
-    data = buffer.getvalue()
-    with named.project.open("a") as file:
-        file.write(
-            '[tool.nab.input-sources.test]\nurl="https://source.example/release.tar.gz"\n'
-            f'sha256="{hashlib.sha256(data).hexdigest()}"\n'
-            "[tool.nab.plans.dev.inputs.test]\n"
+    digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+
+    index = hermetic_roots / "simple"
+    wheel = make_wheel_archive(
+        "imported", "1.0", make_metadata("imported", "1.0"), "py3-none-any"
+    )
+    publish_artifacts(index, "imported", {"imported-1.0-py3-none-any.whl": wheel})
+    project = hermetic_roots / "pyproject.toml"
+    output = hermetic_roots / "pylock.dev.toml"
+    arguments = (
+        "--no-progress",
+        "lock",
+        str(project),
+        "--plan",
+        "dev",
+        "--cache-dir",
+        str(hermetic_roots / "cache"),
+        "--http-backend",
+        "httpx",
+    )
+
+    async def lock_online() -> int:
+        return run(arguments)
+
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    with serve_directory(source) as base_url, respx.mock(using="httpx") as router:
+        url = f"{base_url}/{archive_path.name}"
+        # Observe the selected HTTPX client while the server supplies the bytes.
+        request = router.get(url).pass_through()
+        project.write_text(
+            '[project]\nname = "root"\nversion = "1"\n'
+            "[tool.nab.input-sources.shared]\n"
+            f'url = "{url}"\nsha256 = "{digest}"\n'
+            "[tool.nab.plans.dev.inputs.shared]\n"
+            f'[[tool.nab.indexes]]\nname = "local"\nurl = "{index.as_uri()}"\n',
+            encoding="utf-8",
         )
-    calls = []
 
-    def fetch(url: str, backend: str) -> bytes:
-        calls.append((url, backend))
-        return data
+        assert run((*arguments, "--offline")) == 1
+        assert "not cached" in capsys.readouterr().err
+        assert not output.exists()
+        assert request.call_count == 0
 
-    monkeypatch.setattr("nab._commands.lock._download_input", fetch)
-    cache = named.project.parent / "input-cache"
-    args = ("--plan", "dev", "--cache-dir", str(cache), "--http-backend", "httpx")
-    assert command(named, *args, "--offline") == 1
-    assert not calls
-    assert "not cached" in capsys.readouterr().err
+        assert asyncio.run(lock_online()) == 0
+        assert request.call_count == 1
+        saved = output.read_bytes()
+        lock = Pylock.from_dict(toml_io.loads(saved.decode()))
+        lock.validate()
+        assert [package.name for package in lock.packages] == ["imported"]
 
-    assert command(named, *args) == 0
-    assert calls == [("https://source.example/release.tar.gz", "httpx")]
-    assert command(named, *args, "--locked", "--offline") == 0
-    assert len(calls) == 1
-    assert command(named, *args, "--offline", "--no-cache") == 1
-    assert len(calls) == 1
+        assert run((*arguments, "--locked", "--offline")) == 0
+        assert run((*arguments, "--offline", "--no-cache")) == 1
+        assert "not cached" in capsys.readouterr().err
+        assert request.call_count == 1
+        assert output.read_bytes() == saved
 
 
 @pytest.mark.parametrize(
@@ -455,41 +489,6 @@ def test_a_script_cannot_select_a_plan(named: Registry) -> None:
     script.write_text("# /// script\n# dependencies=[]\n# ///\n")
     assert run(("lock", "--script", str(script), "--plan", "dev")) == 1
     assert command(named, "--plan", "dev", "--build-requirements") == 1
-
-
-def test_configured_http_download_uses_the_selected_transport(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import httpx
-
-    from nab._commands.lock import _download_input
-    from nab_index.http._response import HttpxResponse
-
-    calls = []
-
-    class Transport:
-        async def get(self, url: str, **kwargs: object) -> HttpxResponse:
-            calls.append(url)
-            return HttpxResponse(
-                httpx.Response(200, request=httpx.Request("GET", url)), b"archive"
-            )
-
-        async def aclose(self) -> None:
-            calls.append("closed")
-
-    def transport(backend: str) -> Transport:
-        calls.append(backend)
-        return Transport()
-
-    monkeypatch.setattr("nab._commands.lock.make_resolve_transport", transport)
-
-    async def fetch() -> None:
-        assert (
-            _download_input("https://source.example/a.tar.gz", "urllib3") == b"archive"
-        )
-
-    asyncio.run(fetch())
-    assert calls == ["urllib3", "https://source.example/a.tar.gz", "closed"]
 
 
 def test_batch_provenance_replays_each_individual_plan(
