@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import gc
 import sys
 from contextlib import contextmanager
+from functools import partial
+from importlib import import_module
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -178,7 +181,35 @@ def _index_configuration() -> None:
     assert "nab_provider.index.store" not in sys.modules
 
 
+def _entry_import(module: str, callable_name: str = "") -> None:
+    assert "nab" not in sys.modules
+    entry = import_module(module)
+    if callable_name:
+        assert callable(getattr(entry, callable_name))
+
+
+def _cli_import_failure() -> None:
+    """Verify startup cleanup when the installed CLI module raises on import."""
+    from nab._entry import console_entry
+
+    try:
+        console_entry()
+    except ImportError as error:
+        assert error.name == "nab.cli"
+    else:
+        msg = "The fixture CLI did not fail on import"
+        raise AssertionError(msg)
+
+    assert gc.isenabled()
+
+
 CASES: dict[str, Callable[[], None]] = {
+    "entry-cli": partial(_entry_import, "nab.cli"),
+    "entry-run": partial(_entry_import, "nab._run"),
+    "entry-resolve": partial(_entry_import, "nab._resolve"),
+    "entry-config": partial(_entry_import, "nab._config_cmd"),
+    "entry-lock": partial(_entry_import, "nab._lock", "lock"),
+    "entry-download": partial(_entry_import, "nab._download", "download"),
     "cli-plain-output": _cli_plain_output,
     "cli-option-registry": _cli_option_registry,
     "cli-flagtypes": _cli_flagtypes,
@@ -209,4 +240,8 @@ def main(case: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    case = sys.argv[1]
+    if case == "cli-import-failure":
+        _cli_import_failure()
+    else:
+        main(case)

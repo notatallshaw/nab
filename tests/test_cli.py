@@ -16,7 +16,6 @@ import os
 import re
 import runpy
 import stat
-import subprocess
 import sys
 import sysconfig
 import tarfile
@@ -8231,37 +8230,6 @@ class TestResolveTransport:
             asyncio.run(transport.aclose())
 
         make.assert_not_called()
-
-
-_PACKAGE_ENTRY_STATEMENTS = (
-    "import nab.cli",
-    "import nab._run",
-    "import nab._resolve",
-    "import nab._config_cmd",
-    "from nab._lock import lock",
-    "from nab._download import download",
-)
-
-
-class TestPackageEntryStatements:
-    """Each of these imports works in an interpreter holding no nab module."""
-
-    @pytest.mark.parametrize("statement", _PACKAGE_ENTRY_STATEMENTS)
-    def test_entry_statement_runs_in_a_fresh_interpreter(self, statement: str) -> None:
-        """Each statement is the first thing its interpreter does.
-
-        The suite itself always enters through ``nab.cli``, since
-        ``conftest`` imports it before any test runs, so no test reaches
-        these modules in the order a caller of one of them would.
-        """
-        probe = subprocess.run(  # noqa: S603 - the probe is this file's own source
-            [sys.executable, "-c", statement],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-
-        assert probe.returncode == 0, probe.stderr
 
 
 class TestDownloadCommand:

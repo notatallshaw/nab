@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import gc
 import importlib
+import os
+import subprocess
 import sys
 from collections.abc import Callable
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
@@ -17,26 +20,28 @@ from nab._entry import console_entry
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.usefixtures("restored_gc_state", "stubbed_gc_freeze")
 def test_cli_import_pauses_the_collector_and_restores_it_on_failure(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    class RefuseCli:
-        @staticmethod
-        def find_spec(fullname: str, *_args: object) -> None:
-            if fullname == "nab.cli":
-                assert not gc.isenabled()
-                raise ImportError(fullname)
+    package = tmp_path / "nab"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "_entry.py").write_bytes(files("nab").joinpath("_entry.py").read_bytes())
+    fixture = Path(__file__).with_name("entry_import_failure.py")
+    (package / "cli.py").write_bytes(fixture.read_bytes())
 
-    # Force the real import to reach the finder even if another test loaded the CLI.
-    monkeypatch.delitem(sys.modules, "nab.cli", raising=False)
-    monkeypatch.delattr(sys.modules["nab"], "cli", raising=False)
-    monkeypatch.setattr(sys, "meta_path", [RefuseCli(), *sys.meta_path])
-
-    with pytest.raises(ImportError, match=r"^nab\.cli$"):
-        console_entry()
-
-    assert gc.isenabled()
+    # Site initialization could load the workspace's editable Nab installation.
+    subprocess.run(  # noqa: S603 - run a checked test case against the fixture package
+        [
+            sys.executable,
+            "-S",
+            str(Path(__file__).with_name("lazy_import_checks.py")),
+            "cli-import-failure",
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+        check=True,
+    )
 
 
 @pytest.mark.usefixtures("restored_gc_state")
