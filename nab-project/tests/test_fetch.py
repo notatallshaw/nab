@@ -2984,6 +2984,53 @@ def _crashed_range_coord() -> FetchCoordinator:
 
 
 class TestRangeMetadataCoordinator:
+    @respx.mock
+    def test_range_fallback_is_shared_between_index_routes(self) -> None:
+        indexes = [
+            IndexConfig("primary", "https://pypi.org/simple/"),
+            IndexConfig("secondary", "https://other.example/simple/"),
+        ]
+        routes = [IndexRoute("widget", "primary"), IndexRoute("gadget", "secondary")]
+        widget_url = _RANGE_URL
+        gadget_url = widget_url.replace("widget", "gadget")
+        for name, index, url in zip(
+            ("widget", "gadget"), indexes, (widget_url, gadget_url), strict=True
+        ):
+            respx.get(f"{index.url}{name}/").respond(
+                json={
+                    "meta": {"api-version": "1.0"},
+                    "name": name,
+                    "files": [{"filename": url.rsplit("/", 1)[1], "url": url}],
+                },
+                headers={"content-type": "application/vnd.pypi.simple.v1+json"},
+            )
+
+        widget_download = respx.get(widget_url).mock(
+            side_effect=[
+                httpx.Response(403),
+                httpx.Response(403),
+                httpx.Response(200, content=_build_range_wheel()),
+            ]
+        )
+        gadget_download = respx.get(gadget_url).respond(
+            content=_build_range_wheel(
+                dist_info="gadget-1.0.dist-info",
+                metadata=_RANGE_META.replace(b"widget", b"gadget"),
+            )
+        )
+
+        with FetchCoordinator(
+            transport=HttpxAsyncTransport(), indexes=indexes, index_routes=routes
+        ) as coord:
+            for name, url in (("widget", widget_url), ("gadget", gadget_url)):
+                assert coord.request_listing(name).wait(timeout=5)
+                assert coord.request_range_metadata(name, "1.0", url).wait(timeout=5)
+                assert coord.index.has_metadata(name, "1.0", url)
+
+        assert widget_download.call_count == 3
+        assert gadget_download.call_count == 1
+        assert "Range" not in gadget_download.calls.last.request.headers
+
     def test_single_flight_one_enqueue(self) -> None:
         """A second request for a read still in flight shares its event."""
         release = threading.Event()

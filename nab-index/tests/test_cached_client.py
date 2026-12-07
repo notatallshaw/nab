@@ -46,10 +46,7 @@ from nab_index.simple.cached import (
     _parse_age,
 )
 from nab_index.simple.listing import ListingResult
-from nab_index.wheel.range import (
-    RangeCapability,
-    RangeCapabilityMemo,
-)
+from nab_index.wheel.range import WheelRangeReader
 from nab_provider.errors import (
     HttpError,
     MalformedSimpleResponseError,
@@ -4435,20 +4432,36 @@ class TestGetRangeMetadata:
         assert result.outcome is RangeOutcome.MISSING
         assert cache.get_metadata("pkg", _WHEEL_URL) is None
 
-    def test_injected_memo_is_used(self, tmp_path: Path) -> None:
+    def test_range_fallback_is_shared_between_clients(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
-        memo = RangeCapabilityMemo()
-        transport = _WellBehavedRangeTransport(_build_range_wheel())
+        reader = WheelRangeReader()
+        wheel = _build_range_wheel()
+        transport = _FakeTransport(
+            [
+                _FakeResponse(b"", status=403),
+                _FakeResponse(b"", status=403),
+                _FakeResponse(wheel),
+                _FakeResponse(wheel),
+            ]
+        )
+        wheel_urls = (_WHEEL_URL, _WHEEL_URL.replace(".com/", ".com/other/"))
 
         async def go() -> None:
-            client = CachedAsyncSimpleClient(transport, cache, range_memo=memo)
-            try:
-                await client.get_range_metadata("pkg", "1.0", _WHEEL_URL, self._NAME)
-            finally:
-                await client.aclose()
+            for url in wheel_urls:
+                async with CachedAsyncSimpleClient(
+                    transport, cache, wheel_range_reader=reader, owns_transport=False
+                ) as client:
+                    result = await client.get_range_metadata(
+                        "pkg", "1.0", url, self._NAME
+                    )
+                    assert result.text == _RANGE_META.decode()
 
         asyncio.run(go())
-        assert memo.capability("files.example.com") is RangeCapability.SUFFIX_OK
+
+        assert transport.calls[-1] == (
+            wheel_urls[1],
+            {"Accept-Encoding": "identity"},
+        )
 
     def test_full_body_matching_published_hash_is_cached(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)

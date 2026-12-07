@@ -72,7 +72,7 @@ from nab_index.simple.cached import (
 )
 from nab_index.simple.local import LocalIndexClient
 from nab_index.simple.routing import MultiIndexClient
-from nab_index.wheel.range import RangeCapabilityMemo
+from nab_index.wheel.range import WheelRangeReader
 from nab_provider.errors import IndexAccessError
 from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.metadata import static_project_from_table
@@ -518,8 +518,6 @@ class FetchCoordinator:
         self._on_fetch = on_fetch
         self.index = InMemoryIndex()
 
-        # Share range capability decisions and cache counters across index clients.
-        self._range_memo = RangeCapabilityMemo()
         self._parsed_cache_stats = ParsedCacheStats()
 
         self._warm_sync_stats = WarmSyncStats()
@@ -1262,11 +1260,15 @@ class FetchCoordinator:
         coordinator's transport but get their own per-URL cache.
         """
         override_map = _resolve_routes(self._index_routes)
+        wheel_range_reader = WheelRangeReader()
         if len(self.indexes) == 1 and not override_map:
-            return self._build_index_client(self.indexes[0])
+            return self._build_index_client(self.indexes[0], wheel_range_reader)
+
         clients_by_name: dict[str, CachedAsyncSimpleClient | LocalIndexClient] = {}
         for cfg in self.indexes:
-            clients_by_name[cfg.name] = self._build_index_client(cfg)
+            clients_by_name[cfg.name] = self._build_index_client(
+                cfg, wheel_range_reader
+            )
         order = [cfg.name for cfg in self.indexes]
         return MultiIndexClient(
             clients_by_name,
@@ -1277,6 +1279,7 @@ class FetchCoordinator:
     def _build_index_client(
         self,
         cfg: IndexConfig,
+        wheel_range_reader: WheelRangeReader,
     ) -> CachedAsyncSimpleClient | LocalIndexClient:
         """Build a single index client for ``cfg``.
 
@@ -1300,7 +1303,7 @@ class FetchCoordinator:
             backend,
             cfg.url,
             offline=self._offline,
-            range_memo=self._range_memo,
+            wheel_range_reader=wheel_range_reader,
             prepared_metadata=self._prepared_metadata,
             serialization=cfg.serialization,
             min_fresh_seconds=self._index_cache_floors.get(cfg.name),
@@ -1323,9 +1326,6 @@ class FetchCoordinator:
 
     async def _serve_requests(self) -> None:
         """Build the index client and drain requests accepted by this worker."""
-        # Fresh per-run memo, owned on this single loop thread, injected into
-        # every client _build_client constructs below.
-        self._range_memo = RangeCapabilityMemo()
         # Fresh per-run parsed-listing counters, injected the same way, so a
         # reused coordinator starts each run at zero.
         self._parsed_cache_stats = ParsedCacheStats()

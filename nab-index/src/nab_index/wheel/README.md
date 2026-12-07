@@ -5,6 +5,7 @@ directory for the expected distribution. The local index, HTTP range reader, and
 member selection. The flat wheelhouse listing parses only the `Requires-Python` header from the
 metadata.
 
-`range.py` fetches the ZIP directory and METADATA member over HTTP. It remembers which range
-requests a server accepts for the lifetime of a fetch coordinator. When the server returns a
-complete wheel, the reader checks any published artifact hash available to it.
+`range.py` provides `WheelRangeReader`, which fetches the ZIP directory and METADATA member over
+HTTP. It remembers which range requests a server accepts for the lifetime of a fetch coordinator.
+When the server returns a complete wheel, the reader checks any published artifact hash available to
+it.

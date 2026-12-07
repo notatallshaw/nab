@@ -24,5 +24,5 @@ Supported imports:
     nab_index.urls  strip_userinfo
     nab_index.vcs  prepare_clone
     nab_index.wheel.metadata  read_wheel_metadata, wheel_metadata_member
-    nab_index.wheel.range  RangeCapabilityMemo
+    nab_index.wheel.range  WheelRangeReader
 """

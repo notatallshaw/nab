@@ -1,21 +1,8 @@
-"""HTTP range-request reader for a remote wheel's core metadata.
+"""Read core metadata from a wheel when the index has no PEP 658 sidecar.
 
-Recovers a wheel's ``METADATA`` by ranged reads of the remote ZIP when the
-index publishes no PEP 658 sidecar. The reader drives an
-:class:`~nab_index.http.transport.AsyncHttpTransport`, learns each host's range
-capability once per run through a shared :class:`RangeCapabilityMemo`, and
-navigates the ZIP with the standard library's :class:`zipfile.ZipFile` over a
-sparse buffer so no EOCD scan, deflate, or CRC logic is hand-rolled.
-
-Three kinds of exception travel outward: a
-:class:`~nab_provider.errors.WheelHashMismatchError` when a full-body wheel
-disagrees with the digest its listing published, a
-:class:`~nab_provider.errors.MalformedSimpleResponseError` for METADATA bytes
-that are not valid UTF-8, and the transport's error when the wheel URL itself
-cannot be served (a 404 on the file, a failing plain GET).  A server that
-merely refuses the Range mechanism is stepped down instead, from a suffix
-range to absolute ranges to a plain full-body GET.  Every other failure to
-obtain metadata returns a result whose ``text`` is ``None``.
+WheelRangeReader works through an async HTTP transport and remembers which
+range requests each host accepts. Its sparse buffer gives zipfile.ZipFile the
+bytes needed to read the directory and decompress METADATA.
 """
 
 from __future__ import annotations
@@ -59,11 +46,7 @@ if TYPE_CHECKING:
 
     from ..http.transport import AsyncHttpTransport, HttpResponse
 
-__all__ = [
-    "RangeCapability",
-    "RangeCapabilityMemo",
-    "read_wheel_metadata_over_range",
-]
+__all__ = ["WheelRangeReader"]
 
 # Initial suffix window. pip and poetry read about 10 KiB; the growth loop
 # makes correctness independent of the exact value.
@@ -81,8 +64,8 @@ _RANGE_REJECT_STATUSES = frozenset({400, 403, _HTTP_RANGE_NOT_SATISFIABLE, 501})
 _CONTENT_RANGE_RE = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+)", re.ASCII | re.IGNORECASE)
 
 
-class RangeCapability(enum.Enum):
-    """The request shape to lead with on a netloc, monotonic toward more restrictive.
+class _RangeCapability(enum.Enum):
+    """The first request shape to use for a host.
 
     ``SUFFIX_OK`` is optimistic: a host that volunteers a 200 full body for a
     suffix range stays ``SUFFIX_OK``, since leading with the suffix form again
@@ -100,52 +83,6 @@ class RangeCapability(enum.Enum):
     ABSOLUTE_ONLY = "absolute-only"
     FULL_BODY_ONLY = "full-body-only"
     UNSUPPORTED = "unsupported"
-
-
-class RangeCapabilityMemo:
-    """Per-netloc range capability, single-flight per host within one run.
-
-    Touched only on the fetcher event loop's single thread, so its state
-    needs no lock. Discovery of an ``UNKNOWN`` host is kept to one probe
-    under a burst by an :class:`asyncio.Event` per netloc: the first task
-    probes while later tasks await the event, then read the settled state.
-    The owner releases the probe as soon as the capability settles, so
-    waiters overlap with its remaining growth and member reads.  An owner
-    whose acquisition fails settles nothing; its released waiters then probe
-    for themselves.
-    """
-
-    def __init__(self) -> None:
-        """Start with every netloc ``UNKNOWN`` and no probe in flight."""
-        self._states: dict[str, RangeCapability] = {}
-        self._inflight: dict[str, asyncio.Event] = {}
-
-    def capability(self, netloc: str) -> RangeCapability:
-        """Return the learned capability for ``netloc``."""
-        return self._states.get(netloc, RangeCapability.UNKNOWN)
-
-    def record(self, netloc: str, capability: RangeCapability) -> None:
-        """Store the capability discovered for ``netloc``."""
-        self._states[netloc] = capability
-
-    async def await_probe(self, netloc: str) -> bool:
-        """Coordinate single-flight discovery for ``netloc``.
-
-        Returns ``True`` when the caller owns the probe and must discover
-        the capability. Returns ``False`` when another task is already
-        probing; the caller awaits it and then re-reads
-        :meth:`capability`.
-        """
-        event = self._inflight.get(netloc)
-        if event is not None:
-            await event.wait()
-            return False
-        self._inflight[netloc] = asyncio.Event()
-        return True
-
-    def finish_probe(self, netloc: str) -> None:
-        """Wake tasks waiting on ``netloc``'s probe and clear it."""
-        self._inflight.pop(netloc).set()
 
 
 class _SparseFile:
@@ -228,8 +165,8 @@ class _SparseFile:
 _WheelPayload = bytes | tuple[_SparseFile, int] | None
 
 # A netloc that cannot serve usable ranges and volunteered no full body.
-_UNSUPPORTED_NONE: tuple[RangeCapability, _WheelPayload] = (
-    RangeCapability.UNSUPPORTED,
+_UNSUPPORTED_NONE: tuple[_RangeCapability, _WheelPayload] = (
+    _RangeCapability.UNSUPPORTED,
     None,
 )
 
@@ -311,7 +248,7 @@ async def _suffix_attempt(
 
 async def _absolute_attempt(
     transport: AsyncHttpTransport, url: str, tail_size: int
-) -> tuple[RangeCapability, _WheelPayload]:
+) -> tuple[_RangeCapability, _WheelPayload]:
     """Learn the length with ``bytes=0-0``, then read the tail absolutely.
 
     A probe that is refused, or that reports no usable total, steps down to
@@ -325,7 +262,7 @@ async def _absolute_attempt(
             transport, url, latch=probe.status_code != _HTTP_RANGE_NOT_SATISFIABLE
         )
     if probe.status_code == _HTTP_OK and not _non_identity(probe):
-        return (RangeCapability.FULL_BODY_ONLY, probe.content)
+        return (_RangeCapability.FULL_BODY_ONLY, probe.content)
     if probe.status_code != _HTTP_PARTIAL or _non_identity(probe):
         probe.raise_for_status()
         return _UNSUPPORTED_NONE
@@ -340,7 +277,7 @@ async def _absolute_attempt(
 
 async def _absolute_tail(
     transport: AsyncHttpTransport, url: str, total: int, tail_size: int
-) -> tuple[RangeCapability, _WheelPayload]:
+) -> tuple[_RangeCapability, _WheelPayload]:
     """Read the tail window with an absolute range once the length is known.
 
     A tail refused after an honoured probe still steps down to the plain GET,
@@ -354,18 +291,18 @@ async def _absolute_tail(
             transport, url, latch=tail.status_code != _HTTP_RANGE_NOT_SATISFIABLE
         )
     if tail.status_code == _HTTP_OK and not _non_identity(tail):
-        return (RangeCapability.FULL_BODY_ONLY, tail.content)
+        return (_RangeCapability.FULL_BODY_ONLY, tail.content)
     if tail.status_code != _HTTP_PARTIAL or _non_identity(tail):
         tail.raise_for_status()
         return _UNSUPPORTED_NONE
 
     body = tail.content
     if len(body) != total - low:
-        return (RangeCapability.UNKNOWN, None)
+        return (_RangeCapability.UNKNOWN, None)
 
     sparse = _SparseFile(total)
     sparse.add_span(low, body)
-    return (RangeCapability.ABSOLUTE_ONLY, (sparse, low))
+    return (_RangeCapability.ABSOLUTE_ONLY, (sparse, low))
 
 
 async def _full_body_fetch(transport: AsyncHttpTransport, url: str) -> bytes | None:
@@ -387,7 +324,7 @@ async def _full_body_fetch(transport: AsyncHttpTransport, url: str) -> bytes | N
 
 async def _fallback_full_body(
     transport: AsyncHttpTransport, url: str, *, latch: bool
-) -> tuple[RangeCapability, _WheelPayload]:
+) -> tuple[_RangeCapability, _WheelPayload]:
     """Step an unusable range down to the plain GET, choosing what it teaches.
 
     ``latch`` records the netloc ``FULL_BODY_ONLY``, so later wheels skip the
@@ -399,30 +336,27 @@ async def _fallback_full_body(
     body = await _full_body_fetch(transport, url)
     if body is None:
         return _UNSUPPORTED_NONE
-    if latch:
-        return (RangeCapability.FULL_BODY_ONLY, body)
-    return (RangeCapability.UNKNOWN, body)
+
+    capability = _RangeCapability.FULL_BODY_ONLY if latch else _RangeCapability.UNKNOWN
+    return capability, body
 
 
-async def _acquire(
+async def _request_wheel(
     transport: AsyncHttpTransport,
     url: str,
-    capability: RangeCapability,
+    capability: _RangeCapability,
     tail_size: int,
-) -> tuple[RangeCapability, _WheelPayload]:
+) -> tuple[_RangeCapability, _WheelPayload]:
     """Fetch bytes per the netloc's known capability, learning it if unknown."""
-    if capability is RangeCapability.UNSUPPORTED:
+    if capability is _RangeCapability.UNSUPPORTED:
         return _UNSUPPORTED_NONE
-    if capability is RangeCapability.FULL_BODY_ONLY:
-        body = await _full_body_fetch(transport, url)
-        if body is None:
-            return _UNSUPPORTED_NONE
-        return (RangeCapability.FULL_BODY_ONLY, body)
-    if capability in (RangeCapability.UNKNOWN, RangeCapability.SUFFIX_OK):
+    if capability is _RangeCapability.FULL_BODY_ONLY:
+        return await _fallback_full_body(transport, url, latch=True)
+    if capability in (_RangeCapability.UNKNOWN, _RangeCapability.SUFFIX_OK):
         suffix = await _suffix_attempt(transport, url, tail_size)
         if suffix is not None:
             # Hosts that ignore this suffix request may honour the next one.
-            return RangeCapability.SUFFIX_OK, suffix
+            return _RangeCapability.SUFFIX_OK, suffix
     return await _absolute_attempt(transport, url, tail_size)
 
 
@@ -609,78 +543,114 @@ def _decode(raw: bytes) -> str:
         raise MalformedSimpleResponseError(msg) from exc
 
 
-async def read_wheel_metadata_over_range(
-    transport: AsyncHttpTransport,
-    wheel_url: str,
-    canonical_name: NormalizedName,
-    memo: RangeCapabilityMemo,
-    *,
-    wheel_hash: tuple[str, str] | None = None,
-    tail_size: int = _DEFAULT_TAIL,
-) -> RangeMetadataResult:
-    """Recover a remote wheel's METADATA text by ranged reads of its ZIP.
+class WheelRangeReader:
+    """Read wheel metadata and remember which ranges each host accepts.
 
-    ``wheel_hash`` is the wheel's published ``(algorithm, hex_digest)`` from the
-    Simple-API listing, or ``None`` when none was published.  Whenever the whole
-    wheel comes back as one body, whether from a host that ignores or refuses
-    ranges or from a 200 volunteered while a partial read is growing its window,
-    the bytes are checked against ``wheel_hash`` before their METADATA is read,
-    so bytes that disagree with the published digest never drive the resolve.  A
-    ranged read is left unverified, even one whose window grew to cover the
-    whole file.
-
-    Raises :class:`~nab_provider.errors.WheelHashMismatchError` when a full-body
-    wheel fails ``wheel_hash``, and
-    :class:`~nab_provider.errors.MalformedSimpleResponseError` when the recovered
-    METADATA is not valid UTF-8.  Re-raises a transport error when the wheel URL
-    itself cannot be served (a 404, a failing plain GET).  A refused Range
-    mechanism is stepped down, not raised.  Every other failure to obtain
-    metadata returns a result with ``text=None``.
+    Use one reader per fetcher's event loop. The first request discovers a
+    host's capabilities while concurrent requests wait. Once that request
+    settles, the waiters can start even if the first wheel still needs its
+    ZIP directory or metadata read. After an acquisition error, the waiters
+    can discover the host's capabilities themselves.
     """
-    netloc = urlsplit(wheel_url).netloc
-    owns_probe = False
-    if memo.capability(netloc) is RangeCapability.UNKNOWN:
-        owns_probe = await memo.await_probe(netloc)
-    try:
-        capability = memo.capability(netloc)
-        new_capability, payload = await _acquire(
-            transport, wheel_url, capability, tail_size
-        )
-        if new_capability is not RangeCapability.UNKNOWN:
-            # A fallback that learned nothing about the netloc returns UNKNOWN
-            # and must not erase a learned capability.
-            memo.record(netloc, new_capability)
-    finally:
-        # Settled (or failed): waiters re-read the memo, so the growth and
-        # member reads below need not keep them parked.
-        if owns_probe:
-            memo.finish_probe(netloc)
 
-    if payload is None:
-        return RangeMetadataResult(None, RangeOutcome.UNSUPPORTED)
-    if isinstance(payload, bytes):
-        _verify_full_body(payload, wheel_hash)
-        raw = _read_full_body(payload, canonical_name)
-        outcome = RangeOutcome.FULL_BODY
-    else:
-        sparse, tail_low = payload
+    def __init__(self) -> None:
+        """Start with every netloc ``UNKNOWN`` and no probe in flight."""
+        self._states: dict[str, _RangeCapability] = {}
+        self._inflight: dict[str, asyncio.Event] = {}
+
+    async def _acquire(
+        self,
+        transport: AsyncHttpTransport,
+        url: str,
+        netloc: str,
+        tail_size: int,
+    ) -> _WheelPayload:
+        """Select and remember the first request shape for this host."""
+        capability = self._states.get(netloc, _RangeCapability.UNKNOWN)
+        owned_event = None
+        if capability is _RangeCapability.UNKNOWN:
+            pending = self._inflight.get(netloc)
+            if pending is None:
+                owned_event = asyncio.Event()
+                self._inflight[netloc] = owned_event
+            else:
+                await pending.wait()
+                capability = self._states.get(netloc, _RangeCapability.UNKNOWN)
+
         try:
-            raw = await _read_sparse(
-                transport, wheel_url, sparse, tail_low, canonical_name, wheel_hash
+            learned, payload = await _request_wheel(
+                transport, url, capability, tail_size
             )
-            outcome = RangeOutcome.PARTIAL
-        except _RangeRefusedError as refusal:
-            # A growth or member range refused after an honoured tail: step
-            # down to the plain GET like the acquisition path, teaching the
-            # memo only when the refusal was aimed at the mechanism.
-            body = await _full_body_fetch(transport, wheel_url)
-            if body is None:
-                return RangeMetadataResult(None, RangeOutcome.MISSING)
-            _verify_full_body(body, wheel_hash)
-            if refusal.status != _HTTP_RANGE_NOT_SATISFIABLE:
-                memo.record(netloc, RangeCapability.FULL_BODY_ONLY)
-            raw = _read_full_body(body, canonical_name)
+            if learned is not _RangeCapability.UNKNOWN:
+                # Only conclusive replies replace what we know about the host.
+                self._states[netloc] = learned
+
+            return payload
+        finally:
+            if owned_event is not None:
+                # Release waiters before the ZIP directory or member is read.
+                del self._inflight[netloc]
+                owned_event.set()
+
+    async def read_metadata(
+        self,
+        transport: AsyncHttpTransport,
+        wheel_url: str,
+        canonical_name: NormalizedName,
+        *,
+        wheel_hash: tuple[str, str] | None = None,
+        tail_size: int = _DEFAULT_TAIL,
+    ) -> RangeMetadataResult:
+        """Recover a remote wheel's METADATA text by ranged reads of its ZIP.
+
+        ``wheel_hash`` is the wheel's published ``(algorithm, hex_digest)`` from the
+        Simple-API listing, or ``None`` when none was published.  Whenever the whole
+        wheel comes back as one body, whether from a host that ignores or refuses
+        ranges or from a 200 volunteered while a partial read is growing its window,
+        the bytes are checked against ``wheel_hash`` before their METADATA is read,
+        so bytes that disagree with the published digest never drive the resolve.  A
+        ranged read is left unverified, even one whose window grew to cover the
+        whole file.
+
+        Raises :class:`~nab_provider.errors.WheelHashMismatchError` when a full-body
+        wheel fails ``wheel_hash``, and
+        :class:`~nab_provider.errors.MalformedSimpleResponseError` when the recovered
+        METADATA is not valid UTF-8.  Re-raises a transport error when the wheel URL
+        itself cannot be served (a 404, a failing plain GET).  A refused Range
+        mechanism is stepped down, not raised.  Every other failure to obtain
+        metadata returns a result with ``text=None``.
+        """
+        netloc = urlsplit(wheel_url).netloc
+        payload = await self._acquire(transport, wheel_url, netloc, tail_size)
+
+        if payload is None:
+            return RangeMetadataResult(None, RangeOutcome.UNSUPPORTED)
+
+        if isinstance(payload, bytes):
+            _verify_full_body(payload, wheel_hash)
+            raw = _read_full_body(payload, canonical_name)
             outcome = RangeOutcome.FULL_BODY
-    if raw is None:
-        return RangeMetadataResult(None, RangeOutcome.MISSING)
-    return RangeMetadataResult(_decode(raw), outcome)
+        else:
+            sparse, tail_low = payload
+            try:
+                raw = await _read_sparse(
+                    transport, wheel_url, sparse, tail_low, canonical_name, wheel_hash
+                )
+                outcome = RangeOutcome.PARTIAL
+            except _RangeRefusedError as refusal:
+                # Fetch the whole wheel when the host refuses a later range.
+                # A 416 applies to this wheel, so keep the host's capability.
+                body = await _full_body_fetch(transport, wheel_url)
+                if body is None:
+                    return RangeMetadataResult(None, RangeOutcome.MISSING)
+
+                _verify_full_body(body, wheel_hash)
+                if refusal.status != _HTTP_RANGE_NOT_SATISFIABLE:
+                    self._states[netloc] = _RangeCapability.FULL_BODY_ONLY
+                raw = _read_full_body(body, canonical_name)
+                outcome = RangeOutcome.FULL_BODY
+
+        if raw is None:
+            return RangeMetadataResult(None, RangeOutcome.MISSING)
+
+        return RangeMetadataResult(_decode(raw), outcome)

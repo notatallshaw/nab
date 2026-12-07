@@ -70,10 +70,7 @@ from ..cache._parsed_listing import (
 )
 from ..http.transport import IDENTITY_HEADERS, raise_unless_ok
 from ..urls import url_for_diagnostic
-from ..wheel.range import (
-    RangeCapabilityMemo,
-    read_wheel_metadata_over_range,
-)
+from ..wheel.range import WheelRangeReader
 from ._records import parse_listing, parse_listing_bytes
 from ._response import (
     HTTP_NOT_FOUND,
@@ -416,7 +413,7 @@ class CachedAsyncSimpleClient:
         *,
         offline: bool = False,
         prepared_metadata: OnDiskCache | None = None,
-        range_memo: RangeCapabilityMemo | None = None,
+        wheel_range_reader: WheelRangeReader | None = None,
         serialization: SimpleSerialization = SimpleSerialization.NEGOTIATE,
         min_fresh_seconds: int | None = None,
         parsed_stats: ParsedCacheStats | None = None,
@@ -428,10 +425,9 @@ class CachedAsyncSimpleClient:
 
         Set ``owns_transport=False`` when the caller closes a shared transport.
 
-        ``range_memo`` is the per-run range-capability memo shared across the
-        indexes' clients; the coordinator owns the shared instance and injects
-        it. A fresh memo is built when none is passed, so a stand-alone client
-        still learns each host's range behaviour within its own lifetime.
+        Pass a shared ``wheel_range_reader`` to reuse what a run learns about
+        each host's range support across index clients. A standalone client
+        creates its own reader.
 
         ``serialization`` pins which Simple-API serialization this index is
         asked for and read as.
@@ -462,8 +458,8 @@ class CachedAsyncSimpleClient:
         self._display_index_url = url_for_diagnostic(self._index_url)
         self._offline = offline
         self._serialization = serialization
-        self._range_memo = (
-            range_memo if range_memo is not None else RangeCapabilityMemo()
+        self._wheel_range_reader = (
+            wheel_range_reader if wheel_range_reader is not None else WheelRangeReader()
         )
         self._on_range_read = on_range_read
         self._min_fresh_seconds = min_fresh_seconds
@@ -1101,11 +1097,10 @@ class CachedAsyncSimpleClient:
 
         outcome = None
         try:
-            result = await read_wheel_metadata_over_range(
+            result = await self._wheel_range_reader.read_metadata(
                 self._transport,
                 wheel_url,
                 canonical_name,
-                self._range_memo,
                 wheel_hash=select_artifact_hash(wheel_hashes),
             )
             outcome = result.outcome
