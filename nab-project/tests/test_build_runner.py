@@ -24,9 +24,9 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timezone
 from functools import partial
-from importlib.util import cache_from_source, module_from_spec, spec_from_file_location
+from importlib.util import cache_from_source
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 from unittest.mock import MagicMock, Mock, patch
 
 import httpx
@@ -38,6 +38,9 @@ from installer.utils import SCHEME_NAMES
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
+
+if TYPE_CHECKING:
+    from installer.scripts import LauncherKind
 
 from nab_index.cache import OnDiskCache
 from nab_index.http.httpx import HttpxAsyncTransport
@@ -54,6 +57,7 @@ from nab_project._build.env import (
     _PendingBuild,
     _remove_files,
     _venv_scheme_paths,
+    select_launcher_kind,
 )
 from nab_project._build.pyproject import _read_build_system
 from nab_project._build.runner import (
@@ -1995,103 +1999,34 @@ class TestDeclaredInstallerFloor:
         assert not found[0].specifier.contains(self._LAST_RELEASE_WITH_PATH_WORK)
 
 
-class TestLauncherKind:
-    """``_LAUNCHER_KIND`` names the launcher stub for the interpreter's architecture."""
+@pytest.mark.parametrize(
+    ("reported", "maxsize", "expected"),
+    [
+        pytest.param("win-ia32", 2**31 - 1, "win-ia32", id="32-bit-x86"),
+        pytest.param("win-ia32", 2**63 - 1, "win-amd64", id="64-bit-fallback"),
+        pytest.param("win-amd64", 2**63 - 1, "win-amd64", id="amd64"),
+        pytest.param("win-arm64", 2**63 - 1, "win-arm64", id="arm64"),
+        pytest.param("win-arm", 2**31 - 1, "win-arm", id="32-bit-arm"),
+        pytest.param("posix", 2**63 - 1, "posix", id="posix"),
+    ],
+)
+def test_build_launcher_uses_installer_kind_with_word_size_fallback(
+    reported: LauncherKind, maxsize: int, expected: LauncherKind
+) -> None:
+    assert select_launcher_kind(reported, maxsize) == expected
 
-    _MAXSIZE_64BIT = 2**63 - 1
-    _MAXSIZE_32BIT = 2**31 - 1
 
-    def _launcher_kind_on(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        *,
-        os_name: str,
-        platform: str,
-        version: str,
-        maxsize: int,
-    ) -> str:
-        """Return the ``_LAUNCHER_KIND`` a copy of ``env`` computes on a simulated host.
-
-        Reloading ``env`` instead would leave the shared module holding the simulated
-        value and rebind ``BuildEnvError`` out from under the tests that imported it.
-        """
-        probe_name = f"{env_mod.__name__}_launcher_probe"
-        spec = spec_from_file_location(probe_name, env_mod.__file__)
-        assert spec is not None
-        assert spec.loader is not None
-
-        probe = module_from_spec(spec)
-        monkeypatch.setitem(sys.modules, probe_name, probe)
-
-        monkeypatch.setattr(os, "name", os_name)
-        monkeypatch.setattr(sys, "platform", platform)
-        monkeypatch.setattr(sys, "version", version)
-        monkeypatch.setattr(sys, "maxsize", maxsize)
-
-        spec.loader.exec_module(probe)
-        return probe._LAUNCHER_KIND
-
-    @pytest.mark.parametrize(
-        ("version", "maxsize", "expected"),
-        [
-            ("3.13.5 [MSC v.1943 64 bit (AMD64)]", _MAXSIZE_64BIT, "win-amd64"),
-            ("3.13.5 [MSC v.1943 64 bit (ARM64)]", _MAXSIZE_64BIT, "win-arm64"),
-            ("3.13.5 [MSC v.1943 32 bit (Intel)]", _MAXSIZE_32BIT, "win-ia32"),
-            ("3.13.5 [MSC v.1943 32 bit (ARM)]", _MAXSIZE_32BIT, "win-arm"),
-        ],
-        ids=["amd64", "arm64", "ia32", "arm"],
+def test_installed_build_console_script_runs(tmp_path: Path) -> None:
+    wheel = tmp_path / "build_tool-1.0-py3-none-any.whl"
+    make_installable_wheel(
+        wheel, "build_tool", "1.0", console_scripts={"build-tool": "sys:exit"}
     )
-    def test_windows_kind_names_the_architecture(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        version: str,
-        maxsize: int,
-        expected: str,
-    ) -> None:
-        kind = self._launcher_kind_on(
-            monkeypatch,
-            os_name="nt",
-            platform="win32",
-            version=version,
-            maxsize=maxsize,
-        )
-        assert kind == expected
+    config = ResolveInputs(indexes=(IndexConfig("local", tmp_path.as_uri()),))
 
-    @pytest.mark.parametrize(
-        "version",
-        [
-            "3.13.5 (main, Jun  1 2025, 09:00:00) [GCC 14.2.0]",
-            "3.13.5 (tags/v3.13.5) [MSC v.1943 64 bit (Unknown)]",
-        ],
-        ids=["mingw", "msvc-unknown-architecture"],
-    )
-    def test_64bit_windows_kind_without_an_architecture_is_amd64(
-        self, monkeypatch: pytest.MonkeyPatch, version: str
-    ) -> None:
-        """CPython leaves the architecture out of ``sys.version`` on two Windows builds.
-
-        mingw-w64 gives ``[GCC ...]`` and an MSVC target that is neither x86-64 nor
-        ARM64 gives ``64 bit (Unknown)``.  A 32-bit launcher would run emulated on
-        both.
-        """
-        kind = self._launcher_kind_on(
-            monkeypatch,
-            os_name="nt",
-            platform="win32",
-            version=version,
-            maxsize=self._MAXSIZE_64BIT,
-        )
-        assert kind == "win-amd64"
-
-    def test_non_windows_kind_is_posix(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        kind = self._launcher_kind_on(
-            monkeypatch,
-            os_name="posix",
-            platform="linux",
-            version="3.13.5 [GCC 14.2.0]",
-            maxsize=self._MAXSIZE_64BIT,
-        )
-        assert kind == "posix"
+    with NabBuildEnv(["build-tool==1.0"], config=config) as env:
+        script = "build-tool.exe" if sys.platform == "win32" else "build-tool"
+        launcher = Path(env.python_executable).with_name(script)
+        subprocess.run([str(launcher)], check=True, timeout=30)  # noqa: S603 - test wheel launcher
 
 
 @pytest.mark.parametrize("state", ["new", "closed", "failed"])

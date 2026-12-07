@@ -191,20 +191,16 @@ class _RecordingDestination(SchemeDictionaryDestination):
 logger = logging.getLogger(__name__)
 
 
-def _detect_launcher_kind() -> LauncherKind:
-    """Name the script-launcher stub this interpreter needs.
+def select_launcher_kind(kind: LauncherKind, maxsize: int) -> LauncherKind:
+    """Choose a script launcher from the installer's result and ``sys.maxsize``.
 
     ``get_launcher_kind`` reads the architecture out of ``sys.version``, which
-    carries none on a Windows build MSVC did not compile.  It answers
-    ``win-ia32`` whenever it cannot tell, so fall back to the word size there.
+    can omit the architecture. It returns ``win-ia32`` in that case on Windows,
+    so use an AMD64 launcher when that fallback came from a 64-bit interpreter.
     """
-    kind = get_launcher_kind()
-    if kind == "win-ia32" and sys.maxsize > 2**32:
+    if kind == "win-ia32" and maxsize > 2**32:
         return "win-amd64"
     return kind
-
-
-_LAUNCHER_KIND = _detect_launcher_kind()
 
 
 class BuildEnvError(Exception):
@@ -450,6 +446,7 @@ class NabBuildEnv:
         _remove_files(self._installed_files)
         self._installed_files = []
 
+        launcher_kind = select_launcher_kind(get_launcher_kind(), sys.maxsize)
         for wheel_path in wheel_paths:
             logger.debug("installing %s", wheel_path.name)
             try:
@@ -460,7 +457,7 @@ class NabBuildEnv:
                             scheme_paths, source.distribution
                         ),
                         interpreter=str(self._python_executable),
-                        script_kind=_LAUNCHER_KIND,
+                        script_kind=launcher_kind,
                     )
                     if not install_library_wheel(
                         wheel_path, archive, source, destination, self._cache_dir

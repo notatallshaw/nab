@@ -23,6 +23,7 @@ def make_installable_wheel(
     data_files: dict[str, bytes] | None = None,
     package_files: dict[str, bytes] | None = None,
     *,
+    console_scripts: dict[str, str] | None = None,
     purelib: bool = True,
     requires_dist: tuple[str, ...] = (),
     requires_python: str | None = None,
@@ -52,6 +53,14 @@ def make_installable_wheel(
         files[f"{name}/{module}"] = data
     for data_path, data in (data_files or {}).items():
         files[f"{dist}.data/{data_path}"] = data
+    if console_scripts:
+        entries = "".join(
+            f"{name} = {target}\n" for name, target in console_scripts.items()
+        )
+        files[f"{dist}.dist-info/entry_points.txt"] = (
+            "[console_scripts]\n" + entries
+        ).encode()
+
     record = "".join(f"{p},{wheel_record_hash(d)},{len(d)}\n" for p, d in files.items())
     record += f"{dist}.dist-info/RECORD,,\n"
     files[f"{dist}.dist-info/RECORD"] = record.encode()
