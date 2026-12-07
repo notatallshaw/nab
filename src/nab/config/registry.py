@@ -334,18 +334,6 @@ OPTIONS: tuple[Opt, ...] = (
         generated=True,
     ),
     Opt(
-        "marker-environment",
-        scope=Scope.PROJECT,
-        rdefault=MappingProxyType({}),
-        parse=values.parse_marker_environment,
-        render=hooks.render_marker_environment,
-        type_label="table(marker-var=str)",
-        deprecated=True,
-        help="PEP 508 marker variables, set one at a time",
-        docs="reference/target-environment.md",
-        generated=True,
-    ),
-    Opt(
         "vcs",
         scope=Scope.PROJECT,
         rdefault=VcsConfig(),

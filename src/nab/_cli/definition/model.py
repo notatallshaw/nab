@@ -136,7 +136,6 @@ class Opt:
         "choices",
         "commands",
         "default",
-        "deprecated",
         "docs",
         "env",
         "help",
@@ -172,7 +171,6 @@ class Opt:
     rdefault: Any
     required: bool
     type_label: str
-    deprecated: bool
     sample: str
     short: str
     help: str
@@ -200,7 +198,6 @@ class Opt:
         parse: Callable[[object, str], Any] | None = None,
         render: Callable[[Any], str] | None = None,
         type_label: str = "",
-        deprecated: bool = False,
         sample: str = "",
         short: str = "",
         help: str = "",  # noqa: A002 - the row's own field name
@@ -235,7 +232,6 @@ class Opt:
         self.render: Callable[[Any], str] = _no_hook if render is None else render
 
         self.type_label = type_label
-        self.deprecated = deprecated
         self.sample = sample
         self.short = short
         self.help = help

@@ -62,7 +62,6 @@ __all__ = [
     "render_index_list",
     "render_index_overrides",
     "render_local_sources",
-    "render_marker_environment",
     "render_matrix",
     "render_optional_text",
     "render_package_overrides",
@@ -392,13 +391,6 @@ def render_archive_sources(value: Sequence[ArchiveSource]) -> str:
 def render_string_tuple(value: Sequence[str]) -> str:
     """Render a list row as a comma-separated line, or ``<none>``."""
     return "<none>" if not value else ", ".join(value)
-
-
-def render_marker_environment(value: Mapping[str, str]) -> str:
-    """Render each marker as ``name=value``, or ``<none>``."""
-    if not value:
-        return "<none>"
-    return ", ".join(f"{k}={v}" for k, v in sorted(value.items()))
 
 
 def render_environment(value: Mapping[str, object]) -> str:

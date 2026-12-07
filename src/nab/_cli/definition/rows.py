@@ -71,7 +71,6 @@ class Row:
         "alias",
         "argument_type",
         "default",
-        "deprecated",
         "docs",
         "env",
         "environ",
@@ -100,7 +99,6 @@ class Row:
         key: Layer[Any] | None = None,
         negatable: bool = False,
         env: bool = False,
-        deprecated: bool = False,
         required: bool = False,
         mirrors: type[enum.Enum] | None = None,
         action: bool = False,
@@ -120,7 +118,6 @@ class Row:
         self.key = key
         self.negatable = negatable
         self.env = env
-        self.deprecated = deprecated
         self.required = required
         self.mirrors = mirrors
 
@@ -297,7 +294,6 @@ class Value(_TypedRow[_ArgumentValue]):
         on: tuple[str, ...] = (),
         key: Layer[Any] | None = None,
         env: bool = False,
-        deprecated: bool = False,
         mirrors: type[enum.Enum] | None = None,
         action: bool = False,
         alias: str = "",
@@ -312,7 +308,6 @@ class Value(_TypedRow[_ArgumentValue]):
             on=on,
             key=key,
             env=env,
-            deprecated=deprecated,
             mirrors=mirrors,
             action=action,
             alias=alias,
@@ -479,7 +474,6 @@ class Key(Row):
         *,
         help: str,  # noqa: A002
         docs: str = "",
-        deprecated: bool = False,
     ) -> None:
         """Record one row; the table names it and fills its defaults."""
-        super().__init__(help=help, docs=docs, key=layer, deprecated=deprecated)
+        super().__init__(help=help, docs=docs, key=layer)

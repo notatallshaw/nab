@@ -76,7 +76,6 @@ __all__ = [
     "build_cli_overrides",
     "config_search_roots",
     "discover_layers",
-    "docs_path",
     "docs_url",
     "orphan_rejections",
     "project_cli_override_notice",
@@ -868,7 +867,6 @@ _LIST_SCOPE_W = 9
 _EXPLAIN_STATUS_W = 9
 
 # Documentation paths in the checkout and published site.
-_DOCS_DIR = "docs/"
 _DOCS_SITE = "https://nab.readthedocs.io/en/stable/"
 
 
@@ -925,7 +923,7 @@ def render_explain(
     Sources are ``winner``, ``shadowed``, ``merged``, or ``rejected``.
     """
     ev = _require_key(effective, key)
-    header = f"{key} ({ev.spec.scope_name}, {_type_label(ev.spec)})"
+    header = f"{key} ({ev.spec.scope_name}, {ev.spec.type_label})"
     lines = [
         f"{header} = {ev.spec.render(ev.value)}",
         f"  {ev.spec.help}",
@@ -967,20 +965,10 @@ def _explain_status(ev: EffectiveValue, index: int, winner_index: int) -> str:
     return "shadowed"
 
 
-def docs_path(row: Opt) -> str:
-    """Return the repository path of the page named by ``row``."""
-    return f"{_DOCS_DIR}{row.docs}"
-
-
 def docs_url(row: Opt) -> str:
     """Return the published URL of the page named by ``row``."""
-    page = docs_path(row).removeprefix(_DOCS_DIR).removesuffix(".md")
+    page = row.docs.removesuffix(".md")
     return f"{_DOCS_SITE}{page}.html"
-
-
-def _type_label(row: Opt) -> str:
-    """Name ``row``'s type for the explain header, marking a deprecated key."""
-    return row.type_label + (" [deprecated]" if row.deprecated else "")
 
 
 def _require_key(effective: Mapping[str, EffectiveValue], key: str) -> EffectiveValue:

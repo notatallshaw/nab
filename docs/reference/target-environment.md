@@ -70,14 +70,18 @@ together.
 `[tool.nab.environment]` and `[tool.nab.matrix]` cannot both be set: the matrix already declares one
 environment per target. The rule holds however each was declared, in a file or by a flag.
 
-## `[tool.nab.marker-environment]` (deprecated)
+## Replace a marker overlay
 
-The old overlay could combine one declared marker with the rest of the host, producing a machine
-that does not exist. It is translated to `[tool.nab.environment]` with a warning. An unknown axis or
-unmapped `(sys_platform, platform_machine)` pair is a config error.
+Replace `[tool.nab.marker-environment]` with `[tool.nab.environment]`. Use `[environment]` in
+`nab.toml`. Set `python` from `python_full_version` or `python_version`, and select the
+[platform ID](platform-tags.md) for the previous OS and machine pair. Set `platform-release` and
+`platform-version` inside the platform table when a dependency tests those markers.
 
-`platform_release` and `platform_version` describe the declared platform, so they translate into the
-platform table (`platform-release`, `platform-version`) and need the pair alongside them.
+```toml
+[tool.nab.environment]
+python = "3.12.4"
+platform = { id = "linux_x86_64", platform-release = "6.8.0" }
+```
 
 ## Python settings
 

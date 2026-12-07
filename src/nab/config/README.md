@@ -7,4 +7,5 @@
 source, such as relative paths and upload cutoffs. `ladder.py` resolves which source wins and
 produces the `nab config` reports. `lock_plans.py` reads named lock plans.
 
-`registry.py` is generated from the CLI option definitions by `tasks/gen_cli.py --write`.
+`tasks/gen_cli.py --write` rebuilds `registry.py` and the CLI parser tables from the option
+definitions and command docstrings. Run it after adding or removing configuration keys.

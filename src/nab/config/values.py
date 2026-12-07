@@ -105,6 +105,11 @@ if TYPE_CHECKING:
 
     from packaging.requirements import Requirement
 
+    class EnvironmentAxes(TypedDict, total=False):
+        python: str
+        platform: object
+        implementation: str
+
     class _OverridePolicy(TypedDict, total=False):
         """Constructor arguments shared by package and index overrides."""
 
@@ -122,7 +127,6 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DURATION_PATTERN",
-    "ENVIRONMENT_KEYS",
     "IMPLEMENTATIONS",
     "PYTHON_ORDERS",
     "CliTableError",
@@ -145,7 +149,6 @@ __all__ = [
     "parse_index_overrides",
     "parse_indexes",
     "parse_local_sources",
-    "parse_marker_environment",
     "parse_matrix",
     "parse_metadata_policy",
     "parse_mode",
@@ -160,7 +163,6 @@ __all__ = [
     "parse_vcs",
     "parse_vcs_sources",
     "parse_workspace",
-    "validate_environment_values",
 ]
 
 
@@ -173,27 +175,6 @@ class CliTableError(SourceConfigError):
 
 
 DURATION_PATTERN = re.compile(r"^P(\d+)D$")
-
-# PEP 508 environment-marker variables; reject a misspelled
-# [tool.nab.marker-environment] key (e.g. ``python-version``).
-_PEP508_MARKER_VARIABLES = frozenset(
-    {
-        "os_name",
-        "sys_platform",
-        "platform_machine",
-        "platform_python_implementation",
-        "platform_release",
-        "platform_system",
-        "platform_version",
-        "python_version",
-        "python_full_version",
-        "implementation_name",
-        "implementation_version",
-    },
-)
-
-# Marker variables whose values must parse as PEP 440 versions.
-_VERSION_MARKER_VARIABLES = frozenset({"python_version", "python_full_version"})
 
 
 class MatrixConfig(ValueType):
@@ -703,37 +684,10 @@ def parse_decision_order(value: object, where: str) -> DecisionOrder:
     return parse_enum(value, where, DecisionOrder, DecisionOrder.STABLE)
 
 
-def parse_marker_environment(value: object, where: str) -> dict[str, str]:
-    """Read ``marker-environment``, a table of PEP 508 marker variables to strings."""
-    if not isinstance(value, dict):
-        msg = f"{where} must be a table of string -> string, got {type(value).__name__}"
-        raise SourceConfigError(msg)
-    out: dict[str, str] = {}
-    for k, v in value.items():
-        if not isinstance(k, str) or not isinstance(v, str):
-            msg = f"{where} entries must be string -> string, got {k!r}: {v!r}"
-            raise SourceConfigError(msg)
-        if k not in _PEP508_MARKER_VARIABLES:
-            valid = sorted(_PEP508_MARKER_VARIABLES)
-            msg = (
-                f"{where} has unknown variable {k!r}; expected a PEP 508"
-                f" marker variable, one of {valid!r}"
-            )
-            raise SourceConfigError(msg)
-        if k in _VERSION_MARKER_VARIABLES:
-            try:
-                validate_python_version(v, variable=k)
-            except ValueError as exc:
-                msg = f"{where}.{k} must be a PEP 440 version, got {v!r}: {exc}"
-                raise SourceConfigError(msg) from exc
-        out[k] = v
-    return out
+_ENVIRONMENT_KEYS = frozenset({"python", "platform", "implementation"})
 
 
-ENVIRONMENT_KEYS = frozenset({"python", "platform", "implementation"})
-
-
-def parse_environment(value: object, where: str) -> dict[str, Any]:
+def parse_environment(value: object, where: str) -> EnvironmentAxes:
     """Parse ``[tool.nab.environment]``: the one environment to resolve for.
 
     The registry treats the table as one value. ``platform`` accepts either a
@@ -742,18 +696,26 @@ def parse_environment(value: object, where: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         msg = f"{where} must be a table, got {type(value).__name__}"
         raise SourceConfigError(msg)
-    unknown = sorted(set(value) - ENVIRONMENT_KEYS)
+
+    unknown = sorted(set(value) - _ENVIRONMENT_KEYS)
     if unknown:
         msg = (
             f"{where} has unknown keys: {unknown!r};"
-            f" expected {sorted(ENVIRONMENT_KEYS)!r}"
+            f" expected {sorted(_ENVIRONMENT_KEYS)!r}"
         )
         raise SourceConfigError(msg)
-    out: dict[str, Any] = {
-        key: item if key == "platform" else _parse_string_value(f"{where}.{key}", item)
-        for key, item in value.items()
-    }
-    validate_environment_values(out)
+
+    out: EnvironmentAxes = {}
+    if "python" in value:
+        out["python"] = _parse_string_value(f"{where}.python", value["python"])
+    if "platform" in value:
+        out["platform"] = value["platform"]
+    if "implementation" in value:
+        out["implementation"] = _parse_string_value(
+            f"{where}.implementation", value["implementation"]
+        )
+
+    _validate_environment_values(out)
     return out
 
 
@@ -773,13 +735,8 @@ def environment_platform_spec(value: object) -> PlatformSpec:
     raise SourceConfigError(msg)
 
 
-def validate_environment_values(environment: Mapping[str, Any]) -> None:
-    """Validate the value of every environment axis the table names.
-
-    Shared by the ``[tool.nab.environment]`` parse and the
-    ``[tool.nab.marker-environment]`` translation, so both reject the
-    same bad values with one message.
-    """
+def _validate_environment_values(environment: EnvironmentAxes) -> None:
+    """Validate each declared axis before it enters the configuration ladder."""
     python = environment.get("python")
     if python is not None:
         try:
@@ -790,6 +747,7 @@ def validate_environment_values(environment: Mapping[str, Any]) -> None:
                 f" '3.12.4', got {python!r}: {exc}"
             )
             raise SourceConfigError(msg) from exc
+
     platform = environment.get("platform")
     if platform is not None:
         platform_id = environment_platform_spec(platform).platform_id
@@ -800,6 +758,7 @@ def validate_environment_values(environment: Mapping[str, Any]) -> None:
                 f" expected one of {valid!r}"
             )
             raise SourceConfigError(msg)
+
     implementation = environment.get("implementation")
     if implementation is not None and implementation not in IMPLEMENTATIONS:
         valid = list(IMPLEMENTATIONS)
