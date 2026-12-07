@@ -117,7 +117,22 @@ def _lock_policy() -> None:
     assert "packaging.pylock" not in sys.modules
 
 
+def _cli_plain_output() -> None:
+    from nab._cli.parse import UsageError
+
+    assert "nab_resolver.diagnostics" not in sys.modules
+
+    from nab.output import Printer
+
+    assert Printer().format_message("plain output") == "plain output"
+    assert "nab_resolver.diagnostics" not in sys.modules
+
+    UsageError("nab", "unknown option")
+    assert "nab_resolver.diagnostics" in sys.modules
+
+
 CASES: dict[str, Callable[[], None]] = {
+    "cli-plain-output": _cli_plain_output,
     "resolver-decision": _resolver_decision,
     "marker-python-versions": _marker_python_versions,
     "provider-extra-keys": _provider_extra_keys,
