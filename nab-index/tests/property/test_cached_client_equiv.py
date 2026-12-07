@@ -57,9 +57,6 @@ class FakeResponse:
     def text(self) -> str:
         return self.content.decode("utf-8")
 
-    def json(self) -> Any:
-        return json.loads(self.content)
-
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
             msg = f"HTTP {self.status_code}"

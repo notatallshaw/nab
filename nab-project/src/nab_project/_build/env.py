@@ -29,7 +29,7 @@ __lazy_modules__ = (
     "nab_index.archive.extract",
     "nab_index.cache",
     "nab_index.http.urllib3",
-    "nab_index.simple.local",
+    "nab_index.wheel.metadata",
     "nab_markersets.markersets",
     "nab_project._build.errors",
     "nab_project._build.wheel_image",
@@ -92,7 +92,7 @@ from nab_candidates.records import Record
 from nab_index.archive.extract import extract_sdist_archive
 from nab_index.cache import BuildWheelCache, OnDiskCache, invalidate_cache_reads
 from nab_index.http.urllib3 import Urllib3AsyncTransport
-from nab_index.simple.local import UnreadableLocalIndexError, read_wheel_metadata
+from nab_index.wheel.metadata import read_wheel_metadata
 from nab_markersets.markersets import variable_names
 from nab_provider.errors import MissingExtraError, UnsupportedWheelError
 from nab_provider.fetch_port import PrefetchSettings
@@ -912,7 +912,7 @@ def _check_wheel_requires_python(
     label = _chain_label(name, version)
     try:
         text = read_wheel_metadata(wheel)
-    except (UnreadableLocalIndexError, UnsupportedWheelError) as exc:
+    except (OSError, UnsupportedWheelError) as exc:
         msg = f"build requirement {label} has unreadable wheel metadata: {exc}"
         raise BuildEnvError(msg) from exc
     if text is None:

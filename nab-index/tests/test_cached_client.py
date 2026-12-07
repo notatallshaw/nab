@@ -20,6 +20,7 @@ import pytest
 from packaging.utils import canonicalize_name
 from urllib3 import HTTPHeaderDict
 
+from nab_index._json_decode import JsonValue
 from nab_index.cache import (
     CacheBackend,
     CachePolicy,
@@ -30,13 +31,7 @@ from nab_index.cache import (
 from nab_index.cache import _store as cache_mod
 from nab_index.cache._parsed_listing import encode as encode_parsed
 from nab_index.cache.prepared_listing import PreparedListing, PreparedListingCache
-from nab_index.http.transport import AsyncHttpTransport, JsonValue
-from nab_index.lazy_wheel import (
-    RangeCapability,
-    RangeCapabilityMemo,
-    RangeMetadataResult,
-    RangeOutcome,
-)
+from nab_index.http.transport import AsyncHttpTransport
 from nab_index.simple import _records
 from nab_index.simple._links import normalize_url
 from nab_index.simple._pep503 import json_listing
@@ -51,6 +46,10 @@ from nab_index.simple.cached import (
     _parse_age,
 )
 from nab_index.simple.listing import ListingResult
+from nab_index.wheel.range import (
+    RangeCapability,
+    RangeCapabilityMemo,
+)
 from nab_provider.errors import (
     HttpError,
     MalformedSimpleResponseError,
@@ -59,7 +58,7 @@ from nab_provider.errors import (
     WheelHashMismatchError,
 )
 from nab_provider.metadata import parse_metadata
-from nab_provider.records import SdistFile, WheelFile
+from nab_provider.records import RangeMetadataResult, RangeOutcome, SdistFile, WheelFile
 from nab_provider.serialization import SimpleSerialization
 from nab_provider.store import sdist_artifact_key
 from nab_provider.value import replace
@@ -149,9 +148,6 @@ class _FakeResponse:
     @property
     def text(self) -> str:
         return self.content.decode()
-
-    def json(self) -> Any:
-        return json.loads(self.text)
 
     def raise_for_status(self) -> None:
         if self.status_code >= 400:

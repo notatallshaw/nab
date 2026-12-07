@@ -95,7 +95,6 @@ def test_response_and_redirect(connect: Connect) -> None:
             assert response.headers["etag"] == "abc"
             assert response.content == b'{"ok":true}'
             assert response.text == '{"ok":true}'
-            assert response.json() == {"ok": True}
             response.raise_for_status()
         finally:
             await transport.aclose()

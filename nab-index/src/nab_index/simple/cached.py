@@ -19,10 +19,10 @@ __lazy_modules__ = (
     "nab_index.cache",
     "nab_index.cache._parsed_listing",
     "nab_index.http.transport",
-    "nab_index.lazy_wheel",
     "nab_index.simple._records",
     "nab_index.simple._response",
     "nab_index.urls",
+    "nab_index.wheel.range",
     "nab_provider.records",
     "nab_provider.store",
     "time",
@@ -42,6 +42,8 @@ from nab_provider.errors import MalformedSimpleResponseError, MetadataHashMismat
 from nab_provider.records import (
     ACCEPTED_HASH_ALGORITHMS,
     DEFAULT_INDEX_URL,
+    RangeMetadataResult,
+    RangeOutcome,
     select_artifact_hash,
 )
 from nab_provider.serialization import SimpleSerialization
@@ -67,13 +69,11 @@ from ..cache._parsed_listing import (
     encode as _encode_parsed,
 )
 from ..http.transport import IDENTITY_HEADERS, raise_unless_ok
-from ..lazy_wheel import (
+from ..urls import url_for_diagnostic
+from ..wheel.range import (
     RangeCapabilityMemo,
-    RangeMetadataResult,
-    RangeOutcome,
     read_wheel_metadata_over_range,
 )
-from ..urls import url_for_diagnostic
 from ._records import parse_listing, parse_listing_bytes
 from ._response import (
     HTTP_NOT_FOUND,

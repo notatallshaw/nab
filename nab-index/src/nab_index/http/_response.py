@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = ("json", "nab_index.http._wire")
+__lazy_modules__ = ("nab_index.http._wire",)
 
-import json
 from typing import TYPE_CHECKING
 
 from ._wire import raise_for_error_status
@@ -14,8 +13,6 @@ if TYPE_CHECKING:
 
     import httpx
     import httpx2
-
-    from .._json_decode import JsonValue
 
 
 __all__ = ["HttpxResponse", "ResponseBody"]
@@ -39,11 +36,6 @@ class ResponseBody:
     def text(self) -> str:
         """Read the body as UTF-8 text."""
         return self._content.decode("utf-8")
-
-    def json(self) -> JsonValue:
-        """Parse the body with the standard JSON decoder."""
-        value: JsonValue = json.loads(self._content)
-        return value
 
 
 class HttpxResponse(ResponseBody):

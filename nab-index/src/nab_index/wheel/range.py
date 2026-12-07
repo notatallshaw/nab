@@ -26,7 +26,7 @@ __lazy_modules__ = (
     "hashlib",
     "io",
     "nab_index.http.transport",
-    "nab_index.simple.local",
+    "nab_index.wheel.metadata",
     "nab_provider.errors",
     "nab_provider.records",
     "urllib.parse",
@@ -42,24 +42,26 @@ import re
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from nab_provider.errors import MalformedSimpleResponseError, WheelHashMismatchError
+from nab_provider.errors import (
+    MalformedSimpleResponseError,
+    UnsupportedWheelError,
+    WheelHashMismatchError,
+)
 from nab_provider.records import RangeMetadataResult, RangeOutcome
 
-from .http.transport import IDENTITY_HEADERS
-from .simple.local import UnsupportedWheelError, wheel_metadata_member
+from ..http.transport import IDENTITY_HEADERS
+from .metadata import wheel_metadata_member
 
 if TYPE_CHECKING:
     import zipfile
 
     from packaging.utils import NormalizedName
 
-    from .http.transport import AsyncHttpTransport, HttpResponse
+    from ..http.transport import AsyncHttpTransport, HttpResponse
 
 __all__ = [
     "RangeCapability",
     "RangeCapabilityMemo",
-    "RangeMetadataResult",
-    "RangeOutcome",
     "read_wheel_metadata_over_range",
 ]
 

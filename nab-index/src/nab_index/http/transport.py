@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "nab_index._json_decode",
     "nab_index.urls",
     "nab_provider.errors",
     "nab_provider.fetch_port",
@@ -14,7 +13,6 @@ from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 from nab_provider.errors import HttpError as _HttpError
 from nab_provider.fetch_port import PrefetchSettings
 
-from .._json_decode import JsonValue
 from ..urls import url_for_diagnostic
 
 if TYPE_CHECKING:
@@ -25,7 +23,6 @@ __all__ = [
     "AsyncHttpTransport",
     "HttpResponse",
     "IdleClosableTransport",
-    "JsonValue",
     "TunedHttpTransport",
     "prefetch_settings_for_backend",
     "raise_unless_ok",
@@ -66,10 +63,6 @@ class HttpResponse(Protocol):
     @property
     def text(self) -> str:
         """Response body as text."""
-        ...
-
-    def json(self) -> JsonValue:
-        """Response body parsed as JSON."""
         ...
 
     def raise_for_status(self) -> None:

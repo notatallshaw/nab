@@ -25,6 +25,8 @@ __lazy_modules__ = (
     "nab_index.simple._filenames",
     "nab_index.simple._links",
     "nab_index.simple._pep503",
+    "nab_index.wheel.metadata",
+    "nab_provider.records",
     "nab_provider.value",
     "os",
     "packaging.utils",
@@ -43,11 +45,12 @@ from urllib.parse import unquote, urljoin, urlparse, urlsplit
 from packaging.utils import canonicalize_name as _canonical
 
 from nab_provider.errors import IndexAccessError, UnsupportedWheelError
-from nab_provider.records import SdistFile, WheelFile
+from nab_provider.records import RangeMetadataResult, RangeOutcome, SdistFile, WheelFile
 from nab_provider.value import replace
 
 from ..archive.sdist import read_sdist_metadata
 from ..file_urls import _parsed_file_url_path, parse_file_url
+from ..wheel.metadata import read_wheel_metadata, read_wheel_requires_python
 from ._filenames import (
     is_readable_filename,
     parse_sdist_filename,
@@ -61,7 +64,6 @@ if TYPE_CHECKING:
     from packaging.utils import NormalizedName
     from typing_extensions import Self
 
-    from ..lazy_wheel import RangeMetadataResult
     from ._html_page import Anchor
 
 __all__ = [
@@ -70,9 +72,6 @@ __all__ = [
     "MalformedLocalListingError",
     "NonLocalArtifactError",
     "UnreadableLocalIndexError",
-    "UnsupportedWheelError",
-    "read_wheel_metadata",
-    "wheel_metadata_member",
 ]
 
 
@@ -536,7 +535,7 @@ def _scan_flat_wheelhouse(
         )
         if record is not None:
             requires_python = (
-                _read_wheel_requires_python(entry, canonical)
+                read_wheel_requires_python(entry, canonical)
                 if isinstance(record, WheelFile)
                 else _read_sdist_requires_python(entry)
             )
@@ -560,34 +559,6 @@ def _read_sdist_requires_python(sdist_path: Path) -> str | None:
     from email.parser import Parser  # noqa: PLC0415
 
     value = Parser().parsestr(pkg_info, headersonly=True).get("Requires-Python")
-    return value if isinstance(value, str) else None
-
-
-def _read_wheel_requires_python(wheel_path: Path, expected: str) -> str | None:
-    """Return ``Requires-Python`` from a wheel's METADATA, or ``None``.
-
-    A wheel that cannot be opened, read or decompressed answers ``None``, so
-    one bad file does not fail the listing that carries the package's other
-    versions.
-    """
-    # Deferred so importing this module does not load zipfile.
-    import zipfile  # noqa: PLC0415
-
-    try:
-        with zipfile.ZipFile(wheel_path) as archive:
-            member = wheel_metadata_member(archive.namelist(), expected)
-            if member is None:
-                return None
-            raw = archive.read(member)
-    except Exception:  # noqa: BLE001 - untrusted archive bytes
-        # Corrupt content raises a different type per compression method, and
-        # zstd's does not exist before 3.14, so an explicit list leaves holes.
-        return None
-
-    # Deferred so importing this module does not load the email package.
-    from email.parser import BytesParser  # noqa: PLC0415
-
-    value = BytesParser().parsebytes(raw, headersonly=True).get("Requires-Python")
     return value if isinstance(value, str) else None
 
 
@@ -639,94 +610,6 @@ def _make_record(
             local_path=local_path,
         )
     return None
-
-
-def read_wheel_metadata(wheel_path: Path) -> str | None:
-    """Return a wheel's ``<name>-<version>.dist-info/METADATA`` text.
-
-    The ``.dist-info`` directory must name the wheel's own distribution
-    (taken from its filename); a wheel with several top-level ``.dist-info``
-    directories, or one naming a different distribution, raises
-    :class:`UnsupportedWheelError` rather than reading another package's
-    metadata.  Returns ``None`` when the archive cannot be parsed, its name is
-    not a wheel filename, it carries no METADATA member, or that member does
-    not decompress and decode.  A filesystem fault raises
-    :class:`UnreadableLocalIndexError` instead, so a permission or mount fault
-    is not read as a wheel that declares nothing.
-    """
-    parsed = parse_wheel_filename(wheel_path.name)
-    if parsed is None:
-        return None
-
-    # Deferred so importing this module does not load zipfile.
-    import zipfile  # noqa: PLC0415
-
-    try:
-        with zipfile.ZipFile(wheel_path) as zf:
-            member = wheel_metadata_member(zf.namelist(), parsed[0])
-            if member is None:
-                return None
-            return zf.read(member).decode("utf-8")
-    except UnsupportedWheelError:
-        # Not corrupt content: the catch-all below would otherwise swallow it.
-        raise
-    except OSError as exc:
-        # bz2 reports a corrupt member as a plain OSError; only a filesystem
-        # fault carries an errno.
-        if exc.errno is None:
-            return None
-
-        msg = f"cannot read local wheel {wheel_path}: {exc}"
-        raise UnreadableLocalIndexError(msg) from exc
-    except Exception:  # noqa: BLE001 - untrusted archive bytes
-        # Corrupt content raises a different type per compression method, and
-        # zstd's does not exist before 3.14, so an explicit list leaves holes.
-        return None
-
-
-def wheel_metadata_member(names: list[str], expected: str) -> str | None:
-    """Return ``expected``'s own top-level ``*.dist-info/METADATA`` member.
-
-    ``expected`` is the wheel's canonical name.  Both the local wheel reader
-    and the HTTP range reader select the METADATA member through this one
-    helper, so the two paths agree on what counts as a wheel's own metadata.
-    Returns ``None`` when no top-level ``.dist-info`` holds a METADATA file.
-    Raises
-    :class:`UnsupportedWheelError` when the wheel carries several top-level
-    ``.dist-info`` directories, or a single one whose name does not
-    canonicalise to ``expected``.
-    """
-    info_dirs = sorted(
-        {
-            head
-            for head, sep, _ in (name.partition("/") for name in names)
-            if sep and head.endswith(".dist-info")
-        }
-    )
-    if not info_dirs:
-        return None
-
-    if len(info_dirs) > 1:
-        joined = ", ".join(info_dirs)
-        msg = f"wheel for {expected!r} has multiple .dist-info directories: {joined}"
-        raise UnsupportedWheelError(msg)
-
-    info_dir = info_dirs[0]
-    if _dist_info_name(info_dir) != expected:
-        msg = (
-            f"wheel for {expected!r} carries .dist-info directory {info_dir!r} "
-            f"for a different distribution"
-        )
-        raise UnsupportedWheelError(msg)
-
-    member = f"{info_dir}/METADATA"
-    return member if member in names else None
-
-
-def _dist_info_name(info_dir: str) -> str:
-    """Return the canonical distribution name from a ``.dist-info`` dir name."""
-    stem = info_dir.removesuffix(".dist-info")
-    return _canonical(stem.rsplit("-", 1)[0])
 
 
 class LocalIndexClient:
@@ -811,6 +694,9 @@ class LocalIndexClient:
                 return read_wheel_metadata(path)
             except UnsupportedWheelError:
                 return None
+            except OSError as exc:
+                msg = f"cannot read local wheel {path}: {exc}"
+                raise UnreadableLocalIndexError(msg) from exc
         data = _read_served_bytes(path, "metadata sidecar")
         try:
             return data.decode("utf-8")
@@ -861,8 +747,4 @@ class LocalIndexClient:
         A local wheel is read through the resolver's ``local_path`` branch, not
         over HTTP, so there is no range read to perform here.
         """
-        # Imported inside the method to break the lazy_wheel <-> local_index
-        # import cycle: lazy_wheel imports this module's shared member selector.
-        from ..lazy_wheel import RangeMetadataResult, RangeOutcome  # noqa: PLC0415
-
         return RangeMetadataResult(None, RangeOutcome.UNSUPPORTED)

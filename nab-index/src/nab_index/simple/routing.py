@@ -43,8 +43,9 @@ if TYPE_CHECKING:
     from packaging.utils import NormalizedName
     from typing_extensions import Self
 
+    from nab_provider.records import RangeMetadataResult
+
     from ..cache.prepared_listing import PreparedListing, PreparedListingCache
-    from ..lazy_wheel import RangeMetadataResult
 
 __all__ = [
     "IndexClient",

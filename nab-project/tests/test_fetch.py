@@ -35,7 +35,6 @@ from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.http.httpx2 import Httpx2AsyncTransport
 from nab_index.http.transport import AsyncHttpTransport, HttpResponse
 from nab_index.http.urllib3 import Urllib3AsyncTransport
-from nab_index.lazy_wheel import RangeOutcome
 from nab_index.simple.cached import CachedAsyncSimpleClient, SdistArchiveHold
 from nab_index.simple.local import LocalIndexClient
 from nab_index.simple.routing import MultiIndexClient
@@ -68,7 +67,7 @@ from nab_provider.policy import (
     SourceRequest,
 )
 from nab_provider.provider import ListingFilterCache, Provider
-from nab_provider.records import IndexConfig, SdistFile, WheelFile
+from nab_provider.records import IndexConfig, RangeOutcome, SdistFile, WheelFile
 from nab_provider.serialization import SimpleSerialization
 from nab_provider.store import (
     ListingSnapshot,

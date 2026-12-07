@@ -560,9 +560,6 @@ class _SidecarResponse:
     def text(self) -> str:
         return self.content.decode()
 
-    def json(self) -> object:
-        return json.loads(self.content)
-
     def raise_for_status(self) -> None:
         return None
 

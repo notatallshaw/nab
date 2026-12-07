@@ -659,7 +659,6 @@ class TestHttpxAsyncTransport:
         resp = asyncio.run(go())
         assert resp.status_code == 200
         assert resp.headers["etag"] == "abc"
-        assert resp.json() == {"a": 1}
         assert resp.content == b'{"a":1}'
         assert resp.text == '{"a":1}'
 
@@ -701,7 +700,7 @@ class TestHttpxAsyncTransport:
 
         resp = asyncio.run(go())
         assert resp.status_code == 200
-        assert resp.json() == {"ok": True}
+        assert resp.content == b'{"ok":true}'
 
     @respx.mock
     def test_get_follows_redirects_past_the_transient_retry_budget(self) -> None:
@@ -1056,7 +1055,6 @@ class TestHttpxAsyncTransport:
         resp = asyncio.run(go())
         assert resp.content == LISTING_BODY
         assert resp.text == LISTING_BODY.decode()
-        assert resp.json() == {"files": []}
 
     @respx.mock
     def test_get_decodes_a_body_labelled_x_gzip(self) -> None:
@@ -1074,7 +1072,7 @@ class TestHttpxAsyncTransport:
             finally:
                 await transport.aclose()
 
-        assert asyncio.run(go()).json() == {"files": []}
+        assert asyncio.run(go()).content == LISTING_BODY
 
     @respx.mock
     def test_get_retries_a_truncated_gzip_body(self, slept: list[float]) -> None:
@@ -1665,11 +1663,6 @@ class TestUrllib3AsyncTransport:
             assert len(index.seen) == MAX_RETRIES + 1
             _assert_jittered_backoff_schedule(thread_slept)
 
-    def test_response_json(self) -> None:
-        fake = _unredirected_response(200)
-        body = json.dumps({"a": 1}).encode()
-        assert _Urllib3Response(fake, body, _REQUESTED_URL).json() == {"a": 1}
-
     def test_response_raise_for_status(self) -> None:
         fake = _unredirected_response(404)
         with pytest.raises(HttpError, match=f"404 for {_REQUESTED_URL}"):
@@ -1835,9 +1828,6 @@ class TestAsyncSimpleClient:
         @property
         def text(self) -> str:
             return self._content.decode()
-
-        def json(self) -> object:
-            return json.loads(self.text)
 
         def raise_for_status(self) -> None:
             if self._status >= 400:

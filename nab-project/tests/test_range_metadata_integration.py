@@ -21,12 +21,12 @@ import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_index.lazy_wheel import RangeOutcome
 from nab_project.fetch import FetchCoordinator
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import ResolveResult, resolve_with_coordinator
 from nab_provider.errors import HttpError, WheelHashMismatchError
 from nab_provider.provider import BuildPolicy
+from nab_provider.records import RangeOutcome
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_test_support.http import FixtureResponse

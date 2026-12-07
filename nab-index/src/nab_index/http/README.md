@@ -15,6 +15,6 @@ live in the parent package.
 Import a backend from `nab_index.http.urllib3`, `nab_index.http.httpx` or `nab_index.http.httpx2`.
 HTTPX and HTTPX2 each need their matching `nab-index` extra.
 
-Each adapter returns the status and final URL after redirects. The caller decides whether the status
-supplies the content it asked for. Use `IDENTITY_HEADERS` from `transport.py` for a download or
-range request whose bytes must match the published artifact.
+Each adapter returns the status, final URL after redirects and buffered body. The caller checks the
+status and interprets the body. Use `IDENTITY_HEADERS` from `transport.py` for a download or range
+request whose bytes must match the published artifact.

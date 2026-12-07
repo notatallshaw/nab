@@ -272,7 +272,7 @@ def test_a_lock_command_holds_no_email_module(tmp_path: Path) -> None:
 def test_a_lock_command_holds_no_archive_reader(tmp_path: Path) -> None:
     """Probe H: locking loads neither stdlib archive reader.
 
-    :mod:`nab_index.simple.client`, :mod:`nab_index.lazy_wheel` and
+    :mod:`nab_index.simple.client`, :mod:`nab_index.wheel.range` and
     :mod:`nab_index.simple.local` are all held by the line even under
     ``--offline``, and each reaches :mod:`tarfile` or :mod:`zipfile` only
     from a branch that opens an archive.

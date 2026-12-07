@@ -12,16 +12,17 @@ Supported imports:
     nab_index.http.httpx  HttpxAsyncTransport
     nab_index.http.httpx2  Httpx2AsyncTransport
     nab_index.http.transport  AsyncHttpTransport, HttpResponse, IDENTITY_HEADERS,
-                              IdleClosableTransport, JsonValue, TunedHttpTransport,
+                              IdleClosableTransport, TunedHttpTransport,
                               prefetch_settings_for_backend, raise_unless_ok
     nab_index.http.urllib3  Urllib3AsyncTransport
     nab_index.simple.cached  CachedAsyncSimpleClient, ParsedCacheStats,
                              SdistArchiveHold, read_fresh_listing
     nab_index.simple.client  AsyncSimpleClient
     nab_index.simple.listing  ListingDiagnostics, ListingResult
-    nab_index.simple.local  LocalIndexClient, UnreadableLocalIndexError,
-                            read_wheel_metadata, wheel_metadata_member
+    nab_index.simple.local  LocalIndexClient, UnreadableLocalIndexError
     nab_index.simple.routing  IndexClient, MultiIndexClient
     nab_index.urls  strip_userinfo
     nab_index.vcs  prepare_clone
+    nab_index.wheel.metadata  read_wheel_metadata, wheel_metadata_member
+    nab_index.wheel.range  RangeCapabilityMemo
 """

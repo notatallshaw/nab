@@ -25,12 +25,11 @@ from nab_index.simple.local import (
     MalformedLocalListingError,
     NonLocalArtifactError,
     UnreadableLocalIndexError,
-    UnsupportedWheelError,
     _make_record,
     _read_sdist_requires_python,
-    read_wheel_metadata,
 )
-from nab_provider.errors import HttpError, IndexAccessError
+from nab_index.wheel.metadata import read_wheel_metadata
+from nab_provider.errors import HttpError, IndexAccessError, UnsupportedWheelError
 from nab_provider.records import SdistFile, WheelFile
 
 if TYPE_CHECKING:
@@ -79,23 +78,6 @@ def _swallow_is_file_errors(monkeypatch: pytest.MonkeyPatch) -> None:
             return False
 
     monkeypatch.setattr(Path, "is_file", is_file)
-
-
-def _deny_zip_open(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
-    """Make opening ``target`` as a zip fail with EACCES.
-
-    ``zipfile`` opens the path itself, so :func:`_deny_access` does not reach
-    it, and a real chmod would not do: root ignores the mode bits and Windows
-    has none.
-    """
-    original = zipfile.ZipFile
-
-    def denied(file: Any, *args: Any, **kwargs: Any) -> zipfile.ZipFile:
-        if file == target:
-            raise PermissionError(errno.EACCES, "Permission denied", str(target))
-        return original(file, *args, **kwargs)
-
-    monkeypatch.setattr(zipfile, "ZipFile", denied)
 
 
 def _write_wheel(
@@ -2005,30 +1987,27 @@ class TestReadWheelMetadata:
         _write_corrupt_zstd_wheel(wheel, "foo", "1.0")
         assert read_wheel_metadata(wheel) is None
 
+    def test_returns_none_for_non_utf8_metadata(self, tmp_path: Path) -> None:
+        wheel = tmp_path / "foo-1.0-py3-none-any.whl"
+        with zipfile.ZipFile(wheel, "w") as archive:
+            archive.writestr("foo-1.0.dist-info/METADATA", b"Name: foo\xff")
+
+        assert read_wheel_metadata(wheel) is None
+
     def test_returns_none_for_non_wheel_filename(self, tmp_path: Path) -> None:
         assert read_wheel_metadata(tmp_path / "notes.txt") is None
 
-    def test_unreadable_wheel_raises_index_error(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # A wheel the process cannot open must raise, not read back as None.
+    def test_missing_wheel_raises_filesystem_error(self, tmp_path: Path) -> None:
         wheel = tmp_path / "foo-1.0-py3-none-any.whl"
-        with zipfile.ZipFile(wheel, "w") as zf:
-            zf.writestr(
-                "foo-1.0.dist-info/METADATA",
-                "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\n",
-            )
-        _deny_zip_open(monkeypatch, wheel)
 
-        with pytest.raises(UnreadableLocalIndexError) as caught:
+        with pytest.raises(FileNotFoundError) as caught:
             read_wheel_metadata(wheel)
-        assert str(wheel) in str(caught.value)
-        assert "Permission denied" in str(caught.value)
 
-    def test_read_fault_raises_index_error(
+        assert caught.value.filename == str(wheel)
+
+    def test_local_client_reports_wheel_read_fault(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # A read fault carries an errno, so it must raise, not read back as None.
         wheel = tmp_path / "foo-1.0-py3-none-any.whl"
         _write_wheel(wheel, "foo", "1.0")
 
@@ -2036,10 +2015,12 @@ class TestReadWheelMetadata:
             raise OSError(errno.EIO, "Input/output error", str(wheel))
 
         monkeypatch.setattr(zipfile.ZipFile, "read", failing_read)
+        client = LocalIndexClient(tmp_path.as_uri())
 
         with pytest.raises(UnreadableLocalIndexError) as caught:
-            read_wheel_metadata(wheel)
-        assert "Input/output error" in str(caught.value)
+            run(client.get_metadata_text("foo", "1.0", wheel.as_uri()))
+
+        assert str(wheel) in str(caught.value)
 
     def test_rejects_multiple_dist_info_dirs(self, tmp_path: Path) -> None:
         wheel = tmp_path / "foo-1.0-py3-none-any.whl"

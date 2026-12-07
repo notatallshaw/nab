@@ -1,4 +1,4 @@
-"""Tests for nab_index.lazy_wheel, the HTTP range metadata reader."""
+"""Tests for nab_index.wheel.range, the HTTP range metadata reader."""
 
 from __future__ import annotations
 
@@ -11,14 +11,11 @@ from typing import TYPE_CHECKING
 import pytest
 from packaging.utils import canonicalize_name
 
-from nab_index import lazy_wheel
-from nab_index._json_decode import decode_json
-from nab_index.lazy_wheel import (
+from nab_index.wheel import range as wheel_range
+from nab_index.wheel.range import (
     _DEFAULT_TAIL,
     RangeCapability,
     RangeCapabilityMemo,
-    RangeMetadataResult,
-    RangeOutcome,
     _parse_content_range,
     _SparseFile,
     read_wheel_metadata_over_range,
@@ -28,6 +25,7 @@ from nab_provider.errors import (
     MalformedSimpleResponseError,
     WheelHashMismatchError,
 )
+from nab_provider.records import RangeMetadataResult, RangeOutcome
 from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
@@ -37,7 +35,6 @@ requires_int_limit = pytest.mark.skipif(
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from nab_index._json_decode import JsonValue
     from nab_index.http.transport import AsyncHttpTransport
 
     ResponseScript = Callable[["_ScriptedTransport", str, int, int], "_FakeResponse"]
@@ -161,9 +158,6 @@ class _FakeResponse:
     @property
     def text(self) -> str:
         return self._content.decode("utf-8")
-
-    def json(self) -> JsonValue:
-        return decode_json(self._content)
 
     def raise_for_status(self) -> None:
         if self._status >= 400:
@@ -1094,7 +1088,7 @@ def test_content_range_conversion_failure_is_unreadable(
             raise ValueError("integer conversion refused")
         return int(value)
 
-    monkeypatch.setattr(lazy_wheel, "int", convert, raising=False)
+    monkeypatch.setattr(wheel_range, "int", convert, raising=False)
     assert _parse_content_range("bytes 0-1/2") is None
 
 
@@ -1317,7 +1311,7 @@ def test_reject_416_does_not_latch_netloc() -> None:
 def test_reject_statuses_disjoint_from_transport_retries() -> None:
     """A refused range must come back on the first answer, never retried."""
     from nab_index.http._retry_limits import RETRY_STATUSES
-    from nab_index.lazy_wheel import _RANGE_REJECT_STATUSES
+    from nab_index.wheel.range import _RANGE_REJECT_STATUSES
 
     assert _RANGE_REJECT_STATUSES.isdisjoint(RETRY_STATUSES)
 

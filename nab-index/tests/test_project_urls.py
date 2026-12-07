@@ -94,9 +94,6 @@ class _Response:
     def text(self) -> str:
         return self.content.decode()
 
-    def json(self) -> object:
-        return json.loads(self.content)
-
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
             message = f"status {self.status_code}"

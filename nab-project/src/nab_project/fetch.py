@@ -16,10 +16,10 @@ __lazy_modules__ = (
     "nab_index.cache",
     "nab_index.cache.prepared_listing",
     "nab_index.http.transport",
-    "nab_index.lazy_wheel",
     "nab_index.simple.cached",
     "nab_index.simple.local",
     "nab_index.simple.routing",
+    "nab_index.wheel.range",
     "nab_project._build.remote",
     "nab_project._sources",
     "nab_project.toml_io",
@@ -64,7 +64,6 @@ from nab_index.http.transport import (
     TunedHttpTransport,
     raise_unless_ok,
 )
-from nab_index.lazy_wheel import RangeCapabilityMemo
 from nab_index.simple.cached import (
     CachedAsyncSimpleClient,
     ParsedCacheStats,
@@ -73,6 +72,7 @@ from nab_index.simple.cached import (
 )
 from nab_index.simple.local import LocalIndexClient
 from nab_index.simple.routing import MultiIndexClient
+from nab_index.wheel.range import RangeCapabilityMemo
 from nab_provider.errors import IndexAccessError
 from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.metadata import static_project_from_table

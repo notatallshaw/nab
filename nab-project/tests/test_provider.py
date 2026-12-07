@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import errno
 import io
 import json
 import logging
@@ -26,7 +25,6 @@ from packaging.version import InvalidVersion, Version
 from nab_index.cache import CachePolicy, OnDiskCache
 from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.http.urllib3 import Urllib3AsyncTransport
-from nab_index.lazy_wheel import RangeMetadataResult, RangeOutcome
 from nab_index.simple.local import LocalIndexClient, UnreadableLocalIndexError
 from nab_project._build import remote as project_remote_build
 from nab_project._resolve.engine import _raise_for_source_python
@@ -60,7 +58,14 @@ from nab_provider.provider import (
     UnsupportedSdistError,
     VcsConfig,
 )
-from nab_provider.records import IndexConfig, SdistFile, WheelFile, rehydrated_wheel
+from nab_provider.records import (
+    IndexConfig,
+    RangeMetadataResult,
+    RangeOutcome,
+    SdistFile,
+    WheelFile,
+    rehydrated_wheel,
+)
 from nab_provider.resolver_inputs import build_resolver_inputs
 from nab_provider.store import sdist_artifact_key
 from nab_provider.tags import PlatformSpec
@@ -143,21 +148,6 @@ def _write_corrupt_bz2_wheel(path: Path, name: str, version: str) -> None:
         member = f"{name}-{version}.dist-info/METADATA"
         zf.writestr(member, make_metadata(name, version))
     path.write_bytes(path.read_bytes().replace(b"BZh", b"BZx", 1))
-
-
-def _deny_zip_open(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
-    """Make opening ``target`` as a zip fail with EACCES.
-
-    A real chmod would not do: root ignores the mode bits and Windows has none.
-    """
-    original = zipfile.ZipFile
-
-    def denied(file: Any, *args: Any, **kwargs: Any) -> zipfile.ZipFile:
-        if file == target:
-            raise PermissionError(errno.EACCES, "Permission denied", str(target))
-        return original(file, *args, **kwargs)
-
-    monkeypatch.setattr(zipfile, "ZipFile", denied)
 
 
 def _make_sdist_targz(body: bytes = b"[project]\nname = 'pkg'\n") -> bytes:
@@ -2102,32 +2092,28 @@ class TestGetDependencies:
         assert V("2.0") in deps["bar"]
         assert V("1.0") not in deps["bar"]
 
-    def test_unreadable_local_wheel_fails_instead_of_pinning_older(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    def test_missing_local_wheel_fails_instead_of_pinning_older(
+        self, tmp_path: Path
     ) -> None:
-        """An unreadable local wheel aborts the resolve.
-
-        Look-ahead treats a ``MetadataError`` as a rejection, so folding the
-        read failure into one would drop 1.0 and answer with 0.9.
-        """
+        """A listed wheel can disappear before its metadata is read."""
         readable = tmp_path / "foo-0.9-py3-none-any.whl"
         _write_local_wheel(readable, "foo", "0.9")
-        refused = tmp_path / "foo-1.0-py3-none-any.whl"
-        _write_local_wheel(refused, "foo", "1.0")
-        _deny_zip_open(monkeypatch, refused)
+        missing = tmp_path / "foo-1.0-py3-none-any.whl"
 
         coordinator = make_coordinator(
             [
                 make_wheel("0.9", has_metadata=False, local_path=readable),
-                make_wheel("1.0", has_metadata=False, local_path=refused),
+                make_wheel("1.0", has_metadata=False, local_path=missing),
             ],
             package="foo",
         )
         root_reqs = {"foo": SpecifierSet(">=0").to_range()}
         provider = Provider(coordinator, target=_PY312, root_requirements=root_reqs)
 
-        with pytest.raises(UnreadableLocalIndexError, match="Permission denied"):
+        with pytest.raises(UnreadableLocalIndexError) as caught:
             provider.choose_version("foo", root_reqs["foo"])
+
+        assert isinstance(caught.value.__cause__, FileNotFoundError)
 
     def test_corrupt_local_wheel_pins_the_older_version(self, tmp_path: Path) -> None:
         """A wheel whose METADATA will not decompress rejects only that version.
@@ -2152,13 +2138,9 @@ class TestGetDependencies:
 
         assert provider.choose_version("foo", root_reqs["foo"]) == V("0.9")
 
-    def test_unreadable_local_wheel_falls_back_to_sdist(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The version's own sdist still answers for an unreadable local wheel."""
+    def test_missing_local_wheel_falls_back_to_sdist(self, tmp_path: Path) -> None:
+        """The version's sdist supplies metadata when a listed wheel is missing."""
         wheel_path = tmp_path / "foo-1.0-py3-none-any.whl"
-        _write_local_wheel(wheel_path, "foo", "1.0")
-        _deny_zip_open(monkeypatch, wheel_path)
 
         coordinator = make_coordinator(
             [
