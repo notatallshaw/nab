@@ -35,8 +35,8 @@ from nab_provider.provider import (
     DistPolicy,
     ListingFilterCache,
     Provider,
-    ProviderStats,
 )
+from nab_provider.stats import ProviderStats
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_coordinator, make_sdist, make_wheel, pkg_override

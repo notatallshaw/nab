@@ -49,7 +49,7 @@ from ..diagnostics import ResolutionMessage
 from ..extra_keys import split_extra
 from ..ranges import VersionRange, require_version_range
 from .admission import TargetYankAdmission
-from .catalogue import Candidate, ProviderCandidateCatalogue, add_range, merge_stats
+from .catalogue import Candidate, ProviderCandidateCatalogue, add_range
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -545,7 +545,6 @@ class YankSearchProvider(
             self._release_checkpoint = None
             self._integer_membership.clear()
 
-            merge_stats(self.catalogue.provider.stats, self.catalogue.child_stats)
         return self.admission.adopt(selected)
 
 

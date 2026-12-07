@@ -41,9 +41,12 @@ if TYPE_CHECKING:
 
     from packaging.ranges import VersionRange
 
-    from ...provider import DistFile, ListingFilterCache, Provider, ProviderStats
+    from ...index.files import DistFile
+    from ...provider import Provider
     from ...sources.model import ArchiveSource, LocalSource, VcsSource
+    from ...stats import ProviderStats
     from ...target import ResolveTarget
+    from .cache import ListingFilterCache
 
     _PreparedListing = tuple[
         list[tuple[Version, DistFile]],
