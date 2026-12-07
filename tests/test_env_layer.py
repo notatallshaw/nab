@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 import os
 import re
-import sys
 from pathlib import Path
 
 import pytest
@@ -89,13 +88,9 @@ def test_unknown_env_warning_fires_once(
     """
     (hermetic_roots / "pyproject.toml").write_text(_PROJECT)
     monkeypatch.setenv("NAB_OFLINE", "1")
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["nab", *(part.format(project=hermetic_roots) for part in argv)],
-    )
+    arguments = [part.format(project=hermetic_roots) for part in argv]
 
-    main()
+    main(arguments)
 
     assert capsys.readouterr().err.count(_TYPO_WARNING) == 1
 
@@ -128,11 +123,8 @@ def test_the_unknown_name_warning_sits_on_the_ordinary_warning_level(
     if verbosity is not None:
         monkeypatch.setenv("NAB_VERBOSITY", verbosity)
 
-    monkeypatch.setattr(
-        sys,
-        "argv",
+    main(
         [
-            "nab",
             *flags,
             "config",
             "list",
@@ -140,8 +132,6 @@ def test_the_unknown_name_warning_sits_on_the_ordinary_warning_level(
             str(hermetic_roots / "pyproject.toml"),
         ],
     )
-
-    main()
 
     assert capsys.readouterr().err.count(_TYPO_WARNING) == warnings
 
