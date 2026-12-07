@@ -22,7 +22,7 @@ from enum import Enum, auto
 from functools import lru_cache
 from itertools import islice, pairwise, product
 from math import prod
-from typing import TYPE_CHECKING, Final, Literal, NamedTuple, cast
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple, cast, final
 
 from packaging._parser import Value, Variable
 from packaging.markers import (
@@ -246,6 +246,7 @@ _INTERNED: weakref.WeakValueDictionary[
 _INTERN_LOCK = threading.Lock()
 
 
+@final
 class Atom:
     """A normalised leaf whose ``holds`` gives its denotation on one point.
 
