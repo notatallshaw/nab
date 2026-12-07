@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Mapping
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -250,15 +250,16 @@ class Walk:
                     self.follow_import(module.name, bound, target, original)
 
 
-def main() -> int:
-    """Run both rules and report; non-zero when either fails."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("-v", "--verbose", action="store_true")
-    args = parser.parse_args()
-
-    modules = load_modules()
+def check_engine(
+    modules: dict[str, Module],
+    exemptions: Mapping[str, str],
+    *,
+    entry: str = ENGINE_ENTRY,
+    verbose: bool = False,
+) -> int:
+    """Check the engine's reachable definitions and module import exemptions."""
     walk = Walk(modules, ENGINE_GROUP)
-    walk.run(ENGINE_MODULE, ENGINE_ENTRY)
+    walk.run(ENGINE_MODULE, entry)
 
     used = sorted(
         f"{source}.{bound} -> {target}.{original}"
@@ -272,8 +273,8 @@ def main() -> int:
         if target in MARKER_SET_MODULES
     }
 
-    if args.verbose:
-        print(f"entry point:      {ENGINE_MODULE}.{ENGINE_ENTRY}")
+    if verbose:
+        print(f"entry point:      {ENGINE_MODULE}.{entry}")
         print(f"modules imported: {len(walk.imported)}")
         print(f"definitions used: {len(walk.visited)}")
 
@@ -282,12 +283,12 @@ def main() -> int:
         failures.append("the engine uses marker-set definitions:")
         failures += [f"  {entry}" for entry in used]
 
-    unexpected = sorted(set(importers) - set(EXEMPT))
+    unexpected = sorted(set(importers) - set(exemptions))
     if unexpected:
         failures.append("marker sets imported by a module with no exemption:")
         failures += [f"  {name}:{importers[name]}" for name in unexpected]
 
-    stale = sorted(set(EXEMPT) - set(importers))
+    stale = sorted(set(exemptions) - set(importers))
     if stale:
         failures.append("EXEMPT names a module that no longer imports marker sets:")
         failures += [f"  {name}" for name in stale]
@@ -297,13 +298,21 @@ def main() -> int:
         return 1
 
     print(
-        f"engine at {ENGINE_MODULE}.{ENGINE_ENTRY} uses no marker-set definition; "
+        f"engine at {ENGINE_MODULE}.{entry} uses no marker-set definition; "
         f"{len(importers)} exempt modules import them, all accounted for."
     )
-    if args.verbose:
+    if verbose:
         for name in sorted(importers):
-            print(f"  {name}:{importers[name]}  {EXEMPT[name]}")
+            print(f"  {name}:{importers[name]}  {exemptions[name]}")
     return 0
+
+
+def main() -> int:
+    """Check the import boundary for the workspace engine."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("-v", "--verbose", action="store_true")
+    args = parser.parse_args()
+    return check_engine(load_modules(), EXEMPT, verbose=args.verbose)
 
 
 if __name__ == "__main__":

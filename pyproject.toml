@@ -619,6 +619,8 @@ include = [
     "tests/entry_import_failure.py",
     "tests/lazy_import_checks.py",
     "tests/native_install_checks.py",
+    "tasks/engine_markersets_fixtures/deferred.py",
+    "tasks/engine_markersets_fixtures/eager.py",
     "nab-candidates/tests/test_solver_only.py",
     "nab-index/tests/atomic_fd_checks.py",
     "nab-index/tests/http_backend_install_checks.py",
