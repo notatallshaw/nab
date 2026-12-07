@@ -3,22 +3,15 @@
 from __future__ import annotations
 
 import ast
-import importlib.util
 import json
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from tasks import select_tests
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location(
-    "nab_select_tests", REPO_ROOT / "tasks" / "select_tests.py"
-)
-assert _spec is not None
-assert _spec.loader is not None
-select_tests = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(select_tests)
 WORKSPACES = select_tests.workspace_inputs(REPO_ROOT)
 GIT = shutil.which("git")
 assert GIT is not None
@@ -240,14 +233,13 @@ def test_git_diff_uses_merge_base(repository: Path) -> None:
 
 @pytest.mark.parametrize("base", [None, "missing-ref"])
 def test_main_and_failed_comparisons_run_everything(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base: str | None
+    tmp_path: Path, base: str | None
 ) -> None:
     output = tmp_path / "output"
-    args = ["select_tests.py", "--output", str(output)]
+    args = ["--output", str(output)]
     if base is not None:
         args.extend(["--base", base])
-    monkeypatch.setattr("sys.argv", args)
-    select_tests.main()
+    select_tests.main(args)
     assert output.read_text(encoding="utf-8").splitlines() == [
         f"{key}={value}"
         for key, value in select_tests.job_outputs(
@@ -262,9 +254,7 @@ def test_missing_workspace_definition_fails(tmp_path: Path) -> None:
         select_tests.workspace_inputs(tmp_path)
 
 
-def test_pr_comparison_writes_selected_arguments(
-    repository: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_pr_comparison_writes_selected_arguments(repository: Path) -> None:
     (repository / "noxfile.py").write_text(
         f"WORKSPACES = {WORKSPACES!r}\n", encoding="utf-8"
     )
@@ -276,11 +266,7 @@ def test_pr_comparison_writes_selected_arguments(
     _git(repository, "add", ".")
     _git(repository, "commit", "-m", "Change index")
     output = repository / "output"
-    monkeypatch.setattr(select_tests, "REPO_ROOT", repository)
-    monkeypatch.setattr(
-        "sys.argv", ["select_tests.py", "--base", "main", "--output", str(output)]
-    )
-    select_tests.main()
+    select_tests.main(["--base", "main", "--output", str(output)], root=repository)
     lines = output.read_text(encoding="utf-8").splitlines()
     matrices = dict(line.split("=", 1) for line in lines if "-matrix=" in line)
     assert set(matrices) == {"test-matrix", "benchmark-matrix"}
