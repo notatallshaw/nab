@@ -17,6 +17,7 @@ from nab_index.cache import (
 from nab_index.cache.prepared_listing import PreparedListing, PreparedListingCache
 from nab_index.lazy_wheel import RangeMetadataResult, RangeOutcome
 from nab_index.simple.cached import CachedAsyncSimpleClient
+from nab_index.simple.listing import ListingResult
 from nab_index.simple.local import LocalIndexClient
 from nab_index.simple.routing import MultiIndexClient
 from nab_provider.records import IndexConfig, SdistFile, WheelFile
@@ -27,16 +28,18 @@ if TYPE_CHECKING:
     from typing import NoReturn
 
 
+def _write_installer_listing(root: Path) -> None:
+    page = root / "foo" / "index.html"
+    page.parent.mkdir(parents=True)
+    page.write_text('<a href="foo-1.0.exe">installer</a>', encoding="utf-8")
+
+
 class FakeClient:
     """Stand-in for CachedAsyncSimpleClient / LocalIndexClient."""
 
     def __init__(self, listing: dict[str, list[WheelFile | SdistFile]]) -> None:
         self.listing = listing
-        self.unreadable: set[str] = set()
-        self.unreachable: set[str] = set()
-        self.no_usable_file: set[str] = set()
-        self.all_yanked: set[str] = set()
-        self.get_files_calls: list[str] = []
+        self.listing_calls: list[str] = []
         self.metadata_calls: list[tuple[str, str, str]] = []
         self.sdist_calls: list[tuple[str, str, str]] = []
         self.archive_calls: list[tuple[str, str, str]] = []
@@ -48,21 +51,9 @@ class FakeClient:
     def closed(self) -> bool:
         return self.close_count > 0
 
-    async def get_files(self, package: str) -> list[WheelFile | SdistFile]:
-        self.get_files_calls.append(package)
-        return list(self.listing.get(canonicalize_name(package), []))
-
-    def served_unreadable_only(self, package: str) -> bool:
-        return package in self.unreadable
-
-    def served_unreachable_only(self, package: str) -> bool:
-        return package in self.unreachable
-
-    def served_no_usable_file(self, package: str) -> bool:
-        return package in self.no_usable_file
-
-    def served_all_yanked(self, package: str) -> bool:
-        return package in self.all_yanked
+    async def get_listing(self, package: str) -> ListingResult:
+        self.listing_calls.append(package)
+        return ListingResult(list(self.listing.get(canonicalize_name(package), [])))
 
     async def get_metadata_text(
         self,
@@ -153,11 +144,11 @@ class TestPresenceBased:
             ["a", "b"],
             {},
         )
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert len(result) == 1
         assert result[0].version == "1.0"
         # Second was not consulted
-        assert second.get_files_calls == []
+        assert second.listing_calls == []
 
     def test_first_miss_falls_through(self) -> None:
         first = FakeClient({})
@@ -167,10 +158,10 @@ class TestPresenceBased:
             ["a", "b"],
             {},
         )
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert len(result) == 1
-        assert first.get_files_calls == ["foo"]
-        assert second.get_files_calls == ["foo"]
+        assert first.listing_calls == ["foo"]
+        assert second.listing_calls == ["foo"]
 
     def test_all_miss_returns_empty(self) -> None:
         first = FakeClient({})
@@ -180,7 +171,7 @@ class TestPresenceBased:
             ["a", "b"],
             {},
         )
-        assert run(client.get_files("foo")) == []
+        assert run(client.get_listing("foo")).files == []
 
     def test_package_added_to_a_later_index_after_a_miss(self, tmp_path: Path) -> None:
         first = tmp_path / "first"
@@ -193,25 +184,60 @@ class TestPresenceBased:
         }
         router = MultiIndexClient(clients, ["first", "second"], {})
 
-        assert run(router.get_files("demo")) == []
+        assert run(router.get_listing("demo")).files == []
         wheel = second / "demo-1-py3-none-any.whl"
         wheel.touch()
-        assert [file.url for file in run(router.get_files("demo"))] == [wheel.as_uri()]
+        assert [file.url for file in run(router.get_listing("demo")).files] == [
+            wheel.as_uri()
+        ]
         assert router.route_for("demo") == "second"
 
-    def test_unreadable_only_reported_from_any_walked_index(self) -> None:
-        """A later index can explain why the combined listing is empty."""
-        first = FakeClient({})
-        second = FakeClient({})
-        second.unreadable.add("foo")
+    def test_empty_search_reports_an_unreadable_page(self, tmp_path: Path) -> None:
+        first = tmp_path / "first"
+        first.mkdir()
+        second = tmp_path / "second"
+        _write_installer_listing(second)
         client = MultiIndexClient(
-            {"a": first, "b": second},
-            ["a", "b"],
+            {
+                "first": LocalIndexClient(first.as_uri()),
+                "second": LocalIndexClient(second.as_uri()),
+            },
+            ["first", "second"],
             {},
         )
-        assert run(client.get_files("foo")) == []
-        assert client.served_unreadable_only("foo")
-        assert not client.served_unreadable_only("bar")
+
+        listing = run(client.get_listing("foo"))
+
+        assert listing.files == []
+        assert listing.diagnostics.unreadable_only
+
+    def test_cached_route_reports_only_the_page_it_reads(self, tmp_path: Path) -> None:
+        first = tmp_path / "first"
+        _write_installer_listing(first)
+        second = tmp_path / "second"
+        second.mkdir()
+        wheel = second / "foo-1.0-py3-none-any.whl"
+        wheel.touch()
+        client = MultiIndexClient(
+            {
+                "first": LocalIndexClient(first.as_uri()),
+                "second": LocalIndexClient(second.as_uri()),
+            },
+            ["first", "second"],
+            {},
+        )
+
+        listing = run(client.get_listing("foo"))
+        assert [file.filename for file in listing.files] == [wheel.name]
+        assert listing.diagnostics.unreadable_only
+        assert client.route_for("foo") == "second"
+
+        wheel.unlink()
+        empty = run(client.get_listing("foo"))
+
+        assert empty.files == []
+        assert not empty.diagnostics.unreadable_only
+        assert not empty.diagnostics.no_usable_file
 
     def test_route_cache_subsequent_calls(self) -> None:
         first = FakeClient({})
@@ -221,11 +247,11 @@ class TestPresenceBased:
             ["a", "b"],
             {},
         )
-        run(client.get_files("foo"))
+        run(client.get_listing("foo"))
         # Second call hits the cached route
-        run(client.get_files("foo"))
-        assert first.get_files_calls == ["foo"]
-        assert second.get_files_calls == ["foo", "foo"]
+        run(client.get_listing("foo"))
+        assert first.listing_calls == ["foo"]
+        assert second.listing_calls == ["foo", "foo"]
 
 
 class TestOfflinePresenceWalk:
@@ -245,7 +271,7 @@ class TestOfflinePresenceWalk:
             {},
         )
 
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert [f.filename for f in files] == ["foo-1.0-py3-none-any.whl"]
         assert client.route_for("foo") == "local"
 
@@ -260,7 +286,7 @@ class TestOfflinePresenceWalk:
         )
 
         with pytest.raises(OfflineError):
-            run(client.get_files("foo"))
+            run(client.get_listing("foo"))
         assert client.route_for("foo") is None
 
     def test_unanswered_index_is_consulted_on_retry(self, tmp_path: Path) -> None:
@@ -274,7 +300,7 @@ class TestOfflinePresenceWalk:
 
         for name in ("demo_pkg", "DEMO.PKG"):
             with pytest.raises(OfflineError):
-                run(client.get_files(name))
+                run(client.get_listing(name))
             assert client.route_for(name) is None
 
         wheel = make_wheel(package="demo_pkg", has_metadata=False)
@@ -284,7 +310,7 @@ class TestOfflinePresenceWalk:
             json.dumps(listing).encode(),
             CachePolicy(fetched_at=0, max_age=0, etag=None),
         )
-        files = run(client.get_files("demo-pkg"))
+        files = run(client.get_listing("demo-pkg")).files
         assert [file.url for file in files] == [wheel.url]
         assert client.route_for("demo_pkg") == "cold"
 
@@ -303,7 +329,7 @@ class TestOfflinePresenceWalk:
         )
 
         with pytest.raises(OfflineError):
-            run(client.get_files("foo"))
+            run(client.get_listing("foo"))
 
 
 class TestOverrides:
@@ -319,10 +345,10 @@ class TestOverrides:
             ["pypi", "torch"],
             {"foo": "torch"},
         )
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert result[0].version == "9.9"
-        assert pypi.get_files_calls == []
-        assert torch.get_files_calls == ["foo"]
+        assert pypi.listing_calls == []
+        assert torch.listing_calls == ["foo"]
 
     def test_override_strict_no_fall_through(self) -> None:
         pypi = FakeClient(
@@ -335,8 +361,8 @@ class TestOverrides:
             {"foo": "torch"},
         )
         # Strict pin - nothing returned even though pypi has it
-        assert run(client.get_files("foo")) == []
-        assert pypi.get_files_calls == []
+        assert run(client.get_listing("foo")).files == []
+        assert pypi.listing_calls == []
 
     def test_canonical_name_match_in_overrides(self) -> None:
         pypi = FakeClient({})
@@ -348,7 +374,7 @@ class TestOverrides:
             ["pypi", "other"],
             {"FOO_BAR": "other"},
         )
-        result = run(client.get_files("Foo.Bar"))
+        result = run(client.get_listing("Foo.Bar")).files
         assert len(result) == 1
 
 
@@ -361,7 +387,7 @@ class TestMetadataRouting:
             ["a", "b"],
             {},
         )
-        run(client.get_files("foo"))
+        run(client.get_listing("foo"))
         text = run(client.get_metadata_text("foo", "1.0", "https://x/m.metadata"))
         assert text == "meta:foo:1.0"
         assert second.metadata_calls == [("foo", "1.0", "https://x/m.metadata")]
@@ -375,7 +401,7 @@ class TestMetadataRouting:
             ["a", "b"],
             {},
         )
-        run(client.get_files("foo"))
+        run(client.get_listing("foo"))
         run(client.get_sdist_files("foo", "1.0", "https://x/s.tar.gz"))
         assert second.sdist_calls == [("foo", "1.0", "https://x/s.tar.gz")]
 
@@ -398,7 +424,7 @@ class TestMetadataRouting:
             ["a", "b"],
             {},
         )
-        run(client.get_files("foo"))
+        run(client.get_listing("foo"))
         result = run(
             client.get_range_metadata(
                 "foo",
@@ -499,14 +525,14 @@ def test_cached_route_uses_only_its_named_filter_cache(tmp_path: Path) -> None:
         {},
     )
 
-    files = run(router.get_files("foo"))
-    assert [file.filename for file in files] == [filename]
+    listing = run(router.get_listing("foo"))
+    assert [file.filename for file in listing.files] == [filename]
     assert router.route_for("foo") == "second"
-    assert run(router.get_files("foo", file_filters={"first": filters})) == files
+    assert run(router.get_listing("foo", file_filters={"first": filters})) == listing
 
-    prepared = run(router.get_files("foo", file_filters={"second": filters}))
+    prepared = run(router.get_listing("foo", file_filters={"second": filters}))
     assert isinstance(prepared, PreparedListing)
-    assert prepared.snapshot.complete() == files
+    assert prepared.snapshot.complete() == listing.files
 
 
 def test_zip_only_first_index_owns_package(tmp_path: Path) -> None:
@@ -518,11 +544,11 @@ def test_zip_only_first_index_owns_package(tmp_path: Path) -> None:
         {"first": first, "second": second}, ["first", "second"], {}
     )
 
-    files = run(client.get_files("foo"))
+    files = run(client.get_listing("foo")).files
 
     assert [file.filename for file in files] == ["foo-1.0.zip"]
     assert isinstance(files[0], SdistFile)
-    assert second.get_files_calls == []
+    assert second.listing_calls == []
 
 
 def test_get_sdist_archive_forwards_to_routed_client() -> None:
@@ -532,7 +558,7 @@ def test_get_sdist_archive_forwards_to_routed_client() -> None:
     client = MultiIndexClient({"a": empty, "b": holder}, ["a", "b"], {})
 
     # The archive request follows the index selected by the listing.
-    run(client.get_files("foo"))
+    run(client.get_listing("foo"))
     data = run(client.get_sdist_archive("foo", "1.0", "https://x/s.tar.gz"))
 
     assert data == b"ARCHIVE"

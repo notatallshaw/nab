@@ -18,7 +18,6 @@ __lazy_modules__ = (
     "nab_index.archive.sdist",
     "nab_index.cache",
     "nab_index.cache._parsed_listing",
-    "nab_index.cache.prepared_listing",
     "nab_index.http.transport",
     "nab_index.lazy_wheel",
     "nab_index.simple._records",
@@ -26,7 +25,6 @@ __lazy_modules__ = (
     "nab_index.urls",
     "nab_provider.records",
     "nab_provider.store",
-    "packaging.utils",
     "time",
 )
 
@@ -39,15 +37,11 @@ import time
 from datetime import timezone
 from typing import TYPE_CHECKING, ParamSpec, overload
 
-from packaging.utils import canonicalize_name
-
 from nab_candidates.records import Record
 from nab_provider.errors import MalformedSimpleResponseError, MetadataHashMismatchError
 from nab_provider.records import (
     ACCEPTED_HASH_ALGORITHMS,
     DEFAULT_INDEX_URL,
-    SdistFile,
-    WheelFile,
     select_artifact_hash,
 )
 from nab_provider.serialization import SimpleSerialization
@@ -72,7 +66,6 @@ from ..cache._parsed_listing import (
 from ..cache._parsed_listing import (
     encode as _encode_parsed,
 )
-from ..cache.prepared_listing import PreparedListing, PreparedListingCache
 from ..http.transport import IDENTITY_HEADERS, raise_unless_ok
 from ..lazy_wheel import (
     RangeCapabilityMemo,
@@ -89,7 +82,7 @@ from ._response import (
     listing_url,
     simple_accept_header,
 )
-from .listing import ListingReports, ListingResult
+from .listing import ListingResult
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -98,6 +91,7 @@ if TYPE_CHECKING:
     from typing_extensions import Self
 
     from .._json_decode import JsonValue
+    from ..cache.prepared_listing import PreparedListing, PreparedListingCache
     from ..http.transport import AsyncHttpTransport, HttpResponse
 
 __all__ = [
@@ -120,7 +114,7 @@ class ParsedCacheStats(Record):
     after it, so a benchmark can confirm a warm resolve serves parsed blobs
     rather than reparsing.
 
-    Every consult of ``get_files`` that reaches the blob bumps exactly one
+    Every lookup that reaches the blob bumps exactly one
     counter, on a cached read and on a revalidation alike: ``hit`` when a
     present blob binds the policy's body and is served without reading the raw
     body; ``miss`` when no blob was present; ``rebuild`` when a blob was
@@ -407,7 +401,7 @@ def _read_prepared_metadata(
     return text
 
 
-class CachedAsyncSimpleClient(ListingReports):
+class CachedAsyncSimpleClient:
     """Async PyPI Simple API client with on-disk caching.
 
     Distinct from :class:`AsyncSimpleClient`: the interface mirrors what
@@ -459,7 +453,6 @@ class CachedAsyncSimpleClient(ListingReports):
         holds nothing, which is what a resolve that never builds a remote sdist
         wants.
         """
-        super().__init__()
         self._transport = transport
         self._owns_transport = owns_transport
         self._cache = cache
@@ -511,18 +504,18 @@ class CachedAsyncSimpleClient(ListingReports):
         await self.aclose()
 
     @overload
-    async def get_files(
+    async def get_listing(
         self, package: str, *, file_filters: None = None
-    ) -> list[WheelFile | SdistFile]: ...
+    ) -> ListingResult: ...
 
     @overload
-    async def get_files(
+    async def get_listing(
         self, package: str, *, file_filters: PreparedListingCache
-    ) -> list[WheelFile | SdistFile] | PreparedListing: ...
+    ) -> ListingResult | PreparedListing: ...
 
-    async def get_files(
+    async def get_listing(
         self, package: str, *, file_filters: PreparedListingCache | None = None
-    ) -> list[WheelFile | SdistFile] | PreparedListing:
+    ) -> ListingResult | PreparedListing:
         """Return parsed Simple API file list for ``package``.
 
         A fresh, offline, or floor-covered positive entry serves its parsed blob.
@@ -538,18 +531,6 @@ class CachedAsyncSimpleClient(ListingReports):
         :class:`OfflineError` offline. A cold offline cache also raises that
         error.
         """
-        canonical = canonicalize_name(package)
-        listing = await self._read_listing(package, file_filters)
-        if isinstance(listing, PreparedListing):
-            self._diagnostics[canonical] = listing.diagnostics
-            return listing
-
-        return self._publish_listing(canonical, listing)
-
-    async def _read_listing(
-        self, package: str, file_filters: PreparedListingCache | None
-    ) -> ListingResult | PreparedListing:
-        """Read the records and their diagnostics from the same response."""
         policy = self._cache.get_simple_policy(package)
         corrupt_positive = False
         if policy is not None:

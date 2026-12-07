@@ -217,7 +217,9 @@ def test_cached_equals_uncached_first_call(data: tuple[str, bytes]) -> None:
     transport = FakeTransport({url: [(200, headers, body)]})
     cached = CachedAsyncSimpleClient(transport, DictCache(), INDEX)
 
-    assert run(cached.get_files(package)) == run(plain.get_files(package))
+    assert (
+        run(cached.get_listing(package)).files == run(plain.get_listing(package)).files
+    )
 
 
 @given(data=listings())
@@ -230,9 +232,9 @@ def test_warm_fresh_cache_serves_identically_without_network(
     url = f"{INDEX}{package}/"
     transport = FakeTransport({url: [(200, {"Cache-Control": "max-age=10000"}, body)]})
     cached = CachedAsyncSimpleClient(transport, DictCache(), INDEX)
-    first = run(cached.get_files(package))
+    first = run(cached.get_listing(package)).files
     n_calls = len(transport.calls)
-    second = run(cached.get_files(package))
+    second = run(cached.get_listing(package)).files
     assert second == first
     assert len(transport.calls) == n_calls
 
@@ -252,15 +254,15 @@ def test_stale_304_revalidation_equals_cached_parse(data: tuple[str, bytes]) -> 
         }
     )
     cached = CachedAsyncSimpleClient(transport, DictCache(), INDEX)
-    first = run(cached.get_files(package))
-    second = run(cached.get_files(package))
+    first = run(cached.get_listing(package)).files
+    second = run(cached.get_listing(package)).files
     assert second == first
     # Conditional request carried the stored ETag.
     assert transport.calls[-1][1] is not None
     assert transport.calls[-1][1].get("If-None-Match") == '"e1"'
     # 304 refreshed the policy: a third call is served from cache.
     n_calls = len(transport.calls)
-    third = run(cached.get_files(package))
+    third = run(cached.get_listing(package)).files
     assert third == first
     assert len(transport.calls) == n_calls
 
@@ -284,12 +286,12 @@ def test_stale_200_revalidation_serves_new_body(
         }
     )
     cached = CachedAsyncSimpleClient(transport, DictCache(), INDEX)
-    run(cached.get_files(package))
-    second = run(cached.get_files(package))
+    run(cached.get_listing(package))
+    second = run(cached.get_listing(package)).files
     assert second == parse_files(json.loads(body2), INDEX, package)
     # New body cached as fresh: third call hits cache and equals it.
     n_calls = len(transport.calls)
-    assert run(cached.get_files(package)) == second
+    assert run(cached.get_listing(package)).files == second
     assert len(transport.calls) == n_calls
 
 

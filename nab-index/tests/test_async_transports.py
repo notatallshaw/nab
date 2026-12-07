@@ -1873,7 +1873,7 @@ class TestAsyncSimpleClient:
 
         async def go() -> list:
             async with AsyncSimpleClient(transport, "https://pypi.org/simple/") as c:
-                return await c.get_files("pkg")
+                return (await c.get_listing("pkg")).files
 
         files = asyncio.run(go())
         assert len(files) == 1
@@ -1896,7 +1896,7 @@ class TestAsyncSimpleClient:
 
         async def go() -> list:
             async with AsyncSimpleClient(transport, "https://pypi.org/simple/") as c:
-                return await c.get_files("pkg")
+                return (await c.get_listing("pkg")).files
 
         files = asyncio.run(go())
         assert [f.url for f in files] == [
@@ -1925,7 +1925,7 @@ class TestAsyncSimpleClient:
 
         async def go() -> list:
             async with AsyncSimpleClient(transport, "https://pypi.org/simple/") as c:
-                return await c.get_files("pkg")
+                return (await c.get_listing("pkg")).files
 
         with pytest.raises(
             MalformedSimpleResponseError, match="malformed Simple-API"
@@ -1940,7 +1940,7 @@ class TestAsyncSimpleClient:
 
         async def go() -> list:
             async with AsyncSimpleClient(transport, "https://pypi.org/simple/") as c:
-                return await c.get_files("pkg")
+                return (await c.get_listing("pkg")).files
 
         with (
             patch.object(json, "loads", side_effect=RecursionError) as decode,
@@ -1956,7 +1956,7 @@ class TestAsyncSimpleClient:
 
         async def go() -> list:
             async with AsyncSimpleClient(transport, "https://pypi.org/simple/") as c:
-                return await c.get_files("absent")
+                return (await c.get_listing("absent")).files
 
         assert asyncio.run(go()) == []
 
@@ -2186,7 +2186,7 @@ class TestInformationalResponseAcrossBackends:
 
             async def go() -> list[WheelFile | SdistFile]:
                 async with AsyncSimpleClient(make_transport(), root) as client:
-                    return await client.get_files("pkg")
+                    return (await client.get_listing("pkg")).files
 
             (wheel,) = asyncio.run(go())
 
@@ -2221,7 +2221,7 @@ class TestMovedProjectPage:
                 async with AsyncSimpleClient(
                     make_transport(), f"{root}/simple/"
                 ) as client:
-                    return await client.get_files("pkg")
+                    return (await client.get_listing("pkg")).files
 
             (wheel,) = asyncio.run(go())
             assert index.seen == ["/simple/pkg/", "/pypi/simple/pkg/"]
@@ -2245,7 +2245,7 @@ class TestMovedProjectPage:
                 async with AsyncSimpleClient(
                     make_transport(), f"{root}/simple/"
                 ) as client:
-                    return await client.get_files("pkg")
+                    return (await client.get_listing("pkg")).files
 
             (wheel,) = asyncio.run(go())
 
@@ -2266,7 +2266,7 @@ class TestMovedProjectPage:
                 async with CachedAsyncSimpleClient(
                     make_transport(), cache, index_url
                 ) as client:
-                    return await client.get_files("pkg")
+                    return (await client.get_listing("pkg")).files
 
             (cold,) = asyncio.run(go())
             (warm,) = asyncio.run(go())
@@ -2294,7 +2294,7 @@ class TestRetriedProjectPage:
                 async with AsyncSimpleClient(
                     make_transport(), f"{root}/simple/"
                 ) as client:
-                    return await client.get_files("pkg")
+                    return (await client.get_listing("pkg")).files
 
             (wheel,) = asyncio.run(go())
             assert index.seen == ["/simple/pkg/", "/simple/pkg/"]
@@ -2316,7 +2316,7 @@ class TestRetriedProjectPage:
                 async with AsyncSimpleClient(
                     make_transport(), f"{root}/simple/"
                 ) as client:
-                    return await client.get_files("pkg")
+                    return (await client.get_listing("pkg")).files
 
             (wheel,) = asyncio.run(go())
 

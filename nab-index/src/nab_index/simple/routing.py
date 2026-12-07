@@ -35,14 +35,13 @@ from packaging.utils import canonicalize_name as _normalise_name
 
 from ..cache import OfflineError
 from .cached import CachedAsyncSimpleClient
+from .listing import ListingDiagnostics, ListingResult
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from packaging.utils import NormalizedName
     from typing_extensions import Self
-
-    from nab_provider.records import SdistFile, WheelFile
 
     from ..cache.prepared_listing import PreparedListing, PreparedListingCache
     from ..lazy_wheel import RangeMetadataResult
@@ -62,24 +61,8 @@ class IndexClient(Protocol):
     supply a duck-typed stand-in.
     """
 
-    async def get_files(self, package: str) -> list[WheelFile | SdistFile]:
-        """Return the listing for ``package``."""
-        ...
-
-    def served_unreadable_only(self, package: str) -> bool:
-        """Whether a listing for ``package`` held only files nab cannot read."""
-        ...
-
-    def served_unreachable_only(self, package: str) -> bool:
-        """Whether a listing for ``package`` held only links nab cannot reach."""
-        ...
-
-    def served_no_usable_file(self, package: str) -> bool:
-        """Whether a listing for ``package`` named files and nab kept none."""
-        ...
-
-    def served_all_yanked(self, package: str) -> bool:
-        """Whether a listing for ``package`` held files and yanked every one."""
+    async def get_listing(self, package: str) -> ListingResult:
+        """Return the files and report from one project lookup."""
         ...
 
     async def get_metadata_text(
@@ -209,94 +192,86 @@ class MultiIndexClient:
         return self._override_map.get(_normalise_name(package))
 
     @overload
-    async def get_files(
+    async def get_listing(
         self, package: str, *, file_filters: None = None
-    ) -> list[WheelFile | SdistFile]: ...
+    ) -> ListingResult: ...
 
     @overload
-    async def get_files(
+    async def get_listing(
         self, package: str, *, file_filters: Mapping[str, PreparedListingCache]
-    ) -> list[WheelFile | SdistFile] | PreparedListing: ...
+    ) -> ListingResult | PreparedListing: ...
 
-    async def get_files(
+    async def get_listing(
         self,
         package: str,
         *,
         file_filters: Mapping[str, PreparedListingCache] | None = None,
-    ) -> list[WheelFile | SdistFile] | PreparedListing:
-        """Return the chosen index's listing and record its route for later fetches.
+    ) -> ListingResult | PreparedListing:
+        """Choose an index and return the listing and reports from this lookup.
 
-        A remote index can use its own saved file filters. Routing still uses
-        the presence of files on the original page, before target filtering.
-        If every index misses and one was unavailable offline, its error propagates.
+        A prepared page has files before target filtering, even when its
+        prefetch window is empty. If all available indexes miss, propagate
+        an offline error from any index that could not be consulted.
         """
         override = self.pinned_index(package)
         if override is not None:
-            files = await self._read_index_files(override, package, file_filters)
+            listing = await self._read_index_listing(override, package, file_filters)
             self._record_route(package, override)
-            return files
+            return listing
 
         cached = self._cached_route_name(package)
         if cached is not None:
-            return await self._read_index_files(cached, package, file_filters)
+            return await self._read_index_listing(cached, package, file_filters)
 
         skipped_offline: OfflineError | None = None
+        diagnostics: ListingDiagnostics | None = None
         for index_name in self._order:
             try:
-                files = await self._read_index_files(index_name, package, file_filters)
+                listing = await self._read_index_listing(
+                    index_name, package, file_filters
+                )
             except OfflineError as exc:
                 skipped_offline = exc
                 continue
-            if files:
+
+            if not isinstance(listing, ListingResult) or listing.files:
                 self._record_route(package, index_name)
-                return files
+                if diagnostics is not None:
+                    return listing._replace(
+                        diagnostics=diagnostics.merge(listing.diagnostics)
+                    )
+                return listing
+
+            if any(listing.diagnostics):
+                diagnostics = (
+                    listing.diagnostics
+                    if diagnostics is None
+                    else diagnostics.merge(listing.diagnostics)
+                )
 
         if skipped_offline is not None:
             # A cold index can still supply the package on a later lookup.
             raise skipped_offline
 
-        # No index served the package. A later lookup must check them all again.
-        return []
+        # A later lookup must check every index again.
+        return (
+            ListingResult([], diagnostics)
+            if diagnostics is not None
+            else ListingResult([])
+        )
 
-    async def _read_index_files(
+    async def _read_index_listing(
         self,
         index_name: str,
         package: str,
         file_filters: Mapping[str, PreparedListingCache] | None,
-    ) -> list[WheelFile | SdistFile] | PreparedListing:
+    ) -> ListingResult | PreparedListing:
         client = self._clients[index_name]
         filters = file_filters.get(index_name) if file_filters is not None else None
         if filters is not None and isinstance(client, CachedAsyncSimpleClient):
-            return await client.get_files(package, file_filters=filters)
+            return await client.get_listing(package, file_filters=filters)
 
-        return await client.get_files(package)
-
-    def served_unreadable_only(self, package: str) -> bool:
-        """Whether an index listed the package only in unreadable formats.
-
-        An empty result has no serving index, so check each client's listing.
-        """
-        return any(
-            client.served_unreadable_only(package) for client in self._clients.values()
-        )
-
-    def served_unreachable_only(self, package: str) -> bool:
-        """Whether an index listed only links Nab could not reach."""
-        return any(
-            client.served_unreachable_only(package) for client in self._clients.values()
-        )
-
-    def served_no_usable_file(self, package: str) -> bool:
-        """Whether an index listed files for the package but Nab kept none."""
-        return any(
-            client.served_no_usable_file(package) for client in self._clients.values()
-        )
-
-    def served_all_yanked(self, package: str) -> bool:
-        """Whether an index listed the package with every release yanked."""
-        return any(
-            client.served_all_yanked(package) for client in self._clients.values()
-        )
+        return await client.get_listing(package)
 
     async def get_metadata_text(
         self,
@@ -305,7 +280,7 @@ class MultiIndexClient:
         metadata_url: str,
         metadata_hash: tuple[str, str] | None = None,
     ) -> str | None:
-        """Forward to the routed client; presupposes ``get_files`` was called."""
+        """Forward to the routed client; presupposes ``get_listing`` was called."""
         return await self._client_for(package).get_metadata_text(
             package, version, metadata_url, metadata_hash
         )
@@ -317,7 +292,7 @@ class MultiIndexClient:
         sdist_url: str,
         sdist_hashes: tuple[tuple[str, str], ...] = (),
     ) -> tuple[str | None, str | None]:
-        """Forward to the routed client; presupposes ``get_files`` was called."""
+        """Forward to the routed client; presupposes ``get_listing`` was called."""
         return await self._client_for(package).get_sdist_files(
             package, version, sdist_url, sdist_hashes
         )
@@ -329,7 +304,7 @@ class MultiIndexClient:
         sdist_url: str,
         sdist_hashes: tuple[tuple[str, str], ...] = (),
     ) -> bytes:
-        """Forward to the routed client; presupposes ``get_files`` was called."""
+        """Forward to the routed client; presupposes ``get_listing`` was called."""
         return await self._client_for(package).get_sdist_archive(
             package, version, sdist_url, sdist_hashes
         )
@@ -342,7 +317,7 @@ class MultiIndexClient:
         canonical_name: NormalizedName,
         wheel_hashes: tuple[tuple[str, str], ...] = (),
     ) -> RangeMetadataResult:
-        """Forward to the routed client; presupposes ``get_files`` was called."""
+        """Forward to the routed client; presupposes ``get_listing`` was called."""
         return await self._client_for(package).get_range_metadata(
             package, version, wheel_url, canonical_name, wheel_hashes
         )

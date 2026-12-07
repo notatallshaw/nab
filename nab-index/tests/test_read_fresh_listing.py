@@ -1,11 +1,11 @@
 """Tests for the module-level ``read_fresh_listing`` read helper.
 
-The helper is the synchronous, write-free subset of ``get_files``' fresh-hit
+The helper is the synchronous, write-free subset of ``get_listing``' fresh-hit
 branch used by the warm-sync listing path: it serves records only on a clean
 fresh (or offline) parsed-blob hit and declines to ``None`` on every other
 reason, never writing, revalidating, or rebuilding. These tests pin its
 serve/decline taxonomy and, on a shared warmed fixture, pin the served records
-to ``get_files`` so a future edit to either cannot drift them.
+to ``get_listing`` so a future edit to either cannot drift them.
 """
 
 from __future__ import annotations
@@ -259,11 +259,11 @@ class TestIdenticalByConstruction:
     def test_hit_records_equal_get_files(self, tmp_path: Path) -> None:
         cache = _cache(tmp_path)
         files, _ = _warm_bound(cache)
-        # Serve get_files from the blob alone: drop the raw body first.
+        # Serve get_listing from the blob alone: drop the raw body first.
         tmp_path.joinpath(*_JSON_PATH_PARTS).unlink()
         client = CachedAsyncSimpleClient(_FakeTransport([]), cache, _INDEX)
 
-        served = _run(client.get_files("pkg"))
+        served = _run(client.get_listing("pkg")).files
         helper = _read_files(cache, offline=False)
 
         assert helper == served == files
@@ -279,7 +279,7 @@ class TestIdenticalByConstruction:
         )
         assert read_fresh_listing(cache, "pkg", offline=False) is None
         client = CachedAsyncSimpleClient(_FakeTransport([]), cache, _INDEX)
-        assert _run(client.get_files("pkg")) == _PARSED
+        assert _run(client.get_listing("pkg")).files == _PARSED
 
     def test_digest_mismatch_declines_while_get_files_rebuilds(
         self, tmp_path: Path
@@ -289,7 +289,7 @@ class TestIdenticalByConstruction:
         cache.put_simple_parsed("pkg", encode(files, "f" * 64))
         assert read_fresh_listing(cache, "pkg", offline=False) is None
         client = CachedAsyncSimpleClient(_FakeTransport([]), cache, _INDEX)
-        assert _run(client.get_files("pkg")) == files
+        assert _run(client.get_listing("pkg")).files == files
 
     def test_corrupt_blob_declines_while_get_files_rebuilds(
         self, tmp_path: Path
@@ -299,7 +299,7 @@ class TestIdenticalByConstruction:
         cache.put_simple_parsed("pkg", b"not json")
         assert read_fresh_listing(cache, "pkg", offline=False) is None
         client = CachedAsyncSimpleClient(_FakeTransport([]), cache, _INDEX)
-        assert _run(client.get_files("pkg")) == files
+        assert _run(client.get_listing("pkg")).files == files
 
     def test_empty_listing_declines_while_get_files_reports_the_format(
         self, tmp_path: Path
@@ -311,8 +311,9 @@ class TestIdenticalByConstruction:
 
         client = CachedAsyncSimpleClient(_FakeTransport([]), cache, _INDEX)
 
-        assert _run(client.get_files("pkg")) == []
-        assert client.served_unreadable_only("pkg")
+        lookup = _run(client.get_listing("pkg"))
+        assert lookup.files == []
+        assert lookup.diagnostics.unreadable_only
 
     def test_stale_online_declines_while_get_files_revalidates(
         self, tmp_path: Path
@@ -324,4 +325,4 @@ class TestIdenticalByConstruction:
             [_FakeResponse(b"", status=304, headers={"etag": "e"})]
         )
         client = CachedAsyncSimpleClient(transport, cache, _INDEX)
-        assert _run(client.get_files("pkg")) == files
+        assert _run(client.get_listing("pkg")).files == files

@@ -42,7 +42,7 @@ def test_local_files_precede_remote_links_without_losing_page_order(
     for filename in filenames:
         (directory / filename).touch()
 
-    records = run(LocalIndexClient(tmp_path.as_uri()).get_files("foo"))
+    records = run(LocalIndexClient(tmp_path.as_uri()).get_listing("foo")).files
 
     assert [file.url for file in records] == [
         (directory / filenames[1]).as_uri(),
@@ -58,7 +58,7 @@ def test_anchor_with_unknown_attribute_is_parsed(tmp_path: Path) -> None:
     package_dir = _make_index(tmp_path, body)
     (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
     client = LocalIndexClient(tmp_path.as_uri())
-    result = run(client.get_files("foo"))
+    result = run(client.get_listing("foo")).files
     assert len(result) == 1
 
 
@@ -72,12 +72,12 @@ def test_http_href_without_basename_is_skipped(tmp_path: Path) -> None:
     package_dir = _make_index(tmp_path, body)
     (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
     client = LocalIndexClient(tmp_path.as_uri())
-    result = run(client.get_files("foo"))
+    result = run(client.get_listing("foo")).files
     assert len(result) == 1
 
 
 def test_scan_directory_without_index_html_returns_empty(tmp_path: Path) -> None:
-    # get_files only calls the scanner once index.html exists; the guard is
+    # get_listing only calls the scanner once index.html exists; the guard is
     # exercised directly here.
     package_dir = tmp_path / "foo"
     package_dir.mkdir()
@@ -151,8 +151,9 @@ def test_a_page_of_installers_reports_unreadable(tmp_path: Path) -> None:
     _make_index(tmp_path, _anchor("foo-1.0.win32.exe"))
     client = LocalIndexClient(tmp_path.as_uri())
 
-    assert run(client.get_files("foo")) == []
-    assert client.served_unreadable_only("foo")
+    lookup = run(client.get_listing("foo"))
+    assert lookup.files == []
+    assert lookup.diagnostics.unreadable_only
 
 
 def test_a_page_of_unreachable_links_is_not_an_absent_package(
@@ -173,9 +174,10 @@ def test_a_page_of_unreachable_links_is_not_an_absent_package(
     assert not scan.diagnostics.unreadable_only
 
     client = LocalIndexClient(tmp_path.as_uri())
-    assert run(client.get_files("foo")) == []
-    assert client.served_unreachable_only("foo")
-    assert not client.served_unreadable_only("foo")
+    lookup = run(client.get_listing("foo"))
+    assert lookup.files == []
+    assert lookup.diagnostics.unreachable_only
+    assert not lookup.diagnostics.unreadable_only
 
 
 def test_a_page_of_files_naming_another_project_is_not_absent(tmp_path: Path) -> None:
@@ -198,8 +200,9 @@ def test_a_page_of_files_naming_another_project_is_not_absent(tmp_path: Path) ->
     assert not scan.diagnostics.unreachable_only
 
     client = LocalIndexClient(tmp_path.as_uri())
-    assert run(client.get_files("cffi")) == []
-    assert client.served_no_usable_file("cffi")
+    lookup = run(client.get_listing("cffi"))
+    assert lookup.files == []
+    assert lookup.diagnostics.no_usable_file
 
 
 @pytest.mark.parametrize(

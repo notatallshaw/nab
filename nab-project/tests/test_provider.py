@@ -361,7 +361,9 @@ class TestFetchVersions:
                     f"Metadata-Version: 2.1\nName: foo\nVersion: {version}\n"
                     f"Requires-Python: {requires_python}\n",
                 )
-        records = asyncio.run(LocalIndexClient(tmp_path.as_uri()).get_files("foo"))
+        records = asyncio.run(
+            LocalIndexClient(tmp_path.as_uri()).get_listing("foo")
+        ).files
         coordinator = make_coordinator([], package="foo")
         provider = Provider(coordinator, target=ResolveTarget.for_host_python("3.8.0"))
         versions = [v for v, _ in provider.filter_distributions("foo", records)]
@@ -382,7 +384,9 @@ class TestFetchVersions:
                 info.size = len(body)
                 tar.addfile(info, io.BytesIO(body))
             (tmp_path / f"foo-{version}.tar.gz").write_bytes(buf.getvalue())
-        records = asyncio.run(LocalIndexClient(tmp_path.as_uri()).get_files("foo"))
+        records = asyncio.run(
+            LocalIndexClient(tmp_path.as_uri()).get_listing("foo")
+        ).files
         coordinator = make_coordinator([], package="foo")
         provider = Provider(coordinator, target=ResolveTarget.for_host_python("3.8.0"))
         versions = [v for v, _ in provider.filter_distributions("foo", records)]

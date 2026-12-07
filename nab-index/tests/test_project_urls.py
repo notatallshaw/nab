@@ -180,7 +180,7 @@ def test_file_references_resolve_queries(
 
     async def check(client: AsyncSimpleClient | CachedAsyncSimpleClient) -> None:
         async with client:
-            files = await client.get_files("foo-bar")
+            files = (await client.get_listing("foo-bar")).files
             assert [file.url for file in files] == [expected_url]
             assert files[0].metadata_url == metadata_url
 
@@ -220,7 +220,9 @@ def test_html_base_reference_clears_query() -> None:
         response_url=_ARTIFACT + "?view=index",
         html=True,
     )
-    files = asyncio.run(AsyncSimpleClient(transport, _INDEX).get_files("foo-bar"))
+    files = asyncio.run(
+        AsyncSimpleClient(transport, _INDEX).get_listing("foo-bar")
+    ).files
 
     assert [file.url for file in files] == [_ARTIFACT]
 
@@ -247,7 +249,7 @@ def test_cached_html_with_inherited_query_is_retired(
         async with CachedAsyncSimpleClient(
             transport, cache, _INDEX, offline=offline
         ) as client:
-            return await client.get_files("foo-bar")
+            return (await client.get_listing("foo-bar")).files
 
     with pytest.raises(OfflineError):
         asyncio.run(read(offline=True))
@@ -284,7 +286,7 @@ def test_cached_json_with_inherited_query_is_reparsed(tmp_path: Path) -> None:
         async with CachedAsyncSimpleClient(
             transport, cache, _INDEX, offline=True
         ) as client:
-            return await client.get_files("foo-bar")
+            return (await client.get_listing("foo-bar")).files
 
     assert [file.url for file in asyncio.run(read())] == [_ARTIFACT]
     assert [file.url for file in asyncio.run(read())] == [_ARTIFACT]
@@ -314,9 +316,9 @@ def test_clients_request_normalized_project_url(
 
     async def go() -> list[WheelFile | SdistFile]:
         async with client:
-            files = await client.get_files(package)
+            files = (await client.get_listing(package)).files
             if cached:
-                assert await client.get_files(package) == files
+                assert (await client.get_listing(package)).files == files
             return files
 
     files = asyncio.run(go())
@@ -343,8 +345,8 @@ def test_stale_cache_requests_normalized_project_url(
 
     async def go() -> list[WheelFile | SdistFile]:
         async with CachedAsyncSimpleClient(transport, cache, _INDEX) as client:
-            files = await client.get_files(package)
-            assert await client.get_files(package) == files
+            files = (await client.get_listing(package)).files
+            assert (await client.get_listing(package)).files == files
             return files
 
     files = asyncio.run(go())
@@ -370,9 +372,9 @@ def test_missing_project_requests_normalized_url(tmp_path: Path, cached: bool) -
 
     async def go() -> None:
         async with client:
-            assert await client.get_files("Missing.Project") == []
+            assert (await client.get_listing("Missing.Project")).files == []
             if cached:
-                assert await client.get_files("Missing.Project") == []
+                assert (await client.get_listing("Missing.Project")).files == []
 
     asyncio.run(go())
     assert [url for url, _ in transport.calls] == [f"{_INDEX}missing-project/"]
@@ -390,7 +392,7 @@ def test_stale_project_missing_at_normalized_url(tmp_path: Path, package: str) -
 
     async def go() -> None:
         async with CachedAsyncSimpleClient(transport, cache, _INDEX) as client:
-            assert await client.get_files(package) == []
+            assert (await client.get_listing(package)).files == []
 
     asyncio.run(go())
     assert [url for url, _ in transport.calls] == [_PROJECT_URL]
@@ -425,7 +427,7 @@ def test_first_index_keeps_aliased_project(tmp_path: Path) -> None:
 
     async def go() -> list[WheelFile | SdistFile]:
         async with client:
-            return await client.get_files(package)
+            return (await client.get_listing(package)).files
 
     files = asyncio.run(go())
     assert [file.version for file in files] == ["1.0"]
@@ -461,7 +463,7 @@ def test_incompatible_primary_page_stops_index_selection(
             {},
         )
         async with client:
-            await client.get_files("foo-bar")
+            await client.get_listing("foo-bar")
 
     with pytest.raises(IndexAccessError, match="requires Simple API version 2.0"):
         asyncio.run(read())
@@ -480,7 +482,7 @@ def test_304_from_normalized_url_replaces_old_parsed_file_urls(tmp_path: Path) -
     async def fetch(transport: _RoutedTransport) -> list[WheelFile | SdistFile]:
         """Fetch one listing and finish its pending cache-policy writes."""
         async with CachedAsyncSimpleClient(transport, cache, _INDEX) as client:
-            return await client.get_files(package)
+            return (await client.get_listing(package)).files
 
     old_files = asyncio.run(fetch(initial))
     assert old_files[0].url == f"{old_url}foo_bar-1.0-py3-none-any.whl"

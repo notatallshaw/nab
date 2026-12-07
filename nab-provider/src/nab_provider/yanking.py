@@ -138,7 +138,6 @@ class YankedListing(list[WheelFile | SdistFile]):
     """A parsed listing that carries withdrawal state with its records."""
 
     __slots__ = ("withdrawn_versions",)
-    has_yanked_files: ClassVar[bool] = True
 
     def __init__(
         self,

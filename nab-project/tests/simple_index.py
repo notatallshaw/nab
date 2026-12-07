@@ -25,4 +25,4 @@ async def _read_listing(data: JsonValue, package: str) -> list[WheelFile | Sdist
     with respx.mock() as router:
         router.get(f"{index}{package}/").respond(json=data)
         async with AsyncSimpleClient(HttpxAsyncTransport(), index) as client:
-            return await client.get_files(package)
+            return (await client.get_listing(package)).files

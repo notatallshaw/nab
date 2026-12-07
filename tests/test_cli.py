@@ -594,7 +594,7 @@ def _malformed_simple_error() -> HttpError:
     """Get the index client's error for an invalid JSON listing."""
     transport = _SidecarTransport({"https://pypi.org/simple/foo/": b"<!doctype html>"})
     with pytest.raises(HttpError, match="malformed Simple-API") as caught:
-        asyncio.run(AsyncSimpleClient(transport).get_files("foo"))
+        asyncio.run(AsyncSimpleClient(transport).get_listing("foo"))
     return caught.value
 
 
@@ -1488,7 +1488,7 @@ class TestLockCommandSpecific:
 
         client = LocalIndexClient(wheelhouse.as_uri())
         with pytest.raises(UnreadableLocalIndexError) as caught:
-            asyncio.run(client.get_files("foo"))
+            asyncio.run(client.get_listing("foo"))
 
         pyproject = _make_pyproject(tmp_path)
         with (
@@ -2462,7 +2462,7 @@ class TestScopedDiagnosticRemedies:
         transport = _SidecarTransport(
             {"https://pypi.org/simple/foo/": json.dumps(listing).encode()}
         )
-        files = asyncio.run(AsyncSimpleClient(transport).get_files("foo"))
+        files = asyncio.run(AsyncSimpleClient(transport).get_listing("foo")).files
         coordinator = make_coordinator(files, package="foo", auto_metadata=True)
 
         project = (

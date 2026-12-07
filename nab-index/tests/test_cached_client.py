@@ -50,6 +50,7 @@ from nab_index.simple.cached import (
     _freshness_lifetime,
     _parse_age,
 )
+from nab_index.simple.listing import ListingResult
 from nab_provider.errors import (
     HttpError,
     MalformedSimpleResponseError,
@@ -234,16 +235,18 @@ def test_file_diagnostics_follow_each_response() -> None:
     client = CachedAsyncSimpleClient(transport, NullCache())
 
     async def read() -> None:
-        assert await client.get_files("pkg") == []
-        assert client.served_unreadable_only("pkg")
-        assert client.served_no_usable_file("pkg")
+        lookup = await client.get_listing("pkg")
+        assert lookup.files == []
+        assert lookup.diagnostics.unreadable_only
+        assert lookup.diagnostics.no_usable_file
 
-        (archive,) = await client.get_files("pkg")
+        lookup = await client.get_listing("pkg")
+        (archive,) = lookup.files
         assert archive.filename == "pkg-1.0.zip"
-        assert not client.served_unreadable_only("pkg")
-        assert not client.served_no_usable_file("pkg")
+        assert not lookup.diagnostics.unreadable_only
+        assert not lookup.diagnostics.no_usable_file
 
-        assert await client.get_files("pkg") == []
+        assert (await client.get_listing("pkg")).files == []
 
     asyncio.run(read())
 
@@ -612,12 +615,13 @@ class TestZipSdistListing:
 
         async def go() -> None:
             async with CachedAsyncSimpleClient(transport, cache) as client:
-                fresh = await client.get_files("pkg")
-                assert not client.served_unreadable_only("pkg")
+                lookup = await client.get_listing("pkg")
+                fresh = lookup.files
+                assert not lookup.diagnostics.unreadable_only
             async with CachedAsyncSimpleClient(
                 offline_transport, cache, offline=True, parsed_stats=stats
             ) as client:
-                warm = await client.get_files("pkg")
+                warm = (await client.get_listing("pkg")).files
 
             assert warm == fresh
             assert len(warm) == 1
@@ -660,7 +664,7 @@ class TestZipSdistListing:
             async with CachedAsyncSimpleClient(
                 transport, cache, offline=True
             ) as client:
-                return await client.get_files("pkg")
+                return (await client.get_listing("pkg")).files
 
         files = asyncio.run(go())
 
@@ -1346,16 +1350,16 @@ class TestGetFiles:
         body = LISTING_BYTES if status == 200 else b""
         transport = _FakeTransport([_FakeResponse(body, status=status)])
 
-        async def get() -> list[WheelFile | SdistFile] | PreparedListing:
+        async def get() -> ListingResult | PreparedListing:
             async with CachedAsyncSimpleClient(transport, cache) as client:
-                return await client.get_files("pkg", file_filters=filters)
+                return await client.get_listing("pkg", file_filters=filters)
 
         result = asyncio.run(get())
         assert isinstance(result, PreparedListing) is parsed
         records = (
             result.snapshot.complete()
             if isinstance(result, PreparedListing)
-            else result
+            else result.files
         )
         assert [file.version for file in records] == ["1.0"]
         assert len(transport.calls) == 1
@@ -1808,7 +1812,7 @@ class TestGetFiles:
         """A request under a non-canonical name (``Foo.Bar``, ``Foo-Bar``,
         ``foo_bar``) still matches the canonical filename name.  Index
         callers are not required to canonicalize before calling
-        get_files; PEP 503 normalisation collapses ``_``, ``-``, ``.``
+        get_listing; PEP 503 normalisation collapses ``_``, ``-``, ``.``
         and folds case.
         """
         listing = {
@@ -1834,7 +1838,7 @@ class TestGetFiles:
         async def go() -> list:
             client = CachedAsyncSimpleClient(transport, cache)
             try:
-                return await client.get_files("Foo.Bar")
+                return (await client.get_listing("Foo.Bar")).files
             finally:
                 await client.aclose()
 
@@ -1869,7 +1873,10 @@ class TestGetFiles:
         async def go() -> tuple[list, list]:
             client = CachedAsyncSimpleClient(_FakeTransport(), cache)
             try:
-                return (await client.get_files("pkg"), await client.get_files("pkg"))
+                return (
+                    (await client.get_listing("pkg")).files,
+                    (await client.get_listing("pkg")).files,
+                )
             finally:
                 await client.aclose()
 
@@ -2418,7 +2425,7 @@ class TestRedirectedProjectPage:
         async def go() -> list:
             client = CachedAsyncSimpleClient(_FakeTransport(), cache, offline=True)
             try:
-                return await client.get_files("pkg")
+                return (await client.get_listing("pkg")).files
             finally:
                 await client.aclose()
 
@@ -2553,7 +2560,7 @@ class TestNonJsonListingBody:
         async def cold() -> list:
             client = CachedAsyncSimpleClient(online, cache)
             try:
-                return await client.get_files("foo")
+                return (await client.get_listing("foo")).files
             finally:
                 await client.aclose()
 
@@ -2566,7 +2573,7 @@ class TestNonJsonListingBody:
         async def later() -> list:
             client = CachedAsyncSimpleClient(offline, cache, offline=True)
             try:
-                return await client.get_files("foo")
+                return (await client.get_listing("foo")).files
             finally:
                 await client.aclose()
 
@@ -2678,7 +2685,7 @@ class TestHtmlListing:
         async def go() -> list:
             client = CachedAsyncSimpleClient(transport, cache, self._INDEX)
             try:
-                return await client.get_files(package)
+                return (await client.get_listing(package)).files
             finally:
                 await client.aclose()
 
@@ -2697,10 +2704,11 @@ class TestHtmlListing:
         async def go() -> tuple[list, bool]:
             client = CachedAsyncSimpleClient(transport, cache, self._INDEX)
             try:
-                files = await client.get_files("torch")
+                lookup = await client.get_listing("torch")
+                files = lookup.files
             finally:
                 await client.aclose()
-            return files, client.served_unreachable_only("torch")
+            return files, lookup.diagnostics.unreachable_only
 
         return asyncio.run(go())
 
@@ -2758,7 +2766,7 @@ class TestHtmlListing:
                 transport, _make_cache(tmp_path), self._INDEX
             )
             try:
-                return await client.get_files("torch")
+                return (await client.get_listing("torch")).files
             finally:
                 await client.aclose()
 
@@ -2879,7 +2887,7 @@ class TestHtmlListing:
         async def go() -> list:
             client = CachedAsyncSimpleClient(offline, cache, self._INDEX)
             try:
-                return await client.get_files("torch")
+                return (await client.get_listing("torch")).files
             finally:
                 await client.aclose()
 
@@ -3016,7 +3024,7 @@ class TestSerializationPin:
                 transport, cache, self._INDEX, serialization=serialization
             )
             try:
-                return await client.get_files("pkg")
+                return (await client.get_listing("pkg")).files
             finally:
                 await client.aclose()
 
@@ -3154,7 +3162,7 @@ class TestSerializationCacheFlip:
                 transport, cache, self._INDEX, serialization=serialization
             )
             try:
-                return await client.get_files("pkg")
+                return (await client.get_listing("pkg")).files
             finally:
                 await client.aclose()
 
@@ -3306,7 +3314,7 @@ class TestRetiredListingBucket:
         async def go() -> list:
             client = CachedAsyncSimpleClient(transport, cache, self._INDEX)
             try:
-                return await client.get_files("pkg")
+                return (await client.get_listing("pkg")).files
             finally:
                 await client.aclose()
 
@@ -4499,7 +4507,7 @@ def _run_get_files(
         async with CachedAsyncSimpleClient(
             transport, cache, offline=offline, parsed_stats=parsed_stats
         ) as client:
-            return await client.get_files(package)
+            return (await client.get_listing(package)).files
 
     return asyncio.run(go())
 
@@ -4507,16 +4515,12 @@ def _run_get_files(
 def _get_files_and_report(
     transport: AsyncHttpTransport, cache: CacheBackend, package: str
 ) -> tuple[list[WheelFile | SdistFile], bool]:
-    """Return ``get_files``' records and the client's unreadable-only report.
-
-    The report is per-client state, so it is read while the client the call ran
-    on is still in scope.
-    """
+    """Return the files and unreadable-only flag from one lookup."""
 
     async def go() -> tuple[list[WheelFile | SdistFile], bool]:
         async with CachedAsyncSimpleClient(transport, cache) as client:
-            files = await client.get_files(package)
-        return files, client.served_unreadable_only(package)
+            lookup = await client.get_listing(package)
+        return lookup.files, lookup.diagnostics.unreadable_only
 
     return asyncio.run(go())
 
@@ -4741,7 +4745,7 @@ class TestNegativeCaching:
         async def visit_a() -> list:
             client = CachedAsyncSimpleClient(transport_a, cache_a, index_url=url_a)
             try:
-                return await client.get_files("absent")
+                return (await client.get_listing("absent")).files
             finally:
                 await client.aclose()
 
@@ -4754,7 +4758,7 @@ class TestNegativeCaching:
         async def visit_b() -> list:
             client = CachedAsyncSimpleClient(transport_b, cache_b, index_url=url_b)
             try:
-                return await client.get_files("absent")
+                return (await client.get_listing("absent")).files
             finally:
                 await client.aclose()
 
@@ -5109,7 +5113,7 @@ def _run_get_files_floor(
             offline=offline,
             min_fresh_seconds=min_fresh_seconds,
         ) as client:
-            return await client.get_files(package)
+            return (await client.get_listing(package)).files
 
     return asyncio.run(go())
 
@@ -5364,7 +5368,7 @@ class TestRepeatedCacheControlLines:
     def _stored_policy(
         self, tmp_path: Path, response: _FakeResponse, seed: CachePolicy | None = None
     ) -> CachePolicy:
-        """Serve ``response`` to one get_files and return the policy it stored.
+        """Serve ``response`` to one get_listing and return the policy it stored.
 
         ``seed`` pre-fills the cache, so the request goes out as a
         revalidation rather than a cold fetch.
@@ -5450,9 +5454,9 @@ class TestPolicyWriteScheduling:
         async def go() -> None:
             try:
                 results = await asyncio.gather(
-                    *(client.get_files("pkg") for _ in range(5))
+                    *(client.get_listing("pkg") for _ in range(5))
                 )
-                assert all(len(files) == 1 for files in results)
+                assert all(len(listing.files) == 1 for listing in results)
             finally:
                 await client.aclose()
 
@@ -5472,7 +5476,7 @@ class TestPolicyWriteScheduling:
 
         async def go() -> None:
             try:
-                assert len(await client.get_files("pkg")) == 1
+                assert len((await client.get_listing("pkg")).files) == 1
             finally:
                 await client.aclose()
 
@@ -5489,7 +5493,7 @@ class TestPolicyWriteScheduling:
         monkeypatch.setattr(cache_mod, "write_record", probe)
 
         async def go() -> None:
-            read = asyncio.create_task(client.get_files("pkg"))
+            read = asyncio.create_task(client.get_listing("pkg"))
             try:
                 assert await asyncio.to_thread(probe.entered.wait, 5)
                 assert not read.done()
@@ -5530,7 +5534,7 @@ class TestPolicyWriteScheduling:
         async def go() -> None:
             try:
                 with pytest.raises(RuntimeError, match="policy write failed"):
-                    await client.get_files("pkg")
+                    await client.get_listing("pkg")
             finally:
                 await client.aclose()
 

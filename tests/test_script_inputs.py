@@ -20,6 +20,7 @@ from nab._run import effective_config
 from nab.cli import run
 from nab.config.ladder import SourceKind
 from nab.config.model import plan_targets, read_pyproject_config
+from nab_index.simple.listing import ListingResult
 from nab_index.simple.local import LocalIndexClient
 from nab_project.input_source import InputFormat
 from nab_provider.errors import ConfigError
@@ -29,8 +30,6 @@ from ._local_artifacts import make_wheel_archive, publish_artifacts
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-
-    from nab_provider.records import SdistFile, WheelFile
 
 
 def _script_wheels() -> Iterator[tuple[str, str, bytes]]:
@@ -526,17 +525,15 @@ def test_script_input_changes_during_resolution_are_handled(
         altered = original.replace('["demo"]', '["child"]')
     else:
         altered = original.replace("# /// script", "# incomplete metadata")
-    get_files = LocalIndexClient.get_files
+    get_listing = LocalIndexClient.get_listing
 
-    async def changed_files(
-        self: LocalIndexClient, package: str
-    ) -> list[WheelFile | SdistFile]:
-        files = await get_files(self, package)
+    async def changed_files(self: LocalIndexClient, package: str) -> ListingResult:
+        listing = await get_listing(self, package)
         if package == "demo":
             await asyncio.to_thread(script_source.write_text, altered)
-        return files
+        return listing
 
-    monkeypatch.setattr(LocalIndexClient, "get_files", changed_files)
+    monkeypatch.setattr(LocalIndexClient, "get_listing", changed_files)
     expected = 0 if change == "body" else 1
     assert run(("lock", "--script", str(script_source))) == expected
     assert _lock_path(script_source).exists() == (expected == 0)

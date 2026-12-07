@@ -535,7 +535,7 @@ class TestFlatWheelhouse:
             return as_uri(path)
 
         monkeypatch.setattr(Path, "as_uri", record_uri)
-        files = run(client.get_files("FOO-bar"))
+        files = run(client.get_listing("FOO-bar")).files
 
         assert sorted(file.filename for file in files) == sorted(wanted)
         assert sorted(converted) == sorted(wanted)
@@ -548,7 +548,7 @@ class TestFlatWheelhouse:
         wheel = root / "foo-1.0-py3-none-any.whl"
         _write_wheel(wheel, "foo", "1.0")
 
-        files = run(LocalIndexClient(root.as_uri()).get_files("foo"))
+        files = run(LocalIndexClient(root.as_uri()).get_listing("foo")).files
 
         assert len(files) == 1
         assert isinstance(files[0], WheelFile)
@@ -560,7 +560,7 @@ class TestFlatWheelhouse:
         wheel = tmp_path / "foo-1.0-py3-none-any.whl"
         wheel.write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert len(files) == 1
         assert isinstance(files[0], WheelFile)
         assert files[0].filename == "foo-1.0-py3-none-any.whl"
@@ -570,7 +570,7 @@ class TestFlatWheelhouse:
     def test_finds_sdist_tar_gz(self, tmp_path: Path) -> None:
         (tmp_path / "foo-1.0.tar.gz").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert len(files) == 1
         assert isinstance(files[0], SdistFile)
         assert files[0].version == "1.0"
@@ -578,11 +578,12 @@ class TestFlatWheelhouse:
     def test_finds_sdist_zip(self, tmp_path: Path) -> None:
         (tmp_path / "foo-1.0.zip").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        lookup = run(client.get_listing("foo"))
+        files = lookup.files
 
         assert [file.filename for file in files] == ["foo-1.0.zip"]
         assert isinstance(files[0], SdistFile)
-        assert not client.served_unreadable_only("foo")
+        assert not lookup.diagnostics.unreadable_only
 
     @pytest.mark.parametrize(
         "filename",
@@ -598,8 +599,9 @@ class TestFlatWheelhouse:
         """A wheelhouse serves every package, so only a named dist counts."""
         (tmp_path / filename).write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        assert run(client.get_files("foo")) == []
-        assert not client.served_unreadable_only("foo")
+        lookup = run(client.get_listing("foo"))
+        assert lookup.files == []
+        assert not lookup.diagnostics.unreadable_only
 
     def test_zip_beside_readable_wheel_is_not_unreadable_only(
         self, tmp_path: Path
@@ -608,14 +610,15 @@ class TestFlatWheelhouse:
         (tmp_path / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
 
-        assert len(run(client.get_files("foo"))) == 2
-        assert not client.served_unreadable_only("foo")
+        lookup = run(client.get_listing("foo"))
+        assert len(lookup.files) == 2
+        assert not lookup.diagnostics.unreadable_only
 
     def test_filters_other_packages(self, tmp_path: Path) -> None:
         (tmp_path / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         (tmp_path / "bar-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        foo = run(client.get_files("foo"))
+        foo = run(client.get_listing("foo")).files
         assert len(foo) == 1
         assert foo[0].filename == "foo-1.0-py3-none-any.whl"
 
@@ -623,7 +626,7 @@ class TestFlatWheelhouse:
         (tmp_path / "foo_bar-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
         # Underscore-vs-dash and case insensitive per PEP 503
-        result = run(client.get_files("Foo-Bar"))
+        result = run(client.get_listing("Foo-Bar")).files
         assert len(result) == 1
 
     def test_skips_non_files(self, tmp_path: Path) -> None:
@@ -632,7 +635,9 @@ class TestFlatWheelhouse:
         _write_wheel(wheel, "foo", "1.0")
 
         client = LocalIndexClient(tmp_path.as_uri())
-        assert [file.filename for file in run(client.get_files("foo"))] == [wheel.name]
+        assert [file.filename for file in run(client.get_listing("foo")).files] == [
+            wheel.name
+        ]
 
     def test_unparseable_filename_skipped(self, tmp_path: Path) -> None:
         (tmp_path / "foo-invalid.whl").touch()
@@ -640,12 +645,14 @@ class TestFlatWheelhouse:
         _write_wheel(wheel, "foo", "1.0")
 
         client = LocalIndexClient(tmp_path.as_uri())
-        assert [file.filename for file in run(client.get_files("foo"))] == [wheel.name]
+        assert [file.filename for file in run(client.get_listing("foo")).files] == [
+            wheel.name
+        ]
 
     def test_missing_root_returns_empty(self, tmp_path: Path) -> None:
         missing = tmp_path / "does-not-exist"
         client = LocalIndexClient(missing.as_uri())
-        assert run(client.get_files("foo")) == []
+        assert run(client.get_listing("foo")).files == []
 
     def test_relative_root_lists_both_layouts(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -666,11 +673,11 @@ class TestFlatWheelhouse:
         monkeypatch.chdir(tmp_path)
         client = LocalIndexClient("file:idx")
 
-        pep503 = run(client.get_files("foo"))
+        pep503 = run(client.get_listing("foo")).files
         assert [f.url for f in pep503] == [listed.as_uri()]
         assert [f.local_path for f in pep503] == [listed]
 
-        wheelhouse = run(client.get_files("bar"))
+        wheelhouse = run(client.get_listing("bar")).files
         assert [f.url for f in wheelhouse] == [flat.as_uri()]
         assert [f.local_path for f in wheelhouse] == [flat]
 
@@ -686,7 +693,7 @@ class TestFlatWheelhouse:
         monkeypatch.chdir(root.parent)
         client = LocalIndexClient("file:idx/../idx")
 
-        assert [f.url for f in run(client.get_files("foo"))] == [wheel.as_uri()]
+        assert [f.url for f in run(client.get_listing("foo")).files] == [wheel.as_uri()]
 
     def test_unreadable_root_raises_index_error(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -697,7 +704,7 @@ class TestFlatWheelhouse:
         _deny_access(monkeypatch, "iterdir", tmp_path)
         client = LocalIndexClient(tmp_path.as_uri())
         with pytest.raises(UnreadableLocalIndexError) as caught:
-            run(client.get_files("foo"))
+            run(client.get_listing("foo"))
         assert isinstance(caught.value, IndexAccessError)
         assert not isinstance(caught.value, OSError)
         assert "Permission denied" in str(caught.value)
@@ -716,7 +723,7 @@ class TestFlatWheelhouse:
 
         client = LocalIndexClient(tmp_path.as_uri())
         with pytest.raises(UnreadableLocalIndexError) as caught:
-            run(client.get_files("foo"))
+            run(client.get_listing("foo"))
 
         assert isinstance(caught.value, IndexAccessError)
         assert not isinstance(caught.value, OSError)
@@ -732,7 +739,9 @@ class TestFlatWheelhouse:
         _deny_access(monkeypatch, "stat", other)
 
         client = LocalIndexClient(tmp_path.as_uri())
-        assert [file.filename for file in run(client.get_files("foo"))] == [wheel.name]
+        assert [file.filename for file in run(client.get_listing("foo")).files] == [
+            wheel.name
+        ]
 
     def test_symlink_cycle_entry_is_skipped(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -750,7 +759,7 @@ class TestFlatWheelhouse:
         _fail_path_call(monkeypatch, "stat", cycle, loop)
 
         client = LocalIndexClient(tmp_path.as_uri())
-        assert [f.version for f in run(client.get_files("foo"))] == ["1.0"]
+        assert [f.version for f in run(client.get_listing("foo")).files] == ["1.0"]
 
     def test_entry_gone_since_listing_is_skipped(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -766,7 +775,7 @@ class TestFlatWheelhouse:
         monkeypatch.setattr(Path, "iterdir", iterdir)
 
         client = LocalIndexClient(tmp_path.as_uri())
-        assert [f.version for f in run(client.get_files("foo"))] == ["1.0"]
+        assert [f.version for f in run(client.get_listing("foo")).files] == ["1.0"]
 
     def test_listing_order_independent_of_readdir_order(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -789,7 +798,7 @@ class TestFlatWheelhouse:
                 return iter(sorted(real_iterdir(self), reverse=reverse))
 
             monkeypatch.setattr(Path, "iterdir", fake_iterdir)
-            return [f.filename for f in run(client.get_files("foo"))]
+            return [f.filename for f in run(client.get_listing("foo")).files]
 
         assert listing(reverse=False) == listing(reverse=True) == sorted(names)
 
@@ -797,14 +806,14 @@ class TestFlatWheelhouse:
         # Requires-Python is absent from the filename; it comes from METADATA.
         _write_wheel(tmp_path / "foo-2.0-py3-none-any.whl", "foo", "2.0", ">=3.12")
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert len(files) == 1
         assert files[0].requires_python == ">=3.12"
 
     def test_requires_python_none_when_metadata_omits_it(self, tmp_path: Path) -> None:
         _write_wheel(tmp_path / "foo-1.0-py3-none-any.whl", "foo", "1.0")
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert files[0].requires_python is None
 
     def test_requires_python_none_without_metadata_member(self, tmp_path: Path) -> None:
@@ -812,13 +821,13 @@ class TestFlatWheelhouse:
             tmp_path / "foo-1.0-py3-none-any.whl", "foo", "1.0", with_metadata=False
         )
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert files[0].requires_python is None
 
     def test_requires_python_none_for_unreadable_zip(self, tmp_path: Path) -> None:
         (tmp_path / "foo-1.0-py3-none-any.whl").write_bytes(b"not a zip")
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert len(files) == 1
         assert files[0].requires_python is None
 
@@ -827,7 +836,7 @@ class TestFlatWheelhouse:
         # reaches the reader.
         _write_corrupt_wheel(tmp_path / "foo-1.0-py3-none-any.whl", "foo", "1.0")
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert len(files) == 1
         assert files[0].requires_python is None
 
@@ -838,7 +847,7 @@ class TestFlatWheelhouse:
             tmp_path / "foo-1.0-py3-none-any.whl", "foo", "1.0"
         )
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert len(files) == 1
         assert files[0].requires_python is None
 
@@ -847,21 +856,21 @@ class TestFlatWheelhouse:
             tmp_path / "foo-1.0-py3-none-any.whl", "foo", "1.0"
         )
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert len(files) == 1
         assert files[0].requires_python is None
 
     def test_requires_python_none_for_corrupt_lzma(self, tmp_path: Path) -> None:
         _write_corrupt_lzma_wheel(tmp_path / "foo-1.0-py3-none-any.whl", "foo", "1.0")
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert len(files) == 1
         assert files[0].requires_python is None
 
     def test_requires_python_none_for_corrupt_bz2(self, tmp_path: Path) -> None:
         _write_corrupt_bz2_wheel(tmp_path / "foo-1.0-py3-none-any.whl", "foo", "1.0")
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert len(files) == 1
         assert files[0].requires_python is None
 
@@ -870,7 +879,7 @@ class TestFlatWheelhouse:
         # every other version of the package too.
         _write_corrupt_zstd_wheel(tmp_path / "foo-1.0-py3-none-any.whl", "foo", "1.0")
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert len(files) == 1
         assert files[0].requires_python is None
 
@@ -879,7 +888,7 @@ class TestFlatWheelhouse:
         _write_wheel(tmp_path / "foo-1.0-py3-none-any.whl", "foo", "1.0", ">=3.8")
         _write_wheel(tmp_path / "bar-1.0-py3-none-any.whl", "bar", "1.0", ">=3.12")
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert [f.requires_python for f in files] == [">=3.8"]
 
     def test_flat_wheelhouse_skips_mismatched_dist_info(self, tmp_path: Path) -> None:
@@ -893,7 +902,7 @@ class TestFlatWheelhouse:
             )
         _write_wheel(tmp_path / "foo-2.0-py3-none-any.whl", "foo", "2.0", ">=3.8")
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert {f.version: f.requires_python for f in files} == {
             "1.0": None,
             "2.0": ">=3.8",
@@ -903,7 +912,7 @@ class TestFlatWheelhouse:
         # Requires-Python is absent from the filename; it comes from PKG-INFO.
         _write_sdist(tmp_path / "foo-1.0.tar.gz", "foo", "1.0", ">=3.12")
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert len(files) == 1
         assert isinstance(files[0], SdistFile)
         assert files[0].requires_python == ">=3.12"
@@ -913,7 +922,7 @@ class TestFlatWheelhouse:
     ) -> None:
         _write_sdist(tmp_path / "foo-1.0.tar.gz", "foo", "1.0")
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert files[0].requires_python is None
 
     def test_sdist_requires_python_none_for_unreadable_archive(
@@ -921,7 +930,7 @@ class TestFlatWheelhouse:
     ) -> None:
         (tmp_path / "foo-1.0.tar.gz").write_bytes(b"not a gzip")
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert len(files) == 1
         assert files[0].requires_python is None
 
@@ -934,7 +943,7 @@ class TestFlatWheelhouse:
         whole = path.read_bytes()
         path.write_bytes(whole[: len(whole) // 2])
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert len(files) == 1
         assert files[0].requires_python is None
 
@@ -945,7 +954,7 @@ class TestFlatWheelhouse:
         # reaches the reader.
         _write_corrupt_sdist(tmp_path / "foo-1.0.tar.gz", "foo", "1.0")
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert len(files) == 1
         assert files[0].requires_python is None
 
@@ -954,7 +963,7 @@ class TestFlatWheelhouse:
         _write_sdist(tmp_path / "foo-1.0.tar.gz", "foo", "1.0", ">=3.8")
         _write_sdist(tmp_path / "bar-1.0.tar.gz", "bar", "1.0", ">=3.12")
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert [f.requires_python for f in files] == [">=3.8"]
 
     def test_read_sdist_requires_python_missing_file(self, tmp_path: Path) -> None:
@@ -1004,15 +1013,17 @@ class TestPep503Directory:
     ) -> None:
         directory = self._make_index(tmp_path, '<a href="foo-1.exe">installer</a>')
         client = LocalIndexClient(tmp_path.as_uri())
-        assert run(client.get_files("Foo")) == []
-        assert client.served_unreadable_only("Foo")
-        assert client.served_no_usable_file("Foo")
+        lookup = run(client.get_listing("Foo"))
+        assert lookup.files == []
+        assert lookup.diagnostics.unreadable_only
+        assert lookup.diagnostics.no_usable_file
 
         (directory / "index.html").write_text('<a href="foo-2.zip">source</a>')
-        files = run(client.get_files("foo"))
+        lookup = run(client.get_listing("foo"))
+        files = lookup.files
         assert [file.version for file in files] == ["2"]
-        assert not client.served_unreadable_only("Foo")
-        assert not client.served_no_usable_file("foo")
+        assert not lookup.diagnostics.unreadable_only
+        assert not lookup.diagnostics.no_usable_file
 
     @pytest.mark.parametrize(
         "prefix", ["", "https://files.example/"], ids=["local", "remote"]
@@ -1035,7 +1046,7 @@ class TestPep503Directory:
                 (package_dir / filename).touch()
 
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        files = run(client.get_listing("foo")).files
         assert {file.filename: file.upload_time for file in files} == {
             wheel: stamp,
             sdist: stamp,
@@ -1052,7 +1063,7 @@ class TestPep503Directory:
         with pytest.raises(
             IndexAccessError, match="requires Simple API version 2.0"
         ) as error:
-            run(client.get_files("foo"))
+            run(client.get_listing("foo"))
         assert (package_dir / "index.html").as_uri() in str(error.value)
 
     def test_parses_anchor_tags(self, tmp_path: Path) -> None:
@@ -1067,7 +1078,7 @@ class TestPep503Directory:
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         (package_dir / "foo-2.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert len(result) == 2
         v1 = next(r for r in result if r.version == "1.0")
         assert v1.requires_python == ">=3.10"
@@ -1078,11 +1089,12 @@ class TestPep503Directory:
         body = '<a href="foo-1.0.zip">foo-1.0</a><a href="foo-2.0.zip">foo-2.0</a>'
         self._make_index(tmp_path, body)
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        lookup = run(client.get_listing("foo"))
+        files = lookup.files
 
         assert [file.filename for file in files] == ["foo-1.0.zip", "foo-2.0.zip"]
         assert all(isinstance(file, SdistFile) for file in files)
-        assert not client.served_unreadable_only("foo")
+        assert not lookup.diagnostics.unreadable_only
 
     def test_page_zip_beside_a_wheel_keeps_both_files(self, tmp_path: Path) -> None:
         """A ZIP sdist and a wheel on the same page both reach the caller."""
@@ -1094,8 +1106,9 @@ class TestPep503Directory:
         (package_dir / "foo-2.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
 
-        assert len(run(client.get_files("foo"))) == 2
-        assert not client.served_unreadable_only("foo")
+        lookup = run(client.get_listing("foo"))
+        assert len(lookup.files) == 2
+        assert not lookup.diagnostics.unreadable_only
 
     def test_page_of_other_names_is_not_an_unreadable_listing(
         self, tmp_path: Path
@@ -1105,8 +1118,9 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "bar-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        assert run(client.get_files("foo")) == []
-        assert not client.served_unreadable_only("foo")
+        lookup = run(client.get_listing("foo"))
+        assert lookup.files == []
+        assert not lookup.diagnostics.unreadable_only
 
     @pytest.mark.parametrize(
         "body",
@@ -1123,9 +1137,10 @@ class TestPep503Directory:
         """Navigation links name no file, so nothing on the page is a release."""
         self._make_index(tmp_path, body)
         client = LocalIndexClient(tmp_path.as_uri())
-        assert run(client.get_files("foo")) == []
-        assert not client.served_unreadable_only("foo")
-        assert not client.served_all_yanked("foo")
+        lookup = run(client.get_listing("foo"))
+        assert lookup.files == []
+        assert not lookup.diagnostics.unreadable_only
+        assert not lookup.diagnostics.all_yanked
 
     def test_navigation_link_beside_yanked_files_reports_all_yanked(
         self, tmp_path: Path
@@ -1138,11 +1153,12 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        files = run(client.get_files("foo"))
+        lookup = run(client.get_listing("foo"))
+        files = lookup.files
         assert len(files) == 1
         assert files[0].yanked == "broken build"
-        assert client.served_all_yanked("foo")
-        assert not client.served_unreadable_only("foo")
+        assert lookup.diagnostics.all_yanked
+        assert not lookup.diagnostics.unreadable_only
 
     def test_directory_href_named_like_a_wheel_is_dropped(self, tmp_path: Path) -> None:
         """A trailing slash names a directory, whatever the segment before it says."""
@@ -1153,16 +1169,17 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-2.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        lookup = run(client.get_listing("foo"))
+        result = lookup.files
         assert [r.version for r in result] == ["2.0"]
-        assert not client.served_unreadable_only("foo")
+        assert not lookup.diagnostics.unreadable_only
 
     def test_relative_href_resolves_against_dir(self, tmp_path: Path) -> None:
         body = '<a href="foo-1.0-py3-none-any.whl">foo</a>'
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert result[0].url.endswith("foo-1.0-py3-none-any.whl")
         assert (
             result[0].local_path == package_dir.resolve() / "foo-1.0-py3-none-any.whl"
@@ -1175,7 +1192,7 @@ class TestPep503Directory:
         body = '<a href="////localhost/packages/foo-1.0-py3-none-any.whl">foo</a>'
         self._make_index(tmp_path, body)
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert result[0].url == "file:////localhost/packages/foo-1.0-py3-none-any.whl"
         assert result[0].local_path == Path(
             "//localhost/packages/foo-1.0-py3-none-any.whl"
@@ -1191,7 +1208,7 @@ class TestPep503Directory:
         wheel_path.parent.mkdir(parents=True)
         wheel_path.write_bytes(b"")
         client = LocalIndexClient(simple.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert len(result) == 1
         assert result[0].local_path == wheel_path.resolve()
 
@@ -1220,7 +1237,7 @@ class TestPep503Directory:
         wheel.write_bytes(b"")
 
         client = LocalIndexClient(simple.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
 
         assert [f.url for f in result] == [wheel.as_uri()]
         assert [f.local_path for f in result] == [wheel]
@@ -1250,7 +1267,7 @@ class TestPep503Directory:
         wheel.write_bytes(b"")
 
         client = LocalIndexClient((served / "simple").as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
 
         assert [f.url for f in result] == [wheel.as_uri()]
         assert [f.local_path for f in result] == [wheel]
@@ -1264,7 +1281,7 @@ class TestPep503Directory:
         wheel_path = package_dir / "foo-1.0-py3-none-any.whl"
         wheel_path.write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        (record,) = run(client.get_files("foo"))
+        (record,) = run(client.get_listing("foo")).files
         assert record.filename == "foo-1.0-py3-none-any.whl"
         assert record.version == "1.0"
         assert record.local_path == wheel_path.resolve()
@@ -1280,7 +1297,7 @@ class TestPep503Directory:
         wheel_path = package_dir / "foo-1.0-py3-none-any.whl"
         wheel_path.write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        (record,) = run(client.get_files("foo"))
+        (record,) = run(client.get_listing("foo")).files
         assert record.filename == "foo-1.0-py3-none-any.whl"
         assert record.local_path == wheel_path.resolve()
 
@@ -1299,7 +1316,7 @@ class TestPep503Directory:
         )
         (package_dir / "index.html").write_text(body, encoding="utf-8")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert len(result) == 1
         assert result[0].local_path == wheel_path
         assert parse_file_url(result[0].url) == wheel_path
@@ -1316,7 +1333,7 @@ class TestPep503Directory:
         body = '<base href="../packages/"><a href="foo-1.0-py3-none-any.whl">foo</a>'
         (package_dir / "index.html").write_text(body, encoding="utf-8")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert len(result) == 1
         assert result[0].local_path == wheel_path
 
@@ -1334,7 +1351,7 @@ class TestPep503Directory:
         )
         (package_dir / "index.html").write_text(body, encoding="utf-8")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert len(result) == 1
         assert result[0].local_path == wheel_path
 
@@ -1343,7 +1360,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert len(result) == 1
         assert (
             result[0].local_path == package_dir.resolve() / "foo-1.0-py3-none-any.whl"
@@ -1356,7 +1373,7 @@ class TestPep503Directory:
         )
         self._make_index(tmp_path, body)
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert len(result) == 1
         assert result[0].url == "https://example.com/foo/foo-1.0-py3-none-any.whl"
         assert result[0].local_path is None
@@ -1365,7 +1382,7 @@ class TestPep503Directory:
         body = '<a href="https://example.com/foo/foo-1.0-py3-none-any.whl">foo</a>'
         self._make_index(tmp_path, body)
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert result[0].url == "https://example.com/foo/foo-1.0-py3-none-any.whl"
         assert result[0].local_path is None
 
@@ -1373,21 +1390,21 @@ class TestPep503Directory:
         body = '<a href="random.txt">junk</a><a href="foo-1.0-py3-none-any.whl">foo</a>'
         self._make_index(tmp_path, body)
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert len(result) == 1
 
     def test_anchor_without_href(self, tmp_path: Path) -> None:
         body = '<a>no href</a><a href="foo-1.0-py3-none-any.whl">foo</a>'
         self._make_index(tmp_path, body)
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert len(result) == 1
 
     def test_missing_index_html_returns_empty(self, tmp_path: Path) -> None:
         # PEP 503 directory exists but no index.html: falls through to flat
         # wheelhouse which is also empty for this package.
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert result == []
 
     def test_non_utf8_index_html_raises_index_error(self, tmp_path: Path) -> None:
@@ -1400,7 +1417,7 @@ class TestPep503Directory:
         )
         client = LocalIndexClient(tmp_path.as_uri())
         with pytest.raises(MalformedLocalListingError) as caught:
-            run(client.get_files("foo"))
+            run(client.get_listing("foo"))
         assert isinstance(caught.value, IndexAccessError)
         assert "not valid UTF-8" in str(caught.value)
 
@@ -1413,7 +1430,7 @@ class TestPep503Directory:
         _deny_access(monkeypatch, "read_text", package_dir / "index.html")
         client = LocalIndexClient(tmp_path.as_uri())
         with pytest.raises(UnreadableLocalIndexError) as caught:
-            run(client.get_files("foo"))
+            run(client.get_listing("foo"))
         assert isinstance(caught.value, IndexAccessError)
         assert not isinstance(caught.value, OSError)
         assert "Permission denied" in str(caught.value)
@@ -1429,7 +1446,7 @@ class TestPep503Directory:
         _deny_access(monkeypatch, "stat", package_dir / "index.html")
         client = LocalIndexClient(tmp_path.as_uri())
         with pytest.raises(UnreadableLocalIndexError) as caught:
-            run(client.get_files("foo"))
+            run(client.get_listing("foo"))
         assert isinstance(caught.value, IndexAccessError)
         assert not isinstance(caught.value, OSError)
         assert "Permission denied" in str(caught.value)
@@ -1458,7 +1475,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-2.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert [r.version for r in result] == ["2.0"]
 
     def test_pep503_null_byte_href_dropped(self, tmp_path: Path) -> None:
@@ -1471,7 +1488,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-2.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert [r.version for r in result] == ["2.0"]
 
     def test_pep503_null_byte_directory_href_dropped(self, tmp_path: Path) -> None:
@@ -1484,7 +1501,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-2.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert [r.version for r in result] == ["2.0"]
 
     def test_pep503_malformed_ipv6_href_dropped(self, tmp_path: Path) -> None:
@@ -1497,7 +1514,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-2.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert [r.version for r in result] == ["2.0"]
 
     def test_pep503_malformed_ipv6_href_under_valid_base_dropped(
@@ -1512,7 +1529,7 @@ class TestPep503Directory:
         )
         self._make_index(tmp_path, body)
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert [r.version for r in result] == ["2.0"]
 
     def test_pep503_malformed_base_href_raises(self, tmp_path: Path) -> None:
@@ -1523,7 +1540,7 @@ class TestPep503Directory:
         self._make_index(tmp_path, body)
         client = LocalIndexClient(tmp_path.as_uri())
         with pytest.raises(MalformedLocalListingError, match="base href"):
-            run(client.get_files("foo"))
+            run(client.get_listing("foo"))
 
     def test_file_scheme_href(self, tmp_path: Path) -> None:
         # Uncommon but legal: a file:// scheme on the anchor
@@ -1533,7 +1550,7 @@ class TestPep503Directory:
         body = f'<a href="{wheel_path.as_uri()}">foo</a>'
         (tmp_path / "foo" / "index.html").write_text(body, encoding="utf-8")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert len(result) == 1
         assert result[0].filename == "foo-1.0-py3-none-any.whl"
         assert result[0].local_path == wheel_path
@@ -1544,7 +1561,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert len(result) == 1
         assert result[0].hashes == (("sha256", digest),)
 
@@ -1553,7 +1570,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert result[0].hashes == (("sha256", "a" * 64),)
 
     def test_pep503_hash_fragment_non_hex_dropped(self, tmp_path: Path) -> None:
@@ -1561,7 +1578,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert result[0].hashes == ()
 
     def test_pep503_hash_fragment_algorithm_lowercased(self, tmp_path: Path) -> None:
@@ -1569,7 +1586,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert result[0].hashes == (("sha256", "a" * 64),)
 
     def test_pep503_hash_fragment_on_https_href(self, tmp_path: Path) -> None:
@@ -1580,7 +1597,7 @@ class TestPep503Directory:
         )
         self._make_index(tmp_path, body)
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert len(result) == 1
         assert result[0].hashes == (("sha256", digest),)
         assert "#" not in result[0].url
@@ -1598,7 +1615,7 @@ class TestPep503Directory:
 
         self._make_index(tmp_path, body)
         client = LocalIndexClient(tmp_path.as_uri())
-        (wheel,) = run(client.get_files("foo"))
+        (wheel,) = run(client.get_listing("foo")).files
 
         assert isinstance(wheel, WheelFile)
         assert wheel.url == stripped
@@ -1612,7 +1629,7 @@ class TestPep503Directory:
         body = f'<a href="{wheel_path.as_uri()}#sha256={digest}">foo</a>'
         (tmp_path / "foo" / "index.html").write_text(body, encoding="utf-8")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert len(result) == 1
         assert result[0].hashes == (("sha256", digest),)
 
@@ -1623,7 +1640,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert result[0].hashes == ()
 
     def test_pep503_hash_fragment_beside_subdirectory(self, tmp_path: Path) -> None:
@@ -1635,7 +1652,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert result[0].hashes == (("sha256", digest),)
 
     def test_pep503_fragment_keeps_every_hash_part(self, tmp_path: Path) -> None:
@@ -1647,7 +1664,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert result[0].hashes == (("sha256", sha256), ("sha512", sha512))
 
     def test_pep503_egg_fragment_yields_no_hashes(self, tmp_path: Path) -> None:
@@ -1655,7 +1672,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert result[0].hashes == ()
 
     def test_pep503_empty_digest_yields_no_hashes(self, tmp_path: Path) -> None:
@@ -1663,7 +1680,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert result[0].hashes == ()
 
     def test_pep503_sdist_hash_fragment(self, tmp_path: Path) -> None:
@@ -1672,7 +1689,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0.tar.gz").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert len(result) == 1
         assert result[0].hashes == (("sha256", digest),)
 
@@ -1682,7 +1699,7 @@ class TestPep503Directory:
         (package_dir / "foo-1.0.zip").write_bytes(b"")
         (package_dir / "foo-1.0.tar.gz").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
 
         assert [r.filename for r in result] == ["foo-1.0.zip", "foo-1.0.tar.gz"]
         assert all(isinstance(record, SdistFile) for record in result)
@@ -1696,7 +1713,7 @@ class TestPep503Directory:
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         (package_dir / "foo-2.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert [r.version for r in result] == ["1.0", "2.0"]
         assert [r.yanked for r in result] == ["security", False]
 
@@ -1705,7 +1722,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert len(result) == 1
         assert result[0].yanked is True
 
@@ -1718,7 +1735,7 @@ class TestPep503Directory:
         (package_dir / "index.html").write_text(body, encoding="utf-8")
         (package_dir / "cffi-1.0.2-2.tar.gz").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        assert run(client.get_files("cffi")) == []
+        assert run(client.get_listing("cffi")).files == []
 
     def test_pep503_foreign_wheel_dropped(self, tmp_path: Path) -> None:
         body = (
@@ -1729,7 +1746,7 @@ class TestPep503Directory:
         (package_dir / "bar-1.0-py3-none-any.whl").write_bytes(b"")
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert [r.filename for r in result] == ["foo-1.0-py3-none-any.whl"]
 
     def test_pep503_core_metadata_hash_advertised(self, tmp_path: Path) -> None:
@@ -1740,7 +1757,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert result[0].has_metadata is True
         assert result[0].metadata_url is not None
 
@@ -1749,7 +1766,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert result[0].has_metadata is True
 
     def test_pep503_legacy_metadata_attr_advertised(self, tmp_path: Path) -> None:
@@ -1759,7 +1776,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert result[0].has_metadata is True
 
     def test_pep503_no_metadata_attr(self, tmp_path: Path) -> None:
@@ -1767,7 +1784,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert result[0].has_metadata is False
         assert result[0].metadata_url is None
 
@@ -1776,7 +1793,7 @@ class TestPep503Directory:
         package_dir = self._make_index(tmp_path, body)
         (package_dir / "foo-1.0-py3-none-any.whl").write_bytes(b"")
         client = LocalIndexClient(tmp_path.as_uri())
-        result = run(client.get_files("foo"))
+        result = run(client.get_listing("foo")).files
         assert result[0].has_metadata is False
 
 
@@ -1850,7 +1867,7 @@ class TestMetadataAndSdist:
         assert not isinstance(caught.value, OSError)
 
     def test_https_metadata_url_raises_index_error(self, tmp_path: Path) -> None:
-        # An absolute-href record admitted by get_files must fetch through the
+        # An absolute-href record admitted by get_listing must fetch through the
         # index-error path, not a raw ValueError, when its sidecar is fetched.
         package_dir = tmp_path / "foo"
         package_dir.mkdir()
@@ -1860,7 +1877,7 @@ class TestMetadataAndSdist:
             encoding="utf-8",
         )
         client = LocalIndexClient(tmp_path.as_uri())
-        (record,) = run(client.get_files("foo"))
+        (record,) = run(client.get_listing("foo")).files
         assert isinstance(record, WheelFile)
         assert record.local_path is None
         metadata_url = record.metadata_url
@@ -1908,7 +1925,7 @@ class TestMetadataAndSdist:
             encoding="utf-8",
         )
         client = LocalIndexClient(tmp_path.as_uri())
-        (record,) = run(client.get_files("foo"))
+        (record,) = run(client.get_listing("foo")).files
         assert isinstance(record, SdistFile)
         assert record.local_path is None
         assert record.url == "https://files.example.com/foo-1.0.tar.gz"
@@ -2065,7 +2082,7 @@ class TestContextManager:
     def test_async_with(self, tmp_path: Path) -> None:
         async def go() -> bool:
             async with LocalIndexClient(tmp_path.as_uri()) as client:
-                files = await client.get_files("foo")
+                files = (await client.get_listing("foo")).files
                 return files == []
 
         assert run(go())

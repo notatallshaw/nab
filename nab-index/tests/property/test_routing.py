@@ -102,13 +102,13 @@ def test_listing_and_metadata_follow_the_selected_index(
 
     async def check() -> None:
         async with router:
-            files = await router.get_files(requested)
+            files = (await router.get_listing(requested)).files
             assert [f.url for f in files] == expected_urls
             assert requests == first_lookup
             assert router.route_for(repeated) == (selected if has_route else None)
 
             requests.clear()
-            files = await router.get_files(repeated)
+            files = (await router.get_listing(repeated)).files
             assert [f.url for f in files] == expected_urls
             assert requests == ([selected] if has_route else order)
 

@@ -84,7 +84,7 @@ def test_cache_state_controls_client_creation(tmp_path: Path, cache_state: str) 
             _make_resolve_transport("urllib3"), cache, _INDEX
         )
         async with client:
-            files = await client.get_files("foo")
+            files = (await client.get_listing("foo")).files
             assert [file.filename for file in files] == ["foo-1.0-py3-none-any.whl"]
 
     with patch("nab._resolve._make_urllib3_transport", return_value=inner) as make:

@@ -10,7 +10,7 @@ Two flavours, both keyed off a ``file://`` URL pointing at a directory:
 * Flat wheelhouse: a directory containing ``.whl``, ``.tar.gz`` and ``.zip``
   files at the top level (pip's ``--find-links ./wheels`` shape).
   On-disk filenames are parsed for ``(name, version)`` and every
-  distribution for a package is returned by ``get_files``.
+  distribution for a package is returned by ``get_listing``.
 
 Reads run synchronously off the filesystem; the filesystem is the
 cache. The async surface is a thin shim over the sync helpers so the
@@ -55,7 +55,7 @@ from ._filenames import (
 )
 from ._links import normalize_url
 from ._pep503 import hash_fragment, metadata_declaration, read_page
-from .listing import ListingDiagnostics, ListingReports, ListingResult
+from .listing import ListingDiagnostics, ListingResult
 
 if TYPE_CHECKING:
     from packaging.utils import NormalizedName
@@ -729,11 +729,11 @@ def _dist_info_name(info_dir: str) -> str:
     return _canonical(stem.rsplit("-", 1)[0])
 
 
-class LocalIndexClient(ListingReports):
+class LocalIndexClient:
     """File-system-backed index client.
 
     Speaks the same surface as :class:`CachedAsyncSimpleClient` so the
-    multi-index router can use it without branches.  Each ``get_files``
+    multi-index router can use it without branches.  Each ``get_listing``
     call auto-detects layout: PEP 503 if ``<root>/<package>/index.html``
     exists, flat wheelhouse otherwise.  Mixed roots work; the choice is
     re-made per package.
@@ -746,7 +746,6 @@ class LocalIndexClient(ListingReports):
         Dropping the dot segments must not follow symlinks, so a page keeps the
         path it was reached by.
         """
-        super().__init__()
         root = parse_file_url(index_url)
         self._root = Path(os.path.abspath(root))  # noqa: PTH100
 
@@ -760,7 +759,7 @@ class LocalIndexClient(ListingReports):
     async def __aexit__(self, *args: object) -> None:
         """No-op exit."""
 
-    async def get_files(self, package: str) -> list[WheelFile | SdistFile]:
+    async def get_listing(self, package: str) -> ListingResult:
         """Return all distribution files known for ``package``.
 
         An index directory or listing the process cannot read raises
@@ -782,7 +781,7 @@ class LocalIndexClient(ListingReports):
             msg = f"cannot read local index {self._root}: {exc}"
             raise UnreadableLocalIndexError(msg) from exc
 
-        return self._publish_listing(canonical, scan)
+        return scan
 
     async def get_metadata_text(
         self,

@@ -18,7 +18,7 @@ Supported imports:
     nab_index.simple.cached  CachedAsyncSimpleClient, ParsedCacheStats,
                              SdistArchiveHold, read_fresh_listing
     nab_index.simple.client  AsyncSimpleClient
-    nab_index.simple.listing  ListingResult
+    nab_index.simple.listing  ListingDiagnostics, ListingResult
     nab_index.simple.local  LocalIndexClient, UnreadableLocalIndexError,
                             read_wheel_metadata, wheel_metadata_member
     nab_index.simple.routing  IndexClient, MultiIndexClient

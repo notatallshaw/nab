@@ -64,7 +64,7 @@ def test_padded_base_urls_survive_client_reads(
 
     async def go() -> None:
         async with client:
-            (wheel,) = await client.get_files("demo")
+            (wheel,) = (await client.get_listing("demo")).files
             assert isinstance(wheel, WheelFile)
             assert wheel.url == _WHEEL_URL
             assert wheel.metadata_url == _METADATA_URL
@@ -74,7 +74,7 @@ def test_padded_base_urls_survive_client_reads(
                 async with CachedAsyncSimpleClient(
                     HttpxAsyncTransport(), cache, _INDEX, offline=offline
                 ) as warm:
-                    assert await warm.get_files("demo") == [wheel]
+                    assert (await warm.get_listing("demo")).files == [wheel]
 
     asyncio.run(go())
     assert listing.call_count == 1
@@ -116,7 +116,7 @@ def test_provider_reads_dependencies_from_padded_base(tmp_path: Path) -> None:
         async with CachedAsyncSimpleClient(
             HttpxAsyncTransport(), OnDiskCache(tmp_path, _INDEX), _INDEX
         ) as client:
-            files = await client.get_files("demo")
+            files = (await client.get_listing("demo")).files
             (wheel,) = files
             assert isinstance(wheel, WheelFile)
             metadata_url = wheel.metadata_url
@@ -181,7 +181,7 @@ def test_cached_padded_base_rendering_is_retired(
         async with CachedAsyncSimpleClient(
             HttpxAsyncTransport(), _InlinePolicyCache(tmp_path, _INDEX), _INDEX
         ) as client:
-            (wheel,) = await client.get_files("demo")
+            (wheel,) = (await client.get_listing("demo")).files
             assert isinstance(wheel, WheelFile)
             assert wheel.url == _WHEEL_URL
             assert wheel.metadata_url == _METADATA_URL

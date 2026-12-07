@@ -3020,7 +3020,7 @@ class TestDownloadedBuildWheelPython:
     ) -> None:
         index = self._index(tmp_path, requires_python, reverse=reverse)
         client = LocalIndexClient(index.as_uri())
-        records = asyncio.run(client.get_files("demo"))
+        records = asyncio.run(client.get_listing("demo")).files
         metadata = {
             record.metadata_url: asyncio.run(
                 client.get_metadata_text("demo", "1.0", record.metadata_url)

@@ -16,19 +16,17 @@ from nab_provider.records import DEFAULT_INDEX_URL
 from nab_provider.serialization import SimpleSerialization
 
 from ..http.transport import IDENTITY_HEADERS, raise_unless_ok
-from ._records import parse_files
+from ._records import parse_listing_bytes
 from ._response import (
     HTTP_NOT_FOUND,
-    decode_listing_json,
     listing_body,
     listing_url,
     simple_accept_header,
 )
+from .listing import ListingResult
 
 if TYPE_CHECKING:
     from typing_extensions import Self
-
-    from nab_provider.records import SdistFile, WheelFile
 
     from ..http.transport import AsyncHttpTransport
 
@@ -64,7 +62,7 @@ class AsyncSimpleClient:
         """Exit the async context manager and close the transport."""
         await self.aclose()
 
-    async def get_files(self, package: str) -> list[WheelFile | SdistFile]:
+    async def get_listing(self, package: str) -> ListingResult:
         """Fetch all distribution files for a package.
 
         A malformed project page raises
@@ -74,15 +72,16 @@ class AsyncSimpleClient:
         accept = simple_accept_header(SimpleSerialization.NEGOTIATE)
         response = await self._transport.get(url, headers={"Accept": accept})
         if response.status_code == HTTP_NOT_FOUND:
-            return []
+            return ListingResult([])
 
         raise_unless_ok(response, url)
         body = listing_body(
             response, self._index_url, package, SimpleSerialization.NEGOTIATE
         )
 
-        data = decode_listing_json(body, self._index_url, package)
-        return parse_files(data, self._index_url, package, page_url=response.url)
+        return parse_listing_bytes(
+            body, self._index_url, package, page_url=response.url
+        )
 
     async def get_metadata_text(self, metadata_url: str) -> str:
         """Fetch metadata text from a known PEP 658/714 metadata URL."""

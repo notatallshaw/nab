@@ -685,7 +685,7 @@ class TestFetchCoordinator:
     @respx.mock
     def test_listing_transport_error_not_masked_as_empty(self) -> None:
         """A 5xx on a listing fetch stores an error, not an empty listing.
-        A genuine 404 (no candidates) is distinct and handled inside get_files.
+        A genuine 404 (no candidates) is distinct and handled inside get_listing.
         """
         respx.get("https://pypi.org/simple/bad/").mock(return_value=httpx.Response(501))
         with _coord() as coord:
