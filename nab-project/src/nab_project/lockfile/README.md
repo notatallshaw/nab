@@ -9,7 +9,8 @@ document, or checks whether an existing document can be used for the current pro
 | Emit PEP 751 or pip requirements                                           | `pylock.py` and `requirements.py`   |
 | Check that package rows cover resolved install contexts and do not overlap | `coverage.py` and `disjointness.py` |
 | Write or read uv, PDM and Poetry lockfiles                                 | `native/`                           |
-| Check inputs and local artifacts before reusing a saved solution           | `check.py` and `evidence.py`        |
+| Capture project inputs and calculate validation fingerprints               | `evidence.py`                       |
+| Check saved selections and local artifacts against current inputs          | `check.py`                          |
 | Check a committed PEP 751 lock before attempting to reproduce it           | `validate.py`                       |
 | Choose when to reuse a lock or prefer its pins                             | `policy.py` and `preferences.py`    |
 

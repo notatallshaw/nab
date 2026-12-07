@@ -16,10 +16,11 @@ from packaging.specifiers import (
 )
 
 from nab_project import toml_io, toml_writer
+from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import pylock
 from nab_project.lockfile.coverage import CoverageError
 from nab_project.lockfile.errors import LockValidationError
-from nab_project.lockfile.evidence import content_digest
+from nab_project.lockfile.evidence import content_digest, snapshot_inputs
 from nab_project.lockfile.model import (
     ArchivePin,
     IndexPin,
@@ -368,11 +369,14 @@ def test_validation_extends_the_serialized_provenance(
 ) -> None:
     pin = LocalPin("demo", "1", str(tmp_path)) if local else index_pin()
     block: dict[str, object] = {"label": CopyText("original", "copied")}
-    value = replace(
-        lock_input(pin),
-        provenance=BlockProvenance(block),
-        validation_inputs={"local": {}, "roots": {}},
+    project = tmp_path / "pyproject.toml"
+    project.write_text('[project]\nname = "app"\nversion = "1"\n', encoding="utf-8")
+    value = lock_input(pin)
+    value.provenance = BlockProvenance(block)
+    value.validation_inputs = snapshot_inputs(
+        project, ResolveInputs(), [target.target for target in value.targets.values()]
     )
+
     path = tmp_path / "pylock.toml"
     pylock.write_lock(value, output_path=path)
 

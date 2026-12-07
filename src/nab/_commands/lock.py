@@ -63,7 +63,7 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from string import Formatter
-from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, TypeVar
+from typing import TYPE_CHECKING, NamedTuple, NoReturn, TypeVar
 
 import tomli
 from packaging.pylock import is_valid_pylock_path
@@ -186,6 +186,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 
     from nab_project.inputs import ResolveInputs
+    from nab_project.lockfile.evidence import InputSnapshot
     from nab_project.lockfile.preferences import SavedPreferences
     from nab_project.project_input.prepared import PreparedProjectInput
     from nab_provider.target import ResolveTarget
@@ -885,7 +886,7 @@ def _resolved_lock_input(
     previous_lock: SavedPreferences | None,
     batch: LockPlanBatch | None,
     peers: PlanOutputs | None,
-    validation: Mapping[str, Any] | None,
+    validation: InputSnapshot | None,
 ) -> LockInput:
     """Resolve the prepared selection once for all compatible output writers."""
     reconcile = settings.format in _PROJECT_LOCK_FORMATS
@@ -1074,7 +1075,7 @@ def _emit(
     return None
 
 
-def _packages_only(text: str) -> dict[str, Any]:
+def _packages_only(text: str) -> dict[str, object]:
     """Parse lock TOML without the volatile ``[tool.nab]`` block.
 
     Drops the provenance block (its command line and timestamp change every
@@ -1354,7 +1355,7 @@ def _validate_lock_strategy(run: _LockRun, strategy: ResolutionStrategy) -> None
 def _reuse_consistent_lock(
     run: _LockRun,
     inputs: ResolveInputs,
-    snapshot: tuple[dict[str, Any], tuple[ResolveTarget, ...]] | None,
+    snapshot: tuple[InputSnapshot, tuple[ResolveTarget, ...]] | None,
     document_cache: toml_io.ReadCache | None = None,
 ) -> bool:
     """Report a supported saved hit before constructing a resolver transport."""
@@ -1577,7 +1578,7 @@ def _lock_snapshot(
     config: NabProjectConfig,
     inputs: ResolveInputs,
     exclude: frozenset[str],
-) -> tuple[dict[str, Any], tuple[ResolveTarget, ...]] | None:
+) -> tuple[InputSnapshot, tuple[ResolveTarget, ...]] | None:
     """Read inputs and targets, leaving invalid declarations to resolution."""
     try:
         targets = plan_targets(config)
@@ -1611,7 +1612,7 @@ def _lock_snapshot(
 
 def _attach_validation_inputs(
     lock_input: LockInput,
-    snapshot: dict[str, Any] | None,
+    snapshot: InputSnapshot | None,
     *,
     run: _LockRun,
     config: NabProjectConfig,

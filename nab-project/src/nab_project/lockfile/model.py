@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from nab_provider.target import ResolveTarget
 
     from ..conflicts import ConflictSet
+    from .evidence import InputSnapshot
 
 
 __all__ = [
@@ -685,7 +686,7 @@ class LockInput(Record):
     """The group for ``[build-system].requires``, set by ``[tool.nab].build-group``.
     With ``None``, the lock omits this group."""
 
-    validation_inputs: Mapping[str, Any] | None
+    validation_inputs: InputSnapshot | None
 
     workspace_version_overrides: frozenset[str] | None
     uv_packages: Mapping[str, bool]
@@ -710,7 +711,7 @@ class LockInput(Record):
         conflicts: tuple[ConflictSet, ...] = (),
         base_group: str | None = None,
         build_group: str | None = None,
-        validation_inputs: Mapping[str, Any] | None = None,
+        validation_inputs: InputSnapshot | None = None,
         target_environments: Mapping[str, str] | None = None,
     ) -> None:
         """Collect the resolved targets and lockfile metadata."""

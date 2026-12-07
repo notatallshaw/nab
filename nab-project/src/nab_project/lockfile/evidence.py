@@ -8,7 +8,7 @@ import os
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from packaging.requirements import Requirement
@@ -53,10 +53,54 @@ from ..project_input.pyproject import (
 )
 
 if TYPE_CHECKING:
+    from typing import TypeAlias, TypedDict
+
+    from typing_extensions import NotRequired
+
     from nab_provider.target import ResolveTarget
 
     from ..inputs import ResolveInputs
     from ..project_input.prepared import PreparedProjectInput
+
+    _Encoded: TypeAlias = (
+        str | bool | int | float | dict[str, "_Encoded"] | list["_Encoded"] | None
+    )
+    _LocalInputs = TypedDict(
+        "_LocalInputs",
+        {
+            "name": _Encoded,
+            "version": _Encoded,
+            "requires-python": _Encoded,
+            "dependencies": list[str],
+            "optional-dependencies": dict[str, list[str]],
+            "has-build-system": bool,
+            "dynamic": list[str],
+        },
+        total=False,
+    )
+    _TargetInputs = TypedDict(
+        "_TargetInputs",
+        {
+            "environment": dict[str, str],
+            "platform": _Encoded,
+            "tags-sha256": str,
+            "concrete-micro": bool,
+            "micro-clauses": list[str],
+        },
+    )
+    InputSnapshot = TypedDict(
+        "InputSnapshot",
+        {
+            "roots": dict[str, list[str]],
+            "constraints": list[str],
+            "policy-sha256": str,
+            "targets": list[_TargetInputs],
+            "local": dict[str, _LocalInputs],
+            "excluded": list[str],
+            "build-requirements": bool,
+            "prepared-inputs": NotRequired[_Encoded],
+        },
+    )
 
 __all__ = [
     "VALIDATION_VERSION",
@@ -161,7 +205,7 @@ _RECORD_DEFAULTS: dict[type, dict[str, object]] = {
 
 def _validation_fields(
     record: object, defaults: Mapping[str, object]
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """Omit options that have the same meaning as an absent field."""
     fields = {}
     for name, default in defaults.items():
@@ -175,7 +219,7 @@ class LockConsistencyError(ValueError):
     """A saved solution cannot satisfy or verify the current inputs."""
 
 
-def read_validation_record(record: object) -> dict[str, Any]:
+def read_validation_record(record: object) -> dict[str, object]:
     """Require a known format before interpreting any producer evidence."""
     if (
         not isinstance(record, dict)
@@ -224,21 +268,22 @@ def _requirement(requirement: Requirement, base: Path) -> str:
     return str(normalized)
 
 
-def _value(value: object, base: Path) -> Any:
+def _text(value: str, base: Path) -> str:
+    """Keep ordinary text and normalize values that carry source URLs."""
+    if "://" not in value:
+        return value
+    if "@" in value.split("://", 1)[0]:
+        return _requirement(parse_requirement(value), base)
+    return _url(value, base)
+
+
+def _value(value: object, base: Path) -> _Encoded:
     """Encode owned records at the validation-format boundary."""
-    encoded: object
-    if value is None:
-        encoded = None
-    elif isinstance(value, (str, bool, int, float)):
+    encoded: _Encoded
+    if isinstance(value, str):
+        encoded = _text(value, base)
+    elif value is None or isinstance(value, (bool, int, float)):
         encoded = value
-        if isinstance(value, str) and "://" in value:
-            encoded = (
-                _requirement(parse_requirement(value), base)
-                if "@" in value.split("://", 1)[0]
-                else _url(value, base)
-            )
-    elif isinstance(value, (dict, list, tuple, set, frozenset)):
-        encoded = _collection(value, base)
     elif isinstance(
         value,
         (
@@ -267,7 +312,7 @@ def _value(value: object, base: Path) -> Any:
     return encoded
 
 
-def _collection(value: object, base: Path) -> Any:
+def _collection(value: object, base: Path) -> _Encoded:
     """Encode record and container fields after scalar normalization."""
     if isinstance(value, Mapping):
         return {
@@ -313,7 +358,7 @@ def validation_digest(value: object) -> str:
     return hashlib.sha256(_json(value).encode()).hexdigest()
 
 
-def content_digest(document: Mapping[str, Any]) -> str:
+def content_digest(document: Mapping[str, object]) -> str:
     """Bind producer data to standard installer fields."""
     return validation_digest(
         {key: value for key, value in document.items() if key != "tool"}
@@ -332,7 +377,7 @@ def _requirements_without_bounds(requirements: Sequence[str]) -> list[str]:
     return sorted(result)
 
 
-def selection_inputs_digest(inputs: Mapping[str, Any]) -> str:
+def selection_inputs_digest(inputs: InputSnapshot) -> str:
     """Hash inputs excluding dependency bounds, constraints and local versions."""
     local = {}
     for name, project in inputs["local"].items():
@@ -366,21 +411,44 @@ def selection_inputs_digest(inputs: Mapping[str, Any]) -> str:
     return validation_digest(selection_inputs)
 
 
-def _local_optional_dependencies(value: object, path: Path) -> dict[str, list[str]]:
-    """Keep each extra's original requirement strings in the saved fingerprint."""
-    source = f"{path}: [project.optional-dependencies]"
-    if not isinstance(value, dict):
-        message = f"{source} must be a table"
-        raise InvalidProjectTableError(message)
-    return {
-        extra: require_string_list(requirements, f"{source}.{extra}")
-        for extra, requirements in value.items()
-    }
+def _local_metadata_fields(
+    project: Mapping[str, object], path: Path, base: Path
+) -> _LocalInputs:
+    """Keep the declared version, Python bounds, requirements and extras."""
+    fields: _LocalInputs = {}
+    if "name" in project:
+        fields["name"] = _value(project["name"], base)
+    if "version" in project:
+        fields["version"] = _value(project["version"], base)
+    if "requires-python" in project:
+        fields["requires-python"] = _value(project["requires-python"], base)
+
+    if "dependencies" in project:
+        dependencies = require_string_list(
+            project["dependencies"], f"{path}: [project].dependencies"
+        )
+        fields["dependencies"] = [_text(text, base) for text in dependencies]
+
+    if "optional-dependencies" in project:
+        extras = project["optional-dependencies"]
+        source = f"{path}: [project.optional-dependencies]"
+        if not isinstance(extras, dict):
+            message = f"{source} must be a table"
+            raise InvalidProjectTableError(message)
+
+        fields["optional-dependencies"] = {
+            extra: [
+                _text(text, base)
+                for text in require_string_list(requirements, f"{source}.{extra}")
+            ]
+            for extra, requirements in extras.items()
+        }
+    return fields
 
 
 def _project_inputs(
-    path: Path, *, workspace_root_member: bool = False
-) -> dict[str, object]:
+    path: Path, base: Path, *, workspace_root_member: bool = False
+) -> _LocalInputs:
     """Read local dependency inputs without executing a backend."""
     try:
         data = toml_io.load_path(path)
@@ -391,20 +459,7 @@ def _project_inputs(
         message = f"{path}: [project] must be a table"
         raise InvalidProjectTableError(message)
 
-    fields: dict[str, object] = {
-        name: project[name]
-        for name in ("name", "version", "requires-python")
-        if name in project
-    }
-    if "dependencies" in project:
-        fields["dependencies"] = require_string_list(
-            project["dependencies"], f"{path}: [project].dependencies"
-        )
-    if "optional-dependencies" in project:
-        fields["optional-dependencies"] = _local_optional_dependencies(
-            project["optional-dependencies"], path
-        )
-
+    fields = _local_metadata_fields(project, path, base)
     if workspace_root_member:
         fields["has-build-system"] = "build-system" in data
 
@@ -441,7 +496,7 @@ def snapshot_inputs(  # noqa: PLR0913 - independently selectable project inputs 
     exclude: frozenset[str] = frozenset(),
     input_format: InputFormat = InputFormat.PROJECT,
     project_input: PreparedProjectInput | None = None,
-) -> dict[str, Any]:
+) -> InputSnapshot:
     """Capture declarations, admission policy, targets and local metadata."""
     # A symlinked input still declares paths relative to its parent.
     base = path.parent.resolve()
@@ -496,7 +551,7 @@ def snapshot_inputs(  # noqa: PLR0913 - independently selectable project inputs 
     if inputs.vcs.policy is VcsPolicy.DECLARED and not inputs.vcs_sources:
         policy["vcs"] = replace(inputs.vcs, policy=VcsPolicy.BLOCK)
 
-    local: dict[str, Any] = {}
+    local: dict[str, _LocalInputs] = {}
     for source in inputs.local_sources:
         directory = Path(source.path)
         if source.subdirectory is not None:
@@ -504,28 +559,27 @@ def snapshot_inputs(  # noqa: PLR0913 - independently selectable project inputs 
         name = canonicalize_name(source.name)
         local[name] = _project_inputs(
             directory / "pyproject.toml",
+            base,
             workspace_root_member=name in workspace_members,
         )
-    snapshot = {
+    targets_snapshot: list[_TargetInputs] = [
+        {
+            "environment": dict(target.marker_env),
+            "platform": _value(target.platform_spec, base) or {},
+            "tags-sha256": target.tags.cache_key,
+            "concrete-micro": target.concrete_micro,
+            "micro-clauses": list(target.micro_clauses),
+        }
+        for target in targets
+    ]
+    snapshot: InputSnapshot = {
         "roots": roots,
         "constraints": _requirements(
             (parse_requirement(text) for text in inputs.constraints), base
         ),
         "policy-sha256": validation_digest(_value(policy, base)),
-        "targets": sorted(
-            [
-                {
-                    "environment": dict(target.marker_env),
-                    "platform": _value(target.platform_spec, base) or {},
-                    "tags-sha256": target.tags.cache_key,
-                    "concrete-micro": target.concrete_micro,
-                    "micro-clauses": list(target.micro_clauses),
-                }
-                for target in targets
-            ],
-            key=_json,
-        ),
-        "local": _value(local, base),
+        "targets": sorted(targets_snapshot, key=_json),
+        "local": local,
         "excluded": sorted(exclude),
         "build-requirements": build_requirements,
     }
@@ -536,8 +590,8 @@ def snapshot_inputs(  # noqa: PLR0913 - independently selectable project inputs 
 
 
 def make_validation_record(
-    document: Mapping[str, Any], inputs: Mapping[str, Any]
-) -> dict[str, Any]:
+    document: Mapping[str, object], inputs: InputSnapshot
+) -> dict[str, int | str]:
     """Keep fingerprints while leaving package selections in standard Pylock fields."""
     return {
         "version": VALIDATION_VERSION,
