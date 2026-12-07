@@ -199,19 +199,19 @@ def test_public_witnesses_reuse_gaps_across_axes(
     ]
     markers[-1] &= MarkerSet.from_marker('python_full_version != "7.0"')
     monkeypatch.setattr(partitions, "VERSION_GAP_MAX_UNITS", 0)
-    monkeypatch.setattr(engine._work_meter, "remaining", 1_000_000, raising=False)
+    monkeypatch.setattr(engine.work_meter, "remaining", 1_000_000, raising=False)
     uncached = DecisionStore()
     expected = [marker.witness(store=uncached) for marker in markers]
     baseline_calls = len(calls)
-    remaining = engine._work_meter.remaining
+    remaining = engine.work_meter.remaining
     calls.clear()
-    engine._work_meter.remaining = 1_000_000
+    engine.work_meter.remaining = 1_000_000
     monkeypatch.setattr(partitions, "VERSION_GAP_MAX_UNITS", 4096)
     cached = DecisionStore()
     assert [marker.witness(store=cached) for marker in markers] == expected
     assert 0 < len(calls) < baseline_calls
     assert cached.gaps
-    assert engine._work_meter.remaining == remaining
+    assert engine.work_meter.remaining == remaining
     for marker, witness in zip(markers, expected, strict=True):
         assert witness is not None
         assert marker.evaluate(witness)

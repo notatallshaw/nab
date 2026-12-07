@@ -10,13 +10,16 @@ import pytest
 from nab_markersets._algebra import environment as marker_env
 from nab_markersets._algebra import formula, rendering
 from nab_markersets._algebra import operations as engine
+from nab_markersets._algebra import rows as row_operations
 from nab_markersets.markersets import DecisionStore, MarkerSet
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
 
-def _observed_patterns(atoms: Sequence[formula.Atom], row: engine._Row) -> set[int]:
+def _observed_patterns(
+    atoms: Sequence[formula.Atom], row: row_operations.Row
+) -> set[int]:
     """Enumerate actual cells and evaluate each source predicate as a Boolean."""
     restricted = [
         marker_env.restrict_tree(formula.AtomLeaf(atom), row.pins) for atom in atoms
@@ -29,7 +32,7 @@ def _observed_patterns(atoms: Sequence[formula.Atom], row: engine._Row) -> set[i
             )
         )
     )
-    space = engine._cell_space(
+    space = engine.cell_space(
         formula.make_and(formula.AtomLeaf(atom) for atom in predicates),
         100_000,
         engine.Memo(),
@@ -84,15 +87,15 @@ def _observed_patterns(atoms: Sequence[formula.Atom], row: engine._Row) -> set[i
     ],
 )
 def test_patterns_match_independent_cell_evaluation(text: str, universe: str) -> None:
-    source = engine._prepare_cover(rendering.to_nnf(formula.parse(text)))
+    source = row_operations._prepare_cover(rendering.to_nnf(formula.parse(text)))
     store = engine.Memo()
-    rows = engine._decompose_rows(formula.parse(universe), store)
+    rows = row_operations._decompose_rows(formula.parse(universe), store)
     for row in rows:
-        columns = engine._row_pattern_columns(source.atoms, row, 100_000, store)
+        columns = row_operations._row_pattern_columns(source.atoms, row, 100_000, store)
         assert columns is not None
-        assert engine._split_row_patterns(columns, 0, 100_000) == _observed_patterns(
-            source.atoms, row
-        )
+        assert row_operations._split_row_patterns(
+            columns, 0, 100_000
+        ) == _observed_patterns(source.atoms, row)
 
 
 def test_false_source_patterns_block_widening_to_full() -> None:
@@ -123,10 +126,10 @@ def test_varying_cover_keeps_its_public_fixed_point() -> None:
 
 def test_prefix_patterns_keep_columns_above_bit_64() -> None:
     columns = tuple(1 if index % 2 else 2 for index in range(70))
-    row = engine._RowTruth(columns, 3, 2)
+    row = row_operations._RowTruth(columns, 3, 2)
     odd = sum(1 << index for index in range(70) if index % 2)
     even = sum(1 << index for index in range(70) if not index % 2)
-    assert engine._split_row_patterns(row, 0, 100_000) == {odd, even}
+    assert row_operations._split_row_patterns(row, 0, 100_000) == {odd, even}
 
 
 @pytest.mark.parametrize(
@@ -144,24 +147,28 @@ def test_buffer_refusal_preserves_the_remaining_work(
     size: int,
     limit: int,
 ) -> None:
-    monkeypatch.setattr(engine._work_meter, "remaining", 10_000, raising=False)
+    monkeypatch.setattr(engine.work_meter, "remaining", 10_000, raising=False)
     assert (
-        engine._split_row_patterns(engine._RowTruth(columns, within, size), 0, limit)
+        row_operations._split_row_patterns(
+            row_operations._RowTruth(columns, within, size), 0, limit
+        )
         is None
     )
-    assert 0 < engine._work_meter.remaining <= 10_000
+    assert 0 < engine.work_meter.remaining <= 10_000
 
 
 def test_prefix_payload_work_has_an_exact_exhaustion_boundary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    row = engine._RowTruth(tuple(1 if index % 2 else 2 for index in range(70)), 3, 2)
-    monkeypatch.setattr(engine._work_meter, "remaining", 1676, raising=False)
+    row = row_operations._RowTruth(
+        tuple(1 if index % 2 else 2 for index in range(70)), 3, 2
+    )
+    monkeypatch.setattr(engine.work_meter, "remaining", 1676, raising=False)
     with pytest.raises(engine.IntractableMarkerSet, match="work exceeds"):
-        engine._split_row_patterns(row, 0, 100_000)
-    monkeypatch.setattr(engine._work_meter, "remaining", 1677)
-    assert engine._split_row_patterns(row, 0, 100_000) is not None
-    assert engine._work_meter.remaining == 0
+        row_operations._split_row_patterns(row, 0, 100_000)
+    monkeypatch.setattr(engine.work_meter, "remaining", 1677)
+    assert row_operations._split_row_patterns(row, 0, 100_000) is not None
+    assert engine.work_meter.remaining == 0
 
 
 def test_varying_suffix_keeps_forbidden_patterns_from_the_constant_prefix() -> None:
@@ -191,13 +198,13 @@ def test_fully_bound_varying_predicates_avoid_dnf_expansion() -> None:
 def test_inadmissible_set_or_column_work_declines(
     monkeypatch: pytest.MonkeyPatch, limit: int
 ) -> None:
-    monkeypatch.setattr(engine._work_meter, "remaining", 1_000_000, raising=False)
-    atoms = engine._prepare_cover(
+    monkeypatch.setattr(engine.work_meter, "remaining", 1_000_000, raising=False)
+    atoms = row_operations._prepare_cover(
         formula.parse(" and ".join(f'"e{index}" in extras' for index in range(6)))
     ).atoms
     assert (
-        engine._row_pattern_columns(
-            atoms, engine._Row({}, formula.TRUE), limit, engine.Memo()
+        row_operations._row_pattern_columns(
+            atoms, row_operations.Row({}, formula.TRUE), limit, engine.Memo()
         )
         is None
     )
@@ -207,75 +214,75 @@ def test_known_cap_refusal_does_not_retry_the_varying_route(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = []
-    original = engine._row_pattern_columns
+    original = row_operations._row_pattern_columns
 
     def columns(
         atoms: Sequence[formula.Atom],
-        row: engine._Row,
+        row: row_operations.Row,
         max_cells: int,
         store: engine.Memo,
-    ) -> engine._RowTruth | None:
+    ) -> row_operations._RowTruth | None:
         calls.append(row)
         return original(atoms, row, max_cells, store)
 
-    monkeypatch.setattr(engine, "_row_pattern_columns", columns)
+    monkeypatch.setattr(row_operations, "_row_pattern_columns", columns)
     source = formula.parse('"a" in extras')
     within = formula.parse(" and ".join(f'"e{index}" in extras' for index in range(6)))
     with pytest.raises(engine.IntractableMarkerSet):
-        engine.simplify_within(source, within, 32, 1_000_000)
+        row_operations.simplify_within(source, within, 32, 1_000_000)
     assert calls == []
 
 
 def test_cross_axis_cell_refusal_keeps_the_remaining_meter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    atoms = engine._prepare_cover(
+    atoms = row_operations._prepare_cover(
         formula.parse(
             '"a" in extras and "b" in extras and "c" in extras'
             ' and "a" in dependency_groups and "b" in dependency_groups and "c" in dependency_groups'
         )
     ).atoms
-    monkeypatch.setattr(engine._work_meter, "remaining", 10_000, raising=False)
+    monkeypatch.setattr(engine.work_meter, "remaining", 10_000, raising=False)
     assert (
-        engine._row_pattern_columns(
-            atoms, engine._Row({}, formula.TRUE), 64, engine.Memo()
+        row_operations._row_pattern_columns(
+            atoms, row_operations.Row({}, formula.TRUE), 64, engine.Memo()
         )
         is None
     )
-    assert 0 < engine._work_meter.remaining < 10_000
+    assert 0 < engine.work_meter.remaining < 10_000
 
 
 def test_row_work_exhaustion_never_starts_greedy_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original = engine._cell_space
+    original = engine.cell_space
     fallback_calls = []
-    greedy = engine._simplify_greedy
+    greedy = row_operations._simplify_greedy
 
     def exhaust(
         node: formula.Formula, max_cells: int, store: engine.Memo
-    ) -> engine._CellSpace:
+    ) -> engine.CellSpace:
         engine.charge_work(1_000_001)
         return original(node, max_cells, store)
 
     def fallback(
         node: formula.Formula,
-        rows: Sequence[engine._Row],
+        rows: Sequence[row_operations.Row],
         max_cells: int,
         store: engine.Memo,
     ) -> formula.Formula:
         fallback_calls.append(node)
         return greedy(node, rows, max_cells, store)
 
-    monkeypatch.setattr(engine, "_cell_space", exhaust)
-    monkeypatch.setattr(engine, "_simplify_greedy", fallback)
-    monkeypatch.setattr(engine._work_meter, "remaining", 777, raising=False)
+    monkeypatch.setattr(engine, "cell_space", exhaust)
+    monkeypatch.setattr(row_operations, "_simplify_greedy", fallback)
+    monkeypatch.setattr(engine.work_meter, "remaining", 777, raising=False)
     with pytest.raises(engine.IntractableMarkerSet, match="work exceeds"):
-        engine.simplify_within(
+        row_operations.simplify_within(
             formula.parse('"a" in extras'), formula.TRUE, 100_000, 1_000_000
         )
     assert fallback_calls == []
-    assert engine._work_meter.remaining == 777
+    assert engine.work_meter.remaining == 777
 
 
 @pytest.mark.parametrize("reason", ["buffers", "aggregate"])
@@ -306,7 +313,7 @@ def test_optional_refusal_carries_spent_work_into_fallback(
         )
     charges, remaining = [], []
     original_charge = engine.charge_work
-    greedy = engine._simplify_greedy
+    greedy = row_operations._simplify_greedy
 
     def charge(units: int) -> None:
         charges.append(units)
@@ -314,48 +321,48 @@ def test_optional_refusal_carries_spent_work_into_fallback(
 
     def fallback(
         node: formula.Formula,
-        rows: Sequence[engine._Row],
+        rows: Sequence[row_operations.Row],
         max_cells: int,
         store: engine.Memo,
     ) -> formula.Formula:
-        assert engine._work_meter.remaining == 1_000_000 - sum(charges)
-        remaining.append(engine._work_meter.remaining)
+        assert engine.work_meter.remaining == 1_000_000 - sum(charges)
+        remaining.append(engine.work_meter.remaining)
         return greedy(node, rows, max_cells, store)
 
     monkeypatch.setattr(engine, "charge_work", charge)
-    monkeypatch.setattr(engine, "_simplify_greedy", fallback)
-    monkeypatch.setattr(engine._work_meter, "remaining", 777, raising=False)
+    monkeypatch.setattr(row_operations, "_simplify_greedy", fallback)
+    monkeypatch.setattr(engine.work_meter, "remaining", 777, raising=False)
     if reason == "buffers":
         with pytest.raises(engine.IntractableMarkerSet):
-            engine.simplify_within(source, within, 512, 1_000_000)
+            row_operations.simplify_within(source, within, 512, 1_000_000)
     else:
-        result = engine.simplify_within(source, within, 512, 1_000_000)
+        result = row_operations.simplify_within(source, within, 512, 1_000_000)
         assert MarkerSet._wrap(result).is_full()
     assert len(remaining) == 1
     assert 0 < remaining[0] < 1_000_000
-    assert engine._work_meter.remaining == 777
+    assert engine.work_meter.remaining == 777
 
 
 def test_known_doomed_powerset_does_not_start_cell_preparation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(engine._work_meter, "remaining", 1_000_000, raising=False)
+    monkeypatch.setattr(engine.work_meter, "remaining", 1_000_000, raising=False)
     calls = []
-    original = engine._cell_space
+    original = engine.cell_space
 
     def space(
         node: formula.Formula, max_cells: int, store: engine.Memo
-    ) -> engine._CellSpace:
+    ) -> engine.CellSpace:
         calls.append(node)
         return original(node, max_cells, store)
 
-    monkeypatch.setattr(engine, "_cell_space", space)
-    atoms = engine._prepare_cover(
+    monkeypatch.setattr(engine, "cell_space", space)
+    atoms = row_operations._prepare_cover(
         formula.parse(" and ".join(f'"e{index}" in extras' for index in range(16)))
     ).atoms
     assert (
-        engine._row_pattern_columns(
-            atoms, engine._Row({}, formula.TRUE), 100_000, engine.Memo()
+        row_operations._row_pattern_columns(
+            atoms, row_operations.Row({}, formula.TRUE), 100_000, engine.Memo()
         )
         is None
     )
@@ -367,7 +374,9 @@ def test_small_buffer_budget_retains_a_valid_greedy_result(pinned: bool) -> None
     text = '"a" in extras and os_name == "posix"' if pinned else '"a" in extras'
     source = formula.parse(text)
     within = formula.parse('os_name == "posix"')
-    result = MarkerSet._wrap(engine.simplify_within(source, within, 16, 1_000_000))
+    result = MarkerSet._wrap(
+        row_operations.simplify_within(source, within, 16, 1_000_000)
+    )
     assert result.to_marker_string() == '"a" in extras'
     assert result.equivalent_within(MarkerSet._wrap(source), MarkerSet._wrap(within))
 
@@ -376,15 +385,17 @@ def test_greedy_atom_shrink_can_admit_a_varying_refinement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     attempts = []
-    original = engine._split_row_patterns
+    original = row_operations._split_row_patterns
 
-    def split(row: engine._RowTruth, existing: int, max_cells: int) -> set[int] | None:
+    def split(
+        row: row_operations._RowTruth, existing: int, max_cells: int
+    ) -> set[int] | None:
         result = original(row, existing, max_cells)
         attempts.append((len(row.columns), result is None))
         return result
 
-    monkeypatch.setattr(engine, "_split_row_patterns", split)
-    result = engine.simplify_within(
+    monkeypatch.setattr(row_operations, "_split_row_patterns", split)
+    result = row_operations.simplify_within(
         formula.parse(
             '"a" in extras and "g" in dependency_groups and os_name == "posix"'
         ),

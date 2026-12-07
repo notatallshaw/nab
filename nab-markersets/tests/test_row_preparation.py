@@ -9,6 +9,7 @@ import pytest
 from nab_markersets._algebra import environment as marker_env
 from nab_markersets._algebra import formula
 from nab_markersets._algebra import operations as engine
+from nab_markersets._algebra import rows as row_operations
 from nab_markersets.markersets import DecisionStore, MarkerSet
 
 if TYPE_CHECKING:
@@ -18,13 +19,13 @@ if TYPE_CHECKING:
 def _walks(monkeypatch: pytest.MonkeyPatch) -> list[formula.Formula]:
     """Observe real raw traversals without changing their charges."""
     calls: list[formula.Formula] = []
-    original = engine._charge_formula_work
+    original = row_operations._charge_formula_work
 
-    def charge(node: formula.Formula) -> engine._FormulaWork:
+    def charge(node: formula.Formula) -> row_operations._FormulaWork:
         calls.append(node)
         return original(node)
 
-    monkeypatch.setattr(engine, "_charge_formula_work", charge)
+    monkeypatch.setattr(row_operations, "_charge_formula_work", charge)
     return calls
 
 
@@ -50,7 +51,7 @@ def test_cover_predicates_keep_generic_restriction_semantics(
 ) -> None:
     leaf = formula.parse(text)
     assert isinstance(leaf, formula.AtomLeaf)
-    actual = engine._restrict_cover_atom(leaf.atom, environment, engine.Memo())
+    actual = row_operations._restrict_cover_atom(leaf.atom, environment, engine.Memo())
     expected = marker_env.restrict_tree(leaf, environment)
     assert actual.key() == expected.key()
 
@@ -60,7 +61,7 @@ def test_row_predicates_avoid_generic_tree_dispatch(
     monkeypatch: pytest.MonkeyPatch, *, varying: bool
 ) -> None:
     atom = formula.collect_atoms(formula.parse('sys_platform == "linux"'))[0]
-    row = engine._Row({"sys_platform": "linux"}, formula.TRUE)
+    row = row_operations.Row({"sys_platform": "linux"}, formula.TRUE)
     calls: list[formula.Formula] = []
     original = marker_env.restrict_tree
 
@@ -77,15 +78,17 @@ def test_row_predicates_avoid_generic_tree_dispatch(
 
     monkeypatch.setattr(marker_env, "restrict_tree", restrict)
     monkeypatch.setattr(formula.AtomLeaf, "__init__", initialize)
-    monkeypatch.setattr(engine._work_meter, "remaining", 100_000, raising=False)
+    monkeypatch.setattr(engine.work_meter, "remaining", 100_000, raising=False)
     if varying:
-        result = engine._row_pattern_columns((atom,), row, 100_000, engine.Memo())
+        result = row_operations._row_pattern_columns(
+            (atom,), row, 100_000, engine.Memo()
+        )
         assert result is not None
         assert result.columns == (1,)
         assert result.within == 1
     else:
-        result = engine._fixed_row_pattern((atom,), row, 100_000, engine.Memo())
-        assert result == engine._RowPattern(nonempty=True, bits=1)
+        result = row_operations._fixed_row_pattern((atom,), row, 100_000, engine.Memo())
+        assert result == row_operations._RowPattern(nonempty=True, bits=1)
     assert calls == []
     assert constructed == []
 
@@ -137,24 +140,24 @@ def test_public_comparisons_share_the_universe_walk(
 def test_unknown_owned_cost_is_completed_once(monkeypatch: pytest.MonkeyPatch) -> None:
     universe = formula.parse('sys_platform == "linux" or sys_platform == "win32"')
     store = engine.Memo()
-    rows = engine._decompose_rows(universe, store)
+    rows = row_operations._decompose_rows(universe, store)
     assert store.row_work is not None
     assert store.row_work.units is None
     record = store.row_work
     equal = formula.parse('sys_platform == "linux" or sys_platform == "win32"')
     assert equal.key() == universe.key()
     assert equal.key() is not universe.key()
-    assert engine._decompose_rows(equal, store, raw_work=123) is rows
+    assert row_operations._decompose_rows(equal, store, raw_work=123) is rows
     assert store.row_work is record
     calls = _walks(monkeypatch)
-    monkeypatch.setattr(engine._work_meter, "remaining", 10_000, raising=False)
-    units = engine._charge_universe_work(universe, store)
-    assert engine._decompose_rows(universe, store, raw_work=units) is rows
+    monkeypatch.setattr(engine.work_meter, "remaining", 10_000, raising=False)
+    units = row_operations._charge_universe_work(universe, store)
+    assert row_operations._decompose_rows(universe, store, raw_work=units) is rows
     record = store.row_work
-    assert engine._charge_universe_work(universe, store) == units
+    assert row_operations._charge_universe_work(universe, store) == units
     assert store.row_work is record
     assert calls == [universe]
-    assert engine._work_meter.remaining == 10_000 - 2 * units
+    assert engine.work_meter.remaining == 10_000 - 2 * units
 
 
 def test_equivalence_reuses_the_completed_universe_cost(
@@ -162,34 +165,34 @@ def test_equivalence_reuses_the_completed_universe_cost(
 ) -> None:
     universe = formula.parse('sys_platform == "linux" or sys_platform == "win32"')
     store = engine.Memo()
-    monkeypatch.setattr(engine._work_meter, "remaining", 10_000, raising=False)
-    units = engine._charge_universe_work(universe, store)
-    rows = engine._decompose_rows(universe, store, raw_work=units)
+    monkeypatch.setattr(engine.work_meter, "remaining", 10_000, raising=False)
+    units = row_operations._charge_universe_work(universe, store)
+    rows = row_operations._decompose_rows(universe, store, raw_work=units)
     calls = _walks(monkeypatch)
     comparison_units = units + 2 + len(rows)
-    engine._work_meter.remaining = comparison_units
+    engine.work_meter.remaining = comparison_units
 
-    assert engine.equivalent_within_rows(
+    assert row_operations.equivalent_within_rows(
         formula.TRUE, formula.TRUE, universe, 100_000, store
     )
-    assert engine._work_meter.remaining == 0
+    assert engine.work_meter.remaining == 0
     assert calls == [formula.TRUE, formula.TRUE]
 
-    engine._work_meter.remaining = comparison_units - 1
+    engine.work_meter.remaining = comparison_units - 1
     with pytest.raises(engine.IntractableMarkerSet, match="work exceeds"):
-        engine.equivalent_within_rows(
+        row_operations.equivalent_within_rows(
             formula.TRUE, formula.TRUE, universe, 100_000, store
         )
-    assert engine._work_meter.remaining == -1
+    assert engine.work_meter.remaining == -1
     assert calls == [formula.TRUE] * 4
 
     record = store.row_work
-    engine._work_meter.remaining = 2
+    engine.work_meter.remaining = 2
     with pytest.raises(engine.IntractableMarkerSet, match="work exceeds"):
-        engine.equivalent_within_rows(
+        row_operations.equivalent_within_rows(
             formula.TRUE, formula.TRUE, universe, 100_000, store
         )
-    assert engine._work_meter.remaining == -units
+    assert engine.work_meter.remaining == -units
     assert store.row_work is record
     assert calls == [formula.TRUE] * 6
 
@@ -202,16 +205,16 @@ def test_unmetered_equivalence_preserves_completed_and_missing_costs(
     store = engine.Memo()
     expected_units = None
     if preowned:
-        monkeypatch.setattr(engine._work_meter, "remaining", 10_000, raising=False)
-        units = engine._charge_universe_work(universe, store)
+        monkeypatch.setattr(engine.work_meter, "remaining", 10_000, raising=False)
+        units = row_operations._charge_universe_work(universe, store)
         expected_units = units
-        engine._decompose_rows(universe, store, raw_work=units)
-    monkeypatch.setattr(engine._work_meter, "remaining", None, raising=False)
+        row_operations._decompose_rows(universe, store, raw_work=units)
+    monkeypatch.setattr(engine.work_meter, "remaining", None, raising=False)
 
-    assert engine.equivalent_within_rows(
+    assert row_operations.equivalent_within_rows(
         formula.TRUE, formula.TRUE, universe, 100_000, store
     )
-    assert engine._work_meter.remaining is None
+    assert engine.work_meter.remaining is None
     assert store.row_work is not None
     assert store.row_work.units == expected_units
 
@@ -224,22 +227,22 @@ def test_equal_distinct_and_older_keys_are_conservative_misses(
     recent = formula.parse('os_name == "posix"')
     store = engine.Memo()
     calls = _walks(monkeypatch)
-    monkeypatch.setattr(engine._work_meter, "remaining", 100_000, raising=False)
-    units = engine._charge_universe_work(first, store)
-    rows = engine._decompose_rows(first, store, raw_work=units)
+    monkeypatch.setattr(engine.work_meter, "remaining", 100_000, raising=False)
+    units = row_operations._charge_universe_work(first, store)
+    rows = row_operations._decompose_rows(first, store, raw_work=units)
     record = store.row_work
     assert equal.key() == first.key()
     assert equal.key() is not first.key()
-    assert engine._decompose_rows(equal, store, raw_work=units) is rows
+    assert row_operations._decompose_rows(equal, store, raw_work=units) is rows
     assert store.row_work is record
-    assert engine._charge_universe_work(equal, store) == units
+    assert row_operations._charge_universe_work(equal, store) == units
 
-    recent_units = engine._charge_universe_work(recent, store)
-    engine._decompose_rows(recent, store, raw_work=recent_units)
+    recent_units = row_operations._charge_universe_work(recent, store)
+    row_operations._decompose_rows(recent, store, raw_work=recent_units)
     record = store.row_work
-    assert engine._decompose_rows(first, store, raw_work=units) is rows
+    assert row_operations._decompose_rows(first, store, raw_work=units) is rows
     assert store.row_work is record
-    assert engine._charge_universe_work(first, store) == units
+    assert row_operations._charge_universe_work(first, store) == units
     assert calls == [first, equal, recent, first]
 
 
@@ -251,23 +254,23 @@ def test_raw_work_counts_repeated_subtrees(monkeypatch: pytest.MonkeyPatch) -> N
         1
         + sum(
             len(value)
-            for value in engine._atom_key(leaf.atom)
+            for value in row_operations._atom_key(leaf.atom)
             if isinstance(value, str)
         )
     )
     store = engine.Memo()
-    monkeypatch.setattr(engine._work_meter, "remaining", 10_000, raising=False)
-    assert engine._charge_universe_work(universe, store) == expected
-    engine._decompose_rows(universe, store, raw_work=expected)
-    assert engine._charge_universe_work(universe, store) == expected
-    assert engine._work_meter.remaining == 10_000 - 2 * expected
+    monkeypatch.setattr(engine.work_meter, "remaining", 10_000, raising=False)
+    assert row_operations._charge_universe_work(universe, store) == expected
+    row_operations._decompose_rows(universe, store, raw_work=expected)
+    assert row_operations._charge_universe_work(universe, store) == expected
+    assert engine.work_meter.remaining == 10_000 - 2 * expected
 
 
 @pytest.mark.parametrize("units", [(1 << 64) - 1, 1 << 64])
 def test_retained_work_cost_has_a_bounded_integer_payload(units: int) -> None:
     universe = formula.parse('sys_platform == "linux"')
     store = engine.Memo()
-    engine._decompose_rows(universe, store, raw_work=units)
+    row_operations._decompose_rows(universe, store, raw_work=units)
     assert store.row_work is not None
     assert store.row_work.units == (units if units.bit_length() <= 64 else None)
 
@@ -279,12 +282,14 @@ def test_failed_raw_walk_never_builds_a_key_or_record(
     universe = formula.parse('sys_platform == "linux" or sys_platform == "win32"')
     store = engine.Memo()
     if preowned:
-        engine._decompose_rows(formula.parse('os_name == "posix"'), store, raw_work=100)
+        row_operations._decompose_rows(
+            formula.parse('os_name == "posix"'), store, raw_work=100
+        )
     record = store.row_work
     row_count = len(store.rows)
-    monkeypatch.setattr(engine._work_meter, "remaining", 0, raising=False)
+    monkeypatch.setattr(engine.work_meter, "remaining", 0, raising=False)
     with pytest.raises(engine.IntractableMarkerSet, match="work exceeds"):
-        engine._charge_universe_work(universe, store)
+        row_operations._charge_universe_work(universe, store)
     assert universe._key is None
     assert store.row_work is record
     assert len(store.rows) == row_count
@@ -294,15 +299,17 @@ def test_failed_row_preparation_preserves_the_last_owned_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = engine.Memo()
-    engine._decompose_rows(formula.parse('os_name == "posix"'), store, raw_work=100)
+    row_operations._decompose_rows(
+        formula.parse('os_name == "posix"'), store, raw_work=100
+    )
     record = store.row_work
 
     def failed(_node: formula.Formula) -> dict[str, object]:
         raise ValueError("row preparation failed")
 
-    monkeypatch.setattr(engine, "_row_pins", failed)
+    monkeypatch.setattr(row_operations, "_row_pins", failed)
     with pytest.raises(ValueError, match="row preparation failed"):
-        engine._decompose_rows(
+        row_operations._decompose_rows(
             formula.parse('sys_platform == "linux"'), store, raw_work=200
         )
     assert store.row_work is record
@@ -318,23 +325,23 @@ def test_cached_work_keeps_budget_failures_and_outer_meter(
         formula.TRUE if constant_source else formula.parse('sys_platform == "linux"')
     )
     store = engine.Memo()
-    monkeypatch.setattr(engine._work_meter, "remaining", 100_000, raising=False)
-    source_start = engine._work_meter.remaining
-    engine._charge_formula_work(source)
-    source_units = source_start - engine._work_meter.remaining
-    universe_units = engine._charge_universe_work(universe, store)
-    engine._decompose_rows(universe, store, raw_work=universe_units)
+    monkeypatch.setattr(engine.work_meter, "remaining", 100_000, raising=False)
+    source_start = engine.work_meter.remaining
+    row_operations._charge_formula_work(source)
+    source_units = source_start - engine.work_meter.remaining
+    universe_units = row_operations._charge_universe_work(universe, store)
+    row_operations._decompose_rows(universe, store, raw_work=universe_units)
     for actual_store in (store, engine.Memo()):
-        engine._work_meter.remaining = 321
+        engine.work_meter.remaining = 321
         with pytest.raises(engine.IntractableMarkerSet, match="work exceeds"):
-            engine.simplify_within(
+            row_operations.simplify_within(
                 source,
                 universe,
                 100_000,
                 source_units + universe_units - 1,
                 actual_store,
             )
-        assert engine._work_meter.remaining == 321
+        assert engine.work_meter.remaining == 321
 
 
 def test_constant_sources_still_precharge_an_uncached_universe(
@@ -343,29 +350,29 @@ def test_constant_sources_still_precharge_an_uncached_universe(
     universe = formula.parse('sys_platform == "linux"')
     store = engine.Memo()
     calls = _walks(monkeypatch)
-    monkeypatch.setattr(engine._work_meter, "remaining", None, raising=False)
+    monkeypatch.setattr(engine.work_meter, "remaining", None, raising=False)
     assert (
-        engine.simplify_within(formula.TRUE, universe, 100_000, 100_000, store)
+        row_operations.simplify_within(formula.TRUE, universe, 100_000, 100_000, store)
         is formula.TRUE
     )
     assert calls == [formula.TRUE, universe]
     assert store.rows == {}
     assert store.row_work is None
-    assert engine._work_meter.remaining is None
+    assert engine.work_meter.remaining is None
 
 
 def _check_raw_work_budget(
     monkeypatch: pytest.MonkeyPatch, node: formula.Formula, units: int, nodes: int
 ) -> None:
     """Check the exact successful and exhausted budget for one raw formula."""
-    monkeypatch.setattr(engine._work_meter, "remaining", units, raising=False)
-    assert engine._charge_formula_work(node) == (nodes, units)
-    assert engine._work_meter.remaining == 0
+    monkeypatch.setattr(engine.work_meter, "remaining", units, raising=False)
+    assert row_operations._charge_formula_work(node) == (nodes, units)
+    assert engine.work_meter.remaining == 0
 
-    engine._work_meter.remaining = units - 1
+    engine.work_meter.remaining = units - 1
     with pytest.raises(engine.IntractableMarkerSet, match="work exceeds"):
-        engine._charge_formula_work(node)
-    assert engine._work_meter.remaining == -1
+        row_operations._charge_formula_work(node)
+    assert engine.work_meter.remaining == -1
 
 
 @pytest.mark.parametrize(
@@ -412,17 +419,17 @@ def test_raw_work_does_not_build_atom_ordering_keys(
 ) -> None:
     leaf = formula.parse('sys_platform == "linux"')
     node = formula.AndNode((leaf, formula.NotNode(leaf)))
-    original = engine._atom_key
+    original = row_operations._atom_key
     calls: list[formula.Atom] = []
 
-    def recorded(atom: formula.Atom) -> engine.AtomKey:
+    def recorded(atom: formula.Atom) -> row_operations.AtomKey:
         calls.append(atom)
         return original(atom)
 
-    monkeypatch.setattr(engine, "_atom_key", recorded)
-    monkeypatch.setattr(engine._work_meter, "remaining", 78, raising=False)
+    monkeypatch.setattr(row_operations, "_atom_key", recorded)
+    monkeypatch.setattr(engine.work_meter, "remaining", 78, raising=False)
 
-    assert engine._charge_formula_work(node) == (4, 78)
-    assert engine._work_meter.remaining == 0
+    assert row_operations._charge_formula_work(node) == (4, 78)
+    assert engine.work_meter.remaining == 0
 
     assert calls == []

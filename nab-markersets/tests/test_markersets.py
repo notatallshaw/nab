@@ -19,6 +19,7 @@ from packaging.markers import Marker
 
 from nab_markersets._algebra import formula, partitions, rendering
 from nab_markersets._algebra import operations as engine
+from nab_markersets._algebra import rows as row_operations
 from nab_markersets.errors import IntractableMarkerSet, UnserializableMarkerSet
 from nab_markersets.markersets import _MAX_CELLS, _MAX_WORK, DecisionStore, MarkerSet
 
@@ -368,7 +369,7 @@ def test_row_oracle_matches_whole_matrix(
 ) -> None:
     lf = formula.parse(left)
     rf = formula.parse(right)
-    assert engine.equivalent_within_rows(lf, rf, universe, _MAX_CELLS) == (
+    assert row_operations.equivalent_within_rows(lf, rf, universe, _MAX_CELLS) == (
         whole_matrix_equivalent_within(lf, rf, universe)
     )
 
@@ -422,7 +423,7 @@ def test_wide_full_span_collapses_to_platform_pin() -> None:
     assert result.to_marker_string() == (
         'platform_machine == "x86_64" and sys_platform == "linux"'
     )
-    assert engine.equivalent_within_rows(
+    assert row_operations.equivalent_within_rows(
         formula.parse(marker), result._tree, within._tree, _MAX_CELLS
     )
 
@@ -441,7 +442,7 @@ def test_wide_curated_dual_soundness() -> None:
         within = union(*environments)
         result = ms(marker).simplify(within=within)
         text = result.to_marker_string()
-        assert engine.equivalent_within_rows(
+        assert row_operations.equivalent_within_rows(
             formula.parse(marker), formula.parse(text or ""), within._tree, _MAX_CELLS
         )
         raw = Marker(marker)
@@ -463,7 +464,7 @@ def test_partial_span_keeps_python_atom() -> None:
     text = ms(marker).simplify(within=within).to_marker_string()
     assert text is not None
     assert "python_version" in text
-    assert engine.equivalent_within_rows(
+    assert row_operations.equivalent_within_rows(
         formula.parse(marker), formula.parse(text), within._tree, _MAX_CELLS
     )
 
@@ -532,7 +533,7 @@ def test_degeneration_pins_nothing_overruns_and_raises() -> None:
     pyv = " or ".join(f'python_version == "{py}"' for py in corpus.WIDE_PYS)
     universe = formula.parse(f"({sysp}) and ({mach}) and ({pyv})")
     with pytest.raises(IntractableMarkerSet):
-        engine.equivalent_within_rows(
+        row_operations.equivalent_within_rows(
             formula.parse(span), formula.parse(span), universe, _MAX_CELLS
         )
 
@@ -545,7 +546,7 @@ def test_work_budget_overrun_raises() -> None:
     within = _narrow_universe()
     marker = formula.parse(_narrow_linux_span())
     with pytest.raises(IntractableMarkerSet, match="max_work"):
-        engine.simplify_within(marker, within._tree, _MAX_CELLS, 1)
+        row_operations.simplify_within(marker, within._tree, _MAX_CELLS, 1)
     assert ms(_narrow_linux_span()).simplify(within=within).to_marker_string() == (
         'platform_machine == "x86_64" and sys_platform == "linux"'
     )
@@ -554,7 +555,7 @@ def test_work_budget_overrun_raises() -> None:
 def test_work_meter_is_unset_outside_a_simplify() -> None:
     within = _narrow_universe()
     ms(_narrow_linux_span()).simplify(within=within)
-    assert getattr(engine._work_meter, "remaining", None) is None
+    assert getattr(engine.work_meter, "remaining", None) is None
 
 
 def _partition_counter(monkeypatch: pytest.MonkeyPatch) -> Callable[[], int]:
@@ -626,14 +627,14 @@ def _row_universe() -> MarkerSet:
 def _row_preparation_counter(monkeypatch: pytest.MonkeyPatch) -> Callable[[], int]:
     """Count universe disjuncts whose pins are prepared rather than reused."""
     calls = 0
-    original = engine._row_pins
+    original = row_operations._row_pins
 
     def counting(node: formula.Formula) -> dict[str, str]:
         nonlocal calls
         calls += 1
         return original(node)
 
-    monkeypatch.setattr(engine, "_row_pins", counting)
+    monkeypatch.setattr(row_operations, "_row_pins", counting)
     return lambda: calls
 
 
@@ -797,11 +798,11 @@ def test_clause_decisions_reuse_work_across_atom_orders(
     store = engine.Memo()
     decisions = _decision_counter(monkeypatch)
 
-    forward = engine._clause_formula(atoms)
+    forward = row_operations._clause_formula(atoms)
     assert engine.is_empty(forward, _MAX_CELLS, store) is False
     first = decisions()
 
-    backward = engine._clause_formula(reversed(atoms))
+    backward = row_operations._clause_formula(reversed(atoms))
     assert engine.is_empty(backward, _MAX_CELLS, store) is False
     assert first == 1
     assert decisions() == first
@@ -896,9 +897,9 @@ def test_a_shared_store_serves_a_repeated_simplify(
     store = engine.Memo()
 
     partitions = _partition_counter(monkeypatch)
-    engine.simplify_within(tree, universe._tree, _MAX_CELLS, _MAX_WORK, store)
+    row_operations.simplify_within(tree, universe._tree, _MAX_CELLS, _MAX_WORK, store)
     first = partitions()
-    engine.simplify_within(tree, universe._tree, _MAX_CELLS, _MAX_WORK, store)
+    row_operations.simplify_within(tree, universe._tree, _MAX_CELLS, _MAX_WORK, store)
 
     assert first > 0
     assert partitions() == first
@@ -997,6 +998,6 @@ def test_a_warm_store_does_not_buy_work_budget() -> None:
     marker = formula.parse(_narrow_linux_span())
     store = engine.Memo()
 
-    engine.simplify_within(marker, within._tree, _MAX_CELLS, _MAX_WORK, store)
+    row_operations.simplify_within(marker, within._tree, _MAX_CELLS, _MAX_WORK, store)
     with pytest.raises(IntractableMarkerSet, match="max_work"):
-        engine.simplify_within(marker, within._tree, _MAX_CELLS, 1, store)
+        row_operations.simplify_within(marker, within._tree, _MAX_CELLS, 1, store)

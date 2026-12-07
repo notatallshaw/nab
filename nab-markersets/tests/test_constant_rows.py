@@ -8,12 +8,13 @@ import pytest
 
 from nab_markersets._algebra import formula
 from nab_markersets._algebra import operations as engine
+from nab_markersets._algebra import rows as row_operations
 
 
 @pytest.fixture(autouse=True)
 def _meter(monkeypatch: pytest.MonkeyPatch) -> None:
     """Give each row comparison an independent work meter."""
-    monkeypatch.setattr(engine._work_meter, "remaining", None, raising=False)
+    monkeypatch.setattr(engine.work_meter, "remaining", None, raising=False)
 
 
 def test_restricted_constants_use_one_empty_decision(
@@ -32,7 +33,9 @@ def test_restricted_constants_use_one_empty_decision(
         return original(node, max_cells, store)
 
     monkeypatch.setattr(engine, "is_empty", empty)
-    assert engine.equivalent_within_rows(left, right, universe, 1000, engine.Memo())
+    assert row_operations.equivalent_within_rows(
+        left, right, universe, 1000, engine.Memo()
+    )
     assert calls == [formula.FALSE]
 
 
@@ -46,9 +49,9 @@ def test_constant_rows_keep_their_truth_table(
     left = formula.TRUE if left_value else formula.FALSE
     right = formula.TRUE if right_value else formula.FALSE
     bound = formula.TRUE if bound_value else formula.FALSE
-    row = engine._Row({}, bound)
+    row = row_operations.Row({}, bound)
 
-    actual = engine._rows_equivalent(left, [row], [right], 1000, engine.Memo())
+    actual = row_operations._rows_equivalent(left, [row], [right], 1000, engine.Memo())
     assert actual is (not bound_value or left_value == right_value)
 
 
@@ -65,43 +68,45 @@ def test_identical_constants_preserve_work_and_refusal(
     store = engine.Memo()
     if warm:
         assert engine.is_empty(formula.FALSE, 1000, store)
-    monkeypatch.setattr(engine._work_meter, "remaining", remaining)
+    monkeypatch.setattr(engine.work_meter, "remaining", remaining)
     node = formula.TRUE if value else formula.FALSE
-    row = engine._Row({}, formula.TRUE)
+    row = row_operations.Row({}, formula.TRUE)
 
     if remaining is not None and remaining < 0:
         with pytest.raises(engine.IntractableMarkerSet):
-            engine._rows_equivalent(node, [row], [node], 1000, store)
+            row_operations._rows_equivalent(node, [row], [node], 1000, store)
     else:
-        assert engine._rows_equivalent(node, [row], [node], 1000, store)
-    assert engine._work_meter.remaining == remaining
+        assert row_operations._rows_equivalent(node, [row], [node], 1000, store)
+    assert engine.work_meter.remaining == remaining
 
 
 def test_identical_constants_retain_the_zero_work_decision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = engine.Memo()
-    row = engine._Row({}, formula.TRUE)
-    assert engine._rows_equivalent(formula.TRUE, [row], [formula.TRUE], 1000, store)
+    row = row_operations.Row({}, formula.TRUE)
+    assert row_operations._rows_equivalent(
+        formula.TRUE, [row], [formula.TRUE], 1000, store
+    )
 
-    monkeypatch.setattr(engine._work_meter, "remaining", -1)
+    monkeypatch.setattr(engine.work_meter, "remaining", -1)
     with pytest.raises(engine.IntractableMarkerSet):
         engine.is_empty(formula.FALSE, 1000, store)
 
 
 def test_nonconstant_identity_keeps_partition_guards() -> None:
     source = formula.parse('python_full_version < "3.12"')
-    row = engine._Row({}, formula.TRUE)
+    row = row_operations.Row({}, formula.TRUE)
     with pytest.raises(engine.IntractableMarkerSet):
-        engine._rows_equivalent(source, [row], [source], 1, engine.Memo())
+        row_operations._rows_equivalent(source, [row], [source], 1, engine.Memo())
 
 
 def test_identical_constants_do_not_skip_later_rows() -> None:
     source = formula.parse('sys_platform == "linux"')
     rows = [
-        engine._Row({"sys_platform": "win32"}, formula.TRUE),
-        engine._Row({"sys_platform": "linux"}, formula.TRUE),
+        row_operations.Row({"sys_platform": "win32"}, formula.TRUE),
+        row_operations.Row({"sys_platform": "linux"}, formula.TRUE),
     ]
-    assert not engine._rows_equivalent(
+    assert not row_operations._rows_equivalent(
         source, rows, [formula.FALSE, formula.FALSE], 1000, engine.Memo()
     )

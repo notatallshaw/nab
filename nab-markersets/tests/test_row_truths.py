@@ -11,6 +11,7 @@ from packaging.markers import UndefinedComparison
 from nab_markersets._algebra import environment as marker_env
 from nab_markersets._algebra import formula, partitions
 from nab_markersets._algebra import operations as engine
+from nab_markersets._algebra import rows as row_operations
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
     RowComparison = Callable[
         [
             formula.Formula,
-            Sequence[engine._Row],
+            Sequence[row_operations.Row],
             Sequence[formula.Formula],
             int,
             engine.Memo,
@@ -31,7 +32,7 @@ def _row_walks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> list[tuple[formula.Formula, engine.Memo]]:
     """Observe row-tree restrictions and their supplied stores."""
-    original = engine._restrict_row_tree
+    original = row_operations._restrict_row_tree
     calls: list[tuple[formula.Formula, engine.Memo]] = []
 
     def restrict(
@@ -40,7 +41,7 @@ def _row_walks(
         calls.append((node, memo))
         return original(node, pins, memo)
 
-    monkeypatch.setattr(engine, "_restrict_row_tree", restrict)
+    monkeypatch.setattr(row_operations, "_restrict_row_tree", restrict)
     return calls
 
 
@@ -76,7 +77,7 @@ def test_restriction_reuses_true_and_false_scalar_truths(
     calls = _holds_calls(monkeypatch)
     for _ in range(2):
         assert (
-            engine._restrict_cover_atom(atom, {"sys_platform": point}, store)
+            row_operations._restrict_cover_atom(atom, {"sys_platform": point}, store)
             is expected
         )
     assert calls == [(atom, point)]
@@ -86,9 +87,18 @@ def test_keys_distinguish_predicate_and_pin() -> None:
     linux = _atom('sys_platform == "linux"')
     other = _atom('sys_platform != "linux"')
     store = engine.Memo()
-    assert engine._restrict_row_value(linux, {"sys_platform": "linux"}, store) is True
-    assert engine._restrict_row_value(linux, {"sys_platform": "win32"}, store) is False
-    assert engine._restrict_row_value(other, {"sys_platform": "linux"}, store) is False
+    assert (
+        row_operations._restrict_row_value(linux, {"sys_platform": "linux"}, store)
+        is True
+    )
+    assert (
+        row_operations._restrict_row_value(linux, {"sys_platform": "win32"}, store)
+        is False
+    )
+    assert (
+        row_operations._restrict_row_value(other, {"sys_platform": "linux"}, store)
+        is False
+    )
 
 
 def test_existing_partition_truth_survives_closed_admission(
@@ -98,21 +108,24 @@ def test_existing_partition_truth_survives_closed_admission(
     store = engine.Memo()
     assert partitions._truth(atom, "win32", store) is False
     calls = _holds_calls(monkeypatch)
-    monkeypatch.setattr(engine, "_ROW_TRUTH_INSERTION_MAX_ENTRIES", 0)
-    monkeypatch.setattr(engine, "_ROW_TRUTH_INSERTION_MAX_COMBINED_CHARS", 0)
-    assert engine._restrict_row_value(atom, {"sys_platform": "win32"}, store) is False
+    monkeypatch.setattr(row_operations, "_ROW_TRUTH_INSERTION_MAX_ENTRIES", 0)
+    monkeypatch.setattr(row_operations, "_ROW_TRUTH_INSERTION_MAX_COMBINED_CHARS", 0)
+    assert (
+        row_operations._restrict_row_value(atom, {"sys_platform": "win32"}, store)
+        is False
+    )
     assert calls == []
 
 
 def test_misses_stop_at_entry_limit_and_existing_hits_remain(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(engine, "_ROW_TRUTH_INSERTION_MAX_ENTRIES", 1)
+    monkeypatch.setattr(row_operations, "_ROW_TRUTH_INSERTION_MAX_ENTRIES", 1)
     atom = _atom('sys_platform == "linux"')
     store = engine.Memo()
     calls = _holds_calls(monkeypatch)
     for point in ("linux", "win32", "win32", "linux"):
-        engine._restrict_row_value(atom, {"sys_platform": point}, store)
+        row_operations._restrict_row_value(atom, {"sys_platform": point}, store)
     assert calls == [(atom, "linux"), (atom, "win32"), (atom, "win32")]
     assert len(store.truths) == 1
 
@@ -121,19 +134,22 @@ def test_misses_stop_at_entry_limit_and_existing_hits_remain(
 def test_operand_character_limit_counts_literal_and_pin(
     monkeypatch: pytest.MonkeyPatch, point: str, evaluations: int
 ) -> None:
-    monkeypatch.setattr(engine, "_ROW_TRUTH_INSERTION_MAX_COMBINED_CHARS", 6)
+    monkeypatch.setattr(row_operations, "_ROW_TRUTH_INSERTION_MAX_COMBINED_CHARS", 6)
     atom = _atom('sys_platform == "linux"')
     store = engine.Memo()
     calls = _holds_calls(monkeypatch)
     for _ in range(2):
-        assert engine._restrict_row_value(atom, {"sys_platform": point}, store) is False
+        assert (
+            row_operations._restrict_row_value(atom, {"sys_platform": point}, store)
+            is False
+        )
     assert len(calls) == evaluations
 
 
 def test_unresolved_leaves_keep_their_identity() -> None:
     leaf = formula.parse('sys_platform == "linux"')
     store = engine.Memo()
-    assert engine._restrict_row_tree(leaf, {}, store) is leaf
+    assert row_operations._restrict_row_tree(leaf, {}, store) is leaf
     assert store.truths == {}
 
 
@@ -153,9 +169,12 @@ def test_row_restriction_matches_generic_domains(text: str, environment: dict) -
     assert isinstance(leaf, formula.AtomLeaf)
     store = engine.Memo()
     expected = marker_env.restrict_tree(leaf, environment)
-    assert engine._restrict_row_tree(leaf, environment, store).key() == expected.key()
     assert (
-        engine._restrict_cover_atom(leaf.atom, environment, store).key()
+        row_operations._restrict_row_tree(leaf, environment, store).key()
+        == expected.key()
+    )
+    assert (
+        row_operations._restrict_cover_atom(leaf.atom, environment, store).key()
         == expected.key()
     )
 
@@ -172,9 +191,13 @@ def test_non_string_values_are_read_again() -> None:
     pin = Pin()
     atom = _atom('sys_platform == "linux"')
     store = engine.Memo()
-    assert engine._restrict_row_value(atom, {"sys_platform": pin}, store) is True
+    assert (
+        row_operations._restrict_row_value(atom, {"sys_platform": pin}, store) is True
+    )
     pin.value = "win32"
-    assert engine._restrict_row_value(atom, {"sys_platform": pin}, store) is False
+    assert (
+        row_operations._restrict_row_value(atom, {"sys_platform": pin}, store) is False
+    )
     assert store.truths == {}
 
 
@@ -186,7 +209,7 @@ def test_failed_comparison_is_not_remembered(monkeypatch: pytest.MonkeyPatch) ->
     calls = _holds_calls(monkeypatch)
     for _ in range(2):
         with pytest.raises(UndefinedComparison):
-            engine._restrict_row_value(atom, {"sys_platform": "linux"}, store)
+            row_operations._restrict_row_value(atom, {"sys_platform": "linux"}, store)
     assert len(calls) == 2
     assert store.truths == {}
 
@@ -204,7 +227,9 @@ def test_version_restriction_still_reads_current_digit_limit() -> None:
         assert partitions._truth(atom, point, store) is False
         sys.set_int_max_str_digits(640)
         with pytest.raises(ValueError, match="limit"):
-            engine._restrict_row_value(atom, {"python_full_version": point}, store)
+            row_operations._restrict_row_value(
+                atom, {"python_full_version": point}, store
+            )
     finally:
         sys.set_int_max_str_digits(original)
 
@@ -214,16 +239,20 @@ def test_row_helpers_share_truths_without_changing_work(
     monkeypatch: pytest.MonkeyPatch, *, varying: bool
 ) -> None:
     atom = _atom('sys_platform == "linux"')
-    row = engine._Row({"sys_platform": "linux"}, formula.TRUE)
-    operation = engine._row_pattern_columns if varying else engine._fixed_row_pattern
+    row = row_operations.Row({"sys_platform": "linux"}, formula.TRUE)
+    operation = (
+        row_operations._row_pattern_columns
+        if varying
+        else row_operations._fixed_row_pattern
+    )
     store = engine.Memo()
     calls = _holds_calls(monkeypatch)
     remaining = []
     results = []
     for _ in range(2):
-        monkeypatch.setattr(engine._work_meter, "remaining", 100_000, raising=False)
+        monkeypatch.setattr(engine.work_meter, "remaining", 100_000, raising=False)
         results.append(operation((atom,), row, 1000, store))
-        remaining.append(engine._work_meter.remaining)
+        remaining.append(engine.work_meter.remaining)
     assert results[0] == results[1]
     assert remaining[0] == remaining[1]
     assert calls == [(atom, "linux")]
@@ -246,7 +275,7 @@ def test_row_tree_preserves_negation_and_compounds() -> None:
         {"sys_platform": "win32", "os_name": "nt"},
     ):
         assert (
-            engine._restrict_row_tree(node, pins, engine.Memo()).key()
+            row_operations._restrict_row_tree(node, pins, engine.Memo()).key()
             == marker_env.restrict_tree(node, pins).key()
         )
 
@@ -259,7 +288,8 @@ def test_cache_lifetime_belongs_to_the_supplied_store(
     for _ in range(2):
         store = engine.Memo()
         assert (
-            engine._restrict_row_value(atom, {"sys_platform": "linux"}, store) is True
+            row_operations._restrict_row_value(atom, {"sys_platform": "linux"}, store)
+            is True
         )
     assert calls == [(atom, "linux"), (atom, "linux")]
 
@@ -279,24 +309,33 @@ def test_string_subclasses_keep_their_conversion_semantics() -> None:
     pin = Pin("linux")
     atom = _atom('sys_platform == "linux"')
     store = engine.Memo()
-    assert engine._restrict_row_value(atom, {"sys_platform": pin}, store) is True
+    assert (
+        row_operations._restrict_row_value(atom, {"sys_platform": pin}, store) is True
+    )
     pin.value = "win32"
-    assert engine._restrict_row_value(atom, {"sys_platform": pin}, store) is False
+    assert (
+        row_operations._restrict_row_value(atom, {"sys_platform": pin}, store) is False
+    )
     assert store.truths == {}
 
 
 @pytest.mark.parametrize(
-    "operation", [engine._rows_equivalent, engine._rows_within, engine._rows_cover]
+    "operation",
+    [
+        row_operations._rows_equivalent,
+        row_operations._rows_within,
+        row_operations._rows_cover,
+    ],
 )
 def test_row_comparisons_use_the_shared_string_truths(
     monkeypatch: pytest.MonkeyPatch, operation: RowComparison
 ) -> None:
     store = engine.Memo()
     source = formula.parse('sys_platform == "linux"')
-    row = engine._Row({"sys_platform": "linux"}, formula.TRUE)
+    row = row_operations.Row({"sys_platform": "linux"}, formula.TRUE)
     calls = _row_walks(monkeypatch)
 
-    monkeypatch.setattr(engine._work_meter, "remaining", 100_000, raising=False)
+    monkeypatch.setattr(engine.work_meter, "remaining", 100_000, raising=False)
     assert operation(source, [row], [formula.TRUE], 1000, store)
     assert calls == [(source, store)]
 
@@ -308,11 +347,11 @@ def test_equivalence_prepares_both_sides_with_the_same_store(
     left = formula.parse('sys_platform == "linux"')
     right = formula.parse('sys_platform != "win32"')
     universe = formula.parse('sys_platform == "linux"')
-    engine._decompose_rows(universe, store)
+    row_operations._decompose_rows(universe, store)
     calls = _row_walks(monkeypatch)
 
-    monkeypatch.setattr(engine._work_meter, "remaining", 100_000, raising=False)
-    assert engine.equivalent_within_rows(left, right, universe, 1000, store)
+    monkeypatch.setattr(engine.work_meter, "remaining", 100_000, raising=False)
+    assert row_operations.equivalent_within_rows(left, right, universe, 1000, store)
     assert calls == [(right, store), (left, store)]
 
 
@@ -323,8 +362,8 @@ def test_universe_decomposition_shares_the_store(
     universe = formula.parse('sys_platform == "linux"')
     calls = _row_walks(monkeypatch)
 
-    monkeypatch.setattr(engine._work_meter, "remaining", 100_000, raising=False)
-    assert engine._decompose_rows(universe, store)
+    monkeypatch.setattr(engine.work_meter, "remaining", 100_000, raising=False)
+    assert row_operations._decompose_rows(universe, store)
     assert [memo for _node, memo in calls] == [store]
 
 
@@ -334,11 +373,11 @@ def test_greedy_source_restriction_uses_the_row_store(
     store = engine.Memo()
     source = formula.parse('sys_platform == "linux"')
     assert isinstance(source, formula.AtomLeaf)
-    row = engine._Row({"sys_platform": "linux"}, formula.TRUE)
+    row = row_operations.Row({"sys_platform": "linux"}, formula.TRUE)
     calls = _row_walks(monkeypatch)
 
-    monkeypatch.setattr(engine._work_meter, "remaining", 100_000, raising=False)
-    assert engine._simplify_greedy(source, [row], 1000, store) is formula.TRUE
+    monkeypatch.setattr(engine.work_meter, "remaining", 100_000, raising=False)
+    assert row_operations._simplify_greedy(source, [row], 1000, store) is formula.TRUE
     assert any(
         isinstance(node, formula.AtomLeaf)
         and node.atom is source.atom
@@ -350,4 +389,4 @@ def test_greedy_source_restriction_uses_the_row_store(
 @pytest.mark.parametrize("value", [False, True])
 def test_row_restriction_preserves_constants(*, value: bool) -> None:
     node = formula.TRUE if value else formula.FALSE
-    assert engine._restrict_row_tree(node, {}, engine.Memo()) is node
+    assert row_operations._restrict_row_tree(node, {}, engine.Memo()) is node

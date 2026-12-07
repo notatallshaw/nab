@@ -14,6 +14,7 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "functools",
+    "nab_markersets._algebra.rows",
     "nab_markersets.errors",
     "packaging.markers",
 )
@@ -23,7 +24,7 @@ from typing import TYPE_CHECKING, ParamSpec, TypeVar, overload
 
 from packaging.markers import Marker
 
-from ._algebra import environment, formula, operations, rendering
+from ._algebra import environment, formula, operations, rendering, rows
 from ._algebra.formula import variable_names
 from ._compat import override
 from .errors import IntractableMarkerSet, UnserializableMarkerSet
@@ -194,7 +195,7 @@ def factor_membership_marker(marker: str | Marker) -> str:
     """
     text = str(marker)
     try:
-        return operations.factor_membership_marker(text, _MAX_WORK)
+        return rows.factor_membership_marker(text, _MAX_WORK)
     except (
         IntractableMarkerSet,
         UnserializableMarkerSet,
@@ -482,7 +483,7 @@ class MarkerSet:
 
         :raises IntractableMarkerSet: see :meth:`is_empty`.
         """
-        return operations.equivalent_within_rows(
+        return rows.equivalent_within_rows(
             self._tree, other._tree, within._tree, _MAX_CELLS, store, max_work=_MAX_WORK
         )
 
@@ -606,13 +607,11 @@ class MarkerSet:
             cell budget, if simplification exceeds the internal work budget,
             or if the marker nests past the stack.
         """
-        if operations.universe_is_empty(within._tree, _MAX_CELLS, store):
+        if rows.universe_is_empty(within._tree, _MAX_CELLS, store):
             msg = "within must not be the empty set"
             raise ValueError(msg)
         return self._wrap(
-            operations.simplify_within(
-                self._tree, within._tree, _MAX_CELLS, _MAX_WORK, store
-            )
+            rows.simplify_within(self._tree, within._tree, _MAX_CELLS, _MAX_WORK, store)
         )
 
     # ---- serialisation

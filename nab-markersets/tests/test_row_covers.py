@@ -9,6 +9,7 @@ import pytest
 
 from nab_markersets._algebra import formula, partitions, rendering
 from nab_markersets._algebra import operations as engine
+from nab_markersets._algebra import rows as row_operations
 from nab_markersets.errors import IntractableMarkerSet
 from nab_markersets.markersets import DecisionStore, MarkerSet
 
@@ -83,12 +84,12 @@ def test_all_three_variable_functions_preserve_selection(selection: int) -> None
         assert rebuilt.evaluate(environment) == bool(selection & (1 << index))
     assert rebuilt.simplify(within=within).to_marker_string() == text
 
-    clauses = engine._to_clauses(rebuilt._tree, 100_000)
+    clauses = row_operations._to_clauses(rebuilt._tree, 100_000)
     for removed in range(len(clauses)):
         others = MarkerSet.empty()
         for index, clause in enumerate(clauses):
             if index != removed:
-                others |= MarkerSet._wrap(engine._clause_formula(clause))
+                others |= MarkerSet._wrap(row_operations._clause_formula(clause))
         assert any(
             bool(selection & (1 << index)) and not others.evaluate(environment)
             for index, environment in enumerate(_ENVIRONMENTS)
@@ -271,33 +272,33 @@ def test_exhausted_partition_work_does_not_start_the_greedy_fallback(
 ) -> None:
     source = MarkerSet.from_marker('python_version == "3.9"')
     within = MarkerSet.from_marker('python_version == "3.10"')
-    original = engine._simplify_greedy
-    original_space = engine._cell_space
+    original = row_operations._simplify_greedy
+    original_space = engine.cell_space
     fallbacks = []
 
     def exhaust_space(
         node: formula.Formula, max_cells: int, shared: engine.Memo
-    ) -> engine._CellSpace:
+    ) -> engine.CellSpace:
         engine.charge_work(1_000_001)
         return original_space(node, max_cells, shared)
 
     def record_fallback(
         node: formula.Formula,
-        rows: Sequence[engine._Row],
+        rows: Sequence[row_operations.Row],
         max_cells: int,
         shared: engine.Memo,
     ) -> formula.Formula:
         fallbacks.append(node)
         return original(node, rows, max_cells, shared)
 
-    monkeypatch.setattr(engine, "_cell_space", exhaust_space)
-    monkeypatch.setattr(engine, "_simplify_greedy", record_fallback)
-    monkeypatch.setattr(engine._work_meter, "remaining", 777, raising=False)
+    monkeypatch.setattr(engine, "cell_space", exhaust_space)
+    monkeypatch.setattr(row_operations, "_simplify_greedy", record_fallback)
+    monkeypatch.setattr(engine.work_meter, "remaining", 777, raising=False)
     with pytest.raises(IntractableMarkerSet, match="work exceeds"):
-        engine.simplify_within(source._tree, within._tree, 100_000, 1_000_000)
+        row_operations.simplify_within(source._tree, within._tree, 100_000, 1_000_000)
 
     assert not fallbacks
-    assert engine._work_meter.remaining == 777
+    assert engine.work_meter.remaining == 777
 
 
 def test_python_micro_version_variation_keeps_its_comparison() -> None:
@@ -353,7 +354,7 @@ def test_aggregate_pattern_cap_falls_back_with_remaining_work(
         {"sys_platform": "linux", "os_name": "posix"},
     )
     within = _point_universe(environments)
-    original = engine._simplify_greedy
+    original = row_operations._simplify_greedy
     original_charge = engine.charge_work
     store = DecisionStore()
     remaining = []
@@ -365,7 +366,7 @@ def test_aggregate_pattern_cap_falls_back_with_remaining_work(
 
     def record_fallback(
         node: formula.Formula,
-        rows: Sequence[engine._Row],
+        rows: Sequence[row_operations.Row],
         max_cells: int,
         shared: engine.Memo,
     ) -> formula.Formula:
@@ -377,19 +378,21 @@ def test_aggregate_pattern_cap_falls_back_with_remaining_work(
         assert all(row.bound is formula.TRUE for row in rows)
         assert max_cells == 4
         assert shared is store
-        assert engine._work_meter.remaining == 1_000_000 - sum(charges)
-        remaining.append(engine._work_meter.remaining)
+        assert engine.work_meter.remaining == 1_000_000 - sum(charges)
+        remaining.append(engine.work_meter.remaining)
         return original(node, rows, max_cells, shared)
 
-    monkeypatch.setattr(engine, "_simplify_greedy", record_fallback)
+    monkeypatch.setattr(row_operations, "_simplify_greedy", record_fallback)
     monkeypatch.setattr(engine, "charge_work", record_charge)
-    monkeypatch.setattr(engine._work_meter, "remaining", 777, raising=False)
-    result = engine.simplify_within(source._tree, within._tree, 4, 1_000_000, store)
+    monkeypatch.setattr(engine.work_meter, "remaining", 777, raising=False)
+    result = row_operations.simplify_within(
+        source._tree, within._tree, 4, 1_000_000, store
+    )
 
     assert rendering.serialize(result) == 'os_name == "posix"'
     assert len(remaining) == 1
     assert 0 < remaining[0] < 1_000_000
-    assert engine._work_meter.remaining == 777
+    assert engine.work_meter.remaining == 777
 
 
 def test_work_limit_precedes_normalization_and_large_child_stack(
@@ -425,11 +428,11 @@ def test_work_limit_precedes_normalization_and_large_child_stack(
 
     monkeypatch.setattr(rendering, "to_nnf", record_normalization)
     monkeypatch.setattr(engine, "charge_work", record_charge)
-    monkeypatch.setattr(engine._work_meter, "remaining", 777, raising=False)
+    monkeypatch.setattr(engine.work_meter, "remaining", 777, raising=False)
     with pytest.raises(IntractableMarkerSet, match="work exceeds"):
-        engine.simplify_within(source._tree, within._tree, 100_000, 50)
+        row_operations.simplify_within(source._tree, within._tree, 100_000, 50)
 
     assert not normalized
     assert charges == [1, 26, 1, 1000]
     assert not iterated
-    assert engine._work_meter.remaining == 777
+    assert engine.work_meter.remaining == 777

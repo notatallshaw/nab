@@ -27,11 +27,11 @@ from nab_markersets.markersets import DecisionStore, MarkerSet
 )
 def test_truth_masks_match_each_semantic_cell(text: str) -> None:
     node = formula.parse(text)
-    space = engine._cell_space(node, 100_000, engine.Memo())
+    space = engine.cell_space(node, 100_000, engine.Memo())
     combinations = list(product(*space.partitions))
-    masks, full = engine._cell_truth_masks(space, len(combinations))
-    actual = engine._eval_mask(node, masks, full)
-    complement = engine._eval_mask(formula.make_not(node), masks, full)
+    masks, full = engine.cell_truth_masks(space, len(combinations))
+    actual = engine.eval_mask(node, masks, full)
+    complement = engine.eval_mask(formula.make_not(node), masks, full)
     expected = 0
     count = 0
     for index, combo in enumerate(combinations):
@@ -80,7 +80,7 @@ def test_large_early_witness_skips_truth_masks(
     marker = MarkerSet.from_marker(text)
 
     def unexpected_masks(
-        _space: engine._CellSpace, _size: int
+        _space: engine.CellSpace, _size: int
     ) -> tuple[dict[formula.Atom, int], int]:
         pytest.fail("an early witness should avoid truth-mask construction")
 
@@ -123,7 +123,7 @@ def test_early_search_stops_at_its_cell_limit(
     sizes = []
 
     def record_masks(
-        space: engine._CellSpace, size: int
+        space: engine.CellSpace, size: int
     ) -> tuple[dict[formula.Atom, int], int]:
         sizes.append(size)
         return real(space, size)
@@ -164,7 +164,7 @@ def _compilations(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     real = engine._compile_cell_truth_masks
 
     def compile_masks(
-        space: engine._CellSpace, size: int
+        space: engine.CellSpace, size: int
     ) -> tuple[dict[formula.Atom, int], int]:
         sizes.append(size)
         return real(space, size)
@@ -259,8 +259,8 @@ def test_mask_budget_prices_full_and_predicate_integers(
     monkeypatch.setattr(engine, "_MASK_CACHE_MAX_UNITS", 2_000)
     store = engine.Memo()
     node = formula.parse(" and ".join(f'"e{index}" in extras' for index in range(12)))
-    space = engine._cell_space(node, 100_000, store)
-    masks, full = engine._cell_truth_masks(space, 4096, store=store)
+    space = engine.cell_space(node, 100_000, store)
+    masks, full = engine.cell_truth_masks(space, 4096, store=store)
     assert len(masks) == 12
     assert full.bit_length() == 4096
     assert store.masks is not None
@@ -274,9 +274,9 @@ def test_mask_budget_prices_large_namespace_integers(
     sizes = _compilations(monkeypatch)
     store = engine.Memo()
     node = _shared_layout_nodes()[0]
-    space = engine._cell_space(node, 1 << 4096, store)
+    space = engine.cell_space(node, 1 << 4096, store)
     for _ in range(2):
-        engine._cell_truth_masks(space, 64, store=store)
+        engine.cell_truth_masks(space, 64, store=store)
     assert sizes == [64, 64]
     assert store.masks is None
     assert store.mask_remaining == 64
@@ -317,7 +317,7 @@ def test_repeated_leaves_charge_the_current_decision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sizes = _compilations(monkeypatch)
-    monkeypatch.setattr(engine._work_meter, "remaining", 10_000, raising=False)
+    monkeypatch.setattr(engine.work_meter, "remaining", 10_000, raising=False)
     original = _shared_layout_nodes()[0]
     repeated = formula.parse(
         '"a" in extras and "b" in extras and "c" in extras and "d" in extras and "e" in extras and "f" in extras and "a" in extras'
@@ -327,7 +327,7 @@ def test_repeated_leaves_charge_the_current_decision(
     assert not engine.is_empty(repeated, 100_000, store)
     assert not engine.is_empty(repeated, 100_000, store)
     assert sizes == [64]
-    assert engine._work_meter.remaining == 10_000 - 384 - 448 - 448
+    assert engine.work_meter.remaining == 10_000 - 384 - 448 - 448
 
 
 @pytest.mark.parametrize(
@@ -362,9 +362,9 @@ def test_cached_columns_match_actual_partition_order(
     store = engine.Memo()
     for text in (first, second, first):
         node = formula.parse(f'({text}) and "e" in extras and "f" in extras')
-        space = engine._cell_space(node, 100_000, store)
+        space = engine.cell_space(node, 100_000, store)
         combinations = list(product(*space.partitions))
-        masks, full = engine._cell_truth_masks(space, len(combinations), store=store)
+        masks, full = engine.cell_truth_masks(space, len(combinations), store=store)
         assert full == (1 << len(combinations)) - 1
         for index, combination in enumerate(combinations):
             for atoms, cell in zip(space.atomlists, combination, strict=True):
@@ -389,12 +389,12 @@ def test_cached_masks_preserve_cell_work_charges(
     monkeypatch: pytest.MonkeyPatch, budget: int
 ) -> None:
     monkeypatch.setattr(engine, "_MASK_CACHE_MAX_UNITS", budget)
-    monkeypatch.setattr(engine._work_meter, "remaining", 10_000, raising=False)
+    monkeypatch.setattr(engine.work_meter, "remaining", 10_000, raising=False)
     store = engine.Memo()
     nodes = _shared_layout_nodes()
     for node in (*nodes, nodes[0]):
         assert not engine.is_empty(node, 100_000, store)
-    assert engine._work_meter.remaining == 10_000 - 4 * 384
+    assert engine.work_meter.remaining == 10_000 - 4 * 384
 
 
 @pytest.mark.parametrize("names", [("a", "b", "c"), ("a", "b", "c", "d", "e")])
