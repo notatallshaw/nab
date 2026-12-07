@@ -10,7 +10,7 @@ from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import RangeFactory, RangeProtocol
 
-from .solver_fixtures import DictProvider, FlaggedRange
+from ..solver_fixtures import DictProvider, FlaggedRange
 
 
 def _recording_factory(

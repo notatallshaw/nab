@@ -26,8 +26,8 @@ from nab_resolver.types import (
     Term,
 )
 
-from .preferred_provider import GraphProvider
-from .solver_fixtures import FlaggedRange
+from ..preferred_provider import GraphProvider
+from ..solver_fixtures import FlaggedRange
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

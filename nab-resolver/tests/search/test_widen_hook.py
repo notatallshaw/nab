@@ -28,7 +28,7 @@ from nab_resolver.types import (
     Term,
 )
 
-from .solver_fixtures import DictProvider
+from ..solver_fixtures import DictProvider
 
 
 class _RecordingWidenProvider(DictProvider):

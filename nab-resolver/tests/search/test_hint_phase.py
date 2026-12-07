@@ -10,7 +10,7 @@ from nab_resolver.resolver import BaseProvider, Resolver
 from nab_resolver.root import ROOT
 from nab_resolver.types import RangeProtocol
 
-from .solver_fixtures import DictProvider
+from ..solver_fixtures import DictProvider
 
 
 class HintProvider(BaseProvider[int, int]):

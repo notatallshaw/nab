@@ -16,7 +16,7 @@ from nab_resolver.priority import (
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver
 
-from .property.providers import FuzzProvider, PromotingFuzzProvider
+from ..property.providers import FuzzProvider, PromotingFuzzProvider
 
 
 def test_dependency_conflict_credits_the_parent() -> None:

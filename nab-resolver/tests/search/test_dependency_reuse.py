@@ -10,7 +10,7 @@ from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import IncompatibilityCause, RangeProtocol, SelfDependency
 
-from .solver_fixtures import DecisionLogObserver, DictProvider, LogEntry
+from ..solver_fixtures import DecisionLogObserver, DictProvider, LogEntry
 
 
 class CountedDependencies(UserDict[str, RangeProtocol[int]]):

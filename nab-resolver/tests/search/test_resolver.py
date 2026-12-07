@@ -59,7 +59,7 @@ from nab_resolver.types import (
     Term,
 )
 
-from .solver_fixtures import (
+from ..solver_fixtures import (
     CallLogProvider,
     DecisionLogObserver,
     DictProvider,

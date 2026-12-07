@@ -21,8 +21,8 @@ from nab_resolver.types import (
     Term,
 )
 
-from .conformance_fixture import FixtureProvider, Graph, check_fixture
-from .property.providers import FuzzProvider
+from ..conformance_fixture import FixtureProvider, Graph, check_fixture
+from ..property.providers import FuzzProvider
 
 
 @pytest.mark.parametrize(

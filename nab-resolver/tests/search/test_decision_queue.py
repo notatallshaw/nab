@@ -30,7 +30,7 @@ from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility, IncompatibilityCause, RangeProtocol
 
-from .property.providers import FuzzProvider
+from ..property.providers import FuzzProvider
 
 if TYPE_CHECKING:
     from nab_resolver._search.decision_queue import DecisionKey

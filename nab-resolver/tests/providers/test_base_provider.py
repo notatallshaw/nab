@@ -17,7 +17,7 @@ from nab_resolver.resolver import (
     ResolverProvider,
 )
 
-from .solver_fixtures import DictProvider
+from ..solver_fixtures import DictProvider
 
 # The split BaseProvider's docstring promises, spelled out so a protocol
 # method that lands in neither half fails a test rather than a review.

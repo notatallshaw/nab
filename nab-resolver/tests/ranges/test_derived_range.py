@@ -13,7 +13,7 @@ from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 
-from .solver_fixtures import DictProvider, FlaggedRange
+from ..solver_fixtures import DictProvider, FlaggedRange
 
 
 @pytest.mark.parametrize("range_name", ["Range", "FlaggedRange"])

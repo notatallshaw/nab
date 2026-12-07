@@ -17,7 +17,7 @@ from nab_resolver.resolver import Resolver, Solution
 from nab_resolver.root import ROOT
 from nab_resolver.types import RootRequirement
 
-from .solver_fixtures import DictProvider
+from ..solver_fixtures import DictProvider
 
 Packages = dict[str, dict[int, dict[str, Range]]]
 

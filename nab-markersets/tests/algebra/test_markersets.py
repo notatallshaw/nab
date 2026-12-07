@@ -8,10 +8,8 @@ an independent brute-force oracle.
 
 from __future__ import annotations
 
-import importlib.util
 from collections import defaultdict
 from functools import reduce
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -24,20 +22,13 @@ from nab_markersets._algebra import rows as row_operations
 from nab_markersets.errors import IntractableMarkerSet, UnserializableMarkerSet
 from nab_markersets.markersets import _MAX_CELLS, _MAX_WORK, DecisionStore, MarkerSet
 
+from .. import simplify_corpus_fixtures as corpus
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
     from nab_markersets._algebra.formula import Atom
     from nab_markersets._algebra.partitions import Cell, CellPoint
-
-_spec = importlib.util.spec_from_file_location(
-    "simplify_corpus_fixtures",
-    Path(__file__).with_name("simplify_corpus_fixtures.py"),
-)
-assert _spec is not None
-assert _spec.loader is not None
-corpus = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(corpus)
 
 
 def ms(text: str) -> MarkerSet:
