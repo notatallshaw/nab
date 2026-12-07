@@ -989,17 +989,26 @@ class TestGroupAndExtraSelection:
     def test_no_selection_skips_read(self, tmp_path: Path) -> None:
         assert resolve_project_selection(tmp_path / "missing.toml") == ((), ())
 
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
     def test_groups_and_extras_share_one_read(
         self,
         record_parses: Callable[[], AbstractContextManager[list[str]]],
         tmp_path: Path,
+        newline: str,
     ) -> None:
-        body = (
-            '[project]\nname = "example"\n'
-            "[project.optional-dependencies]\ndocs = []\n"
-            "[dependency-groups]\ntest = []\n"
+        body = newline.join(
+            (
+                "[project]",
+                'name = "example"',
+                "[project.optional-dependencies]",
+                "docs = []",
+                "[dependency-groups]",
+                "test = []",
+                "",
+            )
         )
-        path = make_pyproject(tmp_path, body)
+        path = tmp_path / "pyproject.toml"
+        path.write_bytes(body.encode("utf-8"))
 
         with record_parses() as parsed:
             selection = resolve_project_selection(
