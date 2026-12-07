@@ -7,31 +7,32 @@ created-by = "nab"
 
 [[packages]]
 name = "uv"
-version = "0.13.9"
+version = "0.13.10"
 requires-python = ">=3.8"
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "uv-0.13.9-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
-upload-time = 2026-11-17T09:44:01.023609+00:00
-url = "https://files.pythonhosted.org/packages/3d/aa/26d64642d808de4a652579ef950d7cd2d37f080a8babf9c67c6b75fc4c3f/uv-0.13.9-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
-size = 17606939
+name = "uv-0.13.10-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+upload-time = 2026-11-24T21:00:48.965054+00:00
+url = "https://files.pythonhosted.org/packages/8b/99/fad906311e48fce22e4db71ee4c3df29bdb17b29eb36878f52b8dcd79237/uv-0.13.10-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+size = 17653768
 
 [packages.wheels.hashes]
-sha256 = "d7f459fe4fd247d830351c75686d3996ace3c6f3f728eb0e85a30b7ada0cef19"
+sha256 = "7cc9c41b43d583e34c781fd3446405b06e9c5fa2db468ce2a534d353db6429e5"
 
 [tool.nab]
 nab-version = "0.0.33.dev0"
-created-at = 2026-11-30T17:12:59.534891+00:00
+created-at = 2026-12-07T17:21:17.792797+00:00
 command-line = [
     "nab",
     "lock",
     "--output",
     ".github/requirements/native-locks/pylock.uv.toml",
     "--lock-policy",
-    "prefer-existing",
+    "resolve",
     "--plan",
     "uv",
+    "--upgrade",
 ]
 input-path = "pyproject.toml"
 mode = "specific"
@@ -42,6 +43,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "6b6af6dad04a6b9db0b992297c94f9cdc6d5e7193820f5c8d27c4d325d45d555"
-selection-inputs-sha256 = "aeb91ce12fec8e18ce9ae5d5c042541c9ff75f145b43770924a874d026d7ab6b"
-contents-sha256 = "55d93fa572d8356d8efb8a5964168e91b2515be42b78b1dc781b53abc0cd09d8"
+all-inputs-sha256 = "57845617db9d27da468eb8b38ccb5835a8d81643423a7dad1137cd8ea33e4fc7"
+selection-inputs-sha256 = "1d644e126a1b49d3a86aa8dd434554a2f4aab2397cd39123baefb0bc8a83c0e0"
+contents-sha256 = "33a09bf60d8d35b7db94483e3baf3a6ec9baf3c295f617a0cc1adf62a4bd31fb"
