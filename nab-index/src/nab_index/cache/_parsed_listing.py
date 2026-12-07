@@ -37,7 +37,7 @@ from nab_provider.index.files import (
 )
 from nab_provider.index.listing import ListingDiagnostics, ListingResult
 
-from .._json_decode import decode_json
+from .._json_decode import decode_json, json_array, json_bool, json_text
 from ._policy import parse_body_digest
 
 if TYPE_CHECKING:
@@ -64,7 +64,6 @@ KEY_SCHEME = 0
 
 _TOP_LEN = 2
 _HEADER_LEN = 7
-_PAIR_LEN = 2
 _TAG_WHEEL = 0
 _TAG_SDIST = 1
 
@@ -162,7 +161,7 @@ def decode_listing(blob: bytes, policy: CachePolicy) -> ListingResult | None:
 
     try:
         header = _current_header(raw_header)
-    except _InvalidRecordError:
+    except (TypeError, _InvalidRecordError):
         return None
     if (
         header is None
@@ -202,7 +201,7 @@ def corruption_reason(blob: bytes) -> str | None:
         header = _current_header(raw_header)
         if header is None:
             return None
-    except _InvalidRecordError:
+    except (TypeError, _InvalidRecordError):
         return "unexpected header shape"
 
     try:
@@ -228,8 +227,7 @@ def _current_header(value: JsonValue) -> list[JsonValue] | None:
 
     if len(value) != _HEADER_LEN or parse_body_digest(value[_H_DIGEST]) is None:
         raise _InvalidRecordError
-    if type(value[_H_ALL_YANKED]) is not bool:
-        raise _InvalidRecordError
+    json_bool(value[_H_ALL_YANKED])
     page_url = value[_H_PAGE_URL]
     if page_url is not None and not isinstance(page_url, str):
         raise _InvalidRecordError
@@ -263,75 +261,76 @@ def _restore_yanks(
 
 def _decode_rows(rows: JsonValue) -> list[WheelFile | SdistFile]:
     """Restore the wheel and sdist rows in listing order."""
-    if not isinstance(rows, list):
-        raise _InvalidRecordError
     decoded: list[WheelFile | SdistFile] = []
     previous_version: str | None = None
-    record: WheelFile | SdistFile
-    for row in rows:
+    for row in json_array(rows):
         if not isinstance(row, list) or not row:
             raise _InvalidRecordError
-        tag = row[0]
-        # bool is a subclass of int, so ``True == _TAG_SDIST`` without this.
-        if type(tag) is not int:
-            raise _InvalidRecordError
-        if tag == _TAG_WHEEL:
-            record = _decode_wheel(row, previous_version)
-        elif tag == _TAG_SDIST:
-            record = _decode_sdist(row, previous_version)
-        else:
-            raise _InvalidRecordError
+        record = _decode_row(row, previous_version)
         previous_version = record.version
         decoded.append(record)
     return decoded
 
 
-def _decode_wheel(row: Sequence[JsonValue], previous_version: str | None) -> WheelFile:
-    """Rehydrate a wheel row, whose ``null`` version means ``previous_version``.
-
-    A ``null`` on the first row leaves the version ``None``, which the field
-    check rejects.
-
-    An integrity cell holding the index's own table passes through unparsed,
-    for the record to parse on first read; any other form is parsed here.
-    """
-    (
-        _,
-        filename,
-        url,
-        version,
-        requires_python,
-        has_metadata,
-        upload_time,
-        hashes,
-        size,
-        metadata_hash,
-    ) = row
+def _decode_row(
+    row: Sequence[JsonValue], previous_version: str | None
+) -> WheelFile | SdistFile:
+    """Validate the common fields and restore the record named by its tag."""
+    tag = row[0]
+    # A JSON boolean would otherwise compare equal to an integer row tag.
+    if type(tag) is not int:
+        raise _InvalidRecordError
+    if tag == _TAG_WHEEL:
+        (
+            _,
+            filename,
+            url,
+            version,
+            requires_python,
+            has_metadata,
+            upload_time,
+            hashes,
+            size,
+            metadata_hash,
+        ) = row
+        if type(has_metadata) is not bool:
+            raise _InvalidRecordError
+    elif tag == _TAG_SDIST:
+        _, filename, url, version, requires_python, upload_time, hashes, size = row
+        has_metadata = None
+        metadata_hash = None
+    else:
+        raise _InvalidRecordError
 
     if version is None:
         version = previous_version
 
-    # ``type() is`` rather than ``isinstance``: bool is a subclass of int, so
-    # ``True`` would pass as a size.
     if (
         type(filename) is not str
         or type(url) is not str
         or type(version) is not str
-        or type(has_metadata) is not bool
         or (requires_python is not None and type(requires_python) is not str)
         or (upload_time is not None and type(upload_time) is not str)
         or (size is not None and (type(size) is not int or size < 0))
     ):
         raise _InvalidRecordError
 
+    # Raw integrity tables go through to the record for deferred parsing.
+    integrity = hashes if isinstance(hashes, (dict, str)) else _hashes(hashes)
+    python_text = None if requires_python is None else sys.intern(requires_python)
+    if has_metadata is None:
+        return rehydrated_sdist(
+            filename, url, version, python_text, upload_time, integrity, size
+        )
+
     return rehydrated_wheel(
         filename,
         url,
         version,
-        None if requires_python is None else sys.intern(requires_python),
+        python_text,
         has_metadata,
         upload_time,
-        hashes if isinstance(hashes, (dict, str)) else _hashes(hashes),
+        integrity,
         size,
         metadata_hash
         if isinstance(metadata_hash, (dict, str))
@@ -339,46 +338,9 @@ def _decode_wheel(row: Sequence[JsonValue], previous_version: str | None) -> Whe
     )
 
 
-def _decode_sdist(row: Sequence[JsonValue], previous_version: str | None) -> SdistFile:
-    """Rehydrate a source-distribution row; see :func:`_decode_wheel`."""
-    _, filename, url, version, requires_python, upload_time, hashes, size = row
-
-    if version is None:
-        version = previous_version
-
-    if (
-        type(filename) is not str
-        or type(url) is not str
-        or type(version) is not str
-        or (requires_python is not None and type(requires_python) is not str)
-        or (upload_time is not None and type(upload_time) is not str)
-        or (size is not None and (type(size) is not int or size < 0))
-    ):
-        raise _InvalidRecordError
-
-    return rehydrated_sdist(
-        filename,
-        url,
-        version,
-        None if requires_python is None else sys.intern(requires_python),
-        upload_time,
-        hashes if isinstance(hashes, (dict, str)) else _hashes(hashes),
-        size,
-    )
-
-
-# JSON hands back only its own types, so an exact type check is enough to keep a
-# hand-written or corrupt blob from reaching a record's fields.
-def _text(value: JsonValue) -> str:
-    if type(value) is not str:
-        raise _InvalidRecordError
-    return value
-
-
 def _pair(value: JsonValue) -> tuple[str, str]:
-    if not isinstance(value, list) or len(value) != _PAIR_LEN:
-        raise _InvalidRecordError
-    return (_text(value[0]), _text(value[1]))
+    first, second = json_array(value)
+    return json_text(first), json_text(second)
 
 
 def _pair_or_none(value: JsonValue) -> tuple[str, str] | None:
@@ -387,6 +349,6 @@ def _pair_or_none(value: JsonValue) -> tuple[str, str] | None:
 
 def _hashes(value: JsonValue) -> tuple[tuple[str, str], ...]:
     """Return the hash pairs with algorithm names interned."""
-    if not isinstance(value, list):
-        raise _InvalidRecordError
-    return tuple((sys.intern(algo), digest) for algo, digest in map(_pair, value))
+    return tuple(
+        (sys.intern(algo), digest) for algo, digest in map(_pair, json_array(value))
+    )

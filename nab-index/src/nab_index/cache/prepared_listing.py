@@ -24,7 +24,7 @@ from nab_provider.index.snapshot import (
 from nab_provider.metadata import intern_version
 from nab_provider.yanked.files import YankedListing
 
-from .._json_decode import decode_json
+from .._json_decode import decode_json, json_array, json_bool, json_text
 from .._version import __version__
 from . import _parsed_listing
 from ._policy import CachePolicy, parse_body_digest
@@ -63,22 +63,6 @@ def _complete(blob: bytes, policy: CachePolicy) -> list[DistFile]:
     return listing.files
 
 
-def _list(value: JsonValue) -> list[JsonValue]:
-    if not isinstance(value, list):
-        msg = "expected a list"
-        raise TypeError(msg)
-
-    return value
-
-
-def _text(value: JsonValue) -> str:
-    if not isinstance(value, str):
-        msg = "expected text"
-        raise TypeError(msg)
-
-    return value
-
-
 def _count(value: JsonValue) -> int:
     if type(value) is not int or value < 0:
         msg = "expected a nonnegative count"
@@ -87,29 +71,21 @@ def _count(value: JsonValue) -> int:
     return value
 
 
-def _bool(value: JsonValue) -> bool:
-    if type(value) is not bool:
-        msg = "expected a boolean"
-        raise TypeError(msg)
-
-    return value
-
-
 def _filter_key(value: JsonValue) -> FileFilterKey:
-    fields = _list(value)
+    fields = json_array(value)
     # Earlier records could only be written without an upload cutoff.
     if len(fields) == len(FileFilterKey._fields) - 1:
         fields = [*fields, None]
 
     python, tags, dist, metadata, allow_zip, release, cutoff = fields
     return FileFilterKey(
-        _text(python),
-        _text(tags),
-        _text(dist),
-        _text(metadata),
-        _bool(allow_zip),
-        None if release is None else _text(release),
-        None if cutoff is None else _text(cutoff),
+        json_text(python),
+        json_text(tags),
+        json_text(dist),
+        json_text(metadata),
+        json_bool(allow_zip),
+        None if release is None else json_text(release),
+        None if cutoff is None else json_text(cutoff),
     )
 
 
@@ -121,7 +97,7 @@ class _PageKey(NamedTuple):
 
 
 def _page_key(value: JsonValue) -> _PageKey:
-    body, url, source, window = _list(value)
+    body, url, source, window = json_array(value)
     body_digest = parse_body_digest(body)
     source_digest = parse_body_digest(source)
     if body_digest is None or source_digest is None:
@@ -129,7 +105,10 @@ def _page_key(value: JsonValue) -> _PageKey:
         raise ValueError(msg)
 
     return _PageKey(
-        body_digest, None if url is None else _text(url), source_digest, _count(window)
+        body_digest,
+        None if url is None else json_text(url),
+        source_digest,
+        _count(window),
     )
 
 
@@ -143,7 +122,7 @@ class _DecodedViews(NamedTuple):
 def _file_pairs(
     files: list[DistFile], aliases: JsonValue
 ) -> list[tuple[Version, DistFile]]:
-    saved_aliases = _list(aliases)
+    saved_aliases = json_array(aliases)
     if not saved_aliases:
         return [(intern_version(file.version), file) for file in files]
 
@@ -151,9 +130,9 @@ def _file_pairs(
     # version the provider chose before filtering wheels by tag.
     labels = [file.version for file in files]
     for alias in saved_aliases:
-        position, label = _list(alias)
+        position, label = json_array(alias)
         slot = _count(position)
-        text = _text(label)
+        text = json_text(label)
         if intern_version(text) != intern_version(labels[slot]):
             msg = "different release in file alias"
             raise ValueError(msg)
@@ -166,7 +145,7 @@ def _file_pairs(
 
 def _unpack(saved: bytes, expected: _PageKey | None) -> _DecodedViews | None:
     header, pool = saved.split(b"\n", 1)
-    stamp, origin, withdrawn, tail, aliases, views = _list(decode_json(header))
+    stamp, origin, withdrawn, tail, aliases, views = json_array(decode_json(header))
     if stamp != list(_FORMAT):
         return None
 
@@ -184,21 +163,21 @@ def _unpack(saved: bytes, expected: _PageKey | None) -> _DecodedViews | None:
     pairs = _file_pairs(files, aliases)
 
     filters = {}
-    for item in _list(views):
-        scope, slots, delta, rejected = _list(item)
+    for item in json_array(views):
+        scope, slots, delta, rejected = json_array(item)
         tag_counts = []
-        for entry in _list(rejected):
-            version_text, count = _list(entry)
-            tag_counts.append((intern_version(_text(version_text)), _count(count)))
+        for entry in json_array(rejected):
+            version_text, count = json_array(entry)
+            tag_counts.append((intern_version(json_text(version_text)), _count(count)))
         filters[_filter_key(scope)] = FileFilterResult(
-            tuple(pairs[_count(slot)] for slot in _list(slots)),
-            FileFilterCounts(*(_count(n) for n in _list(delta))),
+            tuple(pairs[_count(slot)] for slot in json_array(slots)),
+            FileFilterCounts(*(_count(n) for n in json_array(delta))),
             tuple(tag_counts),
         )
     return _DecodedViews(
         filters,
-        frozenset(_text(v) for v in _list(withdrawn)),
-        [files[_count(i)] for i in _list(tail)],
+        frozenset(json_text(v) for v in json_array(withdrawn)),
+        [files[_count(i)] for i in json_array(tail)],
         decoded.diagnostics,
     )
 
