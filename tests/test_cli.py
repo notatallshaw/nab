@@ -7859,13 +7859,6 @@ class TestResolveTransportCleanup:
 class TestResolveTransport:
     """Which transport a resolve is handed, and when it is built."""
 
-    def test_default_resolve_defers_transport_creation(self) -> None:
-        with patch("nab._resolve._make_urllib3_transport") as make:
-            transport = make_resolve_transport("urllib3")
-            asyncio.run(transport.aclose())
-
-        make.assert_not_called()
-
     def test_unused_default_transport_closes_without_a_loop(self) -> None:
         with patch("nab._resolve._make_urllib3_transport") as make:
             transport = make_resolve_transport("urllib3")
@@ -7893,16 +7886,6 @@ class TestResolveTransport:
         assert transport is make.return_value
 
         make.assert_called_once_with("httpx")
-
-    def test_offline_lock_builds_no_transport(self, tmp_path: Path) -> None:
-        """An offline lock resolves without building a urllib3 transport."""
-        pyproject = _make_pyproject(
-            tmp_path, '[project]\nname = "root"\nversion = "0"\ndependencies = []\n'
-        )
-        with patch("nab._resolve._make_urllib3_transport") as make:
-            lock(pyproject, output=tmp_path / "pylock.toml", offline=True, cache=False)
-
-        make.assert_not_called()
 
     def test_first_request_builds_one_transport_and_forwards(self) -> None:
         """A deferred transport builds its inner one once, on the first get."""

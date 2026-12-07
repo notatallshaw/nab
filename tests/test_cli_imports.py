@@ -210,7 +210,14 @@ def test_empty_offline_lock_defers_archive_metadata_and_http_readers(
     imports = _trace_imports("nab", "lock", "--offline", "--no-cache", cwd=project)
 
     assert (project / "pylock.toml").is_file()
-    assert not imports & {"email", "tarfile", "truststore", "urllib3", "zipfile"}
+    assert not imports & {
+        "email",
+        "nab_index.http.urllib3",
+        "tarfile",
+        "truststore",
+        "urllib3",
+        "zipfile",
+    }
 
 
 def test_cache_verify_does_not_load_file_selection(tmp_path: Path) -> None:
