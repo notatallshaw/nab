@@ -8,8 +8,8 @@ import pytest
 from packaging.markers import Marker, UndefinedComparison
 
 from nab_markersets.markersets import DecisionStore, MarkerSet
-from nab_project._lockfile import coverage, pylock
-from nab_project.lockfile import LockInput, TargetLock
+from nab_project.lockfile import coverage, pylock
+from nab_project.lockfile.model import LockInput, TargetLock
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import (
     ResolveTarget,

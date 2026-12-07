@@ -42,7 +42,7 @@ from nab_project.download import (
     iter_artifacts,
 )
 from nab_project.fetch import FetchCoordinator
-from nab_project.lockfile import ArchivePin, LockInput, TargetLock
+from nab_project.lockfile.model import ArchivePin, LockInput, TargetLock
 from nab_provider.archive import ArchiveRequest
 from nab_provider.errors import HttpError, SdistHashMismatchError
 from nab_provider.metadata import WheelMetadata
@@ -66,7 +66,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from contextlib import AbstractContextManager
 
-    from nab_project.lockfile import PinShape
+    from nab_project.lockfile.model import PinShape
 
 
 def _make_rooted_sdist(root: str, pyproject: str) -> bytes:

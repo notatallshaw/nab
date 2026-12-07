@@ -23,7 +23,7 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from nab_project.lockfile import IndexPin, TargetLock
+from nab_project.lockfile.model import IndexPin, TargetLock
 from nab_project.resolve import (
     ResolveResult,
     TargetResult,

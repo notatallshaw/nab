@@ -17,18 +17,18 @@ from nab_project.conflicts import (
     ConflictSet,
 )
 from nab_project.declarations import DependencyDeclaration
-from nab_project.lockfile import (
+from nab_project.lockfile.errors import LockValidationError
+from nab_project.lockfile.model import (
     ArchivePin,
     IndexPin,
     LocalPin,
     LockInput,
-    LockValidationError,
     SdistArtifact,
     TargetLock,
     VcsPin,
     WheelArtifact,
 )
-from nab_project.native_lock import read_uv_packages, write_uv_lock
+from nab_project.lockfile.native.uv import read_uv_packages, write_uv_lock
 from nab_provider.policy import LocalSource
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import (

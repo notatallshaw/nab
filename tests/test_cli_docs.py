@@ -23,7 +23,7 @@ from nab.cli import run
 from nab.config.model import NabProjectConfig, read_pyproject_config
 from nab.output import ColorChoice, Printer, ProgressReporter, Verbosity
 from nab_project.conflicts import ConflictPolicy, ConflictSet
-from nab_project.lockfile import (
+from nab_project.lockfile.model import (
     ArchivePin,
     IndexPin,
     LocalPin,
@@ -32,6 +32,8 @@ from nab_project.lockfile import (
     TargetLock,
     VcsPin,
     WheelArtifact,
+)
+from nab_project.lockfile.requirements import (
     write_requirements_with_hashes,
     write_requirements_without_hashes,
 )

@@ -15,7 +15,7 @@ from packaging.version import Version
 from typing_extensions import Self
 
 from nab_project._resolve import engine
-from nab_project.lockfile import IndexPin, LockInput, TargetLock, WheelArtifact
+from nab_project.lockfile.model import IndexPin, LockInput, TargetLock, WheelArtifact
 from nab_project.resolve import ResolveResult, TargetResult
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget

@@ -18,7 +18,7 @@ from nab_project import toml_io
 from nab_project.conflicts import ConflictKind, ConflictMember, ConflictSet
 from nab_project.input_source import InputFormat
 from nab_project.inputs import ResolveInputs
-from nab_project.lock_validation import (
+from nab_project.lockfile.evidence import (
     _POLICY_DEFAULTS,
     _RECORD_DEFAULTS,
     _value,
@@ -28,7 +28,7 @@ from nab_project.lock_validation import (
     snapshot_inputs,
     validation_digest,
 )
-from nab_project.lockfile import build_pylock, render_lock
+from nab_project.lockfile.pylock import build_pylock, render_lock
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.pep508 import parse_requirement
@@ -735,7 +735,9 @@ def test_cross_drive_sources_retain_their_absolute_identity(
     def no_relative_path(path: Path, base: Path) -> str:
         raise ValueError("different drives")
 
-    monkeypatch.setattr("nab_project.lock_validation.os.path.relpath", no_relative_path)
+    monkeypatch.setattr(
+        "nab_project.lockfile.evidence.os.path.relpath", no_relative_path
+    )
     assert _value(Path("D:/source"), tmp_path) == "D:/source"
     assert "D:" in _value(IndexConfig("local", "file:///D:/source"), tmp_path)["url"]
 

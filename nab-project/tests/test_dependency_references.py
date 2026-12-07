@@ -11,18 +11,19 @@ from packaging.markers import Marker
 from packaging.pylock import Pylock
 
 from nab_project import toml_io
-from nab_project.lockfile import (
+from nab_project.lockfile.errors import LockValidationError
+from nab_project.lockfile.model import (
     ArchivePin,
     IndexPin,
-    InvalidLockfileError,
     LocalPin,
     LockInput,
-    LockValidationError,
     TargetLock,
     VcsPin,
     WheelArtifact,
-    build_pylock,
-    render_lock,
+)
+from nab_project.lockfile.pylock import build_pylock, render_lock
+from nab_project.lockfile.validate import (
+    InvalidLockfileError,
     resolve_dependency_references,
 )
 from nab_provider.tags import PlatformSpec

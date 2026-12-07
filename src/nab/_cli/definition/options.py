@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, NewType
 
 from nab_project.conflicts import ConflictSet
-from nab_project.lock_policy import LockPolicy
+from nab_project.lockfile.policy import LockPolicy
 from nab_project.workspace import WorkspaceConfig
 from nab_provider.policy import (
     ArchiveSource,

@@ -22,7 +22,8 @@ from packaging.version import Version
 from nab_candidates.admission import AdmissionScope, IncompleteAdmissionError
 from nab_candidates.file_search import FileMetadataKey
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import IndexPin, build_pylock
+from nab_project.lockfile.model import IndexPin
+from nab_project.lockfile.pylock import build_pylock
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
 from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
 from nab_provider.marker_holds import dependency_marker_holds

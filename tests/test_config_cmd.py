@@ -37,12 +37,12 @@ from nab.config.subflags import BY_PARENT
 from nab.config.values import SourceConfigError
 from nab_project.download import DownloadResult
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import (
+from nab_project.lockfile.builder import read_lockfile_anchor
+from nab_project.lockfile.model import (
     IndexPin,
     SdistArtifact,
     TargetLock,
     WheelArtifact,
-    read_lockfile_anchor,
 )
 from nab_project.resolve import ResolveResult, TargetResult
 from nab_provider.provider import (

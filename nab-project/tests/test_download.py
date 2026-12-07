@@ -19,7 +19,7 @@ from nab_project.download import (
     download_lock,
     iter_artifacts,
 )
-from nab_project.lockfile import (
+from nab_project.lockfile.model import (
     ArchivePin,
     IndexPin,
     LocalPin,

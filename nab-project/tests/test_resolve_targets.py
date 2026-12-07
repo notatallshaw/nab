@@ -40,16 +40,11 @@ from nab_project.conflicts import (
 )
 from nab_project.fetch import DEFAULT_INDEX_URL
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import (
-    DisjointnessError,
-    IndexPin,
-    LockInput,
-    LockValidationError,
-    MissingHashError,
-    TargetLock,
-    VcsPin,
-    build_pylock,
-    write_lock,
+from nab_project.lockfile.disjointness import DisjointnessError
+from nab_project.lockfile.errors import LockValidationError, MissingHashError
+from nab_project.lockfile.model import IndexPin, LockInput, TargetLock, VcsPin
+from nab_project.lockfile.pylock import build_pylock, write_lock
+from nab_project.lockfile.requirements import (
     write_requirements_with_hashes,
     write_requirements_without_hashes,
 )

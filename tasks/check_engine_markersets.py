@@ -71,15 +71,10 @@ EXEMPT = {
         "calls. The engine imports target for the micro-boundary helpers, so "
         "the module stays on the path either way."
     ),
-    "nab_project._lockfile.disjointness": (
-        "Reached from the engine only through build_target_lock."
-    ),
-    "nab_project._lockfile.pylock": ("Same edge as _lockfile.disjointness."),
-    "nab_project._lockfile.coverage": ("Same edge as _lockfile.disjointness."),
     "nab_provider.marker_holds": (
         "Where the marker-set dependency lives so the engine does not import "
         "it. Reached here through target, requirements_file, "
-        "_provider.metadata_resolver and _lockfile.validate."
+        "and _provider.metadata_resolver."
     ),
 }
 

@@ -29,10 +29,16 @@ __lazy_modules__ = (
     "nab_index.atomic",
     "nab_project",
     "nab_project.dependency_sources",
-    "nab_project.lock_check",
-    "nab_project.lock_policy",
-    "nab_project.lock_preferences",
-    "nab_project.lockfile",
+    "nab_project.lockfile.builder",
+    "nab_project.lockfile.check",
+    "nab_project.lockfile.disjointness",
+    "nab_project.lockfile.errors",
+    "nab_project.lockfile.model",
+    "nab_project.lockfile.policy",
+    "nab_project.lockfile.preferences",
+    "nab_project.lockfile.pylock",
+    "nab_project.lockfile.requirements",
+    "nab_project.lockfile.validate",
     "nab_project.paths",
     "nab_project.pyproject_files",
     "nab_project.resolve",
@@ -40,6 +46,7 @@ __lazy_modules__ = (
     "nab_provider.target",
     "nab_resolver.diagnostics",
     "os",
+    "packaging.pylock",
     "packaging.utils",
     "stat",
     "string",
@@ -59,6 +66,7 @@ from string import Formatter
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, TypeVar
 
 import tomli
+from packaging.pylock import is_valid_pylock_path
 from packaging.utils import InvalidName, canonicalize_name
 
 from nab_candidates.records import Record
@@ -70,33 +78,39 @@ from nab_project.input_source import (
     ScriptMetadataError,
     read_input_document,
 )
-from nab_project.lock_check import can_reuse_saved_lock, check_saved_lock
-from nab_project.lock_policy import LockPolicy
-from nab_project.lock_preferences import read_lock_preferences
-from nab_project.lock_validation import snapshot_inputs
-from nab_project.lockfile import (
-    DisjointnessError,
-    DivergentBaseDependencyError,
-    InvalidLockfileError,
-    LockfileSyntaxError,
+from nab_project.lockfile.builder import read_lockfile_anchor
+from nab_project.lockfile.check import can_reuse_saved_lock, check_saved_lock
+from nab_project.lockfile.disjointness import DisjointnessError
+from nab_project.lockfile.errors import LockValidationError, MissingHashError
+from nab_project.lockfile.evidence import snapshot_inputs
+from nab_project.lockfile.model import (
     LockInput,
-    LockValidationError,
-    MissingHashError,
     Provenance,
-    RootRequirement,
     TargetLock,
-    check_locked,
     drop_workspace_pins,
     format_package_count,
-    is_valid_pylock_path,
     package_metadata_override_records,
-    read_lockfile_anchor,
-    read_lockfile_packages,
-    render_lock,
     summarize_lock,
+)
+from nab_project.lockfile.policy import LockPolicy
+from nab_project.lockfile.preferences import (
+    read_lock_preferences,
+    read_lockfile_packages,
+)
+from nab_project.lockfile.pylock import (
+    DivergentBaseDependencyError,
+    render_lock,
     write_lock,
+)
+from nab_project.lockfile.requirements import (
     write_requirements_with_hashes,
     write_requirements_without_hashes,
+)
+from nab_project.lockfile.validate import (
+    InvalidLockfileError,
+    LockfileSyntaxError,
+    RootRequirement,
+    check_locked,
 )
 from nab_project.paths import PathState, path_state, realpath
 from nab_project.pyproject_files import (
@@ -178,7 +192,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 
     from nab_project.inputs import ResolveInputs
-    from nab_project.lock_preferences import SavedPreferences
+    from nab_project.lockfile.preferences import SavedPreferences
     from nab_project.prepared_input import PreparedProjectInput
     from nab_provider.target import ResolveTarget
 
@@ -582,7 +596,7 @@ def _lock_inputs_for_format(
     if not config.import_uv_packages:
         return inputs
 
-    from nab_project.native_lock import read_uv_packages  # noqa: PLC0415 - opt-in uv import
+    from nab_project.lockfile.native.uv import read_uv_packages  # noqa: PLC0415 - opt-in uv import
 
     try:
         packages = read_uv_packages(
@@ -1724,11 +1738,9 @@ def _emit_project_lock(
     reproduce: bool,
 ) -> None:
     """Write the native file against the consuming project declarations."""
-    from nab_project.native_lock import (  # noqa: PLC0415 - native output only
-        write_pdm_lock,
-        write_poetry_lock,
-        write_uv_lock,
-    )
+    from nab_project.lockfile.native.pdm import write_pdm_lock  # noqa: PLC0415 - native output only
+    from nab_project.lockfile.native.poetry import write_poetry_lock  # noqa: PLC0415 - native output only
+    from nab_project.lockfile.native.uv import write_uv_lock  # noqa: PLC0415 - native output only
 
     path = run.path
     target = _check_target_path(run)

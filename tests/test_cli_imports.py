@@ -42,7 +42,8 @@ _STARTUP_IMPORTS = {
 _RESOLUTION_IMPORTS = {
     "nab_index.simple.client",
     "nab_index.simple.local",
-    "nab_project.lockfile",
+    "nab_project.lockfile.model",
+    "nab_project.lockfile.pylock",
     "nab_project.resolve",
     "nab_provider.provider",
     "nab_provider.requirements_file",

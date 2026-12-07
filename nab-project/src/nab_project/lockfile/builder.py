@@ -14,14 +14,18 @@ __lazy_modules__ = (
     "datetime",
     "nab_index.urls",
     "nab_project",
-    "nab_project._lockfile.groups",
+    "nab_project.lockfile.errors",
+    "nab_project.lockfile.groups",
+    "nab_project.lockfile.model",
     "nab_project.paths",
+    "nab_provider.archive",
     "nab_provider.digest",
     "nab_provider.extra_keys",
     "nab_provider.iso8601",
     "nab_provider.metadata",
     "nab_provider.policy",
     "nab_provider.records",
+    "nab_provider.vcs_request",
     "nab_resolver.diagnostics",
     "packaging.specifiers",
     "packaging.utils",
@@ -43,18 +47,40 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
 from nab_index.urls import strip_userinfo
+from nab_provider.archive import ArchiveRequest
 from nab_provider.digest import is_hex_digest
 from nab_provider.extra_keys import split_extra
 from nab_provider.iso8601 import parse_iso_datetime
 from nab_provider.metadata import parse_metadata, validate_specifier_versions
 from nab_provider.policy import DistPolicy
-from nab_provider.records import SdistFile, WheelFile
+from nab_provider.records import (
+    ACCEPTED_HASH_ALGORITHMS,
+    DEFAULT_INDEX_URL,
+    SdistFile,
+    WheelFile,
+)
 from nab_provider.value import replace
+from nab_provider.vcs_request import VcsRequest
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from .. import toml_io
 from ..paths import path_state
+from .errors import (
+    LockValidationError,
+    MissingHashError,
+    MissingSdistError,
+    MissingVcsCommitError,
+)
 from .groups import BASE_MEMBER
+from .model import (
+    ArchivePin,
+    IndexPin,
+    LocalPin,
+    SdistArtifact,
+    TargetLock,
+    VcsPin,
+    WheelArtifact,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -67,16 +93,7 @@ if TYPE_CHECKING:
     from nab_provider.target import ResolveTarget
 
     from ..declarations import DependencyDeclaration
-    from ..lockfile import (
-        ArchivePin,
-        IndexPin,
-        LockInput,
-        PinShape,
-        SdistArtifact,
-        TargetLock,
-        VcsPin,
-        WheelArtifact,
-    )
+    from .model import LockInput, PinShape
 
     _ArtifactKey = tuple[
         str, str, tuple[tuple[str, str], ...], int | None, str | None, Path | None
@@ -88,15 +105,11 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "ArtifactMemo",
-    "MissingHashError",
-    "MissingSdistError",
-    "MissingVcsCommitError",
     "attach_dependency_requirements",
     "build_target_lock",
     "collect_dependency_requirements",
     "read_lockfile_anchor",
     "require_artifact_hashes",
-    "strip_userinfo",
     "validate_artifact_hashes",
 ]
 
@@ -209,44 +222,9 @@ class ArtifactMemo:
     __slots__ = ("sdists", "wheels")
 
     def __init__(self) -> None:
+        """Use fresh artifact caches for this resolve."""
         self.wheels: dict[_ArtifactKey, WheelArtifact] = {}
         self.sdists: dict[_ArtifactKey, SdistArtifact] = {}
-
-
-class MissingHashError(ValueError):
-    """A distribution chosen by the resolver has no usable hash.
-
-    PEP 751 requires at least one hash per artefact.  When an index
-    serves a wheel or sdist without a ``hashes`` map (rare on PyPI,
-    common on file:// indexes), the lock writer cannot emit a
-    spec-compliant entry.  Surface the failure with the offending
-    package and filename so the user can either add a hash to their
-    local index or exclude the package.
-    """
-
-
-class MissingSdistError(ValueError):
-    """A ``sdist-only`` package's pinned version has no sdist.
-
-    Under :attr:`~nab_provider.provider.DistPolicy.SDIST_ONLY` the
-    resolver may read a wheel's metadata but the lock must pin only the
-    sdist.  When the pinned version publishes wheels but no sdist, the
-    wheels are dropped and nothing is left to pin.  Surface the package
-    and version so the user can pick a version with an sdist or relax
-    the policy, rather than emitting an empty package the spec rejects.
-    """
-
-
-class MissingVcsCommitError(ValueError):
-    """A VCS source reached the lock writer without a resolved commit SHA.
-
-    PEP 751 requires ``packages.vcs.commit-id`` to be an immutable
-    identifier.  nab records the post-clone SHA on the provider during
-    materialisation, before any version can be pinned, so a missing SHA
-    here means a VCS source was pinned without being cloned.  Surface it
-    loudly rather than emit a branch name or empty string as the commit
-    id, which would silently produce a non-reproducible lock.
-    """
 
 
 def read_lockfile_anchor(
@@ -288,7 +266,7 @@ def build_target_lock(
     selector_roots: Mapping[tuple[str, str], Iterable[str]] | None = None,
     artifacts: ArtifactMemo | None = None,
 ) -> TargetLock:
-    """Build one target's :class:`~nab_project.lockfile.TargetLock`.
+    """Build one target's :class:`~nab_project.lockfile.model.TargetLock`.
 
     ``provider`` is the :class:`Provider` that drove the resolve for
     ``target``; its caches still hold the listings the resolver
@@ -317,8 +295,6 @@ def build_target_lock(
     ``artifacts`` is the :class:`ArtifactMemo` the
     run's targets share; a call without one gets a memo of its own.
     """
-    from ..lockfile import LocalPin, TargetLock
-
     if artifacts is None:
         artifacts = ArtifactMemo()
 
@@ -483,7 +459,7 @@ def _membership_gates(
     each ``(kind, name)`` member into ``'name' in extras`` /
     ``'name' in dependency_groups``.  The project's own dependencies are
     one such context, recorded as
-    :data:`~nab_project.lockfile.BASE_MEMBER` until the writer knows what to
+    :data:`~nab_project.lockfile.groups.BASE_MEMBER` until the writer knows what to
     call it, so a package both they and a group reach installs for either.
 
     Reachability is over this target's resolved graph, so an extras proxy
@@ -630,9 +606,6 @@ def _index_pin_from_listing(
     Source-only policy records the sdist even when wheels supplied metadata.
     A Requires-Python override replaces the index value in admission and output.
     """
-    from ..fetch import DEFAULT_INDEX_URL
-    from ..lockfile import IndexPin, SdistArtifact, WheelArtifact
-
     files = list(provider.dist_files_for(canonical, version))
     serving = provider.coordinator.index.get_listing_index(canonical)
     override_rp = provider.effective_requires_python(canonical, version)
@@ -787,8 +760,6 @@ def _filter_acceptable_hashes(
     hashes: tuple[tuple[str, str], ...],
 ) -> tuple[tuple[str, str], ...]:
     """Return recorded sha256, sha384, and sha512 hashes in sorted order."""
-    from ..lockfile import ACCEPTED_HASH_ALGORITHMS
-
     return tuple(
         (algo, digest)
         for algo, digest in sorted(hashes)
@@ -801,8 +772,6 @@ def require_artifact_hashes(lock_input: LockInput) -> None:
 
     PEP 751 requires at least one hash per artefact without restricting the algorithm.
     """
-    from ..lockfile import IndexPin
-
     for lock in lock_input.targets.values():
         for pin in lock.pins.values():
             if not isinstance(pin, IndexPin):
@@ -818,8 +787,6 @@ def validate_artifact_hashes(
     artifact: str, hashes: tuple[tuple[str, str], ...]
 ) -> None:
     """Raise ``LockValidationError`` for empty or non-hexadecimal digests."""
-    from ..lockfile import LockValidationError
-
     for algorithm, digest in hashes:
         if not is_hex_digest(digest):
             msg = f"{artifact}: {algorithm} digest must be non-empty hexadecimal text"
@@ -897,10 +864,6 @@ def _vcs_pin_from_source(
     the requirements.txt line installs the locked commit, not the ref
     the user supplied.
     """
-    from nab_provider.vcs_request import VcsRequest
-
-    from ..lockfile import VcsPin
-
     if resolved_sha is None:
         msg = (
             f"{canonical}: VCS source pinned without a resolved commit SHA;"
@@ -947,10 +910,6 @@ def _archive_pin_from_source(
     credential userinfo, like every other pin, so a committed lockfile
     never carries a token.
     """
-    from nab_provider.archive import ArchiveRequest
-
-    from ..lockfile import ArchivePin
-
     request = ArchiveRequest.parse(source.url)
     return ArchivePin(
         name=canonical,

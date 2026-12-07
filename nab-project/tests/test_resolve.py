@@ -37,7 +37,8 @@ from nab_project.conflicts import (
 )
 from nab_project.fetch import DEFAULT_MAX_CONCURRENCY
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import LocalPin, LockInput, PinShape, build_pylock
+from nab_project.lockfile.model import LocalPin, LockInput, PinShape
+from nab_project.lockfile.pylock import build_pylock
 from nab_project.pyproject_files import (
     read_pyproject_groups,
     read_pyproject_name,

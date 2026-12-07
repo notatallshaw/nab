@@ -36,14 +36,14 @@ else:  # pragma: no cover - 3.10 fallback
 
 from packaging.pylock import Pylock
 
-from nab_project.lockfile import (
+from nab_project.lockfile.model import (
     IndexPin,
     LockInput,
     PinShape,
     TargetLock,
     WheelArtifact,
-    write_lock,
 )
+from nab_project.lockfile.pylock import write_lock
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 

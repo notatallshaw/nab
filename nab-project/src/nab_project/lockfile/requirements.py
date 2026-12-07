@@ -9,7 +9,10 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab_index.atomic",
-    "nab_project._lockfile.builder",
+    "nab_project.lockfile.builder",
+    "nab_project.lockfile.errors",
+    "nab_project.lockfile.model",
+    "nab_provider.records",
     "pathlib",
     "urllib.parse",
 )
@@ -19,14 +22,17 @@ from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 from nab_index.atomic import atomic_write_text
+from nab_provider.records import ACCEPTED_HASH_ALGORITHMS
 
-from .builder import MissingHashError, validate_artifact_hashes
+from .builder import validate_artifact_hashes
+from .errors import MissingHashError
+from .model import ArchivePin, IndexPin, LocalPin, VcsPin
 
 if TYPE_CHECKING:
     import os
     from collections.abc import Mapping
 
-    from ..lockfile import IndexPin, LockInput, PinShape
+    from .model import LockInput, PinShape
 
 
 __all__ = [
@@ -75,15 +81,11 @@ def _pip_hashes(
     hashes: tuple[tuple[str, str], ...],
 ) -> tuple[tuple[str, str], ...]:
     """Return hashes accepted by pip's hash-checking mode."""
-    from ..lockfile import ACCEPTED_HASH_ALGORITHMS
-
     return tuple(pair for pair in hashes if pair[0] in ACCEPTED_HASH_ALGORITHMS)
 
 
 def _require_pip_hashes(lock_input: LockInput) -> None:
     """Reject index artefacts without a pip-compatible hash."""
-    from ..lockfile import ACCEPTED_HASH_ALGORITHMS, IndexPin
-
     for lock in lock_input.targets.values():
         for pin in lock.pins.values():
             if not isinstance(pin, IndexPin):
@@ -137,8 +139,6 @@ def _render_requirements(
 
 def _render_pins(pins: Mapping[str, PinShape], *, with_hashes: bool) -> list[str]:
     """Render a flat ``{name: pin}`` mapping in alphabetical order."""
-    from ..lockfile import ArchivePin, IndexPin, LocalPin, VcsPin
-
     lines: list[str] = []
     for canonical in sorted(pins):
         pin = pins[canonical]

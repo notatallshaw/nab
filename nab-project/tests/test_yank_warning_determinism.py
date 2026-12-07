@@ -13,7 +13,7 @@ from pathlib import Path
 from packaging.requirements import Requirement
 
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import render_lock
+from nab_project.lockfile.pylock import render_lock
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
 from nab_provider.policy import BuildPolicy, DecisionOrder
 from nab_provider.tags import PlatformSpec

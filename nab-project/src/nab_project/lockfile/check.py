@@ -22,17 +22,17 @@ from nab_provider.pep508 import parse_requirement
 from nab_provider.records import select_artifact_hash
 from nab_provider.target import micro_boundaries
 
-from . import toml_io
-from .build_backend import project_metadata
-from .input_source import InputFormat, read_input_document
-from .lock_validation import (
+from .. import toml_io
+from ..build_backend import project_metadata
+from ..input_source import InputFormat, read_input_document
+from ..resolve import plan_project_inputs
+from .evidence import (
     LockConsistencyError,
     content_digest,
     read_validation_record,
     selection_inputs_digest,
     validation_digest,
 )
-from .resolve import plan_project_inputs
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
@@ -50,13 +50,12 @@ if TYPE_CHECKING:
     from nab_provider.metadata import WheelMetadata
     from nab_provider.target import ResolveTarget
 
-    from ._lockfile.native_saved import NativeSolution
-    from .inputs import ResolveInputs
-    from .prepared_input import PreparedProjectInput
-    from .resolve import ResolveFork
+    from ..inputs import ResolveInputs
+    from ..prepared_input import PreparedProjectInput
+    from ..resolve import ResolveFork
+    from .native.saved import NativeSolution
 
 __all__ = [
-    "LockConsistencyError",
     "can_reuse_pylock_document",
     "can_reuse_saved_lock",
     "check_saved_lock",
@@ -386,8 +385,8 @@ def _read_native(
     project_input: PreparedProjectInput | None,
 ) -> NativeSolution:
     """Check the native consumer's project identity before considering saved pins."""
-    from ._lockfile.native_saved import NativeSolution  # noqa: PLC0415 - native files only
-    from .native_lock import native_project_identity  # noqa: PLC0415 - native files only
+    from .native.identity import native_project_identity  # noqa: PLC0415 - native files only
+    from .native.saved import NativeSolution  # noqa: PLC0415 - native files only
 
     lock = NativeSolution(document, format_name)
     project = read_input_document(

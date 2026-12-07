@@ -8,8 +8,9 @@ import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_project.lock_preferences import LockPreferences
-from nab_project.lockfile import LockValidationError, build_pylock
+from nab_project.lockfile.errors import LockValidationError
+from nab_project.lockfile.preferences import LockPreferences
+from nab_project.lockfile.pylock import build_pylock
 from nab_project.resolve import (
     InstallContexts,
     ResolveFork,

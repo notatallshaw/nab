@@ -15,7 +15,7 @@ __lazy_modules__ = (
     "nab_index.file_urls",
     "nab_markersets.python_versions",
     "nab_project",
-    "nab_project.lock_policy",
+    "nab_project.lockfile.policy",
     "nab_project.paths",
     "nab_project.workspace",
     "nab_provider.archive",
@@ -61,7 +61,7 @@ from nab_project.conflicts import (
     ConflictPolicy,
     ConflictSet,
 )
-from nab_project.lock_policy import LockPolicy
+from nab_project.lockfile.policy import LockPolicy
 from nab_project.paths import is_usable_path_name, resolve_path
 from nab_project.value import ValueType
 from nab_project.workspace import WorkspaceConfig, WorkspaceDiscoveryError

@@ -8,21 +8,22 @@ import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_project.lockfile import (
-    BASE_MEMBER,
+from nab_project.lockfile.groups import BASE_MEMBER
+from nab_project.lockfile.model import (
     IndexPin,
-    InvalidLockfileError,
-    LockfileSyntaxError,
     LockInput,
-    RootRequirement,
     TargetLock,
     WheelArtifact,
-    build_pylock,
-    check_locked,
     drop_workspace_pins,
-    read_lockfile_packages,
-    render_lock,
     summarize_lock,
+)
+from nab_project.lockfile.preferences import read_lockfile_packages
+from nab_project.lockfile.pylock import build_pylock, render_lock
+from nab_project.lockfile.validate import (
+    InvalidLockfileError,
+    LockfileSyntaxError,
+    RootRequirement,
+    check_locked,
 )
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
@@ -157,7 +158,7 @@ class TestReadErrors:
             raise ValueError("integer conversion refused")
 
         monkeypatch.setattr(
-            "nab_project._lockfile.validate.validate_specifier_versions", refuse
+            "nab_project.lockfile.validate.validate_specifier_versions", refuse
         )
         with pytest.raises(InvalidLockfileError, match="requires-python"):
             check_locked(

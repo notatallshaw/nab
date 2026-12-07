@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from nab_markersets.markersets import MarkerSet
 from nab_provider.records import select_artifact_hash
 
-from .pylock import LockValidationError
+from ..errors import LockValidationError
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping

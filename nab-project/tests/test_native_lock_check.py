@@ -11,26 +11,24 @@ from packaging.markers import Marker
 from packaging.version import Version
 
 from nab_project import toml_io, toml_writer
-from nab_project._lockfile.native_saved import NativeSolution
 from nab_project.inputs import ResolveInputs
-from nab_project.lock_check import (
-    LockConsistencyError,
-    can_reuse_saved_lock,
-    check_saved_lock,
-)
-from nab_project.lock_preferences import read_lock_preferences
-from nab_project.lock_validation import snapshot_inputs
-from nab_project.lockfile import (
+from nab_project.lockfile.check import can_reuse_saved_lock, check_saved_lock
+from nab_project.lockfile.errors import LockValidationError
+from nab_project.lockfile.evidence import LockConsistencyError, snapshot_inputs
+from nab_project.lockfile.model import (
     ArchivePin,
     IndexPin,
     LocalPin,
     LockInput,
-    LockValidationError,
     Provenance,
     TargetLock,
     WheelArtifact,
 )
-from nab_project.native_lock import write_pdm_lock, write_poetry_lock, write_uv_lock
+from nab_project.lockfile.native.pdm import write_pdm_lock
+from nab_project.lockfile.native.poetry import write_poetry_lock
+from nab_project.lockfile.native.saved import NativeSolution
+from nab_project.lockfile.native.uv import write_uv_lock
+from nab_project.lockfile.preferences import read_lock_preferences
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 

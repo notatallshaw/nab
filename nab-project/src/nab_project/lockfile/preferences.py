@@ -15,8 +15,8 @@ from packaging.utils import canonicalize_name
 from nab_provider.environment import marker_environment
 from nab_provider.tags import TagSet, parse_wheel_tag_set
 
-from . import toml_io
-from .paths import path_state
+from .. import toml_io
+from ..paths import path_state
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -174,7 +174,7 @@ def read_lock_preferences(
 ) -> SavedPreferences | None:
     """Read optional prior version hints, refusing an unreadable or invalid lock."""
     if native_format is not None:
-        from ._lockfile.native_saved import NativeSolution  # noqa: PLC0415 - read native files on demand
+        from .native.saved import NativeSolution  # noqa: PLC0415 - read native files on demand
 
         try:
             return NativeSolution(toml_io.load_path(path), native_format, exclude)

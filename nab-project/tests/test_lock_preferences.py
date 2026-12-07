@@ -18,7 +18,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from nab_project.inputs import ResolveInputs
-from nab_project.lock_preferences import LockPreferences, read_lock_preferences
+from nab_project.lockfile.preferences import LockPreferences, read_lock_preferences
 from nab_project.resolve import resolve_with_coordinator
 from nab_provider.environment import marker_environment
 from nab_provider.metadata import parse_metadata

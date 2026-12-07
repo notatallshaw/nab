@@ -13,7 +13,7 @@ from packaging.version import Version
 
 from nab_markersets.conversions import PreparedMarkerSets
 from nab_markersets.markersets import DecisionStore, MarkerSet
-from nab_project._lockfile import disjointness, pylock
+from nab_project.lockfile import disjointness, pylock
 from nab_provider.conflict_kind import KIND_EXTRA
 
 

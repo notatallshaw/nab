@@ -18,8 +18,7 @@ from packaging.version import Version
 from nab_project import toml_io, toml_writer
 from nab_project._resolve.engine import InstallContexts
 from nab_project.inputs import ResolveInputs
-from nab_project.lock_check import (
-    LockConsistencyError,
+from nab_project.lockfile.check import (
     _check_fixed_solution,
     _check_local_artifacts,
     _check_target_slices,
@@ -29,9 +28,14 @@ from nab_project.lock_check import (
     can_reuse_saved_lock,
     check_saved_lock,
 )
-from nab_project.lock_policy import LockPolicy
-from nab_project.lock_validation import content_digest, snapshot_inputs
-from nab_project.lockfile import ArchivePin, LockInput, TargetLock, render_lock
+from nab_project.lockfile.evidence import (
+    LockConsistencyError,
+    content_digest,
+    snapshot_inputs,
+)
+from nab_project.lockfile.model import ArchivePin, LockInput, TargetLock
+from nab_project.lockfile.policy import LockPolicy
+from nab_project.lockfile.pylock import render_lock
 from nab_project.resolve import (
     ResolveFork,
     build_lock_input,
@@ -126,7 +130,7 @@ def test_unchanged_inputs_skip_graph_planning(
     def unexpected(*args: object, **kwargs: object) -> None:
         pytest.fail("unchanged inputs must not plan a graph or resolve")
 
-    monkeypatch.setattr("nab_project.lock_check.plan_project_inputs", unexpected)
+    monkeypatch.setattr("nab_project.lockfile.check.plan_project_inputs", unexpected)
     _check(case)
     assert case[0].read_bytes() == before
 

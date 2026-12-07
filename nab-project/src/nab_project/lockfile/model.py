@@ -1,27 +1,11 @@
-"""PEP 751 lockfile (``pylock.toml``) emission for nab-project.
-
-Public surface for producing lockfiles from a resolve. The three
-emitters are :func:`write_lock` (PEP 751 ``pylock.toml``),
-:func:`write_requirements_with_hashes`, and
-:func:`write_requirements_without_hashes`. A resolve contributes one
-:class:`TargetLock` per environment it ran against; the writer
-collapses them into one ``Package`` per distinct ``(name, version,
-source)`` with a marker disjoining the targets that chose it, and drops
-the marker when every target agrees.
-"""
+"""Pins, artifacts and resolved target records used to write lockfiles."""
 
 from __future__ import annotations
 
 __lazy_modules__ = (
     "datetime",
-    "nab_project._lockfile.builder",
-    "nab_project._lockfile.disjointness",
-    "nab_project._lockfile.groups",
-    "nab_project._lockfile.pylock",
-    "nab_project._lockfile.requirements",
-    "nab_project._lockfile.validate",
-    "nab_project.lock_preferences",
-    "packaging.pylock",
+    "nab_project.lockfile.errors",
+    "nab_provider.records",
     "packaging.utils",
     "packaging.version",
 )
@@ -30,46 +14,15 @@ import logging
 from datetime import timezone
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
-from packaging.pylock import is_valid_pylock_path
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from nab_candidates.records import HashableRecord, Record
+from nab_provider.records import ACCEPTED_HASH_ALGORITHMS
 from nab_provider.value import FACTORY, FactoryDefault, factory_value, replace
 
-from ._lockfile.builder import (
-    ArtifactMemo,
-    MissingHashError,
-    MissingSdistError,
-    MissingVcsCommitError,
-    build_target_lock,
-    collect_dependency_requirements,
-    read_lockfile_anchor,
-    strip_userinfo,
-)
-from ._lockfile.disjointness import DisjointnessError
-from ._lockfile.groups import BASE_MEMBER
-from ._lockfile.pylock import (
-    DivergentBaseDependencyError,
-    LockValidationError,
-    build_pylock,
-    render_lock,
-    write_lock,
-)
-from ._lockfile.requirements import (
-    write_requirements_with_hashes,
-    write_requirements_without_hashes,
-)
-from ._lockfile.validate import (
-    InvalidLockfileError,
-    LockDisqualification,
-    LockfileSyntaxError,
-    RootRequirement,
-    check_locked,
-    resolve_dependency_references,
-)
-from .lock_preferences import read_lockfile_packages
-from .value import ValueType
+from ..value import ValueType
+from .errors import LockValidationError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -81,62 +34,32 @@ if TYPE_CHECKING:
     from nab_provider.overrides import PackageOverride
     from nab_provider.target import ResolveTarget
 
-    from .conflicts import ConflictSet
-    from .declarations import DependencyDeclaration
+    from ..conflicts import ConflictSet
+    from ..declarations import DependencyDeclaration
 
 
 __all__ = [
-    "ACCEPTED_HASH_ALGORITHMS",
-    "BASE_MEMBER",
     "LOCK_VERSION",
     "ArchivePin",
-    "ArtifactMemo",
-    "DisjointnessError",
-    "DivergentBaseDependencyError",
     "IndexPin",
-    "InvalidLockfileError",
     "LocalPin",
-    "LockDisqualification",
     "LockInput",
-    "LockValidationError",
-    "LockfileSyntaxError",
-    "MissingHashError",
-    "MissingSdistError",
-    "MissingVcsCommitError",
     "PinShape",
     "Provenance",
-    "RootRequirement",
     "SdistArtifact",
     "TargetLock",
     "VcsPin",
     "WheelArtifact",
-    "build_pylock",
-    "build_target_lock",
-    "check_locked",
-    "collect_dependency_requirements",
     "drop_workspace_pins",
     "format_package_count",
-    "is_valid_pylock_path",
     "package_metadata_override_records",
-    "read_lockfile_anchor",
-    "read_lockfile_packages",
-    "render_lock",
-    "resolve_dependency_references",
-    "strip_userinfo",
     "summarize_lock",
-    "write_lock",
-    "write_requirements_with_hashes",
-    "write_requirements_without_hashes",
 ]
 
 
 logger = logging.getLogger(__name__)
 
 LOCK_VERSION = "1.0"
-
-# Verification prefers sha256 (pip's hash-checking baseline), not the strongest;
-# any one published hash verifies the same bytes.
-ACCEPTED_HASH_ALGORITHMS: tuple[str, ...] = ("sha256", "sha384", "sha512")
 
 
 def _select_primary_digest(
@@ -615,7 +538,8 @@ class TargetLock(HashableRecord):
     ``package_gates`` maps a package this target locked to every install
     context that reaches it, as ``(kind, name)`` members: each selected
     extra and group, including the conflict fork's own selection, and
-    :data:`BASE_MEMBER` for the project's own dependencies, which the
+    :data:`~nab_project.lockfile.groups.BASE_MEMBER` for the project's own dependencies,
+    which the
     writer renames to ``[tool.nab].base-group``.  The writer disjoins
     them into ``'name' in extras`` / ``'name' in dependency_groups``
     clauses on that package's marker.  With no ``base-group`` set there
@@ -902,7 +826,7 @@ def summarize_lock(
     A matrix pins a package once per tuple, and two tuples may disagree, so
     there is no one version to diff against the prior lock; it reports the
     tuples it covered instead.  ``prior`` comes from
-    :func:`read_lockfile_packages`.
+    :func:`~nab_project.lockfile.preferences.read_lockfile_packages`.
     """
     if len(lock_input.targets) > 1:
         return f"{len(lock_input.targets)} tuples"
