@@ -6,7 +6,7 @@ from __future__ import annotations
 import pickle
 import sys
 from collections import UserDict, defaultdict
-from collections.abc import ItemsView, Mapping
+from collections.abc import Hashable, ItemsView, Mapping
 from copy import deepcopy
 from typing import Any, ClassVar
 
@@ -3264,8 +3264,8 @@ def climbing_packages(count: int) -> dict[str, dict[int, dict[str, Range]]]:
 
 
 def stamp_stands(
-    solution: PartialSolution[str, int],
-    stamp: tuple[Assignment[str, int], int, int] | None,
+    solution: PartialSolution[object, Hashable],
+    stamp: tuple[Assignment[object, Hashable], int, int] | None,
 ) -> bool:
     """Whether a clause's stamp still lets unit propagation skip it."""
     if stamp is None:
@@ -3323,7 +3323,7 @@ class TestSettledClauseSkip:
     ) -> None:
         """A contradicted term settles a clause until its trail entry goes."""
         evaluate = propagate._evaluate
-        settled: dict[int, tuple[Assignment[str, int], int, int]] = {}
+        settled: dict[int, tuple[Assignment[object, Hashable], int, int]] = {}
         repeats: list[Incompatibility[str, int]] = []
 
         def record(

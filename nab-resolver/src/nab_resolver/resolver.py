@@ -30,7 +30,7 @@ __lazy_modules__ = (
 
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import Any, Final, Generic, Protocol
+from typing import TYPE_CHECKING, Any, Final, Generic, Protocol
 
 from ._compat import override
 from ._search import conflict, decide, incompat_index, propagate
@@ -54,6 +54,11 @@ from .types import (
     Term,
     VersionType,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Hashable
+
+    from ._search.partial_solution import Assignment
 
 __all__ = [
     "DEFAULT_MAX_ITERATIONS",
@@ -689,16 +694,16 @@ class Resolver(Generic[PackageType, VersionType]):
         # The widest value the type expresses is the identity a caller folds
         # with, but a term needs a top its own difference agrees with, since
         # conflict resolution relies on ``x.is_subset((x - y) | y)``.
-        self.fold_identity: RangeProtocol[Any] = range_type.full()
-        self.term_top: RangeProtocol[Any] = ~range_type.empty()
+        self.fold_identity: RangeProtocol[VersionType] = range_type.full()
+        self.term_top: RangeProtocol[VersionType] = ~range_type.empty()
         self._term_top_differs = self.fold_identity != self.term_top
 
         # as_term_range's answer per supplied range object, keyed by id() with
         # term_range_keepalive holding the keys alive. Uncapped, unlike
         # propagate's token memo: the keys are clause and decision ranges rather
         # than every propagation probe.
-        self.term_range_by_id: dict[int, RangeProtocol[Any]] = {}
-        self.term_range_keepalive: list[RangeProtocol[Any]] = []
+        self.term_range_by_id: dict[int, RangeProtocol[VersionType]] = {}
+        self.term_range_keepalive: list[RangeProtocol[VersionType]] = []
 
         # Root clauses include the virtual package and its own version type.
         self.incompatibilities: list[Incompatibility[Any, Any]] = []
@@ -709,7 +714,9 @@ class Resolver(Generic[PackageType, VersionType]):
         # Per clause, the trail entry whose package contradicted one of its
         # terms, that entry's trail index, and the contradiction epoch it was
         # read in.  Unit propagation skips the clause while the entry stands.
-        self.clause_contradicted_by: list[Any] = []
+        self.clause_contradicted_by: list[
+            tuple[Assignment[object, Hashable], int, int] | None
+        ] = []
         self.unchecked_provider_clauses: deque[int] = deque()
 
         # Keyed by (package, dep_package, dep_constraint, dep_positive); used
@@ -758,16 +765,18 @@ class Resolver(Generic[PackageType, VersionType]):
         # rather than bound structures. The counter never rewinds, so clearing
         # this table alone only strands relation_cache entries; it can never
         # point a live one at a different range.
-        self.range_tokens: dict[RangeProtocol[Any], int] = {}
+        self.range_tokens: dict[RangeProtocol[VersionType], int] = {}
         self.next_range_token = 0
 
         # range_token_by_id is keyed by id(), and interned_ranges keeps those
         # objects alive so an address is never reused under a live entry, which
         # is why the two are wiped together.
         self.range_token_by_id: dict[int, int] = {}
-        self.interned_ranges: list[RangeProtocol[Any]] = []
+        self.interned_ranges: list[RangeProtocol[VersionType]] = []
 
-    def as_term_range(self, range_: RangeProtocol[Any]) -> RangeProtocol[VersionType]:
+    def as_term_range(
+        self, range_: RangeProtocol[VersionType]
+    ) -> RangeProtocol[VersionType]:
         """Return the term constraint to record for a supplied range.
 
         Ranges admitting all of ``full()`` are narrowed to the term top while
@@ -841,7 +850,7 @@ class Resolver(Generic[PackageType, VersionType]):
         restart_threshold = self._RESTART_THRESHOLD
         restarts_remaining = self._MAX_RESTARTS
 
-        changed_package: Any = ROOT
+        changed_package: object = ROOT
 
         for _ in self.iter_rounds():
             self.stats.rounds += 1
@@ -1107,7 +1116,7 @@ class Resolver(Generic[PackageType, VersionType]):
         conflicting_incompatibility: Incompatibility[Any, Any],
         restart_threshold: int,
         restarts_remaining: int,
-    ) -> tuple[Any, int, int]:
+    ) -> tuple[object, int, int]:
         """Run conflict resolution, targeted backtrack, and restart phases."""
         if self.deferred is not None:
             self.deferred.clear()
@@ -1115,7 +1124,7 @@ class Resolver(Generic[PackageType, VersionType]):
         self.observer.on_conflict(conflicting_incompatibility)
         learned = conflict.conflict_resolution(self, conflicting_incompatibility)
         # Re-propagate from the learned clause's first package.
-        changed_package: Any = learned.terms[0].package
+        changed_package: object = learned.terms[0].package
 
         triggering = conflict.maybe_targeted_backtrack(self)
         if triggering is not None:
