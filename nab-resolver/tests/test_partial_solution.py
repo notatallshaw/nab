@@ -275,10 +275,10 @@ class TestMultipleDerivations:
         foo_range = ps.get("foo")
         ps.backtrack(0)
 
-        assert ps._effective_range_cache["foo"] is foo_range
+        assert ps.effective_range_cache["foo"] is foo_range
 
-        assert "bar" not in ps._effective_range_cache
-        assert "baz" not in ps._effective_range_cache
+        assert "bar" not in ps.effective_range_cache
+        assert "baz" not in ps.effective_range_cache
 
     def test_satisfier_with_multiple_positive_derivations(self) -> None:
         """satisfier walks through multiple positive derivations."""
@@ -320,11 +320,13 @@ class TestMultipleDerivations:
         assert s is not None
 
 
-def _linear_satisfier(ps: PartialSolution, term: Term) -> object:
+def _linear_satisfier(
+    ps: PartialSolution[str, int], term: Term[str, int]
+) -> Assignment[str, int] | None:
     """Reference linear scan, independent of the binary-search satisfier."""
     cum_pos = cum_neg = None
     is_positive = term.is_positive()
-    for a in ps._assignments_by_package.get(term.package, ()):
+    for a in ps.assignments_for(term.package):
         if a.is_decision or a.positive:
             cum_pos = a.accumulated_range
         else:

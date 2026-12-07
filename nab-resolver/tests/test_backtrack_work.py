@@ -37,8 +37,10 @@ def test_trail_visits_depend_on_removed_packages(
         solution.decide(f"kept-{index}", 0)
     for index in range(removed):
         solution.decide(f"removed-{index}", 1)
-    trails = CountingTrails(solution._assignments_by_package)
-    monkeypatch.setattr(solution, "_assignments_by_package", trails)
+
+    # Count dictionary visits during real backtracking.
+    trails = CountingTrails(solution.assignments_by_package)
+    monkeypatch.setattr(solution, "assignments_by_package", trails)
 
     solution.backtrack(retained)
 
@@ -73,8 +75,9 @@ def test_interleaved_changes_restore_each_affected_package_once(
     solution.derive("mixed", Range.less_than(8), positive=True, cause=cause)
     solution.derive("negative", Range.singleton(7), positive=False, cause=cause)
     later_decisions = solution.decisions()
-    trails = CountingTrails(solution._assignments_by_package)
-    monkeypatch.setattr(solution, "_assignments_by_package", trails)
+
+    trails = CountingTrails(solution.assignments_by_package)
+    monkeypatch.setattr(solution, "assignments_by_package", trails)
 
     solution.backtrack(1)
 
@@ -120,8 +123,9 @@ def test_backtrack_invalidates_each_changed_package_once(
         solution.derive("mixed", Range.singleton(9), positive=False, cause=cause)
         solution.derive("removed", Range.full(), positive=True, cause=cause)
     solution.take_changed_packages()
-    cache = CountingCache(solution._effective_range_cache)
-    monkeypatch.setattr(solution, "_effective_range_cache", cache)
+
+    cache = CountingCache(solution.effective_range_cache)
+    monkeypatch.setattr(solution, "effective_range_cache", cache)
 
     solution.backtrack(1)
 
@@ -152,7 +156,7 @@ def test_repeated_backtracks_preserve_trail_indices_and_cumulative_ranges() -> N
         solution.backtrack(1)
 
         assert solution.trail_length == retained
-        assert [a.trail_index for a in solution._assignments] == list(range(retained))
+        assert [a.trail_index for a in solution.assignments] == list(range(retained))
         assert dict(solution.decisions()) == {"kept": 1}
         assert solution.get("mixed") == initial
         assert solution.get("removed") is None
@@ -187,15 +191,15 @@ def test_fully_removed_package_does_not_pop_individual_entries() -> None:
     solution.decide("removed", 1)
     for _ in range(8):
         solution.derive("removed", Range.full(), positive=True, cause=cause)
-    entries = CountingEntries(solution._assignments_by_package["removed"])
-    solution._assignments_by_package["removed"] = entries
+    entries = CountingEntries(solution.assignments_by_package["removed"])
+    solution.assignments_by_package["removed"] = entries
     retained = solution.assignments_for("removed")
 
     solution.backtrack(0)
 
     assert entries.pops == 0
     assert not retained
-    assert not solution._assignments_by_package
+    assert not solution.assignments_by_package
     assert solution.trail_length == 0
     assert solution.get("removed") is None
     assert not solution.decisions()

@@ -2824,7 +2824,7 @@ class TestForceResolutionStep:
             [Term("y", Range.between(3, 5), positive=True)],
             cause=IncompatibilityCause.NO_VERSIONS,
         )
-        y_satisfier = sol._assignments_by_package["y"][-1]
+        y_satisfier = sol.assignments_for("y")[-1]
 
         result = try_force_resolution_step(
             resolver,
@@ -3238,11 +3238,11 @@ def stamp_stands(
     if stamp is None:
         return False
     entry, index, epoch = stamp
-    trail = solution._assignments
+    trail = solution.assignments
     if index >= len(trail) or trail[index] is not entry:
         return False
 
-    allowed = solution._effective_range_cache.get(entry.package)
+    allowed = solution.effective_range_cache.get(entry.package)
     return epoch == solution.contradiction_epoch or (
         allowed is not None and not allowed.is_empty
     )
