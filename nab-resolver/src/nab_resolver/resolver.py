@@ -726,7 +726,7 @@ class Resolver(Generic[PackageType, VersionType]):
         ] = {}
 
         # Dependency clauses survive backtracking and restarts.
-        self.recorded_dependencies: dict[
+        self._recorded_dependencies: dict[
             tuple[PackageType, VersionType],
             _RecordedDependencies[PackageType, VersionType],
         ] = {}
@@ -1189,7 +1189,7 @@ class Resolver(Generic[PackageType, VersionType]):
         widened = self.provider.widen_decision(package, version)
         parent_range = exact_range if widened is None else self.as_term_range(widened)
         record_key = (package, version)
-        prior = self.recorded_dependencies.get(record_key)
+        prior = self._recorded_dependencies.get(record_key)
         if prior is not None and (
             prior.parent_range is parent_range or prior.parent_range == parent_range
         ):
@@ -1233,7 +1233,7 @@ class Resolver(Generic[PackageType, VersionType]):
             decide.absorb_redundant_requirement(
                 self, dependency_package, dependency_range, incompatibility
             )
-        self.recorded_dependencies[record_key] = record
+        self._recorded_dependencies[record_key] = record
 
     def _build_result(self) -> Solution[PackageType, VersionType]:
         """Build the final result, including only reachable packages.
@@ -1261,7 +1261,7 @@ class Resolver(Generic[PackageType, VersionType]):
         self.clause_contradicted_by.clear()
         self.unchecked_provider_clauses.clear()
         self.dependency_index.clear()
-        self.recorded_dependencies.clear()
+        self._recorded_dependencies.clear()
         self.solution = PartialSolution(range_type=self.range_type)
         self.stats = ResolverStats()
 

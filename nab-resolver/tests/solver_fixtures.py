@@ -8,13 +8,16 @@ from typing import Any, ClassVar
 from nab_resolver._compat import override
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 from nab_resolver.ranges import Range
+from nab_resolver.resolver import ResolverObserver
 from nab_resolver.types import Incompatibility, RangeProtocol, RangeRelation
 
 
 class DictProvider:
     """In-memory provider for testing. Packages are strings, versions are ints."""
 
-    def __init__(self, packages: dict[str, dict[int, dict[str, Range]]]) -> None:
+    def __init__(
+        self, packages: Mapping[str, Mapping[int, Mapping[str, Range]]]
+    ) -> None:
         self._packages = packages
 
     def _get_versions(self, package: str) -> list[int]:
@@ -35,7 +38,7 @@ class DictProvider:
     ) -> bool:
         return any(v in version_range for v in self._get_versions(package))
 
-    def get_dependencies(self, package: str, version: int) -> dict[str, Range]:
+    def get_dependencies(self, package: str, version: int) -> Mapping[str, Range]:
         return self._packages.get(package, {}).get(version, {})
 
     def begin_decision_scan(self) -> None:
@@ -79,6 +82,45 @@ class DictProvider:
     ) -> RangeProtocol[int]:
         """Identity: constraints render as stored."""
         return constraint
+
+
+LogEntry = tuple[str, str, int | None]
+
+
+class CallLogProvider(DictProvider):
+    """DictProvider that appends the questions it is asked to a shared log."""
+
+    def __init__(
+        self,
+        packages: Mapping[str, Mapping[int, Mapping[str, Range]]],
+        log: list[LogEntry],
+    ) -> None:
+        super().__init__(packages)
+        self._log = log
+
+    @override
+    def choose_version(
+        self, package: str, version_range: RangeProtocol[int]
+    ) -> int | None:
+        chosen = super().choose_version(package, version_range)
+        self._log.append(("choose_version", package, chosen))
+        return chosen
+
+    @override
+    def get_dependencies(self, package: str, version: int) -> Mapping[str, Range]:
+        self._log.append(("get_dependencies", package, version))
+        return super().get_dependencies(package, version)
+
+
+class DecisionLogObserver(ResolverObserver[str, int]):
+    """Writes decisions into the provider's log so the two interleave."""
+
+    def __init__(self, log: list[LogEntry]) -> None:
+        self._log = log
+
+    @override
+    def on_decision(self, package: str, version: int, level: int) -> None:
+        self._log.append(("decide", package, version))
 
 
 class FlaggedRange:
