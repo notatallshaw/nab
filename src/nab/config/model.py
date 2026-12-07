@@ -404,7 +404,7 @@ def read_pyproject_config(
     document = _read_pyproject_document(
         path, input_format=input_format, project_input=project_input
     )
-    project_table = _checked_project_table(
+    _validate_project_settings(
         document,
         kind=SourceKind.SCRIPT
         if input_format is InputFormat.SCRIPT
@@ -422,7 +422,7 @@ def read_pyproject_config(
         input_format=input_format,
     )
     with resolve_anchor(anchor):
-        layers = discover_layers(roots, project_table=project_table)
+        layers = discover_layers(roots, project_document=document)
         if plan_settings is not None:
             layers.append(plan_settings)
         cli_layer = build_cli_layer(cli_overrides or {})
@@ -881,9 +881,9 @@ def _read_pyproject_document(
         raise ConfigError(msg) from exc
 
 
-def _checked_project_table(
+def _validate_project_settings(
     document: Mapping[str, object], *, kind: SourceKind
-) -> Mapping[str, object]:
+) -> None:
     """Validate the project's Nab table before folding its settings."""
     raw = toml_io.tool_nab_section(document)
     if not toml_io.is_table(raw):
@@ -897,8 +897,6 @@ def _checked_project_table(
     if unknown:
         msg = f"unknown [tool.nab] keys: {unknown!r}; expected one of {sorted(known)!r}"
         raise ConfigError(msg)
-
-    return raw
 
 
 def plan_targets(config: NabProjectConfig) -> tuple[ResolveTarget, ...]:

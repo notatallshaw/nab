@@ -128,7 +128,7 @@ def download(  # noqa: PLR0913 - one keyword per flag is the public surface
     ``nab lock``.
     """
     path, input_format = select_input(path, script)
-    require_pyproject_file(path, input_format=input_format)
+    project_document = require_pyproject_file(path, input_format=input_format)
     overrides = collect_cli_overrides(
         cli_resolution=project_resolution,
         cli_offline=offline,
@@ -172,7 +172,9 @@ def download(  # noqa: PLR0913 - one keyword per flag is the public surface
     project_overrides = project_config_overrides(overrides)
     check_project_overrides_or_exit(project_overrides)
 
-    ladder = read_config_ladder(path, overrides, input_format=input_format)
+    ladder = read_config_ladder(
+        path, overrides, input_format=input_format, project_document=project_document
+    )
     reject_python_flag_in_universal(ladder, python)
     settings = layered_run_settings_or_exit(ladder, produces_lock=False)
     check_script_options(
