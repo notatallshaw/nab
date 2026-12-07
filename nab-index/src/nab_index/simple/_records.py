@@ -227,7 +227,7 @@ def _with_yanked_file(
 ) -> list[WheelFile | SdistFile]:
     """Retain a withdrawn file without adding storage to ordinary records."""
     # Load withdrawal record classes only when the page contains a yank.
-    from nab_provider.yanking import append_yanked_file  # noqa: PLC0415
+    from nab_provider.yanked.files import append_yanked_file  # noqa: PLC0415
 
     return append_yanked_file(
         files, file, reason=reason if isinstance(reason, str) else True

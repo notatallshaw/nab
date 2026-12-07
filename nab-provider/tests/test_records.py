@@ -145,7 +145,7 @@ def test_minimal_constructor_uses_expected_defaults(
 
 def test_withdrawn_wheel_releases_the_original_record_slots() -> None:
     from nab_provider.records import release_wheel_payload
-    from nab_provider.yanking import mark_yanked
+    from nab_provider.yanked.files import mark_yanked
 
     wheel = WheelFile(
         filename="pkg-1-py3-none-any.whl",

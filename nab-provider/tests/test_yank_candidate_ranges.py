@@ -14,9 +14,9 @@ from nab_candidates.file_search import FileMetadataKey
 from nab_provider.policy import ResolutionStrategy
 from nab_provider.provider import Provider
 from nab_provider.testing import make_coordinator, make_wheel
-from nab_provider.yank_catalogue import Candidate, CandidateMetadata
-from nab_provider.yanked_resolution import YankSearchProvider
-from nab_provider.yanking import mark_yanked
+from nab_provider.yanked.catalogue import Candidate, CandidateMetadata
+from nab_provider.yanked.files import mark_yanked
+from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver.ranges import Range
 from nab_resolver.types import RootRequirement
 

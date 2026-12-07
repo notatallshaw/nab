@@ -30,7 +30,7 @@ __lazy_modules__ = (
     "nab_provider.records",
     "nab_provider.serialization",
     "nab_provider.store",
-    "nab_provider.yanking",
+    "nab_provider.yanked.files",
     "nab_resolver.diagnostics",
     "packaging.utils",
     "threading",
@@ -93,7 +93,7 @@ from nab_provider.store import (
     range_pending_key,
     sdist_artifact_key,
 )
-from nab_provider.yanking import YankedListing
+from nab_provider.yanked.files import YankedListing
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from . import _fetch_requests as fetch_requests

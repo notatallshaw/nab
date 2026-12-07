@@ -890,7 +890,7 @@ def _dynamic_sdist_remedy(
 ) -> str:
     """Suggest a metadata-policy edit in the declaration that controls it."""
     # listing_diagnosis imports listing, which imports this module.
-    from .listing_diagnosis import OverrideLayer
+    from .listings.diagnostics import OverrideLayer
 
     source = provider.override_source(
         canonical,
@@ -944,7 +944,7 @@ def _assumed_wheel_candidates(
 ) -> list[WheelFile]:
     """Find same-release metadata candidates under the non-tag artifact policies."""
     # listing imports this module for ordinary metadata selection.
-    from .listing import base_distributions
+    from .listings.filtering import base_distributions
 
     files = provider.coordinator.index.get_listing(package) or ()
     with provider.reading_listing(package, files):

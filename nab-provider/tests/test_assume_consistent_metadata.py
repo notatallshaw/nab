@@ -25,7 +25,7 @@ from nab_provider.testing import (
     make_wheel,
     pkg_override,
 )
-from nab_provider.yanking import mark_yanked
+from nab_provider.yanked.files import mark_yanked
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

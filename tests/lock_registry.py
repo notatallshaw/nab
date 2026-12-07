@@ -14,7 +14,7 @@ from nab_provider.testing import (
     make_metadata,
     make_wheel,
 )
-from nab_provider.yanking import append_yanked_file
+from nab_provider.yanked.files import append_yanked_file
 
 
 class Registry:

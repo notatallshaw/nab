@@ -370,7 +370,7 @@ class InMemoryIndex:
                 has_yanked_files = bool(yanked)
             if has_yanked_files or yanked:
                 # Ordinary listings do not need the withdrawal record classes.
-                from .yanking import YankedListing  # noqa: PLC0415
+                from .yanked.files import YankedListing  # noqa: PLC0415
 
                 materialised = YankedListing(materialised, withdrawn_versions=yanked)
         result = _ListingResult(

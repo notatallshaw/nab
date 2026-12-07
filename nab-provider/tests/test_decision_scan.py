@@ -30,17 +30,17 @@ from packaging.ranges import VersionRange
 from packaging.version import Version
 
 from nab_provider._provider.priority import _NO_LISTING_PRIOR
-from nab_provider.priority import (
-    CONFLICT_THRESHOLD,
-    CULPRIT_DEMOTE_THRESHOLD,
-    TIER_CULPRIT,
-    compute_tier,
-)
 from nab_provider.provider import DecisionOrder, Provider
 from nab_provider.records import WheelFile
 from nab_provider.store import InMemoryIndex
 from nab_provider.testing import FakeFetchPort, make_coordinator, make_wheel
 from nab_resolver import decide
+from nab_resolver.priority import (
+    CONFLICT_THRESHOLD,
+    CULPRIT_DEMOTE_THRESHOLD,
+    TIER_CULPRIT,
+    compute_tier,
+)
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 

@@ -7,7 +7,7 @@ from functools import partial
 import pytest
 from packaging.version import Version
 
-from nab_provider._provider.listing import parse_prefetched_metadata
+from nab_provider._provider.listings.prefetch import parse_prefetched_metadata
 from nab_provider._provider.metadata_resolver import fetch_sdist_metadata, pick_dist
 from nab_provider.errors import YankAdmissionRequiredError
 from nab_provider.overrides import IndexOverride
@@ -23,8 +23,8 @@ from nab_provider.testing import (
     make_wheel,
     pkg_override,
 )
-from nab_provider.yank_catalogue import ProviderCandidateCatalogue
-from nab_provider.yanking import mark_yanked
+from nab_provider.yanked.catalogue import ProviderCandidateCatalogue
+from nab_provider.yanked.files import mark_yanked
 
 _TARGET = ResolveTarget.for_declared(
     python_version="3.12", spec=PlatformSpec("linux_x86_64")

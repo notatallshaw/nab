@@ -7,7 +7,7 @@ from packaging.ranges import VersionRange
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from nab_provider._provider.listing import prefetch_root_batch
+from nab_provider._provider.listings.prefetch import prefetch_root_batch
 from nab_provider.policy import ResolutionStrategy
 from nab_provider.provider import Provider
 from nab_provider.records import DistFile

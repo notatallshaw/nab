@@ -12,8 +12,8 @@ from packaging.version import Version
 
 from nab_provider.records import WheelFile
 from nab_provider.target import ResolveTarget
-from nab_provider.yanked_resolution import YankSearchProvider
-from nab_provider.yanking import mark_yanked
+from nab_provider.yanked.files import mark_yanked
+from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver.errors import (
     ResolutionInvariantError,
     ResolutionLimitError,

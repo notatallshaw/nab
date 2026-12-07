@@ -12,9 +12,9 @@ from nab_candidates.admission import AdmissionScope
 from nab_candidates.file_search import FileMetadataKey, YankAdmissionKey
 from nab_provider.provider import Provider
 from nab_provider.testing import make_coordinator, make_metadata, make_wheel
-from nab_provider.yank_catalogue import Candidate
-from nab_provider.yanked_resolution import YankSearchProvider, _AdmissionRequiredError
-from nab_provider.yanking import mark_yanked
+from nab_provider.yanked.catalogue import Candidate
+from nab_provider.yanked.files import mark_yanked
+from nab_provider.yanked.search import YankSearchProvider, _AdmissionRequiredError
 from nab_resolver.errors import ResolutionLimitError
 from nab_resolver.ranges import Range
 from nab_resolver.types import RootRequirement

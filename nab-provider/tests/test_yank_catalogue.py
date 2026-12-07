@@ -8,7 +8,6 @@ from packaging.requirements import Requirement
 from packaging.version import Version
 
 from nab_candidates.release_search import PythonFileResolution
-from nab_provider import yanked_resolution
 from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
 from nab_provider.policy import ExtrasMode
 from nab_provider.provider import Provider
@@ -20,9 +19,10 @@ from nab_provider.testing import (
     make_metadata,
     make_wheel,
 )
-from nab_provider.yank_catalogue import Candidate, ProviderCandidateCatalogue
-from nab_provider.yanked_resolution import YankSearchProvider
-from nab_provider.yanking import mark_yanked
+from nab_provider.yanked import search as yanked_resolution
+from nab_provider.yanked.catalogue import Candidate, ProviderCandidateCatalogue
+from nab_provider.yanked.files import mark_yanked
+from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver.errors import ResolutionInvariantError, ResolutionLimitError
 from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS
 from nab_resolver.types import RootRequirement

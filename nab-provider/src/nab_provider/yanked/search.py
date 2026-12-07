@@ -5,11 +5,11 @@ from __future__ import annotations
 __lazy_modules__ = (
     "collections",
     "nab_candidates.candidate_tokens",
-    "nab_provider._provider.listing_diagnosis",
+    "nab_provider._provider.listings.diagnostics",
     "nab_provider.diagnostics",
     "nab_provider.extra_keys",
     "nab_provider.ranges",
-    "nab_provider.yank_catalogue",
+    "nab_provider.yanked.catalogue",
     "nab_resolver.errors",
     "nab_resolver.ranges",
     "nab_resolver.types",
@@ -45,18 +45,13 @@ from nab_resolver.ranges import IntegerRangeMembership, Range
 from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS, Resolver
 from nab_resolver.types import Incompatibility, IncompatibilityCause
 
-from ._compat import override
-from ._provider.listing_diagnosis import MetadataBlock, metadata_diagnostic
-from .diagnostics import ResolutionMessage
-from .extra_keys import split_extra
-from .ranges import VersionRange, require_version_range
-from .yank_admission import TargetYankAdmission
-from .yank_catalogue import (
-    Candidate,
-    ProviderCandidateCatalogue,
-    add_range,
-    merge_stats,
-)
+from .._compat import override
+from .._provider.listings.diagnostics import MetadataBlock, metadata_diagnostic
+from ..diagnostics import ResolutionMessage
+from ..extra_keys import split_extra
+from ..ranges import VersionRange, require_version_range
+from .admission import TargetYankAdmission
+from .catalogue import Candidate, ProviderCandidateCatalogue, add_range, merge_stats
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -67,9 +62,9 @@ if TYPE_CHECKING:
     from nab_resolver.resolver import ResolverProvider
     from nab_resolver.types import RangeProtocol, RootRequirement
 
-    from .diagnostics import Diagnostic
-    from .errors import YankAdmissionRequiredError
-    from .provider import Provider
+    from ..diagnostics import Diagnostic
+    from ..errors import YankAdmissionRequiredError
+    from ..provider import Provider
 
 __all__ = ["YankSearchProvider"]
 _MAX_SOLVER_ROUNDS = DEFAULT_MAX_ITERATIONS

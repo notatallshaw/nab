@@ -9,16 +9,16 @@ from packaging.requirements import Requirement
 
 from nab_candidates.file_search import CatalogueAdmission
 
-from ._compat import override
-from .yank_catalogue import Candidate
+from .._compat import override
+from .catalogue import Candidate
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from packaging.version import Version
 
-    from .provider import Provider
-    from .yank_catalogue import ProviderCandidateCatalogue
+    from ..provider import Provider
+    from .catalogue import ProviderCandidateCatalogue
 
 __all__ = ["TargetYankAdmission"]
 

@@ -85,6 +85,9 @@ disagrees with the response. Candidate and file records share comparison helpers
 | `nab-candidates` | Checks release and file choices. Tracks the exact pin that can permit a yanked file.                                                      |
 | `nab-resolver`   | Applies the ranges and learns which earlier choices must change when they conflict.                                                       |
 
+The provider's listing filter supplies the evidence behind rejected-file diagnostics. During
+look-ahead, the provider requests the next metadata batch before waiting for the current one.
+
 The native provider and `PythonFileResolution` share the release scan. If the next source file needs
 a build, a conflict from prepared metadata can let the solver revisit an earlier choice first. The
 catalogue decides which files can be prepared early.

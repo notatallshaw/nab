@@ -26,7 +26,7 @@ from nab_provider.testing import (
     make_metadata,
     make_wheel,
 )
-from nab_provider.yanking import append_yanked_file
+from nab_provider.yanked.files import append_yanked_file
 from nab_resolver.errors import ResolutionTerminatedError
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import RangeProtocol, RootRequirement

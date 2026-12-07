@@ -12,7 +12,7 @@ from packaging.requirements import Requirement
 from packaging.version import Version
 
 from nab_candidates.file_search import FileMetadataKey, YankAdmissionKey
-from nab_provider.yank_catalogue import Candidate, CandidateMetadata
+from nab_provider.yanked.catalogue import Candidate, CandidateMetadata
 from nab_resolver.ranges import Range
 
 from .strategies import PROPERTY_SETTINGS

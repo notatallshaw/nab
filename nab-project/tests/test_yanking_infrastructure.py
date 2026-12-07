@@ -21,8 +21,12 @@ from nab_provider.policy import DistPolicy, ExtrasMode, MetadataPolicy
 from nab_provider.provider import Provider, ResolutionStrategy
 from nab_provider.records import SdistFile
 from nab_provider.target import ResolveTarget
-from nab_provider.yank_catalogue import Candidate, ProviderCandidateCatalogue, add_range
-from nab_provider.yanking import mark_yanked
+from nab_provider.yanked.catalogue import (
+    Candidate,
+    ProviderCandidateCatalogue,
+    add_range,
+)
+from nab_provider.yanked.files import mark_yanked
 from nab_resolver.errors import ResolutionInvariantError
 
 from .yanked_releases import ReleaseRow, make_release_coordinator

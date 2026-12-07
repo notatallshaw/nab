@@ -4,7 +4,7 @@ The filter drops a file with a bare ``continue``, so nothing on the resolve
 path records which rung refused it.  When a package ends up with no usable
 version and the resolve then fails, the provider walks that package's raw
 listing a second time through the predicates in
-:mod:`nab_provider._provider.listing`, in the order the filter applies them,
+:mod:`nab_provider._provider.listings.filtering`, in the order the filter applies them,
 and records which one refused each file.  The two sentences the user reads,
 the default line and the ``-v`` block, are built here from that record.
 
@@ -37,12 +37,12 @@ from packaging.version import Version
 
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion, error_message
 
-from ..diagnostics import Diagnostic
-from ..errors import InvalidUploadTimeError, MetadataError, MissingExtraError
-from ..policy import DistPolicy
-from ..records import SdistFile, WheelFile
-from . import listing as _listing
-from .listing import DropCause
+from ...diagnostics import Diagnostic
+from ...errors import InvalidUploadTimeError, MetadataError, MissingExtraError
+from ...policy import DistPolicy
+from ...records import SdistFile, WheelFile
+from . import filtering as _listing
+from .filtering import DropCause
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -53,8 +53,8 @@ if TYPE_CHECKING:
 
     from nab_resolver.types import RangeProtocol
 
-    from ..provider import DistFile, Provider
-    from .listing import Cause, ListingPolicy
+    from ...provider import DistFile, Provider
+    from .filtering import Cause, ListingPolicy
 
     # The configuration keys a remedy can change.
     Field: TypeAlias = Literal[
@@ -694,7 +694,7 @@ def _detailed(
     """Record a Requires-Python or upload-time refusal with the value it quotes.
 
     Re-reads the effective value through the same provider methods
-    :func:`~nab_provider._provider.listing.python_or_time_cause` read it
+    :func:`~nab_provider._provider.listings.filtering.python_or_time_cause` read it
     through, so the clause quotes what the filter applied.
     """
     if cause == DropCause.REQUIRES_PYTHON:

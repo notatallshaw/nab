@@ -1,23 +1,16 @@
-"""Listing fetch, filter, and prefetch coordination for the provider.
-
-Owns ``fetch_versions`` and the speculative-metadata prefetch
-chain that feeds the resolver's ``choose_version`` look-ahead with
-already-cached metadata where possible.
-"""
+"""Fetch index listings and apply the provider's distribution filters."""
 
 from __future__ import annotations
 
 __lazy_modules__ = (
     "functools",
-    "nab_provider._provider.metadata_resolver",
+    "nab_provider._provider.listings.prefetch",
     "nab_provider.errors",
-    "nab_provider.fetch_port",
     "nab_provider.iso8601",
     "nab_provider.metadata",
     "nab_provider.policy",
     "nab_provider.records",
     "nab_provider.tags",
-    "nab_provider.vcs_admission",
     "packaging.specifiers",
     "packaging.version",
 )
@@ -30,39 +23,27 @@ from packaging.version import InvalidVersion, Version
 
 from nab_candidates.records import HashableRecord
 
-from ..errors import (
-    ForeignMetadataError,
-    IncompatiblePythonError,
+from ...errors import (
     IndexAccessError,
     InvalidUploadTimeError,
 )
-from ..fetch_port import BoundedListingPrefetch, RequiredWheelPrefetch
-from ..iso8601 import fast_iso_parser, parse_iso_datetime
-from ..metadata import intern_version as _intern_version
-from ..policy import DistPolicy, MetadataPolicy
-from ..records import SdistFile, WheelFile, release_wheel_payload
-from ..tags import TagSet
-from ..vcs_admission import UnsupportedVcsError
-from .metadata_resolver import (
-    is_bare_remote_wheel,
-    pick_dist_for_metadata,
-    shared_wheel,
-    version_dists,
-)
+from ...iso8601 import fast_iso_parser, parse_iso_datetime
+from ...metadata import intern_version as _intern_version
+from ...policy import DistPolicy, MetadataPolicy
+from ...records import SdistFile, WheelFile, release_wheel_payload
+from ...tags import TagSet
+from .prefetch import speculative_prefetch
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Iterable, Iterator, Sequence
     from datetime import datetime
     from typing import Literal, TypeAlias
 
     from packaging.ranges import VersionRange
 
-    from nab_resolver.types import RangeProtocol
-
-    from ..fetch_port import Waitable
-    from ..policy import ArchiveSource, LocalSource, VcsSource
-    from ..provider import DistFile, ListingFilterCache, Provider, ProviderStats
-    from ..target import ResolveTarget
+    from ...policy import ArchiveSource, LocalSource, VcsSource
+    from ...provider import DistFile, ListingFilterCache, Provider, ProviderStats
+    from ...target import ResolveTarget
 
     _PreparedListing = tuple[
         list[tuple[Version, DistFile]],
@@ -94,12 +75,6 @@ if TYPE_CHECKING:
         bool,
         dict[int, Cause | None] | None,
     ]
-
-
-# Matched to the provider's look-ahead abort threshold: prefetching 8 versions
-# covers the worst-case abort scan without overshooting.  Used by the
-# speculative root-batch prefetch and by the pipelined scan's batch.
-PREFETCH_BATCH = 8
 
 
 class DropCause:
@@ -217,226 +192,6 @@ def versions_only(
         provider.versions_only_cache[normalized] = cached
         provider.version_record_counts[normalized] = counts
     return cached
-
-
-def speculative_prefetch(
-    provider: Provider,
-    normalized: str,
-    versions: list[tuple[Version, DistFile]],
-    *,
-    version_range: VersionRange | None = None,
-) -> None:
-    """Fire metadata prefetch for likely candidates.
-
-    Called from fetch_versions and prioritize when a listing
-    first becomes available. For constrained root requirements,
-    batch-prefetch the first N candidates within the root range
-    so choose_version's look-ahead finds them cached. For
-    transitive deps, just prefetch the single best candidate.
-    """
-    if provider.checking_aligned_releases:
-        return
-
-    root_range = provider.root_requirements.get(normalized)
-    if root_range is not None and not (~root_range).is_empty:
-        prefetch_root_batch(provider, normalized, versions, root_range)
-    else:
-        _prefetch_transitive_best(
-            provider, normalized, versions, version_range=version_range
-        )
-
-
-def defer_metadata_prerelease(version: str) -> bool:
-    """Wait for a positive range before guessing metadata for a prerelease."""
-    try:
-        return Version(version).is_prerelease
-    except InvalidVersion:
-        return True
-
-
-def _has_metadata_override_or_representative(
-    provider: Provider, normalized: str, version: Version
-) -> bool:
-    """Whether a declared override or assumed wheel source can answer."""
-    if provider.effective_dependencies(normalized, version) is not None:
-        return True
-    if provider.consistent_metadata_contexts is None:
-        return False
-    source = shared_wheel(provider, normalized, version)
-    return source is not None and source.text is not None
-
-
-def prefetch_root_batch(
-    provider: Provider,
-    normalized: str,
-    versions: list[tuple[Version, DistFile]],
-    root_range: VersionRange,
-) -> None:
-    """Batch metadata fetch for the candidates inside ``root_range``.
-
-    Versions go out in the order ``choose_version`` walks them, so the look-ahead
-    finds the ones it tries first already cached.
-    """
-    # Reverse out of place: ``versions`` is the shared cached listing.
-    ordered = (
-        list(reversed(versions)) if provider.wants_lowest(normalized) else versions
-    )
-
-    items: list[tuple[str, str, str, tuple[str, str] | None]] = []
-    window = provider.root_metadata_versions
-    matches = 0
-    match: DistFile | None = None
-    previous_version: Version | None = None
-    in_root_range = False
-    constraint = provider.constraints.get(normalized)
-    for version, dist in ordered:
-        if len(items) >= window:
-            break
-
-        # Equal versions can retain different text for literal matching.
-        if previous_version is None or version is not previous_version:
-            previous_version = version
-            in_root_range = version in root_range and (
-                constraint is None or version in constraint
-            )
-        if not in_root_range:
-            continue
-
-        matches += 1
-        if (normalized, version) in provider.deps_cache:
-            continue
-        if _has_metadata_override_or_representative(provider, normalized, version):
-            continue
-
-        match = dist
-        if (
-            isinstance(dist, WheelFile)
-            and not dist.yanked
-            and (url := dist.metadata_url) is not None
-        ):
-            items.append((normalized, dist.version, url, dist.metadata_hash))
-
-    if items:
-        provider.coordinator.request_metadata_batch(items)
-    elif matches == 1:
-        _prefetch_required_wheel(provider, normalized, versions, root_range, match)
-
-
-def _prefetch_required_wheel(
-    provider: Provider,
-    normalized: str,
-    versions: list[tuple[Version, DistFile]],
-    root_range: VersionRange,
-    dist: DistFile | None,
-) -> None:
-    """Start a range read when the root admits only this remote wheel."""
-    if (
-        not provider.automatic_prefetch_admission
-        or provider.coordinator.offline
-        or not is_bare_remote_wheel(dist)
-        or dist.yanked
-    ):
-        return
-
-    # Demand also checks the base range, prerelease admission and user constraints.
-    version = provider.first_matching_version(normalized, root_range, versions)
-    if version is None or (normalized, version) in provider.prefetched_range_urls:
-        return
-
-    # A literal bound can distinguish two file labels for the same version.
-    if (
-        pick_dist_for_metadata(versions, version, provider.wheel_tags, provider.target)
-        is not dist
-    ):
-        return
-
-    if provider.coordinator.index.has_metadata(normalized, str(version), dist.url):
-        return
-
-    if isinstance(provider.coordinator, RequiredWheelPrefetch):
-        provider.prefetched_range_urls[(normalized, version)] = dist.url
-        provider.coordinator.prefetch_required_wheel(
-            normalized, str(version), dist.url, dist.hashes
-        )
-
-
-def _metadata_prefetch_version(
-    provider: Provider,
-    normalized: str,
-    versions: list[tuple[Version, DistFile]],
-    *,
-    version_range: VersionRange | None = None,
-) -> Version | None:
-    """Return one guess, deferring preference and prerelease admission."""
-    # Let demand validate known preferences before guessing another version.
-    if provider.prefetch_waits_for_preference(normalized):
-        return None
-
-    # Keep the provider's candidate-selection hook on this path.
-    best = provider.pick_best_candidate(normalized, versions)
-    if best is None:
-        return None
-    version, _ = best
-    if provider.automatic_prefetch_admission and version.is_prerelease:
-        if provider.metadata_prefetch_decisions.get(normalized) is not None:
-            return None
-        if version_range is None:
-            provider.metadata_prefetch_decisions.setdefault(normalized, None)
-            return None
-        # Use the same admission and strategy as demand, including pre-only fallback.
-        selected = provider.first_matching_version(normalized, version_range, versions)
-        if selected is None:
-            return None
-        provider.metadata_prefetch_decisions[normalized] = selected
-        version = selected
-    # Keep the next guess within the known range when the listing used a bound.
-    bound = provider.speculative_listings.get(normalized)
-    if bound is not None:
-        bound = version_range if version_range is not None else bound
-
-    return version if bound is None or version in bound else None
-
-
-def _prefetch_transitive_best(
-    provider: Provider,
-    normalized: str,
-    versions: list[tuple[Version, DistFile]],
-    *,
-    version_range: VersionRange | None = None,
-) -> None:
-    """Request one transitive guess without repeating cached or declined work."""
-    version = _metadata_prefetch_version(
-        provider, normalized, versions, version_range=version_range
-    )
-    if version is None:
-        return
-
-    # A custom candidate-selection hook can propose a release outside the constraint.
-    constraint = provider.constraints.get(normalized)
-    if constraint is not None and version not in constraint:
-        return
-    if (normalized, version) in provider.deps_cache:
-        return
-
-    if (normalized, version) in provider.speculative_candidates:
-        return
-    provider.speculative_candidates.add((normalized, version))
-
-    if _has_metadata_override_or_representative(provider, normalized, version):
-        return
-
-    # Prefetch the artifact the read picks, not the listing's first at that version.
-    dist = pick_dist_for_metadata(
-        versions, version, provider.wheel_tags, provider.target
-    )
-    if (
-        isinstance(dist, WheelFile)
-        and not dist.yanked
-        and (url := dist.metadata_url) is not None
-    ):
-        provider.coordinator.request_metadata(
-            normalized, dist.version, url, dist.metadata_hash
-        )
 
 
 def pick_best_candidate(
@@ -1039,7 +794,7 @@ def python_or_time_cause(
     Counts the drop and, on a timezone-naive upload time, refuses the run.
     The diagnosis walk calls this same body rather than a copy of it, and
     brackets the counters it raises; see
-    :func:`nab_provider._provider.listing_diagnosis.python_or_time_verdict`,
+    :func:`nab_provider._provider.listings.diagnostics.python_or_time_verdict`,
     which is the total sibling that answers instead of raising.
     """
     if policy.overridden:
@@ -1381,246 +1136,3 @@ def _excluded_by_upload_time(
         raise InvalidUploadTimeError(_naive_upload_time_message(normalized, dist))
     provider.stats.excluded_by_time += 1
     return True
-
-
-def prefetch_walk_ahead(
-    provider: Provider,
-    normalized: str,
-    version_range: RangeProtocol[Version],
-    deep_count: int,
-) -> None:
-    """Submit metadata for the next ``deep_count`` wheels of ``normalized``.
-
-    Called at the top of the pipelined scan, so a walk that runs past the
-    first ``PREFETCH_BATCH`` window hits cache instead of paying one RTT
-    per visit.
-
-    ``version_range`` is the range the scan walks.  A version outside it
-    is not requested, since the scan never reaches it, but it still fills
-    its window slot.
-
-    Takes each version's artifact from
-    :func:`~nab_provider._provider.metadata_resolver.version_dists`, so the
-    sidecar it warms is the one the read asks for.  Skips already-cached
-    versions, versions whose artifact publishes no sidecar, and versions
-    whose metadata the coordinator already holds.  Fire-and-forget.
-    """
-    versions_list = provider.versions_cache.get(normalized)
-    if not versions_list:
-        return
-    picked = version_dists(provider, normalized, versions_list).picked
-    coordinator_index = provider.coordinator.index
-
-    # Reverse out of place: ``versions_list`` is the shared cached listing.
-    ordered = (
-        list(reversed(versions_list))
-        if provider.wants_lowest(normalized)
-        else versions_list
-    )
-
-    items: list[tuple[str, str, str, tuple[str, str] | None]] = []
-    for version in _walk_ahead_window(ordered, version_range, deep_count):
-        if (normalized, version) in provider.deps_cache:
-            continue
-        dist = picked[version]
-        if (
-            not isinstance(dist, WheelFile)
-            or dist.yanked
-            or (url := dist.metadata_url) is None
-        ):
-            continue
-        if _has_metadata_override_or_representative(provider, normalized, version):
-            continue
-        if coordinator_index.has_metadata(normalized, dist.version, url):
-            continue
-        items.append((normalized, dist.version, url, dist.metadata_hash))
-    if items:
-        provider.coordinator.request_metadata_batch(items)
-
-
-def _walk_ahead_window(
-    ordered: Sequence[tuple[Version, DistFile]],
-    version_range: RangeProtocol[Version],
-    deep_count: int,
-) -> Iterator[Version]:
-    """Yield the in-range versions among the first ``deep_count`` distinct ones.
-
-    An excluded version still consumes its slot, so the window covers the
-    same stretch of the listing whatever the range is.
-    """
-    seen: set[Version] = set()
-    for version, _ in ordered:
-        if version in seen:
-            continue
-        seen.add(version)
-        if len(seen) > deep_count:
-            return
-        if version in version_range:
-            yield version
-
-
-def prefetch_batch(
-    provider: Provider,
-    package: str,
-    versions: list[Version],
-    wheel_by_version_map: Mapping[Version, DistFile],
-) -> list[tuple[Version, str, str, Waitable]]:
-    """Submit metadata fetches for a batch of candidates.
-
-    Uses request_metadata_batch so all requests reach the fetcher
-    as a single queue item and are processed concurrently.
-    Returns list of (version, ver_str, metadata_url, event) for submitted
-    requests.  Sibling wheels of one version hold their own texts, so the
-    await reads the metadata back by the sidecar URL submitted here.
-    """
-    items: list[tuple[str, str, str, tuple[str, str] | None]] = []
-    version_map: list[tuple[Version, str, str]] = []
-    for v in versions:
-        if (package, v) in provider.deps_cache or v not in wheel_by_version_map:
-            continue
-        # A complete override supplies the deps, so fetching this version's
-        # metadata is wasted work.
-        if _has_metadata_override_or_representative(provider, package, v):
-            continue
-        wheel = wheel_by_version_map[v]
-        if (
-            isinstance(wheel, WheelFile)
-            and not wheel.yanked
-            and (url := wheel.metadata_url) is not None
-        ):
-            items.append((package, wheel.version, url, wheel.metadata_hash))
-            version_map.append((v, wheel.version, url))
-
-    if not items:
-        return []
-
-    raw = provider.coordinator.request_metadata_batch(items)
-    submitted = []
-    for (_pkg, _ver, ev), (version, ver_str, metadata_url) in zip(
-        raw, version_map, strict=True
-    ):
-        submitted.append((version, ver_str, metadata_url, ev))
-    return submitted
-
-
-def await_metadata_batch(
-    provider: Provider,
-    package: str,
-    submitted: list[tuple[Version, str, str, Waitable]],
-) -> None:
-    """Wait for all submitted metadata to arrive and queue it for decoding.
-
-    A batch is scanned only until look-ahead accepts a candidate, so the rest
-    of it is often never read.  :func:`parse_prefetched_metadata` decodes an
-    entry when a caller asks for that candidate's dependencies.
-
-    The integrity check stays at await time: it also reads the version-level
-    error slot, which a later sdist failure can write, so a deferred check
-    would see a failure this sidecar fetch never had.
-    """
-    index = provider.coordinator.index
-    pending = provider.pending_metadata_parses
-    for version, ver_str, metadata_url, event in submitted:
-        cache_key = (package, version)
-        if cache_key in provider.deps_cache:
-            continue
-        event.wait()
-        if index.get_metadata_error(package, ver_str, metadata_url) is not None:
-            continue
-        pending[cache_key] = (ver_str, metadata_url)
-
-
-def parse_prefetched_metadata(
-    provider: Provider, cache_key: tuple[str, Version]
-) -> None:
-    """Decode this version's queued prefetch into ``deps_cache``, if it has one.
-
-    Every rejection below returns without caching, leaving ``get_dependencies``
-    to read the metadata itself and decide what the failure means.
-    """
-    queued = provider.pending_metadata_parses.pop(cache_key, None)
-    if queued is None:
-        return
-
-    package, _version = cache_key
-    ver_str, metadata_url = queued
-    text, from_sdist = provider.coordinator.index.get_metadata_with_origin(
-        package, ver_str, metadata_url
-    )
-    if text is None:
-        # No PEP 658 text arrived, and caching nothing would pin the version
-        # as dependency-free.
-        return
-    if from_sdist:
-        # A host may supply version-level PKG-INFO after a sidecar miss.
-        return
-
-    try:
-        provider.parse_and_cache_metadata(cache_key, text)
-    except (
-        ValueError,
-        ForeignMetadataError,
-        IncompatiblePythonError,
-        IndexAccessError,
-        UnsupportedVcsError,
-        NotImplementedError,
-    ):
-        # Malformed metadata, metadata declaring another release, a
-        # Python-incompatible Requires-Python, or a refused base
-        # direct-URL/VCS dep.
-        return
-
-
-def prefetch_new_deps(provider: Provider, deps: Mapping[str, VersionRange]) -> None:
-    """Submit listing and metadata fetches for newly discovered deps.
-
-    For deps whose listings have already arrived (e.g., from a
-    prior prefetch), also fire metadata prefetch for their best
-    candidate. This deepens the prefetch cascade so metadata is
-    ready before the resolver asks for it.
-
-    Local, VCS, and archive sources are skipped; they have no PyPI
-    listing and the materialise path in ``fetch_versions`` will
-    surface them when the resolver asks.
-
-    A dep named by several parents arrives once per parent, so only
-    the first of them requests its listing.
-    """
-    for dep, version_range in deps.items():
-        _, _, normalized = provider.split_and_normalize(dep)
-        if (
-            normalized in provider.local_sources
-            or normalized in provider.vcs_sources
-            or normalized in provider.archive_sources
-        ):
-            continue
-        if normalized not in provider.versions_cache:
-            # Listing not cached: request it speculatively so its read work
-            # overlaps resolver CPU on the fetcher thread. When it arrives,
-            # prioritize() notices and fires metadata prefetch.
-            if normalized not in provider.speculative_listings:
-                if isinstance(provider.coordinator, BoundedListingPrefetch):
-                    use_bound = (
-                        provider.automatic_prefetch_admission
-                        and not provider.wants_lowest(normalized)
-                        and not (~version_range).is_empty
-                    )
-                    if use_bound:
-                        provider.speculative_listings[normalized] = version_range
-                        provider.coordinator.prefetch_listing(
-                            normalized, version_range.__contains__
-                        )
-                        continue
-
-                provider.speculative_listings[normalized] = None
-                provider.coordinator.request_listing(normalized, speculative=True)
-        else:
-            # Listing cached: fire speculative metadata prefetch.
-            speculative_prefetch(
-                provider,
-                normalized,
-                provider.versions_cache[normalized],
-                version_range=version_range
-                if provider.automatic_prefetch_admission
-                else None,
-            )

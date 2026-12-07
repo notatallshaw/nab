@@ -30,7 +30,7 @@ from nab_provider.records import IndexConfig
 from nab_provider.requirements_file import expand_self_extras
 from nab_provider.serialization import SimpleSerialization
 from nab_provider.vcs_admission import admit_vcs_url
-from nab_provider.yanked_resolution import YankSearchProvider
+from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 from nab_resolver.types import RootRequirement
 

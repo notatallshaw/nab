@@ -244,10 +244,8 @@ def _restore_yanks(
         raise _InvalidRecordError
     if not value:
         return files
-    from nab_provider.yanking import (  # noqa: PLC0415 - load yank-only records on demand
-        YankedListing,
-        mark_yanked,
-    )
+
+    from nab_provider.yanked.files import YankedListing, mark_yanked  # noqa: PLC0415 - load yank-only records on demand
 
     for key, reason in value.items():
         if not key.isascii() or not key.isdigit():

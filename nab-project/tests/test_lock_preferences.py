@@ -35,7 +35,7 @@ from nab_provider.testing import (
     make_wheel,
 )
 from nab_provider.vcs_admission import UnsupportedVcsError
-from nab_provider.yanking import append_yanked_file
+from nab_provider.yanked.files import append_yanked_file
 from nab_resolver.errors import ResolutionTerminatedError
 
 from .yanked_releases import make_release_coordinator

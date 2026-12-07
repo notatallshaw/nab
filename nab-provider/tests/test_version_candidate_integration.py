@@ -10,7 +10,7 @@ from packaging.version import Version
 
 from nab_candidates.versions import VersionCandidate
 from nab_provider.value import field_names, replace
-from nab_provider.yank_catalogue import Candidate, ProviderCandidateCatalogue
+from nab_provider.yanked.catalogue import Candidate, ProviderCandidateCatalogue
 
 
 def test_native_candidate_identity_preserves_raw_labels_and_withdrawal() -> None:
@@ -37,7 +37,7 @@ def test_native_candidate_identity_preserves_raw_labels_and_withdrawal() -> None
 def test_native_candidate_pickle_rehashes_under_another_seed() -> None:
     setup = """import pickle, sys
 from packaging.version import Version
-from nab_provider.yank_catalogue import Candidate
+from nab_provider.yanked.catalogue import Candidate
 candidate = Candidate('sample', Version('1.0'), yanked=False)
 """
     payload = subprocess.check_output(  # noqa: S603 - fixed interpreter and literal test program.

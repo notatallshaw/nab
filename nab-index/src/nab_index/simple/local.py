@@ -260,7 +260,7 @@ def _append_record(
     """Keep the ordinary list representation until a withdrawn record is retained."""
     if yanked:
         # Load withdrawal record classes only when the page contains a yank.
-        from nab_provider.yanking import append_yanked_file  # noqa: PLC0415
+        from nab_provider.yanked.files import append_yanked_file  # noqa: PLC0415
 
         return append_yanked_file(files, record, reason=yanked)
     files.append(record)

@@ -20,9 +20,9 @@ from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.vcs_admission import VcsConfig
-from nab_provider.yank_catalogue import Candidate
-from nab_provider.yanked_resolution import YankSearchProvider
-from nab_provider.yanking import mark_yanked
+from nab_provider.yanked.catalogue import Candidate
+from nab_provider.yanked.files import mark_yanked
+from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver.errors import ResolutionError
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from nab_candidates.admission import AdmissionScope
-    from nab_provider.yank_catalogue import CandidateMetadata
+    from nab_provider.yanked.catalogue import CandidateMetadata
 
 TARGETS = {
     "linux": ResolveTarget.for_declared(

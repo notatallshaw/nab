@@ -9,7 +9,7 @@ from packaging.ranges import VersionRange
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from nab_provider._provider.listing_diagnosis import MetadataBlock
+from nab_provider._provider.listings.diagnostics import MetadataBlock
 from nab_provider.errors import MetadataError
 from nab_provider.policy import ExtrasMode
 from nab_provider.provider import Provider

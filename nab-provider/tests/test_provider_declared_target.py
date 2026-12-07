@@ -22,7 +22,8 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_provider._provider import listing as listing_mod
+from nab_provider._provider.listings import filtering as listing_mod
+from nab_provider._provider.listings.prefetch import parse_prefetched_metadata
 from nab_provider.overrides import IndexOverride
 from nab_provider.provider import (
     BuildPolicy,
@@ -1630,7 +1631,7 @@ class TestSiblingWheelDependencies:
         submitted = linux._prefetch_batch("pkg", [Version("1.0")], linux_wheels)
         windows._prefetch_batch("pkg", [Version("1.0")], win_wheels)
         linux._await_metadata_batch("pkg", submitted)
-        listing_mod.parse_prefetched_metadata(linux, ("pkg", Version("1.0")))
+        parse_prefetched_metadata(linux, ("pkg", Version("1.0")))
 
         assert set(linux.deps_cache[("pkg", Version("1.0"))]) == {"linuxdep"}
 
@@ -1724,7 +1725,7 @@ class TestTwoInstallableSiblingWheels:
 
         submitted = provider._prefetch_batch("pkg", [Version("1.0")], mapping)
         provider._await_metadata_batch("pkg", submitted)
-        listing_mod.parse_prefetched_metadata(provider, ("pkg", Version("1.0")))
+        parse_prefetched_metadata(provider, ("pkg", Version("1.0")))
 
         assert set(provider.deps_cache[("pkg", Version("1.0"))]) == {"linuxdep"}
 

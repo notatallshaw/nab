@@ -16,7 +16,7 @@ from nab_index.simple._records import (
     holds_unreadable_format,
     parse_files,
 )
-from nab_provider.yanking import YankedListing
+from nab_provider.yanked.files import YankedListing
 from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(

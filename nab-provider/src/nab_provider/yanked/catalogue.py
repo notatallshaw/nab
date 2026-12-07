@@ -4,7 +4,7 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab_provider._provider.extras",
-    "nab_provider._provider.listing_diagnosis",
+    "nab_provider._provider.listings.diagnostics",
     "nab_provider._provider.metadata_resolver",
     "nab_provider.errors",
     "nab_provider.extra_keys",
@@ -28,16 +28,16 @@ from nab_candidates.versions import (
 )
 from nab_resolver.errors import ResolutionInvariantError
 
-from ._compat import override
-from ._provider.extras import version_provides_extra
-from ._provider.listing_diagnosis import MetadataBlock
-from ._provider.metadata_resolver import classify_requirement, dists_at_version
-from .errors import MetadataError, MissingExtraError
-from .extra_keys import split_extra
-from .metadata import intern_version
-from .policy import DistPolicy, ExtrasMode, MetadataPolicy
-from .records import SdistFile, WheelFile
-from .value import field_names
+from .._compat import override
+from .._provider.extras import version_provides_extra
+from .._provider.listings.diagnostics import MetadataBlock
+from .._provider.metadata_resolver import classify_requirement, dists_at_version
+from ..errors import MetadataError, MissingExtraError
+from ..extra_keys import split_extra
+from ..metadata import intern_version
+from ..policy import DistPolicy, ExtrasMode, MetadataPolicy
+from ..records import SdistFile, WheelFile
+from ..value import field_names
 
 __all__ = [
     "Candidate",
@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     from packaging.requirements import Requirement
     from packaging.version import Version
 
-    from .provider import DistFile, Provider, ProviderStats
+    from ..provider import DistFile, Provider, ProviderStats
 
 
 class Candidate(VersionCandidate):

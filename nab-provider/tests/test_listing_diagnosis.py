@@ -18,9 +18,9 @@ import pytest
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from nab_provider._provider import listing as listing_mod
-from nab_provider._provider import listing_diagnosis as diagnosis_mod
-from nab_provider._provider.listing_diagnosis import (
+from nab_provider._provider.listings import diagnostics as diagnosis_mod
+from nab_provider._provider.listings import filtering as listing_mod
+from nab_provider._provider.listings.diagnostics import (
     DropCause,
     NoVersionsReason,
     OverrideLayer,

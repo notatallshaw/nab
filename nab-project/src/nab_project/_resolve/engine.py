@@ -1389,7 +1389,7 @@ def _resolve_yanked_target(
 ) -> tuple[dict[str, Version], Provider]:
     """Preserve the caller's active declarations when restarting with admission."""
     # Load the exact-file proof engine only for resolves that need admission.
-    from nab_provider.yanked_resolution import YankSearchProvider  # noqa: PLC0415
+    from nab_provider.yanked.search import YankSearchProvider  # noqa: PLC0415
 
     active = {root.origin for root in (*roots, *constraint_roots)}
     declarations = [req for req in requirements if str(req) in active]

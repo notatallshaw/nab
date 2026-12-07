@@ -78,7 +78,7 @@ from nab_provider.store import (
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_metadata, make_wheel, pkg_override
-from nab_provider.yanking import mark_yanked
+from nab_provider.yanked.files import mark_yanked
 from nab_test_support.http import FixtureResponse
 
 

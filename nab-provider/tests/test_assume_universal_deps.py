@@ -31,7 +31,7 @@ from nab_provider.testing import (
     make_wheel,
     pkg_override,
 )
-from nab_provider.yanking import mark_yanked
+from nab_provider.yanked.files import mark_yanked
 from nab_resolver.diagnostics import error_message
 
 _VERSION = Version("1.0")

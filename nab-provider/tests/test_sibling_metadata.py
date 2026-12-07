@@ -16,7 +16,7 @@ from nab_provider.records import WheelFile
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_coordinator, make_sdist, make_wheel, pkg_override
-from nab_provider.yanking import mark_yanked
+from nab_provider.yanked.files import mark_yanked
 
 from .integer_limits import OVER_DIGIT_LIMIT, requires_int_limit
 

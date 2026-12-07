@@ -22,7 +22,7 @@ from nab_provider.store import (
     FileFilterResult,
     ListingSnapshot,
 )
-from nab_provider.yanking import YankedListing
+from nab_provider.yanked.files import YankedListing
 
 from .._json_decode import decode_json
 from .._version import __version__
