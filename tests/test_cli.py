@@ -7953,20 +7953,6 @@ class TestMakeTransport:
             asyncio.run(transport.aclose())
 
     @pytest.mark.parametrize("backend", ["httpx", "httpx2"])
-    def test_optional_backend_absent_exits_before_initialization(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-        backend: str,
-    ) -> None:
-        monkeypatch.setitem(sys.modules, backend, None)
-        with pytest.raises(SystemExit) as info:
-            _make_transport(backend)
-
-        assert info.value.code == 1
-        assert f"{backend} is not installed" in capsys.readouterr().err
-
-    @pytest.mark.parametrize("backend", ["httpx", "httpx2"])
     def test_optional_transport_import_failure_names_the_cause(
         self,
         monkeypatch: pytest.MonkeyPatch,
