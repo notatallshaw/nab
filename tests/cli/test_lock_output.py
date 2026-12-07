@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from packaging.pylock import Pylock
 from packaging.version import Version
 
 from nab._commands.lock import (
@@ -23,24 +24,23 @@ from nab_project.lockfile.model import (
     PinShape,
     TargetLock,
 )
-from nab_project.resolve import (
-    ResolveResult,
-    TargetResult,
-)
+from nab_project.toml_io import load_path
 from nab_provider.targets.model import (
     ResolveTarget,
 )
+from nab_provider.testing import make_metadata
 
+from .._local_artifacts import make_wheel_archive, publish_artifacts
 from .support import (
     V,
     foo_index_pin,
+    lock_cli,
     make_index_pins,
     make_pyproject,
     make_target,
     make_target_lock,
     make_universal_pyproject,
     multi_tuple_universal_result,
-    resolved_target_result,
     sidecarless_wheel,
     stub_resolve_result,
     universal_result,
@@ -58,207 +58,145 @@ def _stub_lock_input(pins: dict[str, Version] | None = None) -> LockInput:
     return _lock_input(make_index_pins(pins if pins is not None else {"foo": V("1.0")}))
 
 
-def _workspace_pyproject(tmp_path: Path, *, universal: bool = False) -> Path:
-    """Build a workspace root with one member named ``alpha``."""
+def _workspace_pyproject(tmp_path: Path, *, universal: bool) -> Path:
+    """Serve a wheel whose dependency is available only as a workspace member."""
     member_dir = tmp_path / "alpha"
     member_dir.mkdir()
-    (member_dir / "pyproject.toml").write_text(
-        '[project]\nname = "alpha"\nversion = "0"\n'
+    make_pyproject(member_dir, '[project]\nname = "alpha"\nversion = "0"\n')
+
+    index = tmp_path / "simple"
+    wheel = make_wheel_archive(
+        "foo", "1.0", make_metadata("foo", "1.0", "alpha"), "py3-none-any"
     )
-    body = '[project]\nname = "ws"\nversion = "0"\ndependencies = ["foo"]\n'
+    publish_artifacts(index, "foo", {"foo-1.0-py3-none-any.whl": wheel})
+    body = (
+        '[project]\nname = "ws"\nversion = "0"\ndependencies = ["foo"]\n'
+        '[tool.nab.workspace]\nmembers = ["alpha"]\n'
+        f'[[tool.nab.indexes]]\nname = "fixture"\nurl = "{index.as_uri()}"\n'
+    )
     if universal:
         body += (
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            "[tool.nab.matrix]\n"
-            'python = "==3.11"\n'
-            'platforms = ["linux_x86_64"]\n'
+            '[tool.nab]\nmode = "universal"\n'
+            '[tool.nab.matrix]\npython = "==3.11"\nplatforms = ["linux_x86_64"]\n'
         )
-    body += '[tool.nab.workspace]\nmembers = ["alpha"]\n'
+
     return make_pyproject(tmp_path, body)
 
 
 class TestNoEmitWorkspace:
-    """``--no-emit-workspace`` drops workspace pins from the lockfile."""
+    """Filter workspace members from output after they satisfy dependencies."""
 
-    @staticmethod
-    def _alpha_and_foo_result() -> ResolveResult:
-        """A single-environment result with a workspace pin (alpha) and foo."""
-        return stub_resolve_result(pins={"alpha": V("0"), "foo": V("1.0")})
+    @pytest.mark.parametrize("universal", [False, True], ids=["specific", "universal"])
+    @pytest.mark.parametrize("omit_member", [False, True], ids=["keep", "omit"])
+    def test_pylock_filters_member_and_dependency_edge(
+        self,
+        hermetic_roots: Path,
+        capsys: pytest.CaptureFixture[str],
+        universal: bool,
+        omit_member: bool,
+    ) -> None:
+        project = _workspace_pyproject(hermetic_roots, universal=universal)
+        output = hermetic_roots / "pylock.toml"
+        flags = ("--no-emit-workspace",) if omit_member else ()
 
-    @staticmethod
-    def _alpha_and_foo_universal() -> ResolveResult:
-        """A universal result with alpha + foo on a single tuple."""
-        tup = make_target()
-        return ResolveResult(
-            targets=(tup,),
-            target_results=[
-                resolved_target_result(tup, {"alpha": V("0"), "foo": V("1.0")})
-            ],
+        lock_cli(
+            str(project), "--offline", "--no-cache", "--output", str(output), *flags
         )
 
-    def test_specific_pylock_drops_workspace_pin(self, tmp_path: Path) -> None:
-        """Specific mode + pylock with the flag set drops the workspace pin."""
-        pyproject = _workspace_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        with patch(
-            "nab._resolve.resolve_for_targets",
-            return_value=self._alpha_and_foo_result(),
-        ):
-            lock(pyproject, output=out, no_emit_workspace=True)
-        text = out.read_text()
-        assert 'name = "foo"' in text
-        assert 'name = "alpha"' not in text
-
-    def test_specific_pylock_flag_off_keeps_workspace_pin(self, tmp_path: Path) -> None:
-        """Without the flag, workspace pins remain in the lockfile."""
-        pyproject = _workspace_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        with patch(
-            "nab._resolve.resolve_for_targets",
-            return_value=self._alpha_and_foo_result(),
-        ):
-            lock(pyproject, output=out)
-        text = out.read_text()
-        assert 'name = "alpha"' in text
-
-    def test_specific_count_message_reflects_filter(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """The ``Wrote ... (N packages)`` count drops by the filtered amount."""
-        pyproject = _workspace_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        with patch(
-            "nab._resolve.resolve_for_targets",
-            return_value=self._alpha_and_foo_result(),
-        ):
-            lock(pyproject, output=out, no_emit_workspace=True)
-        assert "(1 package)" in capsys.readouterr().err
-
-    def test_specific_requirements_drops_workspace_pin(self, tmp_path: Path) -> None:
-        """Requirements format also honours --no-emit-workspace."""
-        pyproject = _workspace_pyproject(tmp_path)
-        out = tmp_path / "requirements.txt"
-        with patch(
-            "nab._resolve.resolve_for_targets",
-            return_value=self._alpha_and_foo_result(),
-        ):
-            lock(pyproject, output=out, format="requirements", no_emit_workspace=True)
-        text = out.read_text()
-        assert "foo==1.0" in text
-        assert "alpha==" not in text
-
-    def test_universal_pylock_drops_workspace_pin(self, tmp_path: Path) -> None:
-        """Universal pylock drops workspace pins from the merged output."""
-        pyproject = _workspace_pyproject(tmp_path, universal=True)
-        out = tmp_path / "pylock.toml"
-        with patch(
-            "nab._resolve.resolve_for_targets",
-            return_value=self._alpha_and_foo_universal(),
-        ):
-            lock(pyproject, output=out, no_emit_workspace=True)
-        text = out.read_text()
-        assert 'name = "foo"' in text
-        assert 'name = "alpha"' not in text
-
-    def test_universal_requirements_stdout_drops_workspace_pin(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """Universal requirements + stdout drops workspace pin lines."""
-        pyproject = _workspace_pyproject(tmp_path, universal=True)
-        with patch(
-            "nab._resolve.resolve_for_targets",
-            return_value=self._alpha_and_foo_universal(),
-        ):
-            lock(
-                pyproject,
-                output=Path("-"),
-                format="requirements-without-hashes",
-                no_emit_workspace=True,
-            )
-        out = capsys.readouterr().out
-        assert "foo==1.0" in out
-        assert "alpha==" not in out
-
-    def test_universal_requirements_template_drops_workspace_pin(
-        self, tmp_path: Path
-    ) -> None:
-        """Universal requirements + templated --output drops workspace pins."""
-        pyproject = _workspace_pyproject(tmp_path, universal=True)
-        out = tmp_path / "constraints-{python_version}.txt"
-        with patch(
-            "nab._resolve.resolve_for_targets",
-            return_value=self._alpha_and_foo_universal(),
-        ):
-            lock(
-                pyproject,
-                output=out,
-                format="requirements-without-hashes",
-                no_emit_workspace=True,
-            )
-        text = (tmp_path / "constraints-3.11.txt").read_text()
-        assert "foo==1.0" in text
-        assert "alpha==" not in text
-
-    def test_universal_requirements_single_tuple_file_drops_workspace_pin(
-        self, tmp_path: Path
-    ) -> None:
-        """Single-tuple universal + plain --output path filters workspace pins."""
-        pyproject = _workspace_pyproject(tmp_path, universal=True)
-        out = tmp_path / "requirements.txt"
-        with patch(
-            "nab._resolve.resolve_for_targets",
-            return_value=self._alpha_and_foo_universal(),
-        ):
-            lock(
-                pyproject,
-                output=out,
-                format="requirements-without-hashes",
-                no_emit_workspace=True,
-            )
-        text = out.read_text()
-        assert "foo==1.0" in text
-        assert "alpha==" not in text
-
-    def test_flag_without_workspace_is_a_noop(self, tmp_path: Path) -> None:
-        """No workspace declared: --no-emit-workspace leaves pins intact."""
-        # _make_pyproject builds a plain project with no [tool.nab.workspace].
-        pyproject = make_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        with patch(
-            "nab._resolve.resolve_for_targets",
-            return_value=self._alpha_and_foo_result(),
-        ):
-            lock(pyproject, output=out, no_emit_workspace=True)
-        text = out.read_text()
-        assert 'name = "alpha"' in text
-        assert 'name = "foo"' in text
-
-    def test_specific_pylock_drops_dependency_edge_to_workspace(
-        self, tmp_path: Path
-    ) -> None:
-        """A retained package keeps no forward edge to the dropped member."""
-        target = ResolveTarget.for_host()
-        pins = {"alpha": V("0"), "foo": V("1.0")}
-        result = ResolveResult(
-            targets=(target,),
-            target_results=[
-                TargetResult(
-                    target=target,
-                    success=True,
-                    pins=pins,
-                    lock=make_target_lock(target, pins, {"foo": ("alpha",)}),
-                )
-            ],
+        pylock = Pylock.from_dict(load_path(output))
+        pylock.validate()
+        packages = {package.name: package for package in pylock.packages}
+        assert set(packages) == ({"foo"} if omit_member else {"alpha", "foo"})
+        assert packages["foo"].dependencies == (
+            None if omit_member else [{"name": "alpha"}]
         )
-        pyproject = _workspace_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        with patch("nab._resolve.resolve_for_targets", return_value=result):
-            lock(pyproject, output=out, no_emit_workspace=True)
-        text = out.read_text()
-        assert 'name = "foo"' in text
-        # alpha's [[packages]] row and the dangling forward edge are both gone.
-        assert 'name = "alpha"' not in text
+        if omit_member and not universal:
+            assert "(1 package)" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        ("universal", "output_format", "output_name", "rendered_name"),
+        [
+            (False, "requirements", "requirements.txt", "requirements.txt"),
+            (True, "requirements-without-hashes", "-", "-"),
+            (
+                True,
+                "requirements-without-hashes",
+                "constraints-{python_version}.txt",
+                "constraints-3.11.txt",
+            ),
+            (
+                True,
+                "requirements-without-hashes",
+                "requirements.txt",
+                "requirements.txt",
+            ),
+        ],
+        ids=[
+            "specific-file",
+            "universal-stdout",
+            "universal-template",
+            "universal-file",
+        ],
+    )
+    def test_requirements_omit_editable_workspace_member(
+        self,
+        hermetic_roots: Path,
+        capsys: pytest.CaptureFixture[str],
+        universal: bool,
+        output_format: str,
+        output_name: str,
+        rendered_name: str,
+    ) -> None:
+        project = _workspace_pyproject(hermetic_roots, universal=universal)
+        output = str(hermetic_roots / output_name) if output_name != "-" else "-"
+
+        lock_cli(
+            str(project),
+            "--offline",
+            "--no-cache",
+            "--no-emit-workspace",
+            "--format",
+            output_format,
+            "--output",
+            output,
+        )
+
+        if rendered_name == "-":
+            text = capsys.readouterr().out
+        else:
+            text = (hermetic_roots / rendered_name).read_text(encoding="utf-8")
+
+        assert "foo==1.0" in text
+        assert not any(
+            line.startswith(("-e ", "alpha==")) for line in text.splitlines()
+        )
+
+    def test_flag_without_workspace_keeps_explicit_local_source(
+        self, hermetic_roots: Path
+    ) -> None:
+        member = hermetic_roots / "alpha"
+        member.mkdir()
+        make_pyproject(member, '[project]\nname = "alpha"\nversion = "0"\n')
+        project = make_pyproject(
+            hermetic_roots,
+            '[project]\nname = "root"\nversion = "0"\ndependencies = ["alpha"]\n'
+            '[[tool.nab.local-sources]]\nname = "alpha"\npath = "alpha"\neditable = true\n',
+        )
+        output = hermetic_roots / "pylock.toml"
+
+        lock_cli(
+            str(project),
+            "--offline",
+            "--no-cache",
+            "--no-emit-workspace",
+            "--no-workspace-discovery",
+            "--output",
+            str(output),
+        )
+
+        pylock = Pylock.from_dict(load_path(output))
+        pylock.validate()
+        assert [package.name for package in pylock.packages] == ["alpha"]
 
 
 class TestRelockDiffSummary:
