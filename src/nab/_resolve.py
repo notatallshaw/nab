@@ -13,7 +13,6 @@ from __future__ import annotations
 __lazy_modules__ = (
     "functools",
     "gc",
-    "importlib.util",
     "nab._run",
     "nab.config.model",
     "nab.output",
@@ -35,7 +34,6 @@ import gc
 import sys
 from contextlib import contextmanager
 from functools import partial
-from importlib.util import find_spec
 from typing import TYPE_CHECKING
 
 import tomli
@@ -184,18 +182,6 @@ def _make_transport(backend: str) -> AsyncHttpTransport:
     if backend not in {"httpx", "httpx2"}:
         return _make_urllib3_transport()
 
-    for package in (backend, "h2"):
-        if sys.modules.get(package) is not None or find_spec(package) is not None:
-            continue
-        message = (
-            f"{backend} is not installed"
-            if package == backend
-            else f"{backend} is installed without HTTP/2 support"
-        )
-        hint = f"install 'nab[{backend}]' in the environment that runs Nab"
-        printer().error(DiagnosticMessage(message, suggestions=(Suggestion(hint),)))
-        raise SystemExit(1)
-
     try:
         if backend == "httpx":
             from nab_index.http.httpx import (  # noqa: PLC0415 - optional dependency
@@ -210,8 +196,23 @@ def _make_transport(backend: str) -> AsyncHttpTransport:
 
         return Httpx2AsyncTransport()
     except Exception as exc:
-        printer().error(f"cannot initialize {backend} transport: {exc}")
+        printer().error(_transport_error(backend, exc))
         raise SystemExit(1) from exc
+
+
+def _transport_error(backend: str, exc: Exception) -> DiagnosticMessage:
+    """Keep initialization errors and missing optional dependencies distinct."""
+    missing = exc.name if isinstance(exc, ModuleNotFoundError) else None
+    if missing not in {backend, "h2"}:
+        return DiagnosticMessage(f"cannot initialize {backend} transport: {exc}")
+
+    message = (
+        f"{backend} is not installed"
+        if missing == backend
+        else f"{backend} is installed without HTTP/2 support"
+    )
+    hint = f"install 'nab[{backend}]' in the environment that runs Nab"
+    return DiagnosticMessage(message, suggestions=(Suggestion(hint),))
 
 
 class _DeferredUrllib3Transport:

@@ -87,6 +87,22 @@ def _install_each_sdist(dist_root: Path, scratch: Path) -> None:
         if package == "nab-provider":
             test = build_dists.REPO_ROOT / "nab-provider/tests/test_provider_imports.py"
             _run([str(python), "-I", str(test)])
+        if package == "nab":
+            _check_optional_backends(dist_root, python)
+
+
+def _check_optional_backends(dist_root: Path, python: Path) -> None:
+    """Test the actual optional packages before and after selecting HTTP/2."""
+    test = build_dists.REPO_ROOT / "nab-index/tests/http_backend_install_checks.py"
+    installed = build_dists.REPO_ROOT / "tasks/check_installed.py"
+    runner = str(python)
+    _run([runner, "-m", "pip", "install", "httpx", "httpx2"])
+    _run([runner, "-I", str(installed), "--without-http2"])
+    _run([runner, "-I", str(test), "--without-http2"])
+
+    wheel = build_dists.wheel_file(dist_root, "nab")
+    _run([runner, "-m", "pip", "install", f"nab[httpx2] @ {wheel.as_uri()}"])
+    _run([runner, "-I", str(test), "--with-http2"])
 
 
 def _check_solver_only(dist_root: Path, scratch: Path) -> None:

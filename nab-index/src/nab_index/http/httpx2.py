@@ -3,28 +3,28 @@
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "httpx2",
-    "importlib.util",
     "nab_index.http._httpx",
+    "nab_index.http._optional",
     "nab_index.http._response",
     "nab_index.http._retry_limits",
     "nab_index.http.transport",
     "ssl",
-    "sys",
     "truststore",
 )
 
 import ssl
-import sys
-from importlib.util import find_spec
+from typing import TYPE_CHECKING
 
-import httpx2
 import truststore
 
 from ._httpx import get_with_retries
+from ._optional import require_backend
 from ._response import HttpxResponse
 from ._retry_limits import MAX_REDIRECTS
 from .transport import prefetch_settings_for_backend
+
+if TYPE_CHECKING:
+    import httpx2
 
 __all__ = [
     "Httpx2AsyncTransport",
@@ -39,12 +39,7 @@ class Httpx2AsyncTransport:
 
     def __init__(self, *, http2: bool = True) -> None:
         """Check optional package availability and defer the client until a request."""
-        required = ("httpx2", "h2") if http2 else ("httpx2",)
-        for module_name in required:
-            if sys.modules.get(module_name) is None and find_spec(module_name) is None:
-                msg = f"No module named {module_name!r}"
-                raise ModuleNotFoundError(msg, name=module_name)
-
+        require_backend("httpx2", http2=http2)
         self.prefetch_settings = prefetch_settings_for_backend("httpx2")
         self._http2 = http2
         self._client: httpx2.AsyncClient | None = None
@@ -58,6 +53,8 @@ class Httpx2AsyncTransport:
 
         client = self._client
         if client is None:
+            import httpx2  # noqa: PLC0415 - defer the optional client until a request
+
             client = httpx2.AsyncClient(
                 http2=self._http2,
                 # Simple API URLs may redirect to mirrors or a canonical project name.
@@ -73,6 +70,8 @@ class Httpx2AsyncTransport:
         self, url: str, *, headers: dict[str, str] | None = None
     ) -> HttpxResponse:
         """Get a response, retrying transient network and decoding failures."""
+        import httpx2  # noqa: PLC0415 - use the optional library's request errors
+
         response, content = await get_with_retries(
             self._client_for_request,
             url,
