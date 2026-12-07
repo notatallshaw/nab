@@ -17,7 +17,8 @@ from nab_resolver.errors import (
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import BaseProvider, Resolver, ResolverStats
 
-from .candidate_tokens import CandidateTokenRange
+from ._candidate_tokens import CandidateTokenRange
+from ._compat import override
 from .records import CandidateIdentity
 
 if TYPE_CHECKING:
@@ -25,15 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import Set as AbstractSet
     from typing import TypeGuard
 
-    from typing_extensions import override as _override
-
     from nab_resolver.types import RangeProtocol
-else:
-    MethodType = TypeVar("MethodType")
-
-    def _override(method: MethodType) -> MethodType:
-        """Keep override annotations free of runtime dependencies on Python 3.10."""
-        return method
 
 
 __all__ = [
@@ -181,12 +174,12 @@ class AdmissionScope(Generic[CandidateType]):
         """Package whose non-yanked alternatives this query must retain."""
         return self._target
 
-    @_override
+    @override
     def __hash__(self) -> int:
         """Hash the immutable query restrictions."""
         return hash((self.fixed, self.live, self.target))
 
-    @_override
+    @override
     def __eq__(self, other: object) -> bool:
         """Compare each restriction without inspecting candidate metadata."""
         if not isinstance(other, AdmissionScope):

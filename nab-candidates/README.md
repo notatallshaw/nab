@@ -21,6 +21,10 @@ how to supply a catalogue and choose between files that share a version.
 version and range types. `versions` and `release_search` provide the PEP 440 implementation for
 Python packages.
 
+A file query assigns integer tokens to file identities. When a host supplies a custom solver factory
+to `FileSearchProvider`, the query passes the provider, round limit and token range type to that
+factory. This keeps solver decisions and dependency ranges in the same format.
+
 `CandidateIdentity` describes what the file search reads from a candidate. A hashable class with
 `package`, `base`, `label` and `yanked` attributes satisfies that protocol. Use `VersionCandidate`
 as a starting point for PEP 440 versions.
