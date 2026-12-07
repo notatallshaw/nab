@@ -90,7 +90,6 @@ from nab_project.resolve import (
     resolve_for_targets,
 )
 from nab_provider.errors import ConfigError, HttpError
-from nab_provider.index.files import WheelFile
 from nab_provider.provider import (
     InvalidUploadTimeError,
     MissingExtraError,
@@ -106,6 +105,7 @@ from nab_resolver.errors import ResolutionError
 from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator
 
+from ._http_server import serve_directory
 from ._local_artifacts import make_wheel_archive, publish_artifacts
 
 requires_int_limit = pytest.mark.skipif(
@@ -364,6 +364,15 @@ def _make_pyproject(tmp_path: Path, body: str = "") -> Path:
     pyproject = tmp_path / "pyproject.toml"
     pyproject.write_text(body or '[project]\ndependencies = ["foo"]\n')
     return pyproject
+
+
+@pytest.fixture
+def directory_index(tmp_path: Path) -> Iterator[tuple[Path, str]]:
+    """Serve a local package fixture through the ordinary HTTP index client."""
+    index = tmp_path / "simple"
+    index.mkdir()
+    with serve_directory(index) as url:
+        yield index, url
 
 
 @pytest.mark.parametrize("command", [lock, download])
@@ -2404,6 +2413,7 @@ class TestScopedDiagnosticRemedies:
     def test_scoped_remedies_admit_the_refused_file(
         self,
         hermetic_roots: Path,
+        directory_index: tuple[Path, str],
         capsys: pytest.CaptureFixture[str],
         field: str,
         restrictive: str,
@@ -2413,29 +2423,24 @@ class TestScopedDiagnosticRemedies:
         entry: str,
     ) -> None:
         """A scoped exception must relax the filter to admit the refused file."""
-        wheel_url = "https://files.example.com/foo-2.0-py3-none-any.whl"
-        listing = {
-            "meta": {"api-version": "1.2"},
-            "name": "foo",
-            "files": [
-                {
-                    "filename": "foo-2.0-py3-none-any.whl",
-                    "url": wheel_url,
-                    "upload-time": "2030-01-01T00:00:00Z",
-                    "core-metadata": True,
-                }
-            ],
-        }
-
-        transport = _SidecarTransport(
-            {"https://pypi.org/simple/foo/": json.dumps(listing).encode()}
+        index, index_url = directory_index
+        wheel = make_wheel_archive(
+            "foo",
+            "2.0",
+            "Metadata-Version: 2.2\nName: foo\nVersion: 2.0\n",
+            "py3-none-any",
         )
-        files = asyncio.run(AsyncSimpleClient(transport).get_listing("foo")).files
-        coordinator = make_coordinator(files, package="foo", auto_metadata=True)
+        publish_artifacts(
+            index,
+            "foo",
+            {"foo-2.0-py3-none-any.whl": wheel},
+            upload_time="2030-01-01T00:00:00Z",
+        )
 
         project = (
             '[project]\nname = "proj"\nversion = "0"\ndependencies = ["foo==2.0"]\n'
             f'[tool.nab]\nbuild-policy = "never"\n{field} = {restrictive}\n'
+            f'[[tool.nab.indexes]]\nname = "fixture"\nurl = "{index_url}/"\n'
         )
         body = project + entry + f"{field} = {restrictive}\n"
         pyproject = _make_pyproject(hermetic_roots, body)
@@ -2454,44 +2459,36 @@ class TestScopedDiagnosticRemedies:
             "--output",
             "-",
         )
-        with patch(
-            "nab_project.resolve.FetchCoordinator",
-            return_value=contextlib.nullcontext(coordinator),
-        ):
-            _cli(*arguments, status=1)
-            refused = capsys.readouterr()
-            assert diagnosis in refused.err
+        _cli(*arguments, status=1)
+        refused = capsys.readouterr()
+        assert diagnosis in refused.err
 
-            remedy = re.search(
-                r"add a package-rules entry with match = (\[.*?\]) and (.*?)(?:, or|$)",
-                refused.err,
-                re.MULTILINE,
-            )
-            assert remedy is not None, refused.err
-            exception = (
-                f"\n[[tool.nab.package-rules]]\nmatch = {remedy[1]}\n{remedy[2]}\n"
-            )
+        remedy = re.search(
+            r"add a package-rules entry with match = (\[.*?\]) and (.*?)(?:, or|$)",
+            refused.err,
+            re.MULTILINE,
+        )
+        assert remedy is not None, refused.err
+        exception = f"\n[[tool.nab.package-rules]]\nmatch = {remedy[1]}\n{remedy[2]}\n"
 
-            pyproject.write_text(
-                body
-                + exception.replace(
-                    f"{field} = {permissive}", f"{field} = {restrictive}"
-                )
-            )
-            _cli(*arguments, status=1)
-            assert diagnosis in capsys.readouterr().err
+        pyproject.write_text(
+            body
+            + exception.replace(f"{field} = {permissive}", f"{field} = {restrictive}")
+        )
+        _cli(*arguments, status=1)
+        assert diagnosis in capsys.readouterr().err
 
-            pyproject.write_text(body + exception)
-            _cli(*arguments)
-            assert capsys.readouterr().out == "foo==2.0\n"
+        pyproject.write_text(body + exception)
+        _cli(*arguments)
+        assert capsys.readouterr().out == "foo==2.0\n"
 
-            pyproject.write_text(
-                project.replace(f"{field} = {restrictive}\n", "")
-                + entry
-                + f"{field} = {restrictive}\n"
-            )
-            _cli(*arguments)
-            assert capsys.readouterr().out == "foo==2.0\n"
+        pyproject.write_text(
+            project.replace(f"{field} = {restrictive}\n", "")
+            + entry
+            + f"{field} = {restrictive}\n"
+        )
+        _cli(*arguments)
+        assert capsys.readouterr().out == "foo==2.0\n"
 
 
 def _python_compatibility_coordinator() -> FakeFetchPort:
@@ -4174,8 +4171,23 @@ class TestLockCommandUniversal:
         assert "#   ResolutionError: base unresolvable" in err
         assert "#   Diagnostics: missing" in err
 
-    def _cutoff_refused(self, tmp_path: Path, platforms: str) -> Path:
+    def _cutoff_refused(
+        self, tmp_path: Path, directory_index: tuple[Path, str], *platforms: str
+    ) -> Path:
         """A universal project whose only candidate the upload cutoff refuses."""
+        index, index_url = directory_index
+        wheel = make_wheel_archive(
+            "foo",
+            "1.0",
+            "Metadata-Version: 2.2\nName: foo\nVersion: 1.0\n",
+            "py3-none-any",
+        )
+        publish_artifacts(
+            index,
+            "foo",
+            {"foo-1.0-py3-none-any.whl": wheel},
+            upload_time="2030-01-01T00:00:00Z",
+        )
         return _make_pyproject(
             tmp_path,
             '[project]\nname = "proj"\nversion = "0"\ndependencies = ["foo"]\n'
@@ -4184,40 +4196,36 @@ class TestLockCommandUniversal:
             'uploaded-prior-to = "2026-05-01T00:00:00Z"\n'
             "[tool.nab.matrix]\n"
             'python = "==3.11"\n'
-            f"platforms = [{platforms}]\n",
+            f"platforms = {json.dumps(platforms)}\n"
+            f'[[tool.nab.indexes]]\nname = "fixture"\nurl = "{index_url}/"\n',
         )
 
-    def _lock_against_a_refused_listing(self, pyproject: Path) -> None:
+    def _lock_against_a_refused_listing(
+        self, pyproject: Path, *, verbose: bool = False
+    ) -> None:
         """Run a real resolve over one wheel uploaded after the cutoff."""
-        coordinator = make_coordinator(
-            [
-                WheelFile(
-                    filename="foo-1.0-py3-none-any.whl",
-                    url="https://example.com/foo-1.0-py3-none-any.whl",
-                    version="1.0",
-                    requires_python=None,
-                    has_metadata=True,
-                    upload_time="2030-01-01T00:00:00Z",
-                )
-            ],
-            package="foo",
+        _cli(
+            *(("-v",) if verbose else ()),
+            "lock",
+            str(pyproject),
+            "--no-cache",
+            "--no-progress",
+            "--format",
+            "requirements-without-hashes",
+            "--output",
+            "-",
+            status=1,
         )
-        with patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls:
-            mock_coord_cls.return_value.__enter__ = lambda _self: coordinator
-            mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-            with pytest.raises(SystemExit, match="1"):
-                lock(pyproject, format="requirements-without-hashes", cache=False)
 
     def test_a_diagnostics_line_reaches_stderr(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self,
+        hermetic_roots: Path,
+        directory_index: tuple[Path, str],
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
-        """A one-tuple failure prints one line and the setting that lifts it.
-
-        The line and its ``try:`` come from a real resolve, so this is the
-        text a user reads at the default level, not a fixture of it.
-        """
+        """A one-target failure prints the cause and the setting that lifts it."""
         self._lock_against_a_refused_listing(
-            self._cutoff_refused(tmp_path, '"linux_x86_64"')
+            self._cutoff_refused(hermetic_roots, directory_index, "linux_x86_64")
         )
 
         assert capsys.readouterr().err.endswith(
@@ -4227,13 +4235,16 @@ class TestLockCommandUniversal:
         )
 
     def test_the_verbose_level_keeps_the_action_and_adds_evidence(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self,
+        hermetic_roots: Path,
+        directory_index: tuple[Path, str],
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
         """``-v`` keeps the line and prints the clauses and context under it."""
-        with patch("nab.output._printer", Printer(verbosity=Verbosity.VERBOSE)):
-            self._lock_against_a_refused_listing(
-                self._cutoff_refused(tmp_path, '"linux_x86_64"')
-            )
+        self._lock_against_a_refused_listing(
+            self._cutoff_refused(hermetic_roots, directory_index, "linux_x86_64"),
+            verbose=True,
+        )
 
         assert capsys.readouterr().err.endswith(
             "\nDiagnostics:\n"
@@ -4246,16 +4257,16 @@ class TestLockCommandUniversal:
         )
 
     def test_a_diagnostics_line_survives_the_per_tuple_block(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self,
+        hermetic_roots: Path,
+        directory_index: tuple[Path, str],
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
-        """Every line of the body takes the block's comment prefix.
-
-        ``_error_lines`` prefixes each line, so the ``try:`` arrives indented
-        under the package it belongs to rather than at the block's own
-        indent.
-        """
+        """A matrix failure keeps each suggestion indented under its package."""
         self._lock_against_a_refused_listing(
-            self._cutoff_refused(tmp_path, '"linux_x86_64", "windows_amd64"')
+            self._cutoff_refused(
+                hermetic_roots, directory_index, "linux_x86_64", "windows_amd64"
+            )
         )
 
         err = capsys.readouterr().err
@@ -4265,13 +4276,18 @@ class TestLockCommandUniversal:
         assert '#       try: set packages."foo".uploaded-prior-to = false' in err
 
     def test_the_verbose_level_reaches_the_per_tuple_block(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self,
+        hermetic_roots: Path,
+        directory_index: tuple[Path, str],
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
         """A matrix block deepens at ``-v`` the way the single-target one does."""
-        with patch("nab.output._printer", Printer(verbosity=Verbosity.VERBOSE)):
-            self._lock_against_a_refused_listing(
-                self._cutoff_refused(tmp_path, '"linux_x86_64", "windows_amd64"')
-            )
+        self._lock_against_a_refused_listing(
+            self._cutoff_refused(
+                hermetic_roots, directory_index, "linux_x86_64", "windows_amd64"
+            ),
+            verbose=True,
+        )
 
         err = capsys.readouterr().err
 

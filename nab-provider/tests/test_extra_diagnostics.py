@@ -279,7 +279,9 @@ class TestExtrasProxyDiagnostics:
         assert (
             diagnostic.short == "uploaded-prior-to excluded every file; none is dated"
         )
-        assert diagnostic.remedy == 'set packages."foo".uploaded-prior-to = false'
+        assert diagnostic.suggestions[0].action == (
+            'set packages."foo".uploaded-prior-to = false'
+        )
 
     def test_a_base_no_index_serves_is_reported_absent(self) -> None:
         """A missing base package also explains why its extra is unavailable."""

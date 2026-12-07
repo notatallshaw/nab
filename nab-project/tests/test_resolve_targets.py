@@ -91,6 +91,7 @@ from nab_provider.tags import PlatformSpec
 from nab_provider.target import Matrix, ResolveTarget
 from nab_provider.testing import FakeFetchPort, make_metadata, make_sdist, make_wheel
 from nab_provider.value import replace
+from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError, ResolutionLimitError
 from nab_resolver.resolver import Resolver
 from nab_test_support.coordinator import make_coordinator
@@ -2818,9 +2819,9 @@ class TestLocalVcsRequiresPython:
         error = result.target_results[0].error
         assert error is not None
         assert "rejected on its metadata" in str(error)
-        assert error.verbose_message is not None
-        assert "foo 1.0 requires Python" in error.verbose_message
-        assert "3.10" in error.verbose_message
+        verbose = error_message(error).render(verbose=True)
+        assert "foo 1.0 requires Python" in verbose
+        assert "3.10" in verbose
 
     def test_compatible_python_with_index_dep_succeeds(self, tmp_path: Path) -> None:
         local = self._write(
@@ -3068,8 +3069,7 @@ class TestArchiveSourceAcrossTargets:
         error = result.target_results[0].error
         assert error is not None
         assert "rejected on its metadata" in str(error)
-        assert error.verbose_message is not None
-        assert "foo 1.0 requires Python" in error.verbose_message
+        assert "foo 1.0 requires Python" in error_message(error).render(verbose=True)
 
 
 class TestSharedListingFilter:

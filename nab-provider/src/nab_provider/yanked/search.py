@@ -538,9 +538,7 @@ class YankSearchProvider(
             entries = self._failure_diagnostics(proof)
             summary = "no solution satisfies the requirements and yanked-file policy"
             message = ResolutionMessage(summary, entries)
-            error = ResolutionError(message)
-            error.verbose_message = message.render(verbose=True)
-            raise error from exc
+            raise ResolutionError(message) from exc
         finally:
             self._release_checkpoint = None
             self._integer_membership.clear()

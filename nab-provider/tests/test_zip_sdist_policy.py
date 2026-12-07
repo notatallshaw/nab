@@ -168,7 +168,9 @@ def test_default_failure_suggests_a_scoped_exception() -> None:
     diagnostic = failure(provider)
 
     assert diagnostic.short == "legacy ZIP sdists require allow-zip-sdists = true"
-    assert diagnostic.remedy == 'set packages."pkg".allow-zip-sdists = true'
+    assert (
+        diagnostic.suggestions[0].action == 'set packages."pkg".allow-zip-sdists = true'
+    )
     assert provider.stats.sdist_pkg_info_fetched == 0
 
 
@@ -187,7 +189,7 @@ def test_unreadable_non_zip_page_keeps_its_format_diagnostic() -> None:
     diagnostic = failure(Provider(coordinator))
 
     assert diagnostic.short == "no file the index served is one nab can read"
-    assert diagnostic.remedy is None
+    assert not diagnostic.suggestions
 
 
 @pytest.mark.parametrize("pythons", [1, 2])
@@ -212,9 +214,7 @@ def test_irrelevant_zip_has_no_permission_remedy(cause: str, pythons: int) -> No
     )
     diagnostic = failure(provider, "==2.0" if cause == "range" else "")
 
-    assert "allow-zip-sdists" not in "\n".join(
-        (diagnostic.short, *diagnostic.detail, diagnostic.remedy or "")
-    )
+    assert "allow-zip-sdists" not in "\n".join(diagnostic.lines(verbose=True))
 
 
 def test_allowed_zip_has_no_permission_remedy_when_other_policy_refuses() -> None:
@@ -225,8 +225,8 @@ def test_allowed_zip_has_no_permission_remedy_when_other_policy_refuses() -> Non
     )
     diagnostic = failure(provider)
 
-    assert diagnostic.remedy is not None
-    assert "allow-zip-sdists" not in diagnostic.remedy
+    assert diagnostic.suggestions
+    assert all("allow-zip-sdists" not in item.action for item in diagnostic.suggestions)
 
 
 @pytest.mark.parametrize(
@@ -267,7 +267,7 @@ def test_failure_names_the_existing_override_surface(
         index_overrides=indexes,
     )
 
-    assert failure(provider).remedy == remedy
+    assert failure(provider).suggestions[0].action == remedy
 
 
 @pytest.mark.parametrize("zip_first", [False, True])

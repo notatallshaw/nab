@@ -382,7 +382,7 @@ def resolve_or_exit(  # noqa: PLR0913 - one argument per resolve_for_targets key
             if progress is not None:
                 progress.clear()
     except ResolutionError as e:
-        printer().error(f"resolution failed: {_error_text(e)}")
+        printer().error(e, prefix="resolution failed: ")
         sys.exit(1)
     except (
         ScriptMetadataError,
@@ -473,7 +473,7 @@ def _report_failures(result: ResolveResult) -> None:
     """
     if len(result.target_results) <= 1:
         first = next(tr.error for tr in result.every_result if tr.error is not None)
-        printer().error(f"resolution failed: {_error_text(first)}")
+        printer().error(first, prefix="resolution failed: ")
         return
 
     blocks: list[str] = []
@@ -499,16 +499,8 @@ def _report_failures(result: ResolveResult) -> None:
 
 def _error_lines(error: ResolutionError | None) -> list[str]:
     """Render a failed target's error as commented block lines."""
-    text = f"{type(error).__name__}: {_error_text(error)}" if error is not None else ""
-    return [f"#   {line}" for line in text.splitlines()]
+    if error is None:
+        return []
 
-
-def _error_text(error: ResolutionError) -> str:
-    """Render a structured error, retaining legacy hosts' verbose report fallback."""
-    if (
-        printer().verbosity >= Verbosity.VERBOSE
-        and error.verbose_message is not None
-        and isinstance(error.args[0], str)
-    ):
-        return error.verbose_message
-    return printer().format_message(error)
+    report = f"{type(error).__name__}: {printer().format_message(error)}"
+    return [f"#   {line}" for line in report.splitlines()]

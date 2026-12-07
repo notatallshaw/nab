@@ -472,7 +472,7 @@ class TestNoVersionsReasons:
         )
         # offline is layered, so the instruction is the one that wins over
         # every layer rather than the flag this run may not have passed.
-        assert diagnostic.remedy == "re-run with --no-offline"
+        assert diagnostic.suggestions[0].action == "re-run with --no-offline"
         assert diagnostic.suggestions[0].detail == (
             "--no-offline turns offline mode off for this run wherever it was set: "
             "a nab.toml, NAB_OFFLINE, or this command line"

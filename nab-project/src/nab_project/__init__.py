@@ -3,7 +3,6 @@
 Supported imports:
 
     nab_project.build_backend  project_metadata
-    nab_project.diagnostics  ResolutionMessage
     nab_project.lockfile.builder  ArtifactMemo, build_target_lock,
         collect_dependency_requirements, read_lockfile_anchor
     nab_project.lockfile.check  check_saved_lock, can_reuse_saved_lock,

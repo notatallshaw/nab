@@ -19,6 +19,7 @@ __lazy_modules__ = (
     "nab_project.lockfile.builder",
     "nab_project.lockfile.errors",
     "nab_project.lockfile.model",
+    "nab_provider.diagnostics",
     "nab_provider.errors",
     "nab_provider.policy",
     "nab_provider.provider",
@@ -44,6 +45,7 @@ from packaging.utils import canonicalize_name
 from nab_candidates.admission import UnavailableMetadataError
 from nab_candidates.records import Record
 from nab_index.cache import ARCHIVE_BUCKET, VCS_BUCKET
+from nab_provider.diagnostics import ResolutionMessage
 from nab_provider.errors import (
     MetadataError,
     MissingExtraError,
@@ -61,7 +63,6 @@ from nab_resolver.resolver import Resolver, ResolverObserver
 from nab_resolver.types import IncompatibilityCause, RootRequirement
 
 from .._compat import override
-from ..diagnostics import ResolutionMessage
 from ..lockfile.builder import (
     ArtifactMemo,
     attach_dependency_requirements,
@@ -1625,7 +1626,7 @@ def _can_relax_workspace_bound(
 def _augment_resolution_error(
     exc: ResolutionError, provider: Provider, suggestions: tuple[Suggestion, ...] = ()
 ) -> None:
-    """Attach short and verbose no-versions diagnostics to exc.
+    """Attach package rejection evidence to the resolution error.
 
     Combine repeated packages' ranges before filtering permanent bans.
     Listing causes include the gaps named when the proof was rendered.
@@ -1673,9 +1674,7 @@ def _augment_resolution_error(
     if not entries and not suggestions:
         return
 
-    message = ResolutionMessage(str(exc), tuple(entries), suggestions=suggestions)
-    exc.args = (message,)
-    exc.verbose_message = message.render(verbose=True)
+    exc.args = (ResolutionMessage(str(exc), tuple(entries), suggestions=suggestions),)
 
 
 def _rules_out_candidate(node: Incompatibility[Any, Any]) -> bool:
