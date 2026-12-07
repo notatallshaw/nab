@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -45,7 +44,7 @@ _NO_FILE_TABLE = (
 
 # A whole ``[tool.nab.matrix]`` as a file declares it, unparsed, which is
 # what the fold lays the command line's keys over.
-_FILE_MATRIX: dict[str, Any] = {
+_FILE_MATRIX: dict[str, object] = {
     "python": ">=3.11,<3.14",
     "platforms": [{"id": "linux_x86_64"}, {"id": "macos_arm64"}],
     "implementations": ["cpython", "pypy"],
@@ -54,12 +53,12 @@ _FILE_MATRIX: dict[str, Any] = {
 }
 
 
-def _overlay(**written: Any) -> dict[str, Any]:
+def _overlay(**written: object) -> dict[str, object]:
     """The ``matrix`` keys the named flags write, as a table to lay over a file's."""
     return matrix_table(**written).overlay
 
 
-def _fold(**written: Any) -> dict[str, Any]:
+def _fold(**written: object) -> dict[str, object]:
     """Fold the named matrix flags over a project that declares no matrix."""
     return fold_cli_table(BY_KEY["matrix"], matrix_table(**written), None)
 

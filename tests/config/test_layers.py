@@ -37,10 +37,10 @@ from nab_provider.provider import (
 )
 
 from .support import (
-    TABLE_PARAMS,
     matrix_table,
     resolve_layers,
     resolve_with_rejections,
+    table_params,
     write_project_with_settings,
     write_toml,
 )
@@ -836,10 +836,11 @@ class TestRenderers:
         eff = resolve_layers(SourceRoots(project_dir=tmp_path))
 
         for row in OPTIONS:
-            help_line, docs_line = render_explain(eff, row.key).splitlines()[1:3]
+            key = row.name
+            help_line, docs_line = render_explain(eff, key).splitlines()[1:3]
 
-            assert help_line == f"  {row.help}", row.key
-            assert docs_line == f"  see {docs_url(row)}", row.key
+            assert help_line == f"  {row.help}", key
+            assert docs_line == f"  see {docs_url(row)}", key
 
     def test_render_explain_default_only(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
@@ -984,7 +985,7 @@ class TestReproducibilityNotice:
                 "project_build_group": None,
                 "project_constraint": (),
                 "project_default_group": ("dev",),
-                **TABLE_PARAMS,
+                **table_params(),
             },
             flags={},
         )

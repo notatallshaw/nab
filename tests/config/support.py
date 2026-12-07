@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 from nab.cli import run
 from nab.config.discovery import SourceRoots, discover_layers, read_env_layer
@@ -28,15 +27,18 @@ _TABLE_PARAMS: dict[str, object] = {
 }
 
 
+def table_params(**written: object) -> dict[str, object]:
+    """Combine the flags a case writes with the omitted parameters."""
+    return {**_TABLE_PARAMS, **written}
+
+
 def _cli_table(parent: str, prefix: str, written: dict[str, object]) -> CliTable:
     """Assemble the table a ``--project-<parent>-*`` line writes.
 
-    Built through the assembler rather than by hand so a case carries the
-    flags and tokens the fold and every message read off it.
+    The assembler supplies each field's original flag and tokens.
     """
-    params = {**_TABLE_PARAMS}
-    params.update({f"{prefix}{key}": value for key, value in written.items()})
-    return build_cli_tables(params)[parent]
+    params = {f"{prefix}{key}": value for key, value in written.items()}
+    return build_cli_tables(table_params(**params))[parent]
 
 
 def assemble_matrix_flags(**written: object) -> CliTable:
@@ -117,27 +119,7 @@ def write_project_with_settings(tmp_path: Path, tool_nab: str = "") -> Path:
     return write_toml(tmp_path / "pyproject.toml", body)
 
 
-# Every sub-flag parameter the assembler reads, none of them written.  A
-# case names the ones it sets and takes the rest from here.
-TABLE_PARAMS: dict[str, Any] = {
-    "project_matrix_python": None,
-    "project_matrix_platforms": (),
-    "project_matrix_implementations": (),
-    "project_matrix_free_threaded": (),
-    "project_matrix_python_order": None,
-    "project_matrix_python_patches": (),
-    "project_environment_python": None,
-    "project_environment_platform": (),
-    "project_environment_implementation": None,
-}
-
-
-def table_params(**written: Any) -> dict[str, Any]:
-    """The sub-flag parameter map, with ``written`` replacing what a case sets."""
-    return {**TABLE_PARAMS, **written}
-
-
-def matrix_table(**written: Any) -> CliTable:
+def matrix_table(**written: object) -> CliTable:
     """The ``matrix`` table the named ``--project-matrix-*`` flags write."""
     return build_cli_tables(table_params(**written))["matrix"]
 
