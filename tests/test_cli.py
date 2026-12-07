@@ -6163,19 +6163,21 @@ class TestLockProvenanceCliOverrides:
         block = tomli.loads(out.read_text())["tool"]["nab"]
         assert "cli-project-overrides" not in block
 
-    def test_command_line_records_the_program_name(self, tmp_path: Path) -> None:
-        pyproject = _make_pyproject(tmp_path)
+    @pytest.mark.parametrize(
+        "offline_flag", ["--offline", "--no-offline"], ids=["offline", "online"]
+    )
+    def test_command_line_records_replayable_arguments(
+        self, tmp_path: Path, offline_flag: str
+    ) -> None:
+        pyproject = _make_pyproject(tmp_path, "[project]\ndependencies = []\n")
         out = tmp_path / "pylock.toml"
-        argv = ["/somewhere/on/this/machine/src/nab/__main__.py", "lock", "--offline"]
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-            ),
-            patch.object(sys, "argv", argv),
-        ):
-            _lock_cli(str(pyproject), "--output", str(out))
+        arguments = ("lock", str(pyproject), "--output", str(out), offline_flag)
+
+        assert run(arguments) == 0
+
         recorded = tomli.loads(out.read_text())["tool"]["nab"]["command-line"]
-        assert recorded == ["nab", "lock", "--offline"]
+        assert recorded == ["nab", *arguments]
+        assert run(tuple(recorded[1:])) == 0
 
 
 class TestLockNonUtf8Text:
@@ -6185,24 +6187,16 @@ class TestLockNonUtf8Text:
     POSIX, so a byte that is not valid UTF-8 reaches the lock as a lone surrogate.
     """
 
-    def _bad_argv(self) -> list[str]:
-        """An invocation whose ``--cache-dir`` carries a byte that is not UTF-8."""
-        return ["nab", "lock", "--cache-dir", "/tmp/cache-\udce9"]
-
     def test_argv_byte_exits_when_writing_the_file(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """The recorded command line lands in ``[tool.nab]``, so the write fails."""
-        pyproject = _make_pyproject(tmp_path)
+        pyproject = _make_pyproject(tmp_path, "[project]\ndependencies = []\n")
         out = tmp_path / "pylock.toml"
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-            ),
-            patch.object(sys, "argv", self._bad_argv()),
-            pytest.raises(SystemExit) as exc,
-        ):
-            lock(pyproject, output=out, offline=True, cache=False)
+        cache_dir = tmp_path / "cache-\udce9"
+
+        with pytest.raises(SystemExit) as exc:
+            lock(pyproject, output=out, offline=True, cache=False, cache_dir=cache_dir)
 
         assert exc.value.code == 1
         err = capsys.readouterr().err
@@ -6219,18 +6213,21 @@ class TestLockNonUtf8Text:
         ``sys.stdout`` carries ``errors="surrogateescape"`` under the C and
         C.UTF-8 locales, where the write emits the raw byte rather than failing.
         """
-        pyproject = _make_pyproject(tmp_path)
+        pyproject = _make_pyproject(tmp_path, "[project]\ndependencies = []\n")
+        cache_dir = tmp_path / "cache-\udce9"
         raw = io.BytesIO()
         stream = io.TextIOWrapper(raw, encoding="utf-8", errors="surrogateescape")
         with (
-            patch(
-                "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-            ),
-            patch.object(sys, "argv", self._bad_argv()),
             patch.object(sys, "stdout", stream),
             pytest.raises(SystemExit) as exc,
         ):
-            lock(pyproject, output=Path("-"), offline=True, cache=False)
+            lock(
+                pyproject,
+                output=Path("-"),
+                offline=True,
+                cache=False,
+                cache_dir=cache_dir,
+            )
 
         assert exc.value.code == 1
         assert "cannot write output" in capsys.readouterr().err
@@ -6282,17 +6279,25 @@ class TestLockNonUtf8Text:
 
     def test_requirements_format_still_locks(self, tmp_path: Path) -> None:
         """The requirements formats record no ``[tool.nab]``, so they still lock."""
-        pyproject = _make_pyproject(tmp_path)
+        wheels = tmp_path / "wheels"
+        wheels.mkdir()
+        (wheels / "foo-1.0-py3-none-any.whl").write_bytes(_sidecarless_wheel())
+        pyproject = _make_pyproject(
+            tmp_path,
+            '[project]\ndependencies = ["foo"]\n'
+            '[[tool.nab.indexes]]\nname = "local"\n'
+            f"url = {json.dumps(wheels.as_uri())}\n",
+        )
         out = tmp_path / "requirements.txt"
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-            ),
-            patch.object(sys, "argv", self._bad_argv()),
-        ):
-            lock(
-                pyproject, output=out, format="requirements", offline=True, cache=False
-            )
+
+        lock(
+            pyproject,
+            output=out,
+            format="requirements",
+            offline=True,
+            cache=False,
+            cache_dir=tmp_path / "cache-\udce9",
+        )
 
         assert "foo==1.0" in out.read_text()
 
