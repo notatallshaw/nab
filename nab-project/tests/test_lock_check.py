@@ -16,7 +16,6 @@ from packaging.ranges import VersionRange
 from packaging.version import Version
 
 from nab_project import toml_io, toml_writer
-from nab_project._resolve.engine import InstallContexts
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.check import (
     _check_fixed_solution,
@@ -36,10 +35,14 @@ from nab_project.lockfile.evidence import (
 from nab_project.lockfile.model import ArchivePin, LockInput, TargetLock
 from nab_project.lockfile.policy import LockPolicy
 from nab_project.lockfile.pylock import render_lock
-from nab_project.resolve import (
+from nab_project.project_input.plan import (
+    InstallContexts,
     ResolveFork,
-    build_lock_input,
+    inputs_for_build_requirements,
     plan_project_inputs,
+)
+from nab_project.resolve import (
+    build_lock_input,
     resolve_with_coordinator,
 )
 from nab_provider.index.config import IndexConfig
@@ -55,7 +58,11 @@ from nab_test_support.coordinator import make_coordinator
 
 
 def _saved(
-    tmp_path: Path, *, text: str = "", inputs: ResolveInputs | None = None
+    tmp_path: Path,
+    *,
+    text: str = "",
+    inputs: ResolveInputs | None = None,
+    build_requirements: bool = False,
 ) -> tuple[Path, Path, ResolveInputs, list[ResolveTarget]]:
     """Create an artifact-bound record with the production planner and resolver."""
     path = tmp_path / "pyproject.toml"
@@ -68,7 +75,9 @@ def _saved(
         platforms=(PlatformSpec("linux_x86_64"),),
         include=(MatrixInclude(free_threaded=True),),
     ).expand()
-    forks, base = plan_project_inputs(path, inputs, targets)
+    plan = plan_project_inputs(
+        path, inputs, targets, build_requirements=build_requirements
+    )
     wheel = make_wheel("1", package="demo", hashes=(("sha256", "a" * 64),))
     port = make_coordinator(
         listings={"demo": [wheel]}, metadata_text=make_metadata("demo", "1")
@@ -77,13 +86,15 @@ def _saved(
         port,
         targets,
         inputs=inputs,
-        forks=forks,
-        base_requirements=base,
+        forks=plan.forks,
+        base_requirements=plan.base_requirements,
         include_dependency_requirements=True,
     )
     assert result.success
     lock_input = build_lock_input(result, inputs=inputs)
-    lock_input.validation_inputs = snapshot_inputs(path, inputs, targets)
+    lock_input.validation_inputs = snapshot_inputs(
+        path, inputs, targets, build_requirements=build_requirements
+    )
     lock = tmp_path / "pylock.toml"
     lock.write_text(render_lock(lock_input, lock_dir=tmp_path))
     return lock, path, inputs, targets
@@ -94,6 +105,26 @@ def _check(case: tuple[Path, Path, ResolveInputs, list[ResolveTarget]]) -> None:
     check_saved_lock(
         lock, path, snapshot_inputs(path, inputs, targets), inputs, targets
     )
+
+
+def test_build_lock_check_ignores_the_projects_named_base_group(tmp_path: Path) -> None:
+    configured = ResolveInputs(base_group="runtime")
+    effective = inputs_for_build_requirements(configured)
+    lock, path, _, targets = _saved(
+        tmp_path,
+        text='[build-system]\nrequires=["demo>=1"]\nbuild-backend="unused"\n',
+        inputs=effective,
+        build_requirements=True,
+    )
+    path.write_text(
+        path.read_text().replace('requires=["demo>=1"]', 'requires=["demo>=1,<2"]')
+    )
+    current = snapshot_inputs(path, effective, targets, build_requirements=True)
+    before = lock.read_bytes()
+
+    check_saved_lock(lock, path, current, configured, targets, build_requirements=True)
+
+    assert lock.read_bytes() == before
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX filesystem byte paths")

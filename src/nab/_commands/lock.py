@@ -39,6 +39,7 @@ __lazy_modules__ = (
     "nab_project.lockfile.requirements",
     "nab_project.lockfile.validate",
     "nab_project.paths",
+    "nab_project.project_input.plan",
     "nab_project.project_input.pyproject",
     "nab_project.project_input.sources",
     "nab_project.resolve",
@@ -112,6 +113,10 @@ from nab_project.lockfile.validate import (
 from nab_project.paths import PathState, path_state, realpath
 from nab_project.project_input.document import InputFormat, read_input_document
 from nab_project.project_input.errors import InputChangedError, ScriptMetadataError
+from nab_project.project_input.plan import (
+    active_group_names,
+    inputs_for_build_requirements,
+)
 from nab_project.project_input.pyproject import (
     build_system_requires,
     project_dependencies,
@@ -121,11 +126,7 @@ from nab_project.project_input.pyproject import (
     dependency_groups as input_dependency_groups,
 )
 from nab_project.project_input.pyproject import project_name as input_project_name
-from nab_project.resolve import (
-    active_group_names,
-    build_lock_input,
-    inputs_for_build_requirements,
-)
+from nab_project.resolve import build_lock_input
 from nab_provider.errors import IndexAccessError, SdistHashMismatchError
 from nab_provider.policy import ResolutionStrategy
 from nab_provider.requirements_file import (

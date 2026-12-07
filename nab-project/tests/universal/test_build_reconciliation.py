@@ -11,9 +11,11 @@ from packaging.version import Version
 from nab_project.lockfile.errors import LockValidationError
 from nab_project.lockfile.preferences import LockPreferences
 from nab_project.lockfile.pylock import build_pylock
-from nab_project.resolve import (
+from nab_project.project_input.plan import (
     InstallContexts,
     ResolveFork,
+)
+from nab_project.resolve import (
     build_lock_input,
     resolve_with_coordinator,
 )
