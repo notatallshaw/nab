@@ -24,7 +24,7 @@ from nab_index.cache import (
 from nab_project import toml_io
 from nab_project.lockfile.check import can_reuse_pylock_document
 
-from ._compat import override
+from .._compat import override
 
 if TYPE_CHECKING:
     from collections.abc import Generator

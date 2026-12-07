@@ -1015,10 +1015,14 @@ def test_a_built_table_holds_the_spellings_and_the_operands_apart() -> None:
 
 
 _DISPATCH = {
-    "cache": ("nab._cache_cmd", "cache_command", "Inspect and clear nab's cache."),
-    "config": ("nab._config_cmd", "config_command", "Inspect the configuration."),
-    "lock": ("nab._lock", "lock", "Resolve dependencies and emit a lockfile."),
-    "download": ("nab._download", "download", "Resolve and download every wheel."),
+    "cache": ("nab._commands.cache", "cache_command", "Inspect and clear nab's cache."),
+    "config": ("nab._commands.config", "config_command", "Inspect the configuration."),
+    "lock": ("nab._commands.lock", "lock", "Resolve dependencies and emit a lockfile."),
+    "download": (
+        "nab._commands.download",
+        "download",
+        "Resolve and download every wheel.",
+    ),
 }
 
 # A page reads the summary alone, so a fixture needs no module or function.

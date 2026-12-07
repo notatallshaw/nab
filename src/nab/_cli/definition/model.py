@@ -576,8 +576,8 @@ def _check_operand_order(table: Sequence[Opt], name: str) -> None:
 # The four commands in help order, each with the module and function that
 # runs it.  The function name does not follow from the command name.
 COMMANDS: tuple[tuple[str, str, str], ...] = (
-    ("cache", "nab._cache_cmd", "cache_command"),
-    ("config", "nab._config_cmd", "config_command"),
-    ("lock", "nab._lock", "lock"),
-    ("download", "nab._download", "download"),
+    ("cache", "nab._commands.cache", "cache_command"),
+    ("config", "nab._commands.config", "config_command"),
+    ("lock", "nab._commands.lock", "lock"),
+    ("download", "nab._commands.download", "download"),
 )

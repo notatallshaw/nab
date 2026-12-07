@@ -35,8 +35,8 @@ from packaging.version import Version
 
 from nab import _version as nab_version
 from nab import output as nab_output
-from nab._download import download
-from nab._lock import (
+from nab._commands.download import download
+from nab._commands.lock import (
     _BUILD_DEFAULT_OUTPUT,
     _DEFAULT_OUTPUT,
     _determine_lock_anchor,
@@ -2719,7 +2719,7 @@ class TestPythonFlag:
                 "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
             ) as mock_resolve,
             patch(
-                "nab._download.download_lock",
+                "nab._commands.download.download_lock",
                 return_value=DownloadResult(written=(out / "x.whl",), skipped=()),
             ),
         ):
@@ -3130,7 +3130,7 @@ class TestTableFlagsEndToEnd:
                 side_effect=self._resolve_the_targets,
             ) as mock_resolve,
             patch(
-                "nab._download.download_lock",
+                "nab._commands.download.download_lock",
                 return_value=DownloadResult(written=(out / "x.whl",), skipped=()),
             ),
         ):
@@ -3576,7 +3576,9 @@ class TestLockCommandUniversal:
                 "nab._resolve.resolve_for_targets",
                 return_value=_universal_result(success=True),
             ),
-            patch("nab._lock.write_lock", side_effect=MissingHashError("no hash")),
+            patch(
+                "nab._commands.lock.write_lock", side_effect=MissingHashError("no hash")
+            ),
             pytest.raises(SystemExit, match="1"),
         ):
             lock(pyproject, output=tmp_path / "pylock.toml")
@@ -3601,7 +3603,7 @@ class TestLockCommandUniversal:
                 "nab._resolve.resolve_for_targets",
                 return_value=_universal_result(success=True),
             ),
-            patch("nab._lock.write_lock", side_effect=DisjointnessError(hint)),
+            patch("nab._commands.lock.write_lock", side_effect=DisjointnessError(hint)),
             pytest.raises(SystemExit, match="1"),
         ):
             lock(pyproject, output=tmp_path / "pylock.toml")
@@ -3619,7 +3621,10 @@ class TestLockCommandUniversal:
                 "nab._resolve.resolve_for_targets",
                 return_value=_universal_result(success=True),
             ),
-            patch("nab._lock.write_lock", side_effect=IntractableMarkerError(message)),
+            patch(
+                "nab._commands.lock.write_lock",
+                side_effect=IntractableMarkerError(message),
+            ),
             pytest.raises(SystemExit, match="1"),
         ):
             lock(pyproject, output=tmp_path / "pylock.toml")
@@ -3703,7 +3708,7 @@ class TestLockCommandUniversal:
                 return_value=_universal_result(success=True),
             ),
             patch(
-                "nab._lock.write_lock",
+                "nab._commands.lock.write_lock",
                 side_effect=DivergentBaseDependencyError(message),
             ),
             pytest.raises(SystemExit, match="1"),
@@ -4060,7 +4065,7 @@ class TestLockCommandUniversal:
                 return_value=_universal_result(success=True),
             ),
             patch(
-                "nab._lock.write_requirements_with_hashes",
+                "nab._commands.lock.write_requirements_with_hashes",
                 side_effect=MissingHashError("no hash"),
             ),
             pytest.raises(SystemExit, match="1"),
@@ -4669,7 +4674,7 @@ class TestLockCommandUniversal:
                 return_value=_universal_result(success=True),
             ),
             patch(
-                "nab._lock.write_requirements_with_hashes",
+                "nab._commands.lock.write_requirements_with_hashes",
                 side_effect=MissingHashError("no hash"),
             ),
             pytest.raises(SystemExit, match="1"),
@@ -4845,7 +4850,7 @@ class TestLockCommandUniversal:
             if len(closed_fds) == 2:
                 raise error
 
-        monkeypatch.setattr("nab._lock.os.close", fail_second_close)
+        monkeypatch.setattr("nab._commands.lock.os.close", fail_second_close)
         with pytest.raises(error):
             _write_requirements_files(rendered)
 
@@ -5967,7 +5972,10 @@ class TestLockedFlag:
                 "nab._resolve.resolve_for_targets",
                 return_value=_stub_resolve_result(pins={"foo": V("1.0")}),
             ),
-            patch("nab._lock.render_lock", side_effect=MissingHashError("no hash")),
+            patch(
+                "nab._commands.lock.render_lock",
+                side_effect=MissingHashError("no hash"),
+            ),
         ):
             _lock_cli(str(pyproject), "--output", str(out), "--reproduce", status=1)
 
@@ -6008,7 +6016,9 @@ class TestLockedFlag:
                 "nab._resolve.resolve_for_targets",
                 return_value=_stub_resolve_result(pins={"foo": V("1.0")}),
             ),
-            patch("nab._lock.render_lock", side_effect=DisjointnessError(hint)),
+            patch(
+                "nab._commands.lock.render_lock", side_effect=DisjointnessError(hint)
+            ),
         ):
             _lock_cli(str(pyproject), "--output", str(out), "--reproduce", status=1)
 
@@ -6257,7 +6267,7 @@ class TestLockNonUtf8Text:
                 return_value=_multi_tuple_universal_result(),
             ),
             patch(
-                "nab._lock.write_requirements_without_hashes",
+                "nab._commands.lock.write_requirements_without_hashes",
                 return_value="pkg @ file:///src-\udce9\n",
             ),
             pytest.raises(SystemExit) as exc,
@@ -6614,7 +6624,7 @@ class TestCacheFlags:
                 "nab._resolve.resolve_for_targets",
                 return_value=_stub_resolve_result(pins={}),
             ) as mock_resolve,
-            patch("nab._lock.write_lock"),
+            patch("nab._commands.lock.write_lock"),
         ):
             lock(pyproject, output=tmp_path / "pylock.toml")
         kwargs = mock_resolve.call_args.kwargs
@@ -6630,7 +6640,7 @@ class TestCacheFlags:
                 "nab._resolve.resolve_for_targets",
                 return_value=_stub_resolve_result(pins={}),
             ) as mock_resolve,
-            patch("nab._lock.write_lock"),
+            patch("nab._commands.lock.write_lock"),
         ):
             lock(pyproject, cache_dir=cache, output=tmp_path / "pylock.toml")
         assert mock_resolve.call_args.kwargs["cache_dir"] == cache
@@ -6643,7 +6653,7 @@ class TestCacheFlags:
                 "nab._resolve.resolve_for_targets",
                 return_value=_stub_resolve_result(pins={}),
             ) as mock_resolve,
-            patch("nab._lock.write_lock"),
+            patch("nab._commands.lock.write_lock"),
         ):
             lock(pyproject, cache=False, output=tmp_path / "pylock.toml")
         assert mock_resolve.call_args.kwargs["cache_dir"] is None
@@ -6656,7 +6666,7 @@ class TestCacheFlags:
                 "nab._resolve.resolve_for_targets",
                 return_value=_stub_resolve_result(pins={}),
             ) as mock_resolve,
-            patch("nab._lock.write_lock"),
+            patch("nab._commands.lock.write_lock"),
         ):
             lock(pyproject, offline=True, output=tmp_path / "pylock.toml")
         assert mock_resolve.call_args.kwargs["offline"] is True
@@ -6878,7 +6888,7 @@ class TestOfflineFlagSurface:
                 "nab._resolve.resolve_for_targets",
                 return_value=_stub_resolve_result(pins={}),
             ) as mock_resolve,
-            patch("nab._lock.write_lock"),
+            patch("nab._commands.lock.write_lock"),
         ):
             _lock_cli(
                 str(pyproject),
@@ -6941,7 +6951,7 @@ class TestLayeredRunKnobSurface:
                 "nab._resolve.resolve_for_targets",
                 return_value=_stub_resolve_result(pins={}),
             ),
-            patch("nab._lock.write_lock"),
+            patch("nab._commands.lock.write_lock"),
             patch("nab._resolve._make_transport") as mock_transport,
         ):
             _lock_cli(
@@ -6971,9 +6981,9 @@ class TestLayeredRunKnobSurface:
                 "nab._resolve.resolve_for_targets",
                 return_value=_stub_resolve_result(pins={}),
             ) as resolve,
-            patch("nab._lock.write_lock"),
+            patch("nab._commands.lock.write_lock"),
             patch(
-                "nab._download.download_lock",
+                "nab._commands.download.download_lock",
                 return_value=DownloadResult(written=(), skipped=()),
             ),
         ):
@@ -7624,7 +7634,7 @@ class TestMainWiresOutputOptions:
 
         with (
             patch("nab._resolve.resolve_for_targets", side_effect=resolve),
-            patch("nab._lock.write_lock"),
+            patch("nab._commands.lock.write_lock"),
         ):
             main()
 
@@ -7790,7 +7800,7 @@ class TestProgressReachesTheResolve:
         received, stderr = self._run_main(
             monkeypatch,
             ["nab", "lock", str(pyproject), "--output", str(tmp_path / "pylock.toml")],
-            patch("nab._lock.write_lock"),
+            patch("nab._commands.lock.write_lock"),
         )
 
         assert len(received) == 1
@@ -7807,7 +7817,7 @@ class TestProgressReachesTheResolve:
             monkeypatch,
             ["nab", "download", str(pyproject), "--output", str(tmp_path / "vendor")],
             patch(
-                "nab._download.download_lock",
+                "nab._commands.download.download_lock",
                 return_value=DownloadResult(written=(), skipped=()),
             ),
         )
@@ -7832,7 +7842,7 @@ class TestProgressReachesTheResolve:
                 "--output",
                 str(tmp_path / "pylock.toml"),
             ],
-            patch("nab._lock.write_lock"),
+            patch("nab._commands.lock.write_lock"),
         )
 
         assert isinstance(received[0], ProgressReporter)
@@ -7854,7 +7864,7 @@ class TestProgressReachesTheResolve:
                 str(tmp_path / "vendor"),
             ],
             patch(
-                "nab._download.download_lock",
+                "nab._commands.download.download_lock",
                 return_value=DownloadResult(written=(), skipped=()),
             ),
         )
@@ -7874,7 +7884,7 @@ class TestProgressReachesTheResolve:
         _received, stderr = self._run_main(
             monkeypatch,
             ["nab", "lock", str(pyproject), "--output", "-"],
-            patch("nab._lock.write_lock", return_value=""),
+            patch("nab._commands.lock.write_lock", return_value=""),
         )
 
         assert "Resolving... 1 fetched, 0 pinned" in stderr
@@ -8023,7 +8033,7 @@ class TestResolveTransportCleanup:
         factory = (
             "nab._resolve._make_transport"
             if command == "lock"
-            else "nab._download._make_transport"
+            else "nab._commands.download._make_transport"
         )
         try:
             with (
@@ -8250,7 +8260,7 @@ class TestDownloadCommand:
                 "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
             ),
             patch(
-                "nab._download.download_lock", return_value=download_result
+                "nab._commands.download.download_lock", return_value=download_result
             ) as mock_dl,
         ):
             download(pyproject, output=out)
@@ -8269,7 +8279,7 @@ class TestDownloadCommand:
                 "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
             ),
             patch(
-                "nab._download.download_lock", return_value=download_result
+                "nab._commands.download.download_lock", return_value=download_result
             ) as mock_dl,
         ):
             download(pyproject, output=out, offline=offline)
@@ -8289,10 +8299,10 @@ class TestDownloadCommand:
                 "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
             ) as mock_resolve,
             patch(
-                "nab._download.download_lock", return_value=download_result
+                "nab._commands.download.download_lock", return_value=download_result
             ) as mock_dl,
             patch(
-                "nab._download._make_transport",
+                "nab._commands.download._make_transport",
                 side_effect=[resolve_transport, fetch_transport],
             ) as mock_transport,
         ):
@@ -8316,7 +8326,7 @@ class TestDownloadCommand:
 
         with (
             patch("nab._resolve.resolve_for_targets", return_value=result),
-            patch("nab._download._make_transport", return_value=transport),
+            patch("nab._commands.download._make_transport", return_value=transport),
         ):
             download(pyproject, output=out, max_concurrency=cap)
 
@@ -8339,7 +8349,7 @@ class TestDownloadCommand:
         transport = _ConcurrencyProbeTransport(payloads)
         with (
             patch("nab._resolve.resolve_for_targets", return_value=result),
-            patch("nab._download._make_transport", return_value=transport),
+            patch("nab._commands.download._make_transport", return_value=transport),
         ):
             download(pyproject, output=out)
 
@@ -8358,7 +8368,7 @@ class TestDownloadCommand:
             with (
                 patch("nab._resolve.resolve_for_targets", return_value=result),
                 patch(
-                    "nab._download._make_transport",
+                    "nab._commands.download._make_transport",
                     return_value=_ConcurrencyProbeTransport(payloads),
                 ),
             ):
@@ -8384,7 +8394,7 @@ class TestDownloadCommand:
         pyproject = _make_pyproject(hermetic_roots)
 
         transport = _SidecarTransport(_foo_index_bodies())
-        with patch("nab._download._make_transport", return_value=transport):
+        with patch("nab._commands.download._make_transport", return_value=transport):
             download(pyproject, output=tmp_path / "vendor")
 
         assert _cached_listings(default_root / "nab") == ["foo"]
@@ -8399,7 +8409,7 @@ class TestDownloadCommand:
         pyproject = _make_pyproject(hermetic_roots)
 
         transport = _SidecarTransport(_foo_index_bodies())
-        with patch("nab._download._make_transport", return_value=transport):
+        with patch("nab._commands.download._make_transport", return_value=transport):
             download(pyproject, output=tmp_path / "vendor", cache_dir=cache)
 
         assert _cached_listings(cache) == ["foo"]
@@ -8416,7 +8426,7 @@ class TestDownloadCommand:
         pyproject = _make_pyproject(hermetic_roots)
 
         transport = _SidecarTransport(_foo_index_bodies())
-        with patch("nab._download._make_transport", return_value=transport):
+        with patch("nab._commands.download._make_transport", return_value=transport):
             download(pyproject, output=tmp_path / "vendor")
 
         assert _cached_listings(cache) == ["foo"]
@@ -8432,7 +8442,7 @@ class TestDownloadCommand:
         pyproject = _make_pyproject(hermetic_roots)
 
         transport = _SidecarTransport(_foo_index_bodies())
-        with patch("nab._download._make_transport", return_value=transport):
+        with patch("nab._commands.download._make_transport", return_value=transport):
             download(
                 pyproject, output=tmp_path / "vendor", cache_dir=cache, cache=False
             )
@@ -8458,7 +8468,7 @@ class TestDownloadCommand:
             patch(
                 "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
             ),
-            patch("nab._download.download_lock", return_value=download_result),
+            patch("nab._commands.download.download_lock", return_value=download_result),
         ):
             download(pyproject, output=out, project_resolution="lowest")
         err = capsys.readouterr().err
@@ -8491,7 +8501,7 @@ class TestDownloadCommand:
                 return_value=_multi_tuple_universal_result(),
             ),
             patch(
-                "nab._download.download_lock", return_value=download_result
+                "nab._commands.download.download_lock", return_value=download_result
             ) as mock_dl,
         ):
             download(pyproject, output=out)
@@ -8593,7 +8603,8 @@ class TestDownloadCommand:
                 "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
             ),
             patch(
-                "nab._download.download_lock", side_effect=DownloadError("sha mismatch")
+                "nab._commands.download.download_lock",
+                side_effect=DownloadError("sha mismatch"),
             ),
             pytest.raises(SystemExit, match="1"),
         ):
@@ -8680,7 +8691,7 @@ class TestDownloadCommand:
             patch(
                 "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
             ) as mock_resolve,
-            patch("nab._download.download_lock", return_value=download_result),
+            patch("nab._commands.download.download_lock", return_value=download_result),
         ):
             download(pyproject, extras=("cpu",))
         assert mock_resolve.call_args.kwargs["extras"] == ("cpu",)
@@ -8696,7 +8707,7 @@ class TestDownloadCommand:
             patch(
                 "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
             ) as mock_resolve,
-            patch("nab._download.download_lock", return_value=download_result),
+            patch("nab._commands.download.download_lock", return_value=download_result),
         ):
             download(pyproject, groups=("dev",))
         assert mock_resolve.call_args.kwargs["groups"] == ("dev",)
@@ -8712,7 +8723,7 @@ class TestDownloadCommand:
             patch(
                 "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
             ) as mock_resolve,
-            patch("nab._download.download_lock", return_value=download_result),
+            patch("nab._commands.download.download_lock", return_value=download_result),
         ):
             download(pyproject, all_extras=True)
         assert set(mock_resolve.call_args.kwargs["extras"]) == {"cpu", "gpu"}
@@ -8728,7 +8739,7 @@ class TestDownloadCommand:
             patch(
                 "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
             ) as mock_resolve,
-            patch("nab._download.download_lock", return_value=download_result),
+            patch("nab._commands.download.download_lock", return_value=download_result),
         ):
             download(pyproject, all_groups=True)
         assert set(mock_resolve.call_args.kwargs["groups"]) == {"dev", "test"}
@@ -8741,7 +8752,7 @@ class TestDownloadCommand:
                 "nab._resolve.resolve_for_targets",
                 return_value=_multi_tuple_universal_result(),
             ) as mock_resolve,
-            patch("nab._download.download_lock", return_value=download_result),
+            patch("nab._commands.download.download_lock", return_value=download_result),
         ):
             download(pyproject, extras=("docs",))
         assert mock_resolve.call_args.kwargs["extras"] == ("docs",)

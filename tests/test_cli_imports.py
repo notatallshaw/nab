@@ -136,6 +136,7 @@ def test_cli_startup_defers_runtime_packages(cli_startup_imports: set[str]) -> N
 
     assert not roots & _RUNTIME_PACKAGES
     assert not cli_startup_imports & _STARTUP_IMPORTS
+    assert "nab._commands" not in cli_startup_imports
     assert not any(
         name.startswith("nab._cli.definition.") for name in cli_startup_imports
     )
@@ -193,9 +194,11 @@ def test_settings_commands_do_not_load_resolving_or_index_readers(
 ) -> None:
     imports = _trace_imports("nab", *arguments, cwd=project)
     resolver_modules = {name for name in imports if name.startswith("nab_resolver.")}
+    command_modules = {name for name in imports if name.startswith("nab._commands.")}
 
     assert not imports & _RESOLUTION_IMPORTS
     assert resolver_modules <= _DIAGNOSTICS
+    assert command_modules == {f"nab._commands.{arguments[0]}"}
 
 
 def test_empty_offline_lock_defers_archive_metadata_and_http_readers(

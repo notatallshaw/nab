@@ -20,21 +20,21 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, get_args
 
-from ._run import (
+from .._run import (
     _cli_overrides,
     _fail_config,
     effective_config,
     require_pyproject_file,
     select_input,
 )
-from .config.ladder import (
+from ..config.ladder import (
     project_cli_override_notice,
     render_explain,
     render_get,
     render_list,
 )
-from .config.values import SourceConfigError
-from .flagtypes import (
+from ..config.values import SourceConfigError
+from ..flagtypes import (
     BuildPolicyFlag,
     ConfigAction,
     DecisionOrderFlag,
@@ -48,10 +48,10 @@ from .flagtypes import (
     ModeFlag,
     ResolutionFlag,
 )
-from .output import printer
+from ..output import printer
 
 if TYPE_CHECKING:
-    from .config.ladder import RejectedLayer
+    from ..config.ladder import RejectedLayer
 
 
 def config_command(  # noqa: PLR0913 - one keyword per flag is the public surface

@@ -419,13 +419,13 @@ COMMANDS: dict[
 }
 
 DISPATCH: dict[str, tuple[str, str, str]] = {
-    "cache": ("nab._cache_cmd", "cache_command",
+    "cache": ("nab._commands.cache", "cache_command",
         "Inspect and clear nab's on-disk cache."),
-    "config": ("nab._config_cmd", "config_command",
+    "config": ("nab._commands.config", "config_command",
         "Inspect the effective layered configuration."),
-    "lock": ("nab._lock", "lock",
+    "lock": ("nab._commands.lock", "lock",
         "Resolve dependencies and emit a lockfile or pin list."),
-    "download": ("nab._download", "download",
+    "download": ("nab._commands.download", "download",
         "Resolve and download every wheel, sdist, and direct-URL archive."),
 }
 

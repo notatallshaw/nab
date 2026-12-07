@@ -4,7 +4,7 @@ Wires :func:`resolve_for_targets` to the writers in
 :mod:`nab_project.lockfile`, plus the per-target emission shapes a matrix
 needs (a templated file per target, multi-block stdout).
 
-The helpers this shares with :mod:`nab._download` live in
+The helpers this shares with :mod:`nab._commands.download` live in
 :mod:`nab._run` and :mod:`nab._resolve`, and the run's printer in
 :mod:`nab.output`; everything else is imported from the module that
 defines it.
@@ -17,14 +17,14 @@ __lazy_modules__ = (
     "datetime",
     "errno",
     "nab._cli.parse",
-    "nab._legacy_groups",
+    "nab._commands._legacy_groups",
+    "nab._commands._lock_inputs",
     "nab._resolve",
     "nab._run",
     "nab._version",
     "nab.config.lock_plans",
     "nab.config.model",
     "nab.flagtypes",
-    "nab.lock_inputs",
     "nab.output",
     "nab_index.atomic",
     "nab_project",
@@ -135,10 +135,8 @@ from nab_provider.target import IntractableMarkerError, UnevaluableMarkerError
 from nab_provider.value import replace
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
-from ._cli.parse import is_option, option_tokens
-from ._legacy_groups import legacy_group_warnings
-from ._registry_lock import RegistryLockReplay
-from ._resolve import (
+from .._cli.parse import is_option, option_tokens
+from .._resolve import (
     _check_targets_or_exit,
     _load_config,
     _make_resolve_transport,
@@ -146,7 +144,7 @@ from ._resolve import (
     resolve_extra_selection,
     resolve_group_selection,
 )
-from ._run import (
+from .._run import (
     ConfigLadder,
     _cli_overrides,
     _layered_run_settings,
@@ -163,11 +161,11 @@ from ._run import (
     require_pyproject_file,
     select_input,
 )
-from ._version import __version__
-from .config.hooks import resolve_anchor
-from .config.model import NabProjectConfig, ResolveMode, plan_targets
-from .config.values import SourceConfigError
-from .flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runtime
+from .._version import __version__
+from ..config.hooks import resolve_anchor
+from ..config.model import NabProjectConfig, ResolveMode, plan_targets
+from ..config.values import SourceConfigError
+from ..flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runtime
     BuildPolicyFlag,
     DecisionOrderFlag,
     DistPolicyFlag,
@@ -180,7 +178,9 @@ from .flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runti
     ModeFlag,
     ResolutionFlag,
 )
-from .output import ProgressReporter, Verbosity, printer
+from ..output import ProgressReporter, Verbosity, printer
+from ._legacy_groups import legacy_group_warnings
+from ._registry_lock import RegistryLockReplay
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
@@ -190,10 +190,10 @@ if TYPE_CHECKING:
     from nab_project.project_input.prepared import PreparedProjectInput
     from nab_provider.target import ResolveTarget
 
-    from ._run import RunSettings
-    from .config.ladder import EffectiveValue, Layer
-    from .config.lock_plans import LockPlan
-    from .lock_inputs import LockPlanBatch, PlanOutputs
+    from .._run import RunSettings
+    from ..config.ladder import EffectiveValue, Layer
+    from ..config.lock_plans import LockPlan
+    from ._lock_inputs import LockPlanBatch, PlanOutputs
 
 
 _DEFAULT_PROJECT_PATH = Path("pyproject.toml")
@@ -397,7 +397,7 @@ def lock(  # noqa: PLR0913 - one keyword per flag is the public surface
     with contextlib.ExitStack() as stack:
         batch = None
         if len(plans) > 1:
-            from .lock_inputs import LockPlanBatch  # noqa: PLC0415 - batch locks only
+            from ._lock_inputs import LockPlanBatch  # noqa: PLC0415 - batch locks only
 
             batch = LockPlanBatch(
                 plans,
@@ -453,7 +453,7 @@ def _selected_plans(
     if not all_plans and selected is None:
         return ()
 
-    from .config.lock_plans import read_lock_plans  # noqa: PLC0415 - named plans only
+    from ..config.lock_plans import read_lock_plans  # noqa: PLC0415 - named plans only
 
     try:
         return read_lock_plans(
@@ -517,7 +517,7 @@ def _prepare_lock_configuration(
     # Ordinary locks do not load archive or plan readers.
     from nab_project.project_input.sources import DependencySourceReader  # noqa: PLC0415
 
-    from .lock_inputs import prepare_lock_input  # noqa: PLC0415 - named plans only
+    from ._lock_inputs import prepare_lock_input  # noqa: PLC0415 - named plans only
 
     # Named locks always install their declared selection.
     selection = {

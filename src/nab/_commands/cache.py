@@ -27,10 +27,10 @@ from typing import get_args
 
 from nab_index.cache import OnDiskCache, is_recognized_bucket
 
-from ._run import _default_cache_dir, _fail_config, effective_config
-from .config.values import SourceConfigError
-from .flagtypes import CacheAction, CacheKind
-from .output import printer
+from .._run import _default_cache_dir, _fail_config, effective_config
+from ..config.values import SourceConfigError
+from ..flagtypes import CacheAction, CacheKind
+from ..output import printer
 
 
 def cache_command(

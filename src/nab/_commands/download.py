@@ -5,7 +5,7 @@ archive into a local directory: the union of every target's
 artefacts, deduplicated by URL, which for a declared matrix
 pre-populates a directory for offline deployment across platforms.
 
-The helpers this shares with :mod:`nab._lock` live in :mod:`nab._run`
+The helpers this shares with :mod:`nab._commands.lock` live in :mod:`nab._run`
 and :mod:`nab._resolve`, and the run's printer in :mod:`nab.output`;
 everything else is imported from the module that defines it.
 """
@@ -28,7 +28,7 @@ from pathlib import Path
 from nab_project.download import DownloadError, download_lock
 from nab_project.resolve import build_lock_input
 
-from ._resolve import (
+from .._resolve import (
     _check_targets_or_exit,
     _load_config,
     _make_transport,
@@ -36,7 +36,7 @@ from ._resolve import (
     resolve_extra_selection,
     resolve_group_selection,
 )
-from ._run import (
+from .._run import (
     _cli_overrides,
     _layered_run_settings_or_exit,
     _project_cli_overrides_or_exit,
@@ -48,7 +48,7 @@ from ._run import (
     require_pyproject_file,
     select_input,
 )
-from .flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runtime
+from ..flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runtime
     BuildPolicyFlag,
     DecisionOrderFlag,
     DistPolicyFlag,
@@ -59,7 +59,7 @@ from .flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runti
     ModeFlag,
     ResolutionFlag,
 )
-from .output import ProgressReporter, printer
+from ..output import ProgressReporter, printer
 
 
 def download(  # noqa: PLR0913 - one keyword per flag is the public surface

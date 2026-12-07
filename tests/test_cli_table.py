@@ -32,7 +32,7 @@ _DECLARED = [row for table in TABLES for row in rows(table)]
 # The bool-valued kinds, which a ``--no-`` form negates.
 _BOOL_KINDS = frozenset({Kind.FLAG, Kind.TRI})
 
-_LOCK_ONLY = (("lock", "nab._lock", "lock"),)
+_LOCK_ONLY = (("lock", "nab._commands.lock", "lock"),)
 
 # Every row's page, in declaration order.  A page is written on the row or
 # on its table and nothing derives it, so it is written out here too: point
@@ -730,7 +730,7 @@ class TestCrossRowRules:
         assert _refused(rows) == "nab lock redeclares the root short -q"
 
     def test_refuses_a_command_name_that_reads_as_an_option(self) -> None:
-        commands = (("-lock", "nab._lock", "lock"),)
+        commands = (("-lock", "nab._commands.lock", "lock"),)
 
         assert _refused((_row("upgrade"),), commands) == (
             "'-lock' is not a usable command name"
@@ -823,7 +823,10 @@ class TestCrossRowRules:
         )
 
     def test_refuses_a_command_no_row_reaches(self) -> None:
-        commands = (("lock", "nab._lock", "lock"), ("cache", "nab._cache_cmd", "c"))
+        commands = (
+            ("lock", "nab._commands.lock", "lock"),
+            ("cache", "nab._commands.cache", "c"),
+        )
 
         assert _refused((_row("upgrade"),), commands) == (
             "no row names the command 'cache'"

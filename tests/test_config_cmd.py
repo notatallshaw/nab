@@ -24,12 +24,12 @@ import pytest
 import tomli
 from packaging.version import Version
 
-import nab._config_cmd as config_cmd
+import nab._commands.config as config_cmd
 from nab import _run as nab_run
 from nab._cli.definition.model import Kind
-from nab._config_cmd import config_command
-from nab._download import download
-from nab._lock import lock
+from nab._commands.config import config_command
+from nab._commands.download import download
+from nab._commands.lock import lock
 from nab._run import effective_config
 from nab.cli import run
 from nab.config.ladder import OPTIONS, Scope, docs_url
@@ -1323,7 +1323,7 @@ class TestProjectCliOverrides:
             patch(
                 "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
             ) as mock_resolve,
-            patch("nab._lock.write_lock"),
+            patch("nab._commands.lock.write_lock"),
         ):
             _cli("lock", str(proj), "--no-cache", "--output", str(out), *extra)
         return mock_resolve.call_args.kwargs
@@ -1512,7 +1512,7 @@ class TestProjectCliOverrides:
             patch(
                 "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
             ) as mock_resolve,
-            patch("nab._lock.write_lock"),
+            patch("nab._commands.lock.write_lock"),
         ):
             _cli(
                 "lock",
@@ -1607,7 +1607,7 @@ class TestDownloadLadder:
             patch(
                 "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
             ) as mock_resolve,
-            patch("nab._download.download_lock", return_value=download_result),
+            patch("nab._commands.download.download_lock", return_value=download_result),
         ):
             download(proj / "pyproject.toml", output=out, cache=False, offline=offline)
         return mock_resolve.call_args.kwargs
@@ -1667,7 +1667,7 @@ class TestDownloadCliOverrides:
             patch(
                 "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
             ) as mock_resolve,
-            patch("nab._download.download_lock", return_value=download_result),
+            patch("nab._commands.download.download_lock", return_value=download_result),
         ):
             _cli("download", str(proj), "--output", str(proj.parent / "out"), *extra)
         return mock_resolve.call_args.kwargs

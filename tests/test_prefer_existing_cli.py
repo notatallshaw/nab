@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from nab import _lock
+from nab._commands import lock as _lock
 from nab.cli import run
 from nab_project import toml_io, toml_writer
 from nab_project.lockfile.policy import LockPolicy
