@@ -30,8 +30,8 @@ from nab_project.resolve import (
     build_lock_input,
 )
 from nab_provider.marker_holds import dependency_marker_holds
-from nab_provider.provider import VcsConfig
 from nab_provider.resolver_inputs import build_resolver_inputs
+from nab_provider.sources.vcs_admission import VcsConfig
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 

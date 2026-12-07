@@ -10,7 +10,11 @@ import tomli
 
 from nab.config.ladder import OPTIONS
 from nab.config.model import plan_targets, read_pyproject_config
-from nab_provider.vcs_admission import UnsupportedVcsError, VcsConfig, admit_vcs_url
+from nab_provider.sources.vcs_admission import (
+    UnsupportedVcsError,
+    VcsConfig,
+    admit_vcs_url,
+)
 
 from ._markdown import fenced_blocks
 

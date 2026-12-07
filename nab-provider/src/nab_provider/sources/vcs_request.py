@@ -1,20 +1,20 @@
 """Parsing and vocabulary for a VCS requirement.
 
 Running the clone belongs to :mod:`nab_index.vcs`, admitting a URL at all to
-:func:`nab_provider.vcs_admission.admit_vcs_url`, and both need this
+:func:`nab_provider.sources.vcs_admission.admit_vcs_url`, and both need this
 vocabulary.
 """
 
 from __future__ import annotations
 
-__lazy_modules__ = ("nab_provider.subdir", "urllib.parse")
+__lazy_modules__ = ("nab_provider.sources.subdirectory", "urllib.parse")
 
 import re
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import unquote, urlsplit
 
-from .subdir import decode_subdirectory
-from .value import SlottedValue
+from ..value import SlottedValue
+from .subdirectory import decode_subdirectory
 
 if TYPE_CHECKING:
     from pathlib import Path

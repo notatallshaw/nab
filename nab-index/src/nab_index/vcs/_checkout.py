@@ -3,7 +3,7 @@
 Lands one commit under the cache root with ``git init``,
 ``git fetch --depth 1`` and ``git checkout FETCH_HEAD``. Mercurial pulls a
 specific changeset and its ancestors. URL admission
-lives upstream in :func:`nab_provider.vcs_admission.admit_vcs_url`.
+lives upstream in :func:`nab_provider.sources.vcs_admission.admit_vcs_url`.
 
 Cache layout under ``cache_root / "vcs"``:
 
@@ -23,7 +23,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "hashlib",
     "nab_index.vcs._mercurial",
-    "nab_provider.vcs_request",
+    "nab_provider.sources.vcs_request",
     "os",
     "pathlib",
     "shutil",
@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from nab_provider.vcs_request import (
+from nab_provider.sources.vcs_request import (
     FULL_GIT_SHA_RE,
     VcsClone,
     VcsCloneError,

@@ -37,7 +37,7 @@ if TYPE_CHECKING:
     from packaging.requirements import Requirement
 
     from nab_index.http.transport import HttpResponse
-    from nab_provider.policy import LocalSource
+    from nab_provider.sources.model import LocalSource
 
     from ..lockfile.model import WheelArtifact
 

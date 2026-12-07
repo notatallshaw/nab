@@ -33,14 +33,10 @@ if TYPE_CHECKING:
     from nab_project.conflicts import ConflictSet
     from nab_project.project_input.workspace import WorkspaceConfig
     from nab_provider.overrides import IndexOverride, PackageOverride
-    from nab_provider.policy import (
-        ArchiveSource,
-        DistPolicy,
-        LocalSource,
-        VcsSource,
-    )
+    from nab_provider.policy import DistPolicy
+    from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
+    from nab_provider.sources.vcs_admission import VcsConfig
     from nab_provider.target import ImplementationOverride, MatrixInclude
-    from nab_provider.vcs_admission import VcsConfig
 
     from ..flagtypes import EnumValue
     from .values import MatrixConfig

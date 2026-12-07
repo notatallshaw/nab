@@ -80,8 +80,8 @@ if TYPE_CHECKING:
 
     from nab_provider.declarations import DependencyDeclaration
     from nab_provider.diagnostics import Diagnostic
-    from nab_provider.policy import ArchiveMaterializations
     from nab_provider.resolver_inputs import MarkerHolds
+    from nab_provider.sources.model import ArchiveMaterializations
     from nab_provider.target import ResolveTarget
     from nab_resolver.resolver import ResolverStats
     from nab_resolver.types import Incompatibility, RangeProtocol

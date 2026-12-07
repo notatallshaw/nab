@@ -32,10 +32,10 @@ from nab_provider.overrides import PackageOverride
 from nab_provider.policy import BuildPolicy, DistPolicy, ExtrasMode, MetadataPolicy
 from nab_provider.provider import Provider, ResolutionStrategy
 from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
+from nab_provider.sources.vcs_admission import VcsConfig
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import Matrix, ResolveTarget
 from nab_provider.testing import FakeFetchPort, make_sdist, pkg_override
-from nab_provider.vcs_admission import VcsConfig
 from nab_provider.yanked.files import mark_yanked
 from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver._search import decide

@@ -31,7 +31,7 @@ from nab_provider.policy import (
     ResolutionStrategy,
     ResolveMode,
 )
-from nab_provider.vcs_admission import VcsConfig
+from nab_provider.sources.vcs_admission import VcsConfig
 from types import MappingProxyType
 
 OPTIONS: tuple[Opt, ...] = (

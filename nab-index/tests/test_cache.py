@@ -36,8 +36,8 @@ from nab_index.cache._store import (
 )
 from nab_index.vcs import prepare_clone
 from nab_provider.index.config import SimpleSerialization
+from nab_provider.sources.vcs_request import VcsRequest
 from nab_provider.value import replace
-from nab_provider.vcs_request import VcsRequest
 
 # Derived so a bucket-version bump does not need every path updated.
 SIMPLE_BUCKET = f"simple-{CACHE_VERSION_SIMPLE}"

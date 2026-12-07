@@ -69,15 +69,13 @@ from nab_project.project_input.workspace import WorkspaceConfig
 from nab_provider.index.config import IndexConfig, SimpleSerialization
 from nab_provider.policy import ResolveMode
 from nab_provider.provider import (
-    ArchiveSource,
     BuildPolicy,
     DecisionOrder,
     DistPolicy,
     ResolutionStrategy,
-    VcsConfig,
-    VcsPolicy,
-    VcsSource,
 )
+from nab_provider.sources.model import ArchiveSource, VcsSource
+from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
 from nab_provider.tags import PlatformSpec
 
 

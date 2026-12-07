@@ -29,7 +29,7 @@ from nab_project.lockfile.model import (
 )
 from nab_project.lockfile.native.uv import read_uv_packages, write_uv_lock
 from nab_provider.declarations import DependencyDeclaration
-from nab_provider.policy import LocalSource
+from nab_provider.sources.model import LocalSource
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import (
     ResolveTarget,

@@ -26,6 +26,7 @@ from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.metadata import parse_metadata
 from nab_provider.policy import BuildPolicy, DecisionOrder
 from nab_provider.provider import Provider
+from nab_provider.sources.vcs_admission import UnsupportedVcsError
 from nab_provider.tags import PlatformSpec, TagSet
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import (
@@ -35,7 +36,6 @@ from nab_provider.testing import (
     make_sdist,
     make_wheel,
 )
-from nab_provider.vcs_admission import UnsupportedVcsError
 from nab_provider.yanked.files import append_yanked_file
 from nab_resolver.errors import ResolutionTerminatedError
 

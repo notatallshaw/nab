@@ -37,10 +37,10 @@ from nab_project.lockfile.requirements import (
     write_requirements_without_hashes,
 )
 from nab_provider.index.config import SimpleSerialization
+from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy, admit_vcs_url
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.value import field_names, replace
-from nab_provider.vcs_admission import VcsConfig, VcsPolicy, admit_vcs_url
 
 from ._markdown import fenced_blocks
 

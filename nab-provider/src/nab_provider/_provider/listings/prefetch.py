@@ -7,7 +7,7 @@ __lazy_modules__ = (
     "nab_provider.errors",
     "nab_provider.fetch_port",
     "nab_provider.index.files",
-    "nab_provider.vcs_admission",
+    "nab_provider.sources.vcs_admission",
     "packaging.version",
 )
 
@@ -18,7 +18,7 @@ from packaging.version import InvalidVersion, Version
 from ...errors import ForeignMetadataError, IncompatiblePythonError, IndexAccessError
 from ...fetch_port import BoundedListingPrefetch, RequiredWheelPrefetch
 from ...index.files import WheelFile
-from ...vcs_admission import UnsupportedVcsError
+from ...sources.vcs_admission import UnsupportedVcsError
 from ..metadata_resolver import (
     is_bare_remote_wheel,
     pick_dist_for_metadata,

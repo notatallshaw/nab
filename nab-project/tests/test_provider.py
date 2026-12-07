@@ -54,15 +54,15 @@ from nab_provider.provider import (
     DistPolicy,
     IncompatiblePythonError,
     InvalidUploadTimeError,
-    LocalSource,
     MetadataError,
     Provider,
     SiblingMetadataDivergenceError,
     SourceNameMismatchError,
     UnsupportedSdistError,
-    VcsConfig,
 )
 from nab_provider.resolver_inputs import build_resolver_inputs
+from nab_provider.sources.model import LocalSource
+from nab_provider.sources.vcs_admission import VcsConfig
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import (

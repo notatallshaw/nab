@@ -69,14 +69,9 @@ from nab_provider.index.store import (
 )
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride
-from nab_provider.policy import (
-    BuildPolicy,
-    DistPolicy,
-    LocalSource,
-    SourceMaterialization,
-    SourceRequest,
-)
+from nab_provider.policy import BuildPolicy, DistPolicy
 from nab_provider.provider import ListingFilterCache, Provider
+from nab_provider.sources.model import LocalSource, SourceMaterialization, SourceRequest
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_metadata, make_wheel, pkg_override

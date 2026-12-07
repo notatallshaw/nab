@@ -19,9 +19,9 @@ __lazy_modules__ = (
     "nab_provider.metadata",
     "nab_provider.policy",
     "nab_provider.project_requirements",
+    "nab_provider.sources.vcs_admission",
     "nab_provider.tags",
     "nab_provider.value",
-    "nab_provider.vcs_admission",
     "nab_resolver.diagnostics",
     "packaging.specifiers",
     "packaging.utils",
@@ -72,9 +72,9 @@ from ..project_requirements import (
     project_with_static_requires_python,
     require_string_list,
 )
+from ..sources.vcs_admission import admit_vcs_url
 from ..tags import python_axis_accepts
 from ..value import replace
-from ..vcs_admission import admit_vcs_url
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence

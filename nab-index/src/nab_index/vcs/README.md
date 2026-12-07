@@ -1,7 +1,7 @@
 # VCS checkouts
 
 `prepare_clone()` materializes a source tree for an admitted VCS request. Request and result types
-live in `nab_provider.vcs_request`. URL admission stays in `nab-provider`.
+live in `nab_provider.sources.vcs_request`. URL admission stays in `nab-provider`.
 
 | Module               | Responsibility                                                                                                                           |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |

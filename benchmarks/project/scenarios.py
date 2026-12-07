@@ -48,10 +48,9 @@ from nab_provider.provider import (
     BuildPolicy,
     DistPolicy,
     ResolutionStrategy,
-    VcsConfig,
-    VcsPolicy,
     split_extra,
 )
+from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
 from nab_resolver.errors import ResolutionError
 from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS, Resolver
 

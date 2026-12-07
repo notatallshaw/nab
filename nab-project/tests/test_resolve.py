@@ -68,24 +68,17 @@ from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride, PackageOverride
-from nab_provider.provider import (
-    BuildPolicy,
-    DistPolicy,
-    LocalSource,
-    Provider,
-    ResolutionStrategy,
-    UnsupportedVcsError,
-    VcsConfig,
-)
+from nab_provider.provider import BuildPolicy, DistPolicy, Provider, ResolutionStrategy
 from nab_provider.requirements_file import (
     InvalidProjectRequirementError,
     expand_extra_requirements,
 )
 from nab_provider.resolver_inputs import build_resolver_inputs
+from nab_provider.sources.model import LocalSource
+from nab_provider.sources.vcs_admission import UnsupportedVcsError, VcsConfig, VcsPolicy
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import Matrix, ResolveTarget
 from nab_provider.testing import FakeFetchPort, make_metadata, make_wheel
-from nab_provider.vcs_admission import VcsPolicy
 from nab_resolver.errors import (
     ResolutionError,
     ResolutionInvariantError,

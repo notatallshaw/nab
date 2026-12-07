@@ -15,8 +15,8 @@ from nab_project._resolve.engine import (
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import plan_project_inputs, resolve_with_coordinator
 from nab_provider.overrides import PackageOverride
-from nab_provider.policy import LocalSource
 from nab_provider.provider import Provider
+from nab_provider.sources.model import LocalSource
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_metadata, make_wheel
 from nab_resolver.diagnostics import error_message

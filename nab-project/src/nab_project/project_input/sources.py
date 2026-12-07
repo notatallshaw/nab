@@ -9,8 +9,8 @@ from nab_index.archive.files import read_archive_files, source_relative_path
 from nab_index.archive.sdist import verify_sdist_hash
 from nab_index.cache import dependency_inputs
 from nab_index.urls import strip_userinfo
-from nab_provider.archive import ArchiveRequest
 from nab_provider.digest import is_hex_digest
+from nab_provider.sources.archive import ArchiveRequest
 
 from .dependencies import dependency_input_requirements
 from .errors import InputChangedError

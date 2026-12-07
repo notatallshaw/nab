@@ -1,10 +1,10 @@
-"""Tests for nab_provider.subdir."""
+"""Tests for nab_provider.sources.subdirectory."""
 
 from __future__ import annotations
 
 import pytest
 
-from nab_provider.subdir import subdirectory_escapes
+from nab_provider.sources.subdirectory import subdirectory_escapes
 
 
 class TestSubdirectoryEscapes:

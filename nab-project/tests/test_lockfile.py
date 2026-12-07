@@ -109,16 +109,9 @@ from nab_project.resolve import (
 from nab_provider.index.config import IndexConfig
 from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.overrides import IndexOverride
-from nab_provider.provider import (
-    ArchiveSource,
-    BuildPolicy,
-    DistPolicy,
-    LocalSource,
-    Provider,
-    VcsConfig,
-    VcsPolicy,
-    VcsSource,
-)
+from nab_provider.provider import BuildPolicy, DistPolicy, Provider
+from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
+from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import (
     ResolveTarget,

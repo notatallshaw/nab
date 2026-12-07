@@ -22,12 +22,12 @@ from nab_provider.provider import (
     ExtrasMode,
     ForeignMetadataError,
     IncompatiblePythonError,
-    LocalSource,
     MetadataError,
     MissingExtraError,
     Provider,
     UnsupportedSdistError,
 )
+from nab_provider.sources.model import LocalSource
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import (
     FakeFetchPort,

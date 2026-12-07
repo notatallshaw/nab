@@ -17,8 +17,8 @@ from nab_provider.policy import (
     MetadataPolicy,
     ResolutionStrategy,
 )
+from nab_provider.sources.vcs_admission import VcsConfig
 from nab_provider.value import FACTORY, FactoryDefault, factory_value
-from nab_provider.vcs_admission import VcsConfig
 
 from .value import ValueType
 
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from nab_provider.overrides import IndexOverride, PackageOverride
-    from nab_provider.policy import ArchiveSource, LocalSource, VcsSource
+    from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 
     from .conflicts import ConflictSet
 

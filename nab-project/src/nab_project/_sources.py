@@ -23,13 +23,13 @@ __lazy_modules__ = (
     "nab_project._build.source_tree",
     "nab_project._resolve.cache",
     "nab_project.paths",
-    "nab_provider.archive",
     "nab_provider.errors",
     "nab_provider.index.hashes",
     "nab_provider.metadata",
     "nab_provider.policy",
     "nab_provider.project_requirements",
-    "nab_provider.vcs_request",
+    "nab_provider.sources.archive",
+    "nab_provider.sources.vcs_request",
     "nab_resolver.diagnostics",
     "os",
     "packaging.utils",
@@ -58,22 +58,18 @@ from nab_index.archive.extract import extract_sdist_archive
 from nab_index.archive.sdist import verify_sdist_hash
 from nab_index.atomic import atomic_write_text
 from nab_index.cache import OnDiskCache
-from nab_provider.archive import ArchiveRequest
 from nab_provider.errors import SourceBuildPolicyError, UnsupportedSdistError
 from nab_provider.index.hashes import ACCEPTED_HASH_ALGORITHMS
 from nab_provider.metadata import metadata_deps_are_static, parse_metadata
-from nab_provider.policy import (
-    BuildPolicy,
-    LocalSource,
-    SourceMaterialization,
-    VcsSource,
-)
+from nab_provider.policy import BuildPolicy
 from nab_provider.project_requirements import (
     parse_project_requires_python,
     project_with_static_requires_python,
     require_string_list,
 )
-from nab_provider.vcs_request import FULL_GIT_SHA_RE, VcsCloneError, VcsRequest
+from nab_provider.sources.archive import ArchiveRequest
+from nab_provider.sources.model import LocalSource, SourceMaterialization, VcsSource
+from nab_provider.sources.vcs_request import FULL_GIT_SHA_RE, VcsCloneError, VcsRequest
 from nab_resolver.diagnostics import error_message
 
 from ._build.cache import BuildMetadataEntry
@@ -87,8 +83,8 @@ if TYPE_CHECKING:
     from nab_index.http.transport import AsyncHttpTransport
     from nab_provider.fetch_port import FetchPort
     from nab_provider.metadata import WheelMetadata
-    from nab_provider.policy import ArchiveSource, SourceRequest
-    from nab_provider.vcs_request import VcsClone
+    from nab_provider.sources.model import ArchiveSource, SourceRequest
+    from nab_provider.sources.vcs_request import VcsClone
 
     from ._resolve.cache import ResolveCache
     from .inputs import ResolveInputs

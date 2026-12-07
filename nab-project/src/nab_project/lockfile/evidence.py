@@ -22,14 +22,11 @@ from nab_provider.index.config import IndexConfig, SimpleSerialization
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import (
-    ArchiveSource,
     BuildPolicy,
     DecisionOrder,
     DistPolicy,
-    LocalSource,
     MetadataPolicy,
     ResolutionStrategy,
-    VcsSource,
 )
 from nab_provider.requirements_file import (
     InvalidProjectTableError,
@@ -37,9 +34,10 @@ from nab_provider.requirements_file import (
     iter_group_requirements,
     require_string_list,
 )
+from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
+from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
 from nab_provider.tags import PlatformSpec
 from nab_provider.value import replace
-from nab_provider.vcs_admission import VcsConfig, VcsPolicy
 
 from .. import toml_io
 from ..conflicts import ConflictKind, ConflictMember, ConflictPolicy, ConflictSet

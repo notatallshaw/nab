@@ -62,12 +62,12 @@ from nab_provider.provider import (
     MissingExtraError,
     SiblingMetadataDivergenceError,
     SourceNameMismatchError,
-    UnsupportedVcsError,
 )
 from nab_provider.requirements_file import (
     InvalidProjectRequirementError,
     InvalidProjectTableError,
 )
+from nab_provider.sources.vcs_admission import UnsupportedVcsError
 from nab_provider.target import (
     IntractableMarkerError,
     NonIntervalMarkerError,

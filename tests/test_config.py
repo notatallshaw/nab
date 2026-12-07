@@ -65,17 +65,15 @@ from nab_project.project_input.workspace import WorkspaceConfig
 from nab_provider.errors import ConfigError
 from nab_provider.index.config import IndexConfig, SimpleSerialization
 from nab_provider.overrides import IndexOverride
-from nab_provider.policy import ArchiveSource, ResolveMode
+from nab_provider.policy import ResolveMode
 from nab_provider.provider import (
     BuildPolicy,
     DecisionOrder,
     DistPolicy,
-    LocalSource,
     ResolutionStrategy,
-    VcsConfig,
-    VcsPolicy,
-    VcsSource,
 )
+from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
+from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import (
     ImplementationOverride,

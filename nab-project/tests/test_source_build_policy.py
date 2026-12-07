@@ -12,7 +12,8 @@ from nab_project import build_backend
 from nab_project.project_input.workspace import read_workspace_members
 from nab_provider.errors import SourceBuildPolicyError
 from nab_provider.metadata import WheelMetadata
-from nab_provider.policy import BuildPolicy, SourceRequest
+from nab_provider.policy import BuildPolicy
+from nab_provider.sources.model import SourceRequest
 from nab_test_support.coordinator import make_coordinator
 
 DYNAMIC_PYPROJECT = '[project]\nname = "pkg"\ndynamic = ["dependencies"]\n'

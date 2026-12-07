@@ -23,7 +23,7 @@ __lazy_modules__ = (
     "nab_provider.index.files",
     "nab_provider.metadata",
     "nab_provider.ranges",
-    "nab_provider.vcs_admission",
+    "nab_provider.sources.vcs_admission",
     "nab_resolver.diagnostics",
     "packaging.markers",
     "packaging.specifiers",
@@ -107,24 +107,20 @@ from .index.snapshot import (
 )
 from .metadata import WheelMetadata
 from .policy import (
-    ArchiveSource,
     BuildPolicy,
     DecisionOrder,
     DistPolicy,
     ExtrasMode,
-    LocalSource,
     MetadataPolicy,
     ResolutionStrategy,
-    SourceRequest,
-    VcsSource,
 )
 from .ranges import VersionRange, narrow_over_listing, require_version_range
-from .value import field_names
-from .vcs_admission import (
+from .sources.model import ArchiveSource, LocalSource, SourceRequest, VcsSource
+from .sources.vcs_admission import (
     UnsupportedVcsError,
     VcsConfig,
-    VcsPolicy,
 )
+from .value import field_names
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -150,13 +146,12 @@ if TYPE_CHECKING:
     from .fetch_port import FetchPort, Waitable
     from .index.store import WheelMetadataContext
     from .overrides import IndexOverride, PackageOverride
-    from .policy import ArchiveMaterializations
     from .ranges import DisplayNarrowing
+    from .sources.model import ArchiveMaterializations
     from .tags import TagSet
     from .target import ResolveTarget
 
 __all__ = [
-    "ArchiveSource",
     "BuildPolicy",
     "DecisionOrder",
     "DistFile",
@@ -166,7 +161,6 @@ __all__ = [
     "IncompatiblePythonError",
     "InvalidUploadTimeError",
     "ListingFilterCache",
-    "LocalSource",
     "MetadataError",
     "MetadataPolicy",
     "MissingExtraError",
@@ -176,10 +170,6 @@ __all__ = [
     "SiblingMetadataDivergenceError",
     "SourceNameMismatchError",
     "UnsupportedSdistError",
-    "UnsupportedVcsError",
-    "VcsConfig",
-    "VcsPolicy",
-    "VcsSource",
     "join_extra",
     "split_extra",
 ]

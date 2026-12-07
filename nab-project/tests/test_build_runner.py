@@ -92,9 +92,9 @@ from nab_provider.provider import (
     BuildPolicy,
     DecisionOrder,
     DistPolicy,
-    LocalSource,
     MissingExtraError,
 )
+from nab_provider.sources.model import LocalSource
 from nab_provider.tags import PlatformSpec, TagSet
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import FakeFetchPort, make_metadata, make_wheel, pkg_override
