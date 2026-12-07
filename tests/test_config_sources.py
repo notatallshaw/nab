@@ -1572,6 +1572,8 @@ class TestParserFoldHelpers:
                 "workspace",
                 "uv-packages",
                 "import-uv-packages",
+                "import-pdm-settings",
+                "import-poetry-settings",
                 "indexes",
                 "local-sources",
                 "vcs-sources",

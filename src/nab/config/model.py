@@ -202,6 +202,8 @@ class NabProjectConfig(ValueType):
         "workspace_version_overrides",
         "uv_packages",
         "import_uv_packages",
+        "import_pdm_settings",
+        "import_poetry_settings",
         "workspace_root_members",
     )
 
@@ -263,6 +265,8 @@ class NabProjectConfig(ValueType):
     workspace_version_overrides: frozenset[str] | None
     uv_packages: Mapping[str, bool]
     import_uv_packages: bool
+    import_pdm_settings: bool
+    import_poetry_settings: bool
     workspace_root_members: tuple[str, ...]
 
     def __init__(  # noqa: PLR0913 - one keyword per [tool.nab] key
@@ -303,6 +307,8 @@ class NabProjectConfig(ValueType):
         workspace_version_overrides: frozenset[str] | None = None,
         uv_packages: Mapping[str, bool] | FactoryDefault = FACTORY,
         import_uv_packages: bool = False,
+        import_pdm_settings: bool = False,
+        import_poetry_settings: bool = False,
         workspace_root_members: tuple[str, ...] = (),
     ) -> None:
         """Record the settings, each defaulting to what a bare project gets."""
@@ -341,6 +347,8 @@ class NabProjectConfig(ValueType):
         self.workspace_version_overrides = workspace_version_overrides
         self.uv_packages = factory_value(uv_packages, dict)
         self.import_uv_packages = import_uv_packages
+        self.import_pdm_settings = import_pdm_settings
+        self.import_poetry_settings = import_poetry_settings
         self.workspace_root_members = workspace_root_members
 
     def replace(self, **changes: object) -> NabProjectConfig:
@@ -613,6 +621,8 @@ def _config_from_effective(
         workspace=effective["workspace"].value,
         uv_packages=effective["uv-packages"].value,
         import_uv_packages=effective["import-uv-packages"].value,
+        import_pdm_settings=effective["import-pdm-settings"].value,
+        import_poetry_settings=effective["import-poetry-settings"].value,
         conflicts=conflicts,
         package_overrides=package_overrides,
         index_overrides=index_overrides,

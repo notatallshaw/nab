@@ -12,52 +12,47 @@ from nab_provider.requirements_file import iter_group_requirements
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Mapping
+    from collections.abc import Iterator, Mapping
 
     from packaging.requirements import Requirement
 
 
 def legacy_group_warnings(
-    document: Mapping[str, object], formats: Iterable[str]
+    document: Mapping[str, object], format_name: str
 ) -> Iterator[DiagnosticMessage]:
-    """Check only the legacy declarations belonging to the selected lock formats."""
+    """Check the legacy declarations of the tool the user opted into."""
     tools = document.get("tool")
     if not isinstance(tools, dict):
         return
 
     standard = document.get("dependency-groups")
     groups: Mapping[str, object] = standard if isinstance(standard, dict) else {}
-    for format_name in formats:
-        tool = tools.get(format_name)
-        if not isinstance(tool, dict) or not (legacy := tool.get("dev-dependencies")):
+    tool = tools.get(format_name)
+    if not isinstance(tool, dict) or not (legacy := tool.get("dev-dependencies")):
+        return
+
+    declarations: Mapping[str, object] = (
+        legacy if format_name == "pdm" and isinstance(legacy, dict) else {"dev": legacy}
+    )
+    for name, requirements in declarations.items():
+        if not requirements:
             continue
 
-        declarations: Mapping[str, object] = (
-            legacy
-            if format_name == "pdm" and isinstance(legacy, dict)
-            else {"dev": legacy}
-        )
-        for name, requirements in declarations.items():
-            if not requirements:
-                continue
+        group = canonicalize_name(name)
+        if _matching_group(groups, group, requirements, poetry=format_name == "poetry"):
+            continue
 
-            group = canonicalize_name(name)
-            if _matching_group(
-                groups, group, requirements, poetry=format_name == "poetry"
-            ):
-                continue
-
-            destination = f"[dependency-groups].{group}"
-            yield DiagnosticMessage(
-                f"tool.{format_name}.dev-dependencies has requirements without a match "
-                f"in {destination}",
-                suggestions=(
-                    Suggestion(
-                        f"move the requirements to {destination} as PEP 508 strings "
-                        f"and select it with --groups {group} or in the lock plan"
-                    ),
+        destination = f"[dependency-groups].{group}"
+        yield DiagnosticMessage(
+            f"tool.{format_name}.dev-dependencies has requirements without a match "
+            f"in {destination}",
+            suggestions=(
+                Suggestion(
+                    f"move the requirements to {destination} as PEP 508 strings "
+                    f"and select it with --groups {group} or in the lock plan"
                 ),
-            )
+            ),
+        )
 
 
 def _matching_group(

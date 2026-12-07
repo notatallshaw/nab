@@ -38,6 +38,8 @@ _FILE_ONLY_SETTINGS = (
     ("workspace", "{members=[]}"),
     ("uv-packages", "{demo=false}"),
     ("import-uv-packages", "true"),
+    ("import-pdm-settings", "true"),
+    ("import-poetry-settings", "true"),
     ("indexes", '[{name="test",url="https://example.com/simple/"}]'),
     ("local-sources", '[{name="a",path="/source/a"}]'),
     ("vcs-sources", '[{name="a",url="git+https://example.com/a.git"}]'),

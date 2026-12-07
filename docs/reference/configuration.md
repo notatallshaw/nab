@@ -49,6 +49,8 @@ environment fields, see [target overrides](cli.md#project-overrides).
 | [`input-sources`](lock-plans.md#import-requirements-from-another-project)                 | Source names mapped to directories or pinned archives |
 | [`uv-packages`](formats.md#choose-which-local-packages-uv-installs)                       | Package names mapped to booleans                      |
 | [`import-uv-packages`](formats.md#import-uvs-package-choices)                             | Boolean                                               |
+| [`import-pdm-settings`](formats.md#import-pdm-or-poetry-settings)                         | Boolean                                               |
+| [`import-poetry-settings`](formats.md#import-pdm-or-poetry-settings)                      | Boolean                                               |
 
 ### Package sources
 

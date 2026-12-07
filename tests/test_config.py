@@ -6771,6 +6771,8 @@ _STAYS_IN_NAB = frozenset(
     {
         "environment",
         "import_uv_packages",
+        "import_pdm_settings",
+        "import_poetry_settings",
         "matrix",
         "mode",
         "requires_python_source",

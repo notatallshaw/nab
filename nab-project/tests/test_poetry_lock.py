@@ -30,6 +30,37 @@ if TYPE_CHECKING:
 _DIGEST = (("sha256", "ab" * 32),)
 
 
+@pytest.mark.parametrize(
+    ("settings", "field"),
+    [
+        pytest.param([], "[tool.poetry]", id="tool-table"),
+        pytest.param({"source": "primary"}, "tool.poetry.source", id="source-array"),
+        pytest.param({"source": [42]}, "tool.poetry.source[1]", id="source-table"),
+        pytest.param(
+            {"source": [{"name": "primary", "url": 42}]},
+            "tool.poetry.source[1]",
+            id="source-url",
+        ),
+        pytest.param(
+            {"source": [{"url": "https://example.com/simple/"}]},
+            "tool.poetry.source[1]",
+            id="source-name",
+        ),
+    ],
+)
+def test_poetry_refuses_invalid_configuration(
+    settings: object, field: str, tmp_path: Path
+) -> None:
+    document = {"tool": {"poetry": settings}}
+
+    with pytest.raises(LockValidationError) as error:
+        write_poetry_lock(
+            LockInput(), document, project_dir=tmp_path, import_tool_settings=True
+        )
+
+    assert field in str(error.value)
+
+
 def test_poetry_qualified_sources_and_optional_selections(tmp_path: Path) -> None:
     archive = ArchivePin("archive", "1", "https://example.org/archive.tar.gz", _DIGEST)
     git = VcsPin(
@@ -74,13 +105,22 @@ def test_poetry_qualified_sources_and_optional_selections(tmp_path: Path) -> Non
         "dependency-groups": {"dev": ["gitdep"]},
         "tool": {
             "poetry": {
-                "source": [{"name": "private", "url": "https://example.org/simple/"}]
+                "source": [
+                    {"name": "PyPI", "priority": "primary"},
+                    {"name": "private", "url": "https://example.org/simple/"},
+                ]
             }
         },
     }
 
     output = tmp_path / "poetry.lock"
-    write_poetry_lock(inputs, project, project_dir=tmp_path, output_path=output)
+    write_poetry_lock(
+        inputs,
+        project,
+        project_dir=tmp_path,
+        output_path=output,
+        import_tool_settings=True,
+    )
     text = output.read_text()
     document = tomli.loads(text)
     packages = {p["name"]: p for p in document["package"]}
@@ -221,7 +261,11 @@ def test_freshness_matches_poetry(project: dict, expected: str, tmp_path: Path) 
     target = ResolveTarget.for_host()
     pin = LocalPin("demo", "1", str(tmp_path / "demo"))
     value = LockInput(targets={target.label: TargetLock(target, {"demo": pin})})
-    doc = tomli.loads(write_poetry_lock(value, project, project_dir=tmp_path))
+    doc = tomli.loads(
+        write_poetry_lock(
+            value, project, project_dir=tmp_path, import_tool_settings=True
+        )
+    )
     assert doc["metadata"]["content-hash"] == expected
     assert doc["package"][0]["source"] == {"type": "directory", "url": "demo"}
 
