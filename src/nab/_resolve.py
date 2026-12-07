@@ -99,10 +99,12 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from nab_index.http.transport import AsyncHttpTransport
+    from nab_project.inputs import ResolveInputs
     from nab_project.lockfile.preferences import SavedPreferences
     from nab_project.project_input.prepared import PreparedProjectInput
     from nab_project.resolve import ResolveResult
     from nab_provider.requirements.declarations import DependencyDeclaration
+    from nab_provider.targets.model import ResolveTarget
 
     from .config.ladder import Layer
     from .output import ProgressReporter
@@ -265,17 +267,17 @@ def load_config_or_exit(
         raise SystemExit(1) from None
 
 
-def check_targets_or_exit(config: NabProjectConfig) -> None:
-    """Exit 1 when the declaration admits no target, before anything else reads it.
+def plan_targets_or_exit(config: NabProjectConfig) -> tuple[ResolveTarget, ...]:
+    """Plan and validate targets before consulting a saved lock or opening a transport.
 
     ``nab lock --reproduce`` would otherwise report a stale lock and print a
     refresh command carrying the value that was refused.
     """
     try:
-        plan_targets(config)
+        return plan_targets(config)
     except ConfigError as exc:
         printer().error(exc)
-        sys.exit(1)
+        raise SystemExit(1) from None
 
 
 @contextmanager
@@ -299,7 +301,8 @@ def _collector_paused() -> Generator[None, None, None]:
 def resolve_or_exit(  # noqa: PLR0913 - one argument per resolve_for_targets keyword
     path: Path,
     *,
-    config: NabProjectConfig,
+    inputs: ResolveInputs,
+    targets: tuple[ResolveTarget, ...],
     cache_dir: Path | None,
     offline: bool,
     transport: AsyncHttpTransport | ResolveBatch,
@@ -328,13 +331,12 @@ def resolve_or_exit(  # noqa: PLR0913 - one argument per resolve_for_targets key
     """
     try:
         try:
-            targets = plan_targets(config)
             with _collector_paused():
                 result = resolve_for_targets(
                     path,
                     transport,
                     targets=targets,
-                    inputs=config.resolve_inputs(),
+                    inputs=inputs,
                     lock_preferences=lock_preferences,
                     reconcile_build_variants=reconcile_build_variants,
                     include_dependency_requirements=include_dependency_requirements

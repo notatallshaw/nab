@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from nab import _resolve
 from nab._commands import lock as _lock
 from nab.cli import run
 from nab_project import toml_io, toml_writer
@@ -19,6 +20,7 @@ from nab_project.lockfile.policy import LockPolicy
 from .lock_registry import Registry
 
 if TYPE_CHECKING:
+    from nab.config.model import NabProjectConfig
     from nab_provider.targets.model import ResolveTarget
 
 
@@ -693,15 +695,15 @@ def test_reuse_shares_the_snapshot_target_plan(
 ) -> None:
     assert registry.command() == 0
 
-    original = _lock.plan_targets
+    original = _resolve.plan_targets
     calls = 0
 
-    def counted(config: _lock.NabProjectConfig) -> tuple[ResolveTarget, ...]:
+    def counted(config: NabProjectConfig) -> tuple[ResolveTarget, ...]:
         nonlocal calls
         calls += 1
         return original(config)
 
-    monkeypatch.setattr(_lock, "plan_targets", counted)
+    monkeypatch.setattr(_resolve, "plan_targets", counted)
 
     assert registry.command("--lock-policy", "reuse") == 0
 
