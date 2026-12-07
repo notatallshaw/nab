@@ -6,13 +6,14 @@ import asyncio
 import json
 import time
 from typing import TYPE_CHECKING
-from unittest.mock import patch
 
 import pytest
 
-from nab._resolve import make_resolve_transport
+from nab_index._compat import override
 from nab_index.cache import CachePolicy, OnDiskCache
+from nab_index.http.transport import DeferredHttpTransport
 from nab_index.simple.cached import CachedAsyncSimpleClient
+from nab_provider.fetch_port import PrefetchSettings
 from nab_test_support.http import FixtureResponse
 
 if TYPE_CHECKING:
@@ -42,6 +43,11 @@ class RecordingTransport:
         self.response = response
         self.requests: list[tuple[str, dict[str, str] | None]] = []
         self.closes = 0
+        self.creations = 0
+
+    def create(self) -> RecordingTransport:
+        self.creations += 1
+        return self
 
     async def get(
         self, url: str, *, headers: dict[str, str] | None = None
@@ -52,6 +58,27 @@ class RecordingTransport:
 
     async def aclose(self) -> None:
         self.closes += 1
+
+
+class FailingTransport(RecordingTransport):
+    """Fail the request after the transport has been created."""
+
+    @override
+    async def get(
+        self, url: str, *, headers: dict[str, str] | None = None
+    ) -> HttpResponse:
+        raise OSError("request failed")
+
+
+def test_close_before_first_request_leaves_the_factory_unused() -> None:
+    inner = RecordingTransport(FixtureResponse(200, {}, b"", _INDEX))
+    transport = DeferredHttpTransport(inner.create, PrefetchSettings())
+
+    assert transport.close_without_loop()
+    asyncio.run(transport.aclose())
+
+    assert inner.creations == 0
+    assert inner.closes == 0
 
 
 @pytest.mark.parametrize("cache_state", ["fresh", "stale", "missing"])
@@ -81,21 +108,20 @@ def test_cache_state_controls_client_creation(tmp_path: Path, cache_state: str) 
 
     async def read_and_close() -> None:
         client = CachedAsyncSimpleClient(
-            make_resolve_transport("urllib3"), cache, _INDEX
+            DeferredHttpTransport(inner.create, PrefetchSettings()), cache, _INDEX
         )
         async with client:
             files = (await client.get_listing("foo")).files
             assert [file.filename for file in files] == ["foo-1.0-py3-none-any.whl"]
 
-    with patch("nab._resolve._make_urllib3_transport", return_value=inner) as make:
-        asyncio.run(read_and_close())
+    asyncio.run(read_and_close())
 
     if cache_state == "fresh":
-        make.assert_not_called()
+        assert inner.creations == 0
         assert inner.requests == []
         assert inner.closes == 0
     else:
-        make.assert_called_once_with()
+        assert inner.creations == 1
         assert len(inner.requests) == 1
         assert inner.closes == 1
         if cache_state == "stale":
@@ -107,41 +133,38 @@ def test_concurrent_first_requests_share_one_client() -> None:
     inner = RecordingTransport(FixtureResponse(200, {}, b"", _INDEX))
 
     async def fetch_and_close() -> None:
-        transport = make_resolve_transport("urllib3")
+        transport = DeferredHttpTransport(inner.create, PrefetchSettings())
         await asyncio.gather(
-            *(transport.get(f"{_INDEX}{name}/") for name in ("a", "b"))
+            transport.get(_INDEX + "a/"),
+            transport.get(_INDEX + "b/", headers={"accept": "text/plain"}),
         )
+        assert not transport.close_without_loop()
+        assert inner.closes == 0
         await transport.aclose()
 
-    with patch("nab._resolve._make_urllib3_transport", return_value=inner) as make:
-        asyncio.run(fetch_and_close())
+    asyncio.run(fetch_and_close())
 
-    make.assert_called_once_with()
+    assert inner.creations == 1
 
     assert len(inner.requests) == 2
+    assert dict(inner.requests) == {
+        _INDEX + "a/": None,
+        _INDEX + "b/": {"accept": "text/plain"},
+    }
     assert inner.closes == 1
 
 
-def test_request_failure_still_closes_created_client() -> None:
-    class FailingTransport(RecordingTransport):
-        async def get(
-            self, url: str, *, headers: dict[str, str] | None = None
-        ) -> HttpResponse:
-            raise OSError("request failed")
-
+def test_request_failure_still_closes_created_client(tmp_path: Path) -> None:
     inner = FailingTransport(FixtureResponse(200, {}, b"", _INDEX))
+    transport = DeferredHttpTransport(inner.create, PrefetchSettings())
+    client = CachedAsyncSimpleClient(transport, OnDiskCache(tmp_path, _INDEX), _INDEX)
 
-    async def fetch_and_close() -> None:
-        transport = make_resolve_transport("urllib3")
-        try:
-            await transport.get(_INDEX)
-        finally:
-            await transport.aclose()
+    async def read_and_close() -> None:
+        async with client:
+            await client.get_listing("foo")
 
-    with (
-        patch("nab._resolve._make_urllib3_transport", return_value=inner),
-        pytest.raises(OSError, match="request failed"),
-    ):
-        asyncio.run(fetch_and_close())
+    with pytest.raises(OSError, match="request failed"):
+        asyncio.run(read_and_close())
 
+    assert inner.creations == 1
     assert inner.closes == 1

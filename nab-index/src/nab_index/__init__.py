@@ -11,9 +11,10 @@ Supported imports:
     nab_index.file_urls  is_file_url, parse_file_url
     nab_index.http.httpx  HttpxAsyncTransport
     nab_index.http.httpx2  Httpx2AsyncTransport
-    nab_index.http.transport  AsyncHttpTransport, HttpResponse, IDENTITY_HEADERS,
-                              IdleClosableTransport, TunedHttpTransport,
-                              prefetch_settings_for_backend, raise_unless_ok
+    nab_index.http.transport  AsyncHttpTransport, DeferredHttpTransport, HttpResponse,
+                              IDENTITY_HEADERS, IdleClosableTransport,
+                              TunedHttpTransport, prefetch_settings_for_backend,
+                              raise_unless_ok
     nab_index.http.urllib3  Urllib3AsyncTransport
     nab_index.simple.cached  CachedAsyncSimpleClient, ParsedCacheStats,
                              SdistArchiveHold, read_fresh_listing
