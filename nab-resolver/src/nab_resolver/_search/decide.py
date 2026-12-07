@@ -9,23 +9,23 @@ Reference: https://github.com/dart-lang/pub/blob/master/doc/solver.md#decision-m
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "nab_resolver.incompat_index",
+    "nab_resolver._search.incompat_index",
     "nab_resolver.ranges",
     "nab_resolver.types",
 )
 
 from typing import TYPE_CHECKING, Any, cast
 
+from ..ranges import Range
+from ..root import ROOT
+from ..types import Incompatibility, IncompatibilityCause, RangeProtocol, Term
 from .incompat_index import add_incompatibility
-from .ranges import Range
-from .root import ROOT
-from .types import Incompatibility, IncompatibilityCause, RangeProtocol, Term
 
 if TYPE_CHECKING:
     from collections.abc import Set as AbstractSet
 
-    from .resolver import Resolver, ResolverProvider
-    from .types import PackageType, VersionType
+    from ..resolver import Resolver, ResolverProvider
+    from ..types import PackageType, VersionType
 
 __all__ = [
     "absorb_pending_clauses",

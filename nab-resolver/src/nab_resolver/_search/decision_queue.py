@@ -14,7 +14,7 @@ __lazy_modules__ = ("heapq",)
 from heapq import heapify, heappop, heappush
 from typing import TYPE_CHECKING, Any, Generic
 
-from .types import PackageType
+from ..types import PackageType
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable

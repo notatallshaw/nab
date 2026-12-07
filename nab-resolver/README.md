@@ -21,17 +21,19 @@ version you tested.
 
 | Module                     | Supported names                                                                                                              |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `nab_resolver.resolver`    | `Resolver`, `ResolverProvider`, `BaseProvider`, `ResolverObserver`, `Solution`, `DEFAULT_MAX_ITERATIONS`                     |
-| `nab_resolver.root`        | `ROOT`                                                                                                                       |
+| `nab_resolver.resolver`    | `Resolver`, `ResolverProvider`, `BaseProvider`, `ResolverObserver`, `ResolverStats`, `Solution`, `DEFAULT_MAX_ITERATIONS`    |
+| `nab_resolver.root`        | `ROOT`, `RootPackage`                                                                                                        |
 | `nab_resolver.priority`    | `compute_tier`                                                                                                               |
 | `nab_resolver.ranges`      | `Range`, `IntegerRangeMembership`                                                                                            |
-| `nab_resolver.types`       | `RootRequirement`, `Term`, `Incompatibility`, `IncompatibilityCause`, `RangeProtocol`                                        |
+| `nab_resolver.types`       | `RootRequirement`, `Term`, `Incompatibility`, `IncompatibilityCause`, `RangeFactory`, `RangeProtocol`                        |
+| `nab_resolver.proofs`      | `DependencyCause`, `dependency_terms`, `external_clauses`, `select_dependency_causes`                                        |
+| `nab_resolver.result`      | `IncompleteSelectionError`, `walk_selected`                                                                                  |
 | `nab_resolver.errors`      | `ResolutionError`, `ResolutionTerminatedError`, `ResolutionLimitError`, `ResolutionInvariantError`, `ResolutionStalledError` |
 | `nab_resolver.diagnostics` | `DiagnosticMessage`, `Suggestion`, `error_message`, `suggestion_lines`                                                       |
 | `nab_resolver.testing`     | `ProviderScenario`, `ProviderConformanceError`, `check_provider`, `check_provider_scenarios`                                 |
 
 Import the names you need from their modules. Importing `nab_resolver` alone loads no submodules.
-Other module paths are internal and may change in any release.
+`nab_resolver._search` contains the internal search phases and can change in any release.
 
 ## Checking preferred versions
 

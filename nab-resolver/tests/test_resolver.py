@@ -12,9 +12,9 @@ from typing import Any, ClassVar
 
 import pytest
 
-from nab_resolver import incompat_index, propagate
 from nab_resolver._compat import override
-from nab_resolver.conflict import (
+from nab_resolver._search import incompat_index, propagate
+from nab_resolver._search.conflict import (
     _prior_cause,
     apply_targeted_backtrack,
     conflict_resolution,
@@ -25,24 +25,24 @@ from nab_resolver.conflict import (
     try_force_resolution_step,
     update_culprit_counts,
 )
+from nab_resolver._search.incompat_index import add_incompatibility
+from nab_resolver._search.partial_solution import Assignment, PartialSolution
+from nab_resolver._search.propagate import classify_relation, term_relation
+from nab_resolver._search.report import (
+    explain_incompatibility,
+    format_error,
+    format_term,
+)
 from nab_resolver.errors import (
+    ResolutionError,
     ResolutionInvariantError,
     ResolutionLimitError,
     ResolutionStalledError,
     ResolutionTerminatedError,
 )
-from nab_resolver.incompat_index import add_incompatibility
-from nab_resolver.partial_solution import Assignment, PartialSolution
-from nab_resolver.propagate import classify_relation, term_relation
 from nab_resolver.ranges import Range
-from nab_resolver.report import (
-    explain_incompatibility,
-    format_error,
-    format_term,
-)
 from nab_resolver.resolver import (
     DEFAULT_MAX_ITERATIONS,
-    ResolutionError,
     Resolver,
     ResolverObserver,
     ResolverStats,
@@ -1805,7 +1805,7 @@ class TestForceBacktrack:
         provider = DictProvider({"root": {1: {}}})
         resolver = Resolver(provider)
         resolver._reset(None)
-        from nab_resolver.conflict import force_targeted_backtrack
+        from nab_resolver._search.conflict import force_targeted_backtrack
 
         assert force_targeted_backtrack(resolver, []) is None
 
@@ -1815,7 +1815,7 @@ class TestForceBacktrack:
         resolver._reset(None)
         resolver.solution.decide(ROOT, resolver.root_version)
         resolver.solution.decide("a", 1)
-        from nab_resolver.conflict import force_targeted_backtrack
+        from nab_resolver._search.conflict import force_targeted_backtrack
 
         force_targeted_backtrack(resolver, ["a"])
         assert resolver.stats.package_culprit_counts["a"] >= resolver.CULPRIT_THRESHOLD
@@ -1865,7 +1865,7 @@ class TestForceBacktrack:
         resolver.solution.decide(ROOT, resolver.root_version)
         resolver.solution.decide("b", 1)
         resolver.solution.decide("a", 1)
-        from nab_resolver.conflict import force_targeted_backtrack
+        from nab_resolver._search.conflict import force_targeted_backtrack
 
         triggering = force_targeted_backtrack(resolver, ["a"])
         assert triggering == "a"
@@ -1878,7 +1878,7 @@ class TestForceBacktrack:
         resolver.solution.decide(ROOT, resolver.root_version)
         resolver.solution.decide("a", 1)
         resolver.stats.package_culprit_counts["a"] = resolver.CULPRIT_THRESHOLD + 7
-        from nab_resolver.conflict import force_targeted_backtrack
+        from nab_resolver._search.conflict import force_targeted_backtrack
 
         force_targeted_backtrack(resolver, ["a"])
         assert (
@@ -1894,7 +1894,7 @@ class TestForceBacktrack:
         # then calls apply_targeted_backtrack which clears the queue.
         # No decisions exist for "a" so apply returns None.
         resolver.pending_targeted_backtrack.append("a")
-        from nab_resolver.conflict import force_targeted_backtrack
+        from nab_resolver._search.conflict import force_targeted_backtrack
 
         result = force_targeted_backtrack(resolver, ["a"])
         # Still no triggering package, but the bump still happened.

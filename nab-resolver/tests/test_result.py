@@ -10,8 +10,9 @@ from typing import Any
 import pytest
 
 import nab_resolver.result as result_module
+from nab_resolver.errors import ResolutionError
 from nab_resolver.ranges import Range
-from nab_resolver.resolver import ResolutionError, Resolver, Solution
+from nab_resolver.resolver import Resolver, Solution
 from nab_resolver.result import build_solution_data
 from nab_resolver.root import ROOT
 from nab_resolver.types import (

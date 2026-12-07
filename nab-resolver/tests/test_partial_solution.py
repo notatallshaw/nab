@@ -10,10 +10,10 @@ from weakref import ref
 
 import pytest
 
-from nab_resolver import partial_solution
 from nab_resolver._compat import override
+from nab_resolver._search import partial_solution
+from nab_resolver._search.partial_solution import Assignment, PartialSolution
 from nab_resolver.errors import ResolutionInvariantError
-from nab_resolver.partial_solution import Assignment, PartialSolution
 from nab_resolver.ranges import Range
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 

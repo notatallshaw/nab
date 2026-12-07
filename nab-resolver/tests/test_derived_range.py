@@ -6,9 +6,9 @@ from typing import Any
 
 import pytest
 
-from nab_resolver import propagate
-from nab_resolver.incompat_index import add_incompatibility
-from nab_resolver.partial_solution import PartialSolution
+from nab_resolver._search import propagate
+from nab_resolver._search.incompat_index import add_incompatibility
+from nab_resolver._search.partial_solution import PartialSolution
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term

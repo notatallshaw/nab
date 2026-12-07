@@ -20,7 +20,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from nab_resolver.partial_solution import PartialSolution
+from nab_resolver._search.partial_solution import PartialSolution
 from nab_resolver.types import Term
 
 from .rep_model import (

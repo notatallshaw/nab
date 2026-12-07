@@ -14,11 +14,12 @@ from __future__ import annotations
 import pytest
 
 from nab_resolver._compat import override
-from nab_resolver.conflict import conflict_credit_target
-from nab_resolver.partial_solution import Assignment
+from nab_resolver._search.conflict import conflict_credit_target
+from nab_resolver._search.partial_solution import Assignment
+from nab_resolver._search.report import format_error
+from nab_resolver.errors import ResolutionError
 from nab_resolver.ranges import Range
-from nab_resolver.report import format_error
-from nab_resolver.resolver import ResolutionError, Resolver
+from nab_resolver.resolver import Resolver
 from nab_resolver.root import ROOT
 from nab_resolver.types import (
     Incompatibility,

@@ -9,15 +9,15 @@ __lazy_modules__ = ("nab_resolver.errors", "nab_resolver.root")
 
 from typing import TYPE_CHECKING, TypeAlias
 
-from .errors import ResolutionError
-from .proofs import dependency_terms
-from .root import ROOT
-from .types import IncompatibilityCause, SelfDependency, Term
+from ..errors import ResolutionError
+from ..proofs import dependency_terms
+from ..root import ROOT
+from ..types import IncompatibilityCause, SelfDependency, Term
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from .types import Incompatibility, PackageType, RangeProtocol, VersionType
+    from ..types import Incompatibility, PackageType, RangeProtocol, VersionType
 
     _NarrowRange: TypeAlias = Callable[
         [PackageType, RangeProtocol[VersionType]], RangeProtocol[VersionType]
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     _FormatRange: TypeAlias = Callable[[RangeProtocol[VersionType]], str]
 
 __all__ = [
+    "explain_failure",
     "explain_incompatibility",
     "format_error",
     "format_term",

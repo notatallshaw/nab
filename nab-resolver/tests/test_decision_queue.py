@@ -1,4 +1,4 @@
-"""Unit tests for :mod:`nab_resolver.decision_queue`.
+"""Unit tests for :mod:`nab_resolver._search.decision_queue`.
 
 ``DecisionQueue`` answers the same question as ``min(undecided, key=sort_key)``
 while evaluating only the keys that can have moved, so these tests pin the
@@ -24,8 +24,8 @@ from collections.abc import Set as AbstractSet
 from typing import Any
 
 from nab_resolver._compat import override
-from nab_resolver.decide import choose_package_to_decide
-from nab_resolver.decision_queue import DecisionQueue
+from nab_resolver._search.decide import choose_package_to_decide
+from nab_resolver._search.decision_queue import DecisionQueue
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility, IncompatibilityCause, RangeProtocol

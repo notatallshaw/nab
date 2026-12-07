@@ -11,10 +11,10 @@ from collections.abc import Mapping
 
 import pytest
 
+from nab_resolver.errors import ResolutionError
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import (
     BaseProvider,
-    ResolutionError,
     Resolver,
     ResolverProvider,
 )

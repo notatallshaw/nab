@@ -15,13 +15,13 @@ __lazy_modules__ = ("collections",)
 from collections import deque
 from typing import TYPE_CHECKING
 
-from .types import IncompatibilityState, SetRelation, Term
+from ..types import IncompatibilityState, SetRelation, Term
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from .resolver import Resolver
-    from .types import Incompatibility, PackageType, RangeProtocol, VersionType
+    from ..resolver import Resolver
+    from ..types import Incompatibility, PackageType, RangeProtocol, VersionType
 
 # Bound once so the hot paths load a module global instead of a class attribute.
 _SATISFIED_REL = SetRelation.SATISFIED

@@ -38,7 +38,7 @@ from nab_provider.testing import FakeFetchPort, make_sdist, pkg_override
 from nab_provider.vcs_admission import VcsConfig
 from nab_provider.yanked.files import mark_yanked
 from nab_provider.yanked.search import YankSearchProvider
-from nab_resolver import decide
+from nab_resolver._search import decide
 from nab_resolver.errors import (
     ResolutionError,
     ResolutionInvariantError,

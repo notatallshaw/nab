@@ -30,17 +30,17 @@ from itertools import islice
 from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar, cast, overload
 from weakref import ref
 
-from ._compat import override
-from .errors import ResolutionInvariantError
-from .ranges import Range
-from .types import PackageType, RangeFactory, RangeProtocol, VersionType
+from .._compat import override
+from ..errors import ResolutionInvariantError
+from ..ranges import Range
+from ..types import PackageType, RangeFactory, RangeProtocol, VersionType
 
 if TYPE_CHECKING:
     from collections.abc import Callable, ItemsView, Iterator, Sequence
     from collections.abc import Set as AbstractSet
     from typing import Literal, TypeAlias
 
-    from .types import Incompatibility, Term
+    from ..types import Incompatibility, Term
 
     _RangeOp: TypeAlias = Callable[[RangeProtocol[Any], RangeProtocol[Any]], Any]
 

@@ -5,13 +5,10 @@ non-chronological backjumping.  PubGrub was designed by Natalie Weizenbaum
 for Dart's pub, adapting CDCL (conflict-driven clause learning) from SAT
 solving to version resolution.
 
-The phase functions live in :mod:`nab_resolver.propagate`,
-:mod:`nab_resolver.conflict`, :mod:`nab_resolver.decide`, and
-:mod:`nab_resolver.incompat_index`.  ``Resolver`` is a thin coordinator that
-holds shared state and delegates to those modules.  State attributes are
-named without leading underscores so the phase modules can read and mutate
-them directly; the supported public API is ``__init__``, ``resolve``,
-``solve``, ``try_resolve_preferred``, ``iter_rounds``, and ``stats``.
+The :mod:`nab_resolver._search` package owns the search phases. ``Resolver``
+holds their shared state and coordinates each round. Integrations use
+``resolve``, ``solve``, ``try_resolve_preferred``, and ``stats``.
+Subclasses can provide their own round budget through ``iter_rounds``.
 
 Specification: https://github.com/dart-lang/pub/blob/master/doc/solver.md
 Original blog post: https://nex3.medium.com/pubgrub-2fb6470504f
@@ -23,10 +20,10 @@ from __future__ import annotations
 __lazy_modules__ = (
     "collections",
     "collections.abc",
-    "nab_resolver",
-    "nab_resolver.decision_queue",
+    "nab_resolver._search",
+    "nab_resolver._search.decision_queue",
+    "nab_resolver._search.partial_solution",
     "nab_resolver.errors",
-    "nab_resolver.partial_solution",
     "nab_resolver.result",
     "nab_resolver.root",
 )
@@ -35,12 +32,12 @@ from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, Final, Generic, Protocol
 
-from . import conflict, decide, incompat_index, propagate
 from ._compat import override
-from .decision_queue import DecisionQueue
-from .deferred import DeferredChoices
-from .errors import ResolutionError, ResolutionLimitError
-from .partial_solution import PartialSolution
+from ._search import conflict, decide, incompat_index, propagate
+from ._search.decision_queue import DecisionQueue
+from ._search.deferred import DeferredChoices
+from ._search.partial_solution import PartialSolution
+from .errors import ResolutionLimitError
 from .ranges import Range
 from .result import build_solution_data
 from .root import ROOT
@@ -61,18 +58,11 @@ from .types import (
 __all__ = [
     "DEFAULT_MAX_ITERATIONS",
     "BaseProvider",
-    "Incompatibility",
-    "IncompatibilityCause",
-    "IncompatibilityState",
-    "ResolutionError",
     "Resolver",
     "ResolverObserver",
     "ResolverProvider",
     "ResolverStats",
-    "RootRequirement",
-    "SetRelation",
     "Solution",
-    "Term",
 ]
 
 DEFAULT_MAX_ITERATIONS = 200_000

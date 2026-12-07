@@ -6,9 +6,9 @@ from typing import Any
 
 import pytest
 
+from nab_resolver._search.report import format_error
 from nab_resolver.errors import ResolutionError
 from nab_resolver.ranges import Range
-from nab_resolver.report import format_error
 from nab_resolver.resolver import Resolver
 
 from .solver_fixtures import DictProvider, FlaggedRange

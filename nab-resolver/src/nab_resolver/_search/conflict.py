@@ -10,25 +10,25 @@ Reference: https://github.com/dart-lang/pub/blob/master/doc/solver.md#conflict-r
 from __future__ import annotations
 
 __lazy_modules__ = (
+    "nab_resolver._search.incompat_index",
+    "nab_resolver._search.partial_solution",
     "nab_resolver.errors",
-    "nab_resolver.incompat_index",
-    "nab_resolver.partial_solution",
     "nab_resolver.root",
     "nab_resolver.types",
 )
 
 from typing import TYPE_CHECKING, Any
 
-from .errors import ResolutionInvariantError, ResolutionStalledError
+from ..errors import ResolutionInvariantError, ResolutionStalledError
+from ..root import ROOT
+from ..types import Incompatibility, IncompatibilityCause
 from .incompat_index import add_incompatibility
 from .partial_solution import PartialSolution
-from .root import ROOT
-from .types import Incompatibility, IncompatibilityCause
 
 if TYPE_CHECKING:
+    from ..resolver import Resolver
+    from ..types import PackageType, Term, VersionType
     from .partial_solution import Assignment
-    from .resolver import Resolver
-    from .types import PackageType, Term, VersionType
 
 
 __all__ = [
