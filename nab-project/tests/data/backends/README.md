@@ -15,3 +15,6 @@ can change the backend's answer while keeping the source archive identical.
 `inspect_installation.py` runs in a build interpreter to read installed metadata and verify imports.
 The two `wheel_payload` modules let a replacement test distinguish the current source from bytecode
 cached before the replacement.
+
+`versioned_demo/` is the project used by the opt-in PyPI test. Hatchling reads its version from the
+package source and writes it to wheel metadata.

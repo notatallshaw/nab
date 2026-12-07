@@ -1,8 +1,7 @@
 """Tests for metadata hooks and isolated build environments.
 
-The end-to-end test against a real source distribution is marked
-``network`` and is deselected by default; run with
-``pytest -m network`` to exercise it against a real PyPI.
+Run ``pytest -m network`` to test resolving Hatchling from PyPI and building
+metadata for a project with a dynamic version.
 """
 
 from __future__ import annotations
@@ -4681,37 +4680,15 @@ class TestVenvPythonWindows:  # pragma: no cover
         assert result.parent.name == "Scripts"
 
 
-class TestEndToEndAirflow:
-    """Integration: drive the runner against airflow's real task-sdk."""
+@pytest.mark.network
+def test_hatchling_resolves_a_dynamic_version(tmp_path: Path) -> None:
+    fixture = _BACKENDS / "versioned_demo"
+    source = shutil.copytree(fixture, tmp_path / "versioned_demo")
 
-    @pytest.mark.network
-    def test_airflow_task_sdk_dynamic_version(self) -> None:
-        """End-to-end: a real PyPI roundtrip resolves hatchling and its
-        deps, builds a venv, calls hatchling's metadata hook on
-        airflow's task-sdk, and returns ``Version("1.3.0")`` back to
-        the caller.
+    metadata = run_build_backend(source, config=ResolveInputs())
 
-        Skipped by default; run with ``pytest -m network``.  Requires
-        the airflow checkout under
-        ``/home/damian/opensource/remote/projects/resolver/airflow``.
-        """
-        task_sdk = Path(
-            "/home/damian/opensource/remote/projects/resolver/airflow/task-sdk"
-        )
-        if not (task_sdk / "pyproject.toml").is_file():
-            pytest.skip(f"airflow checkout not present at {task_sdk}")
-
-        metadata = run_build_backend(
-            task_sdk,
-            config=ResolveInputs(),
-        )
-        assert metadata.name == "apache-airflow-task-sdk"
-        assert str(metadata.version) == "1.3.0"
-
-
-# Silence pyflakes when sys/Path aren't used directly above.
-_ = sys
-_ = Path
+    assert metadata.name == "versioned-demo"
+    assert metadata.version == Version("1.2.3")
 
 
 class _BuildTransport:
