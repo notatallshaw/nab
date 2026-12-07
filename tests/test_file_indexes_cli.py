@@ -71,6 +71,54 @@ def test_localhost_file_index_keeps_query_and_fragment(
     assert package["wheels"][0]["hashes"]["sha256"] == hashlib.sha256(wheel).hexdigest()
 
 
+def test_flat_wheelhouse_supplies_hashes_for_lock_and_download(tmp_path: Path) -> None:
+    index = tmp_path / "index"
+    index.mkdir()
+    filename = "demo-1.0-py3-none-any.whl"
+    wheel = make_wheel_archive(
+        "demo", "1.0", make_metadata("demo", "1.0"), "py3-none-any"
+    )
+    (index / filename).write_bytes(wheel)
+    path = _project(tmp_path, index.as_uri(), ("demo==1.0",))
+    lock = tmp_path / "pylock.toml"
+    downloads = tmp_path / "downloads"
+
+    assert run(("lock", str(path), "--offline", "--output", str(lock))) == 0
+    (package,) = toml_io.load_path(lock)["packages"]
+    assert package["wheels"][0]["hashes"] == {
+        "sha256": hashlib.sha256(wheel).hexdigest()
+    }
+    assert run(("download", str(path), "--offline", "--output", str(downloads))) == 0
+    assert (downloads / filename).read_bytes() == wheel
+
+
+@pytest.mark.parametrize(
+    ("command", "output_name"), [("lock", "pylock.toml"), ("download", "downloads")]
+)
+def test_missing_local_wheel_with_available_metadata_reports_index_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str, output_name: str
+) -> None:
+    index = tmp_path / "index"
+    package = index / "demo"
+    package.mkdir(parents=True)
+    filename = "demo-1.0-py3-none-any.whl"
+    (package / "index.html").write_text(
+        f'<a data-core-metadata="true" href="{filename}">{filename}</a>\n',
+        encoding="utf-8",
+    )
+    (package / f"{filename}.metadata").write_text(
+        make_metadata("demo", "1.0"), encoding="utf-8"
+    )
+    path = _project(tmp_path, index.as_uri(), ("demo==1.0",))
+    output = tmp_path / output_name
+
+    assert run((command, str(path), "--offline", "--output", str(output))) == 1
+    message = capsys.readouterr().err
+    assert f"cannot {command}: cannot hash local artifact" in message
+    assert filename in message
+    assert not output.exists()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="requires Windows UNC paths")
 def test_unc_file_index_is_not_rebased(tmp_path: Path) -> None:
     """Windows retains the declared UNC authority without requiring a live share."""

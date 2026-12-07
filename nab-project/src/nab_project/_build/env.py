@@ -95,7 +95,11 @@ from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.urls import strip_userinfo
 from nab_index.wheel.metadata import read_wheel_metadata
 from nab_markersets.markersets import variable_names
-from nab_provider.errors import MissingExtraError, UnsupportedWheelError
+from nab_provider.errors import (
+    IndexAccessError,
+    MissingExtraError,
+    UnsupportedWheelError,
+)
 from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.marker_holds import (
     IntractableMarkerError,
@@ -653,6 +657,7 @@ class NabBuildEnv:
                 )
                 result.raise_for_failure()
         except (
+            IndexAccessError,
             UnsupportedVcsError,
             NotImplementedError,
             InvalidProjectRequirementError,

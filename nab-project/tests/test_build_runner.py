@@ -4840,19 +4840,12 @@ class TestBuildEnvHeaderScheme:
     def test_header_payload_lands_under_the_dist_include_dir(
         self, tmp_path: Path
     ) -> None:
-        package = tmp_path / "greenlet"
-        package.mkdir()
-        wheel = package / "greenlet-3.2.4-py3-none-any.whl"
+        wheel = tmp_path / "greenlet-3.2.4-py3-none-any.whl"
         make_installable_wheel(
             wheel,
             "greenlet",
             "3.2.4",
             data_files={"headers/greenlet.h": b"#define GREENLET_H\n"},
-        )
-        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
-        (package / "index.html").write_text(
-            f'<a href="{wheel.name}#sha256={digest}">{wheel.name}</a>\n',
-            encoding="utf-8",
         )
         config = ResolveInputs(indexes=(IndexConfig("local", tmp_path.as_uri()),))
         py_version = f"{sys.version_info.major}.{sys.version_info.minor}"
@@ -4868,6 +4861,30 @@ class TestBuildEnvHeaderScheme:
                 expected / "greenlet" / "greenlet.h"
             ).read_bytes() == b"#define GREENLET_H\n"
             assert (Path(paths["purelib"]) / "greenlet" / "__init__.py").is_file()
+
+
+def test_build_env_reports_missing_wheel_with_available_metadata(
+    tmp_path: Path,
+) -> None:
+    package = tmp_path / "greenlet"
+    package.mkdir()
+    filename = "greenlet-3.2.4-py3-none-any.whl"
+    (package / "index.html").write_text(
+        f'<a data-core-metadata="true" href="{filename}">{filename}</a>\n',
+        encoding="utf-8",
+    )
+    (package / f"{filename}.metadata").write_text(
+        make_metadata("greenlet", "3.2.4"), encoding="utf-8"
+    )
+    config = ResolveInputs(indexes=(IndexConfig("local", tmp_path.as_uri()),))
+
+    with (
+        pytest.raises(
+            BuildEnvError, match=r"build env resolve failed: cannot hash local artifact"
+        ),
+        NabBuildEnv(["greenlet==3.2.4"], config=config),
+    ):
+        pytest.fail("the wheel was absent")
 
 
 class TestBuildEnvFollowUpInstall:

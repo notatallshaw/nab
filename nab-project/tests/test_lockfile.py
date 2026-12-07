@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import logging
 import random
@@ -17,6 +18,7 @@ from typing import Any, ClassVar
 import pytest
 
 from nab_provider.environment import marker_environment
+from nab_provider.errors import IndexAccessError
 from nab_provider.policy import MetadataPolicy
 from nab_provider.value import replace
 from nab_test_support import get_int_max_str_digits
@@ -3488,6 +3490,30 @@ class TestBuildTargetLock:
         assert pin.wheels[0].hashes == (("sha256", "a" * 64),)
         assert lock.target is _HOST
 
+    def test_hashless_local_artifact_is_hashed_once_per_lock(
+        self, tmp_path: Path
+    ) -> None:
+        wheel_path = tmp_path / "foo-1.0-py3-none-any.whl"
+        # The file spans more than one digest read.
+        data = b"the selected artifact" * 8_000
+        wheel_path.write_bytes(data)
+        file = _wheel_file(sha256=None, local_path=wheel_path)
+        version = Version("1.0")
+        provider = _FakeProvider(listings={"foo": [(version, file)]})
+        memo = ArtifactMemo()
+
+        first = build_target_lock(provider, _HOST, {"foo": version}, artifacts=memo)
+        wheel_path.unlink()
+        second = build_target_lock(provider, _HOST, {"foo": version}, artifacts=memo)
+
+        pin = first.pins["foo"]
+        assert isinstance(pin, IndexPin)
+        assert pin.wheels[0].hashes == (("sha256", hashlib.sha256(data).hexdigest()),)
+        assert second.pins["foo"] == pin
+
+        with pytest.raises(IndexAccessError, match="cannot hash local artifact"):
+            build_target_lock(provider, _HOST, {"foo": version})
+
     def test_shared_memo_builds_each_file_once(self) -> None:
         """A repeated file reuses its artifact; a different file gets its own."""
         provider = _FakeProvider(
@@ -3749,7 +3775,7 @@ class TestBuildTargetLock:
         assert "user:token@" not in write_requirements_with_hashes(_lock_from(lock))
 
     def test_local_path_threads_to_artifact(self, tmp_path: Path) -> None:
-        """A WheelFile.local_path reaches the emitted WheelArtifact."""
+        """A published digest and its local path reach the lock together."""
         wheel_path = tmp_path / "foo-1.0-py3-none-any.whl"
         provider = _FakeProvider(
             listings={"foo": [(Version("1.0"), _wheel_file(local_path=wheel_path))]}
@@ -3758,6 +3784,7 @@ class TestBuildTargetLock:
         pin = lock.pins["foo"]
         assert isinstance(pin, IndexPin)
         assert pin.wheels[0].local_path == wheel_path
+        assert pin.wheels[0].hashes == (("sha256", "a" * 64),)
 
     def test_index_pin_source_install_drops_wheels(self) -> None:
         """A serving index can require sources while allowing wheel metadata."""
