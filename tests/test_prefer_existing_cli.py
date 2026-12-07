@@ -408,7 +408,7 @@ def test_reuse_keeps_a_valid_file_without_remote_discovery(
     def unexpected_transport(_backend: str) -> None:
         pytest.fail("saved-lock reuse created an index transport")
 
-    monkeypatch.setattr(_lock, "_make_resolve_transport", unexpected_transport)
+    monkeypatch.setattr(_lock, "make_resolve_transport", unexpected_transport)
     registry.output.chmod(0o444)
     try:
         assert registry.command("--lock-policy", "reuse") == 0

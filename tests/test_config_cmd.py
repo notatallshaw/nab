@@ -1122,7 +1122,7 @@ def _fold_run_settings(
     The assert reports a ladder holding a config error as itself, rather
     than as a subscript failure inside the fold.
     """
-    overrides = nab_run._cli_overrides(
+    overrides = nab_run.collect_cli_overrides(
         cli_resolution=None,
         cli_offline=cli_offline,
         cli_cache_dir=cli_cache_dir,
@@ -1131,7 +1131,7 @@ def _fold_run_settings(
     )
     ladder = nab_run.read_config_ladder(path, overrides)
     assert not isinstance(ladder, SourceConfigError), ladder
-    return nab_run._layered_run_settings(ladder)
+    return nab_run.layered_run_settings(ladder)
 
 
 class TestEffectiveConfigBridge:

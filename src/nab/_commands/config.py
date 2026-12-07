@@ -21,9 +21,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, get_args
 
 from .._run import (
-    _cli_overrides,
-    _fail_config,
+    collect_cli_overrides,
     effective_config,
+    exit_config_error,
     require_pyproject_file,
     select_input,
 )
@@ -123,7 +123,7 @@ def config_command(  # noqa: PLR0913 - one keyword per flag is the public surfac
     path, input_format = select_input(path, script)
     require_pyproject_file(path, input_format=input_format)
 
-    cli_overrides = _cli_overrides(
+    cli_overrides = collect_cli_overrides(
         cli_resolution=project_resolution,
         cli_offline=offline,
         cli_cache_dir=cache_dir,
@@ -177,7 +177,7 @@ def config_command(  # noqa: PLR0913 - one keyword per flag is the public surfac
             input_format=input_format,
         )
     except SourceConfigError as exc:
-        _fail_config(exc)
+        exit_config_error(exc)
 
     notice = project_cli_override_notice(effective, produces_lock=False)
     if notice is not None:
@@ -198,7 +198,7 @@ def config_command(  # noqa: PLR0913 - one keyword per flag is the public surfac
         else:
             rendered = render_explain(effective, key, include_rejected=include_rejected)
     except SourceConfigError as exc:
-        _fail_config(exc)
+        exit_config_error(exc)
     printer().data(rendered)
 
 

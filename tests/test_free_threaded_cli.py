@@ -147,7 +147,7 @@ def test_locked_keeps_a_valid_snapshot_when_new_versions_appear(
     def unexpected(_backend: object) -> None:
         pytest.fail("checking a saved snapshot must not create a transport")
 
-    monkeypatch.setattr("nab._commands.lock._make_resolve_transport", unexpected)
+    monkeypatch.setattr("nab._commands.lock.make_resolve_transport", unexpected)
     assert _lock(project, "--locked") == 0
     assert (tmp_path / "pylock.toml").read_bytes() == committed
 
@@ -504,7 +504,7 @@ def test_locked_refuses_a_different_host_build_abi(
     def unexpected(_backend: object) -> None:
         pytest.fail("checking another build must not create a transport")
 
-    monkeypatch.setattr("nab._commands.lock._make_resolve_transport", unexpected)
+    monkeypatch.setattr("nab._commands.lock.make_resolve_transport", unexpected)
     assert _lock(project, "--locked") == 1
     assert output.read_bytes() == before
 
@@ -528,7 +528,7 @@ def test_locked_target_reordering_keeps_the_nonplanning_fast_path(
     def unexpected(*_args: object, **_kwargs: object) -> None:
         pytest.fail("reordering targets must not plan or resolve")
 
-    monkeypatch.setattr("nab._commands.lock._make_resolve_transport", unexpected)
+    monkeypatch.setattr("nab._commands.lock.make_resolve_transport", unexpected)
     monkeypatch.setattr("nab_project.lockfile.check.plan_project_inputs", unexpected)
     assert _lock(project, "--locked") == 0
     assert output.read_bytes() == before

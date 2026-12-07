@@ -461,7 +461,7 @@ def test_configured_http_download_uses_the_selected_transport(
         calls.append(backend)
         return Transport()
 
-    monkeypatch.setattr("nab._commands.lock._make_resolve_transport", transport)
+    monkeypatch.setattr("nab._commands.lock.make_resolve_transport", transport)
 
     async def fetch() -> None:
         assert (

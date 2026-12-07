@@ -206,7 +206,7 @@ def test_metadata_assignment_reaches_resolution_and_replay(registry: Registry) -
     assert registry.command(*document["tool"]["nab"]["cli-project-overrides"]) == 0
     assert registry.versions() == {"a": "1"}
 
-    overrides = _run._cli_overrides(
+    overrides = _run.collect_cli_overrides(
         cli_resolution=None,
         cli_offline=None,
         cli_cache_dir=None,
@@ -256,7 +256,7 @@ def test_every_user_setting_reaches_the_run_controls(spec: Opt, tmp_path: Path) 
     effective = resolve_config(
         [], Layer(Origin(SourceKind.ENV, "env"), {}), build_cli_layer({spec.name: raw})
     )
-    controls = _run._layered_run_settings(effective)
+    controls = _run.layered_run_settings(effective)
 
     assert getattr(controls, spec.name.replace("-", "_")) == expected
 
@@ -319,7 +319,7 @@ def test_configured_output_format_changes_the_written_artifact(
 
 
 def test_replayed_user_flags_preserve_explicit_false_and_whole_selections() -> None:
-    overrides = _run._cli_overrides(
+    overrides = _run.collect_cli_overrides(
         cli_resolution=None,
         cli_offline=None,
         cli_cache_dir=None,
@@ -347,7 +347,7 @@ def test_replayed_user_flags_preserve_explicit_false_and_whole_selections() -> N
             "no-emit-workspace": True,
         },
     )
-    controls = _run._layered_run_settings(
+    controls = _run.layered_run_settings(
         resolve_config(
             [file], Layer(Origin(SourceKind.ENV, "env"), {}), build_cli_layer(overrides)
         )
@@ -433,7 +433,7 @@ def test_scoped_boolean_metadata_assertion_has_a_cli_form(
         == 0
     )
 
-    overrides = _run._cli_overrides(
+    overrides = _run.collect_cli_overrides(
         cli_resolution=None,
         cli_offline=None,
         cli_cache_dir=None,
@@ -468,7 +468,7 @@ def test_script_metadata_errors_keep_the_configuration_exception(
 
 def test_plain_dependency_override_keeps_its_replay_value() -> None:
     argument = 'project.packages={a={dependencies=["b>=1"]}}'
-    overrides = _run._cli_overrides(
+    overrides = _run.collect_cli_overrides(
         cli_resolution=None,
         cli_offline=None,
         cli_cache_dir=None,
@@ -486,7 +486,7 @@ def test_relative_source_assignment_uses_the_cli_working_directory(
     working.mkdir()
     monkeypatch.chdir(working)
     argument = 'project.local-sources=[{name="a",path="source"}]'
-    overrides = _run._cli_overrides(
+    overrides = _run.collect_cli_overrides(
         cli_resolution=None,
         cli_offline=None,
         cli_cache_dir=None,
