@@ -9,13 +9,13 @@ from collections.abc import Callable
 
 import pytest
 
+from nab_candidates.records import record_fields
 from nab_provider.index.files import (
     SdistFile,
     WheelFile,
     rehydrated_sdist,
     rehydrated_wheel,
 )
-from nab_provider.value import field_names
 
 WHEEL_URL = "https://pypi.example/pkg-1.0-py3-none-any.whl"
 
@@ -118,7 +118,7 @@ def test_init_takes_the_fields_in_order(record: type[WheelFile | SdistFile]) -> 
     parameters = list(inspect.signature(record.__init__).parameters)
 
     assert parameters[0] == "self"
-    assert parameters[1:] == list(field_names(record))
+    assert parameters[1:] == list(record_fields(record))
 
 
 @pytest.mark.parametrize("record", HAND_WRITTEN_INIT_RECORDS)

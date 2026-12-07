@@ -11,6 +11,7 @@ import sys
 
 import pytest
 
+from nab_candidates.records import replace_record
 from nab_index.cache import CachePolicy
 from nab_index.cache._parsed_listing import (
     _TAG_SDIST,
@@ -30,7 +31,6 @@ from nab_provider.index.files import (
     rehydrated_wheel,
 )
 from nab_provider.index.json_values import JsonValue
-from nab_provider.value import replace
 
 DIGEST = "a" * 64
 
@@ -170,7 +170,7 @@ def test_lone_surrogate_in_field_round_trips() -> None:
     ``json.loads`` accepts an unpaired ``\\udXXX`` escape, so a listing can put
     one in ``requires-python``, which ``_parse_files`` keeps verbatim.
     """
-    record = replace(SDIST_FULL, requires_python=f"{RP}\ud800")
+    record = replace_record(SDIST_FULL, requires_python=f"{RP}\ud800")
 
     assert _roundtrip([record]) == [record]
 

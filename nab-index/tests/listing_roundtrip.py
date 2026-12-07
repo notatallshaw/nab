@@ -3,11 +3,11 @@
 import hashlib
 import json
 
+from nab_candidates.records import record_fields
 from nab_index.cache import CachePolicy
 from nab_index.cache._parsed_listing import decode_listing, encode
 from nab_index.simple._records import parse_files
 from nab_provider.index.files import SdistFile, WheelFile
-from nab_provider.value import field_names
 
 INDEX = "https://pypi.org/simple/"
 
@@ -17,7 +17,7 @@ def _assert_record_equal(got: object, want: object) -> None:
     assert type(got) is type(want)
     assert isinstance(got, (WheelFile, SdistFile))
     assert isinstance(want, (WheelFile, SdistFile))
-    for field in field_names(got):
+    for field in record_fields(got):
         g = getattr(got, field)
         w = getattr(want, field)
         assert g == w, field

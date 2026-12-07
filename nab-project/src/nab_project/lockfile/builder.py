@@ -51,6 +51,7 @@ import tomli
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
+from nab_candidates.records import replace_record
 from nab_index.urls import strip_userinfo
 from nab_provider.digest import is_hex_digest
 from nab_provider.errors import IndexAccessError
@@ -63,7 +64,6 @@ from nab_provider.metadata import parse_metadata, validate_specifier_versions
 from nab_provider.policy import DistPolicy
 from nab_provider.sources.archive import ArchiveRequest
 from nab_provider.sources.vcs_request import VcsRequest
-from nab_provider.value import replace
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from .. import toml_io
@@ -417,7 +417,7 @@ def attach_dependency_requirements(
         if nested:
             self_extra_requirements[parent] = nested
 
-    return replace(
+    return replace_record(
         target,
         dependency_requirements=declarations,
         self_extra_requirements=self_extra_requirements,

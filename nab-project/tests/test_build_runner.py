@@ -43,6 +43,7 @@ from packaging.version import Version
 if TYPE_CHECKING:
     from installer.scripts import LauncherKind
 
+from nab_candidates.records import replace_record
 from nab_index.cache import OnDiskCache
 from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.http.httpx2 import Httpx2AsyncTransport
@@ -103,7 +104,6 @@ from nab_provider.sources.model import LocalSource
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec, TagSet
 from nab_provider.testing import FakeFetchPort, make_metadata, make_wheel, pkg_override
-from nab_provider.value import replace
 from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError, ResolutionLimitError
 from nab_test_support import get_int_max_str_digits
@@ -4007,7 +4007,7 @@ class TestBuiltWheelValidation:
         A wheel filename escapes the project name, and ``1.0`` and
         ``1.0.0`` are one release.
         """
-        pending = replace(self.PENDING, name=pinned)
+        pending = replace_record(self.PENDING, name=pinned)
 
         assert self._built(monkeypatch, tmp_path, filename, pending).name == filename
 

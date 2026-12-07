@@ -17,9 +17,9 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from nab_candidates.records import HashableRecord, Record
+from nab_candidates.records import HashableRecord, Record, replace_record
 from nab_provider.index.hashes import ACCEPTED_HASH_ALGORITHMS
-from nab_provider.value import FACTORY, FactoryDefault, factory_value, replace
+from nab_provider.value import FACTORY, FactoryDefault, factory_value
 
 from ..value import ValueType
 from .errors import LockValidationError, MissingHashError
@@ -787,7 +787,7 @@ def drop_workspace_pins(lock_input: LockInput, exclude: frozenset[str]) -> LockI
         return canonicalize_name(name) not in exclude
 
     targets = {
-        label: replace(
+        label: replace_record(
             lock,
             pins={name: pin for name, pin in lock.pins.items() if keep(name)},
             dependencies={
@@ -822,7 +822,7 @@ def drop_workspace_pins(lock_input: LockInput, exclude: frozenset[str]) -> LockI
         )
         for label, lock in lock_input.targets.items()
     }
-    return replace(lock_input, targets=targets)
+    return replace_record(lock_input, targets=targets)
 
 
 def format_package_count(count: int) -> str:

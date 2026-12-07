@@ -10,11 +10,11 @@ from urllib.parse import unquote, urlsplit
 
 from packaging.markers import Marker
 
+from nab_candidates.records import replace_record
 from nab_index.file_urls import is_file_url, parse_file_url
 from nab_markersets.markersets import MarkerSet, intersect_markers, union_markers
 from nab_provider.requirements_file import expand_extra_requirements
 from nab_provider.targets.markers import intractable_as_error
-from nab_provider.value import replace
 
 from ...paths import relative_lock_path
 from ...project_input.pyproject import project_name, project_optional_dependencies
@@ -255,7 +255,7 @@ def write_poetry_lock(
     repositories = _repositories(document) if import_tool_settings else {}
 
     directory = output_path.parent if output_path else project_dir
-    packages = project_packages(replace(lock_input, base_group=base), directory)
+    packages = project_packages(replace_record(lock_input, base_group=base), directory)
 
     # Poetry has no lock-wide environment filter. Compact coverage once, then
     # conjoin it with each group's marker without analyzing the combined formula.

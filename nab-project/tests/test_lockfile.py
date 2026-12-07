@@ -17,10 +17,10 @@ from typing import Any, ClassVar
 
 import pytest
 
+from nab_candidates.records import replace_record
 from nab_provider.errors import IndexAccessError
 from nab_provider.policy import MetadataPolicy
 from nab_provider.targets.environment import marker_environment
-from nab_provider.value import replace
 from nab_test_support import get_int_max_str_digits
 
 from .lock_artifacts import make_sdist_artifact, make_wheel_artifact
@@ -759,7 +759,7 @@ class TestPerTargetMarkerSimplification:
                 assert package.sdist.size == sdist.size
                 assert package.sdist.upload_time == sdist.upload_time
 
-        reversed_input = replace(
+        reversed_input = replace_record(
             lock_input, targets=dict(reversed(list(lock_input.targets.items())))
         )
         assert write_lock(reversed_input) == write_lock(lock_input)
@@ -1088,10 +1088,10 @@ class TestConflictForkBaseDepMarkers:
         whichever of them the installer picks, and when it picks none.
         """
         base = self._lock_input()
-        lock_input = replace(
+        lock_input = replace_record(
             base,
             targets={
-                label: replace(
+                label: replace_record(
                     lock,
                     package_gates=dict.fromkeys(lock.pins, (BASE_MEMBER,)),
                 )
@@ -1121,10 +1121,10 @@ class TestConflictForkBaseDepMarkers:
         """
         base = self._lock_input()
         extra_reaches = {(("extra", "cpu"),): (("extra", "cli"), BASE_MEMBER)}
-        lock_input = replace(
+        lock_input = replace_record(
             base,
             targets={
-                label: replace(
+                label: replace_record(
                     lock,
                     package_gates={
                         pin: extra_reaches.get(lock.target.selection, (BASE_MEMBER,))
@@ -1163,10 +1163,10 @@ class TestConflictForkBaseDepMarkers:
             self._CPU: (("extra", "cli"),),
             self._GPU: (("group", "dev"),),
         }
-        lock_input = replace(
+        lock_input = replace_record(
             base,
             targets={
-                label: replace(
+                label: replace_record(
                     lock,
                     package_gates=dict.fromkeys(
                         lock.pins, by_fork[lock.target.selection]
@@ -1341,7 +1341,7 @@ class TestConflictForkBaseDepDivergence:
             (windows.with_selection(self._CPU), windows_pins),
             (windows.with_selection(self._GPU), windows_pins),
         )
-        lock_input = replace(
+        lock_input = replace_record(
             original,
             targets={**original.targets, **windows_targets},
             env_base_names={
@@ -7268,13 +7268,13 @@ class TestConflictSetCrossGating:
             target = _target(python_version="3.11").with_selection(
                 lock.target.selection
             )
-            targets[target.label] = replace(lock, target=target)
+            targets[target.label] = replace_record(lock, target=target)
             counterparts[label] = target.label
 
         signatures = {
             label: _env_signature(lock.target) for label, lock in targets.items()
         }
-        expanded = replace(
+        expanded = replace_record(
             axes,
             targets=targets,
             env_signatures=signatures,
@@ -7317,7 +7317,7 @@ class TestConflictSetCrossGating:
         self._lock()
         axes = stores[0].axes
         missing = next(iter(axes.forks))
-        partial = replace(
+        partial = replace_record(
             axes,
             forks={key: value for key, value in axes.forks.items() if key != missing},
         )

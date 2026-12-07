@@ -1,32 +1,22 @@
-"""Explicit record constructors with shared comparison, repr and copying."""
+"""Factory defaults and shared operations for slotted values."""
 
 from __future__ import annotations
 
-import dataclasses
-from typing import TYPE_CHECKING, ClassVar, TypeVar, overload
-
-from nab_candidates.records import Record, record_fields, replace_record
+from typing import TYPE_CHECKING, ClassVar, TypeVar
 
 from ._compat import override
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from _typeshed import DataclassInstance
-
 __all__ = [
     "FACTORY",
     "FactoryDefault",
     "SlottedValue",
     "factory_value",
-    "field_names",
-    "is_record",
-    "replace",
 ]
 
 _Value = TypeVar("_Value")
-_RecordValue = TypeVar("_RecordValue", bound="Record")
-_DataclassValue = TypeVar("_DataclassValue", bound="DataclassInstance")
 
 
 class FactoryDefault:
@@ -50,61 +40,6 @@ def factory_value(
     if isinstance(value, FactoryDefault):
         return factory()
     return value
-
-
-def is_record(value: object) -> bool:
-    """Recognize explicit records and standard dataclass instances or types."""
-    return (
-        isinstance(value, Record)
-        or (isinstance(value, type) and issubclass(value, Record))
-        or dataclasses.is_dataclass(value)
-    )
-
-
-def field_names(value: object) -> tuple[str, ...]:
-    """Return a record's declared data fields in order."""
-    if isinstance(value, Record) or (
-        isinstance(value, type) and issubclass(value, Record)
-    ):
-        return record_fields(value)
-    if dataclasses.is_dataclass(value):
-        return tuple(field.name for field in dataclasses.fields(value))
-    msg = "expected a record type or instance"
-    raise TypeError(msg)
-
-
-def _derived_field_error(name: str) -> ValueError:
-    return ValueError(
-        f"field {name} is declared with init=False, "
-        "it cannot be specified with replace()"
-    )
-
-
-@overload
-def replace(value: _RecordValue, /, **changes: object) -> _RecordValue: ...
-
-
-@overload
-def replace(value: _DataclassValue, /, **changes: object) -> _DataclassValue: ...
-
-
-def replace(value: object, /, **changes: object) -> object:
-    """Reconstruct a record, retaining omitted constructor arguments."""
-    if isinstance(value, Record):
-        return replace_record(value, **changes)
-
-    if not dataclasses.is_dataclass(value) or isinstance(value, type):
-        msg = "replace() requires a record instance"
-        raise TypeError(msg)
-
-    # Preserve Nab's ValueError for derived fields across Python versions.
-    if changes:
-        for field in dataclasses.fields(value):
-            if not field.init and field.name in changes:
-                raise _derived_field_error(field.name)
-
-    # Zuban requires a concrete dataclass even after the instance check.
-    return dataclasses.replace(value, **changes)  # zuban: ignore[misc]
 
 
 class SlottedValue:

@@ -10,8 +10,10 @@ from typing import TYPE_CHECKING
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
+from nab_candidates.records import replace_record
+
 from ..policy import BuildPolicy
-from ..value import SlottedValue, replace
+from ..value import SlottedValue
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -105,7 +107,7 @@ class LocalSource(SlottedValue):
             return metadata
 
         active = members.intersection(local_names)
-        return replace(
+        return replace_record(
             metadata,
             requires_dist=[
                 workspace_requirement(req, active) for req in metadata.requires_dist

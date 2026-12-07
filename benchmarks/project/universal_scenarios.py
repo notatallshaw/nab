@@ -39,6 +39,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from nab_candidates.records import replace_record
 from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_project.build_policy import enforce_build_policy_for_targets
 from nab_project.fetch.coordinator import FetchCoordinator
@@ -54,7 +55,6 @@ from nab_provider.provider import ResolutionStrategy
 from nab_provider.ranges import VersionRange
 from nab_provider.targets.matrix import Matrix
 from nab_provider.targets.tags import PlatformSpec
-from nab_provider.value import replace
 from nab_resolver.errors import ResolutionTerminatedError
 
 from ._shared.datetime import parse_datetime
@@ -179,7 +179,9 @@ def _target_lock_disagreement(
         return f"missing={missing} extra={extra} mismatch={mismatch}"
 
     # A combined row can retain the right version while adding another target's wheel.
-    single = replace(lock_input, targets={tr.target.label: tr.lock}, environments=[])
+    single = replace_record(
+        lock_input, targets={tr.target.label: tr.lock}, environments=[]
+    )
     try:
         reference = build_pylock(single)
         reference.validate()

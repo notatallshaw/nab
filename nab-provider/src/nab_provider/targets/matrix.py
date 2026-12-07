@@ -15,9 +15,8 @@ from typing import TYPE_CHECKING, NamedTuple
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from nab_candidates.records import Record
+from nab_candidates.records import Record, replace_record
 
-from ..value import replace
 from .model import IMPLEMENTATION_MARKERS, PLATFORM_MARKERS, ResolveTarget
 from .python import check_python_patch
 from .tags import check_free_threaded
@@ -363,7 +362,7 @@ class Matrix(Record):
             # Keep build variants adjacent within each platform.
             choices = _free_threaded_values(selection=threaded)
             platforms = tuple(
-                replace(spec, free_threaded=selected)
+                replace_record(spec, free_threaded=selected)
                 for spec in platforms
                 for selected in choices
             )

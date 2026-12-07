@@ -73,6 +73,9 @@ per-file bookkeeping solely to improve a failure message.
 
 ## Code readability
 
+Use explicit constructors for value records in shipped code. The `@dataclass` decorator generates
+methods at import time and adds to startup work.
+
 Before opening or updating a pull request, read each changed function in full after formatting.
 Separate validation, setup, cache access, state changes and output with blank lines where they are
 independent steps. Keep a cohesive call, literal or sequence of field assignments together. Tests

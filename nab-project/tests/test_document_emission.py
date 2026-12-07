@@ -14,6 +14,7 @@ from packaging.specifiers import (
     SpecifierSet,
 )
 
+from nab_candidates.records import replace_record
 from nab_project import toml_io, toml_writer
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import pylock
@@ -42,7 +43,6 @@ from nab_provider.targets.selectors import (
     environment_declaration,
 )
 from nab_provider.targets.tags import PlatformSpec
-from nab_provider.value import replace
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -221,10 +221,10 @@ def test_other_source_kinds_keep_the_native_serializer(
 def test_mixed_sources_keep_index_artifacts_on_the_native_path(tmp_path: Path) -> None:
     value = lock_input(index_pin())
     label, lock = next(iter(value.targets.items()))
-    value = replace(
+    value = replace_record(
         value,
         targets={
-            label: replace(
+            label: replace_record(
                 lock,
                 pins={
                     "demo": index_pin(),
@@ -248,7 +248,7 @@ def test_index_output_refuses_a_non_index_pin(tmp_path: Path) -> None:
 
 
 def test_artifact_checks_precede_coverage_failure(tmp_path: Path) -> None:
-    value = replace(
+    value = replace_record(
         lock_input(index_pin(size=-1)),
         environments=[Marker('python_version == "3.11"')],
     )
@@ -257,7 +257,7 @@ def test_artifact_checks_precede_coverage_failure(tmp_path: Path) -> None:
 
 
 def test_coverage_failure_precedes_root_specifier_parsing(tmp_path: Path) -> None:
-    value = replace(
+    value = replace_record(
         lock_input(index_pin()),
         environments=[Marker('python_version == "3.11"')],
         requires_python="not a specifier",
@@ -267,7 +267,7 @@ def test_coverage_failure_precedes_root_specifier_parsing(tmp_path: Path) -> Non
 
 
 def test_root_specifier_parsing_precedes_schema_validation(tmp_path: Path) -> None:
-    value = replace(
+    value = replace_record(
         lock_input(index_pin(size=False)), requires_python="not a specifier"
     )
     with pytest.raises(InvalidSpecifier):
@@ -275,7 +275,7 @@ def test_root_specifier_parsing_precedes_schema_validation(tmp_path: Path) -> No
 
 
 def test_native_projection_validates_project_python(tmp_path: Path) -> None:
-    value = replace(lock_input(index_pin()), requires_python="not a specifier")
+    value = replace_record(lock_input(index_pin()), requires_python="not a specifier")
 
     with pytest.raises(InvalidSpecifier):
         project_packages(value, tmp_path)
@@ -293,7 +293,7 @@ def test_package_specifier_stringification_follows_coverage(
 
     monkeypatch.setattr(artifact_rows, "SpecifierSet", ObservedSpecifier)
     monkeypatch.setattr(pylock, "SpecifierSet", ObservedSpecifier)
-    value = replace(
+    value = replace_record(
         lock_input(index_pin()),
         environments=[Marker('python_version == "3.11"')],
         requires_python=None,
@@ -304,7 +304,7 @@ def test_package_specifier_stringification_follows_coverage(
     assert serialized == []
 
     text = pylock.render_lock(
-        replace(value, environments=lock_input(index_pin()).environments),
+        replace_record(value, environments=lock_input(index_pin()).environments),
         lock_dir=tmp_path,
     )
 
@@ -439,7 +439,7 @@ def test_marker_subclass_in_tool_values_keeps_native_copy(tmp_path: Path) -> Non
         def __deepcopy__(self, _memo: dict[int, object]) -> str:
             return "copied-marker"
 
-    value = replace(
+    value = replace_record(
         lock_input(index_pin()),
         provenance=BlockProvenance(
             {"marker": CopiedMarker('python_version == "3.12"')}
@@ -465,7 +465,9 @@ def test_custom_copy_failure_preserves_policy_and_native_error_order(
             raise RuntimeError("index copy failed")
 
     pin = index_pin().replace(index=CopyFailure("https://example.invalid/"))
-    value = replace(lock_input(pin), environments=[Marker('python_version == "3.11"')])
+    value = replace_record(
+        lock_input(pin), environments=[Marker('python_version == "3.11"')]
+    )
     with pytest.raises(CoverageError):
         pylock.render_lock(value, lock_dir=tmp_path)
 
@@ -473,7 +475,7 @@ def test_custom_copy_failure_preserves_policy_and_native_error_order(
     cycle: list[object] = []
     cycle.append(cycle)
 
-    value = replace(
+    value = replace_record(
         value,
         environments=lock_input(index_pin()).environments,
         provenance=BlockProvenance({"cycle": cycle}),
@@ -490,7 +492,7 @@ def test_custom_tool_container_uses_native_reconstruction(tmp_path: Path) -> Non
             super().__init__(values)
             self.append("copied")
 
-    value = replace(
+    value = replace_record(
         lock_input(index_pin()),
         provenance=BlockProvenance({"values": AppendingList(["original"])}),
     )
@@ -515,7 +517,7 @@ def test_tool_cycle_keeps_native_serialization_failure(
     else:
         cycle = {}
         cycle["self"] = cycle
-    value = replace(
+    value = replace_record(
         lock_input(index_pin()), provenance=BlockProvenance({"cycle": cycle})
     )
     with pytest.raises(RecursionError):
@@ -560,7 +562,7 @@ def test_cycle_admission_preserves_earlier_tool_copy_failure(tmp_path: Path) -> 
 
     cycle: list[object] = []
     cycle.append(cycle)
-    value = replace(
+    value = replace_record(
         lock_input(index_pin()),
         provenance=BlockProvenance({"first": CopyFailure("original"), "cycle": cycle}),
     )
@@ -571,7 +573,7 @@ def test_cycle_admission_preserves_earlier_tool_copy_failure(tmp_path: Path) -> 
 
 
 def test_plain_tool_scalars_keep_direct_emission(tmp_path: Path) -> None:
-    value = replace(
+    value = replace_record(
         lock_input(index_pin()),
         provenance=BlockProvenance({"flag": True, "count": 0, "ratio": 0.5}),
     )
@@ -590,7 +592,7 @@ def test_custom_tool_mapping_uses_native_reconstruction(tmp_path: Path) -> None:
             super().__init__(items)
             self["copies"] = self.get("copies", "") + "x"
 
-    value = replace(
+    value = replace_record(
         lock_input(index_pin()),
         provenance=BlockProvenance({"values": AppendingDict((("original", "value"),))}),
     )
@@ -618,7 +620,7 @@ def test_custom_datetime_timezone_keeps_native_copy_failure(tmp_path: Path) -> N
         def __deepcopy__(self, _memo: dict[int, object]) -> tzinfo:
             raise RuntimeError("timezone copy failed")
 
-    value = replace(
+    value = replace_record(
         lock_input(index_pin()),
         provenance=BlockProvenance(
             {"created": datetime(2026, 10, 23, tzinfo=CopyZone())}
@@ -631,7 +633,7 @@ def test_custom_datetime_timezone_keeps_native_copy_failure(tmp_path: Path) -> N
 
 
 def test_naive_tool_datetime_keeps_direct_emission(tmp_path: Path) -> None:
-    value = replace(
+    value = replace_record(
         lock_input(index_pin()),
         provenance=BlockProvenance(
             {
@@ -657,7 +659,7 @@ def test_public_specifier_iterable_in_tool_keeps_native_copy_failure(
         def __deepcopy__(self, _memo: dict[int, object]) -> Specifier:
             raise RuntimeError("specifier copy failed")
 
-    value = replace(
+    value = replace_record(
         lock_input(index_pin()),
         provenance=BlockProvenance(
             {"requires-python": SpecifierSet([CopySpecifier(">=3")])}
@@ -706,7 +708,7 @@ def test_semantic_specifier_text_keeps_native_copy_behavior(
         pin = pin.replace(requires_python=supplied)
     value = lock_input(pin)
     if field == "root":
-        value = replace(value, requires_python=supplied)
+        value = replace_record(value, requires_python=supplied)
     if copy_error:
         with pytest.raises(RuntimeError, match="range copy failed"):
             pylock.build_pylock(value, lock_dir=tmp_path).to_dict()
@@ -714,7 +716,9 @@ def test_semantic_specifier_text_keeps_native_copy_behavior(
             pylock.render_lock(value, lock_dir=tmp_path)
         with pytest.raises(CoverageError):
             pylock.render_lock(
-                replace(value, environments=[Marker('python_version == "3.11"')]),
+                replace_record(
+                    value, environments=[Marker('python_version == "3.11"')]
+                ),
                 lock_dir=tmp_path,
             )
         return
@@ -738,14 +742,14 @@ def test_runtime_specifier_object_keeps_native_member_copy(
         def __deepcopy__(self, _memo: dict[int, object]) -> Specifier:
             return Specifier(">=4")
 
-    # These public replace methods accept the non-string value at runtime.
+    # Copy the records with a specifier object to exercise the runtime boundary.
     supplied = SpecifierSet([CopySpecifier(">=3")])
     pin = index_pin()
     if field == "package":
         pin = pin.replace(requires_python=supplied)
     value = lock_input(pin)
     if field == "root":
-        value = replace(value, requires_python=supplied)
+        value = replace_record(value, requires_python=supplied)
     expected = pylock.build_pylock(value, lock_dir=tmp_path).to_dict()
     if field == "root":
         assert expected["requires-python"] == ">=4"
@@ -800,7 +804,7 @@ def test_semantic_specifier_component_copy_changes_output(
         pin = pin.replace(requires_python=supplied)
     value = lock_input(pin)
     if field == "root":
-        value = replace(value, requires_python=supplied)
+        value = replace_record(value, requires_python=supplied)
     expected = pylock.build_pylock(value, lock_dir=tmp_path).to_dict()
     if field == "root":
         assert expected["requires-python"] == expected_range

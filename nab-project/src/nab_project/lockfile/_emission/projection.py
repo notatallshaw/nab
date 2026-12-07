@@ -31,13 +31,12 @@ from typing import TYPE_CHECKING
 
 from packaging.utils import canonicalize_name
 
-from nab_candidates.records import Record
+from nab_candidates.records import Record, replace_record
 from nab_markersets.conversions import PreparedMarkerSets
 from nab_markersets.errors import IntractableMarkerSet
 from nab_markersets.markersets import DecisionStore, MarkerSet
 from nab_provider.conflict_kind import KIND_GROUP
 from nab_provider.targets.tags import TagSet, wheel_tag_set
-from nab_provider.value import replace
 
 from ...conflicts import conflict_exclusion_groups, conflict_member_groups
 from ..coverage import validate_marker_coverage
@@ -212,7 +211,7 @@ def _name_base_group(lock_input: LockInput) -> LockInput:
     # An unnamed base is removed below, so nothing is renamed.
     member = BASE_MEMBER if name is None else (KIND_GROUP, name)
     targets = {
-        label: replace(
+        label: replace_record(
             lock,
             package_gates={
                 gated: tuple(
@@ -225,7 +224,7 @@ def _name_base_group(lock_input: LockInput) -> LockInput:
         )
         for label, lock in lock_input.targets.items()
     }
-    return replace(lock_input, targets=targets)
+    return replace_record(lock_input, targets=targets)
 
 
 def _dependency_reference(

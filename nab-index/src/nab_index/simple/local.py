@@ -28,7 +28,6 @@ __lazy_modules__ = (
     "nab_index.wheel.metadata",
     "nab_provider.fetch_port",
     "nab_provider.index.files",
-    "nab_provider.value",
     "os",
     "packaging.utils",
     "pathlib",
@@ -47,9 +46,8 @@ from packaging.utils import canonicalize_name as _canonical
 
 from nab_provider.errors import IndexAccessError, UnsupportedWheelError
 from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
-from nab_provider.index.files import SdistFile, WheelFile
+from nab_provider.index.files import SdistFile, WheelFile, with_requires_python
 from nab_provider.index.listing import ListingDiagnostics, ListingResult
-from nab_provider.value import replace
 
 from ..archive.sdist import read_sdist_metadata
 from ..file_urls import _parsed_file_url_path, parse_file_url
@@ -541,7 +539,7 @@ def _scan_flat_wheelhouse(
                 if isinstance(record, WheelFile)
                 else _read_sdist_requires_python(entry)
             )
-            files.append(replace(record, requires_python=requires_python))
+            files.append(with_requires_python(record, requires_python))
 
     return ListingResult(files)
 

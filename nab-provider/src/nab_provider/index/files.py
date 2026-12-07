@@ -14,7 +14,7 @@ import sys
 from typing import TYPE_CHECKING, overload
 from urllib.parse import urlsplit, urlunsplit
 
-from nab_candidates.records import HashableRecord
+from nab_candidates.records import HashableRecord, replace_record
 
 from .._compat import override
 from .hashes import parse_hash_table, sidecar_hash
@@ -38,6 +38,7 @@ __all__ = [
     "rehydrated_sdist",
     "rehydrated_wheel",
     "release_wheel_payload",
+    "with_requires_python",
 ]
 
 
@@ -462,3 +463,8 @@ def rehydrated_sdist(
 
 # Either distribution shape a listing can offer for one version.
 DistFile = WheelFile | SdistFile
+
+
+def with_requires_python(file: DistFile, requires_python: str | None) -> DistFile:
+    """Copy a distribution file with the supplied Python requirement."""
+    return replace_record(file, requires_python=requires_python)

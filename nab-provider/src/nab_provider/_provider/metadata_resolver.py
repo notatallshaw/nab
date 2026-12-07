@@ -9,6 +9,7 @@ each ``Requires-Dist`` entry into base deps vs per-extra deps.
 from __future__ import annotations
 
 __lazy_modules__ = (
+    "nab_candidates.records",
     "nab_markersets.marker_syntax",
     "nab_provider.errors",
     "nab_provider.extra_keys",
@@ -21,7 +22,6 @@ __lazy_modules__ = (
     "nab_provider.sources.vcs_admission",
     "nab_provider.targets.environment",
     "nab_provider.targets.tags",
-    "nab_provider.value",
     "nab_resolver.diagnostics",
     "packaging.specifiers",
     "packaging.utils",
@@ -38,6 +38,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
+from nab_candidates.records import replace_record
 from nab_markersets.marker_syntax import extra_equality_name
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
@@ -78,7 +79,6 @@ from ..targets.environment import (
     evaluate_prepared,
 )
 from ..targets.tags import python_axis_accepts
-from ..value import replace
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -1288,7 +1288,8 @@ def _metadata_from_sdist(
 
     if check_python:
         # A cached dependency record may still have the sdist's provisional value.
-        return replace(metadata, requires_python=requires_python)
+        return replace_record(metadata, requires_python=requires_python)
+
     return metadata
 
 
