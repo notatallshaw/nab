@@ -30,7 +30,7 @@ __lazy_modules__ = (
 
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Final, Generic, Protocol
+from typing import TYPE_CHECKING, Any, Final, Generic, Protocol, TypeVar
 
 from ._compat import override
 from ._search import conflict, decide, incompat_index, propagate
@@ -428,6 +428,7 @@ _STAT_FIELDS: Final = (
     "package_conflict_counts",
     "package_culprit_counts",
 )
+_StatsKey = TypeVar("_StatsKey", bound="Hashable")
 
 
 class ResolverStats(Generic[PackageType]):
@@ -493,6 +494,24 @@ class ResolverStats(Generic[PackageType]):
             package_culprit_counts = defaultdict(int)
         self.package_conflict_counts = package_conflict_counts
         self.package_culprit_counts = package_culprit_counts
+
+    def accumulate_into(
+        self: ResolverStats[_StatsKey], total: ResolverStats[Hashable]
+    ) -> None:
+        """Add this resolve's counters to a total that can mix package key types."""
+        total.rounds += self.rounds
+        total.decisions += self.decisions
+        total.conflicts += self.conflicts
+        total.derivations += self.derivations
+        total.backjumps += self.backjumps
+        total.restarts += self.restarts
+        total.targeted_backtracks += self.targeted_backtracks
+        total.incompatibilities_learned += self.incompatibilities_learned
+
+        for package, count in self.package_conflict_counts.items():
+            total.package_conflict_counts[package] += count
+        for package, count in self.package_culprit_counts.items():
+            total.package_culprit_counts[package] += count
 
     @override
     def __eq__(self, other: object) -> bool:

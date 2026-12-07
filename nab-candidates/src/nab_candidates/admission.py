@@ -308,14 +308,7 @@ class YankAdmissionSearch(
 
     def record_solver_stats(self, stats: ResolverStats[StatisticsPackageType]) -> None:
         """Accumulate scalar and per-package work across all scoped queries."""
-        for name in ResolverStats.__slots__:
-            value = getattr(stats, name)
-            if isinstance(value, int):
-                setattr(self.stats, name, getattr(self.stats, name) + value)
-            else:
-                target = getattr(self.stats, name)
-                for package, count in value.items():
-                    target[package] += count
+        stats.accumulate_into(self.stats)
 
     def parents(
         self, candidate: CandidateType, selected: Mapping[str, CandidateType]

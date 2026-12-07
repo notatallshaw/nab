@@ -3536,6 +3536,54 @@ class TestResolverStats:
             case _:
                 pytest.fail("ResolverStats did not match positionally")
 
+    def test_accumulation_adds_work_from_multiple_package_key_types(self) -> None:
+        total: ResolverStats[Hashable] = ResolverStats(
+            package_conflict_counts=defaultdict(int, {"shared": 2}),
+            package_culprit_counts=defaultdict(int, {"shared": 3}),
+        )
+        first: ResolverStats[str] = ResolverStats(
+            rounds=1,
+            decisions=2,
+            conflicts=3,
+            derivations=4,
+            backjumps=5,
+            restarts=6,
+            targeted_backtracks=7,
+            incompatibilities_learned=8,
+            package_conflict_counts=defaultdict(int, {"shared": 11}),
+            package_culprit_counts=defaultdict(int, {"shared": 13}),
+        )
+        second: ResolverStats[int] = ResolverStats(
+            rounds=10,
+            decisions=20,
+            conflicts=30,
+            derivations=40,
+            backjumps=50,
+            restarts=60,
+            targeted_backtracks=70,
+            incompatibilities_learned=80,
+            package_conflict_counts=defaultdict(int, {5: 17}),
+            package_culprit_counts=defaultdict(int, {5: 19}),
+        )
+
+        first.accumulate_into(total)
+        second.accumulate_into(total)
+
+        assert total == ResolverStats(
+            rounds=11,
+            decisions=22,
+            conflicts=33,
+            derivations=44,
+            backjumps=55,
+            restarts=66,
+            targeted_backtracks=77,
+            incompatibilities_learned=88,
+            package_conflict_counts=defaultdict(int, {"shared": 13, 5: 17}),
+            package_culprit_counts=defaultdict(int, {"shared": 16, 5: 19}),
+        )
+        assert first.package_conflict_counts == {"shared": 11}
+        assert second.package_culprit_counts == {5: 19}
+
     def test_equality_covers_every_counter_and_declines_other_types(self) -> None:
         """Vary one counter at a time, so none can drop out of __eq__."""
         counters: dict[str, Any] = {
