@@ -6357,52 +6357,30 @@ class TestGroupAndExtraSelection:
             )
         assert "not found" in capsys.readouterr().err
 
-    def test_all_groups_unreadable_file_surfaces_error(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A regular file that still raises OSError reports the real error."""
-        pyproject = _make_pyproject(tmp_path)
-        denied = PermissionError(errno.EACCES, "Permission denied", str(pyproject))
-        with (
-            patch("nab._resolve.read_pyproject_groups", side_effect=denied),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            resolve_group_selection(pyproject, groups=(), all_groups=True)
-        err = capsys.readouterr().err
-        assert "not found" not in err
-        assert "Permission denied" in err
-
-    def test_all_extras_unreadable_file_surfaces_error(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """Symmetric guard for ``--all-extras`` on an unreadable pyproject."""
-        pyproject = _make_pyproject(tmp_path)
-        denied = PermissionError(errno.EACCES, "Permission denied", str(pyproject))
-        with (
-            patch(
-                "nab._resolve.read_pyproject_optional_dependencies", side_effect=denied
+    @pytest.mark.parametrize(
+        "select",
+        [
+            pytest.param(
+                lambda path: resolve_group_selection(path, groups=(), all_groups=True),
+                id="all-groups",
             ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            resolve_extra_selection(pyproject, extras=(), all_extras=True)
-        err = capsys.readouterr().err
-        assert "not found" not in err
-        assert "Permission denied" in err
-
-    def test_all_extras_unsearchable_parent_surfaces_error(
+            pytest.param(
+                lambda path: resolve_extra_selection(path, extras=(), all_extras=True),
+                id="all-extras",
+            ),
+        ],
+    )
+    def test_selection_reports_an_unreadable_project(
         self,
         tmp_path: Path,
         capsys: pytest.CaptureFixture[str],
         deny_access: Callable[[Path], AbstractContextManager[None]],
+        select: Callable[[Path], tuple[str, ...]],
     ) -> None:
-        """An unsearchable parent must not fail the is-a-directory guard.
-
-        EACCES lands on the stat behind that guard as well as on the read,
-        so classifying the path has to be raise-free.
-        """
         pyproject = _make_pyproject(tmp_path)
         with deny_access(pyproject), pytest.raises(SystemExit, match="1"):
-            resolve_extra_selection(pyproject, extras=(), all_extras=True)
+            select(pyproject)
+
         err = capsys.readouterr().err
         assert "cannot read" in err
         assert "Permission denied" in err

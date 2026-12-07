@@ -78,6 +78,7 @@ if TYPE_CHECKING:
     from packaging.requirements import Requirement
     from packaging.version import Version
 
+    from nab_provider.declarations import DependencyDeclaration
     from nab_provider.diagnostics import Diagnostic
     from nab_provider.policy import ArchiveMaterializations
     from nab_provider.resolver_inputs import MarkerHolds
@@ -85,7 +86,6 @@ if TYPE_CHECKING:
     from nab_resolver.resolver import ResolverStats
     from nab_resolver.types import Incompatibility, RangeProtocol
 
-    from ..declarations import DependencyDeclaration
     from ..fetch import FetchCoordinator
     from ..inputs import ResolveInputs
     from ..lockfile.model import TargetLock

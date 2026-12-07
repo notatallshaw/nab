@@ -9,7 +9,7 @@ between them expand selected extras instead of pulling another copy from an inde
 from collections.abc import Callable
 from pathlib import Path
 
-from nab_project.dependency_sources import DependencySourceReader
+from nab_project.project_input.sources import DependencySourceReader
 
 
 def read_group_requirements(

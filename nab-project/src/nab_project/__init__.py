@@ -2,11 +2,6 @@
 
 Supported imports:
 
-    nab_project.pyproject_files  MissingProjectTableError
-    nab_project.input_source  InputFormat, InputChangedError, ScriptMetadataError,
-        read_input_document
-    nab_project.prepared_input  PreparedProjectInput
-    nab_project.script_metadata  ScriptMetadata, read_script_metadata
     nab_project.build_backend  project_metadata
     nab_project.diagnostics  ResolutionMessage
     nab_project.lockfile.builder  ArtifactMemo, build_target_lock,
@@ -38,7 +33,18 @@ Supported imports:
     nab_project.inputs  ResolveInputs
     nab_project.resolve  ResolveBatch, ResolveResult, TargetResult, resolve_for_targets,
         plan_project_inputs, complete_project_requirements
-    nab_project.dependency_inputs  dependency_input_requirements
-    nab_project.dependency_sources  DependencySourceReader
+    nab_project.project_input.dependencies  dependency_input_requirements
+    nab_project.project_input.document  InputFormat, read_input_document
+    nab_project.project_input.errors  InputChangedError, ScriptMetadataError
+    nab_project.project_input.prepared  LocalInputSnapshot, PreparedProjectInput
+    nab_project.project_input.pyproject  MissingProjectTableError,
+        build_system_requires, dependency_groups, project_dependencies,
+        project_name, project_optional_dependencies
+    nab_project.project_input.script  ScriptMetadata, read_script_metadata
+    nab_project.project_input.sources  DependencySourceReader
+    nab_project.project_input.workspace  WorkspaceConfig, WorkspaceDiscoveryError,
+        discover_workspace_root, merge_workspace_local_sources, read_workspace_config,
+        workspace_local_sources
+    nab_project.toml_io  load_path, require_table
     nab_project.toml_writer  dumps, dumps_value
 """

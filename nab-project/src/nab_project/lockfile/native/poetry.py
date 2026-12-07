@@ -17,7 +17,7 @@ from nab_provider.requirements_file import expand_extra_requirements
 from nab_provider.value import replace
 
 from ...paths import relative_lock_path
-from ...pyproject_files import project_name, project_optional_dependencies
+from ...project_input.pyproject import project_name, project_optional_dependencies
 from ..errors import LockValidationError
 from ..pylock import finalize_marker, project_packages
 from .common import distribution_files, file_digest, install_contexts

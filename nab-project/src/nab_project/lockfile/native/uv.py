@@ -25,9 +25,9 @@ from nab_provider.requirements_file import (
 
 from ... import toml_io
 from ...conflicts import ConflictPolicy
-from ...input_source import InputFormat, read_input_document
 from ...paths import relative_lock_path
-from ...pyproject_files import (
+from ...project_input.document import InputFormat, read_input_document
+from ...project_input.pyproject import (
     build_system_requires,
     dependency_groups,
     expand_group_extras,
@@ -35,7 +35,7 @@ from ...pyproject_files import (
     project_name,
     project_optional_dependencies,
 )
-from ...workspace import workspace_document
+from ...project_input.workspace import workspace_document
 from ..errors import LockValidationError
 from ..model import drop_workspace_pins
 from ..pylock import finalize_marker, project_packages

@@ -42,8 +42,8 @@ from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import LocalSource, workspace_requirement
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
-from . import toml_io
-from .paths import PathState, path_state, realpath, resolve_path
+from .. import toml_io
+from ..paths import PathState, path_state, realpath, resolve_path
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping

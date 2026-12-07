@@ -31,7 +31,7 @@ __lazy_modules__ = (
     "nab_project.conflicts",
     "nab_project.inputs",
     "nab_project.lockfile",
-    "nab_project.workspace",
+    "nab_project.project_input.workspace",
     "nab_provider.errors",
     "nab_provider.marker_holds",
     "nab_provider.pep508",
@@ -91,7 +91,6 @@ from nab_provider.target import (
 from nab_provider.value import FACTORY, FactoryDefault, factory_value
 from nab_resolver.errors import ResolutionError
 
-from . import pyproject_files
 from ._compat import override
 from ._resolve.cache import resolve_cache_scope
 from ._resolve.engine import (
@@ -121,10 +120,11 @@ from .fetch import (
     index_cache_floors,
     index_routes,
 )
-from .input_source import InputFormat, read_input_document
 from .inputs import ResolveInputs
 from .lockfile.model import LockInput, TargetLock
-from .workspace import workspace_document
+from .project_input import pyproject as pyproject_files
+from .project_input.document import InputFormat, read_input_document
+from .project_input.workspace import workspace_document
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Mapping, Sequence
@@ -139,7 +139,7 @@ if TYPE_CHECKING:
     from nab_provider.resolver_inputs import MarkerHolds
 
     from .lockfile.preferences import SavedPreferences
-    from .prepared_input import PreparedProjectInput
+    from .project_input.prepared import PreparedProjectInput
 
 
 __all__ = [

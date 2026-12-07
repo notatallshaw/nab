@@ -44,8 +44,8 @@ from nab_provider.vcs_admission import VcsConfig, VcsPolicy
 
 from .. import toml_io
 from ..conflicts import ConflictKind, ConflictMember, ConflictPolicy, ConflictSet
-from ..input_source import InputFormat, read_input_document
-from ..pyproject_files import (
+from ..project_input.document import InputFormat, read_input_document
+from ..project_input.pyproject import (
     build_system_requires,
     dependency_groups,
     expand_group_extras,
@@ -59,7 +59,7 @@ if TYPE_CHECKING:
     from nab_provider.target import ResolveTarget
 
     from ..inputs import ResolveInputs
-    from ..prepared_input import PreparedProjectInput
+    from ..project_input.prepared import PreparedProjectInput
 
 __all__ = [
     "VALIDATION_VERSION",

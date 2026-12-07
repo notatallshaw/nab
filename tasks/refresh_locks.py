@@ -12,7 +12,7 @@ import tomli
 from packaging.pylock import Pylock
 
 from nab_markersets.markersets import MarkerSet
-from nab_project.pyproject_files import dependency_groups
+from nab_project.project_input.pyproject import dependency_groups
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

@@ -17,10 +17,10 @@ __lazy_modules__ = (
     "nab._run",
     "nab.config.model",
     "nab.output",
-    "nab_project.lockfile",
-    "nab_project.pyproject_files",
+    "nab_project.lockfile.errors",
+    "nab_project.project_input.pyproject",
+    "nab_project.project_input.workspace",
     "nab_project.resolve",
-    "nab_project.workspace",
     "nab_provider.errors",
     "nab_provider.provider",
     "nab_provider.requirements_file",
@@ -41,15 +41,17 @@ from typing import TYPE_CHECKING
 import tomli
 
 from nab_index.http.transport import prefetch_settings_for_backend
-from nab_project.input_source import InputChangedError, InputFormat, ScriptMetadataError
 from nab_project.lockfile.errors import MissingHashError, MissingSdistError
-from nab_project.pyproject_files import (
+from nab_project.project_input.document import InputFormat
+from nab_project.project_input.errors import InputChangedError, ScriptMetadataError
+from nab_project.project_input.pyproject import (
     MissingProjectTableError,
-    read_pyproject_groups,
-    read_pyproject_optional_dependencies,
+    dependency_groups,
+    project_optional_dependencies,
 )
+from nab_project.project_input.workspace import WorkspaceDiscoveryError
 from nab_project.resolve import ResolveBatch, resolve_for_targets
-from nab_project.workspace import WorkspaceDiscoveryError
+from nab_project.toml_io import load_path
 from nab_provider.errors import (
     IndexAccessError,
     MetadataHashMismatchError,
@@ -92,10 +94,10 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from nab_index.http.transport import AsyncHttpTransport, HttpResponse
-    from nab_project.declarations import DependencyDeclaration
     from nab_project.lockfile.preferences import SavedPreferences
-    from nab_project.prepared_input import PreparedProjectInput
+    from nab_project.project_input.prepared import PreparedProjectInput
     from nab_project.resolve import ResolveResult
+    from nab_provider.declarations import DependencyDeclaration
     from nab_provider.provider import ResolutionStrategy
 
     from .config.ladder import Layer
@@ -104,7 +106,7 @@ if TYPE_CHECKING:
 
 def _read_selection_table_or_exit(
     path: Path,
-    reader: Callable[[Path], Mapping[str, object]],
+    reader: Callable[[Mapping[str, object]], Mapping[str, object]],
 ) -> Mapping[str, object]:
     """Read the table a selection flag expands over, exiting 1 on a bad file.
 
@@ -115,7 +117,7 @@ def _read_selection_table_or_exit(
     require_pyproject_file(path)
 
     try:
-        return reader(path)
+        return reader(load_path(path))
     except OSError as e:
         printer().error(f"cannot read {path}: {e}")
         raise SystemExit(1) from None
@@ -144,7 +146,7 @@ def resolve_group_selection(
     if not (all_groups or groups):
         return ()
 
-    defined = _read_selection_table_or_exit(path, read_pyproject_groups)
+    defined = _read_selection_table_or_exit(path, dependency_groups)
     return tuple(defined.keys()) if all_groups else tuple(dict.fromkeys(groups))
 
 
@@ -161,7 +163,7 @@ def resolve_extra_selection(
     if not (all_extras or extras):
         return ()
 
-    defined = _read_selection_table_or_exit(path, read_pyproject_optional_dependencies)
+    defined = _read_selection_table_or_exit(path, project_optional_dependencies)
     return tuple(defined.keys()) if all_extras else tuple(dict.fromkeys(extras))
 
 

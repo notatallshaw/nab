@@ -48,10 +48,10 @@ from nab_project.lockfile.requirements import (
     write_requirements_with_hashes,
     write_requirements_without_hashes,
 )
-from nab_project.pyproject_files import (
-    read_pyproject_dependencies,
-    read_pyproject_name,
-    read_pyproject_optional_dependencies,
+from nab_project.project_input.pyproject import (
+    project_dependencies,
+    project_name,
+    project_optional_dependencies,
 )
 from nab_project.resolve import (
     InstallContexts,
@@ -61,6 +61,7 @@ from nab_project.resolve import (
     build_lock_input,
     resolve_with_coordinator,
 )
+from nab_project.toml_io import load_path
 from nab_provider.errors import ConfigError
 from nab_provider.marker_holds import DependencyMarkerEvaluator, dependency_marker_holds
 from nab_provider.metadata import WheelMetadata
@@ -1514,11 +1515,12 @@ class TestSelfRefMarker:
             "fast = ['some-dep']\n"
             "all = [\"x[fast]; python_version < '3.10'\"]\n"
         )
-        reqs = read_pyproject_dependencies(path)
+        document = load_path(path)
+        reqs = project_dependencies(document)
         reqs.extend(
             expand_extra_requirements(
-                read_pyproject_optional_dependencies(path),
-                read_pyproject_name(path),
+                project_optional_dependencies(document),
+                project_name(document),
                 ["all"],
             )
         )

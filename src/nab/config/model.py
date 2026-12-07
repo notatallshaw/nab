@@ -19,7 +19,7 @@ __lazy_modules__ = (
     "nab_project.conflicts",
     "nab_project.inputs",
     "nab_project.paths",
-    "nab_project.workspace",
+    "nab_project.project_input.workspace",
     "nab_provider.errors",
     "nab_resolver.diagnostics",
     "packaging.specifiers",
@@ -46,21 +46,18 @@ from nab_project.conflicts import (
     ConflictSet,
     conflict_exclusion_groups,
 )
-from nab_project.input_source import (
-    InputFormat,
-    ScriptMetadataError,
-    read_input_document,
-)
 from nab_project.inputs import ResolveInputs
 from nab_project.paths import realpath
-from nab_project.value import ValueType
-from nab_project.workspace import (
+from nab_project.project_input.document import InputFormat, read_input_document
+from nab_project.project_input.errors import ScriptMetadataError
+from nab_project.project_input.workspace import (
     WorkspaceConfig,
     discover_workspace_root,
     merge_workspace_local_sources,
     read_workspace_config,
     workspace_local_sources,
 )
+from nab_project.value import ValueType
 from nab_provider.errors import ConfigError
 from nab_provider.policy import (
     ArchiveSource,
@@ -115,7 +112,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from pathlib import Path
 
-    from nab_project.prepared_input import PreparedProjectInput
+    from nab_project.project_input.prepared import PreparedProjectInput
     from nab_provider.overrides import IndexOverride, PackageOverride
     from nab_provider.tags import PlatformSpec
     from nab_provider.target import Matrix

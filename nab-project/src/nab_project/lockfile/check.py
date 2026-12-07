@@ -24,7 +24,7 @@ from nab_provider.target import micro_boundaries
 
 from .. import toml_io
 from ..build_backend import project_metadata
-from ..input_source import InputFormat, read_input_document
+from ..project_input.document import InputFormat, read_input_document
 from ..resolve import plan_project_inputs
 from .evidence import (
     LockConsistencyError,
@@ -51,7 +51,7 @@ if TYPE_CHECKING:
     from nab_provider.target import ResolveTarget
 
     from ..inputs import ResolveInputs
-    from ..prepared_input import PreparedProjectInput
+    from ..project_input.prepared import PreparedProjectInput
     from ..resolve import ResolveFork
     from .native.saved import NativeSolution
 

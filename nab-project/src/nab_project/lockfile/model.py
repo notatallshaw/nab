@@ -31,11 +31,11 @@ if TYPE_CHECKING:
 
     from packaging.markers import Marker
 
+    from nab_provider.declarations import DependencyDeclaration
     from nab_provider.overrides import PackageOverride
     from nab_provider.target import ResolveTarget
 
     from ..conflicts import ConflictSet
-    from ..declarations import DependencyDeclaration
 
 
 __all__ = [

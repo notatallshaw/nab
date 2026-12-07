@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from nab_project.dependency_sources import DependencySourceReader
-from nab_project.input_source import InputChangedError
+from nab_project.project_input.errors import InputChangedError
+from nab_project.project_input.sources import DependencySourceReader
 from nab_provider.errors import SdistHashMismatchError
 
 
@@ -27,12 +27,12 @@ def _archive(files: dict[str, bytes]) -> bytes:
 def test_online_import_and_offline_reuse_check_content_and_archive_hashes(
     tmp_path: Path,
 ) -> None:
-    data = b'[project]\nname="demo"\n'
-    payload = _archive({"pyproject.toml": data})
+    payload = _archive({"requirements.txt": b"demo==1\n"})
     declaration = {
         "url": "https://example.org/source.tar.gz",
         "sha256": hashlib.sha256(payload).hexdigest(),
     }
+    selection = {"requirements-files": ["requirements.txt"]}
     calls = []
 
     def fetch(url: str) -> bytes:
@@ -40,53 +40,58 @@ def test_online_import_and_offline_reuse_check_content_and_archive_hashes(
         return payload
 
     online = DependencySourceReader(tmp_path, tmp_path / "cache", fetch)
-    assert online.bind(declaration)("pyproject.toml") == data.decode()
+    assert online.requirements(declaration, selection) == ["demo==1"]
     assert calls == [declaration["url"]]
+
     calls.clear()
     offline = DependencySourceReader(tmp_path, tmp_path / "cache", fetch, offline=True)
-    assert offline.bind(declaration)("pyproject.toml") == data.decode()
-    assert calls == []
+    assert offline.requirements(declaration, selection) == ["demo==1"]
+
     (cache,) = (tmp_path / "cache").rglob("*.json")
     record = json.loads(cache.read_text())
     record["content"] = "modified"
     cache.write_text(json.dumps(record))
+
     with pytest.raises(ValueError, match="not cached"):
-        offline.bind(declaration)("pyproject.toml")
+        offline.requirements(declaration, selection)
     assert calls == []
 
 
 def test_reader_retries_after_an_incomplete_download(tmp_path: Path) -> None:
-    payload = _archive({"pyproject.toml": b"[project]"})
+    payload = _archive({"requirements.txt": b"demo==1\n"})
     responses = iter((b"", payload))
     cache_dir = tmp_path / "cache"
     reader = DependencySourceReader(tmp_path, cache_dir, lambda _url: next(responses))
-    read = reader.bind(
-        {
-            "url": "https://example.org/source.tar.gz",
-            "sha256": hashlib.sha256(payload).hexdigest(),
-        }
-    )
+    declaration = {
+        "url": "https://example.org/source.tar.gz",
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }
+    selection = {"requirements-files": ["requirements.txt"]}
 
     with pytest.raises(SdistHashMismatchError, match="mismatch"):
-        read("pyproject.toml")
+        reader.requirements(declaration, selection)
     assert not cache_dir.exists()
 
-    assert read("pyproject.toml") == "[project]"
+    assert reader.requirements(declaration, selection) == ["demo==1"]
 
 
 def test_local_import_refuses_symlink_escape(tmp_path: Path) -> None:
     root = tmp_path / "source"
     root.mkdir()
-    (tmp_path / "secret").write_text("outside")
-    (root / "pyproject.toml").symlink_to(tmp_path / "secret")
+    (tmp_path / "outside.txt").write_text("demo==1\n")
+    (root / "requirements.txt").symlink_to(tmp_path / "outside.txt")
     reader = DependencySourceReader(tmp_path, tmp_path / "cache", lambda url: b"")
+
     with pytest.raises(ValueError, match="escapes"):
-        reader.bind({"path": "source"})("pyproject.toml")
+        reader.requirements(
+            {"path": "source"}, {"requirements-files": ["requirements.txt"]}
+        )
 
 
-def test_two_declarations_share_one_download(tmp_path: Path) -> None:
+@pytest.mark.parametrize("cache", [False, True], ids=["memory-only", "disk-cache"])
+def test_two_declarations_share_one_download(tmp_path: Path, *, cache: bool) -> None:
     payload = _archive(
-        {"pyproject.toml": b"root", "backend/pyproject.toml": b"backend"}
+        {"requirements.txt": b"demo==1\n", "backend/requirements.txt": b"build==1\n"}
     )
     calls = []
 
@@ -94,26 +99,33 @@ def test_two_declarations_share_one_download(tmp_path: Path) -> None:
         calls.append(url)
         return payload
 
-    reader = DependencySourceReader(tmp_path, tmp_path / "cache", fetch)
-    read = reader.bind(
+    reader = DependencySourceReader(
+        tmp_path, tmp_path / "cache" if cache else None, fetch
+    )
+    requirements = reader.requirements(
         {
             "url": "https://example.org/source.tar.gz",
             "sha256": hashlib.sha256(payload).hexdigest(),
-        }
+        },
+        {"requirements-files": ["requirements.txt", "backend/requirements.txt"]},
     )
-    assert read("pyproject.toml") == "root"
-    assert read("backend/pyproject.toml") == "backend"
+
+    assert requirements == ["build==1", "demo==1"]
     assert calls == ["https://example.org/source.tar.gz"]
+    assert (tmp_path / "cache").exists() == cache
 
 
 def test_local_declarations_need_neither_network_nor_a_cache(tmp_path: Path) -> None:
     source = tmp_path / "source"
     source.mkdir()
-    (source / "pyproject.toml").write_text("local")
+    (source / "requirements.txt").write_text("demo==1\n")
     reader = DependencySourceReader(
         tmp_path, tmp_path / "cache", lambda url: b"", offline=True
     )
-    assert reader.bind({"path": "source"})("pyproject.toml") == "local"
+
+    assert reader.requirements(
+        {"path": "source"}, {"requirements-files": ["requirements.txt"]}
+    ) == ["demo==1"]
     assert not (tmp_path / "cache").exists()
 
 
@@ -151,7 +163,7 @@ def test_invalid_source_declarations_do_not_fetch(
 
     reader = DependencySourceReader(tmp_path, tmp_path / "cache", fetch)
     with pytest.raises((ValueError, TypeError), match=message):
-        reader.bind(declaration)
+        reader.requirements(declaration, {})
     assert not calls
 
 
@@ -160,35 +172,45 @@ def test_url_fragments_cannot_silently_change_the_source_selection(
 ) -> None:
     reader = DependencySourceReader(tmp_path, tmp_path / "cache", lambda url: b"")
     with pytest.raises(ValueError, match="URL fragments"):
-        reader.bind(
+        reader.requirements(
             {
                 "url": "https://example.org/source.tar.gz#subdirectory=backend",
                 "sha256": "0" * 64,
-            }
+            },
+            {},
         )
 
 
 def test_hash_case_does_not_change_source_identity(tmp_path: Path) -> None:
-    payload = _archive({"pyproject.toml": b"source"})
-    reader = DependencySourceReader(tmp_path, tmp_path / "cache", lambda url: payload)
+    payload = _archive({"requirements.txt": b"demo==1\n"})
+    cache = tmp_path / "cache"
+    reader = DependencySourceReader(tmp_path, cache, lambda url: payload)
     digest = hashlib.sha256(payload).hexdigest()
-    assert (
-        reader.bind(
-            {"url": "https://example.org/source.tar.gz", "sha256": digest.upper()}
-        )("pyproject.toml")
-        == "source"
-    )
+    url = "https://example.org/source.tar.gz"
+    selection = {"requirements-files": ["requirements.txt"]}
+
+    assert reader.requirements({"url": url, "sha256": digest.upper()}, selection) == [
+        "demo==1"
+    ]
+    offline = DependencySourceReader(tmp_path, cache, lambda url: b"", offline=True)
+    assert offline.requirements({"url": url, "sha256": digest}, selection) == [
+        "demo==1"
+    ]
 
 
 def test_offline_errors_redact_source_credentials(tmp_path: Path) -> None:
     reader = DependencySourceReader(
         tmp_path, tmp_path / "cache", lambda url: b"", offline=True
     )
-    read = reader.bind(
-        {"url": "https://user:secret@example.org/source.tar.gz", "sha256": "0" * 64}
-    )
+
     with pytest.raises(ValueError, match="not cached") as error:
-        read("pyproject.toml")
+        reader.requirements(
+            {
+                "url": "https://user:secret@example.org/source.tar.gz",
+                "sha256": "0" * 64,
+            },
+            {"requirements-files": ["requirements.txt"]},
+        )
     assert "secret" not in str(error.value)
 
 
@@ -204,7 +226,7 @@ def test_offline_errors_redact_source_credentials(tmp_path: Path) -> None:
 )
 def test_unusable_cached_records_remain_offline(tmp_path: Path, data: bytes) -> None:
     cache = tmp_path / "cache"
-    relative = "pyproject.toml"
+    relative = "requirements.txt"
     record = (
         cache
         / "dependency-inputs-v1"
@@ -220,33 +242,12 @@ def test_unusable_cached_records_remain_offline(tmp_path: Path, data: bytes) -> 
         return b""
 
     reader = DependencySourceReader(tmp_path, cache, fetch, offline=True)
-    read = reader.bind({"url": "https://example.org/source.tar.gz", "sha256": "0" * 64})
     with pytest.raises(ValueError, match="not cached"):
-        read(relative)
+        reader.requirements(
+            {"url": "https://example.org/source.tar.gz", "sha256": "0" * 64},
+            {"requirements-files": [relative]},
+        )
     assert not calls
-
-
-def test_uncached_archive_reads_stay_in_memory(tmp_path: Path) -> None:
-    payload = _archive(
-        {"pyproject.toml": b"root", "backend/pyproject.toml": b"backend"}
-    )
-    calls = []
-
-    def fetch(url: str) -> bytes:
-        calls.append(url)
-        return payload
-
-    reader = DependencySourceReader(tmp_path, None, fetch)
-    read = reader.bind(
-        {
-            "url": "https://example.org/source.tar.gz",
-            "sha256": hashlib.sha256(payload).hexdigest(),
-        }
-    )
-    assert read("pyproject.toml") == "root"
-    assert read("backend/pyproject.toml") == "backend"
-    assert len(calls) == 1
-    assert not list(tmp_path.iterdir())
 
 
 def test_read_two_group_selections_from_one_source(tmp_path: Path) -> None:

@@ -9,7 +9,7 @@ from packaging.version import Version
 
 from nab_project import _sources as sources
 from nab_project import build_backend
-from nab_project.workspace import read_workspace_members
+from nab_project.project_input.workspace import read_workspace_members
 from nab_provider.errors import SourceBuildPolicyError
 from nab_provider.metadata import WheelMetadata
 from nab_provider.policy import BuildPolicy, SourceRequest

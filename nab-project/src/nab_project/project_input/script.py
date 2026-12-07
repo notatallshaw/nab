@@ -12,7 +12,7 @@ __lazy_modules__ = (
 
 import re
 import tokenize
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import tomli
 from packaging.specifiers import SpecifierSet
@@ -24,9 +24,9 @@ from nab_provider.project_requirements import (
     require_string_list,
 )
 
-from . import toml_io
-from .input_source import ScriptMetadataError
-from .value import ValueType
+from .. import toml_io
+from ..value import ValueType
+from .errors import ScriptMetadataError
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
@@ -46,22 +46,22 @@ class ScriptMetadata(ValueType):
 
     dependencies: tuple[Requirement, ...]
     requires_python: str | None
-    tool: Mapping[str, Any]
+    tool: Mapping[str, object]
 
     def __init__(
         self,
         dependencies: tuple[Requirement, ...],
         requires_python: str | None,
-        tool: Mapping[str, Any],
+        tool: Mapping[str, object],
     ) -> None:
         """Retain the validated declarations for one metadata read."""
         self.dependencies = dependencies
         self.requires_python = requires_python
         self.tool = tool
 
-    def project_document(self) -> dict[str, Any]:
+    def project_document(self) -> dict[str, object]:
         """Expose the dependency declaration view shared with project inputs."""
-        project: dict[str, Any] = {
+        project: dict[str, object] = {
             "dependencies": [str(requirement) for requirement in self.dependencies]
         }
         if self.requires_python is not None:

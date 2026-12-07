@@ -31,6 +31,7 @@ __all__ = [
     "load_path",
     "loads",
     "loads_if_valid",
+    "require_table",
     "tool_nab_section",
     "values_match",
 ]
@@ -111,6 +112,15 @@ def tool_nab_section(document: Mapping[str, object]) -> object:
 def is_table(value: object) -> TypeGuard[dict[str, object]]:
     """Return whether a value is a table with string keys."""
     return isinstance(value, dict) and all(isinstance(key, str) for key in value)
+
+
+def require_table(value: object, where: str) -> dict[str, object]:
+    """Validate a TOML table before interpreting its declarations."""
+    if not is_table(value):
+        msg = f"{where} must be a table"
+        raise ValueError(msg)
+
+    return value
 
 
 def _copy_value(

@@ -88,11 +88,11 @@ if TYPE_CHECKING:
     from packaging.utils import NormalizedName
     from packaging.version import Version
 
+    from nab_provider.declarations import DependencyDeclaration
     from nab_provider.policy import ArchiveSource, LocalSource, VcsSource
     from nab_provider.records import IndexConfig
     from nab_provider.target import ResolveTarget
 
-    from ..declarations import DependencyDeclaration
     from .model import LockInput, PinShape
 
     _ArtifactKey = tuple[

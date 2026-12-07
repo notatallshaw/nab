@@ -40,9 +40,9 @@ import tomli
 from nab_candidates.records import Record
 from nab_markersets.python_versions import validate_python_version
 from nab_project import toml_io
-from nab_project.input_source import InputFormat
 from nab_project.lockfile.policy import LockPolicy
 from nab_project.paths import PathState, path_state, realpath
+from nab_project.project_input.document import InputFormat
 from nab_provider.policy import ResolveMode
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
@@ -74,7 +74,7 @@ from .output import printer
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from nab_project.prepared_input import PreparedProjectInput
+    from nab_project.project_input.prepared import PreparedProjectInput
     from nab_provider.provider import ResolutionStrategy
 
     from ._cli.definition.model import Opt
