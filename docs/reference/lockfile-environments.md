@@ -31,12 +31,16 @@ dependencies = [
 ]
 ```
 
-The dependency above first applies on 3.13.4. It is absent on 3.13.4rc1. The lower row uses
-`<= "3.13.4"` together with `!= "3.13.4"` to include prereleases of that patch. The upper row uses
-`>= "3.13.4"`.
+The comparison determines where the lock splits Python 3.13.
 
-A dependency with `python_full_version < "3.13.4"` changes earlier. PEP 440 excludes prereleases of
-3.13.4 from that comparison, so its upper row starts at 3.13.4.dev0.
+| Dependency marker                 | First version in the upper row | Dependency in the upper row |
+| --------------------------------- | ------------------------------ | --------------------------- |
+| `python_full_version >= "3.13.4"` | 3.13.4                         | Included                    |
+| `python_full_version < "3.13.4"`  | 3.13.4.dev0                    | Excluded                    |
+
+For the first comparison, the lower row uses `<= "3.13.4"` with `!= "3.13.4"` so it covers versions
+such as 3.13.4rc1. For the second, PEP 440 excludes prereleases of 3.13.4 from the less-than
+comparison, so the dependency is already absent at 3.13.4.dev0.
 
 ### CPython implementation versions
 
@@ -63,19 +67,22 @@ If every consulted version marker has the same result throughout Python 3.13, th
 `python_version == "3.13"` for its Python bound. For example, `python_full_version >= "3.12"` holds
 throughout that minor.
 
-To resolve one patch release without splitting it:
+### Exact patch and host locks
+
+Set `python-patches` to resolve one patch release.
 
 ```toml
 [tool.nab.matrix.python-patches]
 "3.13" = "3.13.4"
 ```
 
-With this pin, nab resolves Python 3.13.4 once and records `python_full_version == "3.13.4"` in the
-lock. An installer on 3.13.5 needs a lock that includes its patch release. If a dependency reads the
-full Python version or the CPython implementation version, the row also excludes local builds. To
-resolve for a build such as `3.13.4+vendor`, give its full version in `python-patches`. For a host
-lock, nab records the patch interval where the consulted version markers give the same answers as on
-the running interpreter. A marker that cannot be split into these intervals limits the lock to the
+With this pin, nab records `python_full_version == "3.13.4"`. An installer on 3.13.5 needs a lock
+covering that release. When a dependency reads the full Python version or the CPython implementation
+version, this row also excludes local builds. To resolve for `3.13.4+vendor`, set that full version
+in `python-patches`.
+
+A host lock records the patch interval where the consulted version markers give the same answers as
+on the running interpreter. If a marker cannot be split into these intervals, the lock covers the
 observed build.
 
 If a dependency uses `in` or `not in` on the full Python version, two PEP 440-equivalent versions

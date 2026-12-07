@@ -5,11 +5,10 @@
 `[tool.nab.vcs]` controls whether nab clones a VCS URL. The default `"declared"` policy permits the
 exact source selected by a `[[tool.nab.vcs-sources]]` entry.
 
-A direct-URL requirement (`pkg @ git+https://...`) at the project root or in a dependency's metadata
-must pass the same policy checks. Even when the URL is allowed, nab cannot resolve it in that form.
-For a root requirement, keep the package name in the dependencies and move the URL to
-`[[tool.nab.vcs-sources]]`. A requirement whose marker excludes it, or one behind an extra the
-resolve never requests, never reaches those checks. See
+To pin a root VCS requirement, put the package name in the dependency list and its URL in
+`[[tool.nab.vcs-sources]]`. A direct URL written as `pkg @ git+https://...` still triggers policy
+validation when the resolver reaches it. Resolving a VCS URL requires a source-table entry. Excluded
+markers and unrequested extras skip those checks. See
 [Pin a Git or Mercurial dependency](../how-to/vcs.md).
 
 | `vcs.policy`         | Which declared sources nab may use                               |
@@ -89,13 +88,20 @@ The URL's own scheme applies: `file://` reads from disk and every other archive 
 extracted tree is cached with its verified hashes and can be reused offline. A new hash triggers
 another download.
 
-For a standard source distribution, nab can read the package name, version, Python requirement,
-dependencies and extras from its top-level `PKG-INFO` when Core Metadata 2.2 or later marks none of
-those fields dynamic. If only `Requires-Python` is dynamic, the bundled `[project]` table can supply
-its static `requires-python`. Omitting the field there allows any Python version unless the project
-marks it dynamic. To combine these sources, the project must delegate or match the archive version
-and leave any nonempty dependency and extra lists to the backend. Otherwise the configured build
-policy applies. A selected subdirectory uses its own project metadata.
+Nab chooses static metadata based on the selected source tree.
+
+- An archive subdirectory uses its own project metadata.
+- At the archive root, a standard sdist's top-level `PKG-INFO` supplies the package name, version,
+  Python requirement, dependencies, and extras when Core Metadata 2.2 or later declares those fields
+  static.
+- When only `Requires-Python` is dynamic in `PKG-INFO`, the bundled `[project]` table can provide
+  that value. An omitted `requires-python` permits any Python version unless the table marks it
+  dynamic.
+
+To combine `PKG-INFO` with `[project]`, the project must match the archive version or declare it
+dynamic. The project must declare the corresponding fields dynamic when `PKG-INFO` includes
+dependencies or extras, and its own dependency and extra lists must be empty. If the static sources
+do not meet those conditions, nab follows the configured build policy.
 
 ## Repeatable source builds
 
