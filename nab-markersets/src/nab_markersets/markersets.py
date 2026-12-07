@@ -15,7 +15,6 @@ from __future__ import annotations
 __lazy_modules__ = (
     "functools",
     "nab_markersets.errors",
-    "nab_markersets.python_versions",
     "packaging.markers",
 )
 
@@ -24,11 +23,10 @@ from typing import TYPE_CHECKING, ParamSpec, TypeVar, overload
 
 from packaging.markers import Marker
 
-from ._algebra import formula, operations, rendering
+from ._algebra import environment, formula, operations, rendering
 from ._algebra.formula import variable_names
 from ._compat import override
 from .errors import IntractableMarkerSet, UnserializableMarkerSet
-from .python_versions import validate_python_environment
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
@@ -507,10 +505,8 @@ class MarkerSet:
         :raises IntractableMarkerSet: if a version literal or value overruns the
             integer-string limit, or the marker nests past the stack.
         """
-        prepared = operations.prepare_environment(env)
-        operations.reject_oversized_literals(self._tree, prepared)
-        validate_python_environment(prepared)
-        return self._wrap(operations.restrict_tree(self._tree, prepared))
+        prepared = environment.prepare_environment(self._tree, env)
+        return self._wrap(environment.restrict_tree(self._tree, prepared))
 
     @_bounded
     def with_cpython_implementation_version(self) -> MarkerSet:
@@ -519,7 +515,7 @@ class MarkerSet:
         The caller supplies the interpreter choice. Other marker variables keep
         their original meaning.
         """
-        return self._wrap(operations.with_cpython_implementation_version(self._tree))
+        return self._wrap(formula.with_cpython_implementation_version(self._tree))
 
     @_bounded
     def set_memberships(self) -> frozenset[tuple[str, str]]:
@@ -531,7 +527,7 @@ class MarkerSet:
         >>> sorted(MarkerSet.from_marker('extra == "GPU"').set_memberships())
         [('extra', 'gpu')]
         """
-        return operations.membership_literals_of(self._tree)
+        return formula.membership_literals_of(self._tree)
 
     # ---- evaluation and witness
 
@@ -553,10 +549,8 @@ class MarkerSet:
         :raises IntractableMarkerSet: if a version literal or value overruns the
             integer-string limit, or the marker nests past the stack.
         """
-        prepared = operations.prepare_environment(env)
-        operations.reject_oversized_literals(self._tree, prepared)
-        validate_python_environment(prepared)
-        return operations.evaluate_tree(self._tree, prepared)
+        prepared = environment.prepare_environment(self._tree, env)
+        return environment.evaluate_tree(self._tree, prepared)
 
     def __contains__(self, env: Mapping[str, str | AbstractSet[str]]) -> bool:
         """Operator alias for :meth:`evaluate`, so ``env in marker_set`` reads."""

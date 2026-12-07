@@ -772,7 +772,7 @@ def test_partition_is_keyed_on_atom_order_not_just_the_set() -> None:
     positions. So one operation can reach one axis with one atom set in two orders,
     and keying on an unordered set would answer the second from the first's cells.
     """
-    atoms = engine.collect_atoms(
+    atoms = formula.collect_atoms(
         formula.parse('python_version < "3.11" and python_version >= "3.10"')
     )
     axis = atoms[0].axis()
@@ -791,7 +791,7 @@ def test_clause_decisions_reuse_work_across_atom_orders(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A reordered clause reuses its decision without evaluating cells again."""
-    atoms = engine.collect_atoms(
+    atoms = formula.collect_atoms(
         formula.parse('python_version < "3.11" and python_version >= "3.10"')
     )
     store = engine.Memo()

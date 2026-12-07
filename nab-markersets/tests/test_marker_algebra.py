@@ -20,6 +20,7 @@ from packaging.markers import InvalidMarker, Marker, UndefinedEnvironmentName
 from packaging.version import Version
 
 from nab_markersets import errors, markersets
+from nab_markersets._algebra import environment as marker_env
 from nab_markersets._algebra import formula, partitions
 from nab_markersets._algebra import operations as engine
 from nab_markersets._compat import get_int_max_str_digits
@@ -48,7 +49,7 @@ def test_prepare_environment_preserves_values_when_full_is_absent_or_empty(
     full: str | None,
 ) -> None:
     env = {"python_full_version": full, "sys_platform": "linux"}
-    assert engine.prepare_environment(env) is env
+    assert marker_env._repair_full_version(env) is env
 
 
 @pytest.mark.parametrize("full", ["3.13.2+", "3.15.0a8+", "3.15.0a8+dev"])
@@ -407,7 +408,7 @@ _CONSTRUCTION_PATHS = (
 
 
 def _atoms(text: str) -> list[formula.Atom]:
-    return engine.collect_atoms(formula.parse(text))
+    return formula.collect_atoms(formula.parse(text))
 
 
 @pytest.mark.parametrize("text", _CONSTRUCTION_PATHS)
@@ -455,7 +456,7 @@ def test_a_complement_interns_back_to_the_atom_it_negates() -> None:
 def test_an_atom_leaves_the_table_with_the_last_tree_holding_it() -> None:
     """Nothing prunes this table, so a strong one would only ever grow."""
     tree = formula.parse('extra == "nab-intern-probe"')
-    (atom,) = engine.collect_atoms(tree)
+    (atom,) = formula.collect_atoms(tree)
     probe = weakref.ref(atom)
 
     assert atom in formula._INTERNED.values()
@@ -747,13 +748,14 @@ def test_evaluate_python_version_only_env() -> None:
     assert not marker.evaluate({"python_version": "3.10"})
 
 
-def test_evaluate_python_version_prefers_full_version() -> None:
+def test_python_version_prefers_full_version() -> None:
     # With both keys present, A1 reads python_full_version, so a disagreeing
     # python_version key is not consulted.
     marker = ms('python_version == "3.9"')
-    assert not marker.evaluate(
-        {"python_full_version": "3.10.1", "python_version": "3.9"}
-    )
+    environment = {"python_full_version": "3.10.1", "python_version": "3.9"}
+
+    assert not marker.evaluate(environment)
+    assert marker.restrict(environment).is_empty()
 
 
 def test_evaluate_set_variable_as_string() -> None:
@@ -1509,7 +1511,7 @@ def test_guard_set_axis_work(
 
 
 def test_axis_work_materializes_points_before_refusing() -> None:
-    atoms = engine.collect_atoms(ms('sys_platform == "linux"')._tree)
+    atoms = formula.collect_atoms(ms('sys_platform == "linux"')._tree)
     yielded: list[str] = []
 
     def points() -> Iterable[str]:

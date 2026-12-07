@@ -1,16 +1,28 @@
-"""Membership values need no reads or string conversion for version-limit checks."""
+"""Version-limit checks read only version-valued marker variables."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections import UserDict
+from typing import TypeAlias
 
 import pytest
 
-from nab_markersets._algebra import formula
-from nab_markersets._algebra import operations as engine
+from nab_markersets._algebra import environment, formula
 
-if TYPE_CHECKING:
-    from collections.abc import Mapping
+EnvironmentValue: TypeAlias = str | frozenset[str]
+
+
+class ObservedEnvironment(UserDict[str, EnvironmentValue]):
+    """Record lookups through the same mapping interface as caller environments."""
+
+    def __init__(self, values: dict[str, EnvironmentValue]) -> None:
+        self.reads: set[str] = set()
+        super().__init__(values)
+
+    def __getitem__(self, key: str) -> EnvironmentValue:
+        """Record the requested key before reading it from the environment."""
+        self.reads.add(key)
+        return super().__getitem__(key)
 
 
 @pytest.mark.parametrize(
@@ -22,24 +34,12 @@ if TYPE_CHECKING:
         "platform_release",
     ],
 )
-def test_literal_guard_does_not_read_membership_values(
-    monkeypatch: pytest.MonkeyPatch, variable: str
-) -> None:
+def test_literal_guard_reads_only_version_values(variable: str) -> None:
     marker = formula.parse(
         f'{variable} >= "1" and sys_platform == "linux"'
         ' and "dev" in dependency_groups and "fast" in extras'
     )
-    read = engine._atom_env_value
-    calls: list[str] = []
-
-    def recorded_read(atom: formula.Atom, env: Mapping[str, object]) -> object:
-        """Count actual environment reads while preserving their values."""
-        calls.append(atom.origin)
-        return read(atom, env)
-
-    monkeypatch.setattr(engine, "_atom_env_value", recorded_read)
-    engine.reject_oversized_literals(
-        marker,
+    supplied = ObservedEnvironment(
         {
             variable: "3.12",
             "sys_platform": "linux",
@@ -47,4 +47,7 @@ def test_literal_guard_does_not_read_membership_values(
             "extras": frozenset({"fast"}),
         },
     )
-    assert calls == [variable, "sys_platform"]
+
+    assert environment.prepare_environment(marker, supplied) is supplied
+    assert variable in supplied.reads
+    assert supplied.reads.isdisjoint({"dependency_groups", "extras", "sys_platform"})

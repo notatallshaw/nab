@@ -43,7 +43,7 @@ def test_admitted_partitions_and_witness_order_match_eager_preparation(
     text: str,
 ) -> None:
     node = formula.parse(text)
-    atoms = engine.collect_atoms(node)
+    atoms = formula.collect_atoms(node)
     grouped = engine._atoms_by_axis(atoms)
     expected = [
         engine.partition_axis(axis, group, 100_000, engine.Memo())
@@ -146,7 +146,7 @@ def test_refused_product_preserves_a_preexisting_set_partition(
     node = formula.parse('"a" in extras and sys_platform == "linux"')
     store = engine.Memo()
     set_axis = (formula.AXIS_SET, "extras")
-    atoms = engine._atoms_by_axis(engine.collect_atoms(node))[set_axis]
+    atoms = engine._atoms_by_axis(formula.collect_atoms(node))[set_axis]
     cached = engine.partition_axis(set_axis, atoms, 7, store)
     assert len(subsets) == 2
 
@@ -160,7 +160,7 @@ def test_a_larger_budget_cache_does_not_skip_the_current_axis_guard(
     subsets: list[frozenset[str]],
 ) -> None:
     node = formula.parse('"a" in extras and "a" not in extras')
-    atoms = engine.collect_atoms(node)
+    atoms = formula.collect_atoms(node)
     store = engine.Memo()
     engine.partition_axis((formula.AXIS_SET, "extras"), atoms, 4, store)
     assert len(subsets) == 2
@@ -187,7 +187,7 @@ def test_refusal_then_smaller_query_builds_once_and_reuses(
     assert first == second
     assert first.partitions[0] is second.partitions[0]
     direct = engine.partition_axis(
-        (formula.AXIS_SET, "extras"), engine.collect_atoms(admitted), 7, store
+        (formula.AXIS_SET, "extras"), formula.collect_atoms(admitted), 7, store
     )
     assert direct == first.partitions[0]
     assert len(subsets) == 2
@@ -246,7 +246,7 @@ def test_mixed_warm_and_cold_sets_keep_exact_product_boundary(
     subsets: list[frozenset[str]], cached_index: int, max_cells: int
 ) -> None:
     node = formula.parse('"a" in extras and "b" in extras and "c" in dependency_groups')
-    grouped = engine._atoms_by_axis(engine.collect_atoms(node))
+    grouped = engine._atoms_by_axis(formula.collect_atoms(node))
     axes = list(grouped)
     store = engine.Memo()
     cached = engine.partition_axis(
