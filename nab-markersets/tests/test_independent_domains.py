@@ -176,32 +176,28 @@ def test_nonseparable_equivalence_uses_original_formulas(equal: bool) -> None:
 
 
 @pytest.mark.parametrize("budget", [-1, 0, 1])
-def test_owned_comparison_budget_restores_unset_meter(
-    monkeypatch: pytest.MonkeyPatch, budget: int
-) -> None:
-    monkeypatch.setattr(work.meter, "remaining", None, raising=False)
-    with pytest.raises(engine.IntractableMarkerSet, match="max_work"):
-        row_operations.equivalent_within_rows(
-            formula.TRUE, formula.TRUE, formula.FALSE, 100_000, max_work=budget
-        )
-    assert work.meter.remaining is None
+def test_owned_comparison_budget_restores_unset_meter(budget: int) -> None:
+    with work.budget(None):
+        with pytest.raises(engine.IntractableMarkerSet, match="max_work"):
+            row_operations.equivalent_within_rows(
+                formula.TRUE, formula.TRUE, formula.FALSE, 100_000, max_work=budget
+            )
+        assert work.meter.remaining is None
 
 
-def test_comparison_borrows_and_consumes_outer_budget(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(work.meter, "remaining", 10_000, raising=False)
-    source = formula.parse('"a" in extras')
-    assert row_operations.equivalent_within_rows(
-        source, source, formula.TRUE, 100_000, max_work=0
-    )
-    assert 0 < work.meter.remaining < 10_000
-    monkeypatch.setattr(work.meter, "remaining", -1)
-    with pytest.raises(engine.IntractableMarkerSet, match="max_work"):
-        row_operations.equivalent_within_rows(
-            source, source, formula.FALSE, 100_000, max_work=10_000
+def test_comparison_borrows_and_consumes_outer_budget() -> None:
+    with work.budget(10_000):
+        source = formula.parse('"a" in extras')
+        assert row_operations.equivalent_within_rows(
+            source, source, formula.TRUE, 100_000, max_work=0
         )
-    assert work.meter.remaining < -1
+        assert 0 < work.meter.remaining < 10_000
+    with work.budget(-1):
+        with pytest.raises(engine.IntractableMarkerSet, match="max_work"):
+            row_operations.equivalent_within_rows(
+                source, source, formula.FALSE, 100_000, max_work=10_000
+            )
+        assert work.meter.remaining < -1
 
 
 def test_partial_attempt_does_not_reset_fallback_work(
@@ -221,27 +217,25 @@ def test_partial_attempt_does_not_reset_fallback_work(
         return original(left, rows, right, max_cells, store)
 
     monkeypatch.setattr(row_operations, "_rows_equivalent", fallback)
-    monkeypatch.setattr(work.meter, "remaining", 10_000, raising=False)
-    source = formula.parse('"a" in extras')
-    assert row_operations.equivalent_within_rows(
-        source, source, formula.TRUE, 16, max_work=10_000
-    )
-    assert len(remaining) == 1
-    assert 0 < work.meter.remaining <= remaining[0] < 10_000
+    with work.budget(10_000):
+        source = formula.parse('"a" in extras')
+        assert row_operations.equivalent_within_rows(
+            source, source, formula.TRUE, 16, max_work=10_000
+        )
+        assert len(remaining) == 1
+        assert 0 < work.meter.remaining <= remaining[0] < 10_000
 
 
-def test_repeated_source_leaves_are_charged_before_comparison(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_repeated_source_leaves_are_charged_before_comparison() -> None:
     source = formula.parse('"a" in extras')
     # Deliberately retain repeated executable leaves instead of parser normalization.
     repeated = formula.AndNode((source,) * 100)
-    monkeypatch.setattr(work.meter, "remaining", None, raising=False)
-    with pytest.raises(engine.IntractableMarkerSet, match="max_work"):
-        row_operations.equivalent_within_rows(
-            repeated, repeated, formula.TRUE, 100_000, max_work=1_000
-        )
-    assert work.meter.remaining is None
+    with work.budget(None):
+        with pytest.raises(engine.IntractableMarkerSet, match="max_work"):
+            row_operations.equivalent_within_rows(
+                repeated, repeated, formula.TRUE, 100_000, max_work=1_000
+            )
+        assert work.meter.remaining is None
 
 
 def _forbid_column_builds(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -422,12 +416,12 @@ def test_original_node_work_prices_repeated_complements(
         original(units)
 
     monkeypatch.setattr(work, "charge_work", charge)
-    monkeypatch.setattr(work.meter, "remaining", None, raising=False)
-    assert row_operations.equivalent_within_rows(
-        nested, source, formula.TRUE, 100_000, max_work=100_000
-    )
-    # The per-cell comparison prices41 source nodes,1 right node and its loop work.
-    assert 2 * (42 + 1) + 1 in charges
+    with work.budget(None):
+        assert row_operations.equivalent_within_rows(
+            nested, source, formula.TRUE, 100_000, max_work=100_000
+        )
+        # The per-cell comparison prices41 source nodes,1 right node and its loop work.
+        assert 2 * (42 + 1) + 1 in charges
 
 
 def test_equivalence_skips_false_and_semantically_empty_rows() -> None:

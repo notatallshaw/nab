@@ -11,12 +11,6 @@ from nab_markersets._algebra import operations as engine
 from nab_markersets._algebra import rows as row_operations
 
 
-@pytest.fixture(autouse=True)
-def _meter(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give each row comparison an independent work meter."""
-    monkeypatch.setattr(work.meter, "remaining", None, raising=False)
-
-
 def test_restricted_constants_use_one_empty_decision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -59,7 +53,6 @@ def test_constant_rows_keep_their_truth_table(
 @pytest.mark.parametrize("warm", [False, True])
 @pytest.mark.parametrize("remaining", [None, 0, 9, -1])
 def test_identical_constants_preserve_work_and_refusal(
-    monkeypatch: pytest.MonkeyPatch,
     *,
     value: bool,
     warm: bool,
@@ -68,29 +61,26 @@ def test_identical_constants_preserve_work_and_refusal(
     store = engine.Memo()
     if warm:
         assert engine.is_empty(formula.FALSE, 1000, store)
-    monkeypatch.setattr(work.meter, "remaining", remaining)
-    node = formula.TRUE if value else formula.FALSE
-    row = row_operations.Row({}, formula.TRUE)
+    with work.budget(remaining):
+        node = formula.TRUE if value else formula.FALSE
+        row = row_operations.Row({}, formula.TRUE)
 
-    if remaining is not None and remaining < 0:
-        with pytest.raises(engine.IntractableMarkerSet):
-            row_operations._rows_equivalent(node, [row], [node], 1000, store)
-    else:
-        assert row_operations._rows_equivalent(node, [row], [node], 1000, store)
-    assert work.meter.remaining == remaining
+        if remaining is not None and remaining < 0:
+            with pytest.raises(engine.IntractableMarkerSet):
+                row_operations._rows_equivalent(node, [row], [node], 1000, store)
+        else:
+            assert row_operations._rows_equivalent(node, [row], [node], 1000, store)
+        assert work.meter.remaining == remaining
 
 
-def test_identical_constants_retain_the_zero_work_decision(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_identical_constants_retain_the_zero_work_decision() -> None:
     store = engine.Memo()
     row = row_operations.Row({}, formula.TRUE)
     assert row_operations._rows_equivalent(
         formula.TRUE, [row], [formula.TRUE], 1000, store
     )
 
-    monkeypatch.setattr(work.meter, "remaining", -1)
-    with pytest.raises(engine.IntractableMarkerSet):
+    with work.budget(-1), pytest.raises(engine.IntractableMarkerSet):
         engine.is_empty(formula.FALSE, 1000, store)
 
 

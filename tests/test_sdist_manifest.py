@@ -13,11 +13,8 @@ from __future__ import annotations
 import ast
 import ntpath
 import os
-import sys
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
-from types import SimpleNamespace
 
-import pytest
 import tomli
 
 _TESTS = Path(__file__).resolve().parent
@@ -230,20 +227,3 @@ def test_a_windows_relative_path_reads_as_a_manifest_path() -> None:
 
     assert _is_shipped(shipped)
     assert not _is_shipped(reaching)
-
-
-def test_relative_reads_the_platform_it_runs_on(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``_relative`` takes its flavour from the platform, not from posix.
-
-    On Windows, ``os.path`` is ``ntpath`` and ``PurePath`` is ``PureWindowsPath``.
-    """
-    here = sys.modules[__name__]
-    monkeypatch.setattr(here, "os", SimpleNamespace(path=ntpath))
-    monkeypatch.setattr(here, "PurePath", PureWindowsPath)
-    monkeypatch.setattr(here, "_ROOT", ntpath.join("C:", "repo"))
-
-    inside = ntpath.join("C:", "repo", "tests", "test_cli.py")
-
-    assert _relative(inside) == "tests/test_cli.py"

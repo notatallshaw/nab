@@ -191,24 +191,24 @@ def test_public_pool_reuse_preserves_witnesses_and_cell_work(
     monkeypatch.setattr(partitions, "VERSION_POOL_MAX_UNITS", 0)
     expected = [marker.witness(store=DecisionStore()) for marker in markers]
     requests.clear()
-    monkeypatch.setattr(work.meter, "remaining", 1_000_000, raising=False)
-    uncached = DecisionStore()
-    assert [marker.witness(store=uncached) for marker in markers] == expected
-    baseline = len(requests)
-    remaining = work.meter.remaining
-    requests.clear()
-    work.meter.remaining = 1_000_000
-    monkeypatch.setattr(partitions, "VERSION_POOL_MAX_UNITS", 4096)
-    cached = DecisionStore()
-    actual = [marker.witness(store=cached) for marker in markers]
-    assert actual == expected
-    assert 0 < len(requests) < baseline
-    assert cached.pools
-    assert cached.gaps is None
-    assert work.meter.remaining == remaining
-    for marker, witness in zip(markers, actual, strict=True):
-        assert witness is not None
-        assert marker.evaluate(witness)
+    with work.budget(1_000_000):
+        uncached = DecisionStore()
+        assert [marker.witness(store=uncached) for marker in markers] == expected
+        baseline = len(requests)
+        remaining = work.meter.remaining
+        requests.clear()
+    with work.budget(1_000_000):
+        monkeypatch.setattr(partitions, "VERSION_POOL_MAX_UNITS", 4096)
+        cached = DecisionStore()
+        actual = [marker.witness(store=cached) for marker in markers]
+        assert actual == expected
+        assert 0 < len(requests) < baseline
+        assert cached.pools
+        assert cached.gaps is None
+        assert work.meter.remaining == remaining
+        for marker, witness in zip(markers, actual, strict=True):
+            assert witness is not None
+            assert marker.evaluate(witness)
 
 
 @pytest.mark.parametrize("budget", [0, 64])
