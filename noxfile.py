@@ -98,6 +98,7 @@ TYPED_TREES = [
 TYPED_TEST_FILES = [
     "tests/_dispatch_fixture.py",
     "tests/cli_bijection.py",
+    "tests/console_shutdown_check.py",
     "tests/dispatch_order_check.py",
     "tests/entry_import_failure.py",
     "tests/lazy_import_checks.py",

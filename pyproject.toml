@@ -328,7 +328,7 @@ markers = [
 branch = true
 relative_files = true
 parallel = true
-patch = ["subprocess"]
+patch = ["subprocess", "_exit"]
 concurrency = ["thread", "multiprocessing"]
 sigterm = true
 # Per-workspace runs import only one workspace, so coverage would warn about
@@ -615,6 +615,7 @@ include = [
     "src",
     "tests/_dispatch_fixture.py",
     "tests/cli_bijection.py",
+    "tests/console_shutdown_check.py",
     "tests/dispatch_order_check.py",
     "tests/entry_import_failure.py",
     "tests/lazy_import_checks.py",
