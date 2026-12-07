@@ -24,7 +24,6 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from typing import TypeAlias
 
-    _TokenInput: TypeAlias = str | tuple[str, ...] | None
     _Scalar: TypeAlias = str | bool
     _Item: TypeAlias = dict[str, _Scalar]
     _TableValue: TypeAlias = _Scalar | list[_Scalar] | _Item | list[_Item]
@@ -33,6 +32,7 @@ __all__ = [
     "BY_PARENT",
     "CliTable",
     "build_cli_tables",
+    "cli_argument_tokens",
     "cli_table_label",
     "fold_cli_table",
     "render_cli_table",
@@ -46,7 +46,7 @@ BY_PARENT: dict[str, tuple[Opt, ...]] = {
 
 _BOOLEANS = frozenset({"true", "false"})
 
-_NO_FLAG_ALIASES: Mapping[str, str] = {}
+_NO_FLAG_ALIASES: dict[str, str] = {}
 
 
 class _CliKey:
@@ -85,7 +85,7 @@ class CliTable:
 
 
 def build_cli_tables(
-    locals_by_param: Mapping[str, _TokenInput],
+    locals_by_param: Mapping[str, object],
     flags: Mapping[str, str] = _NO_FLAG_ALIASES,
 ) -> dict[str, CliTable]:
     """Collect written sub-flags by parent table.
@@ -100,24 +100,39 @@ def build_cli_tables(
     return out
 
 
+def cli_argument_tokens(value: object, flag: str) -> tuple[str, ...]:
+    """Read a scalar or repeated flag from the parser's parameter map."""
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        return (value,)
+    if isinstance(value, tuple):
+        tokens = tuple(token for token in value if isinstance(token, str))
+        if len(tokens) == len(value):
+            return tokens
+
+    msg = f"{flag} requires text arguments"
+    raise CliTableError(msg)
+
+
 def _cli_keys(
     sub_rows: Sequence[Opt],
-    locals_by_param: Mapping[str, _TokenInput],
+    locals_by_param: Mapping[str, object],
     flags: Mapping[str, str],
 ) -> list[_CliKey]:
     """Read one table's written sub-flags into its keys, in declaration order."""
     keys: list[_CliKey] = []
     for row in sub_rows:
         param = str(row.cli_param)
-        raw = locals_by_param[param]
-        tokens = (raw,) if isinstance(raw, str) else raw
+        flag = flags.get(param, str(row.cli_flag))
+        tokens = cli_argument_tokens(locals_by_param[param], flag)
         if not tokens:
             continue
 
         keys.append(
             _CliKey(
                 key=row.name,
-                flag=flags.get(param, str(row.cli_flag)),
+                flag=flag,
                 tokens=tokens,
                 value=_table_value(row, tokens),
             )
