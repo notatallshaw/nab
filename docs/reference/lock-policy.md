@@ -37,11 +37,14 @@ new metadata. Use `prefer-existing` to check current index records.
 
 ### Restoring a missing lockfile
 
-For a project using `http-backend = "httpx2"`, `reuse` can restore a missing default `pylock.toml`
-from the disk cache. The earlier resolve must have run online with the same policy and read its
-index records from cache without fetching or building packages. Nab verifies the project inputs,
-targets, installed resolver code and freshness of the records before writing the lock with the
-current timestamp. `nab cache clear all` removes these saved results.
+Restoring a missing default `pylock.toml` with `reuse` requires both conditions.
+
+- The project uses `http-backend = "httpx2"`.
+- An earlier online resolve used the same policy and read its index records from cache without
+  fetching or building packages.
+
+Nab verifies the project inputs, targets, installed resolver code and record freshness before
+writing the lock with the current timestamp. `nab cache clear all` removes these saved results.
 
 ## Related options
 

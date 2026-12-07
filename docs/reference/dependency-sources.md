@@ -40,18 +40,20 @@ require-pin = true
 workspace members instead default to editable; see [Lock a workspace](../how-to/workspaces.md).
 `subdirectory` locates the package below `path` in a monorepo.
 
-Reading static metadata from a local pyproject.toml works at every `build-policy` level. If that
-metadata is missing or dynamic, nab can invoke the checkout's backend only with
-`build-policy = "build-local"` or `"build-remote"`. See [Build policy](build-policy.md) for the
-metadata requirements. Targets that permit a build of the same local checkout share its backend
-metadata for one resolve. Running the resolver again picks up changes to the checkout or its build
-environment by default.
+Nab reads static metadata from a local `pyproject.toml` at every build policy level. For missing or
+dynamic metadata, the checkout's backend requires `build-policy = "build-local"` or
+`"build-remote"`. See [Build policy](build-policy.md) for the metadata requirements.
 
-Set `cache-built-metadata = true` on a local source to reuse its dynamic metadata across online
-locks. Nab checks build permission and fingerprints the files below `path`, including ignored files
-and Git data stored there. Symlinks contribute their link text. If the backend reads files outside
-`path`, depends on file timestamps, or uses a different build environment, clear the result with
-`nab cache clear build-metadata`.
+Targets that permit a build of the same checkout share its backend metadata within one resolve. Set
+`cache-built-metadata = true` on the source to reuse that metadata across online locks.
+
+Nab checks build permission and fingerprints the files below `path`. The fingerprint includes
+ignored files, Git data stored there, and the text of each symlink. Use
+`nab cache clear build-metadata` when any of these inputs change.
+
+- Files the backend reads outside `path`.
+- File timestamps the backend uses.
+- The backend's build environment.
 
 Keep the cache outside `path`. For a monorepo, declare the checkout root as `path` and the package
 as `subdirectory`. Nab falls back to a build when it cannot fingerprint the tree or when the Git

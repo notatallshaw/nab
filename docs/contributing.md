@@ -171,10 +171,13 @@ unsuccessful.
 
 Use `.venv/bin/nox -s dists` to test built wheels and source distributions. This session imports the
 resolver in a standalone install and checks the CLI's missing HTTP backend messages in a default nab
-install. Keep subprocess test programs in Python files so the normal tools can check them. For
-import checks, start a fresh interpreter and observe what it loads. For CLI exit and stream
-behavior, run the entry point in a child process and check its status and output. Coverage collects
-results from commands that end through `os._exit`.
+install.
+
+Keep subprocess test programs in Python files so the normal tools can check them.
+
+- For import checks, observe what a fresh interpreter loads.
+- For CLI exit and stream behavior, run the entry point in a child process and check its status and
+  output. Coverage collects results from commands that end through `os._exit`.
 
 ### Run generated tests
 
@@ -183,12 +186,13 @@ results from commands that end through `os._exit`.
 | Hypothesis | `.venv/bin/python -m pytest -m property`                     | Generated inputs and sequences of operations against a model |
 | CrossHair  | `.venv/bin/python -m pytest -m crosshair nab-resolver/tests` | Symbolic inputs for bounded solver and range properties      |
 
-Install the `crosshair` group from `pylock.dev.toml` in a Python 3.12 development environment to use
-the same backend as the dedicated CI job. Hypothesis tests in CI use `HYPOTHESIS_PROFILE=ci` for
-repeatable inputs. Pass `--hypothesis-profile=deep` to pytest or set `HYPOTHESIS_PROFILE=deep` for a
-longer search. Add `--hypothesis-show-statistics` to see each test's example count. Both profiles
-print a `@reproduce_failure` decorator when a failing case can be replayed. Keep a reduced failing
-input as a regular case or a Hypothesis `@example` when it belongs in the regression suite.
+- Install the `crosshair` group from `pylock.dev.toml` in a Python 3.12 development environment to
+  use the same backend as the dedicated CI job.
+- CI sets `HYPOTHESIS_PROFILE=ci` for repeatable inputs. For a longer local search, pass
+  `--hypothesis-profile=deep` to pytest or set `HYPOTHESIS_PROFILE=deep`.
+- Add `--hypothesis-show-statistics` to see each test's example count. Both profiles print a
+  `@reproduce_failure` decorator when a failing case can be replayed. Keep a reduced failing input
+  as a regular case or a Hypothesis `@example` when it belongs in the regression suite.
 
 Use a plain calculation or a small model to check a property independently of the implementation.
 Use a state machine when the result depends on a sequence, such as replacing or removing a cache
