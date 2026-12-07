@@ -14,6 +14,7 @@ from packaging.markers import Marker, default_environment
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
+from nab.config.errors import SourceConfigError
 from nab.config.ladder import (
     OPTIONS,
     EffectiveValue,
@@ -37,11 +38,8 @@ from nab.config.model import (
     read_pyproject_config,
 )
 from nab.config.subflags import CliTable, build_cli_tables
-from nab.config.values import (
-    MatrixConfig,
-    SourceConfigError,
-    parse_decision_order,
-)
+from nab.config.values.scalars import parse_decision_order
+from nab.config.values.targets import MatrixConfig
 from nab_project.conflicts import (
     ConflictKind,
     ConflictMember,

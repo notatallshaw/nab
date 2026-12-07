@@ -13,7 +13,9 @@ __lazy_modules__ = (
     "nab.config.assignments",
     "nab.config.hooks",
     "nab.config.ladder",
-    "nab.config.values",
+    "nab.config.values.overrides",
+    "nab.config.values.scalars",
+    "nab.config.values.targets",
     "nab_project",
     "nab_project.build_policy",
     "nab_project.conflicts",
@@ -94,12 +96,12 @@ from .ladder import (
     reject_user_keys_in_pyproject,
     resolve_config,
 )
-from .values import (
+from .values.overrides import check_package_override_overlap
+from .values.scalars import parse_requires_python
+from .values.targets import (
     MatrixConfig,
-    check_package_override_overlap,
-    environment_platform_spec,
     matrix_from_config,
-    parse_requires_python,
+    parse_platform,
 )
 
 if TYPE_CHECKING:
@@ -113,7 +115,7 @@ if TYPE_CHECKING:
     from nab_provider.target import Matrix
 
     from .ladder import Layer
-    from .values import EnvironmentAxes
+    from .values.targets import EnvironmentAxes
 
 
 __all__ = [
@@ -1244,7 +1246,9 @@ def _declared_environment(entry: EffectiveValue) -> EnvironmentConfig | None:
     platform = declared.get("platform")
     environment = EnvironmentConfig(
         python=declared.get("python"),
-        platform=None if platform is None else environment_platform_spec(platform),
+        platform=None
+        if platform is None
+        else parse_platform(platform, "environment.platform"),
         implementation=declared.get("implementation"),
     )
 

@@ -18,8 +18,8 @@ from nab._cli.definition.model import COMMANDS, UNSET, Kind, Opt, Scope, VType
 from nab._cli.definition.options import ALL
 from nab._cli.parse import UsageError, parse
 from nab.cli import run
-from nab.config import values
 from nab.config.ladder import build_cli_layer
+from nab.config.values import targets
 from nab.flagtypes import ImplementationFlag, MatrixOrderFlag
 
 _TESTS = Path(__file__).resolve().parent
@@ -223,12 +223,12 @@ class TestLockfileFlagStability:
 
 def test_the_python_order_alias_holds_the_tokens_its_parser_offers() -> None:
     """No enum backs this row, so the parser's own tuple ties the alias to it."""
-    assert get_args(MatrixOrderFlag) == values.PYTHON_ORDERS
+    assert get_args(MatrixOrderFlag) == targets.PYTHON_ORDERS
 
 
 def test_the_implementation_alias_holds_the_tokens_its_parser_offers() -> None:
     """The same tuple both the environment parse and the flag read."""
-    assert get_args(ImplementationFlag) == values.IMPLEMENTATIONS
+    assert get_args(ImplementationFlag) == targets.IMPLEMENTATIONS
 
 
 # Rows reached by both a configuration source and a flag.

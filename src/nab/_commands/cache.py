@@ -13,7 +13,7 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab._run",
-    "nab.config.values",
+    "nab.config.errors",
     "nab.output",
     "nab_index.cache",
     "pathlib",
@@ -28,7 +28,7 @@ from typing import get_args
 from nab_index.cache import OnDiskCache, is_recognized_bucket
 
 from .._run import default_cache_dir, effective_config, exit_config_error
-from ..config.values import SourceConfigError
+from ..config.errors import SourceConfigError
 from ..flagtypes import CacheAction, CacheKind
 from ..output import printer
 

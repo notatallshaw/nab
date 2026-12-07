@@ -162,9 +162,9 @@ from .._run import (
     select_input,
 )
 from .._version import __version__
+from ..config.errors import SourceConfigError
 from ..config.hooks import resolve_anchor
 from ..config.model import NabProjectConfig, ResolveMode, plan_targets
-from ..config.values import SourceConfigError
 from ..flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runtime
     BuildPolicyFlag,
     DecisionOrderFlag,

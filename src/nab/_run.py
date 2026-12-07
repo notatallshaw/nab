@@ -50,6 +50,7 @@ from . import env
 from ._cli.definition.model import Kind
 from ._cli.parse import option_tokens
 from .config.assignments import CliSetting
+from .config.errors import CliTableError, SourceConfigError
 from .config.hooks import inspector_anchor
 from .config.ladder import (
     OPTIONS,
@@ -68,7 +69,6 @@ from .config.ladder import (
     resolve_config,
 )
 from .config.subflags import CliTable
-from .config.values import CliTableError, SourceConfigError
 from .output import printer
 
 if TYPE_CHECKING:

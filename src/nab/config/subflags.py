@@ -8,24 +8,29 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab._cli.definition.model",
-    "nab.config.values",
+    "nab.config.errors",
     "nab_resolver.diagnostics",
 )
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from .._cli.definition.model import Opt, Tokens
+from .errors import CliTableError
 from .registry import SUB_ROWS
-from .values import CliTableError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+    from typing import TypeAlias
+
+    _TokenInput: TypeAlias = str | tuple[str, ...] | None
+    _Scalar: TypeAlias = str | bool
+    _Item: TypeAlias = dict[str, _Scalar]
+    _TableValue: TypeAlias = _Scalar | list[_Scalar] | _Item | list[_Item]
 
 __all__ = [
     "BY_PARENT",
-    "CliKey",
     "CliTable",
     "build_cli_tables",
     "cli_table_label",
@@ -44,13 +49,13 @@ _BOOLEANS = frozenset({"true", "false"})
 _NO_FLAG_ALIASES: Mapping[str, str] = {}
 
 
-class CliKey:
+class _CliKey:
     """One configuration table key set on the command line."""
 
     __slots__ = ("flag", "key", "tokens", "value")
 
     def __init__(
-        self, key: str, flag: str, tokens: tuple[str, ...], value: Any
+        self, key: str, flag: str, tokens: tuple[str, ...], value: _TableValue
     ) -> None:
         """Record a CLI table key."""
         self.key = key
@@ -69,18 +74,19 @@ class CliTable:
 
     __slots__ = ("keys",)
 
-    def __init__(self, keys: tuple[CliKey, ...]) -> None:
+    def __init__(self, keys: tuple[_CliKey, ...]) -> None:
         """Record the keys set on the command line."""
         self.keys = keys
 
     @property
-    def overlay(self) -> dict[str, Any]:
+    def overlay(self) -> dict[str, object]:
         """Return the keys as a configuration table."""
         return {key.key: key.value for key in self.keys}
 
 
 def build_cli_tables(
-    locals_by_param: Mapping[str, Any], flags: Mapping[str, str] = _NO_FLAG_ALIASES
+    locals_by_param: Mapping[str, _TokenInput],
+    flags: Mapping[str, str] = _NO_FLAG_ALIASES,
 ) -> dict[str, CliTable]:
     """Collect written sub-flags by parent table.
 
@@ -96,31 +102,32 @@ def build_cli_tables(
 
 def _cli_keys(
     sub_rows: Sequence[Opt],
-    locals_by_param: Mapping[str, Any],
+    locals_by_param: Mapping[str, _TokenInput],
     flags: Mapping[str, str],
-) -> list[CliKey]:
+) -> list[_CliKey]:
     """Read one table's written sub-flags into its keys, in declaration order."""
-    keys: list[CliKey] = []
+    keys: list[_CliKey] = []
     for row in sub_rows:
         param = str(row.cli_param)
         raw = locals_by_param[param]
-        if not _written(row, raw):
+        tokens = (raw,) if isinstance(raw, str) else raw
+        if not tokens:
             continue
-        tokens = (raw,) if row.tokens is Tokens.SCALAR else tuple(raw)
+
         keys.append(
-            CliKey(
+            _CliKey(
                 key=row.name,
                 flag=flags.get(param, str(row.cli_flag)),
                 tokens=tokens,
-                value=_table_value(row, raw),
+                value=_table_value(row, tokens),
             )
         )
     return keys
 
 
 def fold_cli_table(
-    parent: Opt, table: CliTable, file_raw: Mapping[str, Any] | None
-) -> dict[str, Any]:
+    parent: Opt, table: CliTable, file_raw: Mapping[str, object] | None
+) -> dict[str, object]:
     """Overlay CLI keys on the file table.
 
     Without a file table, all required keys must appear on the command line.
@@ -140,17 +147,6 @@ def cli_table_label(parent: Opt) -> str:
 def render_cli_table(table: CliTable) -> str:
     """Render only the keys the command line set, as ``key=tokens``."""
     return ", ".join(f"{key.key}={key.written}" for key in table.keys)
-
-
-def _written(row: Opt, raw: Any) -> bool:
-    """Return whether the command line wrote this sub-flag.
-
-    A token run with no token stores the empty tuple, which is what an
-    absent flag stores too, so it counts as unwritten.
-    """
-    if row.tokens is Tokens.SCALAR:
-        return raw is not None
-    return bool(raw)
 
 
 def _check_needed(parent: Opt, table: CliTable) -> None:
@@ -189,20 +185,20 @@ def _flags_are(flags: Sequence[str]) -> str:
     return f"{_flag_names(flags)} {'is' if len(flags) == 1 else 'are'}"
 
 
-def _table_value(row: Opt, raw: Any) -> Any:
+def _table_value(row: Opt, tokens: tuple[str, ...]) -> _TableValue:
     """Read one sub-flag's tokens into the value its key takes."""
     if row.tokens is Tokens.ITEM:
-        return _one_item(row, raw)
+        return _one_item(row, tokens)
     if row.tokens is Tokens.ITEMS:
-        return _items(row, raw)
+        return _items(row, tokens)
     if row.tokens is Tokens.PAIRS:
-        return _pairs(row, raw)
+        return _pairs(row, tokens)
     if row.tokens is Tokens.LIST:
-        return [_scalar(token) for token in raw]
-    return _scalar(raw)
+        return [_scalar(token) for token in tokens]
+    return _scalar(tokens[0])
 
 
-def _one_item(row: Opt, tokens: Sequence[str]) -> dict[str, Any]:
+def _one_item(row: Opt, tokens: Sequence[str]) -> _Item:
     """Read a token run as the one table its key holds."""
     items = _items(row, tokens)
     if len(items) > 1:
@@ -212,12 +208,12 @@ def _one_item(row: Opt, tokens: Sequence[str]) -> dict[str, Any]:
     return items[0]
 
 
-def _items(row: Opt, tokens: Sequence[str]) -> list[dict[str, Any]]:
+def _items(row: Opt, tokens: Sequence[str]) -> list[_Item]:
     """Group a token run into tables, one opened per identifying key.
 
     A key written twice on one item is refused as TOML would refuse it.
     """
-    items: list[dict[str, Any]] = []
+    items: list[_Item] = []
     for token in tokens:
         key, sep, value = token.partition("=")
         if not sep:
@@ -241,9 +237,9 @@ def _items(row: Opt, tokens: Sequence[str]) -> list[dict[str, Any]]:
     return items
 
 
-def _pairs(row: Opt, tokens: Sequence[str]) -> dict[str, Any]:
+def _pairs(row: Opt, tokens: Sequence[str]) -> _Item:
     """Read a token run as one table, refusing a key written twice as TOML would."""
-    table: dict[str, Any] = {}
+    table: _Item = {}
     for token in tokens:
         key, sep, value = token.partition("=")
         if not sep:
@@ -256,7 +252,7 @@ def _pairs(row: Opt, tokens: Sequence[str]) -> dict[str, Any]:
     return table
 
 
-def _scalar(text: str) -> object:
+def _scalar(text: str) -> _Scalar:
     """Read TOML booleans and leave other tokens as text."""
     if text in _BOOLEANS:
         return text == "true"

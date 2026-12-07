@@ -14,9 +14,10 @@ __lazy_modules__ = (
     "nab",
     "nab._cli.definition.model",
     "nab.config.assignments",
+    "nab.config.errors",
     "nab.config.hooks",
     "nab.config.subflags",
-    "nab.config.values",
+    "nab.config.values.targets",
     "nab_project",
     "nab_project.paths",
     "nab_provider.policy",
@@ -43,6 +44,7 @@ from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 from .. import env
 from .._cli.definition.model import Opt, Scope
 from .assignments import CliSetting, parse_settings
+from .errors import CliTableError, SourceConfigError
 from .hooks import declaring_dir, key_prefix
 from .registry import OPTIONS
 from .subflags import (
@@ -53,7 +55,7 @@ from .subflags import (
     fold_cli_table,
     render_cli_table,
 )
-from .values import CliTableError, MatrixConfig, SourceConfigError, matrix_from_config
+from .values.targets import MatrixConfig, matrix_from_config
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence

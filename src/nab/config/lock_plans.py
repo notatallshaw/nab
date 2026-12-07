@@ -8,7 +8,8 @@ from nab_project.toml_io import require_table
 from nab_provider.requirements_file import require_string_list
 
 from .ladder import Layer, SourceKind, plan_settings_layer
-from .values import parse_input_tables, parse_lock_format
+from .values.project import parse_input_tables
+from .values.scalars import parse_lock_format
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

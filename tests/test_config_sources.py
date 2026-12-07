@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 import pytest
 
+from nab.config.errors import CliTableError, SourceConfigError
 from nab.config.hooks import inspector_anchor
 from nab.config.ladder import (
     BY_KEY,
@@ -52,13 +53,7 @@ from nab.config.subflags import (
     cli_table_label,
     fold_cli_table,
 )
-from nab.config.values import (
-    _INDEX_KEYS,
-    CliTableError,
-    MatrixConfig,
-    SourceConfigError,
-    parse_matrix,
-)
+from nab.config.values.targets import MatrixConfig, parse_matrix
 from nab_project.conflicts import (
     ConflictKind,
     ConflictMember,
@@ -2388,12 +2383,6 @@ class TestArrayOfTablesSources:
             "pypi=https://pypi.org/simple/,"
             " internal=https://internal/simple/ serialization=json"
         )
-
-    def test_indexes_type_label_lists_every_accepted_key(self) -> None:
-        spec = next(s for s in OPTIONS if s.key == "indexes")
-        assert spec.type_label == "array-of-tables(name,url,serialization)"
-        listed = spec.type_label.partition("(")[2].rstrip(")").split(",")
-        assert set(listed) == _INDEX_KEYS
 
     def test_indexes_bad_serialization_keeps_message(self, tmp_path: Path) -> None:
         _project(tmp_path)

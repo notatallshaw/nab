@@ -17,7 +17,7 @@ import pytest
 from packaging.requirements import Requirement
 
 from nab._cli.definition.model import Kind, Opt, Scope, VType
-from nab.config import hooks, ladder, model, values
+from nab.config import hooks, ladder, model
 from nab.config.ladder import (
     EffectiveValue,
     Layer,
@@ -27,8 +27,10 @@ from nab.config.ladder import (
     SourceRoots,
 )
 from nab.config.model import EnvironmentConfig, NabProjectConfig
-from nab.config.subflags import CliKey, CliTable
-from nab.config.values import MatrixConfig
+from nab.config.registry import SUB_ROWS
+from nab.config.subflags import build_cli_tables
+from nab.config.values import targets
+from nab.config.values.targets import MatrixConfig
 from nab_project import conflicts, inputs
 from nab_project.conflicts import (
     ConflictFork,
@@ -113,16 +115,12 @@ OTHER_ORIGIN = Origin(SourceKind.USER_TOML, "/u/nab.toml")
 SPEC = _option("mode")
 
 # One key a ``--project-matrix-*`` line set, as the fold records it.
-CLI_TABLE = CliTable(
-    (
-        CliKey(
-            key="platforms",
-            flag="--project-matrix-platforms",
-            tokens=("linux_x86_64",),
-            value=[{"id": "linux_x86_64"}],
-        ),
-    )
-)
+CLI_TABLE = build_cli_tables(
+    {
+        **{str(row.cli_param): None for row in SUB_ROWS},
+        "project_matrix_platforms": ("linux_x86_64",),
+    }
+)["matrix"]
 
 LOCKED_AT = datetime(2026, 1, 1, tzinfo=timezone.utc)
 LATER = datetime(2026, 2, 1, tzinfo=timezone.utc)
@@ -704,7 +702,7 @@ def test_the_cases_cover_every_value_type() -> None:
             hooks,
             ladder,
             model,
-            values,
+            targets,
             conflicts,
             inputs,
             lock_model,

@@ -2,8 +2,9 @@
 
 import pytest
 
+from nab.config.errors import SourceConfigError
 from nab.config.lock_plans import LockPlan
-from nab.config.values import SourceConfigError, parse_input_tables
+from nab.config.values.project import parse_input_tables
 
 
 @pytest.mark.parametrize(

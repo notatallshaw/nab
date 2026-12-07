@@ -9,8 +9,8 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab._run",
+    "nab.config.errors",
     "nab.config.ladder",
-    "nab.config.values",
     "nab.flagtypes",
     "nab.output",
     "sys",
@@ -27,13 +27,13 @@ from .._run import (
     require_pyproject_file,
     select_input,
 )
+from ..config.errors import SourceConfigError
 from ..config.ladder import (
     project_cli_override_notice,
     render_explain,
     render_get,
     render_list,
 )
-from ..config.values import SourceConfigError
 from ..flagtypes import (
     BuildPolicyFlag,
     ConfigAction,

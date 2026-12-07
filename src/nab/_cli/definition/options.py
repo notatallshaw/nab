@@ -28,8 +28,9 @@ from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig
 
 from ... import env
-from ...config import hooks, values
-from ...config.values import MatrixConfig
+from ...config import hooks
+from ...config.values import overrides, project, scalars, sources, targets
+from ...config.values.targets import MatrixConfig
 from ...flagtypes import (
     BuildPolicyFlag,
     CacheAction,
@@ -131,7 +132,7 @@ class ProjectKeys(
         mirrors=ResolutionStrategy,
         key=Layer[ResolutionStrategy](
             rdefault=ResolutionStrategy.HIGHEST,
-            parse=values.parse_resolution,
+            parse=scalars.parse_resolution,
             render=hooks.render_enum_value,
         ),
         help="which version of each package to prefer",
@@ -141,7 +142,7 @@ class ProjectKeys(
         mirrors=DecisionOrder,
         key=Layer[DecisionOrder](
             rdefault=DecisionOrder.STABLE,
-            parse=values.parse_decision_order,
+            parse=scalars.parse_decision_order,
             render=hooks.render_enum_value,
         ),
         help="whether an arrived listing may steer the decision order",
@@ -151,7 +152,7 @@ class ProjectKeys(
         mirrors=ResolveMode,
         key=Layer[ResolveMode](
             rdefault=ResolveMode.SPECIFIC,
-            parse=values.parse_mode,
+            parse=scalars.parse_mode,
             render=hooks.render_enum_value,
         ),
         help="resolve for this environment or across a matrix",
@@ -161,7 +162,7 @@ class ProjectKeys(
     constraints = Many[Requirement](
         key=Layer[tuple[str, ...]](
             rdefault=(),
-            parse=values.parse_constraints,
+            parse=project.parse_constraints,
             render=hooks.render_string_tuple,
             sample="attrs<24",
         ),
@@ -171,7 +172,7 @@ class ProjectKeys(
     default_groups = Many[Group](
         key=Layer[tuple[str, ...]](
             rdefault=(),
-            parse=values.parse_default_groups,
+            parse=project.parse_default_groups,
             render=hooks.render_string_tuple,
             sample="dev",
         ),
@@ -182,7 +183,7 @@ class ProjectKeys(
     base_group = Value[Group | None](
         key=Layer[str | None](
             rdefault=None,
-            parse=values.parse_base_group,
+            parse=project.parse_base_group,
             render=hooks.render_optional_text,
             sample="runtime",
         ),
@@ -193,7 +194,7 @@ class ProjectKeys(
     build_group = Value[Group | None](
         key=Layer[str | None](
             rdefault=None,
-            parse=values.parse_build_group,
+            parse=project.parse_build_group,
             render=hooks.render_optional_text,
             sample="build",
         ),
@@ -204,7 +205,7 @@ class ProjectKeys(
     requires_python = Value[Specifier | None](
         key=Layer[str | None](
             rdefault=None,
-            parse=values.parse_requires_python,
+            parse=scalars.parse_requires_python,
             render=hooks.render_optional_text,
             sample=">=3.11",
         ),
@@ -226,7 +227,7 @@ class ProjectKeys(
         mirrors=DistPolicy,
         key=Layer[tuple[DistPolicy, bool]](
             rdefault=(DistPolicy.WHEEL_OR_SDIST, False),
-            parse=values.parse_dist_policy,
+            parse=overrides.parse_dist_policy,
             render=hooks.render_dist_policy,
         ),
         help="which distribution kinds the resolve may pin",
@@ -237,7 +238,7 @@ class ProjectKeys(
         mirrors=MetadataPolicy,
         key=Layer[MetadataPolicy](
             rdefault=MetadataPolicy.MATCH_ARTIFACT,
-            parse=values.parse_metadata_policy,
+            parse=overrides.parse_metadata_policy,
             render=hooks.render_enum_value,
         ),
         help="which artifact supplies dependency metadata",
@@ -246,7 +247,7 @@ class ProjectKeys(
 
     assume_universal_deps = Tri(
         key=Layer[bool](
-            rdefault=False, parse=values.parse_bool, render=hooks.render_bool
+            rdefault=False, parse=scalars.parse_bool, render=hooks.render_bool
         ),
         help="assume dependency metadata applies across targets",
         docs="reference/build-policy.md",
@@ -254,7 +255,7 @@ class ProjectKeys(
 
     assume_consistent_metadata = Tri(
         key=Layer[bool](
-            rdefault=False, parse=values.parse_bool, render=hooks.render_bool
+            rdefault=False, parse=scalars.parse_bool, render=hooks.render_bool
         ),
         help="assume all wheels of a release have identical metadata",
         docs="reference/distribution-policy.md",
@@ -262,7 +263,7 @@ class ProjectKeys(
 
     cache_built_metadata = Tri(
         key=Layer[bool](
-            rdefault=False, parse=values.parse_bool, render=hooks.render_bool
+            rdefault=False, parse=scalars.parse_bool, render=hooks.render_bool
         ),
         help="reuse cached metadata from permitted index source builds",
         docs="reference/package-policy.md",
@@ -270,7 +271,7 @@ class ProjectKeys(
 
     allow_zip_sdists = Tri(
         key=Layer[bool](
-            rdefault=False, parse=values.parse_bool, render=hooks.render_bool
+            rdefault=False, parse=scalars.parse_bool, render=hooks.render_bool
         ),
         help="allow legacy .zip source distributions",
         docs="reference/distribution-policy.md",
@@ -280,7 +281,7 @@ class ProjectKeys(
         mirrors=BuildPolicy,
         key=Layer[BuildPolicy](
             rdefault=BuildPolicy.BUILD_LOCAL,
-            parse=values.parse_build_policy,
+            parse=scalars.parse_build_policy,
             render=hooks.render_enum_value,
         ),
         help="whether nab may build an sdist, and which ones",
@@ -290,7 +291,7 @@ class ProjectKeys(
     build_requires_depth = Value[int | None](
         key=Layer[int](
             rdefault=0,
-            parse=values.parse_build_requires_depth,
+            parse=scalars.parse_build_requires_depth,
             render=hooks.render_text,
             sample="1",
         ),
@@ -301,7 +302,7 @@ class ProjectKeys(
     environment = Key(
         Layer[Mapping[str, object]](
             rdefault=_EMPTY_MAPPING,
-            parse=values.parse_environment,
+            parse=targets.parse_environment,
             render=hooks.render_environment,
             label="table(python,platform[,knobs],implementation)",
         ),
@@ -312,7 +313,7 @@ class ProjectKeys(
     vcs = Key(
         Layer[VcsConfig](
             rdefault=VcsConfig(),
-            parse=values.parse_vcs,
+            parse=sources.parse_vcs,
             render=hooks.render_vcs,
             label="table(vcs-policy)",
         ),
@@ -323,7 +324,7 @@ class ProjectKeys(
     workspace = Key(
         Layer[WorkspaceConfig | None](
             rdefault=None,
-            parse=values.parse_workspace,
+            parse=project.parse_workspace,
             render=hooks.render_workspace,
             label="table(members)",
         ),
@@ -334,7 +335,7 @@ class ProjectKeys(
     uv_packages = Key(
         Layer[Mapping[str, bool]](
             rdefault=_EMPTY_MAPPING,
-            parse=values.parse_uv_packages,
+            parse=project.parse_uv_packages,
             render=hooks.render_uv_packages,
             label="table(package=bool)",
         ),
@@ -343,19 +344,19 @@ class ProjectKeys(
     )
 
     import_uv_packages = Key(
-        Layer[bool](rdefault=False, parse=values.parse_bool, render=hooks.render_bool),
+        Layer[bool](rdefault=False, parse=scalars.parse_bool, render=hooks.render_bool),
         help="read uv's package choices when writing a uv lock",
         docs="reference/formats.md",
     )
 
     import_pdm_settings = Key(
-        Layer[bool](rdefault=False, parse=values.parse_bool, render=hooks.render_bool),
+        Layer[bool](rdefault=False, parse=scalars.parse_bool, render=hooks.render_bool),
         help="read PDM settings when writing and checking a PDM lock",
         docs="reference/formats.md",
     )
 
     import_poetry_settings = Key(
-        Layer[bool](rdefault=False, parse=values.parse_bool, render=hooks.render_bool),
+        Layer[bool](rdefault=False, parse=scalars.parse_bool, render=hooks.render_bool),
         help="read Poetry settings when writing and checking a Poetry lock",
         docs="reference/formats.md",
     )
@@ -363,7 +364,7 @@ class ProjectKeys(
     plans = Key(
         Layer[Mapping[str, Mapping[str, object]]](
             rdefault=_EMPTY_MAPPING,
-            parse=values.parse_input_tables,
+            parse=project.parse_input_tables,
             render=hooks.render_input_tables,
             label="table(lock-plan)",
         ),
@@ -374,7 +375,7 @@ class ProjectKeys(
     input_sources = Key(
         Layer[Mapping[str, Mapping[str, object]]](
             rdefault=_EMPTY_MAPPING,
-            parse=values.parse_input_tables,
+            parse=project.parse_input_tables,
             render=hooks.render_input_tables,
             label="table(input-source)",
         ),
@@ -407,7 +408,7 @@ class ProjectKeys(
     vcs_sources = Key(
         Layer[tuple[VcsSource, ...]](
             rdefault=(),
-            parse=values.parse_vcs_sources,
+            parse=sources.parse_vcs_sources,
             render=hooks.render_vcs_sources,
             label="array-of-tables(name,url)",
         ),
@@ -418,7 +419,7 @@ class ProjectKeys(
     archive_sources = Key(
         Layer[tuple[ArchiveSource, ...]](
             rdefault=(),
-            parse=values.parse_archive_sources,
+            parse=sources.parse_archive_sources,
             render=hooks.render_archive_sources,
             label="array-of-tables(name,url)",
         ),
@@ -462,7 +463,7 @@ class ProjectKeys(
     conflicts = Key(
         Layer[tuple[ConflictSet, ...]](
             rdefault=(),
-            parse=values.parse_conflicts,
+            parse=project.parse_conflicts,
             render=hooks.render_conflicts,
             label="array-of-tables(members,policy)",
         ),
@@ -557,7 +558,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
 
     offline = Tri(
         key=Layer[bool](
-            rdefault=False, parse=values.parse_bool, render=hooks.render_bool
+            rdefault=False, parse=scalars.parse_bool, render=hooks.render_bool
         ),
         env=True,
         help="never hit the network; resolve from the cache alone",
@@ -566,7 +567,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
     cache_dir = Value[Path | None](
         key=Layer[Path | None](
             rdefault=None,
-            parse=values.parse_path,
+            parse=scalars.parse_path,
             render=hooks.render_cache_dir,
             sample="nab-cache",
         ),
@@ -579,7 +580,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
     http_backend = Value[HttpBackend | None](
         key=Layer[str](
             rdefault="urllib3",
-            parse=values.parse_http_backend,
+            parse=scalars.parse_http_backend,
             render=hooks.render_text,
             # The one written label: the flag offers the alias's order and
             # ``nab config explain`` prints them alphabetically.
@@ -592,7 +593,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
     max_concurrency = Value[int | None](
         key=Layer[int](
             rdefault=8,
-            parse=values.parse_max_concurrency,
+            parse=scalars.parse_max_concurrency,
             render=hooks.render_text,
             sample="4",
         ),
@@ -605,7 +606,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
         mirrors=LockPolicy,
         key=Layer[LockPolicy](
             rdefault=LockPolicy.RESOLVE,
-            parse=values.parse_lock_policy,
+            parse=scalars.parse_lock_policy,
             render=hooks.render_enum_value,
         ),
         env=True,
@@ -615,7 +616,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
 
     format = Value[LockFormat | None](
         key=Layer[str](
-            rdefault="pylock", parse=values.parse_lock_format, render=hooks.render_text
+            rdefault="pylock", parse=scalars.parse_lock_format, render=hooks.render_text
         ),
         env=True,
         help=(
@@ -628,7 +629,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
 
     cache = Toggle(
         key=Layer[bool](
-            rdefault=True, parse=values.parse_bool, render=hooks.render_bool
+            rdefault=True, parse=scalars.parse_bool, render=hooks.render_bool
         ),
         env=True,
         help="read and write the on-disk cache",
@@ -638,7 +639,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
     plan = Value[str | None](
         key=Layer[str | None](
             rdefault=None,
-            parse=values.parse_plan_name,
+            parse=project.parse_plan_name,
             render=hooks.render_optional_text,
             sample="dev",
         ),
@@ -651,7 +652,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
     groups = Star[str](
         key=Layer[tuple[str, ...]](
             rdefault=(),
-            parse=values.parse_run_selection,
+            parse=scalars.parse_run_selection,
             render=hooks.render_string_tuple,
             sample="dev",
         ),
@@ -662,7 +663,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
 
     all_groups = Toggle(
         key=Layer[bool](
-            rdefault=False, parse=values.parse_bool, render=hooks.render_bool
+            rdefault=False, parse=scalars.parse_bool, render=hooks.render_bool
         ),
         env=True,
         help="select every dependency group",
@@ -672,7 +673,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
     extras = Star[str](
         key=Layer[tuple[str, ...]](
             rdefault=(),
-            parse=values.parse_run_selection,
+            parse=scalars.parse_run_selection,
             render=hooks.render_string_tuple,
             sample="dev",
         ),
@@ -683,7 +684,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
 
     all_extras = Toggle(
         key=Layer[bool](
-            rdefault=False, parse=values.parse_bool, render=hooks.render_bool
+            rdefault=False, parse=scalars.parse_bool, render=hooks.render_bool
         ),
         env=True,
         help="select every extra",
@@ -692,7 +693,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
 
     workspace_discovery = Toggle(
         key=Layer[bool](
-            rdefault=True, parse=values.parse_bool, render=hooks.render_bool
+            rdefault=True, parse=scalars.parse_bool, render=hooks.render_bool
         ),
         env=True,
         help="resolve against the workspace members found in the tree",
@@ -701,7 +702,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
 
     build_requirements = Toggle(
         key=Layer[bool](
-            rdefault=False, parse=values.parse_bool, render=hooks.render_bool
+            rdefault=False, parse=scalars.parse_bool, render=hooks.render_bool
         ),
         env=True,
         help=(
@@ -714,7 +715,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
 
     no_emit_workspace = Toggle(
         key=Layer[bool](
-            rdefault=False, parse=values.parse_bool, render=hooks.render_bool
+            rdefault=False, parse=scalars.parse_bool, render=hooks.render_bool
         ),
         negatable=False,
         env=True,

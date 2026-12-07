@@ -32,7 +32,8 @@ from nab._cli import spec
 from nab._cli.definition import model as optiondefs
 from nab._cli.definition.options import ALL
 from nab._cli.parse import Row, build
-from nab.config import hooks, registry, values
+from nab.config import hooks, registry
+from nab.config.values import scalars
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -240,7 +241,7 @@ def _probe(
         kind=kind,
         commands=("lock",),
         default=False,
-        parse=values.parse_bool,
+        parse=scalars.parse_bool,
         render=hooks.render_bool,
         help="a row written by a test",
         docs=docs,
@@ -375,7 +376,7 @@ def test_the_generator_refuses_a_rung_zero_it_cannot_render(
         "probe",
         scope=optiondefs.Scope.PROJECT,
         rdefault=object(),
-        parse=values.parse_bool,
+        parse=scalars.parse_bool,
         render=hooks.render_bool,
         help="a row written by a test",
         docs="reference/cli.md",
