@@ -2,106 +2,41 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 
 from nab._commands.download import download
-from nab.config.discovery import SourceRoots
-from nab_project.download import DownloadResult
-from nab_project.lockfile.model import (
-    IndexPin,
-    PinShape,
-    TargetLock,
-    WheelArtifact,
-)
-from nab_project.resolve import (
-    ResolveResult,
-    TargetResult,
-)
-from nab_provider.targets.model import (
-    ResolveTarget,
-)
+from nab_index.http.transport import AsyncHttpTransport
+from nab_provider.testing import make_metadata
 
-from .support import (
-    SidecarResponse,
-    V,
-    make_pyproject,
-    run_cli,
-    stub_resolve_result,
-)
+from .._local_artifacts import make_wheel_archive
+from .support import SidecarResponse, SidecarTransport, make_pyproject, run_cli
 
 
-def _fetchable_resolve_result(count: int) -> tuple[ResolveResult, dict[str, bytes]]:
-    """A host resolve of ``count`` wheel-only pins, with the bytes each URL serves.
+class _ConcurrentDownloads:
+    """Keep each download open for one event-loop turn and record overlap."""
 
-    Each digest is of the payload its own URL serves, so a real download
-    writes every file instead of failing the hash check.
-    """
-    payloads: dict[str, bytes] = {}
-    pins: dict[str, PinShape] = {}
-    for index in range(count):
-        name = f"pkg{index}"
-        filename = f"{name}-1.0-py3-none-any.whl"
-        url = f"https://example.com/{filename}"
-        payloads[url] = f"wheel {index}".encode()
-        pins[name] = IndexPin(
-            name=name,
-            version="1.0",
-            index="pypi",
-            wheels=(
-                WheelArtifact(
-                    filename=filename,
-                    url=url,
-                    hashes=(("sha256", hashlib.sha256(payloads[url]).hexdigest()),),
-                ),
-            ),
-        )
-
-    target = ResolveTarget.for_host()
-    result = ResolveResult(
-        targets=(target,),
-        target_results=[
-            TargetResult(
-                target=target,
-                success=True,
-                pins=dict.fromkeys(pins, V("1.0")),
-                lock=TargetLock(target=target, pins=pins),
-            )
-        ],
-    )
-    return result, payloads
-
-
-class _ConcurrencyProbeTransport:
-    """Serves wheel bytes and records how many fetches ever overlap.
-
-    Every fetch yields to the event loop once per payload before returning,
-    so each fetch the download starts is still open when the next one runs
-    and ``peak`` measures its concurrency limit, not the loop's interleaving.
-    """
-
-    def __init__(self, payloads: dict[str, bytes]) -> None:
-        self._payloads = payloads
-        self._in_flight = 0
+    def __init__(self, bodies: dict[str, bytes]) -> None:
+        self._transport = SidecarTransport(bodies)
+        self._active = 0
         self.peak = 0
 
     async def get(
         self, url: str, *, headers: dict[str, str] | None = None
     ) -> SidecarResponse:
-        del headers
-        self._in_flight += 1
-        self.peak = max(self.peak, self._in_flight)
-
-        for _ in range(len(self._payloads)):
+        self._active += 1
+        self.peak = max(self.peak, self._active)
+        try:
+            # The downloader schedules all ready entries before any fetch runs.
             await asyncio.sleep(0)
-
-        self._in_flight -= 1
-        return SidecarResponse(self._payloads[url], url)
+            return await self._transport.get(url, headers=headers)
+        finally:
+            self._active -= 1
 
     async def aclose(self) -> None:
-        return None
+        await self._transport.aclose()
 
 
 class TestDownloadCommand:
@@ -123,75 +58,80 @@ class TestDownloadCommand:
         assert (hermetic_roots / "-").is_dir()
         assert capsys.readouterr().out == ""
 
-    def test_http_backend_reaches_both_transports(self, tmp_path: Path) -> None:
-        """``--http-backend`` reaches both resolution and download."""
-        pyproject = make_pyproject(tmp_path)
-        out = tmp_path / "vendor"
-        download_result = DownloadResult(written=(), skipped=())
-
-        resolve_transport = MagicMock(name="resolve_transport")
-        fetch_transport = MagicMock(name="fetch_transport")
-
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets", return_value=stub_resolve_result()
-            ) as mock_resolve,
-            patch(
-                "nab._commands.download.download_lock", return_value=download_result
-            ) as mock_dl,
-            patch(
-                "nab._commands.download.make_transport",
-                side_effect=[resolve_transport, fetch_transport],
-            ) as mock_transport,
-        ):
-            download(pyproject, output=out, http_backend="httpx")
-
-        backends = [call.args[0] for call in mock_transport.call_args_list]
-        assert backends == ["httpx", "httpx"]
-
-        assert mock_resolve.call_args.args[1] is resolve_transport
-        assert mock_dl.call_args.args[1] is fetch_transport
-
-    @pytest.mark.parametrize("cap", [1, 2])
-    def test_max_concurrency_flag_caps_parallel_fetches(
-        self, tmp_path: Path, cap: int
+    @pytest.mark.parametrize(
+        ("flags", "env_limit", "expected_peak"),
+        [
+            pytest.param(("--max-concurrency", "1"), None, 1, id="flag-serial"),
+            pytest.param(("--max-concurrency", "2"), None, 2, id="flag-parallel"),
+            pytest.param((), "2", 2, id="environment"),
+            pytest.param(("--max-concurrency", "1"), "2", 1, id="flag-wins"),
+        ],
+    )
+    def test_download_limits_concurrent_requests(
+        self,
+        hermetic_roots: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        flags: tuple[str, ...],
+        env_limit: str | None,
+        expected_peak: int,
     ) -> None:
-        """``--max-concurrency N`` holds the download to N fetches at a time."""
-        pyproject = make_pyproject(tmp_path)
-        out = tmp_path / "vendor"
-        result, payloads = _fetchable_resolve_result(4)
-        transport = _ConcurrencyProbeTransport(payloads)
+        names = ["pkg0", "pkg1", "pkg2", "pkg3"]
+        index = "https://packages.example.test/simple/"
+        listings: dict[str, bytes] = {}
+        artifacts: dict[str, bytes] = {}
+        wheels: dict[str, bytes] = {}
+        for name in names:
+            filename = f"{name}-1.0-py3-none-any.whl"
+            url = f"{index}{name}/{filename}"
+            metadata = make_metadata(name, "1.0")
+            wheel = make_wheel_archive(name, "1.0", metadata, "py3-none-any")
+            listing = {
+                "files": [
+                    {
+                        "filename": filename,
+                        "url": url,
+                        "hashes": {"sha256": hashlib.sha256(wheel).hexdigest()},
+                        "core-metadata": True,
+                    }
+                ]
+            }
+            listings[f"{index}{name}/"] = json.dumps(listing).encode()
+            listings[f"{url}.metadata"] = metadata.encode()
+            artifacts[url] = wheels[filename] = wheel
 
-        with (
-            patch("nab._resolve.resolve_for_targets", return_value=result),
-            patch("nab._commands.download.make_transport", return_value=transport),
-        ):
-            download(pyproject, output=out, max_concurrency=cap)
-
-        assert transport.peak == cap
-        assert len(list(out.iterdir())) == len(payloads)
-
-    def test_env_max_concurrency_caps_parallel_fetches(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """``NAB_MAX_CONCURRENCY`` caps the download the way the flag does."""
-        pyproject = make_pyproject(tmp_path)
-        out = tmp_path / "vendor"
-        monkeypatch.setattr(
-            "nab._run.config_search_roots",
-            lambda p: SourceRoots(project_dir=p.parent, pyproject=p),
+        project = make_pyproject(
+            hermetic_roots,
+            '[project]\nname = "root"\nversion = "0"\n'
+            f"dependencies = {json.dumps(names)}\n"
+            f'[[tool.nab.indexes]]\nname = "fixture"\nurl = "{index}"\n',
         )
-        monkeypatch.setenv("NAB_MAX_CONCURRENCY", "2")
+        output = hermetic_roots / "wheels"
+        downloads = _ConcurrentDownloads(artifacts)
+        clients = iter((SidecarTransport(listings), downloads))
+        selected_backends: list[str] = []
 
-        result, payloads = _fetchable_resolve_result(4)
-        transport = _ConcurrencyProbeTransport(payloads)
-        with (
-            patch("nab._resolve.resolve_for_targets", return_value=result),
-            patch("nab._commands.download.make_transport", return_value=transport),
-        ):
-            download(pyproject, output=out)
+        def transport_for(backend: str) -> AsyncHttpTransport:
+            selected_backends.append(backend)
+            return next(clients)
 
-        assert transport.peak == 2
+        monkeypatch.setattr("nab._commands.download.make_transport", transport_for)
+        if env_limit is not None:
+            monkeypatch.setenv("NAB_MAX_CONCURRENCY", env_limit)
+
+        run_cli(
+            "download",
+            str(project),
+            "--no-cache",
+            "--http-backend",
+            "httpx",
+            "--output",
+            str(output),
+            *flags,
+        )
+
+        assert selected_backends == ["httpx", "httpx"]
+        assert downloads.peak == expected_peak
+        assert {path.name: path.read_bytes() for path in output.iterdir()} == wheels
 
     def test_project_override_uses_download_wording(
         self,
