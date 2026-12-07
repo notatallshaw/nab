@@ -38,11 +38,8 @@ from packaging.ranges import VersionRange
 from packaging.utils import canonicalize_name
 
 from nab_index.http.httpx import HttpxAsyncTransport
-from nab_project.fetch import (
-    FetchCoordinator,
-    IndexRoute,
-    index_routes,
-)
+from nab_project.fetch.coordinator import FetchCoordinator
+from nab_project.fetch.indexes import index_routes
 from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
 from nab_provider.provider import (
     BuildPolicy,
@@ -1184,7 +1181,7 @@ def _expected_input(  # noqa: PLR0913 - assembling the JSON dump key
     vcs_config: VcsConfig,
     marker_environment: dict[str, str],
     indexes: list[IndexConfig],
-    index_routes: list[IndexRoute],
+    index_routes: Mapping[str, str],
     build_packages: list[str] | None = None,
     resolution_strategy: ResolutionStrategy = ResolutionStrategy.HIGHEST,
     trust_unverified_sdist_deps: bool = False,
@@ -1213,7 +1210,7 @@ def _expected_input(  # noqa: PLR0913 - assembling the JSON dump key
         expected_input["indexes"] = benchmark_index_settings(indexes)
     if index_routes:
         expected_input["index_routes"] = [
-            {"name": o.name, "index": o.index} for o in index_routes
+            {"name": name, "index": index} for name, index in index_routes.items()
         ]
     if build_packages:
         expected_input["build_packages"] = list(build_packages)

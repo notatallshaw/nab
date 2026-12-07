@@ -46,7 +46,7 @@ from packaging.version import Version
 
 from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_project.build_policy import enforce_build_policy_for_targets
-from nab_project.fetch import FetchCoordinator
+from nab_project.fetch.coordinator import FetchCoordinator
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.model import LOCK_VERSION
 from nab_project.lockfile.pylock import build_pylock

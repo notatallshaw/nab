@@ -37,15 +37,12 @@ from nab_index.http.transport import AsyncHttpTransport, HttpResponse
 from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.simple.cached import CachedAsyncSimpleClient, SdistArchiveHold
 from nab_index.simple.local import LocalIndexClient
-from nab_project import _fetch_requests as fetch_requests
-from nab_project.fetch import (
+from nab_project.build_policy import builds_remote_sdists
+from nab_project.fetch import _requests as fetch_requests
+from nab_project.fetch.coordinator import (
     _WARM_SYNC_MIN_BLOB_BYTES,
     FetchCoordinator,
-    IndexRoute,
-    InMemoryIndex,
     WarmSyncStats,
-    _resolve_routes,
-    builds_remote_sdists,
 )
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_for_targets
@@ -62,6 +59,7 @@ from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.index.listing import ListingDiagnostics
 from nab_provider.index.snapshot import ListingSnapshot
 from nab_provider.index.store import (
+    InMemoryIndex,
     sdist_artifact_key,
 )
 from nab_provider.metadata import WheelMetadata
@@ -211,7 +209,9 @@ class TestFetchCoordinator:
         )
         try:
             with monkeypatch.context() as patch:
-                patch.setattr("nab_project.fetch._COORDINATOR_JOIN_TIMEOUT_SECONDS", 0)
+                patch.setattr(
+                    "nab_project.fetch.coordinator._COORDINATOR_JOIN_TIMEOUT_SECONDS", 0
+                )
                 with coord:
                     versions = _file_filter_provider(coord).fetch_versions("pkg")
                     assert [v for v, _ in versions] == [Version("1")]
@@ -671,7 +671,7 @@ class TestFetchCoordinator:
         respx.get(url__regex=r".*").mock(return_value=httpx.Response(501))
 
         with (
-            caplog.at_level(logging.DEBUG, logger="nab_project.fetch"),
+            caplog.at_level(logging.DEBUG, logger="nab_project.fetch.coordinator"),
             _coord() as coord,
         ):
             assert request_fetch(coord).wait(timeout=5)
@@ -679,7 +679,8 @@ class TestFetchCoordinator:
         failures = [
             r
             for r in caplog.records
-            if r.name == "nab_project.fetch" and r.msg.startswith("Fetch failed")
+            if r.name == "nab_project.fetch.coordinator"
+            and r.msg.startswith("Fetch failed")
         ]
         assert len(failures) == 1
         assert failures[0].levelno == logging.WARNING
@@ -909,9 +910,7 @@ class TestFetchCoordinator:
     def test_shutdown_completes_after_startup_crash(self) -> None:
         """shutdown() returns when the fetcher crashed at startup."""
         transport = HttpxAsyncTransport(http2=False)
-        coord = FetchCoordinator(
-            transport, index_routes=[IndexRoute(name="foo", index="missing")]
-        )
+        coord = FetchCoordinator(transport, index_routes={"foo": "missing"})
 
         with patch.object(transport, "aclose", wraps=transport.aclose) as close:
             coord.start()
@@ -931,7 +930,7 @@ class TestFetchCoordinator:
         """The with form raises the crash error, not a teardown error."""
 
         def request_from_crashed_fetcher() -> None:
-            routes = [IndexRoute(name="foo", index="missing")]
+            routes = {"foo": "missing"}
             with _coord(index_routes=routes) as coord:
                 assert coord._thread is not None
                 coord._thread.join(timeout=5)
@@ -993,7 +992,7 @@ class TestFetchCoordinator:
 
     def _dead_loop_coord(self) -> FetchCoordinator:
         """Return a coordinator with a stopped loop and cleared crash flag."""
-        coord = _coord(index_routes=[IndexRoute(name="foo", index="missing")])
+        coord = _coord(index_routes={"foo": "missing"})
         coord.start()
         assert coord._thread is not None
         coord._thread.join(timeout=5)
@@ -2122,7 +2121,7 @@ class TestFetchCoordinatorCache:
         cache_dir = Path(str(tmp_path))
 
         with (
-            caplog.at_level(logging.DEBUG, logger="nab_project.fetch"),
+            caplog.at_level(logging.DEBUG, logger="nab_project.fetch.coordinator"),
             FetchCoordinator(
                 transport=HttpxAsyncTransport(),
                 cache_dir=cache_dir,
@@ -2136,7 +2135,8 @@ class TestFetchCoordinatorCache:
         failures = [
             r
             for r in caplog.records
-            if r.name == "nab_project.fetch" and r.msg.startswith("Fetch failed")
+            if r.name == "nab_project.fetch.coordinator"
+            and r.msg.startswith("Fetch failed")
         ]
         assert len(failures) == 1
         assert failures[0].levelno == logging.DEBUG
@@ -2165,31 +2165,6 @@ class TestFetchCoordinatorCache:
             assert isinstance(coord._cache, NullCache)
         finally:
             coord.shutdown()
-
-
-class TestResolveRoutes:
-    """Tests for the route-resolution helper.
-
-    Routes carry no marker now: routing decides where a listing is
-    fetched before any version (or marker context) is known.
-    """
-
-    def test_no_routes_no_op(self) -> None:
-        assert _resolve_routes([]) == {}
-
-    def test_single_route(self) -> None:
-        result = _resolve_routes([IndexRoute("torch", "torch-cpu")])
-        assert result == {"torch": "torch-cpu"}
-
-    def test_distinct_packages(self) -> None:
-        result = _resolve_routes(
-            [IndexRoute("torch", "torch-cpu"), IndexRoute("numpy", "alt")]
-        )
-        assert result == {"torch": "torch-cpu", "numpy": "alt"}
-
-    def test_canonicalises_name(self) -> None:
-        result = _resolve_routes([IndexRoute("My-Pkg", "alt")])
-        assert "my-pkg" in result
 
 
 class TestMultiIndexCoordinator:
@@ -2269,7 +2244,7 @@ class TestMultiIndexCoordinator:
                     IndexConfig("pypi", "https://pypi.org/simple/"),
                     IndexConfig("torch-cpu", "https://torch.example/cpu/"),
                 ],
-                index_routes=[IndexRoute("torch", "torch-cpu")],
+                index_routes={"torch": "torch-cpu"},
             ) as coord,
         ):
             event = coord.request_listing("torch")
@@ -2366,7 +2341,7 @@ class TestMultiIndexCoordinator:
                     IndexConfig("pypi", "https://pypi.org/simple/"),
                     IndexConfig("torch-cpu", "https://torch.example/cpu/"),
                 ],
-                index_routes=[IndexRoute("torch", "torch-cpu")],
+                index_routes={"torch": "torch-cpu"},
             ) as coord,
         ):
             assert coord.request_listing("torch").wait(timeout=30)
@@ -2629,11 +2604,9 @@ class TestMultiIndexCoordinator:
         with _coord(
             cache_dir=tmp_path,
             indexes=[index for index, *_ in pages],
-            index_routes=[
-                IndexRoute(package, index.name) for index, package, *_ in pages
-            ]
+            index_routes={package: index.name for index, package, *_ in pages}
             if mixed_indexes
-            else [],
+            else None,
         ) as coord:
             for _index, package, *_ in pages:
                 assert self._versions_from_index(coord, package) == ["1.0"]
@@ -2654,7 +2627,7 @@ class TestMultiIndexCoordinator:
             transport=HttpxAsyncTransport(),
             cache_dir=tmp_path,
             indexes=[IndexConfig("pypi", "https://pypi.org/simple/")],
-            index_routes=[IndexRoute("torch", "no-such-index")],
+            index_routes={"torch": "no-such-index"},
         )
         try:
             with pytest.raises(ValueError, match="unknown index names"):
@@ -2704,7 +2677,7 @@ class TestMultiIndexCoordinator:
         with _coord(
             cache_dir=tmp_path,
             indexes=[pypi, other],
-            index_routes=[IndexRoute("bar", other.name)],
+            index_routes={"bar": other.name},
             index_cache_floors={"pypi": 3600},
         ) as coord:
             assert self._versions_from_index(coord, "foo") == ["1.0"]
@@ -2726,12 +2699,12 @@ class TestMultiIndexCoordinator:
                 IndexConfig("pypi", "https://pypi.org/simple/"),
                 IndexConfig("local", wheelhouse.as_uri()),
             ],
-            index_routes=[IndexRoute("foo", "local")],
+            index_routes={"Foo": "local"},
             index_cache_floors={} if floor is None else {"local": floor},
             offline=True,
         ) as coord:
             assert self._versions_from_index(coord, "foo") == ["1.0"]
-            assert coord.index.get_listing_index("foo") == "local"
+            assert coord.index.pinned_listing_index("foo") == "local"
 
     @pytest.mark.parametrize("multiple_indexes", [False, True])
     def test_parsed_cache_stats_report_index_work(
@@ -2755,7 +2728,7 @@ class TestMultiIndexCoordinator:
         with _coord(
             cache_dir=tmp_path,
             indexes=indexes,
-            index_routes=[IndexRoute("bar", "second")] if multiple_indexes else [],
+            index_routes={"bar": "second"} if multiple_indexes else None,
             offline=True,
         ) as coord:
             for package in packages:
@@ -2951,7 +2924,7 @@ _RANGE_URL_B = "https://files.example.org/packages/widget-1.0-cp312-macos.whl"
 
 def _crashed_range_coord() -> FetchCoordinator:
     """Return a coordinator with a stopped loop and cleared crash flag."""
-    coord = _coord(index_routes=[IndexRoute(name="foo", index="missing")])
+    coord = _coord(index_routes={"foo": "missing"})
     coord.start()
     assert coord._thread is not None
     coord._thread.join(timeout=5)
@@ -2966,7 +2939,7 @@ class TestRangeMetadataCoordinator:
             IndexConfig("primary", "https://pypi.org/simple/"),
             IndexConfig("secondary", "https://other.example/simple/"),
         ]
-        routes = [IndexRoute("widget", "primary"), IndexRoute("gadget", "secondary")]
+        routes = {"widget": "primary", "gadget": "secondary"}
         widget_url = _RANGE_URL
         gadget_url = widget_url.replace("widget", "gadget")
         for name, index, url in zip(
@@ -3293,7 +3266,7 @@ def _cached_filter_choices(
     cache_dir: Path,
     indexes: list[IndexConfig],
     *,
-    index_routes: tuple[IndexRoute, ...] = (),
+    index_routes: Mapping[str, str] | None = None,
 ) -> tuple[str | None, list[Version], bool]:
     with _coord(
         indexes=indexes,
@@ -3335,7 +3308,7 @@ def test_cached_filters_follow_index_priority_and_package_pins(tmp_path: Path) -
     assert _cached_filter_choices(tmp_path, indexes) == ("first", [], False)
 
     assert _cached_filter_choices(
-        tmp_path, indexes, index_routes=(IndexRoute("pkg", second.name),)
+        tmp_path, indexes, index_routes={"pkg": second.name}
     ) == ("second", [Version("2")], False)
 
 
@@ -3633,7 +3606,7 @@ class TestWarmSyncListingPath:
     def test_eligibility_off_for_routed(self, tmp_path: Path) -> None:
         coord = _coord(
             cache_dir=tmp_path,
-            index_routes=[IndexRoute(name="pkg", index="pypi")],
+            index_routes={"pkg": "pypi"},
         )
         try:
             assert coord._sync_listing_enabled is False
@@ -4599,7 +4572,7 @@ class TestSyncMetadata:
         coord = _coord(
             cache_dir=tmp_path,
             indexes=[first, second],
-            index_routes=[IndexRoute("pkg", "second")],
+            index_routes={"pkg": "second"},
         )
         if batch:
             event = coord.request_metadata_batch([("pkg", "1.0", url, None)])[0][2]

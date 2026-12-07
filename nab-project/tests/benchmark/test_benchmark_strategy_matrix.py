@@ -21,7 +21,6 @@ from packaging.version import Version
 from benchmarks.project import canary as canary_runner
 from benchmarks.project import compare, profile_scenario, scenarios
 from benchmarks.project._shared import config
-from nab_project.fetch import IndexRoute
 from nab_provider.index.config import IndexConfig, SimpleSerialization
 from nab_provider.index.files import WheelFile
 from nab_provider.provider import Provider, ProviderStats
@@ -33,7 +32,6 @@ if TYPE_CHECKING:
     from nab_provider.testing import FakeFetchPort
 
 
-# The runner scripts loaded here import their siblings by bare name.
 pytestmark = pytest.mark.benchmark
 
 _STANDARD_FILES = 14
@@ -1447,7 +1445,7 @@ def test_benchmark_config_combines_routing_and_build_policy() -> None:
     config = scenarios.build_benchmark_config(
         uploaded_prior_to=cutoff,
         indexes=indexes,
-        index_routes=[scenarios.IndexRoute("Demo_Pkg", "private")],
+        index_routes={"Demo_Pkg": "private"},
         build_policy_overrides={
             "demo-pkg": scenarios.BuildPolicy.BUILD_REMOTE,
             "build-only": scenarios.BuildPolicy.BUILD_REMOTE,
@@ -1472,9 +1470,7 @@ def test_benchmark_config_combines_routing_and_build_policy() -> None:
     assert overrides["demo-pkg"].build_policy is scenarios.BuildPolicy.BUILD_REMOTE
     assert overrides["build-only"].index is None
     assert overrides["build-only"].build_policy is scenarios.BuildPolicy.BUILD_REMOTE
-    assert scenarios.index_routes(config) == [
-        scenarios.IndexRoute("demo-pkg", "private")
-    ]
+    assert scenarios.index_routes(config) == {"demo-pkg": "private"}
 
 
 def test_benchmark_config_requires_an_explicit_sdist_trust_policy() -> None:
@@ -2199,7 +2195,7 @@ def test_parse_scenario_indexes_rejects_malformed_values(
 @pytest.mark.parametrize(
     "scenario", [{}, {"index_routes": []}], ids=("missing", "empty")
 )
-def test_parse_scenario_index_routes_returns_a_fresh_empty_list(
+def test_parse_scenario_index_routes_returns_a_fresh_empty_mapping(
     scenario: dict[str, object],
 ) -> None:
 
@@ -2214,7 +2210,7 @@ def test_parse_scenario_index_routes_returns_a_fresh_empty_list(
         list(config.DEFAULT_INDEXES),
     )
 
-    assert first == second == []
+    assert first == second == {}
     assert first is not second
 
 
@@ -2233,9 +2229,9 @@ def test_parse_scenario_index_routes_preserves_raw_names_and_order() -> None:
 
     routes = config.parse_scenario_index_routes("quick:routes", scenario, indexes)
 
-    assert routes == [
-        IndexRoute("Demo_Pkg", "Private"),
-        IndexRoute("Second.Package", "private"),
+    assert list(routes.items()) == [
+        ("Demo_Pkg", "Private"),
+        ("Second.Package", "private"),
     ]
     assert scenario == original
 
@@ -2639,7 +2635,7 @@ def test_benchmark_config_rejects_invalid_index_routes(
                 IndexConfig("pypi", "https://pypi.org/simple/"),
                 IndexConfig("private", "https://example.test/simple"),
             ],
-            index_routes=[scenarios.IndexRoute(*route) for route in routes],
+            index_routes=dict(routes),
             trust_unverified_sdist_deps=False,
         )
 
@@ -2661,7 +2657,7 @@ def test_build_benchmark_provider_forwards_project_config(
     settings = config_module.build_benchmark_config(
         uploaded_prior_to=scenarios.parse_datetime("2025-01-02 03:04:05"),
         indexes=[IndexConfig("private", "https://example.test/simple")],
-        index_routes=[scenarios.IndexRoute("demo", "private")],
+        index_routes={"demo": "private"},
         build_policy_overrides={"demo": scenarios.BuildPolicy.BUILD_REMOTE},
         resolution=config_module.ResolutionStrategy.LOWEST_DIRECT,
         trust_unverified_sdist_deps=True,
@@ -2746,7 +2742,7 @@ def test_resolve_scenario_coordinates_config_target_and_constraints(
     constraints = scenarios.parse_requirements(["demo<2"])
     config = scenarios.build_benchmark_config(
         indexes=[IndexConfig("private", "https://example.test/simple")],
-        index_routes=[scenarios.IndexRoute("demo", "private")],
+        index_routes={"demo": "private"},
         trust_unverified_sdist_deps=False,
     )
     coordinator = object()
@@ -4641,10 +4637,10 @@ def test_standard_canary_and_profile_build_the_same_project_config() -> None:
     assert (
         standard_execution.config.indexes[0].serialization is SimpleSerialization.HTML
     )
-    assert standard.index_routes(standard_execution.config) == [
-        IndexRoute("demo-pkg", "private"),
-        IndexRoute("other-package", "private"),
-    ]
+    assert standard.index_routes(standard_execution.config) == {
+        "demo-pkg": "private",
+        "other-package": "private",
+    }
     assert [
         (override.name, override.build_policy)
         for override in standard_execution.config.package_overrides

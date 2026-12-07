@@ -41,7 +41,7 @@ from nab_project.download import (
     download_lock,
     iter_artifacts,
 )
-from nab_project.fetch import FetchCoordinator
+from nab_project.fetch.coordinator import FetchCoordinator
 from nab_project.lockfile.model import ArchivePin, LockInput, TargetLock
 from nab_provider.errors import HttpError, SdistHashMismatchError
 from nab_provider.index.config import IndexConfig

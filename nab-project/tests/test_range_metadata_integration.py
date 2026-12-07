@@ -21,7 +21,7 @@ import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_project.fetch import FetchCoordinator
+from nab_project.fetch.coordinator import FetchCoordinator
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import ResolveResult, resolve_with_coordinator
 from nab_provider.errors import HttpError, WheelHashMismatchError

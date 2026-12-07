@@ -66,7 +66,7 @@ from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.simple.client import AsyncSimpleClient
 from nab_index.simple.local import LocalIndexClient, UnreadableLocalIndexError
 from nab_project.download import DownloadError, DownloadResult
-from nab_project.fetch import DEFAULT_MAX_CONCURRENCY, FetchCoordinator
+from nab_project.fetch.coordinator import DEFAULT_MAX_CONCURRENCY, FetchCoordinator
 from nab_project.lockfile.disjointness import DisjointnessError
 from nab_project.lockfile.errors import MissingHashError, MissingSdistError
 from nab_project.lockfile.model import (

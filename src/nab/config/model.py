@@ -254,7 +254,7 @@ class NabProjectConfig(ValueType):
     # order.  Version-scoped: a policy field applies only to candidate
     # versions inside its requirement's range.  Routing entries (those
     # that set ``index``) are also projected into coordinator routes by
-    # ``nab_project.fetch.index_routes``.
+    # ``nab_project.fetch.indexes.index_routes``.
     package_overrides: tuple[PackageOverride, ...]
     # Per-index overrides from ``[tool.nab.index.<name>]``, keyed by
     # declared index name.  Each applies to every package served from

@@ -42,6 +42,9 @@ To read Nab's configuration files, also install the matching `nab` distribution.
 For the requirements behind the selected versions, pass `include_dependency_requirements=True`. Each
 successful target result then exposes them through `dependency_requirements()`.
 
+See the [fetch modules](src/nab_project/fetch/README.md) for index routing, prefetching and worker
+lifetime.
+
 ## Read source metadata
 
 Use `nab_project.build_backend.extract_static_metadata(path)` to read the dependencies, extras,

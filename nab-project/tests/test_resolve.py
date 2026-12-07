@@ -35,7 +35,7 @@ from nab_project.conflicts import (
     ConflictSelectionError,
     ConflictSet,
 )
-from nab_project.fetch import DEFAULT_MAX_CONCURRENCY
+from nab_project.fetch.coordinator import DEFAULT_MAX_CONCURRENCY
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.model import LocalPin, LockInput, PinShape
 from nab_project.lockfile.pylock import build_pylock
@@ -91,6 +91,7 @@ from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 from nab_test_support.coordinator import make_coordinator
 
+from .data.backends.wheels import make_installable_wheel
 from .yanked_releases import make_release_coordinator
 
 if TYPE_CHECKING:
@@ -1033,85 +1034,36 @@ class TestResolvePyproject:
         assert target.host_faithful
         assert target.marker_env == default_environment()
 
-    def test_indexes_from_config_passed_to_coordinator(self, tmp_path: Path) -> None:
-        """[tool.nab.indexes] reaches FetchCoordinator as the indexes list."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\ndependencies = ["baz"]\n'
-            "[[tool.nab.indexes]]\n"
-            'name = "private"\n'
-            'url = "https://custom.index/simple/"\n',
+    @pytest.mark.parametrize(("index_name", "version"), [(None, "1"), ("private", "2")])
+    def test_resolve_selects_from_the_routed_index(
+        self, tmp_path: Path, index_name: str | None, version: str
+    ) -> None:
+        project = tmp_path / "pyproject.toml"
+        project.write_text('[project]\ndependencies = ["baz"]\n', encoding="utf-8")
+        primary = tmp_path / "primary"
+        private = tmp_path / "private"
+        for directory, release in ((primary, "1"), (private, "2")):
+            directory.mkdir()
+            wheel = directory / f"baz-{release}-py3-none-any.whl"
+            make_installable_wheel(wheel, "baz", release)
+
+        inputs = ResolveInputs(
+            indexes=(
+                IndexConfig("primary", primary.as_uri()),
+                IndexConfig("private", private.as_uri()),
+            ),
+            package_overrides=(_index_route("baz", index_name),) if index_name else (),
+        )
+        result = resolve_for_targets(
+            project,
+            HttpxAsyncTransport(),
+            targets=[ResolveTarget.for_host()],
+            inputs=inputs,
+            offline=True,
         )
 
-        with (
-            patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls,
-            patch("nab_project._resolve.engine.Provider") as mock_provider_cls,
-            patch("nab_project._resolve.engine.build_target_lock"),
-        ):
-            mock_coord_cls.return_value.__enter__ = lambda s: s
-            mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-            mock_provider = mock_provider_cls.return_value
-            mock_provider.choose_version.return_value = V("1.0")
-            mock_provider.get_dependencies.return_value = {}
-            mock_provider.prioritize.return_value = 1
-
-            _resolved(
-                pyproject,
-                _FAKE_TRANSPORT,
-                python_version="3.12.0",
-                inputs=ResolveInputs(
-                    indexes=(IndexConfig("private", "https://custom.index/simple/"),)
-                ),
-            )
-
-        call_kwargs = mock_coord_cls.call_args
-        assert "indexes" in call_kwargs.kwargs
-        forwarded = call_kwargs.kwargs["indexes"]
-        assert len(forwarded) == 1
-        assert forwarded[0].name == "private"
-        assert forwarded[0].url == "https://custom.index/simple/"
-
-    def test_routing_override_passed_as_index_route(self, tmp_path: Path) -> None:
-        """A per-package routing override reaches the coordinator as a route."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\ndependencies = ["baz"]\n'
-            "[[tool.nab.indexes]]\n"
-            'name = "pypi"\n'
-            'url = "https://pypi.org/simple/"\n'
-            "[[tool.nab.indexes]]\n"
-            'name = "private"\n'
-            'url = "https://private.example.com/simple/"\n'
-            '[tool.nab.packages.baz]\nindex = "private"\n',
-        )
-
-        with (
-            patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls,
-            patch("nab_project._resolve.engine.Provider") as mock_provider_cls,
-            patch("nab_project._resolve.engine.build_target_lock"),
-        ):
-            mock_coord_cls.return_value.__enter__ = lambda s: s
-            mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-            mock_provider = mock_provider_cls.return_value
-            mock_provider.choose_version.return_value = V("1.0")
-            mock_provider.get_dependencies.return_value = {}
-            mock_provider.prioritize.return_value = 1
-
-            _resolved(
-                pyproject,
-                _FAKE_TRANSPORT,
-                python_version="3.12.0",
-                inputs=ResolveInputs(
-                    indexes=(
-                        IndexConfig("pypi", "https://pypi.org/simple/"),
-                        IndexConfig("private", "https://private.example.com/simple/"),
-                    ),
-                    package_overrides=(_index_route("baz", "private"),),
-                ),
-            )
-
-        routes = mock_coord_cls.call_args.kwargs["index_routes"]
-        assert [(r.name, r.index) for r in routes] == [("baz", "private")]
+        result.raise_for_failure()
+        assert _pins(result) == {"baz": Version(version)}
 
     def test_arbitrary_equality_dep_rejects_nonmatching_version(
         self, tmp_path: Path
@@ -2958,7 +2910,8 @@ class TestResolvePyprojectVcs:
         fetch_errors = [
             record.getMessage()
             for record in caplog.records
-            if record.name == "nab_project.fetch" and record.levelno >= logging.ERROR
+            if record.name == "nab_project.fetch.coordinator"
+            and record.levelno >= logging.ERROR
         ]
 
         assert fetch_errors == []

@@ -70,7 +70,7 @@ from nab_project._build.runner import (
 from nab_project._resolve.cache import resolve_cache_scope
 from nab_project.build_backend import extract_metadata
 from nab_project.download import DownloadError, DownloadResult, iter_artifacts
-from nab_project.fetch import FetchCoordinator
+from nab_project.fetch.coordinator import FetchCoordinator
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.model import (
     IndexPin,

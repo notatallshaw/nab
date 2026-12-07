@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import chain
 from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -11,10 +12,14 @@ from packaging.requirements import Requirement
 from packaging.utils import InvalidName, canonicalize_name
 
 from nab_index.file_urls import is_file_url
-from nab_project.fetch import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexRoute
 from nab_project.inputs import ResolveInputs
 from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
-from nab_provider.index.config import IndexConfig, SimpleSerialization
+from nab_provider.index.config import (
+    DEFAULT_INDEX_NAME,
+    DEFAULT_INDEX_URL,
+    IndexConfig,
+    SimpleSerialization,
+)
 from nab_provider.marker_holds import dependency_marker_holds, marker_uses_extra
 from nab_provider.overrides import PackageOverride
 from nab_provider.provider import (
@@ -37,7 +42,7 @@ if TYPE_CHECKING:
 
     from packaging.version import Version
 
-    from nab_project.fetch import FetchCoordinator
+    from nab_project.fetch.coordinator import FetchCoordinator
     from nab_provider.target import ResolveTarget
     from nab_resolver.resolver import Resolver
 
@@ -461,7 +466,7 @@ def _parse_scenario_index_route(
     scenario_name: str,
     position: int,
     value: object,
-) -> IndexRoute:
+) -> tuple[str, str]:
     """Validate and copy one package route from a benchmark scenario."""
     if not isinstance(value, dict):
         msg = (
@@ -507,39 +512,41 @@ def _parse_scenario_index_route(
             f"distribution name, got {name!r}"
         )
         raise ValueError(msg) from exc
-    return IndexRoute(name=name, index=index)
+    return name, index
 
 
-def _check_scenario_index_route_relationships(
+def _scenario_index_routes(
     scenario_name: str,
-    routes: Sequence[IndexRoute],
+    routes: Sequence[tuple[str, str]],
     indexes: Sequence[IndexConfig],
-) -> None:
-    """Reject duplicate package routes and references to undeclared indexes."""
+) -> dict[str, str]:
+    """Validate relationships before collecting routes in scenario order."""
     seen: set[str] = set()
-    for route in routes:
-        name = canonicalize_name(route.name, validate=True)
+    for package, _ in routes:
+        name = canonicalize_name(package)
         if name in seen:
             msg = f"{scenario_name}: duplicate index route for {name!r}"
             raise ValueError(msg)
         seen.add(name)
 
     declared_indexes = {index.name for index in indexes}
-    for route in routes:
-        if route.index not in declared_indexes:
+    for package, index in routes:
+        if index not in declared_indexes:
             msg = (
-                f"{scenario_name}: index route for {route.name!r} names undeclared "
-                f"index {route.index!r}; declared indexes are "
+                f"{scenario_name}: index route for {package!r} names undeclared "
+                f"index {index!r}; declared indexes are "
                 f"{sorted(declared_indexes)!r}"
             )
             raise ValueError(msg)
+
+    return dict(routes)
 
 
 def parse_scenario_index_routes(
     scenario_name: str,
     scenario: Mapping[str, object],
     indexes: Sequence[IndexConfig],
-) -> list[IndexRoute]:
+) -> dict[str, str]:
     """Validate and copy the package routes declared by a benchmark scenario."""
     raw = scenario.get("index_routes", [])
     if not isinstance(raw, list):
@@ -553,8 +560,7 @@ def parse_scenario_index_routes(
         _parse_scenario_index_route(scenario_name, position, entry)
         for position, entry in enumerate(raw)
     ]
-    _check_scenario_index_route_relationships(scenario_name, routes, indexes)
-    return routes
+    return _scenario_index_routes(scenario_name, routes, indexes)
 
 
 def parse_scenario_build_packages(
@@ -742,32 +748,29 @@ def parse_scenario_vcs_config(
 
 def _package_overrides(
     indexes: Sequence[IndexConfig],
-    index_routes: Sequence[IndexRoute],
+    index_routes: Mapping[str, str],
     build_policy_overrides: Mapping[str, BuildPolicy],
 ) -> tuple[PackageOverride, ...]:
     """Combine benchmark routing and build settings by canonical package name."""
     declared_indexes = {index.name for index in indexes}
     route_indexes: dict[str, str] = {}
-    order: list[str] = []
 
-    for route in index_routes:
-        name = canonicalize_name(route.name)
+    for package, index in index_routes.items():
+        name = canonicalize_name(package)
         if name in route_indexes:
             msg = f"duplicate index route for {name!r}"
             raise ValueError(msg)
-        if route.index not in declared_indexes:
-            msg = f"index route for {name!r} names undeclared index {route.index!r}"
+        if index not in declared_indexes:
+            msg = f"index route for {name!r} names undeclared index {index!r}"
             raise ValueError(msg)
-        route_indexes[name] = route.index
-        order.append(name)
 
-    build_policies: dict[str, BuildPolicy] = {}
-    for raw_name, policy in build_policy_overrides.items():
-        name = canonicalize_name(raw_name)
-        if name not in order:
-            order.append(name)
-        build_policies[name] = policy
+        route_indexes[name] = index
 
+    build_policies = {
+        canonicalize_name(package): policy
+        for package, policy in build_policy_overrides.items()
+    }
+    packages = dict.fromkeys(chain(route_indexes, build_policies))
     return tuple(
         PackageOverride(
             requirement=Requirement(name),
@@ -776,7 +779,7 @@ def _package_overrides(
             build_policy=build_policies.get(name),
             index=route_indexes.get(name),
         )
-        for name in order
+        for name in packages
     )
 
 
@@ -785,7 +788,7 @@ def build_benchmark_config(
     indexes: Sequence[IndexConfig],
     trust_unverified_sdist_deps: bool,
     uploaded_prior_to: datetime | None = None,
-    index_routes: Sequence[IndexRoute] = (),
+    index_routes: Mapping[str, str] | None = None,
     build_policy_overrides: Mapping[str, BuildPolicy] | None = None,
     resolution: ResolutionStrategy = ResolutionStrategy.HIGHEST,
     vcs: VcsConfig | None = None,
@@ -801,7 +804,7 @@ def build_benchmark_config(
         resolution=resolution,
         package_overrides=_package_overrides(
             indexes,
-            index_routes,
+            index_routes or {},
             build_policy_overrides or {},
         ),
     )

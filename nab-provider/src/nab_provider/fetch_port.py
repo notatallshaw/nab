@@ -3,7 +3,7 @@
 The provider reaches the world only through this interface: the index, the
 directory read, the VCS clone, the archive download and the :pep:`517` build
 all sit behind it.  nab's own implementation is
-:class:`~nab_project.fetch.FetchCoordinator`, which fetches on a background
+:class:`~nab_project.fetch.coordinator.FetchCoordinator`, which fetches on a background
 asyncio thread; the tests use :class:`~nab_provider.testing.FakeFetchPort`,
 which serves from memory.
 
