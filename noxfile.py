@@ -94,8 +94,12 @@ TYPED_TREES = [
     "src",
 ]
 
-# Check the generated CLI bijection and the standalone import cases in every checker.
-TYPED_TEST_FILES = ["tests/cli_bijection.py", "tests/lazy_import_checks.py"]
+# Check the generated CLI bijection and the Python scripts tests run separately.
+TYPED_TEST_FILES = [
+    "tests/cli_bijection.py",
+    "tests/lazy_import_checks.py",
+    "tests/native_install_checks.py",
+]
 CHECKED = [*TYPED_TREES, *TYPED_TEST_FILES]
 
 # ty's directory discovery omits _build even when ignore files are disabled.
