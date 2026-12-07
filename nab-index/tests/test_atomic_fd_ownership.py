@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import errno
-import json
 import os
 import subprocess
 import sys
@@ -15,93 +14,26 @@ import pytest
 
 from nab_index import atomic
 
+from .atomic_fd_checks import WRITERS
+
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Iterator
 
 
-_WRITERS: dict[str, Callable[[Path], None]] = {
-    "binary": lambda path: atomic.atomic_write(path, b"new"),
-    "text": lambda path: atomic.atomic_write_text(path, "new"),
-    "chunks": lambda path: atomic.atomic_write_chunks(path, (b"n", b"ew"), sync=False),
-}
-
-_AUDIT_PROBE = """
-import errno
-import json
-import os
-from pathlib import Path
-import sys
-
-from nab_index import atomic
-
-assert Path(atomic.__file__).resolve() == Path(sys.argv[1]).resolve()
-target = Path("output")
-target.write_bytes(b"old")
-refused = []
-
-def audit(event, arguments):
-    if event == "open" and isinstance(arguments[0], int):
-        refused.append(arguments[0])
-        raise PermissionError(errno.EACCES, "stream construction refused")
-
-operations = {
-    "binary": lambda: atomic.atomic_write(target, b"new"),
-    "text": lambda: atomic.atomic_write_text(target, "new"),
-    "chunks": lambda: atomic.atomic_write_chunks(target, (b"n", b"ew"), sync=False),
-}
-sys.addaudithook(audit)
-try:
-    operations[sys.argv[2]]()
-except PermissionError as error:
-    error_errno = error.errno
-else:
-    raise AssertionError("The stream audit boundary was not reached")
-
-leaked = []
-for descriptor in refused:
-    try:
-        os.fstat(descriptor)
-    except OSError as error:
-        assert error.errno == errno.EBADF
-    else:
-        leaked.append(descriptor)
-        os.close(descriptor)
-print(json.dumps({"refused_streams": len(refused), "leaked_descriptors": len(leaked),
-    "error_errno": error_errno, "output": target.read_text(),
-    "staging_files": len(list(Path.cwd().glob("output.*.tmp")))}))
-"""
-
-
-@pytest.mark.parametrize("kind", _WRITERS)
+@pytest.mark.parametrize("kind", WRITERS)
 def test_stream_audit_rejection_closes_the_descriptor(
     tmp_path: Path, kind: str
 ) -> None:
     # Audit hooks cannot be removed, so refuse the real open event in a child.
-    env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join(
-        [str(Path(atomic.__file__).parent.parent), env.get("PYTHONPATH", "")]
-    )
-    result = subprocess.run(  # noqa: S603 - fixed script and enumerated writers
-        [sys.executable, "-c", _AUDIT_PROBE, atomic.__file__, kind],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
+    script = Path(__file__).with_name("atomic_fd_checks.py")
+    subprocess.run(  # noqa: S603 - fixed script and enumerated writers
+        [sys.executable, str(script), kind, atomic.__file__, str(tmp_path / "output")],
+        check=True,
         timeout=10,
     )
 
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert json.loads(result.stdout) == {
-        "refused_streams": 1,
-        "leaked_descriptors": 0,
-        "error_errno": errno.EACCES,
-        "output": "old",
-        "staging_files": 0,
-    }
 
-
-@pytest.mark.parametrize("kind", _WRITERS)
+@pytest.mark.parametrize("kind", WRITERS)
 def test_descriptor_is_closed_before_replacement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
@@ -128,7 +60,7 @@ def test_descriptor_is_closed_before_replacement(
 
     monkeypatch.setattr(atomic.os, "open", open_file)
     monkeypatch.setattr(atomic.os, "replace", replace)
-    _WRITERS[kind](target)
+    WRITERS[kind](target)
 
     assert target.read_bytes() == b"new"
     assert list(tmp_path.iterdir()) == [target]

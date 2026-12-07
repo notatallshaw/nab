@@ -18,40 +18,6 @@ PROTOCOLS = tuple(range(pickle.HIGHEST_PROTOCOL + 1))
 """Protocols 0 and 1 route through ``copyreg`` and drop a falsy pickle state,
 which is a different code path from the one the default protocol takes."""
 
-WRITER = """
-import pickle
-import sys
-
-from nab_resolver.ranges import Range
-
-value = Range.at_least(3)
-hash(value)
-with open(sys.argv[1], "wb") as handle:
-    pickle.dump(value, handle)
-
-sys.stdout.write(str(hash("_PositiveInfinity")))
-"""
-
-READER = """
-import pickle
-import sys
-
-from nab_resolver.ranges import Range
-
-with open(sys.argv[1], "rb") as handle:
-    restored = pickle.load(handle)
-
-fresh = Range.at_least(3)
-index = {restored: "restored"}
-
-sys.stdout.write(
-    f'{hash("_PositiveInfinity")}'
-    f' {hash(restored) == hash(fresh)}'
-    f' {index.get(fresh)}'
-    f' {len({restored, fresh})}'
-)
-"""
-
 
 def round_trip(
     value: Range[int], protocol: int = pickle.DEFAULT_PROTOCOL
@@ -65,25 +31,14 @@ def restore_range(value: Range[int], protocol: int | None) -> Range[int]:
     return deepcopy(value) if protocol is None else round_trip(value, protocol)
 
 
-def run_at_seed(source: str, seed: int, *args: str) -> str:
-    """Run ``source`` in a child interpreter at a fixed ``PYTHONHASHSEED``.
-
-    The child inherits this process's ``sys.path`` so it imports the same
-    ``nab_resolver`` the test does, editable install or not.
-    """
-    environment = dict(
-        os.environ,
-        PYTHONHASHSEED=str(seed),
-        PYTHONPATH=os.pathsep.join(sys.path),
-    )
-    completed = subprocess.run(  # noqa: S603
-        [sys.executable, "-c", source, *args],
-        capture_output=True,
-        text=True,
-        env=environment,
+def run_at_seed(action: str, seed: int, path: Path) -> None:
+    """Run the range check in a child interpreter at a fixed hash seed."""
+    script = Path(__file__).with_name("range_hash_seed_checks.py")
+    subprocess.run(  # noqa: S603 - fixed script for the range hash check
+        [sys.executable, str(script), action, str(path)],
+        env={**os.environ, "PYTHONHASHSEED": str(seed)},
         check=True,
     )
-    return completed.stdout
 
 
 class TestHashMemo:
@@ -157,19 +112,10 @@ class TestPickle:
         the restored range disagrees with an equal one built locally, and a
         dict keyed by the restored range misses.
         """
-        pickle_path = str(tmp_path / "range.pickle")
+        pickle_path = tmp_path / "range.pickle"
 
-        writer_sentinel = run_at_seed(WRITER, 1, pickle_path).strip()
-        reader_sentinel, hashes_agree, index_hit, distinct = run_at_seed(
-            READER, 2, pickle_path
-        ).split()
-
-        # A test where both seeds hashed the sentinel alike would prove nothing.
-        assert writer_sentinel != reader_sentinel
-
-        assert hashes_agree == "True"
-        assert index_hit == "restored"
-        assert distinct == "1"
+        run_at_seed("write", 1, pickle_path)
+        run_at_seed("read", 2, pickle_path)
 
 
 @pytest.mark.parametrize("protocol", [*PROTOCOLS, pytest.param(None, id="deepcopy")])
