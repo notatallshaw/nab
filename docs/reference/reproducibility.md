@@ -4,7 +4,7 @@
 
 Repeatable locking needs a fixed index view and a fixed search order:
 
-- `[tool.nab].uploaded-prior-to` excludes distributions uploaded at or after its timestamp.
+- `[tool.nab].uploaded-prior-to` limits which uploads from HTTP indexes are eligible.
 - `[tool.nab].decision-order = "stable"` prevents response timing and cache warmth from steering
   package order. See [Resolution settings](resolution-settings.md) for its cost.
 
@@ -20,11 +20,13 @@ With the index response held fixed, both settings reproduce the pin set. An abso
 becomes the UTC `created-at`, so identical inputs produce identical lock bytes. With `--upgrade`,
 the lock records the run time as `created-at` and still applies the absolute cutoff to uploads.
 
-The cutoff does not freeze an index. A later yank changes the listing, a deleted file is
-unavailable, and nab trusts reported upload times. Files with no upload time are excluded, except
-local `file://` and find-links artifacts, which remain eligible.
+| File source                                                                | Effect of an upload cutoff                                                  |
+| -------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| HTTP index                                                                 | The file must report a valid, timezone-aware upload time before the cutoff. |
+| File on disk, including local `file://` indexes and find-links directories | The file stays eligible regardless of its reported upload time.             |
 
-A resolve mixing those sources with an index is only partly time-bounded.
+Nab relies on each index's current listing and reported upload times. A later yank or removal can
+change the result.
 
 ## Relative upload cutoffs
 
