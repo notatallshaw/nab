@@ -14,11 +14,11 @@ source or a remote sdist build, so a host that offers neither may raise
 Queued fetches publish results in :class:`~nab_provider.index.store.InMemoryIndex`.
 Declared sources and build metadata are returned directly to the caller.
 
-A queued request registers its waiter under a pending key.
-:func:`~nab_provider.index.store.metadata_pending_key` and
-:func:`~nab_provider.index.store.range_pending_key` build the ``metadata:`` and
-``range:`` keys; the ``listing:``, ``sdist:`` and ``sdist-archive:`` keys have
-no builder.
+A queued request registers its waiter under a
+:data:`~nab_provider.index.store.PendingKey`. The tuple starts with the
+operation and package. Source requests also use the artifact's cache key.
+Metadata and range requests include the version and URL so sibling files
+of a release have separate waiters.
 """
 
 from __future__ import annotations

@@ -15,7 +15,7 @@ __lazy_modules__ = (
 import threading
 from contextlib import contextmanager
 from hashlib import sha256
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple, TypeAlias
 
 from packaging.utils import canonicalize_version
 
@@ -32,33 +32,23 @@ if TYPE_CHECKING:
 
 __all__ = [
     "InMemoryIndex",
+    "PendingKey",
     "WheelMetadataContext",
-    "metadata_pending_key",
-    "range_pending_key",
     "sdist_artifact_key",
 ]
+
+
+PendingKey: TypeAlias = (
+    tuple[Literal["listing"], str]
+    | tuple[Literal["metadata"], str, str, str | None]
+    | tuple[Literal["range"], str, str, str]
+    | tuple[Literal["sdist", "sdist-archive"], str, str]
+)
 
 
 # Every published key shares this one set event rather than keeping its own.
 _PUBLISHED = threading.Event()
 _PUBLISHED.set()
-
-
-def metadata_pending_key(package: str, version: str, metadata_url: str | None) -> str:
-    """Return the pending key for one sidecar fetch.
-
-    The URL is in the key so two wheels of a version do not share a request.
-    """
-    return f"metadata:{package}:{version}:{metadata_url}"
-
-
-def range_pending_key(package: str, version: str, wheel_url: str) -> str:
-    """Return the pending key for one range read.
-
-    The wheel URL is in the key: sibling sidecar-less wheels of a version can
-    declare different dependencies.
-    """
-    return f"range:{package}:{version}:{wheel_url}"
 
 
 def sdist_artifact_key(version: str, url: str) -> str:
@@ -67,7 +57,7 @@ def sdist_artifact_key(version: str, url: str) -> str:
     return "artifact-" + sha256(f"{version}\0{url}".encode()).hexdigest()
 
 
-def _project_table_only(data: Mapping[str, Any]) -> dict[str, Any]:
+def _project_table_only(data: Mapping[str, object]) -> dict[str, object]:
     """Return ``data`` cut to ``[project]``, empty unless that key holds a table."""
     project = data.get("project")
     return {"project": project} if isinstance(project, dict) else {}
@@ -106,7 +96,7 @@ class InMemoryIndex:
     def __init__(self) -> None:
         """Create an empty index."""
         self._lock = threading.Lock()
-        self._pending: dict[str, threading.Event] = {}
+        self._pending: dict[PendingKey, threading.Event] = {}
 
         self._listings: dict[str, _ListingResult] = {}
         # Publish the index name and whether the route was pinned together.
@@ -131,7 +121,7 @@ class InMemoryIndex:
         # Packages whose offline skips have already been warned about.
         self._offline_metadata_warned: set[str] = set()
 
-        self._sdist_pyproject: dict[tuple[str, str], Mapping[str, Any] | None] = {}
+        self._sdist_pyproject: dict[tuple[str, str], Mapping[str, object] | None] = {}
         self._sdist_archives: dict[tuple[str, str], bytes | BaseException | None] = {}
 
         # The mechanical outcome of a rung-4 range read, per wheel URL, for
@@ -152,7 +142,7 @@ class InMemoryIndex:
         self._built_metadata: dict[tuple[str, str], WheelMetadata] = {}
 
     @contextmanager
-    def _publishing(self, key: str) -> Generator[None, None, None]:
+    def _publishing(self, key: PendingKey) -> Generator[None, None, None]:
         """Hold the lock for a store write, then wake ``key``'s waiter.
 
         The wake is outside the lock, and a body that raises skips it.
@@ -226,7 +216,7 @@ class InMemoryIndex:
         self._publish_listing(package, result)
 
     def _publish_listing(self, package: str, result: _ListingResult) -> None:
-        with self._publishing(f"listing:{package}"):
+        with self._publishing(("listing", package)):
             self._consistent_wheel_metadata.pop(package, None)
             self._consistent_metadata_contexts.pop(package, None)
             self._listings[package] = result
@@ -468,9 +458,8 @@ class InMemoryIndex:
         ``metadata_url`` selects an artifact slot. ``None`` data records a
         missing sidecar without replacing version-level PKG-INFO.
         """
-        key = metadata_pending_key(package, version, metadata_url)
         slot = (package, version, metadata_url)
-        with self._publishing(key):
+        with self._publishing(("metadata", package, version, metadata_url)):
             self._write_metadata_slot(slot, data, from_sdist=False)
 
     def store_metadata_error(
@@ -486,8 +475,7 @@ class InMemoryIndex:
         may fall back to the sdist, an error says an advertised sidecar failed
         to fetch or failed its published hash, so it must not fall through.
         """
-        key = metadata_pending_key(package, version, metadata_url)
-        with self._publishing(key):
+        with self._publishing(("metadata", package, version, metadata_url)):
             self._write_metadata_slot(
                 (package, version, metadata_url), error, from_sdist=False
             )
@@ -547,8 +535,7 @@ class InMemoryIndex:
         ``version``. The separate pending key lets an sdist request run
         alongside or after a failed wheel request.
         """
-        key = f"sdist:{package}:{version}"
-        with self._publishing(key):
+        with self._publishing(("sdist", package, version)):
             self._write_metadata_slot((package, version, None), data, from_sdist=True)
 
     def store_sdist_metadata_error(
@@ -560,8 +547,7 @@ class InMemoryIndex:
         yielded no PKG-INFO; an error means it failed to fetch or failed its
         published hash, so the resolve aborts.
         """
-        key = f"sdist:{package}:{version}"
-        with self._publishing(key):
+        with self._publishing(("sdist", package, version)):
             self._write_metadata_slot((package, version, None), error, from_sdist=False)
 
     def metadata_from_sdist(self, package: str, version: str) -> bool:
@@ -576,8 +562,7 @@ class InMemoryIndex:
         The text is authoritative wheel METADATA, so it uses
         ``from_sdist=False`` and skips the :pep:`643` check.
         """
-        key = range_pending_key(package, version, wheel_url)
-        with self._publishing(key):
+        with self._publishing(("range", package, version, wheel_url)):
             self._write_metadata_slot(
                 (package, version, wheel_url), data, from_sdist=False
             )
@@ -589,8 +574,7 @@ class InMemoryIndex:
         member, an offline cold miss, a dead fetcher loop) is a rung miss, not
         an error, so the read falls through to the sdist rung.
         """
-        key = range_pending_key(package, version, wheel_url)
-        with self._publishing(key):
+        with self._publishing(("range", package, version, wheel_url)):
             self._metadata.pop((package, version, wheel_url), None)
 
     def store_range_error(
@@ -602,8 +586,7 @@ class InMemoryIndex:
         blob, or a wheel URL the index advertised and could not serve, fails
         the resolve rather than falling through to the sdist.
         """
-        key = range_pending_key(package, version, wheel_url)
-        with self._publishing(key):
+        with self._publishing(("range", package, version, wheel_url)):
             self._write_metadata_slot(
                 (package, version, wheel_url), error, from_sdist=False
             )
@@ -622,7 +605,7 @@ class InMemoryIndex:
         return self._range_outcomes.get((package, version, wheel_url))
 
     def store_sdist_pyproject(
-        self, package: str, version: str, data: Mapping[str, Any] | None
+        self, package: str, version: str, data: Mapping[str, object] | None
     ) -> None:
         """Store the pyproject cut to ``[project]`` for static-metadata fallback.
 
@@ -635,7 +618,7 @@ class InMemoryIndex:
 
     def get_sdist_pyproject(
         self, package: str, version: str
-    ) -> Mapping[str, Any] | None:
+    ) -> Mapping[str, object] | None:
         """Return the ``[project]`` cut, or ``None`` if absent or unfetched."""
         return self._sdist_pyproject.get((package, version))
 
@@ -643,8 +626,7 @@ class InMemoryIndex:
         self, package: str, version: str, data: bytes | None
     ) -> None:
         """Cache sdist archive bytes, or ``None`` when no archive was fetched."""
-        key = f"sdist-archive:{package}:{version}"
-        with self._publishing(key):
+        with self._publishing(("sdist-archive", package, version)):
             self._sdist_archives[(package, version)] = data
 
     def get_sdist_archive(self, package: str, version: str) -> bytes | None:
@@ -660,8 +642,7 @@ class InMemoryIndex:
         Callers use the error to distinguish a failed download from an archive
         the index never offered.
         """
-        key = f"sdist-archive:{package}:{version}"
-        with self._publishing(key):
+        with self._publishing(("sdist-archive", package, version)):
             self._sdist_archives[(package, version)] = error
 
     def get_sdist_archive_error(
@@ -671,7 +652,7 @@ class InMemoryIndex:
         result = self._sdist_archives.get((package, version))
         return result if isinstance(result, BaseException) else None
 
-    def get_or_create_pending(self, key: str) -> tuple[threading.Event, bool]:
+    def get_or_create_pending(self, key: PendingKey) -> tuple[threading.Event, bool]:
         """Return ``key``'s waitable event, and whether it already existed.
 
         The speculative prefetch, the scan batch and the read can all ask for

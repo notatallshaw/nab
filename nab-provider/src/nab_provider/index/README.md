@@ -14,3 +14,6 @@ These records connect the index clients, fetch coordinator, and provider.
 The index client parses response and disk-cache formats. The fetch coordinator publishes its answers
 through the provider's store. An empty listing keeps the report from its lookup so the provider can
 explain why it has no candidates.
+
+Pending keys include the operation and package, with a version or URL for artifact work. The store
+publishes the result before waking callers waiting on that key.

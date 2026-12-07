@@ -63,8 +63,6 @@ from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.index.listing import ListingDiagnostics
 from nab_provider.index.snapshot import ListingSnapshot
 from nab_provider.index.store import (
-    metadata_pending_key,
-    range_pending_key,
     sdist_artifact_key,
 )
 from nab_provider.metadata import WheelMetadata
@@ -344,7 +342,7 @@ class TestFetchCoordinator:
             return_value=httpx.Response(200, json=LISTING_JSON)
         )
         with _coord() as coord:
-            claimed, _ = coord.index.get_or_create_pending("listing:testpkg")
+            claimed, _ = coord.index.get_or_create_pending(("listing", "testpkg"))
             event = coord.request_listing("testpkg")
             assert event is claimed
             assert route.call_count == 0
@@ -620,13 +618,13 @@ class TestFetchCoordinator:
 
         newest = "https://f.com/pkg-3.0-py3-none-any.whl.metadata"
         _, newest_prefetched = coord.index.get_or_create_pending(
-            f"metadata:pkg:3.0:{newest}"
+            ("metadata", "pkg", "3.0", newest)
         )
         assert newest_prefetched
 
         older = "https://f.com/pkg-2.0-py3-none-any.whl.metadata"
         _, older_prefetched = coord.index.get_or_create_pending(
-            f"metadata:pkg:2.0:{older}"
+            ("metadata", "pkg", "2.0", older)
         )
         assert not older_prefetched
 
@@ -768,7 +766,9 @@ class TestFetchCoordinator:
 
             # Fail the sidecar request after the archive metadata has landed.
             url = "https://files.example.com/pkg-1.0.whl.metadata"
-            claimed, _ = coord.index.get_or_create_pending(f"metadata:pkg:1.0:{url}")
+            claimed, _ = coord.index.get_or_create_pending(
+                ("metadata", "pkg", "1.0", url)
+            )
             coord._submit(
                 fetch_requests.SidecarMetadata(
                     package="pkg",
@@ -1244,7 +1244,7 @@ class TestFetchCoordinator:
         respx.get(url__regex=r".*").mock(return_value=httpx.Response(200, text="meta"))
         with _coord() as coord:
             claimed, _ = coord.index.get_or_create_pending(
-                "metadata:pkg:1.0:https://f.com/m"
+                ("metadata", "pkg", "1.0", "https://f.com/m")
             )
             event = coord.request_metadata("pkg", "1.0", "https://f.com/m")
 
@@ -1500,7 +1500,11 @@ class TestFetchCoordinator:
         )
         with _coord() as coord:
             claimed, _ = coord.index.get_or_create_pending(
-                f"sdist:pkg:{sdist_artifact_key('1.0', 'https://f.com/pkg-1.0.tar.gz')}"
+                (
+                    "sdist",
+                    "pkg",
+                    sdist_artifact_key("1.0", "https://f.com/pkg-1.0.tar.gz"),
+                )
             )
             event = coord.request_sdist("pkg", "1.0", "https://f.com/pkg-1.0.tar.gz")
 
@@ -1628,7 +1632,11 @@ class TestFetchCoordinator:
         )
         with _coord() as coord:
             claimed, _ = coord.index.get_or_create_pending(
-                f"sdist-archive:pkg:{sdist_artifact_key('1.0', 'https://f.com/pkg-1.0.tar.gz')}"
+                (
+                    "sdist-archive",
+                    "pkg",
+                    sdist_artifact_key("1.0", "https://f.com/pkg-1.0.tar.gz"),
+                )
             )
             event = coord.request_sdist_archive(
                 "pkg", "1.0", "https://f.com/pkg-1.0.tar.gz"
@@ -1758,7 +1766,9 @@ class TestFetchCoordinator:
         archive = tmp_path / "pkg-1.0.tar.gz"
         archive.write_bytes(b"archive")
         with _coord() as coord:
-            claimed, _ = coord.index.get_or_create_pending("sdist-archive:pkg:digest")
+            claimed, _ = coord.index.get_or_create_pending(
+                ("sdist-archive", "pkg", "digest")
+            )
             event = coord.request_direct_archive("pkg", "digest", archive.as_uri())
 
             assert event is claimed
@@ -1856,7 +1866,7 @@ class TestFetchCoordinator:
     def test_crash_between_claiming_and_submitting_a_range_read(self) -> None:
         coord = _coord()
         url = "https://files.example.com/p.whl"
-        event, _ = coord.index.get_or_create_pending(range_pending_key("p", "1", url))
+        event, _ = coord.index.get_or_create_pending(("range", "p", "1", url))
         coord._record_crash(SystemExit("worker stopped"))
 
         coord._submit(fetch_requests.RangeMetadata("p", "1", url, waiter=event))
@@ -1948,7 +1958,7 @@ class TestFetchCoordinator:
         respx.get(url__regex=r".*").mock(return_value=httpx.Response(200, text="meta"))
         with _coord() as coord:
             claimed, _ = coord.index.get_or_create_pending(
-                "metadata:a:1.0:https://f.com/a"
+                ("metadata", "a", "1.0", "https://f.com/a")
             )
             results = coord.request_metadata_batch(
                 [
@@ -3743,7 +3753,7 @@ class TestWarmSyncListingPath:
 
             coord._try_listing_sync = _probe  # type: ignore[method-assign]
             calls = _spy_submit(coord)
-            claimed, _ = coord.index.get_or_create_pending("listing:pkg")
+            claimed, _ = coord.index.get_or_create_pending(("listing", "pkg"))
 
             event = coord.request_listing("pkg")
 
@@ -4505,7 +4515,7 @@ class TestSyncMetadata:
         cache.put_metadata("pkg", url, "cached text")
         coord = _coord(cache_backend=cache)
         pending, existed = coord.index.get_or_create_pending(
-            metadata_pending_key("pkg", "1.0", url)
+            ("metadata", "pkg", "1.0", url)
         )
 
         assert not existed
@@ -4920,7 +4930,7 @@ class TestCacheFirst:
         monkeypatch.setattr(threading.Thread, "start", fail)
         with coord, pytest.raises(RuntimeError):
             coord.request_listing("missing")
-        event, existed = coord.index.get_or_create_pending("listing:missing")
+        event, existed = coord.index.get_or_create_pending(("listing", "missing"))
 
         assert existed
         assert event.is_set()
@@ -4939,7 +4949,7 @@ class TestCacheFirst:
         coord = FetchCoordinator(
             Httpx2AsyncTransport(), cache_backend=cache, start_on_demand=True
         )
-        pending, _ = coord.index.get_or_create_pending("listing:pkg")
+        pending, _ = coord.index.get_or_create_pending(("listing", "pkg"))
         with coord:
             assert coord.request_listing("pkg", speculative=True) is pending
             assert not pending.is_set()

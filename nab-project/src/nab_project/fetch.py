@@ -43,7 +43,7 @@ import threading
 from collections import defaultdict
 from functools import partial
 from itertools import islice
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from packaging.utils import canonicalize_name
@@ -82,12 +82,7 @@ from nab_provider.index.config import (
     SimpleSerialization,
 )
 from nab_provider.index.files import SdistFile, WheelFile
-from nab_provider.index.store import (
-    InMemoryIndex,
-    metadata_pending_key,
-    range_pending_key,
-    sdist_artifact_key,
-)
+from nab_provider.index.store import InMemoryIndex, sdist_artifact_key
 from nab_provider.metadata import static_project_from_table
 from nab_provider.policy import BuildPolicy
 from nab_provider.project_requirements import project_with_static_requires_python
@@ -881,12 +876,9 @@ class FetchCoordinator:
             speculative = False
 
         if self.index.listing_source(package) is not None:
-            done = threading.Event()
-            done.set()
-            return done
+            return _done_event()
 
-        key = f"listing:{package}"
-        event, existed = self.index.get_or_create_pending(key)
+        event, existed = self.index.get_or_create_pending(("listing", package))
         if existed:
             return event
 
@@ -942,12 +934,11 @@ class FetchCoordinator:
         """Request the sidecar at ``url`` as the metadata for ``(package, version)``."""
         self._check_alive()
         if self.index.has_metadata(package, version, url):
-            done = threading.Event()
-            done.set()
-            return done
+            return _done_event()
 
-        key = metadata_pending_key(package, version, url)
-        event, existed = self.index.get_or_create_pending(key)
+        event, existed = self.index.get_or_create_pending(
+            ("metadata", package, version, url)
+        )
         if not existed and not self._try_metadata_sync(package, version, url):
             self._submit(
                 fetch_requests.SidecarMetadata(
@@ -1022,8 +1013,9 @@ class FetchCoordinator:
     ) -> threading.Event:
         """Share one in-flight or completed read of the exact wheel."""
         self._check_alive()
-        key = range_pending_key(package, version, wheel_url)
-        event, existed = self.index.get_or_create_pending(key)
+        event, existed = self.index.get_or_create_pending(
+            ("range", package, version, wheel_url)
+        )
         if not existed:
             self._submit(
                 fetch_requests.RangeMetadata(
@@ -1045,15 +1037,16 @@ class FetchCoordinator:
     ) -> threading.Event:
         """Request sdist PKG-INFO extraction.
 
-        Uses a separate ``sdist:`` pending key so it can fire even
+        Uses an sdist pending key so it can run even
         when a prior wheel metadata fetch already cached ``None``
         for the same ``(package, version)`` slot. The fetcher verifies the
         downloaded archive against ``sdist_hashes`` before extraction.
         """
         self._check_alive()
         source_key = sdist_artifact_key(version, url)
-        key = f"sdist:{package}:{source_key}"
-        event, existed = self.index.get_or_create_pending(key)
+        event, existed = self.index.get_or_create_pending(
+            ("sdist", package, source_key)
+        )
         if not existed and not self._try_sdist_sync(package, source_key):
             self._submit(
                 fetch_requests.SdistMetadata(
@@ -1094,8 +1087,10 @@ class FetchCoordinator:
         before storing the bytes.
         """
         self._check_alive()
-        key = f"sdist-archive:{package}:{sdist_artifact_key(version, url)}"
-        event, existed = self.index.get_or_create_pending(key)
+        source_key = sdist_artifact_key(version, url)
+        event, existed = self.index.get_or_create_pending(
+            ("sdist-archive", package, source_key)
+        )
         if not existed:
             self._submit(
                 fetch_requests.SdistArchive(
@@ -1122,8 +1117,9 @@ class FetchCoordinator:
         :meth:`request_sdist_archive`; the caller checks the declared hashes.
         """
         self._check_alive()
-        key = f"sdist-archive:{package}:{version}"
-        event, existed = self.index.get_or_create_pending(key)
+        event, existed = self.index.get_or_create_pending(
+            ("sdist-archive", package, version)
+        )
         if not existed:
             self._submit(
                 fetch_requests.DirectArchive(
@@ -1212,8 +1208,9 @@ class FetchCoordinator:
                 results.append((package, version, _done_event()))
                 continue
 
-            key = metadata_pending_key(package, version, url)
-            event, existed = self.index.get_or_create_pending(key)
+            event, existed = self.index.get_or_create_pending(
+                ("metadata", package, version, url)
+            )
             if not existed and not self._try_metadata_sync(package, version, url):
                 batch.append(
                     fetch_requests.SidecarMetadata(
@@ -1780,7 +1777,7 @@ class FetchCoordinator:
         self.index.store_sdist_metadata(package, source_key, pkg_info)
 
     def _release_archive_if_metadata_is_static(
-        self, package: str, version: str, table: Mapping[str, Any] | None
+        self, package: str, version: str, table: Mapping[str, object] | None
     ) -> None:
         """Keep the archive if a build may supply dependencies or Requires-Python."""
         if self._sdist_archive_hold is None or table is None:
