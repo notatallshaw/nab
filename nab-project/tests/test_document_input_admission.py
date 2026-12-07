@@ -9,8 +9,13 @@ from packaging.markers import Marker
 from nab_project import toml_io, toml_writer
 from nab_project.lockfile import pylock
 from nab_project.lockfile.model import IndexPin, LockInput, PinShape, TargetLock
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget, environment_declaration
+from nab_provider.targets.model import (
+    ResolveTarget,
+)
+from nab_provider.targets.selectors import (
+    environment_declaration,
+)
+from nab_provider.targets.tags import PlatformSpec
 
 from .lock_artifacts import make_wheel_artifact
 

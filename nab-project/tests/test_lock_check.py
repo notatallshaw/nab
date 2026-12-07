@@ -51,8 +51,14 @@ from nab_provider.overrides import PackageOverride
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import DecisionOrder
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import Matrix, MatrixInclude, ResolveTarget
+from nab_provider.targets.matrix import (
+    Matrix,
+    MatrixInclude,
+)
+from nab_provider.targets.model import (
+    ResolveTarget,
+)
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_metadata, make_wheel, pkg_override
 from nab_test_support.coordinator import make_coordinator
 

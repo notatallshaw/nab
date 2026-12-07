@@ -52,7 +52,7 @@ from nab_provider.provider import (
     DistPolicy,
     ResolutionStrategy,
 )
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
 from nab_test_support.coordinator import make_coordinator
 
 # Every registry option carrying a CLI flag, keyed on the option's key.

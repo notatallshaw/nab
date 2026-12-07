@@ -11,8 +11,8 @@ import pytest
 from nab_provider.index.files import WheelFile
 from nab_provider.index.store import InMemoryIndex
 from nab_provider.provider import Provider
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import (
     FakeFetchPort,
     make_coordinator,

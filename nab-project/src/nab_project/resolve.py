@@ -1,6 +1,6 @@
 """Resolve a project's dependencies for the environments it targets.
 
-The host hands in one :class:`~nab_provider.target.ResolveTarget` per
+The host hands in one :class:`~nab_provider.targets.model.ResolveTarget` per
 environment, whether it read a matrix declaring many or a bare project
 declaring none.  Each gets a single-environment resolve against a shared
 :class:`~nab_project.fetch.coordinator.FetchCoordinator`, so a package's listing is
@@ -32,10 +32,11 @@ __lazy_modules__ = (
     "nab_project.inputs",
     "nab_project.lockfile",
     "nab_project.project_input.plan",
-    "nab_provider.marker_holds",
     "nab_provider.pep508",
     "nab_provider.provider",
-    "nab_provider.target",
+    "nab_provider.targets.markers",
+    "nab_provider.targets.model",
+    "nab_provider.targets.selectors",
     "packaging.markers",
     "pathlib",
     "tempfile",
@@ -57,12 +58,11 @@ from typing import TYPE_CHECKING
 
 from packaging.markers import Marker
 
-from nab_provider.marker_holds import DependencyMarkerEvaluator
 from nab_provider.pep508 import parse_requirement
 from nab_provider.provider import ListingFilterCache
-from nab_provider.target import (
+from nab_provider.targets.markers import DependencyMarkerEvaluator
+from nab_provider.targets.selectors import (
     UNBOUNDABLE_MARKER_VARIABLES,
-    ResolveTarget,
     environment_declaration,
     marker_variables,
 )
@@ -99,6 +99,9 @@ if TYPE_CHECKING:
     from nab_provider.fetch_port import PrefetchSettings
     from nab_provider.provider import ResolutionStrategy
     from nab_provider.resolver_inputs import MarkerHolds
+    from nab_provider.targets.model import (
+        ResolveTarget,
+    )
 
     from .lockfile.preferences import SavedPreferences
     from .project_input.prepared import PreparedProjectInput
@@ -359,7 +362,7 @@ def resolve_with_coordinator(  # noqa: PLR0913 - the knobs of a bare resolve
 
     ``marker_holds`` decides whether a root requirement's marker holds for
     a target's environment. Without one, roots use
-    :func:`~nab_provider.marker_holds.dependency_marker_holds` semantics.
+    :func:`~nab_provider.targets.markers.dependency_marker_holds` semantics.
     A host with its own marker machinery passes that instead and keeps
     ``nab_markersets`` off the engine's path.
 
@@ -524,7 +527,7 @@ def _declared_environments(
     so an installer answering one of those markers differently needs a
     different package set.  Each declaration is built from the markers that
     target's resolve read (see
-    :func:`~nab_provider.target.environment_declaration`).
+    :func:`~nab_provider.targets.selectors.environment_declaration`).
     """
     # A matrix consults the same marker on every target it expands to.
     texts = {str(marker) for markers in consulted.values() for marker in markers}

@@ -8,8 +8,8 @@ from packaging.version import Version
 from nab_provider.errors import IncompatiblePythonError, UnsupportedSdistError
 from nab_provider.metadata import parse_metadata
 from nab_provider.provider import BuildPolicy, Provider
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import (
     make_coordinator,
     make_metadata,

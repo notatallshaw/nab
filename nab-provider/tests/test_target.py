@@ -1,4 +1,4 @@
-"""Tests for :class:`nab_provider.target.ResolveTarget`.
+"""Tests for :class:`nab_provider.targets.model.ResolveTarget`.
 
 The host constructors take their environment and tag sources as
 arguments, so every test here names the interpreter it means instead of
@@ -19,27 +19,39 @@ from packaging.specifiers import Specifier, SpecifierSet
 from packaging.tags import Tag
 from packaging.version import InvalidVersion, Version
 
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import (
-    IMPLEMENTATION_MARKERS,
-    PEP508_MARKER_VARIABLES,
-    PLATFORM_MARKERS,
-    UNBOUNDABLE_MARKER_VARIABLES,
-    Matrix,
+from nab_provider.targets.boundaries import (
     NonIntervalMarkerError,
-    ResolveTarget,
-    apply_python_axis_overlay,
-    check_free_threaded,
-    declared_environment,
-    declared_range_marker,
-    environment_declaration,
-    host_environment,
-    marker_variables,
     micro_boundaries,
     micro_boundary_points,
-    python_axis_environment,
     slices_from_points,
+)
+from nab_provider.targets.environment import (
+    host_environment,
+)
+from nab_provider.targets.matrix import (
+    Matrix,
+)
+from nab_provider.targets.model import (
+    IMPLEMENTATION_MARKERS,
+    PLATFORM_MARKERS,
+    ResolveTarget,
+    declared_environment,
+)
+from nab_provider.targets.python import (
+    apply_python_axis_overlay,
+    python_axis_environment,
+)
+from nab_provider.targets.selectors import (
+    PEP508_MARKER_VARIABLES,
+    UNBOUNDABLE_MARKER_VARIABLES,
+    declared_range_marker,
+    environment_declaration,
+    marker_variables,
     unboundable_variables,
+)
+from nab_provider.targets.tags import (
+    PlatformSpec,
+    check_free_threaded,
 )
 from nab_test_support import get_int_max_str_digits
 

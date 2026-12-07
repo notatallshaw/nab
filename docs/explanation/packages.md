@@ -53,8 +53,8 @@ format's fields. Requirements output lists the selected files for each target.
 ### Matrix ownership
 
 ```python
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import Matrix, MatrixInclude
+from nab_provider.targets.tags import PlatformSpec
+from nab_provider.targets.matrix import Matrix, MatrixInclude
 
 matrix = Matrix(
     python=">=3.10,<3.16",
@@ -125,9 +125,9 @@ For prefetch controls, saved-version preferences and an offline provider example
 ## Python 3.15 imports
 
 ```python
-__lazy_modules__ = ("nab_provider.target",)
+__lazy_modules__ = ("nab_provider.targets.matrix",)
 
-from nab_provider.target import Matrix
+from nab_provider.targets.matrix import Matrix
 ```
 
 Nab uses [explicit lazy-import declarations](https://peps.python.org/pep-0810/#semantics) on Python

@@ -16,11 +16,11 @@ from packaging.utils import canonicalize_name
 
 from nab_index.file_urls import is_file_url, parse_file_url
 from nab_provider.conflict_kind import EMPTY_MEMBERSHIP_SETS
-from nab_provider.environment import classify_dependency, marker_environment
 from nab_provider.index.hashes import select_artifact_hash
-from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.pep508 import parse_requirement
-from nab_provider.target import micro_boundaries
+from nab_provider.targets.boundaries import micro_boundaries
+from nab_provider.targets.environment import classify_dependency, marker_environment
+from nab_provider.targets.markers import dependency_marker_holds
 
 from .. import toml_io
 from ..build_backend import project_metadata
@@ -49,7 +49,7 @@ if TYPE_CHECKING:
 
     from nab_provider.metadata import WheelMetadata
     from nab_provider.sources.model import LocalSource
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
     from ..inputs import ResolveInputs
     from ..project_input.plan import ResolveFork

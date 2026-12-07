@@ -12,7 +12,7 @@ __lazy_modules__ = (
     "nab_project.lockfile.evidence",
     "nab_project.lockfile.model",
     "nab_project.toml_writer",
-    "nab_provider.marker_holds",
+    "nab_provider.targets.markers",
     "packaging.markers",
     "packaging.pylock",
     "packaging.specifiers",
@@ -32,7 +32,7 @@ from packaging.utils import canonicalize_name, is_normalized_name
 from packaging.version import Version
 
 from nab_index.atomic import atomic_write_text
-from nab_provider.marker_holds import intractable_as_error
+from nab_provider.targets.markers import intractable_as_error
 
 from .. import toml_writer
 from ._emission.artifacts import index_fields, index_package, pin_to_package
@@ -145,7 +145,7 @@ def render_lock(lock_input: LockInput, *, lock_dir: Path | None = None) -> str:
 
     Raises :class:`LockValidationError` when the document it would build
     does not satisfy PEP 751, and
-    :class:`~nab_provider.marker_holds.IntractableMarkerError` when a marker
+    :class:`~nab_provider.targets.markers.IntractableMarkerError` when a marker
     overruns the algebra's budget.
     """
     require_artifact_hashes(lock_input)

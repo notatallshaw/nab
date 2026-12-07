@@ -222,7 +222,7 @@ uploaded-prior-to = "P7D"
 
 [tool.nab.matrix]
 python = ">=3.10,<3.16"
-# Platform IDs from nab_provider.target.PLATFORM_MARKERS.
+# Platform IDs from nab_provider.targets.model.PLATFORM_MARKERS.
 platforms = [
     "linux_x86_64",
     "linux_aarch64",

@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
     from nab_markersets.conversions import PreparedMarkerSets
     from nab_markersets.markersets import DecisionStore
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
 
 _PINNED_ATOM = re.compile(r'\A(\w+) == "([^"]*)"\Z')

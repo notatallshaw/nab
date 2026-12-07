@@ -42,7 +42,6 @@ from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
 from nab_provider.index.config import DEFAULT_INDEX_URL, IndexConfig
 from nab_provider.index.files import SdistFile, WheelFile, rehydrated_wheel
 from nab_provider.index.store import sdist_artifact_key
-from nab_provider.marker_holds import UnevaluableMarkerError, dependency_marker_holds
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride
 from nab_provider.provider import (
@@ -59,8 +58,14 @@ from nab_provider.provider import (
 from nab_provider.resolver_inputs import build_resolver_inputs
 from nab_provider.sources.model import LocalSource
 from nab_provider.sources.vcs_admission import VcsConfig
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.environment import (
+    UnevaluableMarkerError,
+)
+from nab_provider.targets.markers import (
+    dependency_marker_holds,
+)
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import (
     FakeFetchPort,
     make_metadata,

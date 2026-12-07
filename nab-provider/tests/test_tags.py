@@ -1,4 +1,4 @@
-"""Tests for ``nab_provider.tags``: the tags a target accepts, and the wheel it picks.
+"""Tests for ``nab_provider.targets.tags``: the tags a target accepts, and the wheel it picks.
 
 Pins:
 
@@ -23,7 +23,8 @@ import pytest
 from packaging.tags import Tag
 
 from nab_provider.index.files import WheelFile
-from nab_provider.tags import (
+from nab_provider.targets.model import PLATFORM_MARKERS
+from nab_provider.targets.tags import (
     _PLATFORM_ARCH,
     _PLATFORM_KIND,
     Libc,
@@ -38,7 +39,6 @@ from nab_provider.tags import (
     python_axis_accepts,
     wheel_tag_set,
 )
-from nab_provider.target import PLATFORM_MARKERS
 from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
@@ -737,16 +737,16 @@ class TestWheelCompatibility:
     def test_repeated_filename_is_decomposed_once(self) -> None:
         """A repeated wheel filename is parsed once, not once per lookup."""
         filename = "starlette-1.3.1-py3-none-any.whl"
-        if hasattr(wheel_tag_set, "cache_clear"):
-            wheel_tag_set.cache_clear()
+        wheel_tag_set.cache_clear()
 
-        with patch("nab_provider.tags._parse_tag_str", wraps=_parse_tag_str) as parse:
-            first = wheel_tag_set(filename)
-            repeats = [wheel_tag_set(filename) for _ in range(8)]
+        first = wheel_tag_set(filename)
+        repeats = [wheel_tag_set(filename) for _ in range(8)]
+        cache = wheel_tag_set.cache_info()
 
         assert first == _parse_tag_str("py3-none-any")
         assert all(result is first for result in repeats)
-        assert parse.call_count == 1
+        assert cache.misses == 1
+        assert cache.hits == len(repeats)
 
     def test_accepts_manylinux_at_runs_on_libc(self) -> None:
         """A manylinux_2_17 wheel matches a glibc 2.17 target."""
@@ -847,34 +847,6 @@ class TestWheelCompatibility:
             upload_time=None,
         )
         assert not _compatible(sdist_like, python_version="3.11", spec=spec)
-
-    def test_unparseable_tag_string(self) -> None:
-        """A wheel whose tag segment trips ``parse_tag`` is rejected.
-
-        ``packaging.tags.parse_tag`` is permissive but does have a
-        few error paths (e.g. an empty tag).  We patch it to raise
-        and verify our ``except Exception`` handler returns None.
-        """
-        spec = PlatformSpec("linux_x86_64")
-        wheel = WheelFile(
-            filename="forced-1.0-cp311-cp311-linux_x86_64.whl",
-            url="",
-            version="1.0",
-            requires_python=None,
-            has_metadata=False,
-            upload_time=None,
-        )
-        # Clear before, so the patched ``parse_tag`` runs, and after, so no
-        # later test sees this suffix cached as unparseable.
-        _parse_tag_str.cache_clear()
-        try:
-            with patch(
-                "nab_provider.tags.ptags.parse_tag",
-                side_effect=ValueError("forced"),
-            ):
-                assert not _compatible(wheel, python_version="3.11", spec=spec)
-        finally:
-            _parse_tag_str.cache_clear()
 
 
 class TestSelectWheel:
@@ -1078,7 +1050,9 @@ class TestSelectWheel:
         untagged = _wheel("pkg-1.0-py3-none-any.whl")
         rebuild = _wheel("pkg-1.0-5-py3-none-any.whl")
 
-        with patch("nab_provider.tags.int", side_effect=ValueError, create=True):
+        with patch(
+            "nab_provider.targets.tags.int", side_effect=ValueError, create=True
+        ):
             chosen = tags.pick([untagged, rebuild])
 
         assert chosen is untagged

@@ -9,26 +9,14 @@ FIXTURES = Path(__file__).resolve().parents[1] / "tasks" / "engine_markersets_fi
 
 
 @pytest.mark.parametrize(
-    ("entry", "exempt", "status"),
-    [
-        ("_direct", True, 1),
-        ("_through_package", True, 1),
-        ("_unused", True, 0),
-        ("_unused", False, 1),
-    ],
+    "entry",
+    ["_direct", "_through_package", "_unused"],
 )
-def test_eager_conversion_imports_require_an_exemption(
-    entry: str, *, exempt: bool, status: int
-) -> None:
+def test_eager_conversion_imports_are_rejected(entry: str) -> None:
     module = checker.Module(
         checker.ENGINE_MODULE, FIXTURES / "eager.py", is_package=False
     )
-    exemptions = {checker.ENGINE_MODULE: "Test import without use."} if exempt else {}
-
-    assert (
-        checker.check_engine({checker.ENGINE_MODULE: module}, exemptions, entry=entry)
-        == status
-    )
+    assert checker.check_engine({checker.ENGINE_MODULE: module}, entry=entry) == 1
 
 
 @pytest.mark.parametrize(
@@ -50,6 +38,4 @@ def test_deferred_marker_imports_are_rejected_when_reached(
         checker.ENGINE_MODULE, FIXTURES / "deferred.py", is_package=False
     )
 
-    assert (
-        checker.check_engine({checker.ENGINE_MODULE: module}, {}, entry=entry) == status
-    )
+    assert checker.check_engine({checker.ENGINE_MODULE: module}, entry=entry) == status

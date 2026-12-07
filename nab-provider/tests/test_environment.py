@@ -2,9 +2,9 @@
 
 import pytest
 
-from nab_provider.environment import marker_environment
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.environment import marker_environment
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 
 
 def test_complete_mapping_is_copied_without_losing_fields() -> None:

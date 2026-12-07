@@ -94,7 +94,7 @@ if TYPE_CHECKING:
     from nab_provider.declarations import DependencyDeclaration
     from nab_provider.index.config import IndexConfig
     from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
     from .model import LockInput, PinShape
 

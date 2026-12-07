@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from nab_provider.policy import DistPolicy
     from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
     from nab_provider.sources.vcs_admission import VcsConfig
-    from nab_provider.target import ImplementationOverride, MatrixInclude
+    from nab_provider.targets.matrix import ImplementationOverride, MatrixInclude
 
     from ..flagtypes import EnumValue
     from .values.targets import MatrixConfig

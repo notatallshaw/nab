@@ -33,6 +33,10 @@ if TYPE_CHECKING:
 
     from packaging.pylock import Pylock
 
+    from nab_provider.targets.model import (
+        ResolveTarget,
+    )
+
 if sys.version_info >= (3, 11):
     import tomllib
 else:
@@ -61,8 +65,13 @@ from nab_project.resolve import (
 )
 from nab_provider.index.config import IndexConfig
 from nab_provider.provider import ResolutionStrategy
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import Matrix, ResolveTarget, environment_declaration
+from nab_provider.targets.matrix import (
+    Matrix,
+)
+from nab_provider.targets.selectors import (
+    environment_declaration,
+)
+from nab_provider.targets.tags import PlatformSpec
 from nab_resolver.errors import ResolutionError
 
 BENCHMARKS_DIR = Path(__file__).parent

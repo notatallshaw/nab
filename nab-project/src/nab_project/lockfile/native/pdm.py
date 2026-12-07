@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from packaging.tags import sys_tags
 from packaging.utils import canonicalize_name
 
-from nab_provider.marker_holds import intractable_as_error
+from nab_provider.targets.markers import intractable_as_error
 from nab_provider.value import replace
 
 from ..errors import LockValidationError
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
     from packaging.pylock import Package
 
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
     from ..model import LockInput
     from .projection import ProjectedPackage

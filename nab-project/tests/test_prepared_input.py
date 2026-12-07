@@ -139,7 +139,7 @@ def test_prepared_identity_and_roots_are_part_of_saved_validation(
 ) -> None:
     from nab_project.inputs import ResolveInputs
     from nab_project.lockfile.evidence import snapshot_inputs
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
     path = tmp_path / "pyproject.toml"
     path.write_text('[project]\nname="root"\ndependencies=[]\n')
@@ -163,7 +163,7 @@ def test_complete_requirements_bind_extras_and_keep_environment_conditions(
 ) -> None:
     from nab_project.inputs import ResolveInputs
     from nab_project.project_input.plan import complete_project_requirements
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
     document = {
         "project": {
@@ -201,7 +201,7 @@ def test_complete_requirements_refuse_declared_alternatives(tmp_path: Path) -> N
     from nab_project.conflicts import ConflictKind, ConflictMember, ConflictSet
     from nab_project.inputs import ResolveInputs
     from nab_project.project_input.plan import complete_project_requirements
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
     document = {"dependency-groups": {"test": ["pytest"], "release": ["twine"]}}
     inputs = ResolveInputs(

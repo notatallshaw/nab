@@ -25,8 +25,8 @@ from nab_provider.index.snapshot import ListingSnapshot
 from nab_provider.policy import DistPolicy
 from nab_provider.provider import ListingFilterCache, Provider
 from nab_provider.stats import ProviderStats
-from nab_provider.tags import PlatformSpec, TagSet, wheel_tag_set
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec, TagSet, wheel_tag_set
 from nab_provider.testing import (
     make_coordinator,
     make_metadata,

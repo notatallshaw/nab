@@ -24,14 +24,18 @@ from packaging.markers import Marker
 from packaging.version import Version
 
 from nab_project.lockfile.coverage import CoverageError, validate_marker_coverage
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import (
-    ResolveTarget,
-    declared_range_marker,
-    environment_declaration,
+from nab_provider.targets.boundaries import (
     micro_boundary_points,
     slices_from_points,
 )
+from nab_provider.targets.model import (
+    ResolveTarget,
+)
+from nab_provider.targets.selectors import (
+    declared_range_marker,
+    environment_declaration,
+)
+from nab_provider.targets.tags import PlatformSpec
 
 from .strategies import PROPERTY_SETTINGS
 

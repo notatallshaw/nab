@@ -18,7 +18,7 @@ from nab_project.lockfile.policy import LockPolicy
 from .lock_registry import Registry
 
 if TYPE_CHECKING:
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
 
 @pytest.mark.parametrize(

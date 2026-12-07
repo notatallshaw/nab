@@ -20,8 +20,11 @@ Supported imports:
         sdist_artifact_key
     nab_provider.provider  ListingFilterCache, Provider
     nab_provider.stats  ProviderStats
-    nab_provider.target  ResolveTarget
-    nab_provider.environment  classify_dependency, marker_environment
+    nab_provider.targets.model  ResolveTarget
+    nab_provider.targets.matrix  ImplementationOverride, Matrix, MatrixInclude
+    nab_provider.targets.tags  PlatformSpec, TagSet
+    nab_provider.targets.environment  classify_dependency, host_environment,
+        marker_environment
     nab_provider.requirements_file  expand_project_requirements
     nab_provider.sources.vcs_request  VcsClone, VcsCloneError, VcsRequest
     nab_provider.yanked.files  YankedListing, YankedSdistFile, YankedWheelFile,

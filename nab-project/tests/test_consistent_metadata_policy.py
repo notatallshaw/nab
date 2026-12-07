@@ -13,8 +13,8 @@ from nab_index.http.httpx import HttpxAsyncTransport
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.model import IndexPin
 from nab_project.resolve import resolve_for_targets
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_metadata, make_wheel
 from nab_test_support.coordinator import make_coordinator
 

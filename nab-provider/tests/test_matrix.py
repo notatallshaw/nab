@@ -5,37 +5,16 @@ from __future__ import annotations
 import pytest
 from packaging.markers import Marker, default_environment
 
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import (
+from nab_provider.targets.matrix import (
     KNOWN_PYTHON_MINORS,
     ImplementationOverride,
     Matrix,
     MatrixInclude,
-    _pythons_in_range,
+)
+from nab_provider.targets.selectors import (
     declared_range_marker,
 )
-
-
-class TestPythonsInRange:
-    """``_pythons_in_range`` matches PEP 440 specifiers to known minors."""
-
-    def test_lower_bound_inclusive(self) -> None:
-        """``>=3.11`` admits 3.11, 3.12, 3.13, ..."""
-        assert "3.11" in list(_pythons_in_range(">=3.11"))
-
-    def test_upper_bound_exclusive(self) -> None:
-        """``<3.13`` excludes 3.13 itself."""
-        out = list(_pythons_in_range(">=3.10, <3.13"))
-        assert "3.13" not in out
-        assert "3.12" in out
-
-    def test_exact_version_admits_one_minor(self) -> None:
-        """``==3.12`` matches exactly one minor."""
-        assert list(_pythons_in_range("==3.12")) == ["3.12"]
-
-    def test_unknown_minor_yields_nothing(self) -> None:
-        """A spec satisfied by no known minor returns an empty list."""
-        assert list(_pythons_in_range(">=4.0")) == []
+from nab_provider.targets.tags import PlatformSpec
 
 
 class TestMatrixExpand:

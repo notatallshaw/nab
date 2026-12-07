@@ -20,7 +20,6 @@ from nab_provider.index.config import (
     IndexConfig,
     SimpleSerialization,
 )
-from nab_provider.marker_holds import dependency_marker_holds, marker_uses_extra
 from nab_provider.overrides import PackageOverride
 from nab_provider.provider import (
     BuildPolicy,
@@ -32,6 +31,7 @@ from nab_provider.provider import (
 )
 from nab_provider.requirements_file import expand_self_extras
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy, admit_vcs_url
+from nab_provider.targets.markers import dependency_marker_holds, marker_uses_extra
 from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 from nab_resolver.types import RootRequirement
@@ -43,7 +43,7 @@ if TYPE_CHECKING:
     from packaging.version import Version
 
     from nab_project.fetch.coordinator import FetchCoordinator
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
     from nab_resolver.resolver import Resolver
 
 

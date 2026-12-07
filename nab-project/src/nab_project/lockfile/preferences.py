@@ -12,8 +12,8 @@ from packaging.pylock import (
 )
 from packaging.utils import canonicalize_name
 
-from nab_provider.environment import marker_environment
-from nab_provider.tags import TagSet, parse_wheel_tag_set
+from nab_provider.targets.environment import marker_environment
+from nab_provider.targets.tags import TagSet, parse_wheel_tag_set
 
 from .. import toml_io
 from ..paths import path_state
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from packaging.tags import Tag
     from packaging.version import Version
 
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
 __all__ = [
     "LockPreferences",

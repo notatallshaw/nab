@@ -20,21 +20,25 @@ from __future__ import annotations
 __lazy_modules__ = (
     "functools",
     "nab_markersets.markersets",
-    "nab_provider.target",
+    "nab_provider.targets.model",
+    "nab_provider.targets.selectors",
 )
 
 from functools import reduce
 from typing import TYPE_CHECKING
 
 from nab_markersets.markersets import DecisionStore, MarkerSet, variable_names
-from nab_provider.target import UNBOUNDABLE_MARKER_VARIABLES, declared_range_marker
+from nab_provider.targets.selectors import (
+    UNBOUNDABLE_MARKER_VARIABLES,
+    declared_range_marker,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from packaging.markers import Marker
 
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
 
 __all__ = [

@@ -67,14 +67,20 @@ from nab_provider.provider import (
 )
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import (
-    ImplementationOverride,
-    MatrixInclude,
-    ResolveTarget,
-    declared_range_marker,
+from nab_provider.targets.environment import (
     host_environment,
 )
+from nab_provider.targets.matrix import (
+    ImplementationOverride,
+    MatrixInclude,
+)
+from nab_provider.targets.model import (
+    ResolveTarget,
+)
+from nab_provider.targets.selectors import (
+    declared_range_marker,
+)
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import pkg_override
 from nab_test_support import get_int_max_str_digits
 

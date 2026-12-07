@@ -22,8 +22,8 @@ from nab_provider.index.store import sdist_artifact_key
 from nab_provider.metadata import parse_metadata
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.provider import BuildPolicy, DistPolicy, Provider
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import (
     FakeFetchPort,
     make_coordinator,

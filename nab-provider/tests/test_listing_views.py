@@ -11,8 +11,8 @@ from nab_provider._provider import metadata_resolver
 from nab_provider.errors import IndexAccessError
 from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.provider import Provider
-from nab_provider.tags import TagSet
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import TagSet
 from nab_provider.testing import make_coordinator
 
 

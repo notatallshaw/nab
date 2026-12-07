@@ -1,7 +1,7 @@
 """Declared CPython targets used by provider tests."""
 
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 
 
 def target(python: str = "3.12", platform: str = "linux_x86_64") -> ResolveTarget:

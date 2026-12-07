@@ -100,8 +100,8 @@ from nab_provider.provider import (
     DistPolicy,
 )
 from nab_provider.sources.model import LocalSource
-from nab_provider.tags import PlatformSpec, TagSet
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec, TagSet
 from nab_provider.testing import FakeFetchPort, make_metadata, make_wheel, pkg_override
 from nab_provider.value import replace
 from nab_resolver.diagnostics import error_message
@@ -2004,7 +2004,7 @@ class TestResolveAndDownload:
         """
         from nab_project.lockfile.model import TargetLock
         from nab_project.resolve import ResolveResult, TargetResult
-        from nab_provider.target import ResolveTarget
+        from nab_provider.targets.model import ResolveTarget
 
         env = BuildRequirements(requires=["foo"], config=ResolveInputs())
         target = ResolveTarget.for_host()
@@ -2123,7 +2123,7 @@ class TestResolveAndDownload:
         """
         from nab_project.lockfile.model import TargetLock
         from nab_project.resolve import ResolveResult, TargetResult
-        from nab_provider.target import ResolveTarget
+        from nab_provider.targets.model import ResolveTarget
 
         env = BuildRequirements(requires=["foo"], config=ResolveInputs())
         target = ResolveTarget.for_host()

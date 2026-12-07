@@ -52,8 +52,8 @@ from nab_project.resolve import (
 from nab_provider.overrides import PackageOverride
 from nab_provider.provider import ResolutionStrategy
 from nab_provider.ranges import VersionRange
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import Matrix
+from nab_provider.targets.matrix import Matrix
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.value import replace
 from nab_resolver.errors import ResolutionTerminatedError
 

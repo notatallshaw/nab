@@ -23,7 +23,9 @@ __lazy_modules__ = (
     "nab_provider.errors",
     "nab_provider.provider",
     "nab_provider.requirements_file",
-    "nab_provider.target",
+    "nab_provider.targets.boundaries",
+    "nab_provider.targets.environment",
+    "nab_provider.targets.markers",
     "nab_resolver.diagnostics",
     "nab_resolver.errors",
     "sys",
@@ -68,10 +70,14 @@ from nab_provider.requirements_file import (
     InvalidProjectTableError,
 )
 from nab_provider.sources.vcs_admission import UnsupportedVcsError
-from nab_provider.target import (
-    IntractableMarkerError,
+from nab_provider.targets.boundaries import (
     NonIntervalMarkerError,
+)
+from nab_provider.targets.environment import (
     UnevaluableMarkerError,
+)
+from nab_provider.targets.markers import (
+    IntractableMarkerError,
 )
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 from nab_resolver.errors import ResolutionError

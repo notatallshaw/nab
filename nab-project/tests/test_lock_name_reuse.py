@@ -14,8 +14,8 @@ from packaging.version import Version
 from nab_project.lockfile import builder
 from nab_project.lockfile.builder import build_target_lock
 from nab_provider.provider import Provider
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_coordinator, make_metadata, make_wheel
 
 TARGET = ResolveTarget.for_declared(

@@ -37,7 +37,7 @@ from packaging.version import Version
 
 from nab_candidates.records import HashableRecord
 
-from .value import SlottedValue
+from ..value import SlottedValue
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -53,6 +53,7 @@ __all__ = [
     "PlatformSpec",
     "TagSet",
     "TagsSource",
+    "check_free_threaded",
     "parse_wheel_tag_set",
     "platform_kind",
     "python_axis_accepts",
@@ -65,8 +66,7 @@ Libc = Literal["glibc", "musl"]
 # The free-threaded build ships from CPython 3.13 (PEP 703).
 FREE_THREADED_MIN_PYTHON = (3, 13)
 
-# Where a host tag set comes from.  Injected so a caller (and every
-# test) can name the interpreter it means instead of the one running.
+# A caller can supply the host tags for an explicit interpreter.
 TagsSource = Callable[[], "Iterable[Tag]"]
 
 
@@ -468,8 +468,8 @@ _PYMALLOC_ABI_SUFFIX = "m"
 _PYMALLOC_LAST_VERSION = (3, 7)
 
 # PEP 425 interpreter short code for PyPy, and the abi suffix CPython's
-# free-threaded build carries (``cp313t``).  Both are read back off a
-# host tag set to name the interpreter a bare ``sys_tags()`` came from.
+# free-threaded build carries (``cp313t``). These identify the interpreter
+# whose tags came from ``sys_tags()``.
 # The PEP 425 interpreter prefix each implementation names itself with.
 _IMPLEMENTATION_FOR_PREFIX: Mapping[str, str] = MappingProxyType(
     {"cp": "cpython", "pp": "pypy"}
@@ -573,7 +573,7 @@ def _build_tag_sort_key(filename: str) -> tuple[int, str]:
 
 
 def _cpython_abi(py_version: tuple[int, int], *, free_threaded: bool) -> str:
-    """Name the ABI a CPython target loads."""
+    """Return the ABI a CPython target loads."""
     abi = f"cp{py_version[0]}{py_version[1]}"
     if free_threaded:
         return abi + _FREE_THREADED_ABI_SUFFIX
@@ -950,7 +950,7 @@ def _python_pair(python_version: str) -> tuple[int, int]:
 
 
 def _host_implementation(interpreter: str) -> str:
-    """Name the implementation a PEP 425 interpreter tag belongs to.
+    """Return the implementation for a PEP 425 interpreter tag.
 
     An interpreter nab has no tag rules for cannot be resolved for: guessing
     CPython would hand it a ``cpXY`` tag set it can load none of.
@@ -1140,7 +1140,7 @@ def python_axis_accepts(
     The platform axis is ignored.  That is what a target whose tags a marker
     overlay disowned can still be asked: an overlay cannot rebuild the
     platform tags, but ``python_version`` and ``implementation_name`` survive
-    it (see :meth:`~nab_provider.target.ResolveTarget.with_marker_overrides`).
+    it (see :meth:`~nab_provider.targets.model.ResolveTarget.with_marker_overrides`).
     A filename that does not parse as a wheel is admitted; it carries no tags
     to reject it by.
 
@@ -1178,3 +1178,36 @@ def _is_pypy_native(tag: Tag) -> bool:
     """Whether a native PyPy ABI matches its interpreter's Python minor."""
     match = _PYPY_NATIVE_ABI_RE.fullmatch(tag.abi)
     return match is not None and tag.interpreter == f"pp{match[1]}"
+
+
+def check_free_threaded(
+    *,
+    platforms: Sequence[PlatformSpec],
+    implementations: Sequence[str],
+    python_versions: Sequence[str],
+) -> None:
+    """Reject a free-threaded platform no interpreter build can satisfy.
+
+    The ``cpXYt`` ABI ships only from CPython 3.13, and the rule needs all
+    three axes: the platform carries the flag, and only the declaration
+    around it knows the implementation and the python versions.  Both
+    declaring surfaces (the matrix and the single environment) call this.
+    """
+    if not any(spec.free_threaded for spec in platforms):
+        return
+
+    foreign = [i for i in implementations if i != "cpython"]
+    if foreign:
+        msg = (
+            f"a free-threaded platform needs CPython, not {foreign!r};"
+            f" only CPython has a free-threaded build"
+        )
+        raise ValueError(msg)
+
+    floor = ".".join(str(p) for p in FREE_THREADED_MIN_PYTHON)
+    too_old = [py for py in python_versions if not supports_free_threading(py)]
+    if too_old:
+        msg = (
+            f"a free-threaded platform needs CPython {floor} or newer, not {too_old!r}"
+        )
+        raise ValueError(msg)

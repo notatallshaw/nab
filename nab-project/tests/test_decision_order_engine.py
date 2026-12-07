@@ -10,8 +10,8 @@ from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_with_coordinator
 from nab_provider.index.files import WheelFile
 from nab_provider.provider import BuildPolicy, DecisionOrder
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import Matrix
+from nab_provider.targets.matrix import Matrix
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_metadata, make_wheel
 from nab_test_support.coordinator import make_coordinator
 

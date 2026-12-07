@@ -23,8 +23,8 @@ from nab_project.lockfile.model import (
     WheelArtifact,
 )
 from nab_project.lockfile.native.pdm import write_pdm_lock
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 
 if TYPE_CHECKING:
     from pathlib import Path

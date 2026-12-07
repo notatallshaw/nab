@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from ...index.files import DistFile
     from ...provider import Provider
     from ...stats import ProviderStats
-    from ...tags import TagSet
+    from ...targets.tags import TagSet
     from .candidate_views import CandidateView
     from .diagnostics import BaseListingDiagnosis
     from .filtering import SharedListing

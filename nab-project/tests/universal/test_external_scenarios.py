@@ -13,8 +13,8 @@ from nab_project.lockfile.validate import resolve_dependency_references
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
 from nab_provider.index.files import WheelFile
 from nab_provider.policy import BuildPolicy, ResolutionStrategy
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import Matrix
+from nab_provider.targets.matrix import Matrix
+from nab_provider.targets.tags import PlatformSpec
 from nab_test_support.coordinator import make_coordinator
 
 _PLATFORM_WHEEL_SHA256 = (

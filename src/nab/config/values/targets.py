@@ -5,8 +5,9 @@ from __future__ import annotations
 __lazy_modules__ = (
     "nab.config.values.scalars",
     "nab_markersets.python_versions",
-    "nab_provider.tags",
-    "nab_provider.target",
+    "nab_provider.targets.matrix",
+    "nab_provider.targets.model",
+    "nab_provider.targets.tags",
     "packaging.specifiers",
     "packaging.version",
 )
@@ -19,18 +20,20 @@ from packaging.version import Version
 
 from nab_markersets.python_versions import validate_python_version
 from nab_project.value import ValueType
-from nab_provider.tags import (
+from nab_provider.targets.matrix import (
+    ImplementationOverride,
+    Matrix,
+    MatrixInclude,
+)
+from nab_provider.targets.model import (
+    PLATFORM_MARKERS,
+)
+from nab_provider.targets.tags import (
     DEFAULT_LIBC,
     LIBC_MAJOR,
     Libc,
     PlatformSpec,
     platform_kind,
-)
-from nab_provider.target import (
-    PLATFORM_MARKERS,
-    ImplementationOverride,
-    Matrix,
-    MatrixInclude,
 )
 
 from ..errors import SourceConfigError

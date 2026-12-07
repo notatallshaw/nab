@@ -17,7 +17,7 @@ __lazy_modules__ = (
     "nab_project.lockfile.groups",
     "nab_project.lockfile.model",
     "nab_provider.conflict_kind",
-    "nab_provider.tags",
+    "nab_provider.targets.tags",
     "packaging.specifiers",
     "packaging.utils",
     "packaging.version",
@@ -36,7 +36,7 @@ from nab_markersets.conversions import PreparedMarkerSets
 from nab_markersets.errors import IntractableMarkerSet
 from nab_markersets.markersets import DecisionStore, MarkerSet
 from nab_provider.conflict_kind import KIND_GROUP
-from nab_provider.tags import TagSet, wheel_tag_set
+from nab_provider.targets.tags import TagSet, wheel_tag_set
 from nab_provider.value import replace
 
 from ...conflicts import conflict_exclusion_groups, conflict_member_groups
@@ -69,7 +69,7 @@ if TYPE_CHECKING:
     from packaging.markers import Marker
     from packaging.tags import Tag
 
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
     from ..disjointness import PackageIdentity
     from ..model import LockInput, PinShape, SdistArtifact, TargetLock, WheelArtifact

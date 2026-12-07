@@ -35,8 +35,13 @@ from nab_project.lockfile.model import (
     WheelArtifact,
 )
 from nab_project.lockfile.native.projection import project_packages
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget, environment_declaration
+from nab_provider.targets.model import (
+    ResolveTarget,
+)
+from nab_provider.targets.selectors import (
+    environment_declaration,
+)
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.value import replace
 
 if TYPE_CHECKING:

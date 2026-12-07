@@ -11,7 +11,7 @@ from nab_project.fetch.coordinator import FetchCoordinator
 from nab_project.resolve import resolve_with_coordinator
 from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.provider import Provider
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
 from nab_provider.testing import make_metadata, make_wheel
 
 

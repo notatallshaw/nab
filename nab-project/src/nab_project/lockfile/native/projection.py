@@ -7,7 +7,7 @@ __lazy_modules__ = (
     "nab_project.lockfile._emission.projection",
     "nab_project.lockfile.builder",
     "nab_project.lockfile.errors",
-    "nab_provider.marker_holds",
+    "nab_provider.targets.markers",
     "packaging.specifiers",
     "packaging.version",
 )
@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from nab_provider.marker_holds import intractable_as_error
+from nab_provider.targets.markers import intractable_as_error
 
 from .._emission.artifacts import pin_to_package
 from .._emission.projection import project_rows

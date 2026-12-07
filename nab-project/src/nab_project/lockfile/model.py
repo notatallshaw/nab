@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
     from nab_provider.declarations import DependencyDeclaration
     from nab_provider.overrides import PackageOverride
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
     from ..conflicts import ConflictSet
     from .evidence import InputSnapshot
@@ -538,7 +538,7 @@ class TargetLock(HashableRecord):
 
     ``target`` is the environment the pins hold for.  The writer reads
     its markers and its
-    :attr:`~nab_provider.target.ResolveTarget.selection` rather than being
+    :attr:`~nab_provider.targets.model.ResolveTarget.selection` rather than being
     handed a projection of them, so a lock entry and the environment it
     was resolved for cannot drift apart.
 

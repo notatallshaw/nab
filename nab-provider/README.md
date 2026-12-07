@@ -37,7 +37,7 @@ annotations; assignment is not checked at runtime. `replace()` calls the concret
 including validation and derived fields:
 
 ```python
-from nab_provider.tags import PlatformSpec
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.value import replace
 
 platform = PlatformSpec("linux_x86_64")

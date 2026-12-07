@@ -4,14 +4,14 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab_provider.index.files",
-    "nab_provider.tags",
+    "nab_provider.targets.tags",
     "threading",
 )
 
 import threading
 from typing import TYPE_CHECKING, NamedTuple
 
-from ..tags import parse_wheel_tag_set
+from ..targets.tags import parse_wheel_tag_set
 from .files import WheelFile
 
 if TYPE_CHECKING:
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
     from packaging.version import Version
 
-    from ..tags import TagSet
+    from ..targets.tags import TagSet
     from .files import SdistFile
 
 __all__ = ["FileFilterCounts", "FileFilterKey", "FileFilterResult", "ListingSnapshot"]

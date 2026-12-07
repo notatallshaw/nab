@@ -10,7 +10,6 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab_markersets.marker_syntax",
-    "nab_provider.environment",
     "nab_provider.errors",
     "nab_provider.extra_keys",
     "nab_provider.fetch_port",
@@ -20,7 +19,8 @@ __lazy_modules__ = (
     "nab_provider.policy",
     "nab_provider.project_requirements",
     "nab_provider.sources.vcs_admission",
-    "nab_provider.tags",
+    "nab_provider.targets.environment",
+    "nab_provider.targets.tags",
     "nab_provider.value",
     "nab_resolver.diagnostics",
     "packaging.specifiers",
@@ -42,7 +42,6 @@ from nab_markersets.marker_syntax import extra_equality_name
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from .._compat import override
-from ..environment import UnevaluableMarkerError, classify_dependency, evaluate_prepared
 from ..errors import (
     ForeignMetadataError,
     IncompatiblePythonError,
@@ -73,7 +72,12 @@ from ..project_requirements import (
     require_string_list,
 )
 from ..sources.vcs_admission import admit_vcs_url
-from ..tags import python_axis_accepts
+from ..targets.environment import (
+    UnevaluableMarkerError,
+    classify_dependency,
+    evaluate_prepared,
+)
+from ..targets.tags import python_axis_accepts
 from ..value import replace
 
 if TYPE_CHECKING:
@@ -84,8 +88,8 @@ if TYPE_CHECKING:
 
     from ..index.store import InMemoryIndex, WheelMetadataContext
     from ..provider import DistFile, Provider
-    from ..tags import TagSet
-    from ..target import ResolveTarget
+    from ..targets.model import ResolveTarget
+    from ..targets.tags import TagSet
 
 TargetDepSignature = tuple[
     dict[str, VersionRange],
@@ -1718,7 +1722,7 @@ def _tie_sibling_signature(
     at the parse.
 
     A marker nothing decides arrives here as an
-    :class:`~nab_provider.marker_holds.UnevaluableMarkerError` and propagates:
+    :class:`~nab_provider.targets.environment.UnevaluableMarkerError` and propagates:
     skipping would answer the version from the pick alone, which is the
     disagreement this check exists to catch.
     """
@@ -1804,7 +1808,7 @@ def _wheels_tie(
 
     With no tag axis nothing ranks the wheels that :func:`_python_axis_narrowed`
     left standing, so each of them is a real ambiguity.  Otherwise a sibling
-    ties only when its :meth:`~nab_provider.tags.TagSet.wheel_rank` key equals
+    ties only when its :meth:`~nab_provider.targets.tags.TagSet.wheel_rank` key equals
     the pick's and is not None; a sibling the pick ranks strictly below is
     never installed and is exempt.
     """

@@ -31,8 +31,8 @@ from nab_project.lockfile.model import (
     WheelArtifact,
 )
 from nab_provider.errors import HttpError
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 
 from .lock_artifacts import make_sdist_artifact, make_wheel_artifact
 

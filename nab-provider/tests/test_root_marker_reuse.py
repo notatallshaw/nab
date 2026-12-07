@@ -12,11 +12,13 @@ from packaging.markers import (
 from packaging.markers import Marker as ExternalMarker
 
 from nab_markersets.markersets import MarkerSet
-from nab_provider import marker_holds
-from nab_provider.marker_holds import (
+from nab_provider.targets import markers as marker_holds
+from nab_provider.targets.environment import (
+    UnevaluableMarkerError,
+)
+from nab_provider.targets.markers import (
     DependencyMarkerEvaluator,
     IntractableMarkerError,
-    UnevaluableMarkerError,
 )
 
 ENV = {

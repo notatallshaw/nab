@@ -13,9 +13,11 @@ import pytest
 from packaging.markers import MARKERS_ALLOWING_SET, Marker
 
 from nab_provider.conflict_kind import EMPTY_MEMBERSHIP_SETS
-from nab_provider.marker_holds import (
-    IntractableMarkerError,
+from nab_provider.targets.environment import (
     UnevaluableMarkerError,
+)
+from nab_provider.targets.markers import (
+    IntractableMarkerError,
     dependency_marker_holds,
 )
 from nab_test_support import get_int_max_str_digits

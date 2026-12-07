@@ -22,8 +22,13 @@ from nab_provider.policy import BuildPolicy
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig
 from nab_provider.sources.vcs_request import VcsClone
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import Matrix, ResolveTarget
+from nab_provider.targets.matrix import (
+    Matrix,
+)
+from nab_provider.targets.model import (
+    ResolveTarget,
+)
+from nab_provider.targets.tags import PlatformSpec
 
 _BACKEND = """\
 import os

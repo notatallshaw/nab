@@ -27,8 +27,8 @@ from nab_project.resolve import ResolveResult, resolve_with_coordinator
 from nab_provider.errors import HttpError, WheelHashMismatchError
 from nab_provider.fetch_port import RangeOutcome
 from nab_provider.provider import BuildPolicy
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 from nab_test_support.http import FixtureResponse
 
 if TYPE_CHECKING:

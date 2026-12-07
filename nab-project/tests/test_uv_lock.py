@@ -30,12 +30,16 @@ from nab_project.lockfile.model import (
 from nab_project.lockfile.native.uv import read_uv_packages, write_uv_lock
 from nab_provider.declarations import DependencyDeclaration
 from nab_provider.sources.model import LocalSource
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import (
-    ResolveTarget,
-    environment_declaration,
+from nab_provider.targets.boundaries import (
     slices_from_points,
 )
+from nab_provider.targets.model import (
+    ResolveTarget,
+)
+from nab_provider.targets.selectors import (
+    environment_declaration,
+)
+from nab_provider.targets.tags import PlatformSpec
 
 if TYPE_CHECKING:
     from pathlib import Path

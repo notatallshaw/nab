@@ -11,15 +11,19 @@ from packaging.markers import Marker, default_environment
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from nab_provider.tags import DEFAULT_LIBC, LIBC_MAJOR, Libc, PlatformSpec
-from nab_provider.target import (
-    IMPLEMENTATION_MARKERS,
-    KNOWN_PYTHON_MINORS,
-    PLATFORM_MARKERS,
-    Matrix,
+from nab_provider.targets.boundaries import (
     MicroBoundaries,
+)
+from nab_provider.targets.matrix import (
+    KNOWN_PYTHON_MINORS,
+    Matrix,
+)
+from nab_provider.targets.model import (
+    IMPLEMENTATION_MARKERS,
+    PLATFORM_MARKERS,
     ResolveTarget,
 )
+from nab_provider.targets.tags import DEFAULT_LIBC, LIBC_MAJOR, Libc, PlatformSpec
 from nab_test_support.property_budgets import property_settings
 
 pytestmark = pytest.mark.property

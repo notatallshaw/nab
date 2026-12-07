@@ -4,8 +4,9 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "itertools",
-    "nab_provider.marker_holds",
-    "nab_provider.target",
+    "nab_provider.targets.boundaries",
+    "nab_provider.targets.markers",
+    "nab_provider.targets.model",
     "nab_resolver.errors",
     "packaging.ranges",
     "packaging.utils",
@@ -20,12 +21,12 @@ from packaging.ranges import VersionRange
 from packaging.utils import canonicalize_name
 
 from nab_candidates.records import HashableRecord
-from nab_provider.marker_holds import dependency_marker_holds
-from nab_provider.target import (
+from nab_provider.targets.boundaries import (
     MicroBoundaries,
     NonIntervalMarkerError,
     micro_boundaries,
 )
+from nab_provider.targets.markers import dependency_marker_holds
 from nab_resolver.errors import ResolutionError
 
 if TYPE_CHECKING:
@@ -34,7 +35,7 @@ if TYPE_CHECKING:
     from packaging.markers import Marker
     from packaging.requirements import Requirement
 
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
 __all__ = ["check_group_disjointness", "selection_targets"]
 

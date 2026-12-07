@@ -10,11 +10,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar
 
-from nab_provider.target import (
+from nab_provider.targets.model import (
     IMPLEMENTATION_MARKERS,
-    PEP508_MARKER_VARIABLES,
     PLATFORM_MARKERS,
     ResolveTarget,
+)
+from nab_provider.targets.selectors import (
+    PEP508_MARKER_VARIABLES,
 )
 
 if TYPE_CHECKING:

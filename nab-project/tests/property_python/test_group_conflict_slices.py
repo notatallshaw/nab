@@ -11,8 +11,8 @@ from hypothesis import strategies as st
 from packaging.requirements import Requirement
 
 from nab_project.project_input.group_conflicts import check_group_disjointness
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 from nab_resolver.errors import ResolutionError
 
 from .strategies import PROPERTY_SETTINGS

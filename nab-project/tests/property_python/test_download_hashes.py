@@ -20,8 +20,8 @@ from hypothesis import strategies as st
 
 from nab_project.download import DownloadError, download_lock
 from nab_project.lockfile.model import IndexPin, LockInput, TargetLock, WheelArtifact
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 
 from .strategies import PROPERTY_SETTINGS
 

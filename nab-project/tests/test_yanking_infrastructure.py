@@ -20,7 +20,7 @@ from nab_provider.errors import YankAdmissionRequiredError
 from nab_provider.index.files import SdistFile
 from nab_provider.policy import DistPolicy, ExtrasMode, MetadataPolicy
 from nab_provider.provider import Provider, ResolutionStrategy
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
 from nab_provider.yanked.catalogue import (
     Candidate,
     ProviderCandidateCatalogue,

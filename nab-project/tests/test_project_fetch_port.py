@@ -10,7 +10,7 @@ from packaging.version import Version
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import ProjectFetchPort, resolve_with_coordinator
 from nab_provider.sources.model import LocalSource
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
 from nab_provider.testing import make_coordinator, make_wheel
 
 if TYPE_CHECKING:

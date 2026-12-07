@@ -5,7 +5,8 @@ from __future__ import annotations
 __lazy_modules__ = (
     "nab_provider.errors",
     "nab_provider.policy",
-    "nab_provider.target",
+    "nab_provider.targets.matrix",
+    "nab_provider.targets.model",
     "nab_resolver.diagnostics",
 )
 
@@ -14,14 +15,14 @@ from typing import TYPE_CHECKING
 
 from nab_provider.errors import ConfigError
 from nab_provider.policy import BuildPolicy
-from nab_provider.target import Matrix
+from nab_provider.targets.matrix import Matrix
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from nab_provider.overrides import IndexOverride, PackageOverride
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
     from .inputs import ResolveInputs
 

@@ -10,7 +10,7 @@ __lazy_modules__ = (
     "nab_provider.iso8601",
     "nab_provider.metadata",
     "nab_provider.policy",
-    "nab_provider.tags",
+    "nab_provider.targets.tags",
     "packaging.specifiers",
     "packaging.version",
 )
@@ -31,7 +31,7 @@ from ...index.files import SdistFile, WheelFile, release_wheel_payload
 from ...iso8601 import fast_iso_parser, parse_iso_datetime
 from ...metadata import intern_version as _intern_version
 from ...policy import DistPolicy, MetadataPolicy
-from ...tags import TagSet
+from ...targets.tags import TagSet
 from .prefetch import speculative_prefetch
 
 if TYPE_CHECKING:
@@ -45,7 +45,7 @@ if TYPE_CHECKING:
     from ...provider import Provider
     from ...sources.model import ArchiveSource, LocalSource, VcsSource
     from ...stats import ProviderStats
-    from ...target import ResolveTarget
+    from ...targets.model import ResolveTarget
     from .cache import ListingFilterCache
 
     _PreparedListing = tuple[
@@ -1040,7 +1040,7 @@ def excluded_by_python(
     since the verdict depends only on that string and the fixed
     ``provider.target``.  The specifier is read at the language minor, so
     a micro segment never excludes a target (see
-    :meth:`~nab_provider.target.ResolveTarget.admits_requires_python`).
+    :meth:`~nab_provider.targets.model.ResolveTarget.admits_requires_python`).
     """
     effective = override_rp if override_rp is not None else dist.requires_python
     if not effective or provider.target is None:
