@@ -12,7 +12,6 @@ resolver.
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "datetime",
     "nab",
     "nab._cli.definition.model",
     "nab._cli.parse",
@@ -33,7 +32,6 @@ __lazy_modules__ = (
 )
 
 import sys
-from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
@@ -201,11 +199,7 @@ def effective_config(
         return resolve_config(layers, env_layer, cli_layer, rejected=rejections or ())
 
 
-ConfigLadder = dict[str, EffectiveValue] | SourceConfigError
-"""One read of the layered config: the effective map, or the error it raised."""
-
-
-def read_config_ladder(
+def read_config_ladder_or_exit(
     path: Path,
     cli_overrides: Mapping[str, object],
     *,
@@ -213,14 +207,8 @@ def read_config_ladder(
     project_input: PreparedProjectInput | None = None,
     project_document: Mapping[str, object] | None = None,
     plan_settings: Layer | None = None,
-) -> ConfigLadder:
-    """Read the layered config once for a run and hold what came back.
-
-    A command builds one of these and threads it, so the environment is
-    read, and an unknown ``NAB_*`` var warned about, once per
-    invocation.  A category error is held rather than raised because the
-    lock anchor tolerates one and the run-settings fold exits on it.
-    """
+) -> dict[str, EffectiveValue]:
+    """Read the effective configuration and report errors before running."""
     try:
         return effective_config(
             path,
@@ -231,7 +219,7 @@ def read_config_ladder(
             plan_settings=plan_settings,
         )
     except SourceConfigError as exc:
-        return exc
+        exit_config_error(exc)
 
 
 def select_input(path: Path, script: Path | None) -> tuple[Path, InputFormat]:
@@ -268,22 +256,6 @@ def check_script_options(
             "or workspace pins"
         )
         sys.exit(1)
-
-
-def lock_anchor(ladder: ConfigLadder) -> datetime | None:
-    """Return the absolute ``uploaded-prior-to`` cutoff for ``nab lock``.
-
-    An absolute datetime is the lock anchor: it already fixes the resolve
-    window, so anchoring there makes ``created-at`` deterministic and two
-    locks from identical inputs produce identical bytes.  A relative
-    ``P<n>D`` duration anchors to run time, so it is not reproducible and
-    returns ``None``; an unset value, and a ladder that failed to
-    resolve, return ``None`` too.
-    """
-    if isinstance(ladder, SourceConfigError):
-        return None
-    value = ladder["uploaded-prior-to"].value
-    return value if isinstance(value, datetime) else None
 
 
 class RunSettings(Record):
@@ -504,14 +476,16 @@ def _check_python_flag(python: str) -> None:
         _fail_cli(SourceConfigError(msg))
 
 
-def reject_python_flag_in_universal(ladder: ConfigLadder, python: str | None) -> None:
+def reject_python_flag_in_universal(
+    ladder: Mapping[str, EffectiveValue], python: str | None
+) -> None:
     """Exit 1 when ``--python`` tries to retarget a universal resolve.
 
     Read off the ladder rather than the parsed config: the flag folds into
     the environment table, and a matrix beside an environment is refused
     as the config is assembled, before a config-shaped check could run.
     """
-    if python is None or isinstance(ladder, SourceConfigError):
+    if python is None:
         return
     if ladder["mode"].value is ResolveMode.UNIVERSAL:
         printer().error(
@@ -597,16 +571,10 @@ def layered_run_settings(effective: Mapping[str, EffectiveValue]) -> RunSettings
     )
 
 
-def layered_run_settings_or_exit(
-    ladder: ConfigLadder, *, produces_lock: bool = True
+def run_settings_with_notice(
+    ladder: Mapping[str, EffectiveValue], *, produces_lock: bool = True
 ) -> RunSettings:
-    """Fold the run settings or exit on a config error.
-
-    Emit a normal-level notice for CLI PROJECT overrides.
-    ``produces_lock`` selects its wording.
-    """
-    if isinstance(ladder, SourceConfigError):
-        exit_config_error(ladder)
+    """Build command settings and print any project overrides."""
     settings = layered_run_settings(ladder)
     notice = project_cli_override_notice(ladder, produces_lock=produces_lock)
     if notice is not None:

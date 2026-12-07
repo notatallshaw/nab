@@ -11,7 +11,6 @@ import pytest
 from packaging.pylock import Pylock
 from packaging.version import Version
 
-from nab import _run as nab_run
 from nab._cli.definition.model import Scope
 from nab._commands.lock import lock
 from nab.config.registry import OPTIONS
@@ -118,18 +117,25 @@ def _resolve_arguments(
     return call.kwargs
 
 
-def test_lock_exits_cleanly_on_layered_config_error(
-    hermetic_roots: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("command", ["lock", "download"])
+def test_command_rejects_a_project_setting_in_user_config(
+    command: str,
+    hermetic_roots: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A category error from the lock ladder exits 1 without a traceback."""
-    # A user nab.toml setting the PROJECT resolution key is a category
-    # error the pyproject parser never sees, so it surfaces through the
-    # lock ladder's SourceConfigError handler.
-    write_project_with_settings(hermetic_roots)
-    write_toml(tmp_path / "usr" / "nab.toml", 'resolution = "lowest"\n')
-    with pytest.raises(SystemExit):
-        lock(hermetic_roots / "pyproject.toml", output=hermetic_roots / "pylock.toml")
-    assert "config error" in capsys.readouterr().err
+    project = write_project_with_settings(hermetic_roots)
+    output = hermetic_roots / ("pylock.toml" if command == "lock" else "vendor")
+    write_toml(
+        tmp_path / "usr" / "nab.toml", 'uploaded-prior-to = "2024-06-01T00:00:00Z"\n'
+    )
+
+    run_cli(command, str(project), "--offline", "--output", str(output), status=1)
+
+    error = capsys.readouterr().err
+    assert "config error" in error
+    assert "'uploaded-prior-to' is a project-scope option" in error
+    assert not output.exists()
 
 
 def test_lock_exits_on_pyproject_user_key_via_fold(
@@ -447,36 +453,6 @@ class TestProjectCliOverrides:
         assert package.version == Version(expected_version)
         assert read_lockfile_anchor(output) == datetime(2024, 6, 1, tzinfo=timezone.utc)
         assert "--project-uploaded-prior-to -> 2024-06-01" in capsys.readouterr().err
-
-    def test_lock_anchor_honors_absolute_cli_override(
-        self, hermetic_roots: Path
-    ) -> None:
-        proj = write_project_with_settings(hermetic_roots)
-        ladder = nab_run.read_config_ladder(
-            proj, {"uploaded-prior-to": "2024-06-01T00:00:00Z"}
-        )
-        anchor = nab_run.lock_anchor(ladder)
-        assert anchor == datetime(2024, 6, 1, tzinfo=timezone.utc)
-
-    def test_relative_uploaded_prior_to_override_pins_no_anchor(
-        self, hermetic_roots: Path
-    ) -> None:
-        # A P<n>D override sets the resolve window relative to the run but is
-        # not a reusable absolute cutoff, so it pins no lock anchor.
-        proj = write_project_with_settings(hermetic_roots)
-        ladder = nab_run.read_config_ladder(proj, {"uploaded-prior-to": "P7D"})
-        assert nab_run.lock_anchor(ladder) is None
-
-    def test_lock_anchor_none_for_digit_run_past_int_limit(
-        self, hermetic_roots: Path
-    ) -> None:
-        # A digit run past CPython's int limit raises a bare ValueError;
-        # the ladder read holds it like any config error, so the anchor
-        # read stays quiet.
-        proj = write_project_with_settings(
-            hermetic_roots, 'environment = { python = "3.' + "9" * 5000 + '" }\n'
-        )
-        assert nab_run.lock_anchor(nab_run.read_config_ladder(proj, {})) is None
 
 
 @pytest.mark.parametrize("command", ["lock", "download"])

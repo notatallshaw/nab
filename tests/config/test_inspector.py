@@ -20,7 +20,6 @@ from nab import _run as nab_run
 from nab._cli.definition.model import Kind, Scope
 from nab._commands.config import config_command
 from nab._run import effective_config
-from nab.config.errors import SourceConfigError
 from nab.config.registry import OPTIONS
 from nab.config.report import docs_url
 from nab.config.subflags import BY_PARENT
@@ -1013,11 +1012,7 @@ def _fold_run_settings(
     cli_http_backend: str | None = None,
     cli_max_concurrency: int | None = None,
 ) -> nab_run.RunSettings:
-    """The run knobs a subcommand folds from ``path`` under these CLI flags.
-
-    The assert reports a ladder holding a config error as itself, rather
-    than as a subscript failure inside the fold.
-    """
+    """The run settings a subcommand reads from ``path`` under these flags."""
     overrides = nab_run.collect_cli_overrides(
         cli_resolution=None,
         cli_offline=cli_offline,
@@ -1025,8 +1020,7 @@ def _fold_run_settings(
         cli_http_backend=cli_http_backend,
         cli_max_concurrency=cli_max_concurrency,
     )
-    ladder = nab_run.read_config_ladder(path, overrides)
-    assert not isinstance(ladder, SourceConfigError), ladder
+    ladder = effective_config(path, cli_overrides=overrides)
     return nab_run.layered_run_settings(ladder)
 
 

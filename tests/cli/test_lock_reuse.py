@@ -13,9 +13,8 @@ from nab._commands.lock import (
     _determine_lock_anchor,
     lock,
 )
-from nab._run import ConfigLadder, read_config_ladder
+from nab._run import effective_config
 from nab.cli import run
-from nab.config.discovery import SourceRoots
 from nab_project.lockfile.disjointness import DisjointnessError
 from nab_project.lockfile.errors import (
     MissingHashError,
@@ -45,11 +44,6 @@ from .support import (
 )
 
 
-def _ladder(pyproject: Path) -> ConfigLadder:
-    """Read the config ladder as ``nab lock`` does when no flag overrides a key."""
-    return read_config_ladder(pyproject, {})
-
-
 class TestDetermineLockAnchor:
     """``_determine_lock_anchor`` chooses between fresh and reused anchors."""
 
@@ -69,7 +63,10 @@ class TestDetermineLockAnchor:
         self._write_prior(target)
         pyproject = make_pyproject(tmp_path)
         anchor = _determine_lock_anchor(
-            _ladder(pyproject), output=target, output_format="pylock", upgrade=True
+            effective_config(pyproject),
+            output=target,
+            output_format="pylock",
+            upgrade=True,
         )
         assert anchor != self._RECORDED
         assert (datetime.now(timezone.utc) - anchor).total_seconds() < 60
@@ -83,7 +80,10 @@ class TestDetermineLockAnchor:
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             _determine_lock_anchor(
-                _ladder(pyproject), output=target, output_format="pylock", upgrade=True
+                effective_config(pyproject),
+                output=target,
+                output_format="pylock",
+                upgrade=True,
             )
         notice = err.getvalue()
         assert "--upgrade re-anchored" in notice
@@ -98,7 +98,10 @@ class TestDetermineLockAnchor:
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             _determine_lock_anchor(
-                _ladder(pyproject), output=None, output_format="pylock", upgrade=True
+                effective_config(pyproject),
+                output=None,
+                output_format="pylock",
+                upgrade=True,
             )
         assert err.getvalue() == ""
 
@@ -115,7 +118,10 @@ class TestDetermineLockAnchor:
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             anchor = _determine_lock_anchor(
-                _ladder(pyproject), output=target, output_format="pylock", upgrade=True
+                effective_config(pyproject),
+                output=target,
+                output_format="pylock",
+                upgrade=True,
             )
         assert err.getvalue() == ""
         assert (datetime.now(timezone.utc) - anchor).total_seconds() < 60
@@ -123,7 +129,10 @@ class TestDetermineLockAnchor:
     def test_stdout_returns_fresh(self, tmp_path: Path) -> None:
         pyproject = make_pyproject(tmp_path)
         anchor = _determine_lock_anchor(
-            _ladder(pyproject), output=Path("-"), output_format="pylock", upgrade=False
+            effective_config(pyproject),
+            output=Path("-"),
+            output_format="pylock",
+            upgrade=False,
         )
         assert (datetime.now(timezone.utc) - anchor).total_seconds() < 60
 
@@ -131,7 +140,7 @@ class TestDetermineLockAnchor:
         # requirements format has no [tool.nab] block to read from.
         pyproject = make_pyproject(tmp_path)
         anchor = _determine_lock_anchor(
-            _ladder(pyproject),
+            effective_config(pyproject),
             output=tmp_path / "requirements.txt",
             output_format="requirements",
             upgrade=False,
@@ -144,7 +153,10 @@ class TestDetermineLockAnchor:
         monkeypatch.chdir(tmp_path)
         pyproject = make_pyproject(tmp_path)
         anchor = _determine_lock_anchor(
-            _ladder(pyproject), output=None, output_format="pylock", upgrade=False
+            effective_config(pyproject),
+            output=None,
+            output_format="pylock",
+            upgrade=False,
         )
         assert (datetime.now(timezone.utc) - anchor).total_seconds() < 60
 
@@ -153,7 +165,10 @@ class TestDetermineLockAnchor:
         self._write_prior(target)
         pyproject = make_pyproject(tmp_path)
         anchor = _determine_lock_anchor(
-            _ladder(pyproject), output=target, output_format="pylock", upgrade=False
+            effective_config(pyproject),
+            output=target,
+            output_format="pylock",
+            upgrade=False,
         )
         assert anchor == self._RECORDED
 
@@ -165,7 +180,10 @@ class TestDetermineLockAnchor:
         self._write_prior(tmp_path / "pylock.toml")
         pyproject = make_pyproject(tmp_path)
         anchor = _determine_lock_anchor(
-            _ladder(pyproject), output=None, output_format="pylock", upgrade=False
+            effective_config(pyproject),
+            output=None,
+            output_format="pylock",
+            upgrade=False,
         )
         assert anchor == self._RECORDED
 
@@ -179,7 +197,10 @@ class TestDetermineLockAnchor:
             f'[tool.nab]\nuploaded-prior-to = "{self._ABSOLUTE.isoformat()}"\n',
         )
         anchor = _determine_lock_anchor(
-            _ladder(pyproject), output=target, output_format="pylock", upgrade=False
+            effective_config(pyproject),
+            output=target,
+            output_format="pylock",
+            upgrade=False,
         )
         assert anchor == self._ABSOLUTE
 
@@ -195,34 +216,12 @@ class TestDetermineLockAnchor:
             f'uploaded-prior-to = "{self._ABSOLUTE.isoformat()}"\n'
         )
         anchor = _determine_lock_anchor(
-            _ladder(pyproject), output=target, output_format="pylock", upgrade=False
+            effective_config(pyproject),
+            output=target,
+            output_format="pylock",
+            upgrade=False,
         )
         assert anchor == self._ABSOLUTE
-
-    def test_invalid_config_falls_through_to_prior(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # uploaded-prior-to only belongs in project settings. The anchor
-        # lookup falls back to the prior lock when the user config fails.
-        target = tmp_path / "pylock.toml"
-        self._write_prior(target)
-        pyproject = make_pyproject(tmp_path)
-        user_toml = tmp_path / "user.toml"
-        user_toml.write_text(f'uploaded-prior-to = "{self._ABSOLUTE.isoformat()}"\n')
-
-        def fake_roots(p: Path) -> SourceRoots:
-            return SourceRoots(
-                system_toml=None,
-                user_toml=user_toml,
-                project_dir=p.parent.resolve(),
-                pyproject=p.resolve(),
-            )
-
-        monkeypatch.setattr("nab._run.config_search_roots", fake_roots)
-        anchor = _determine_lock_anchor(
-            _ladder(pyproject), output=target, output_format="pylock", upgrade=False
-        )
-        assert anchor == self._RECORDED
 
     def test_absolute_cutoff_ignored_under_upgrade(self, tmp_path: Path) -> None:
         pyproject = make_pyproject(
@@ -231,7 +230,10 @@ class TestDetermineLockAnchor:
             f'[tool.nab]\nuploaded-prior-to = "{self._ABSOLUTE.isoformat()}"\n',
         )
         anchor = _determine_lock_anchor(
-            _ladder(pyproject), output=None, output_format="pylock", upgrade=True
+            effective_config(pyproject),
+            output=None,
+            output_format="pylock",
+            upgrade=True,
         )
         assert anchor != self._ABSOLUTE
         assert (datetime.now(timezone.utc) - anchor).total_seconds() < 60
@@ -244,7 +246,10 @@ class TestDetermineLockAnchor:
             '[project]\ndependencies = ["foo"]\n[tool.nab]\nuploaded-prior-to = "P4D"\n',
         )
         anchor = _determine_lock_anchor(
-            _ladder(pyproject), output=target, output_format="pylock", upgrade=False
+            effective_config(pyproject),
+            output=target,
+            output_format="pylock",
+            upgrade=False,
         )
         assert anchor == self._RECORDED
 
