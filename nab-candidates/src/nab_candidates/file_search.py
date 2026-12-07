@@ -1023,8 +1023,16 @@ class FileSearchProvider(
                 if isinstance(name, str)
             }
             if not self.metadata_is_admitted(candidate, selected):
-                self.block_context(package)
-                return None
+                # Let the solver record a declared edge that already rules out
+                # this selection. Other policy refusals need a context clause.
+                dependency_conflicts = any(
+                    (choice := selected.get(child)) is not None
+                    and not self.catalogue.range_contains(choice, allowed)
+                    for child, allowed in data.dependencies.items()
+                )
+                if not dependency_conflicts:
+                    self.block_context(package)
+                    return None
 
         return 0 if 0 in version_range else None
 
