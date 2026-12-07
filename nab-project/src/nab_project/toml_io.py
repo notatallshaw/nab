@@ -14,7 +14,7 @@ __lazy_modules__ = ("copy", "tomli")
 import copy
 from collections.abc import Mapping
 from math import isnan
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import tomli
 
@@ -37,7 +37,7 @@ __all__ = [
 ]
 
 
-def loads(text: str) -> dict[str, Any]:
+def loads(text: str) -> dict[str, object]:
     """Parse ``text`` as a TOML document."""
     try:
         return tomli.loads(text)
@@ -56,7 +56,7 @@ def loads_if_valid(text: str) -> dict[str, object] | None:
         return None
 
 
-def load(f: BinaryIO) -> dict[str, Any]:
+def load(f: BinaryIO) -> dict[str, object]:
     """Parse the TOML document in the binary file ``f``.
 
     Reading and decoding here rather than calling :func:`tomli.load` routes the
@@ -73,9 +73,9 @@ class ReadCache:
 
     def __init__(self) -> None:
         """Start without a document."""
-        self._last: tuple[bytes, dict[str, Any]] | None = None
+        self._last: tuple[bytes, dict[str, object]] | None = None
 
-    def parse(self, raw: bytes) -> dict[str, Any]:
+    def parse(self, raw: bytes) -> dict[str, object]:
         """Reuse the table only if the bytes still match."""
         if self._last is not None and raw == self._last[0]:
             return self._last[1]
@@ -85,7 +85,7 @@ class ReadCache:
         return document
 
 
-def load_path(path: Path, *, cache: ReadCache | None = None) -> dict[str, Any]:
+def load_path(path: Path, *, cache: ReadCache | None = None) -> dict[str, object]:
     """Parse the TOML document in the file at ``path``.
 
     Failures reach the caller unwrapped: :class:`OSError` for an unreadable

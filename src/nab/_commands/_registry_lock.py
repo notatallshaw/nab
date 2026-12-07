@@ -156,13 +156,12 @@ class RegistryLockReplay:
             text = raw_text.decode()
             current = provenance.to_block()
             document = toml_io.loads(text)
-            emitted = document["tool"]["nab"]
-            validation = emitted.pop("validation")
+            emitted = toml_io.require_table(
+                toml_io.tool_nab_section(document), "cached lock [tool.nab]"
+            )
             emitted["created-at"] = current["created-at"]
-            if emitted != current:
+            if emitted != {**current, "validation": emitted["validation"]}:
                 return None
-
-            emitted["validation"] = validation
 
             if not can_reuse_pylock_document(document, current_inputs, inputs):
                 return None

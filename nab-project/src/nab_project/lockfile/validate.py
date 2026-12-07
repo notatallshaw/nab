@@ -45,7 +45,7 @@ __lazy_modules__ = (
     "tomli",
 )
 
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, cast
 
 import tomli
 from packaging.markers import UndefinedEnvironmentName
@@ -168,13 +168,13 @@ def resolve_dependency_references(lock: Pylock) -> dict[int, frozenset[int]]:
     The Pylock must already be schema-valid. References match the serialized
     standard fields, including nested source tables and arrays.
     """
-    identities = _identity_rows(lock)
-    # Source tables and arrays match against their serialized TOML values.
-    packages = (
-        toml_io.loads(toml_writer.dumps(lock.to_dict()))["packages"]
-        if identities is None
-        else identities
-    )
+    packages = _identity_rows(lock)
+    if packages is None:
+        # Compare nested references in their serialized form. The Pylock schema
+        # supplies package names and typed dependency tables.
+        document = toml_io.loads(toml_writer.dumps(lock.to_dict()))
+        packages = cast("list[_ReferenceRow]", document["packages"])
+
     by_name: dict[str, list[int]] = {}
     for index, package in enumerate(packages):
         by_name.setdefault(package["name"], []).append(index)
