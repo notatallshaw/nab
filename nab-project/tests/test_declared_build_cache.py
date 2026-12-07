@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import tarfile
 from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from packaging.version import Version
@@ -30,21 +32,14 @@ from nab_provider.targets.model import (
 )
 from nab_provider.targets.tags import PlatformSpec
 
-_BACKEND = """\
-import os
-from pathlib import Path
+if TYPE_CHECKING:
+    from .data.backends.cache_backend import CacheBackendSettings
 
-def prepare_metadata_for_build_wheel(metadata_directory, config_settings=None):
-    version = os.environ["SOURCE_TEST_VERSION"]
-    with Path("builds").open("a", encoding="utf-8") as builds:
-        print(version, file=builds)
+_BACKEND = Path(__file__).with_name("data") / "backends" / "cache_backend.py"
 
-    dest = Path(metadata_directory) / f"pkg-{version}.dist-info"
-    dest.mkdir()
-    text = f"Metadata-Version: 2.4\\nName: pkg\\nVersion: {version}\\n"
-    (dest / "METADATA").write_text(text, encoding="utf-8")
-    return dest.name
-"""
+
+def _configure_backend(source: Path, settings: CacheBackendSettings) -> None:
+    (source / "cache-backend.json").write_text(json.dumps(settings), encoding="utf-8")
 
 
 @pytest.fixture
@@ -55,7 +50,7 @@ def source(tmp_path: Path) -> Path:
         '[build-system]\nrequires=[]\nbuild-backend="backend"\nbackend-path=["."]\n',
         encoding="utf-8",
     )
-    (tree / "backend.py").write_text(_BACKEND, encoding="utf-8")
+    shutil.copyfile(_BACKEND, tree / "backend.py")
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname="app"\ndependencies=["pkg"]\n', encoding="utf-8"
     )
@@ -174,12 +169,9 @@ def test_local_cache_follows_source_contents_and_selective_clear(
     git_dir.mkdir()
     (git_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     (source / ".gitignore").write_text("data/\n", encoding="utf-8")
-    backend = _BACKEND.replace(
-        'version = os.environ["SOURCE_TEST_VERSION"]',
-        'version = Path("data/version.txt").read_text(encoding="utf-8")'
-        ' + "." + os.environ["SOURCE_TEST_VERSION"]',
-    ).replace('Path("builds")', 'Path("../builds")')
-    (source / "backend.py").write_text(backend, encoding="utf-8")
+    _configure_backend(
+        source, {"version_file": "data/version.txt", "build_log": "../builds"}
+    )
     inputs = ResolveInputs(
         local_sources=(LocalSource("pkg", str(source), cache_built_metadata=True),),
         build_policy=BuildPolicy.BUILD_LOCAL,
@@ -207,8 +199,7 @@ def test_local_cache_follows_source_contents_and_selective_clear(
 def test_local_cache_declines_when_it_cannot_cover_the_declared_tree(
     layout: str, source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    backend = _BACKEND.replace('Path("builds")', 'Path("../builds")')
-    (source / "backend.py").write_text(backend, encoding="utf-8")
+    _configure_backend(source, {"build_log": "../builds"})
     cache = tmp_path / "cache"
     if layout == "linked":
         (source / ".git").write_text("gitdir: ../external-git\n", encoding="utf-8")
@@ -236,12 +227,15 @@ def test_local_cache_declines_when_the_backend_changes_its_source(
 ) -> None:
     edited = source / "version.txt"
     edited.write_text("1", encoding="utf-8")
-    backend = _BACKEND.replace(
-        'version = os.environ["SOURCE_TEST_VERSION"]',
-        'version = Path("version.txt").read_text(encoding="utf-8")\n'
-        '    Path("version.txt").write_text("2", encoding="utf-8")',
-    ).replace('Path("builds")', 'Path("../builds")')
-    (source / "backend.py").write_text(backend, encoding="utf-8")
+    _configure_backend(
+        source,
+        {
+            "version_file": "version.txt",
+            "next_version": "2",
+            "include_environment_version": False,
+            "build_log": "../builds",
+        },
+    )
     inputs = ResolveInputs(
         local_sources=(LocalSource("pkg", str(source), cache_built_metadata=True),),
         build_policy=BuildPolicy.BUILD_LOCAL,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from shlex import split
@@ -610,15 +611,7 @@ def test_dynamic_root_dependencies_never_use_a_hidden_backend(
 
     marker = registry.project.parent / "backend-ran"
     backend = registry.project.parent / "backend.py"
-    backend.write_text(
-        "from pathlib import Path\n"
-        f"Path({str(marker)!r}).write_text('backend imported')\n"
-        "def prepare_metadata_for_build_wheel(metadata_directory, config_settings=None):\n"
-        "    info = Path(metadata_directory) / 'example-1.dist-info'\n"
-        "    info.mkdir()\n"
-        "    (info / 'METADATA').write_text('Metadata-Version: 2.4\\nName: example\\nVersion: 1\\nRequires-Dist: a\\n')\n"
-        "    return info.name\n"
-    )
+    shutil.copyfile(Path(__file__).with_name("_hidden_backend.py"), backend)
     text = registry.project.read_text().replace(
         'dependencies=["a"]', declared + 'dynamic=["dependencies"]'
     )

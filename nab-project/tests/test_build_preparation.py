@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -157,7 +158,8 @@ def test_worker_prepares_a_sidecar_without_priming_the_parent_listing(
     )
     inputs = ResolveInputs(indexes=(IndexConfig("fixture", build_index_url),))
     destination = tmp_path / "actual"
-    (tmp_path / "nab_project.py").write_text("value = 1\n", encoding="utf-8")
+    shadow = Path(__file__).with_name("data") / "shadowed_modules" / "nab_project.py"
+    shutil.copyfile(shadow, tmp_path / shadow.name)
     monkeypatch.chdir(tmp_path)
 
     preparation = BuildInputPreparation((current, later), inputs, destination)
