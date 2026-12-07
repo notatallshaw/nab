@@ -8,11 +8,11 @@ from typing import Any, ClassVar
 from nab_resolver._compat import override
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 from nab_resolver.ranges import Range
-from nab_resolver.resolver import ResolverObserver
-from nab_resolver.types import Incompatibility, RangeProtocol, RangeRelation
+from nab_resolver.resolver import BaseProvider, ResolverObserver
+from nab_resolver.types import RangeProtocol, RangeRelation
 
 
-class DictProvider:
+class DictProvider(BaseProvider[str, int]):
     """In-memory provider for testing. Packages are strings, versions are ints."""
 
     def __init__(
@@ -21,9 +21,7 @@ class DictProvider:
         self._packages = packages
 
     def _get_versions(self, package: str) -> list[int]:
-        if package not in self._packages:
-            return []
-        return sorted(self._packages[package].keys(), reverse=True)
+        return sorted(self._packages.get(package, ()), reverse=True)
 
     def choose_version(
         self, package: str, version_range: RangeProtocol[int]
@@ -41,9 +39,6 @@ class DictProvider:
     def get_dependencies(self, package: str, version: int) -> Mapping[str, Range]:
         return self._packages.get(package, {}).get(version, {})
 
-    def begin_decision_scan(self) -> None:
-        """No-op: nothing in this stub moves under a scan."""
-
     def prioritize(
         self,
         package: str,
@@ -54,34 +49,9 @@ class DictProvider:
         versions = self._get_versions(package)
         return sum(1 for v in versions if v in version_range)
 
-    def is_ready(self, package: str) -> bool:
-        """All packages decidable immediately in tests."""
-        return True
-
-    def receive_partial_solution_hint(
-        self,
-        positive_ranges: Mapping[str, RangeProtocol[int]],
-        decisions: Mapping[str, int],
-    ) -> None:
-        """No-op: test provider does not use partial solution state."""
-
-    def consume_pending_clauses(self) -> list[Incompatibility[str, int]]:
-        """No queued clauses for this in-memory provider."""
-        return []
-
-    def consume_force_backtrack_targets(self) -> list[str]:
-        """No force-backtrack signal from this provider."""
-        return []
-
     def widen_decision(self, package: str, version: int) -> RangeProtocol[int] | None:
         """No widening: dependency clauses keep the exact decided version."""
         return None
-
-    def narrow_for_display(
-        self, package: str, constraint: RangeProtocol[int]
-    ) -> RangeProtocol[int]:
-        """Identity: constraints render as stored."""
-        return constraint
 
 
 LogEntry = tuple[str, str, int | None]

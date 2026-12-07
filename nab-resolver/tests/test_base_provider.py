@@ -7,8 +7,6 @@ a real failure.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-
 import pytest
 
 from nab_resolver.errors import ResolutionError
@@ -18,7 +16,8 @@ from nab_resolver.resolver import (
     Resolver,
     ResolverProvider,
 )
-from nab_resolver.types import RangeProtocol
+
+from .solver_fixtures import DictProvider
 
 # The split BaseProvider's docstring promises, spelled out so a protocol
 # method that lands in neither half fails a test rather than a review.
@@ -42,44 +41,6 @@ OWED = frozenset(
         "widen_decision",
     }
 )
-
-Graph = dict[str, dict[int, dict[str, Range[int]]]]
-
-
-class NewestFirstProvider(BaseProvider[str, int]):
-    """The five owed methods over an in-memory graph, newest version wins."""
-
-    def __init__(self, graph: Graph) -> None:
-        self._graph = graph
-
-    def _versions(self, package: str) -> list[int]:
-        """Versions of ``package``, newest first."""
-        return sorted(self._graph.get(package, {}), reverse=True)
-
-    def choose_version(
-        self, package: str, version_range: RangeProtocol[int]
-    ) -> int | None:
-        return next((v for v in self._versions(package) if v in version_range), None)
-
-    def has_satisfying_version(
-        self, package: str, version_range: RangeProtocol[int]
-    ) -> bool:
-        return any(v in version_range for v in self._versions(package))
-
-    def get_dependencies(self, package: str, version: int) -> Mapping[str, Range[int]]:
-        return self._graph.get(package, {}).get(version, {})
-
-    def prioritize(
-        self,
-        package: str,
-        version_range: RangeProtocol[int],
-        conflict_counts: Mapping[str, int],
-        culprit_counts: Mapping[str, int] | None = None,
-    ) -> int:
-        return sum(1 for v in self._versions(package) if v in version_range)
-
-    def widen_decision(self, package: str, version: int) -> RangeProtocol[int] | None:
-        return None
 
 
 class TestTheSplit:
@@ -137,7 +98,7 @@ class TestDefaults:
 
 class TestSubclassDrivesARealResolve:
     def test_five_methods_are_enough_to_resolve(self) -> None:
-        provider = NewestFirstProvider(
+        provider = DictProvider(
             {
                 "root": {1: {"foo": Range.at_least(1)}},
                 "foo": {2: {"bar": Range.at_least(1)}, 1: {}},
@@ -154,7 +115,7 @@ class TestSubclassDrivesARealResolve:
 
     def test_five_methods_are_enough_to_report_a_conflict(self) -> None:
         """The failure path renders through the inherited ``narrow_for_display``."""
-        provider = NewestFirstProvider(
+        provider = DictProvider(
             {
                 "root": {1: {"foo": Range.full(), "bar": Range.full()}},
                 "foo": {1: {"baz": Range.at_least(2)}},
