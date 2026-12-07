@@ -24,9 +24,6 @@ from nab.config.errors import SourceConfigError
 from nab.config.registry import OPTIONS
 from nab.config.report import docs_url
 from nab.config.subflags import BY_PARENT
-from nab_provider.provider import (
-    ResolutionStrategy,
-)
 from nab_test_support.coordinator import make_coordinator
 
 from .support import run_cli, write_project_with_settings, write_toml
@@ -651,8 +648,7 @@ class TestTheFoldThroughTheInspector:
         rungs = [line for line in lines[3:] if line.strip()]
         assert len(rungs) == 1
         assert rungs[0].startswith(">")
-        assert "winner" in rungs[0]
-        assert "merged" not in "\n".join(lines)
+        assert rungs[0].split()[-2:] == ["winner", "cli"]
 
     def test_explain_marks_only_the_row_the_fold_read(
         self, hermetic_roots: Path
@@ -1037,18 +1033,10 @@ class TestEffectiveConfigBridge:
     def test_layered_run_settings_defaults_noop(self, tmp_path: Path) -> None:
         proj = write_project_with_settings(tmp_path)
         settings = _fold_run_settings(proj)
-        assert settings.resolution is None
         assert settings.offline is False
         assert settings.cache_dir is None
         assert settings.http_backend == "urllib3"
         assert settings.max_concurrency == 8
-
-    def test_layered_run_settings_reads_project_toml(
-        self, hermetic_roots: Path
-    ) -> None:
-        write_project_with_settings(hermetic_roots, 'resolution = "lowest"\n')
-        settings = _fold_run_settings(hermetic_roots / "pyproject.toml")
-        assert settings.resolution is ResolutionStrategy.LOWEST
 
     def test_layered_run_settings_cli_offline_set(self, hermetic_roots: Path) -> None:
         write_project_with_settings(hermetic_roots)

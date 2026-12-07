@@ -41,13 +41,11 @@ from nab_project.lockfile.model import (
 from nab_project.resolve import (
     ResolveResult,
     TargetResult,
-    resolve_for_targets,
 )
 from nab_provider.errors import ConfigError, HttpError
 from nab_provider.provider import (
     InvalidUploadTimeError,
     MissingExtraError,
-    ResolutionStrategy,
     SiblingMetadataDivergenceError,
 )
 from nab_provider.requirements.project import InvalidProjectRequirementError
@@ -58,7 +56,7 @@ from nab_provider.targets.environment import (
 from nab_provider.targets.model import (
     ResolveTarget,
 )
-from nab_provider.testing import FakeFetchPort, make_metadata, make_wheel
+from nab_provider.testing import make_metadata
 from nab_resolver.errors import ResolutionError
 from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator
@@ -1599,88 +1597,6 @@ class TestLockCommandSpecific:
             lock(pyproject, output=out)
         assert "cannot write output" in capsys.readouterr().err
         assert out.read_bytes() == committed
-
-    @pytest.fixture
-    def strategy_coordinator(self) -> FakeFetchPort:
-        """Offer two versions of a root and its transitive dependency."""
-        listings = {
-            name: [
-                make_wheel(version, package=name, hashes=(("sha256", "a" * 64),))
-                for version in ("2.0", "1.0")
-            ]
-            for name in ("foo", "leaf")
-        }
-        metadata = {
-            wheel.metadata_url: make_metadata(
-                name, str(wheel.version), *(["leaf>=1"] if name == "foo" else [])
-            )
-            for name, wheels in listings.items()
-            for wheel in wheels
-        }
-        return make_coordinator(listings=listings, metadata_by_url=metadata)
-
-    def test_resolution_flag_threads_to_resolver(
-        self, hermetic_roots: Path, strategy_coordinator: FakeFetchPort
-    ) -> None:
-        """Explicit lowest overrides configured highest for roots and dependencies."""
-        pyproject = make_pyproject(
-            hermetic_roots,
-            '[project]\ndependencies = ["foo>=1"]\n'
-            '[tool.nab]\nresolution = "highest"\nbuild-policy = "never"\n',
-        )
-        out = hermetic_roots / "pylock.toml"
-        with (
-            patch(
-                "nab_project.resolve.FetchCoordinator",
-                return_value=contextlib.nullcontext(strategy_coordinator),
-            ),
-            patch(
-                "nab._resolve.resolve_for_targets", wraps=resolve_for_targets
-            ) as mock_resolve,
-        ):
-            lock(
-                pyproject,
-                output=out,
-                project_resolution="lowest",
-                offline=True,
-                cache=False,
-            )
-        kwargs = mock_resolve.call_args.kwargs
-        assert kwargs["resolution_strategy"] is ResolutionStrategy.LOWEST
-
-        written = Pylock.from_dict(tomli.loads(out.read_text()))
-        assert {pkg.name: str(pkg.version) for pkg in written.packages} == {
-            "foo": "1.0",
-            "leaf": "1.0",
-        }
-
-    def test_resolution_flag_default_none(
-        self, hermetic_roots: Path, strategy_coordinator: FakeFetchPort
-    ) -> None:
-        """Omitting the strategy selects the highest root and dependency versions."""
-        pyproject = make_pyproject(
-            hermetic_roots,
-            '[project]\ndependencies = ["foo>=1"]\n'
-            '[tool.nab]\nbuild-policy = "never"\n',
-        )
-        out = hermetic_roots / "pylock.toml"
-        with (
-            patch(
-                "nab_project.resolve.FetchCoordinator",
-                return_value=contextlib.nullcontext(strategy_coordinator),
-            ),
-            patch(
-                "nab._resolve.resolve_for_targets", wraps=resolve_for_targets
-            ) as mock_resolve,
-        ):
-            lock(pyproject, output=out, offline=True, cache=False)
-        assert mock_resolve.call_args.kwargs["resolution_strategy"] is None
-
-        written = Pylock.from_dict(tomli.loads(out.read_text()))
-        assert {pkg.name: str(pkg.version) for pkg in written.packages} == {
-            "foo": "2.0",
-            "leaf": "2.0",
-        }
 
     def test_cli_project_override_prints_notice(
         self,

@@ -66,10 +66,10 @@ _UNIVERSAL_TOOL_NAB = (
 )
 
 
-def _wheel(name: str, version: str) -> tuple[str, bytes]:
+def _wheel(name: str, version: str, *requires: str) -> tuple[str, bytes]:
     filename = f"{name}-{version}-py3-none-any.whl"
     return filename, make_wheel_archive(
-        name, version, make_metadata(name, version), "py3-none-any"
+        name, version, make_metadata(name, version, *requires), "py3-none-any"
     )
 
 
@@ -479,20 +479,117 @@ class TestProjectCliOverrides:
         assert nab_run.lock_anchor(nab_run.read_config_ladder(proj, {})) is None
 
 
-def test_download_respects_the_projects_resolution_setting(
+@pytest.mark.parametrize("command", ["lock", "download"])
+@pytest.mark.parametrize(
+    ("project_config", "file_config", "flags", "root_version", "leaf_version"),
+    [
+        pytest.param("", "", (), "2.0", "2.0", id="default"),
+        pytest.param("", 'resolution = "lowest"\n', (), "1.0", "1.0", id="nab-toml"),
+        pytest.param(
+            'resolution = "highest"\n',
+            "",
+            ("--project-resolution", "lowest"),
+            "1.0",
+            "1.0",
+            id="cli",
+        ),
+        pytest.param(
+            'resolution = "highest"\n',
+            "",
+            ("--setting", 'project.resolution="lowest"'),
+            "1.0",
+            "1.0",
+            id="named-setting",
+        ),
+        pytest.param(
+            "",
+            'resolution = "lowest"\n',
+            ("--project-resolution", "lowest-direct"),
+            "1.0",
+            "2.0",
+            id="lowest-direct",
+        ),
+    ],
+)
+def test_resolution_settings_select_root_and_dependency_versions(
     hermetic_roots: Path,
+    command: str,
+    project_config: str,
+    file_config: str,
+    flags: tuple[str, ...],
+    root_version: str,
+    leaf_version: str,
 ) -> None:
-    oldest, newest = _wheel("foo", "1.0"), _wheel("foo", "2.0")
-    publish_artifacts(hermetic_roots / "simple", "foo", dict((oldest, newest)))
-    project = _indexed_project(hermetic_roots, ("foo",))
-    output = hermetic_roots / "wheels"
-    write_toml(hermetic_roots / "nab.toml", 'resolution = "lowest"\n')
+    index = hermetic_roots / "simple"
+    roots = dict(_wheel("example", version, "leaf>=1") for version in ("1.0", "2.0"))
+    leaves = dict(_wheel("leaf", version) for version in ("1.0", "2.0"))
+    publish_artifacts(index, "example", roots)
+    publish_artifacts(index, "leaf", leaves)
+    project = _indexed_project(hermetic_roots, ("example",), project_config)
+    if file_config:
+        write_toml(hermetic_roots / "nab.toml", file_config)
+    output = hermetic_roots / ("pylock.toml" if command == "lock" else "wheels")
 
     run_cli(
-        "download", str(project), "--output", str(output), "--offline", "--no-cache"
+        command,
+        str(project),
+        "--output",
+        str(output),
+        "--offline",
+        "--no-cache",
+        *flags,
     )
 
-    assert {path.name: path.read_bytes() for path in output.iterdir()} == dict([oldest])
+    if command == "lock":
+        assert {
+            package.name: str(package.version)
+            for package in _read_lock(output).packages
+        } == {
+            "example": root_version,
+            "leaf": leaf_version,
+        }
+    else:
+        names = (
+            f"example-{root_version}-py3-none-any.whl",
+            f"leaf-{leaf_version}-py3-none-any.whl",
+        )
+        expected = {names[0]: roots[names[0]], names[1]: leaves[names[1]]}
+        assert {path.name: path.read_bytes() for path in output.iterdir()} == expected
+
+
+def test_plan_resolution_is_used_for_locking_and_reproduction(
+    hermetic_roots: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    publish_artifacts(
+        hermetic_roots / "simple",
+        "example",
+        dict(_wheel("example", version) for version in ("1.0", "2.0")),
+    )
+    project = _indexed_project(
+        hermetic_roots,
+        ("example",),
+        'resolution = "highest"\n[tool.nab.plans.oldest.settings]\nresolution = "lowest"\n',
+    )
+    output = hermetic_roots / "pylock.oldest.toml"
+    arguments = ("lock", str(project), "--plan", "oldest", "--offline", "--no-cache")
+    override = ("--project-resolution", "highest")
+
+    run_cli(*arguments)
+
+    (locked,) = _read_lock(output).packages
+    assert locked.version == Version("1.0")
+    saved = output.read_bytes()
+    run_cli(*arguments, "--locked")
+    run_cli(*arguments, "--reproduce")
+    capsys.readouterr()
+
+    run_cli(*arguments, *override, "--reproduce", status=1)
+    assert "out of date" in capsys.readouterr().err
+    assert output.read_bytes() == saved
+
+    run_cli(*arguments, *override)
+    (updated,) = _read_lock(output).packages
+    assert updated.version == Version("2.0")
 
 
 def test_download_reports_a_layered_config_error(
@@ -544,9 +641,7 @@ class TestDownloadCliOverrides:
 
         assert isinstance(inputs, ResolveInputs)
 
-        # --project-resolution keeps its own path into the resolver, so it is
-        # the one flag here that does not land in the merged config.
-        assert kwargs["resolution_strategy"] is ResolutionStrategy.LOWEST
+        assert inputs.resolution is ResolutionStrategy.LOWEST
         assert inputs.decision_order is DecisionOrder.ARRIVAL
 
         # Repeated --project-constraint accumulates, then replaces the list.

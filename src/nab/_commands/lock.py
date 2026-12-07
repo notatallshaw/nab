@@ -627,7 +627,8 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
     batch: LockPlanBatch | None = None,
 ) -> None:
     """Run one effective project selection using the normal resolver and writer."""
-    check_project_overrides_or_exit(project_config_overrides(overrides))
+    project_overrides = project_config_overrides(overrides)
+    check_project_overrides_or_exit(project_overrides)
 
     peers = (
         batch.outputs.pop(plan.name, None)
@@ -654,7 +655,6 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
         printer().error(exc, prefix="input error: ")
         raise SystemExit(1) from None
 
-    project_overrides = project_config_overrides(overrides)
     ladder = source.ladder
     project_input = source.project_input
     output = source.output
@@ -756,8 +756,7 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
         import_tool_settings=import_tool_settings,
     )
 
-    strategy = inputs.resolution if settings.resolution is None else settings.resolution
-    _validate_lock_strategy(run, strategy)
+    _validate_lock_strategy(run, inputs.resolution)
 
     if actions.locked:
         _check_saved(run, config=config, inputs=inputs, exclude=workspace_to_drop)
@@ -794,7 +793,7 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
             settings,
             actions,
             (
-                strategy.value,
+                inputs.resolution.value,
                 inputs.decision_order.value,
                 *(t.label for t in validation[1]),
             ),
@@ -921,7 +920,6 @@ def _resolved_lock_input(
             build_requirements=settings.build_requirements,
             input_format=run.input_format,
             project_input=run.project_input,
-            resolution_strategy=settings.resolution,
             lock_preferences=previous_lock,
             reconcile_build_variants=reconcile,
             include_dependency_requirements=settings.format == "uv"

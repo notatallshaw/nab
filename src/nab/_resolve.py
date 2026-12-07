@@ -102,7 +102,6 @@ if TYPE_CHECKING:
     from nab_project.lockfile.preferences import SavedPreferences
     from nab_project.project_input.prepared import PreparedProjectInput
     from nab_project.resolve import ResolveResult
-    from nab_provider.provider import ResolutionStrategy
     from nab_provider.requirements.declarations import DependencyDeclaration
 
     from .config.ladder import Layer
@@ -310,7 +309,6 @@ def resolve_or_exit(  # noqa: PLR0913 - one argument per resolve_for_targets key
     extras: tuple[str, ...] = (),
     build_requirements: bool = False,
     input_format: InputFormat = InputFormat.PROJECT,
-    resolution_strategy: ResolutionStrategy | None = None,
     lock_preferences: SavedPreferences | None = None,
     reconcile_build_variants: bool = False,
     include_dependency_requirements: bool = False,
@@ -356,7 +354,6 @@ def resolve_or_exit(  # noqa: PLR0913 - one argument per resolve_for_targets key
                     extras=extras,
                     build_requirements=build_requirements,
                     input_format=input_format,
-                    resolution_strategy=resolution_strategy,
                     progress=progress,
                     max_concurrency=max_concurrency,
                     project_input=project_input,

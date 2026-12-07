@@ -212,7 +212,6 @@ def download(  # noqa: PLR0913 - one keyword per flag is the public surface
         groups=selected_groups,
         extras=selected_extras,
         input_format=input_format,
-        resolution_strategy=settings.resolution,
         progress=ProgressReporter(printer()),
         max_concurrency=settings.max_concurrency,
     )

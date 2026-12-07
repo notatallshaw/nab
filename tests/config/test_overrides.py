@@ -170,7 +170,8 @@ def test_whole_value_replaces_file_table_and_explain_reports_winner(
     hermetic_roots: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = project(hermetic_roots)
-    (hermetic_roots / "nab.toml").write_text('[packages.a]\ndependencies=["b"]\n')
+    settings = hermetic_roots / "nab.toml"
+    settings.write_text('[packages.a]\ndependencies=["b"]\n')
     argument = "project.packages={c={dependencies=[]}}"
 
     assert (
@@ -188,11 +189,12 @@ def test_whole_value_replaces_file_table_and_explain_reports_winner(
         == 0
     )
 
-    output = capsys.readouterr().out
+    file_row, cli_row = capsys.readouterr().out.splitlines()[3:]
 
-    assert argument in output
-    assert "shadowed" in output
-    assert "merged" not in output
+    assert file_row.endswith(str(settings))
+    assert file_row.removesuffix(str(settings)).split()[-1] == "shadowed"
+    assert argument in cli_row
+    assert cli_row.split()[-2:] == ["winner", "cli"]
 
 
 def test_metadata_assignment_reaches_resolution_and_replay(registry: Registry) -> None:
