@@ -126,7 +126,7 @@ python tasks/gen_bijection.py --write
 
 Keep behavior tests for source precedence, actual command consumption and replay. The surface checks
 belong in `tests/test_option_surfaces.py`; configuration assignments are exercised in
-`tests/test_setting_overrides.py`.
+`tests/config/test_overrides.py`.
 
 ## Markdown source
 
