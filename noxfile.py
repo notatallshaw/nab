@@ -99,6 +99,7 @@ TYPED_TEST_FILES = [
     "tests/cli_bijection.py",
     "tests/lazy_import_checks.py",
     "tests/native_install_checks.py",
+    "nab-provider/tests/test_provider_imports.py",
 ]
 CHECKED = [*TYPED_TREES, *TYPED_TEST_FILES]
 
