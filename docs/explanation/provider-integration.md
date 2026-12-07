@@ -81,24 +81,13 @@ target tags -> admission answers -> candidate view -> resolver
 
 ## Previous-lock preferences
 
-`nab-project` projects a saved PEP 751 lock onto each target's combined extras and groups.
-`LockPreferences` supplies versions to `nab-provider`, which checks live candidates, metadata and
-artifacts. The CLI exposes this policy through
-[`--lock-policy prefer-existing`](../reference/cli.md#--lock-policy-resolveprefer-existingreuse).
+`nab-project` selects saved versions for each target's extras and groups. `LockPreferences` passes
+those versions to `nab-provider`, which checks current candidates, metadata and artifacts. If the
+saved graph cannot be used, `nab-project` discards the trial provider and solver and starts a fresh
+solve with those version preferences.
 
-With `prefer-existing`, the project:
-
-1. Tries the saved dependency graph against current package information.
-2. Discards the trial provider and solver if the graph changes or cannot be reused.
-3. Starts fresh solving with the saved versions as preferences.
-
-Old dependency declarations and artifact records are not reused.
-
-`LockPolicy.REUSE` checks the saved solution before live resolution. Unsupported mutable or file
-sources use live resolution. An accepted lock stays unchanged and no index transport is created;
-remote freshness is not checked.
-
-The CLI selects the policy and reports whether the saved lock was reused.
+The CLI chooses when to check a saved solution or pass version preferences to the project resolver.
+See [Lock policies](../reference/lock-policy.md) for the conditions for each behavior.
 
 ## Driving the provider without networking
 

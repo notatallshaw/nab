@@ -20,6 +20,7 @@ Versioned bucket directories group entries by record type. When nab retires a fo
 | `sdist-v2/`                 | the retired binary records                                 |
 | `sdist-v1/`                 | the same records in the retired JSON format                |
 | `dependency-inputs-v1/`     | dependency declarations read from source archives          |
+| `lock-results-v1/`          | saved PEP 751 results from eligible registry-only resolves |
 | `vcs-v1/`                   | repository checkouts                                       |
 | `archive-v2/`               | extracted direct archives                                  |
 
