@@ -50,7 +50,7 @@ TREES = {
 MARKER_SET_MODULES = frozenset(
     {
         "nab_markersets.markersets",
-        "nab_markersets._markersets",
+        "nab_markersets._algebra",
         "nab_markersets.conversions",
     }
 )
@@ -83,6 +83,11 @@ def _is_type_checking(test: ast.expr) -> bool:
     return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
         isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
     )
+
+
+def _is_marker_set_module(name: str) -> bool:
+    """Recognize the public marker API and its internal algebra modules."""
+    return name in MARKER_SET_MODULES or name.startswith("nab_markersets._algebra.")
 
 
 def _name_loads(node: ast.AST) -> set[str]:
@@ -157,7 +162,7 @@ class Module:
         for alias in node.names:
             bound = alias.asname or alias.name
             submodule = f"{target}.{alias.name}"
-            if submodule in MARKER_SET_MODULES:
+            if _is_marker_set_module(submodule):
                 yield bound, submodule, "*module*"
             else:
                 yield bound, target, alias.name
@@ -264,13 +269,13 @@ def check_engine(
     used = sorted(
         f"{source}.{bound} -> {target}.{original}"
         for source, bound, target, original in walk.uses
-        if target in MARKER_SET_MODULES
+        if _is_marker_set_module(target)
     )
     importers = {
         name: line
         for name in sorted(walk.imported)
         for target, line in modules[name].top_imports
-        if target in MARKER_SET_MODULES
+        if _is_marker_set_module(target)
     }
 
     if verbose:

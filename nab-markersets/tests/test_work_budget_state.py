@@ -7,7 +7,8 @@ from threading import Barrier
 
 import pytest
 
-from nab_markersets import _markersets as engine
+from nab_markersets._algebra import formula
+from nab_markersets._algebra import operations as engine
 
 _THREAD_TIMEOUT_SECONDS = 10.0
 
@@ -21,7 +22,7 @@ def test_a_fresh_thread_can_compare_without_a_work_budget(
         """Exercise unmetered operations in a fresh worker thread."""
         engine.charge_work(1)
         equivalent = engine.equivalent_within_rows(
-            engine.TRUE, engine.TRUE, engine.TRUE, 1
+            formula.TRUE, formula.TRUE, formula.TRUE, 1
         )
         return equivalent, engine._work_meter.remaining
 

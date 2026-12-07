@@ -9,7 +9,8 @@ from functools import partial
 
 import pytest
 
-from nab_markersets import _markersets as engine
+from nab_markersets._algebra import formula, rendering
+from nab_markersets._algebra import operations as engine
 from nab_markersets.markersets import MarkerSet
 
 
@@ -21,10 +22,10 @@ def _meter(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _prepare(
     source: str, universe: str, max_cells: int, store: engine.Memo
-) -> tuple[tuple[engine.Atom, ...], engine._Row, engine._PreparedRow]:
+) -> tuple[tuple[formula.Atom, ...], engine._Row, engine._PreparedRow]:
     """Classify one actual residual row that needs varying-predicate columns."""
-    cover = engine._prepare_cover(engine.to_nnf(engine.parse(source)))
-    rows = engine._decompose_rows(engine.parse(universe), store)
+    cover = engine._prepare_cover(rendering.to_nnf(formula.parse(source)))
+    rows = engine._decompose_rows(formula.parse(universe), store)
     assert len(rows) == 1
     prepared = engine._fixed_row_pattern(cover.atoms, rows[0], max_cells, store)
     assert isinstance(prepared, engine._PreparedRow)
@@ -75,8 +76,8 @@ def test_work_parity_includes_large_cached_and_uncached_tables(
     monkeypatch.setattr(engine, "_MASK_CACHE_MAX_UNITS", mask_budget)
     store = engine.Memo()
     universe = " or ".join(f'"{name}" in extras' for name in "bcdefg")
-    atoms = (engine.collect_atoms(engine.parse('"a" in extras'))[0],)
-    row = engine._Row({}, engine.parse(universe))
+    atoms = (engine.collect_atoms(formula.parse('"a" in extras'))[0],)
+    row = engine._Row({}, formula.parse(universe))
     prepared = engine._fixed_row_pattern(atoms, row, 100_000, store)
     assert isinstance(prepared, engine._PreparedRow)
     assert prepared.size >= engine._MASK_CACHE_MIN_CELLS
@@ -145,7 +146,9 @@ def test_column_evaluation_follows_its_full_work_charge(
     calls = []
     original = engine._eval_mask
 
-    def evaluate(node: engine.Formula, truth: dict[engine.Atom, int], full: int) -> int:
+    def evaluate(
+        node: formula.Formula, truth: dict[formula.Atom, int], full: int
+    ) -> int:
         calls.append(node)
         return original(node, truth, full)
 
@@ -185,7 +188,7 @@ def test_source_column_cap_still_follows_setup_charges(max_cells: int) -> None:
 
     engine._work_meter.remaining = 1_000_000
     source = engine._prepare_cover(
-        engine.to_nnf(engine.parse(f'{fixed} and "a" in extras'))
+        rendering.to_nnf(formula.parse(f'{fixed} and "a" in extras'))
     )
     result = engine._row_cover(source, [row], max_cells, engine.Memo())
     assert (result is not None) is (max_cells == 100_000)
@@ -212,10 +215,10 @@ def test_varying_cover_retries_factoring_after_predicate_removal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = engine._prepare_cover(
-        engine.parse('"a" in extras and "g" in dependency_groups')
+        formula.parse('"a" in extras and "g" in dependency_groups')
     )
     store = engine.Memo()
-    rows = engine._decompose_rows(engine.parse('"g" in dependency_groups'), store)
+    rows = engine._decompose_rows(formula.parse('"g" in dependency_groups'), store)
     attempts: list[tuple[int, bool]] = []
     original = engine._independent_cover
 
@@ -224,7 +227,7 @@ def test_varying_cover_retries_factoring_after_predicate_removal(
         candidate_rows: Sequence[engine._Row],
         max_cells: int,
         candidate_store: engine.Memo,
-    ) -> engine.Formula | None:
+    ) -> formula.Formula | None:
         """Observe the real factoring attempts and their admission results."""
         result = original(candidate, candidate_rows, max_cells, candidate_store)
         attempts.append((len(candidate.atoms), result is None))
@@ -242,7 +245,7 @@ def test_varying_cover_retries_factoring_after_predicate_removal(
 def test_prepared_lookup_is_released_before_split_regions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class Lookup(dict[engine.Atom, int]):
+    class Lookup(dict[formula.Atom, int]):
         """Allow weak observation of the real uncached mask lookup."""
 
     references: list[weakref.ReferenceType[Lookup]] = []
@@ -319,7 +322,7 @@ def test_prepared_columns_are_released_before_later_rows(
         return tracked(original_prepared(prepared, max_cells))
 
     def full_columns(
-        atoms: tuple[engine.Atom, ...],
+        atoms: tuple[formula.Atom, ...],
         row: engine._Row,
         max_cells: int,
         store: engine.Memo,
@@ -359,7 +362,7 @@ def test_public_cover_consumes_the_prepared_lookup(
         return original_prepared(prepared, max_cells)
 
     def full_columns(
-        atoms: tuple[engine.Atom, ...],
+        atoms: tuple[formula.Atom, ...],
         row: engine._Row,
         max_cells: int,
         store: engine.Memo,
@@ -380,8 +383,8 @@ def test_public_cover_consumes_the_prepared_lookup(
 def test_work_refusal_in_prepared_setup_restores_the_outer_meter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = engine.parse('python_full_version >= "3.11.2"')
-    universe = engine.parse('python_version == "3.11"')
+    source = formula.parse('python_full_version >= "3.11.2"')
+    universe = formula.parse('python_version == "3.11"')
     calls: list[tuple[int, int]] = []
     original = engine._prepared_row_columns
 

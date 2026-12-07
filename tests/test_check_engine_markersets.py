@@ -37,11 +37,13 @@ def test_eager_conversion_imports_require_an_exemption(
         ("_direct", 1),
         ("_dotted", 1),
         ("_through_package", 1),
+        ("_algebra_module", 1),
+        ("_algebra_symbol", 1),
         ("_dispatch_direct", 1),
         ("_unused", 0),
     ],
 )
-def test_deferred_conversion_imports_are_rejected_when_reached(
+def test_deferred_marker_imports_are_rejected_when_reached(
     entry: str, status: int
 ) -> None:
     module = checker.Module(

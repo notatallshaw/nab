@@ -6,17 +6,19 @@ import sys
 from typing import TYPE_CHECKING
 
 import pytest
+from packaging.markers import UndefinedComparison
 
-from nab_markersets import _markersets as engine
+from nab_markersets._algebra import formula
+from nab_markersets._algebra import operations as engine
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
     RowComparison = Callable[
         [
-            engine.Formula,
+            formula.Formula,
             Sequence[engine._Row],
-            Sequence[engine.Formula],
+            Sequence[formula.Formula],
             int,
             engine.Memo,
         ],
@@ -26,14 +28,14 @@ if TYPE_CHECKING:
 
 def _row_walks(
     monkeypatch: pytest.MonkeyPatch,
-) -> list[tuple[engine.Formula, engine.Memo]]:
+) -> list[tuple[formula.Formula, engine.Memo]]:
     """Observe row-tree restrictions and their supplied stores."""
     original = engine._restrict_row_tree
-    calls: list[tuple[engine.Formula, engine.Memo]] = []
+    calls: list[tuple[formula.Formula, engine.Memo]] = []
 
     def restrict(
-        node: engine.Formula, pins: Mapping[str, object], memo: engine.Memo
-    ) -> engine.Formula:
+        node: formula.Formula, pins: Mapping[str, object], memo: engine.Memo
+    ) -> formula.Formula:
         calls.append((node, memo))
         return original(node, pins, memo)
 
@@ -41,23 +43,25 @@ def _row_walks(
     return calls
 
 
-def _atom(text: str) -> engine.Atom:
+def _atom(text: str) -> formula.Atom:
     """Read one real predicate without preparing its scalar partition."""
-    leaf = engine.parse(text)
-    assert isinstance(leaf, engine.AtomLeaf)
+    leaf = formula.parse(text)
+    assert isinstance(leaf, formula.AtomLeaf)
     return leaf.atom
 
 
-def _holds_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[engine.Atom, object]]:
+def _holds_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[formula.Atom, formula.AxisValue]]:
     """Observe evaluations while retaining the actual predicate semantics."""
-    calls: list[tuple[engine.Atom, object]] = []
-    original = engine.Atom.holds
+    calls: list[tuple[formula.Atom, formula.AxisValue]] = []
+    original = formula.Atom.holds
 
-    def holds(atom: engine.Atom, point: object) -> bool:
+    def holds(atom: formula.Atom, point: formula.AxisValue) -> bool:
         calls.append((atom, point))
         return original(atom, point)
 
-    monkeypatch.setattr(engine.Atom, "holds", holds)
+    monkeypatch.setattr(formula.Atom, "holds", holds)
     return calls
 
 
@@ -67,7 +71,7 @@ def test_restriction_reuses_true_and_false_scalar_truths(
 ) -> None:
     atom = _atom('sys_platform == "linux"')
     store = engine.Memo()
-    expected = engine.TRUE if point == "linux" else engine.FALSE
+    expected = formula.TRUE if point == "linux" else formula.FALSE
     calls = _holds_calls(monkeypatch)
     for _ in range(2):
         assert (
@@ -126,7 +130,7 @@ def test_operand_character_limit_counts_literal_and_pin(
 
 
 def test_unresolved_leaves_keep_their_identity() -> None:
-    leaf = engine.parse('sys_platform == "linux"')
+    leaf = formula.parse('sys_platform == "linux"')
     store = engine.Memo()
     assert engine._restrict_row_tree(leaf, {}, store) is leaf
     assert store.truths == {}
@@ -144,8 +148,8 @@ def test_unresolved_leaves_keep_their_identity() -> None:
     ],
 )
 def test_row_restriction_matches_generic_domains(text: str, environment: dict) -> None:
-    leaf = engine.parse(text)
-    assert isinstance(leaf, engine.AtomLeaf)
+    leaf = formula.parse(text)
+    assert isinstance(leaf, formula.AtomLeaf)
     store = engine.Memo()
     expected = engine.restrict_tree(leaf, environment)
     assert engine._restrict_row_tree(leaf, environment, store).key() == expected.key()
@@ -174,11 +178,13 @@ def test_non_string_values_are_read_again() -> None:
 
 
 def test_failed_comparison_is_not_remembered(monkeypatch: pytest.MonkeyPatch) -> None:
-    atom = engine.Atom(engine.AXIS_VALUE, "sys_platform", "sys_platform", "~=", "linux")
+    atom = formula.Atom(
+        formula.AXIS_VALUE, "sys_platform", "sys_platform", "~=", "linux"
+    )
     store = engine.Memo()
     calls = _holds_calls(monkeypatch)
     for _ in range(2):
-        with pytest.raises(engine.UndefinedComparison):
+        with pytest.raises(UndefinedComparison):
             engine._restrict_row_value(atom, {"sys_platform": "linux"}, store)
     assert len(calls) == 2
     assert store.truths == {}
@@ -207,7 +213,7 @@ def test_row_helpers_share_truths_without_changing_work(
     monkeypatch: pytest.MonkeyPatch, *, varying: bool
 ) -> None:
     atom = _atom('sys_platform == "linux"')
-    row = engine._Row({"sys_platform": "linux"}, engine.TRUE)
+    row = engine._Row({"sys_platform": "linux"}, formula.TRUE)
     operation = engine._row_pattern_columns if varying else engine._fixed_row_pattern
     store = engine.Memo()
     calls = _holds_calls(monkeypatch)
@@ -223,12 +229,14 @@ def test_row_helpers_share_truths_without_changing_work(
 
 
 def test_row_tree_preserves_negation_and_compounds() -> None:
-    node = engine.make_or(
+    node = formula.make_or(
         (
-            engine.make_not(
-                engine.parse('sys_platform == "linux" and python_full_version < "3.12"')
+            formula.make_not(
+                formula.parse(
+                    'sys_platform == "linux" and python_full_version < "3.12"'
+                )
             ),
-            engine.parse('os_name == "nt"'),
+            formula.parse('os_name == "nt"'),
         )
     )
     for pins in (
@@ -283,12 +291,12 @@ def test_row_comparisons_use_the_shared_string_truths(
     monkeypatch: pytest.MonkeyPatch, operation: RowComparison
 ) -> None:
     store = engine.Memo()
-    source = engine.parse('sys_platform == "linux"')
-    row = engine._Row({"sys_platform": "linux"}, engine.TRUE)
+    source = formula.parse('sys_platform == "linux"')
+    row = engine._Row({"sys_platform": "linux"}, formula.TRUE)
     calls = _row_walks(monkeypatch)
 
     monkeypatch.setattr(engine._work_meter, "remaining", 100_000, raising=False)
-    assert operation(source, [row], [engine.TRUE], 1000, store)
+    assert operation(source, [row], [formula.TRUE], 1000, store)
     assert calls == [(source, store)]
 
 
@@ -296,9 +304,9 @@ def test_equivalence_prepares_both_sides_with_the_same_store(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = engine.Memo()
-    left = engine.parse('sys_platform == "linux"')
-    right = engine.parse('sys_platform != "win32"')
-    universe = engine.parse('sys_platform == "linux"')
+    left = formula.parse('sys_platform == "linux"')
+    right = formula.parse('sys_platform != "win32"')
+    universe = formula.parse('sys_platform == "linux"')
     engine._decompose_rows(universe, store)
     calls = _row_walks(monkeypatch)
 
@@ -311,7 +319,7 @@ def test_universe_decomposition_shares_the_store(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = engine.Memo()
-    universe = engine.parse('sys_platform == "linux"')
+    universe = formula.parse('sys_platform == "linux"')
     calls = _row_walks(monkeypatch)
 
     monkeypatch.setattr(engine._work_meter, "remaining", 100_000, raising=False)
@@ -323,20 +331,22 @@ def test_greedy_source_restriction_uses_the_row_store(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = engine.Memo()
-    source = engine.parse('sys_platform == "linux"')
-    assert isinstance(source, engine.AtomLeaf)
-    row = engine._Row({"sys_platform": "linux"}, engine.TRUE)
+    source = formula.parse('sys_platform == "linux"')
+    assert isinstance(source, formula.AtomLeaf)
+    row = engine._Row({"sys_platform": "linux"}, formula.TRUE)
     calls = _row_walks(monkeypatch)
 
     monkeypatch.setattr(engine._work_meter, "remaining", 100_000, raising=False)
-    assert engine._simplify_greedy(source, [row], 1000, store) is engine.TRUE
+    assert engine._simplify_greedy(source, [row], 1000, store) is formula.TRUE
     assert any(
-        isinstance(node, engine.AtomLeaf) and node.atom is source.atom and memo is store
+        isinstance(node, formula.AtomLeaf)
+        and node.atom is source.atom
+        and memo is store
         for node, memo in calls
     )
 
 
 @pytest.mark.parametrize("value", [False, True])
 def test_row_restriction_preserves_constants(*, value: bool) -> None:
-    node = engine.TRUE if value else engine.FALSE
+    node = formula.TRUE if value else formula.FALSE
     assert engine._restrict_row_tree(node, {}, engine.Memo()) is node

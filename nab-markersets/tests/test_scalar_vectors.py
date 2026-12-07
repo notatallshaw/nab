@@ -6,17 +6,18 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from nab_markersets import _markersets as engine
+from nab_markersets._algebra import formula
+from nab_markersets._algebra import operations as engine
 from nab_markersets.markersets import MarkerSet
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
 
 
-def _version_atoms() -> list[engine.Atom]:
+def _version_atoms() -> list[formula.Atom]:
     """Use two ordered value predicates on the implementation-version axis."""
     return engine.collect_atoms(
-        engine.parse('implementation_version >= "1" and implementation_version < "3"')
+        formula.parse('implementation_version >= "1" and implementation_version < "3"')
     )
 
 
@@ -24,14 +25,14 @@ def test_scalar_vectors_reuse_false_and_true_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     atoms = _version_atoms()
-    calls: list[tuple[engine.Atom, object]] = []
-    original = engine.Atom.holds
+    calls: list[tuple[formula.Atom, formula.AxisValue]] = []
+    original = formula.Atom.holds
 
-    def holds(atom: engine.Atom, point: object) -> bool:
+    def holds(atom: formula.Atom, point: formula.AxisValue) -> bool:
         calls.append((atom, point))
         return original(atom, point)
 
-    monkeypatch.setattr(engine.Atom, "holds", holds)
+    monkeypatch.setattr(formula.Atom, "holds", holds)
     store = engine.Memo()
     points = ("0", "2", "4")
     expected = [(False, True), (True, True), (True, False)]
@@ -101,7 +102,7 @@ def test_value_point_iterables_keep_the_work_cap(
     original = engine._scalar_truth_vector
 
     def vector(
-        predicates: Iterable[engine.Atom], point: object, store: engine.Memo
+        predicates: Iterable[formula.Atom], point: engine.CellPoint, store: engine.Memo
     ) -> tuple[bool, ...]:
         calls.append(point)
         return original(tuple(predicates), point, store)
@@ -132,18 +133,18 @@ def test_list_subclasses_are_materialized_before_the_work_cap() -> None:
 def test_only_multiple_value_predicates_use_scalar_assembly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls: list[object] = []
-    generic_calls: list[object] = []
+    calls: list[engine.CellPoint] = []
+    generic_calls: list[engine.CellPoint] = []
     original = engine._scalar_truth_vector
     original_truth = engine._truth
 
     def vector(
-        atoms: Iterable[engine.Atom], point: object, store: engine.Memo
+        atoms: Iterable[formula.Atom], point: engine.CellPoint, store: engine.Memo
     ) -> tuple[bool, ...]:
         calls.append(point)
         return original(tuple(atoms), point, store)
 
-    def truth(atom: engine.Atom, point: object, store: engine.Memo) -> bool:
+    def truth(atom: formula.Atom, point: engine.CellPoint, store: engine.Memo) -> bool:
         generic_calls.append(point)
         return original_truth(atom, point, store)
 
@@ -158,12 +159,12 @@ def test_only_multiple_value_predicates_use_scalar_assembly(
     engine.partition_value_axis("implementation_version", atoms[:1], 1000, store)
     assert calls == []
 
-    mixed = engine.collect_atoms(engine.parse('os_name == "posix" and "x" in os_name'))
-    assert {atom.kind for atom in mixed} == {engine.AXIS_VALUE, engine.AXIS_CONTAINS}
+    mixed = engine.collect_atoms(formula.parse('os_name == "posix" and "x" in os_name'))
+    assert {atom.kind for atom in mixed} == {formula.AXIS_VALUE, formula.AXIS_CONTAINS}
     engine.partition_value_axis("os_name", mixed, 1000, store)
-    members = engine.collect_atoms(engine.parse('"a" in extras and "b" not in extras'))
+    members = engine.collect_atoms(formula.parse('"a" in extras and "b" not in extras'))
     engine.partition_set_axis(members, 1000, store)
-    contains = engine.collect_atoms(engine.parse('"x" in platform_release'))
+    contains = engine.collect_atoms(formula.parse('"x" in platform_release'))
     engine.partition_boolean_axis(contains, 1000, store)
     assert calls == []
     assert generic_calls
@@ -173,14 +174,14 @@ def test_scalar_reduction_stops_after_all_truth_vectors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     atoms = engine.collect_atoms(
-        engine.parse('sys_platform in "ab" and sys_platform in "ac"')
+        formula.parse('sys_platform in "ab" and sys_platform in "ac"')
     )
     points = ["x", "b", "c", "a", "trailing"]
-    observed: list[object] = []
+    observed: list[engine.CellPoint] = []
     original = engine._scalar_truth_vector
 
     def vector(
-        predicates: Iterable[engine.Atom], point: object, store: engine.Memo
+        predicates: Iterable[formula.Atom], point: engine.CellPoint, store: engine.Memo
     ) -> tuple[bool, ...]:
         observed.append(point)
         return original(tuple(predicates), point, store)
@@ -196,22 +197,24 @@ def test_scalar_reduction_stops_after_all_truth_vectors(
     assert observed == points[:4]
 
 
-def test_generic_object_points_keep_per_atom_conversion() -> None:
-    class Point:
-        """Count conversions at the generic object-point boundary."""
+def test_generic_point_reduction_keeps_per_atom_conversion() -> None:
+    reads = 0
 
-        def __init__(self) -> None:
-            self.reads = 0
+    class Point(str):
+        """Count string conversions when reducing a generic sequence of points."""
+
+        __slots__ = ()
 
         def __str__(self) -> str:
-            self.reads += 1
-            return "2"
+            nonlocal reads
+            reads += 1
+            return super().__str__()
 
-    point = Point()
+    point = Point("2")
     atoms = _version_atoms()
     result = engine._reduce_cells([point], atoms, 1000, engine.Memo())
     assert result == [engine.Cell(point, (True, True))]
-    assert point.reads == 4
+    assert reads == 4
 
 
 def test_public_scalar_decisions_preserve_witnesses() -> None:

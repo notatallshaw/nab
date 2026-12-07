@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from nab_markersets import _markersets as engine
+from nab_markersets._algebra import operations as engine
 from nab_markersets.markersets import DecisionStore, MarkerSet
 
 

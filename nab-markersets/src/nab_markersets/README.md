@@ -1,0 +1,18 @@
+# Marker sets
+
+`markersets.py` exposes set operations on parsed packaging markers. `conversions.py` handles
+conversion reuse for callers that work with many markers. `marker_syntax.py` reads packaging's
+syntax and `python_versions.py` validates the Python values that marker environments supply.
+
+The `_algebra` package groups the internal formula and decision code.
+
+| Module          | Responsibility                                                                                              |
+| --------------- | ----------------------------------------------------------------------------------------------------------- |
+| `formula.py`    | Lower marker syntax to formulas, intern atoms, and compare scalar values.                                   |
+| `samples.py`    | Generate representative strings and versions around marker literals.                                        |
+| `rendering.py`  | Render formulas as marker text where the syntax can express them.                                           |
+| `operations.py` | Partition domains into cells, reuse decisions, find witnesses, and simplify formulas within an environment. |
+
+Each cell represents values for which the relevant comparisons have the same answers. Decision and
+simplification work is bounded. A decision store shares reusable work for related queries and resets
+when the interpreter's integer parsing limit changes.

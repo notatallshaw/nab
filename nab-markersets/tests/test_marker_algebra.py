@@ -20,11 +20,12 @@ from packaging.markers import InvalidMarker, Marker, UndefinedEnvironmentName
 from packaging.version import Version
 
 from nab_markersets import errors, markersets
+from nab_markersets._algebra import formula
+from nab_markersets._algebra import operations as engine
 from nab_markersets._compat import get_int_max_str_digits
 from nab_markersets.errors import IntractableMarkerSet, UnserializableMarkerSet
 from nab_markersets.markersets import (
     MarkerSet,
-    _markersets,
     intersect_markers,
     union_markers,
     variable_names,
@@ -47,7 +48,7 @@ def test_prepare_environment_preserves_values_when_full_is_absent_or_empty(
     full: str | None,
 ) -> None:
     env = {"python_full_version": full, "sys_platform": "linux"}
-    assert _markersets.prepare_environment(env) is env
+    assert engine.prepare_environment(env) is env
 
 
 @pytest.mark.parametrize("full", ["3.13.2+", "3.15.0a8+", "3.15.0a8+dev"])
@@ -405,8 +406,8 @@ _CONSTRUCTION_PATHS = (
 )
 
 
-def _atoms(text: str) -> list[_markersets.Atom]:
-    return _markersets.collect_atoms(_markersets.parse(text))
+def _atoms(text: str) -> list[formula.Atom]:
+    return engine.collect_atoms(formula.parse(text))
 
 
 @pytest.mark.parametrize("text", _CONSTRUCTION_PATHS)
@@ -453,11 +454,11 @@ def test_a_complement_interns_back_to_the_atom_it_negates() -> None:
 
 def test_an_atom_leaves_the_table_with_the_last_tree_holding_it() -> None:
     """Nothing prunes this table, so a strong one would only ever grow."""
-    tree = _markersets.parse('extra == "nab-intern-probe"')
-    (atom,) = _markersets.collect_atoms(tree)
+    tree = formula.parse('extra == "nab-intern-probe"')
+    (atom,) = engine.collect_atoms(tree)
     probe = weakref.ref(atom)
 
-    assert atom in _markersets._INTERNED.values()
+    assert atom in formula._INTERNED.values()
 
     del tree, atom
     gc.collect()
@@ -1304,7 +1305,7 @@ def test_unserializable_ordered_version_complement() -> None:
 def test_release_between_reads_both_epochs_and_widths() -> None:
     # Two branches the marker-level tests do not separate: the padding width is
     # vhigh's only inside one epoch, and the prefix is vlow's epoch, not vhigh's.
-    between = _markersets._release_between
+    between = engine._release_between
 
     assert between(Version("1!3"), Version("1!3.1")) == "1!3.0.1"
     assert between(Version("3"), Version("3.1.1.1")) == "3.0.0.0.1"
@@ -1487,7 +1488,7 @@ def test_guard_set_axis_work(
 ) -> None:
     monkeypatch.setattr(markersets, "_MAX_CELLS", max_cells)
     marker = ms('extra == "a" and extra != "a"')
-    monkeypatch.setattr(_markersets._work_meter, "remaining", 123, raising=False)
+    monkeypatch.setattr(engine._work_meter, "remaining", 123, raising=False)
     subsets: list[frozenset[str]] = []
 
     def observed_subset(elements: Iterable[str]) -> frozenset[str]:
@@ -1495,20 +1496,20 @@ def test_guard_set_axis_work(
         subsets.append(subset)
         return subset
 
-    monkeypatch.setattr(_markersets, "frozenset", observed_subset, raising=False)
+    monkeypatch.setattr(engine, "frozenset", observed_subset, raising=False)
     if error is None:
         assert marker.is_empty()
         assert subsets == [frozenset(), frozenset({"a"})]
-        assert _markersets._work_meter.remaining == 119
+        assert engine._work_meter.remaining == 119
     else:
         with pytest.raises(IntractableMarkerSet, match=error):
             marker.is_empty()
         assert subsets == []
-        assert _markersets._work_meter.remaining == 123
+        assert engine._work_meter.remaining == 123
 
 
 def test_axis_work_materializes_points_before_refusing() -> None:
-    atoms = _markersets.collect_atoms(ms('sys_platform == "linux"')._tree)
+    atoms = engine.collect_atoms(ms('sys_platform == "linux"')._tree)
     yielded: list[str] = []
 
     def points() -> Iterable[str]:
@@ -1517,7 +1518,7 @@ def test_axis_work_materializes_points_before_refusing() -> None:
             yield point
 
     with pytest.raises(IntractableMarkerSet, match="axis work 2x1 atoms"):
-        _markersets._reduce_cells(points(), atoms, 1, _markersets.Memo())
+        engine._reduce_cells(points(), atoms, 1, engine.Memo())
     assert yielded == ["linux", "win32"]
 
 
@@ -1626,11 +1627,11 @@ def test_oversized_literal_allowed_when_int_limit_disabled() -> None:
 
 
 def test_apply_memo_reuses_a_repeated_comparison() -> None:
-    assert _markersets._apply("3.11.4", ">=", "3.9", key="python_full_version") is True
+    assert formula._apply("3.11.4", ">=", "3.9", key="python_full_version") is True
 
-    hits = _markersets._apply_memoised.cache_info().hits
-    assert _markersets._apply("3.11.4", ">=", "3.9", key="python_full_version") is True
-    assert _markersets._apply_memoised.cache_info().hits == hits + 1
+    hits = formula._apply_memoised.cache_info().hits
+    assert formula._apply("3.11.4", ">=", "3.9", key="python_full_version") is True
+    assert formula._apply_memoised.cache_info().hits == hits + 1
 
 
 @requires_int_limit_api
@@ -1641,12 +1642,12 @@ def test_apply_memo_misses_when_int_limit_changes() -> None:
     original = get_int_max_str_digits()
     sys.set_int_max_str_digits(0)
     try:
-        assert _markersets._apply(lit, ">=", "3.9", key="python_full_version") is False
+        assert formula._apply(lit, ">=", "3.9", key="python_full_version") is False
     finally:
         sys.set_int_max_str_digits(original)
 
     with pytest.raises(ValueError, match="limit"):
-        _markersets._apply(lit, ">=", "3.9", key="python_full_version")
+        formula._apply(lit, ">=", "3.9", key="python_full_version")
 
 
 def test_mint_overflow_at_parse_limit_reports_complexity(
@@ -1656,7 +1657,7 @@ def test_mint_overflow_at_parse_limit_reports_complexity(
     # room for neighbour minting to increment a component, so decomposition
     # reports the algebra's bounded failure rather than a bare ValueError.
     limit = 640
-    monkeypatch.setattr(_markersets, "get_int_max_str_digits", lambda: limit)
+    monkeypatch.setattr(formula, "get_int_max_str_digits", lambda: limit)
     marker = ms('python_full_version > "' + "9" * limit + '"')
     with pytest.raises(IntractableMarkerSet):
         marker.is_empty()
@@ -1672,12 +1673,14 @@ def test_warm_version_pool_does_not_bypass_the_oversized_literal_guard(
     # literal overruns has to reach the guard rather than the store's copy.
     literal = "1." + "9" * 700
     store = markersets.DecisionStore()
-    monkeypatch.setattr(_markersets, "get_int_max_str_digits", lambda: 0)
+    monkeypatch.setattr(formula, "get_int_max_str_digits", lambda: 0)
+    monkeypatch.setattr(engine, "get_int_max_str_digits", lambda: 0)
     assert ms(f'python_full_version >= "{literal}"').is_empty(store=store) is False
 
     assert literal in store.versions
 
-    monkeypatch.setattr(_markersets, "get_int_max_str_digits", lambda: 640)
+    monkeypatch.setattr(formula, "get_int_max_str_digits", lambda: 640)
+    monkeypatch.setattr(engine, "get_int_max_str_digits", lambda: 640)
     with pytest.raises(IntractableMarkerSet, match="exceeds the 640-digit parse limit"):
         ms(f'python_full_version < "{literal}"').is_empty(store=store)
 

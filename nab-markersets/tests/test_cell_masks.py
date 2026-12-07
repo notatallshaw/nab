@@ -7,7 +7,8 @@ from itertools import product
 
 import pytest
 
-from nab_markersets import _markersets as engine
+from nab_markersets._algebra import formula
+from nab_markersets._algebra import operations as engine
 from nab_markersets.markersets import DecisionStore, MarkerSet
 
 
@@ -25,12 +26,12 @@ from nab_markersets.markersets import DecisionStore, MarkerSet
     ],
 )
 def test_truth_masks_match_each_semantic_cell(text: str) -> None:
-    node = engine.parse(text)
+    node = formula.parse(text)
     space = engine._cell_space(node, 100_000, engine.Memo())
     combinations = list(product(*space.partitions))
     masks, full = engine._cell_truth_masks(space, len(combinations))
     actual = engine._eval_mask(node, masks, full)
-    complement = engine._eval_mask(engine.make_not(node), masks, full)
+    complement = engine._eval_mask(formula.make_not(node), masks, full)
     expected = 0
     count = 0
     for index, combo in enumerate(combinations):
@@ -80,7 +81,7 @@ def test_large_early_witness_skips_truth_masks(
 
     def unexpected_masks(
         _space: engine._CellSpace, _size: int
-    ) -> tuple[dict[engine.Atom, int], int]:
+    ) -> tuple[dict[formula.Atom, int], int]:
         pytest.fail("an early witness should avoid truth-mask construction")
 
     monkeypatch.setattr(engine, "_compile_cell_truth_masks", unexpected_masks)
@@ -88,14 +89,14 @@ def test_large_early_witness_skips_truth_masks(
 
 
 def _root_cell_visits(
-    monkeypatch: pytest.MonkeyPatch, node: engine.Formula
-) -> list[Mapping[engine.Atom, bool]]:
+    monkeypatch: pytest.MonkeyPatch, node: formula.Formula
+) -> list[Mapping[formula.Atom, bool]]:
     """Count whole-formula probes without counting their recursive children."""
     real = engine._eval_cell
-    visited: list[Mapping[engine.Atom, bool]] = []
+    visited: list[Mapping[formula.Atom, bool]] = []
 
     def count_root(
-        candidate: engine.Formula, truth: Mapping[engine.Atom, bool]
+        candidate: formula.Formula, truth: Mapping[formula.Atom, bool]
     ) -> bool:
         if candidate is node:
             visited.append(truth)
@@ -116,14 +117,14 @@ def test_early_search_stops_at_its_cell_limit(
         f'"e{index}" {"in" if assignment & (1 << index) else "not in"} extras'
         for index in range(7)
     )
-    node = engine.parse(text)
+    node = formula.parse(text)
     visited = _root_cell_visits(monkeypatch, node)
     real = engine._compile_cell_truth_masks
     sizes = []
 
     def record_masks(
         space: engine._CellSpace, size: int
-    ) -> tuple[dict[engine.Atom, int], int]:
+    ) -> tuple[dict[formula.Atom, int], int]:
         sizes.append(size)
         return real(space, size)
 
@@ -137,7 +138,7 @@ def test_early_search_stops_at_its_cell_limit(
 def test_early_search_product_threshold(
     monkeypatch: pytest.MonkeyPatch, count: int, attempts: int
 ) -> None:
-    node = engine.parse(
+    node = formula.parse(
         " and ".join(f'"e{index}" not in extras' for index in range(count))
     )
     visited = _root_cell_visits(monkeypatch, node)
@@ -148,8 +149,10 @@ def test_early_search_product_threshold(
 def test_an_empty_large_product_exhausts_the_bounded_search(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    positive = engine.parse(" and ".join(f'"e{index}" in extras' for index in range(7)))
-    node = engine.make_and((positive, engine.make_not(positive)))
+    positive = formula.parse(
+        " and ".join(f'"e{index}" in extras' for index in range(7))
+    )
+    node = formula.make_and((positive, formula.make_not(positive)))
     visited = _root_cell_visits(monkeypatch, node)
     assert engine.is_empty(node, 100_000)
     assert len(visited) == 4
@@ -162,7 +165,7 @@ def _compilations(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 
     def compile_masks(
         space: engine._CellSpace, size: int
-    ) -> tuple[dict[engine.Atom, int], int]:
+    ) -> tuple[dict[formula.Atom, int], int]:
         sizes.append(size)
         return real(space, size)
 
@@ -170,16 +173,20 @@ def _compilations(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return sizes
 
 
-def _shared_layout_nodes() -> tuple[engine.Formula, ...]:
+def _shared_layout_nodes() -> tuple[formula.Formula, ...]:
     """Return different decisions with the same ordered membership columns."""
     a, b, c, d, e, f = (
-        engine.parse(f'"{name}" in extras') for name in ("a", "b", "c", "d", "e", "f")
+        formula.parse(f'"{name}" in extras') for name in ("a", "b", "c", "d", "e", "f")
     )
     return (
-        engine.make_and((a, b, c, d, e, f)),
-        engine.make_and((engine.make_or((a, b)), engine.make_or((c, d)), e, f)),
-        engine.make_and(
-            (engine.make_or((engine.make_and((a, b)), engine.make_and((c, d)))), e, f)
+        formula.make_and((a, b, c, d, e, f)),
+        formula.make_and((formula.make_or((a, b)), formula.make_or((c, d)), e, f)),
+        formula.make_and(
+            (
+                formula.make_or((formula.make_and((a, b)), formula.make_and((c, d)))),
+                e,
+                f,
+            )
         ),
     )
 
@@ -251,7 +258,7 @@ def test_mask_budget_prices_full_and_predicate_integers(
 ) -> None:
     monkeypatch.setattr(engine, "_MASK_CACHE_MAX_UNITS", 2_000)
     store = engine.Memo()
-    node = engine.parse(" and ".join(f'"e{index}" in extras' for index in range(12)))
+    node = formula.parse(" and ".join(f'"e{index}" in extras' for index in range(12)))
     space = engine._cell_space(node, 100_000, store)
     masks, full = engine._cell_truth_masks(space, 4096, store=store)
     assert len(masks) == 12
@@ -312,7 +319,7 @@ def test_repeated_leaves_charge_the_current_decision(
     sizes = _compilations(monkeypatch)
     monkeypatch.setattr(engine._work_meter, "remaining", 10_000, raising=False)
     original = _shared_layout_nodes()[0]
-    repeated = engine.parse(
+    repeated = formula.parse(
         '"a" in extras and "b" in extras and "c" in extras and "d" in extras and "e" in extras and "f" in extras and "a" in extras'
     )
     store = engine.Memo()
@@ -354,7 +361,7 @@ def test_cached_columns_match_actual_partition_order(
     sizes = _compilations(monkeypatch)
     store = engine.Memo()
     for text in (first, second, first):
-        node = engine.parse(f'({text}) and "e" in extras and "f" in extras')
+        node = formula.parse(f'({text}) and "e" in extras and "f" in extras')
         space = engine._cell_space(node, 100_000, store)
         combinations = list(product(*space.partitions))
         masks, full = engine._cell_truth_masks(space, len(combinations), store=store)
@@ -397,7 +404,7 @@ def test_tiny_tables_skip_mask_retention(
     sizes = _compilations(monkeypatch)
     store = engine.Memo()
     for joiner in (" and ", " or "):
-        node = engine.parse(joiner.join(f'"{name}" in extras' for name in names))
+        node = formula.parse(joiner.join(f'"{name}" in extras' for name in names))
         assert not engine.is_empty(node, 100_000, store)
     assert sizes == [2 ** len(names), 2 ** len(names)]
     assert store.masks is None

@@ -1,4 +1,4 @@
-"""Marker algebra engine behind :class:`~nab_markersets.markersets.MarkerSet`.
+"""Decide and simplify marker formulas over bounded domain partitions.
 
 A marker parses into a normalised op-tree over typed atoms. A decision
 partitions each axis the tree names into cells on which every atom is constant
@@ -10,39 +10,68 @@ from __future__ import annotations
 __lazy_modules__ = (
     "itertools",
     "math",
+    "nab_markersets._algebra.formula",
+    "nab_markersets._algebra.rendering",
+    "nab_markersets._algebra.samples",
     "nab_markersets._compat",
     "nab_markersets.errors",
     "nab_markersets.python_versions",
 )
 
-import re
 import threading
-import weakref
 from enum import Enum, auto
-from functools import lru_cache
 from itertools import islice, pairwise, product
 from math import prod
-from typing import TYPE_CHECKING, Final, Literal, NamedTuple, cast, final
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple, cast
 
 from packaging._parser import Value, Variable
 from packaging.markers import (
-    Marker,
-    UndefinedComparison,
     UndefinedEnvironmentName,
 )
-from packaging.specifiers import InvalidSpecifier, Specifier
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
-from ._compat import get_int_max_str_digits
-from .errors import IntractableMarkerSet, UnserializableMarkerSet
-from .marker_syntax import NATIVE_MARKER_STR, marker_terms
-from .python_versions import supports_python_version, validate_python_environment
+from .._compat import get_int_max_str_digits
+from ..errors import IntractableMarkerSet, UnserializableMarkerSet
+from ..python_versions import supports_python_version, validate_python_environment
+from . import rendering
+from .formula import (
+    AXIS_CONTAINS,
+    AXIS_SET,
+    AXIS_VALUE,
+    DOMAIN_REGISTRY,
+    DOMAIN_SET,
+    DOMAIN_STRING,
+    DOMAIN_TWIN,
+    DOMAIN_VERSION,
+    FALSE,
+    MEMBERSHIP_OPERATORS,
+    TRUE,
+    AndNode,
+    Atom,
+    AtomLeaf,
+    BoolConst,
+    NotNode,
+    OrNode,
+    compares_versions,
+    comparison_domain,
+    convert_syntax,
+    guard_version_literals,
+    guard_version_sample_precision,
+    major_minor,
+    make_and,
+    make_not,
+    make_or,
+    parse,
+    parse_syntax,
+    requires_versions,
+    syntax_comparisons,
+)
+from .samples import substring_cost, substrings
 
 if TYPE_CHECKING:
     from collections.abc import (
         Callable,
-        Container,
         Iterable,
         Iterator,
         Mapping,
@@ -51,20 +80,13 @@ if TYPE_CHECKING:
     from collections.abc import Set as AbstractSet
     from typing import TypeAlias
 
-    from packaging._parser import MarkerAtom, MarkerList, Op
+    from .formula import Formula, MarkerNode, NodeKey
 
     MarkerValue: TypeAlias = "str | AbstractSet[str]"
     MarkerEnvironment: TypeAlias = "Mapping[str, MarkerValue]"
 
-    # The walkers read the parser's recursive node types without mutating them.
-    MarkerOperand: TypeAlias = "Variable | Value"
-    MarkerComparison: TypeAlias = "tuple[MarkerOperand, Op, MarkerOperand]"
-    MarkerNode: TypeAlias = "MarkerAtom | MarkerList | str"
-
-    # An axis is a variable's domain, named by its kind. A node key is the
-    # structural key two trees of the same shape share.
     Axis: TypeAlias = "tuple[str, ...]"
-    NodeKey: TypeAlias = "tuple[object, ...]"
+    CellPoint: TypeAlias = "str | frozenset[str] | bool"
     AtomKey: TypeAlias = "tuple[str, str, str, bool, bool, str, str, bool]"
     ClauseKey: TypeAlias = "tuple[AtomKey, ...]"
     MaskKey: TypeAlias = (
@@ -72,16 +94,6 @@ if TYPE_CHECKING:
     )
     MaskTable: TypeAlias = "tuple[dict[Atom, int], int]"
 
-
-# Axis kinds. Atoms on one axis share a partition and are constant on each cell.
-AXIS_VALUE = "value"
-AXIS_SET = "set"
-AXIS_CONTAINS = "contains"
-
-DOMAIN_VERSION = "version"
-DOMAIN_STRING = "string"
-DOMAIN_TWIN = "version_or_string"
-DOMAIN_SET = "set"
 
 # Two clauses can share only atoms common to the whole disjunction.
 _MIN_CLAUSES_FOR_SUBGROUP = 3
@@ -100,26 +112,6 @@ _VERSION_GAP_FIXED_UNITS = 8
 _VERSION_POOL_MAX_UNITS = 4096
 _VERSION_POOL_FIXED_UNITS = 12
 
-# Every variable in packaging's marker grammar, typed to a domain. The twins
-# dispatch as versions yet may hold an arbitrary string, so they also carry the
-# string fall-through.
-DOMAIN_REGISTRY: dict[str, str] = {
-    "implementation_name": DOMAIN_STRING,
-    "implementation_version": DOMAIN_TWIN,
-    "os_name": DOMAIN_STRING,
-    "platform_machine": DOMAIN_STRING,
-    "platform_python_implementation": DOMAIN_STRING,
-    "platform_release": DOMAIN_TWIN,
-    "platform_system": DOMAIN_STRING,
-    "platform_version": DOMAIN_STRING,
-    "python_full_version": DOMAIN_VERSION,
-    "python_version": DOMAIN_VERSION,
-    "sys_platform": DOMAIN_STRING,
-    "extra": DOMAIN_SET,
-    "extras": DOMAIN_SET,
-    "dependency_groups": DOMAIN_SET,
-}
-
 
 class _Missing(Enum):
     """A marker variable that the caller left unspecified."""
@@ -129,645 +121,9 @@ class _Missing(Enum):
 
 _MISSING: Final = _Missing.VALUE
 
-_MEMBERSHIP = frozenset({"in", "not in"})
-_ORDERED_UNDEFINED = frozenset({"~=", "==="})
 _PYTHON_RELEASE_PARTS = 3
 _ROW_TRUTH_INSERTION_MAX_ENTRIES = 1024
 _ROW_TRUTH_INSERTION_MAX_COMBINED_CHARS = 256
-
-
-def _domain(variable: str) -> str:
-    """Return a variable's domain, twins collapsed onto version."""
-    kind = DOMAIN_REGISTRY[variable]
-    return DOMAIN_VERSION if kind == DOMAIN_TWIN else kind
-
-
-def _is_version_dispatch(variable: str) -> bool:
-    """Whether a variable dispatches as a version, twins included."""
-    return _domain(variable) == DOMAIN_VERSION
-
-
-def _is_pure_version(variable: str) -> bool:
-    """Whether a variable's domain is version-only, no string fall-through."""
-    return DOMAIN_REGISTRY[variable] == DOMAIN_VERSION
-
-
-@lru_cache(maxsize=8192)
-def _apply_memoised(lhs: str, op: str, rhs: str, key: str, _limit: int) -> bool:
-    """Bounded memo behind :func:`_apply`; ``_limit`` only widens the cache key."""
-    if op in _MEMBERSHIP:
-        return (lhs in rhs) == (op == "in")
-
-    if key and _is_version_dispatch(key):
-        try:
-            spec = Specifier(f"{op}{rhs}")
-        except InvalidSpecifier:
-            # Version-valued fields can fall back to string comparison.
-            pass
-        else:
-            return spec.contains(lhs, prereleases=True)
-
-    # Inclusive string comparisons accept only equality.
-    if op in ("==", "<=", ">="):
-        return lhs == rhs
-    if op == "!=":
-        return lhs != rhs
-    if op in ("<", ">"):
-        return False
-
-    msg = f"Undefined {op!r} on {lhs!r} and {rhs!r}."
-    raise UndefinedComparison(msg)
-
-
-def _apply(lhs: str, op: str, rhs: str, key: str) -> bool:
-    """Evaluate ``op`` on two literals under ``key``'s domain, memoised.
-
-    The int-string limit joins the cache key: a version key parses its operands,
-    so a literal that compares under one limit raises under another.
-    """
-    return _apply_memoised(lhs, op, rhs, key, get_int_max_str_digits())
-
-
-# --------------------------------------------------------------------- version util
-
-
-def _parses_version(text: str) -> bool:
-    try:
-        Version(text.removesuffix(".*"))
-    except InvalidVersion:
-        return False
-    return True
-
-
-def _strict_version(text: str) -> bool:
-    """Whether ``text`` is a realisable version value (no ``.*`` pattern)."""
-    try:
-        Version(text)
-    except InvalidVersion:
-        return False
-    return True
-
-
-def _derive_major_minor(full: str) -> str:
-    """A1: ``python_version`` is the major.minor truncation of the full version."""
-    try:
-        release = Version(full).release
-    except InvalidVersion:
-        return full
-    major = release[0]
-    minor = release[1] if len(release) > 1 else 0
-    return f"{major}.{minor}"
-
-
-_DIGIT_RUN = re.compile(r"\d+")
-
-
-def _oversized_numeric(text: str) -> bool:
-    """Whether a numeric run in ``text`` overflows int-from-string parsing.
-
-    Such a run makes packaging's ``Version`` raise a bare ``ValueError``. A zero
-    limit disables the check, so nothing overflows.
-    """
-    limit = get_int_max_str_digits()
-    if not limit:
-        return False
-    return any(len(run.group()) > limit for run in _DIGIT_RUN.finditer(text))
-
-
-# ---------------------------------------------------------------------------- atoms
-
-
-# Weak references drop entries with collected atoms. The lock prevents
-# two threads from minting rival atoms for one key, which the algebra
-# would read as two leaves.
-_INTERNED: weakref.WeakValueDictionary[
-    tuple[str, str, str, str, str, bool, bool, bool], Atom
-] = weakref.WeakValueDictionary()
-_INTERN_LOCK = threading.Lock()
-
-
-@final
-class Atom:
-    """A normalised leaf whose ``holds`` gives its denotation on one point.
-
-    Interned on its fields, so two equal atoms are one object and equality is
-    identity. The lazily minted version pool is the only mutation, and a pure
-    function of those same fields, so sharing is sound.
-    """
-
-    __slots__ = (
-        "__weakref__",
-        "_pool_entries",
-        "derive_mm",
-        "kind",
-        "literal",
-        "op",
-        "origin",
-        "positive",
-        "swapped",
-        "variable",
-    )
-
-    kind: str
-    variable: str  # axis variable (python_version lowers to python_full_version)
-    origin: str  # the variable as written
-    op: str
-    literal: str
-    swapped: bool
-    positive: bool
-    derive_mm: bool  # A1: evaluate on the major.minor of the point
-
-    _pool_entries: tuple[tuple[Version, str], ...] | None
-
-    def __new__(
-        cls,
-        kind: str,
-        variable: str,
-        origin: str,
-        op: str,
-        literal: str,
-        *,
-        swapped: bool = False,
-        positive: bool = True,
-        derive_mm: bool = False,
-    ) -> Atom:
-        """Return the interned atom for these fields, building one if none is live."""
-        key = (kind, variable, origin, op, literal, swapped, positive, derive_mm)
-        with _INTERN_LOCK:
-            interned = _INTERNED.get(key)
-            if interned is not None:
-                return interned
-
-            self = super().__new__(cls)
-            self.kind = kind
-            self.variable = variable
-            self.origin = origin
-            self.op = op
-            self.literal = literal
-            self.swapped = swapped
-            self.positive = positive
-            self.derive_mm = derive_mm
-            self._pool_entries = None
-
-            _INTERNED[key] = self
-            return self
-
-    def replaced(self, *, op: str | None = None, positive: bool | None = None) -> Atom:
-        """Return the atom with ``op`` or ``positive`` swapped out, for complements."""
-        return Atom(
-            self.kind,
-            self.variable,
-            self.origin,
-            self.op if op is None else op,
-            self.literal,
-            swapped=self.swapped,
-            positive=self.positive if positive is None else positive,
-            derive_mm=self.derive_mm,
-        )
-
-    def axis(self) -> tuple[str, ...]:
-        """Return the axis this atom partitions and is constant on.
-
-        A substring test on a string variable joins that variable's value axis,
-        so both readings of the variable are decided on one point. On a
-        version-dispatch variable it keeps a boolean axis of its own, one per
-        literal, because the values that embed a literal are not enumerable
-        from the literals alone.
-        """
-        if self.kind == AXIS_VALUE:
-            return (AXIS_VALUE, self.variable)
-        if self.kind == AXIS_SET:
-            return (AXIS_SET, self.variable)
-        if DOMAIN_REGISTRY[self.variable] == DOMAIN_STRING:
-            return (AXIS_VALUE, self.variable)
-        # in / not in on the same (variable, literal) share one boolean axis.
-        return (AXIS_CONTAINS, self.variable, self.literal)
-
-    def holds(self, point: object) -> bool:
-        """Return the atom's truth on one point of its axis.
-
-        A contains atom is handed the variable's value on a value axis and its
-        own truth on a boolean one, so it reads whichever it is given.
-        """
-        if self.kind == AXIS_VALUE:
-            return _holds_value(self, str(point))
-        if self.kind == AXIS_SET:
-            member = self.literal in cast("Container[str]", point)
-            return member if self.positive else not member
-        present = self.literal in point if isinstance(point, str) else bool(point)
-        return present if self.positive else not present
-
-    def pool_entries(self) -> tuple[tuple[Version, str], ...]:
-        """Return the version-pool points this atom's literal seeds, minted once."""
-        entries = self._pool_entries
-        if entries is None:
-            texts = list(_version_neighbors(self.literal))
-            if self.op in _MEMBERSHIP:
-                for sub in _substrings(self.literal):
-                    if _parses_version(sub):
-                        texts.extend(_version_neighbors(sub))
-            entries = tuple((Version(text), text) for text in texts)
-            self._pool_entries = entries
-        return entries
-
-
-def _holds_value(atom: Atom, text: str) -> bool:
-    """Whether ``atom`` holds where its variable takes ``text``.
-
-    ``derive_mm`` truncates the point to major.minor first, for the
-    ``python_version`` reading of a full version, and ``swapped`` puts the
-    literal on the left, which packaging's operator table is not symmetric in.
-    """
-    op, literal = atom.op, atom.literal
-    if atom.derive_mm:
-        mm = _derive_major_minor(text)
-        if atom.swapped:
-            return _apply(literal, op, mm, key="python_version")
-        return _apply(mm, op, literal, key="python_version")
-    if atom.swapped:
-        return _apply(literal, op, text, key=atom.variable)
-    return _apply(text, op, literal, key=atom.variable)
-
-
-# --------------------------------------------------------------------- the op-tree
-
-# Two trees with the same ``key()`` have the same shape and atoms, so a decision
-# recorded under one key serves the other.
-
-
-class BoolConst:
-    """A TRUE or FALSE constant."""
-
-    __slots__ = ("_key", "value")
-
-    def __init__(self, *, value: bool) -> None:
-        self.value = value
-        self._key: NodeKey | None = None
-
-    def key(self) -> NodeKey:
-        """Structural key."""
-        if self._key is None:
-            self._key = ("c", self.value)
-        return self._key
-
-
-class AtomLeaf:
-    """A single atom."""
-
-    __slots__ = ("_key", "atom")
-
-    def __init__(self, atom: Atom) -> None:
-        self.atom = atom
-        self._key: NodeKey | None = None
-
-    def key(self) -> NodeKey:
-        """Structural key."""
-        if self._key is None:
-            self._key = ("a", self.atom)
-        return self._key
-
-
-class AndNode:
-    """A conjunction of two or more non-constant formulas."""
-
-    __slots__ = ("_key", "children")
-
-    def __init__(self, children: tuple[Formula, ...]) -> None:
-        self.children = children
-        self._key: NodeKey | None = None
-
-    def key(self) -> NodeKey:
-        """Structural key."""
-        if self._key is None:
-            self._key = ("&", tuple(child.key() for child in self.children))
-        return self._key
-
-
-class OrNode:
-    """A disjunction of two or more non-constant formulas."""
-
-    __slots__ = ("_key", "children")
-
-    def __init__(self, children: tuple[Formula, ...]) -> None:
-        self.children = children
-        self._key: NodeKey | None = None
-
-    def key(self) -> NodeKey:
-        """Structural key."""
-        if self._key is None:
-            self._key = ("|", tuple(child.key() for child in self.children))
-        return self._key
-
-
-class NotNode:
-    """A structural complement."""
-
-    __slots__ = ("_key", "child")
-
-    def __init__(self, child: Formula) -> None:
-        self.child = child
-        self._key: NodeKey | None = None
-
-    def key(self) -> NodeKey:
-        """Structural key."""
-        if self._key is None:
-            self._key = ("n", self.child.key())
-        return self._key
-
-
-Formula = BoolConst | AtomLeaf | AndNode | OrNode | NotNode
-
-TRUE = BoolConst(value=True)
-FALSE = BoolConst(value=False)
-
-
-def make_and(children: Iterable[Formula]) -> Formula:
-    """Build a conjunction, folding identities and FALSE."""
-    flat: list[Formula] = []
-    for child in children:
-        if isinstance(child, BoolConst):
-            if not child.value:
-                return FALSE
-            continue
-        if isinstance(child, AndNode):
-            flat.extend(child.children)
-        else:
-            flat.append(child)
-    if not flat:
-        return TRUE
-    if len(flat) == 1:
-        return flat[0]
-    return AndNode(tuple(flat))
-
-
-def make_or(children: Iterable[Formula]) -> Formula:
-    """Build a disjunction, folding identities and TRUE."""
-    flat: list[Formula] = []
-    for child in children:
-        if isinstance(child, BoolConst):
-            if child.value:
-                return TRUE
-            continue
-        if isinstance(child, OrNode):
-            flat.extend(child.children)
-        else:
-            flat.append(child)
-    if not flat:
-        return FALSE
-    if len(flat) == 1:
-        return flat[0]
-    return OrNode(tuple(flat))
-
-
-def make_not(node: Formula) -> Formula:
-    """Complement a formula, folding double negation and constants."""
-    if isinstance(node, BoolConst):
-        return FALSE if node.value else TRUE
-    if isinstance(node, NotNode):
-        return node.child
-    return NotNode(node)
-
-
-# ------------------------------------------------------------------- construction
-
-
-def _parse_ast(source: object) -> Sequence[MarkerNode] | None:
-    """Parse a marker with packaging; None for an empty marker."""
-    if type(source) is Marker:
-        if Marker.__str__ is NATIVE_MARKER_STR:
-            return marker_terms(source)
-
-        source = str(source)
-    elif not isinstance(source, str):
-        kind = type(source)
-        msg = (
-            "expected str or packaging.markers.Marker, got "
-            f"{kind.__module__}.{kind.__qualname__}"
-        )
-        raise TypeError(msg)
-    if not source.strip():
-        return None
-
-    return marker_terms(Marker(source))
-
-
-def parse(source: str | Marker) -> Formula:
-    """Parse a marker into the normalised op-tree."""
-    parsed = _parse_ast(source)
-    return TRUE if parsed is None else _convert(parsed)
-
-
-def parse_with_variables(
-    source: str | Marker,
-) -> tuple[Formula, frozenset[str]]:
-    """Convert a marker and collect names from its original parsed syntax."""
-    parsed = _parse_ast(source)
-    if parsed is None:
-        return TRUE, frozenset[str]()
-
-    tree = _convert(parsed)
-    names: set[str] = set()
-    _collect_variables(parsed, names)
-    return tree, frozenset(names)
-
-
-def variable_names(source: str | Marker) -> frozenset[str]:
-    """Return every marker variable ``source`` names, as parsed.
-
-    Builds no atoms, so a marker the algebra rejects still yields its names.
-    """
-    parsed = _parse_ast(source)
-    if parsed is None:
-        return frozenset()
-
-    names: set[str] = set()
-    _collect_variables(parsed, names)
-    return frozenset(names)
-
-
-def _parsed_comparisons(node: Sequence[MarkerNode]) -> Iterator[MarkerComparison]:
-    """Walk comparison tuples from packaging's parsed marker."""
-    for item in node:
-        if isinstance(item, str):
-            continue
-        if isinstance(item, list):
-            yield from _parsed_comparisons(item)
-            continue
-
-        yield item
-
-
-def _collect_variables(node: Sequence[MarkerNode], names: set[str]) -> None:
-    for lhs, _op, rhs in _parsed_comparisons(node):
-        if isinstance(lhs, Variable):
-            names.add(lhs.value)
-        if isinstance(rhs, Variable):
-            names.add(rhs.value)
-        elif not isinstance(lhs, Variable) and rhs.value in DOMAIN_REGISTRY:
-            # packaging reads a literal-vs-literal right operand as an environment key.
-            names.add(rhs.value)
-
-
-def _convert(node: Sequence[MarkerNode]) -> Formula:
-    or_groups: list[list[Formula]] = [[]]
-    for item in node:
-        if item == "or":
-            or_groups.append([])
-        elif item == "and":
-            continue
-        elif isinstance(item, list):
-            or_groups[-1].append(_convert(item))
-        else:
-            # "and" and "or" are the only strings the grammar emits.
-            or_groups[-1].append(_convert_atom(cast("MarkerComparison", item)))
-    return make_or(make_and(group) for group in or_groups)
-
-
-def _convert_atom(item: MarkerComparison) -> Formula:
-    """Return the atom or constant one parsed comparison denotes.
-
-    Which operand is the variable decides the atom; a comparison of two
-    literals has no variable and folds to a constant.
-    """
-    lhs, op_node, rhs = item
-    op = op_node.serialize()
-    if isinstance(lhs, Variable):
-        # packaging compares against the right variable's name, not its value.
-        return _make_atom(lhs.value, op, rhs.value, swapped=False)
-    if isinstance(rhs, Variable):
-        return _make_atom(rhs.value, op, lhs.value, swapped=True)
-
-    # packaging reads the right operand as an environment key, so a quoted
-    # literal naming a known variable routes like a swapped atom, and one naming
-    # none folds through the string operator table where packaging would raise
-    # UndefinedEnvironmentName.
-    if rhs.value in DOMAIN_REGISTRY:
-        return _make_atom(rhs.value, op, lhs.value, swapped=True)
-    return BoolConst(value=_apply(lhs.value, op, rhs.value, key=""))
-
-
-def _make_atom(variable: str, op: str, literal: str, *, swapped: bool) -> Formula:
-    if _domain(variable) == DOMAIN_SET:
-        return _make_set_atom(variable, op, literal, swapped=swapped)
-    if variable == "python_version":
-        return _make_python_version_atom(op, literal, swapped=swapped)
-    if op in _MEMBERSHIP:
-        return _make_membership_atom(variable, op, literal, swapped=swapped)
-
-    # A version axis here seeds single-segment pool points, so the probe is one.
-    _reject_undefined_operator(variable, op, literal, swapped=swapped, probe="0")
-    if op == "===":
-        msg = f"{op!r} is undefined on {variable!r} with literal {literal!r}"
-        raise UndefinedComparison(msg)
-    return AtomLeaf(Atom(AXIS_VALUE, variable, variable, op, literal, swapped=swapped))
-
-
-def _make_python_version_atom(op: str, literal: str, *, swapped: bool) -> Formula:
-    if op in _MEMBERSHIP and swapped:
-        return _make_membership_atom("python_version", op, literal, swapped=swapped)
-    if op == "~=" and swapped:
-        # A swapped ~= makes the environment value the specifier bound, so its
-        # true region is a same-major band with no pool point at its floor.
-        msg = f"{op!r} is undefined on 'python_version' with literal {literal!r}"
-        raise UndefinedComparison(msg)
-
-    # A1 lowers onto major.minor, so the probe carries two segments.
-    _reject_undefined_operator(
-        "python_version", op, literal, swapped=swapped, probe="1.0"
-    )
-    # A1: lower onto python_full_version.
-    return AtomLeaf(
-        Atom(
-            AXIS_VALUE,
-            "python_full_version",
-            "python_version",
-            op,
-            literal,
-            swapped=swapped,
-            derive_mm=True,
-        )
-    )
-
-
-def _make_membership_atom(
-    variable: str, op: str, literal: str, *, swapped: bool
-) -> Formula:
-    if swapped:
-        # "literal" in variable: the opaque contains direction.
-        return AtomLeaf(
-            Atom(AXIS_CONTAINS, variable, variable, op, literal, positive=op == "in")
-        )
-    # variable in "literal": the exact substring direction.
-    return AtomLeaf(Atom(AXIS_VALUE, variable, variable, op, literal, swapped=False))
-
-
-def _make_set_atom(variable: str, op: str, literal: str, *, swapped: bool) -> Formula:
-    name = canonicalize_name(literal)  # PEP 685 normalisation.
-    if variable == "extra":
-        if op == "==":
-            positive = True
-        elif op == "!=":
-            positive = False
-        else:
-            return FALSE  # every other operator on extra is constant False.
-    elif op in _MEMBERSHIP and swapped:
-        positive = op == "in"
-    else:
-        return FALSE  # every other form on a set variable is constant False.
-    return AtomLeaf(Atom(AXIS_SET, variable, variable, op, name, positive=positive))
-
-
-def _reject_oversized_version_literals(variable: str, literals: Sequence[str]) -> None:
-    """Raise before an oversized numeric component reaches packaging.
-
-    Past ``sys.get_int_max_str_digits()`` digits, packaging's ``Version`` raises
-    a bare ValueError.
-    """
-    if _is_version_dispatch(variable) and any(
-        _oversized_numeric(literal) for literal in literals
-    ):
-        msg = (
-            "version literal numeric component exceeds the "
-            f"{get_int_max_str_digits()}-digit parse limit"
-        )
-        raise IntractableMarkerSet(msg)
-
-
-def _reject_mint_overflow(literals: Sequence[str]) -> None:
-    """Reserve one digit so neighbour minting cannot overflow the parse limit.
-
-    Minting increments a numeric component, so a run at the limit width rolls
-    one digit past it: this rejects at the limit, where
-    :func:`_reject_oversized_version_literals` rejects past it.
-    """
-    limit = get_int_max_str_digits()
-    if limit and any(
-        len(run.group()) >= limit
-        for literal in literals
-        for run in _DIGIT_RUN.finditer(literal)
-    ):
-        msg = (
-            "version literal numeric component leaves no headroom under the "
-            f"{limit}-digit parse limit"
-        )
-        raise IntractableMarkerSet(msg)
-
-
-def _reject_undefined_operator(
-    variable: str, op: str, literal: str, *, swapped: bool, probe: str
-) -> None:
-    """Raise if ``op`` is undefined on ``literal``, tested against ``probe``."""
-    if op not in _ORDERED_UNDEFINED:
-        return
-    _reject_oversized_version_literals(variable, (literal,))
-    try:
-        if swapped:
-            _apply(literal, op, probe, key=variable)
-        else:
-            _apply(probe, op, literal, key=variable)
-    except UndefinedComparison as exc:
-        msg = f"{op!r} is undefined on {variable!r} with literal {literal!r}"
-        raise UndefinedComparison(msg) from exc
 
 
 # -------------------------------------------------------- domain-partition cells
@@ -776,7 +132,7 @@ def _reject_undefined_operator(
 class Cell(NamedTuple):
     """A representative point of an axis's domain and its truth vector."""
 
-    point: object
+    point: CellPoint
     vector: tuple[bool, ...]
 
 
@@ -845,10 +201,11 @@ class Memo:
         return self
 
 
-def _truth(atom: Atom, point: object, memo: Memo) -> bool:
+def _truth(atom: Atom, point: CellPoint, memo: Memo) -> bool:
     """Return an atom's truth on one point, memoised for a value atom."""
     if atom.kind != AXIS_VALUE:
         return atom.holds(point)
+
     key = (atom, str(point))
     hit = memo.truths.get(key)
     if hit is None:
@@ -869,104 +226,6 @@ def _pooled_version(text: str, memo: Memo) -> Version | None:
         except InvalidVersion:
             versions[text] = None
     return versions[text]
-
-
-def _substring_cost(text: str) -> int:
-    """Return the iteration count of the quadratic substring loop over ``text``."""
-    n = len(text)
-    return n * (n + 1) // 2
-
-
-def _substrings(text: str) -> list[str]:
-    out = {""}
-    n = len(text)
-    for i in range(n):
-        for j in range(i + 1, n + 1):
-            out.add(text[i:j])
-    return sorted(out)
-
-
-def _version_neighbors(text: str) -> list[str]:
-    base = text.removesuffix(".*")
-    try:
-        version = Version(base)
-    except InvalidVersion:
-        return []
-
-    release = version.release
-    epoch = version.epoch
-    major = release[0]
-    release_str = ".".join(str(part) for part in release)
-    pre_part = f"{version.pre[0]}{version.pre[1]}" if version.pre is not None else ""
-    out = [base, *_equal_twins(version)]
-
-    # Bumps stay in the literal's epoch: 1!3.9 bumps to 1!3.10, not 3.10, which sorts
-    # below and leaves the band above the literal unrepresented.
-    prefix = f"{epoch}!" if epoch else ""
-    bumps = [prefix + ".".join(str(x) for x in (*release[:-1], release[-1] + 1))]
-    if len(release) > 1:
-        bumps.append(f"{prefix}{major}.{release[1] + 1}")
-    bumps.append(f"{prefix}{major + 1}")
-    if epoch:
-        # The band above a non-zero-epoch literal runs into the next epoch,
-        # beyond any same-epoch bump.
-        bumps.append(f"{epoch + 1}!0")
-
-    for bump in bumps:
-        out.append(bump)
-        out.append(f"{bump}.dev0")
-
-    out.extend(_suffix_neighbors(version, release_str, pre_part))
-
-    # A suffix after a local label stays local; public neighbours need their own stem.
-    stems = (base, version.public) if version.local is not None else (base,)
-    for stem in stems:
-        for suffix in (".dev0", "a0", ".post0", ".1", "+l"):
-            candidate = f"{stem}{suffix}"
-            if _strict_version(candidate):
-                out.append(candidate)
-    return out
-
-
-def _suffix_neighbors(version: Version, release_str: str, pre_part: str) -> list[str]:
-    """Mint the points adjacent to a pre/post/dev literal.
-
-    An exclusive comparison excludes the literal's own lower-precedence
-    variants, so the adjacent point is the next or previous suffix of the same
-    release, which no release bump reaches.
-    """
-    out: list[str] = []
-    epoch = version.epoch
-    if version.pre is not None:
-        letter, number = version.pre
-        out.append(str(Version(f"{epoch}!{release_str}{letter}{number + 1}")))
-
-    if version.post is not None:
-        out.append(
-            str(Version(f"{epoch}!{release_str}{pre_part}.post{version.post + 1}"))
-        )
-
-    if version.dev is not None:
-        post_part = f".post{version.post}" if version.post is not None else ""
-        stem = f"{epoch}!{release_str}{pre_part}{post_part}"
-        out.append(str(Version(f"{stem}.dev{version.dev + 1}")))
-        if version.dev > 0:
-            out.append(str(Version(f"{stem}.dev{version.dev - 1}")))
-    return out
-
-
-def _equal_twins(version: Version) -> list[str]:
-    """Mint the points separating the literal's version reading from its string one.
-
-    ``in``/``not in`` and an invalid specifier fall through to a raw string
-    test, so separating that reading from PEP 440 matching needs the release
-    zero-padded. A local-tagged literal also needs the local-stripped release,
-    since a specifier built from a public point ignores a local label.
-    """
-    padded = version.__replace__(release=(*version.release, 0))
-    if version.local is None:
-        return [str(padded)]
-    return [version.public, str(padded)]
 
 
 def _release_between(vlow: Version, vhigh: Version) -> str:
@@ -1112,14 +371,14 @@ def _membership_candidates(
     version_members: set[str] = set()
     spent = 0
     for atom in atoms:
-        if atom.kind != AXIS_VALUE or atom.op not in _MEMBERSHIP:
+        if atom.kind != AXIS_VALUE or atom.op not in MEMBERSHIP_OPERATORS:
             continue
-        spent += _substring_cost(atom.literal)
+        spent += substring_cost(atom.literal)
         if spent > max_cells:
             msg = f"substring enumeration exceeds max_cells={max_cells}"
             raise IntractableMarkerSet(msg)
 
-        subs = _substrings(atom.literal)
+        subs = substrings(atom.literal)
         if atom.derive_mm:
             # A derived major.minor is always a version.
             subs = [
@@ -1127,7 +386,7 @@ def _membership_candidates(
                 for s in subs
                 if _pooled_version(s.removesuffix(".*"), memo) is not None
             ]
-        elif _is_version_dispatch(atom.variable):
+        elif compares_versions(atom.variable):
             version_members.update(subs)
         points.extend(subs)
     return points, version_members
@@ -1155,7 +414,7 @@ def _dedupe_candidates(
         if candidate in seen:
             continue
         # Python axes exclude versions no supported target can report.
-        if _is_pure_version(variable):
+        if requires_versions(variable):
             version = _pooled_version(candidate, memo)
             if version is None or not supports_python_version(
                 version, variable=variable
@@ -1231,7 +490,7 @@ def _reduce_work_exceeds(
     lower-bounds the ``_reduce_cells`` work. A pure-version axis counts only the
     version-parseable literals.
     """
-    pure = _is_pure_version(variable)
+    pure = requires_versions(variable)
     seen: set[str] = set()
     for literal in literals:
         key = literal.removesuffix(".*") if pure else literal
@@ -1263,7 +522,7 @@ def _value_candidates(
 ) -> list[str]:
     literals = [atom.literal for atom in atoms]
 
-    _reject_oversized_version_literals(variable, literals)
+    guard_version_literals(variable, literals)
     if _reduce_work_exceeds(variable, literals, len(atoms), max_cells, memo):
         msg = f"axis work over {len(atoms)} atoms exceeds max_cells={max_cells}"
         raise IntractableMarkerSet(msg)
@@ -1280,8 +539,8 @@ def _value_candidates(
     candidates.extend(substrings)
     candidates.extend(_contains_candidates(atoms, literals, max_cells))
 
-    if _is_version_dispatch(variable):
-        _reject_mint_overflow(literals)
+    if compares_versions(variable):
+        guard_version_sample_precision(literals)
         entries: list[tuple[Version, str]] = []
         for atom in atoms:
             entries.extend(atom.pool_entries())
@@ -1304,7 +563,7 @@ def _value_candidates(
 
 
 def _scalar_truth_vector(
-    atoms: Sequence[Atom], point: object, memo: Memo
+    atoms: Sequence[Atom], point: CellPoint, memo: Memo
 ) -> tuple[bool, ...]:
     """Read a scalar point's value-atom vector through the existing truth cache."""
     truths = memo.truths
@@ -1329,7 +588,7 @@ def _check_axis_work(point_count: int, atom_count: int, max_cells: int) -> None:
 
 
 def _reduce_cells(
-    points: Iterable[object],
+    points: Iterable[CellPoint],
     atoms: Sequence[Atom],
     max_cells: int,
     memo: Memo,
@@ -1353,7 +612,7 @@ def _reduce_cells(
         and len(atoms) > 1
         and all(atom.kind == AXIS_VALUE for atom in atoms)
     )
-    representatives: dict[tuple[bool, ...], object] = {}
+    representatives: dict[tuple[bool, ...], CellPoint] = {}
     for point in points:
         vector = (
             _scalar_truth_vector(atoms, point, memo)
@@ -1445,6 +704,7 @@ def charge_work(units: int) -> None:
     remaining = _work_meter.remaining
     if remaining is None:
         return
+
     remaining -= units
     _work_meter.remaining = remaining
     if remaining < 0:
@@ -1538,6 +798,7 @@ def collect_atoms(node: Formula) -> list[Atom]:
         return [node.atom]
     if isinstance(node, BoolConst):
         return []
+
     out: list[Atom] = []
     _walk(node, out)
     return out
@@ -1550,9 +811,7 @@ def reject_oversized_literals(node: Formula, env: MarkerEnvironment) -> None:
             continue
         value = _atom_env_value(atom, env)
         if value is not _MISSING:
-            _reject_oversized_version_literals(
-                atom.variable, (atom.literal, str(value))
-            )
+            guard_version_literals(atom.variable, (atom.literal, str(value)))
 
 
 def membership_literals_of(node: Formula) -> frozenset[tuple[str, str]]:
@@ -1872,23 +1131,20 @@ def _materialize(
     env: dict[str, str | frozenset[str]] = {}
     contains: dict[str, list[tuple[str, bool]]] = {}
     for axis, piece in cell.items():
-        kind = axis[0]
-        if kind == AXIS_VALUE:
-            env[axis[1]] = str(piece.point)
-        elif kind == AXIS_SET:
-            env[axis[1]] = frozenset(cast("Iterable[str]", piece.point))
+        if isinstance(piece.point, bool):
+            contains.setdefault(axis[1], []).append((axis[2], piece.point))
         else:
-            contains.setdefault(axis[1], []).append((axis[2], bool(piece.point)))
+            env[axis[1]] = piece.point
 
     for variable, items in contains.items():
         if variable in env:
             continue
         if variable == "python_version" and "python_full_version" in env:
-            env[variable] = _derive_major_minor(str(env["python_full_version"]))
+            env[variable] = major_minor(str(env["python_full_version"]))
             continue
         env[variable] = "".join(sorted(lit for lit, present in items if present))
     if "python_full_version" in env and "python_version" not in env:
-        env["python_version"] = _derive_major_minor(str(env["python_full_version"]))
+        env["python_version"] = major_minor(str(env["python_full_version"]))
     return env
 
 
@@ -2028,169 +1284,6 @@ def evaluate_tree(node: Formula, env: MarkerEnvironment) -> bool:
     return any(evaluate_tree(child, env) for child in node.children)
 
 
-# ------------------------------------------------------------------ serialise
-
-
-def _builds_specifier(op: str, literal: str) -> bool:
-    try:
-        Specifier(f"{op}{literal}")
-    except InvalidSpecifier:
-        return False
-    return True
-
-
-def _complement_version(atom: Atom, op: str, var: str) -> Formula:
-    """Return the negation of a version atom, or refuse when nothing spells it."""
-    # Excluded middle holds for an unswapped ==/!= on a pure-version axis alone.
-    # An ordered comparison has the prerelease hole, a twin may hold a
-    # non-version, and a swapped literal is the specifier bound.
-    if op in ("==", "!=") and _is_pure_version(var) and not atom.swapped:
-        return AtomLeaf(atom.replaced(op="!=" if op == "==" else "=="))
-    msg = f"no marker string spells the complement of {_render_atom(atom)}"
-    raise UnserializableMarkerSet(msg)
-
-
-def _flip_string_op(atom: Atom, flipped: str) -> Formula:
-    """Return ``atom`` under ``flipped``, refusing if that leaves the string table.
-
-    The atom reaches the string table only while its literal builds no specifier
-    under its own operator, and an equality specifier accepts a wildcard and a
-    local version where an ordered one does not, so the flipped atom can
-    dispatch as a version and denote something else.
-    """
-    if _is_version_dispatch(atom.variable) and _builds_specifier(flipped, atom.literal):
-        msg = f"no marker string spells the complement of {_render_atom(atom)}"
-        raise UnserializableMarkerSet(msg)
-    return AtomLeaf(atom.replaced(op=flipped))
-
-
-def _complement_string(atom: Atom, op: str) -> Formula:
-    """Complement an atom packaging reads through the string operator table.
-
-    That table folds ``<`` and ``>`` to false and ``<=`` and ``>=`` to equality,
-    so no ordered comparison complements to another ordered comparison.
-
-    A swapped atom on a version-dispatch variable does not reach the table at
-    all: packaging builds its specifier from the environment value, so the atom
-    compares as a version wherever that value parses as one, and the table's
-    reading holds only on the rest.
-    """
-    if atom.swapped and _is_version_dispatch(atom.variable):
-        msg = f"no marker string spells the complement of {_render_atom(atom)}"
-        raise UnserializableMarkerSet(msg)
-    if op in ("==", ">=", "<="):
-        return _flip_string_op(atom, "!=")
-    if op == "!=":
-        return _flip_string_op(atom, "==")
-    if op == "in":
-        return _flip_string_op(atom, "not in")
-    if op == "not in":
-        return _flip_string_op(atom, "in")
-    # Only < and > are left, and the table reads both as false.
-    return TRUE
-
-
-def _complement_leaf(atom: Atom) -> Formula:
-    if atom.kind in (AXIS_SET, AXIS_CONTAINS):
-        return AtomLeaf(atom.replaced(positive=not atom.positive))
-    op, var = atom.op, atom.variable
-    if _is_version_dispatch(var) and _builds_specifier(op, atom.literal):
-        return _complement_version(atom, op, var)
-    return _complement_string(atom, op)
-
-
-def to_nnf(node: Formula) -> Formula:
-    """Push complements down to the leaves (negation normal form).
-
-    A leaf and a constant are already in normal form. A tree can also normalise
-    to a constant, because complementing an atom the string operator table
-    folds to false yields one.
-    """
-    if isinstance(node, AndNode):
-        return make_and(to_nnf(child) for child in node.children)
-    if isinstance(node, OrNode):
-        return make_or(to_nnf(child) for child in node.children)
-    if isinstance(node, NotNode):
-        return _negate(node.child)
-    return node
-
-
-def _negate(node: Formula) -> Formula:
-    if isinstance(node, AtomLeaf):
-        return _complement_leaf(node.atom)
-    if isinstance(node, AndNode):
-        return make_or(_negate(child) for child in node.children)
-    if isinstance(node, OrNode):
-        return make_and(_negate(child) for child in node.children)
-    if isinstance(node, NotNode):
-        return to_nnf(node.child)
-    msg = "a bare constant cannot reach _negate"  # pragma: no cover
-    raise RuntimeError(msg)  # pragma: no cover
-
-
-def _quote(literal: str) -> str:
-    """Quote a literal for a marker string.
-
-    A PEP 508 literal cannot contain its own delimiter.
-    """
-    if '"' not in literal:
-        return f'"{literal}"'
-    if "'" not in literal:
-        return f"'{literal}'"
-    # The grammar admits no literal holding both quote styles.
-    msg = f"literal {literal!r} has no marker-string quoting"  # pragma: no cover
-    raise UnserializableMarkerSet(msg)  # pragma: no cover
-
-
-def _render_atom(atom: Atom) -> str:
-    if atom.kind == AXIS_SET and atom.origin == "extra":
-        op = "==" if atom.positive else "!="
-        return f"extra {op} {_quote(atom.literal)}"
-    if atom.kind in (AXIS_SET, AXIS_CONTAINS):
-        op = "in" if atom.positive else "not in"
-        return f"{_quote(atom.literal)} {op} {atom.origin}"
-    if atom.swapped:
-        return f"{_quote(atom.literal)} {atom.op} {atom.origin}"
-    return f"{atom.origin} {atom.op} {_quote(atom.literal)}"
-
-
-def _paren(node: Formula) -> str:
-    if isinstance(node, AtomLeaf):
-        return _render_atom(node.atom)
-    return f"({serialize(node)})"
-
-
-def serialize(node: Formula) -> str:
-    """Render a negation-normal-form tree to a marker string."""
-    if isinstance(node, AtomLeaf):
-        return _render_atom(node.atom)
-    if isinstance(node, AndNode):
-        return " and ".join(_paren(child) for child in node.children)
-    if isinstance(node, OrNode):
-        return " or ".join(_paren(child) for child in node.children)
-    msg = "a bare constant has no marker-atom spelling"  # pragma: no cover
-    raise RuntimeError(msg)  # pragma: no cover
-
-
-def describe(node: Formula) -> str:
-    """Summarise a set for :func:`repr`, without exposing the op-tree.
-
-    Total: a constant, a set no marker string spells, and a tree nested past the
-    stack each get a word, so every set can be printed.
-    """
-    try:
-        nnf = to_nnf(node)
-        if isinstance(nnf, BoolConst):
-            return "universe" if nnf.value else "empty"
-        return serialize(nnf)
-    except UnserializableMarkerSet:
-        return "unrepresentable"
-    except RecursionError:
-        # The two walks are the only recursion under repr, which owes its
-        # caller a string rather than the depth of the tree it was handed.
-        return "too deeply nested"
-
-
 # ------------------------------------------------------------------- simplify
 
 
@@ -2313,7 +1406,7 @@ def _row_pins(disjunct: Formula) -> dict[str, str]:
             atom.kind == AXIS_VALUE
             and atom.op == "=="
             and not atom.swapped
-            and _domain(atom.variable) == DOMAIN_STRING
+            and comparison_domain(atom.variable) == DOMAIN_STRING
         ):
             pins[atom.variable] = atom.literal
     return pins
@@ -2329,7 +1422,7 @@ def _universe_disjuncts(universe: Formula) -> tuple[Formula, ...]:
     depend on the normal form.
     """
     try:
-        node = to_nnf(universe)
+        node = rendering.to_nnf(universe)
     except UnserializableMarkerSet:
         node = universe
     return node.children if isinstance(node, OrNode) else (node,)
@@ -2369,8 +1462,8 @@ def _rows_equivalent(
 ) -> bool:
     """Whether ``left`` agrees with the already-restricted right on every row.
 
-    Restricting to a row's pins complements over that row's residual rather than
-    the whole-matrix product.
+    Apply the row's pins before complementing so each decision stays within
+    that row's domain.
     """
     for row, right in zip(rows, right_by_row, strict=True):
         left_r = _restrict_row_tree(left, row.pins, store)
@@ -2873,7 +1966,7 @@ def _factor_repeated_atoms(clauses: Sequence[frozenset[Atom]]) -> Formula:
 def _membership_syntax_supported(parsed: Sequence[MarkerNode]) -> bool:
     """Admit only total membership predicates before algebraic normalization."""
     observed_variable: str | None = None
-    for left, op, right in _parsed_comparisons(parsed):
+    for left, op, right in syntax_comparisons(parsed):
         if isinstance(left, Variable) and isinstance(right, Value):
             variable, swapped = left.value, False
         elif isinstance(left, Value) and isinstance(right, Variable):
@@ -2893,7 +1986,7 @@ def _membership_syntax_supported(parsed: Sequence[MarkerNode]) -> bool:
         elif (
             DOMAIN_REGISTRY.get(variable) != DOMAIN_SET
             or not swapped
-            or op.serialize() not in _MEMBERSHIP
+            or op.serialize() not in MEMBERSHIP_OPERATORS
         ):
             return False
     return observed_variable is not None
@@ -2919,12 +2012,12 @@ def _membership_roundtrip_matches(
 def _factor_membership_text(text: str) -> str:
     """Admit raw syntax, then accept only a shorter certified factorization."""
     charge_work(len(text))
-    parsed = _parse_ast(text)
+    parsed = parse_syntax(text)
     if parsed is None or not _membership_syntax_supported(parsed):
         return text
 
     # Normalization may discard unsupported predicates, so admission comes first.
-    source = _convert(parsed)
+    source = convert_syntax(parsed)
     _charge_formula_work(source)
     clauses = _membership_clauses(source)
     if clauses is None:
@@ -2932,7 +2025,7 @@ def _factor_membership_text(text: str) -> str:
 
     candidate = _factor_repeated_atoms(clauses)
     _charge_formula_work(candidate)
-    rendered = serialize(candidate)
+    rendered = rendering.serialize(candidate)
     if len(rendered.encode()) >= len(text.encode()):
         return text
 
@@ -3027,6 +2120,7 @@ def _row_cover(
     """Build a stable cover by projecting out predicates the cover no longer uses."""
     if isinstance(source.tree, BoolConst):
         return source.tree
+
     patterns: set[int] = set()
     for index, row in enumerate(rows):
         pattern = _fixed_row_pattern(source.atoms, row, max_cells, store)
@@ -3273,7 +2367,7 @@ def simplify_within(
     try:
         _charge_formula_work(node)
         universe_work = _charge_universe_work(universe, shared)
-        source = _prepare_cover(to_nnf(node))
+        source = _prepare_cover(rendering.to_nnf(node))
         rows = (
             ()
             if isinstance(source.tree, BoolConst)
@@ -3457,6 +2551,7 @@ def _independent_cover(
     axis = _free_set_axis(source.atoms, rows)
     if axis is None:
         return None
+
     scalar_patterns: set[int] = set()
     if not _extend_row_patterns(
         axis.others, rows, max_cells, store, start=0, patterns=scalar_patterns

@@ -17,14 +17,16 @@ from typing import TYPE_CHECKING
 import pytest
 from packaging.markers import Marker
 
-from nab_markersets import _markersets as engine
+from nab_markersets._algebra import formula, rendering
+from nab_markersets._algebra import operations as engine
 from nab_markersets.errors import IntractableMarkerSet, UnserializableMarkerSet
 from nab_markersets.markersets import _MAX_CELLS, _MAX_WORK, DecisionStore, MarkerSet
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from nab_markersets._markersets import Atom, Cell
+    from nab_markersets._algebra.formula import Atom
+    from nab_markersets._algebra.operations import Cell
 
 _spec = importlib.util.spec_from_file_location(
     "simplify_corpus_fixtures",
@@ -275,14 +277,14 @@ def test_corpus_oracle_reproduces_documented_tiers() -> None:
     assert context_free == corpus.CONTEXT_FREE_CHARS
 
 
-def _u(*texts: str) -> engine.Formula:
-    return engine.make_or(engine.parse(t) for t in texts)
+def _u(*texts: str) -> formula.Formula:
+    return formula.make_or(formula.parse(t) for t in texts)
 
 
 ORACLE_TRIPLES = [
     (SPAN, SPAN, _u(*PY_ROWS)),
     ('sys_platform == "linux"', SPAN, _u(*PY_ROWS)),
-    ('sys_platform == "linux"', SPAN, engine.TRUE),
+    ('sys_platform == "linux"', SPAN, formula.TRUE),
     (
         'python_version == "3.11" and sys_platform == "linux"',
         SPAN,
@@ -301,7 +303,7 @@ ORACLE_TRIPLES = [
     (
         'sys_platform == "linux"',
         SPAN,
-        engine.parse('python_version == "3.11" and sys_platform == "linux"'),
+        formula.parse('python_version == "3.11" and sys_platform == "linux"'),
     ),
     (
         'sys_platform == "linux"',
@@ -314,7 +316,7 @@ ORACLE_TRIPLES = [
     (
         'sys_platform == "linux"',
         SPAN,
-        engine.parse(
+        formula.parse(
             'sys_platform == "linux" and '
             '(python_version == "3.10" or python_version == "3.11")'
         ),
@@ -362,17 +364,17 @@ ORACLE_TRIPLES = [
 
 @pytest.mark.parametrize(("left", "right", "universe"), ORACLE_TRIPLES)
 def test_row_oracle_matches_whole_matrix(
-    left: str, right: str, universe: engine.Formula
+    left: str, right: str, universe: formula.Formula
 ) -> None:
-    lf = engine.parse(left)
-    rf = engine.parse(right)
+    lf = formula.parse(left)
+    rf = formula.parse(right)
     assert engine.equivalent_within_rows(lf, rf, universe, _MAX_CELLS) == (
         whole_matrix_equivalent_within(lf, rf, universe)
     )
 
 
 def whole_matrix_equivalent_within(
-    left: engine.Formula, right: engine.Formula, universe: engine.Formula
+    left: formula.Formula, right: formula.Formula, universe: formula.Formula
 ) -> bool:
     """Reference oracle for equivalent_within_rows, over the whole matrix at once.
 
@@ -381,9 +383,9 @@ def whole_matrix_equivalent_within(
     """
     store = engine.Memo()
     return engine.is_empty(
-        engine.make_and((left, universe, engine.make_not(right))), _MAX_CELLS, store
+        formula.make_and((left, universe, formula.make_not(right))), _MAX_CELLS, store
     ) and engine.is_empty(
-        engine.make_and((right, universe, engine.make_not(left))), _MAX_CELLS, store
+        formula.make_and((right, universe, formula.make_not(left))), _MAX_CELLS, store
     )
 
 
@@ -407,8 +409,8 @@ def test_wide_full_span_raises_on_whole_matrix_today() -> None:
     marker = corpus.wide_curated()[0]["marker"]
     with pytest.raises(IntractableMarkerSet):
         whole_matrix_equivalent_within(
-            engine.parse(marker),
-            engine.parse(marker),
+            formula.parse(marker),
+            formula.parse(marker),
             _wide_universe()._tree,
         )
 
@@ -421,7 +423,7 @@ def test_wide_full_span_collapses_to_platform_pin() -> None:
         'platform_machine == "x86_64" and sys_platform == "linux"'
     )
     assert engine.equivalent_within_rows(
-        engine.parse(marker), result._tree, within._tree, _MAX_CELLS
+        formula.parse(marker), result._tree, within._tree, _MAX_CELLS
     )
 
 
@@ -440,7 +442,7 @@ def test_wide_curated_dual_soundness() -> None:
         result = ms(marker).simplify(within=within)
         text = result.to_marker_string()
         assert engine.equivalent_within_rows(
-            engine.parse(marker), engine.parse(text or ""), within._tree, _MAX_CELLS
+            formula.parse(marker), formula.parse(text or ""), within._tree, _MAX_CELLS
         )
         raw = Marker(marker)
         simplified = None if text is None else Marker(text)
@@ -462,7 +464,7 @@ def test_partial_span_keeps_python_atom() -> None:
     assert text is not None
     assert "python_version" in text
     assert engine.equivalent_within_rows(
-        engine.parse(marker), engine.parse(text), within._tree, _MAX_CELLS
+        formula.parse(marker), formula.parse(text), within._tree, _MAX_CELLS
     )
 
 
@@ -528,10 +530,10 @@ def test_degeneration_pins_nothing_overruns_and_raises() -> None:
         f'platform_machine == "{m}"' for m in ("x86_64", "aarch64", "arm64", "AMD64")
     )
     pyv = " or ".join(f'python_version == "{py}"' for py in corpus.WIDE_PYS)
-    universe = engine.parse(f"({sysp}) and ({mach}) and ({pyv})")
+    universe = formula.parse(f"({sysp}) and ({mach}) and ({pyv})")
     with pytest.raises(IntractableMarkerSet):
         engine.equivalent_within_rows(
-            engine.parse(span), engine.parse(span), universe, _MAX_CELLS
+            formula.parse(span), formula.parse(span), universe, _MAX_CELLS
         )
 
 
@@ -541,7 +543,7 @@ def test_work_budget_overrun_raises() -> None:
     The same input succeeds under the shipped budget.
     """
     within = _narrow_universe()
-    marker = engine.parse(_narrow_linux_span())
+    marker = formula.parse(_narrow_linux_span())
     with pytest.raises(IntractableMarkerSet, match="max_work"):
         engine.simplify_within(marker, within._tree, _MAX_CELLS, 1)
     assert ms(_narrow_linux_span()).simplify(within=within).to_marker_string() == (
@@ -581,7 +583,7 @@ def _decision_counter(monkeypatch: pytest.MonkeyPatch) -> Callable[[], int]:
     real = engine._decide_empty
 
     def counting(
-        node: engine.Formula, max_cells: int, memo: engine.Memo
+        node: formula.Formula, max_cells: int, memo: engine.Memo
     ) -> engine._Decision:
         nonlocal calls
         calls += 1
@@ -598,14 +600,14 @@ def _truth_counter(monkeypatch: pytest.MonkeyPatch) -> Callable[[], int]:
     operation's memo adds nothing.
     """
     calls = 0
-    real = engine._holds_value
+    real = formula._holds_value
 
     def counting(atom: Atom, text: str) -> bool:
         nonlocal calls
         calls += 1
         return real(atom, text)
 
-    monkeypatch.setattr(engine, "_holds_value", counting)
+    monkeypatch.setattr(formula, "_holds_value", counting)
     return lambda: calls
 
 
@@ -625,7 +627,7 @@ def _row_preparation_counter(monkeypatch: pytest.MonkeyPatch) -> Callable[[], in
     calls = 0
     original = engine._row_pins
 
-    def counting(node: engine.Formula) -> dict[str, str]:
+    def counting(node: formula.Formula) -> dict[str, str]:
         nonlocal calls
         calls += 1
         return original(node)
@@ -770,7 +772,7 @@ def test_partition_is_keyed_on_atom_order_not_just_the_set() -> None:
     and keying on an unordered set would answer the second from the first's cells.
     """
     atoms = engine.collect_atoms(
-        engine.parse('python_version < "3.11" and python_version >= "3.10"')
+        formula.parse('python_version < "3.11" and python_version >= "3.10"')
     )
     axis = atoms[0].axis()
     memo = engine.Memo()
@@ -789,7 +791,7 @@ def test_clause_decisions_reuse_work_across_atom_orders(
 ) -> None:
     """A reordered clause reuses its decision without evaluating cells again."""
     atoms = engine.collect_atoms(
-        engine.parse('python_version < "3.11" and python_version >= "3.10"')
+        formula.parse('python_version < "3.11" and python_version >= "3.10"')
     )
     store = engine.Memo()
     decisions = _decision_counter(monkeypatch)
@@ -889,7 +891,7 @@ def test_a_shared_store_serves_a_repeated_simplify(
     universe on a store of its own, which the next test measures.
     """
     universe = _row_universe()
-    tree = engine.parse('python_version < "3.12"' + _SPREAD)
+    tree = formula.parse('python_version < "3.12"' + _SPREAD)
     store = engine.Memo()
 
     partitions = _partition_counter(monkeypatch)
@@ -950,7 +952,7 @@ def test_serialisation_rejects_an_inequivalent_round_trip(
     marker = ms('os_name == "posix"')
     store = DecisionStore() if shared else None
     assert marker.to_marker_string(store=store) == 'os_name == "posix"'
-    monkeypatch.setattr(engine, "serialize", lambda _node: 'os_name == "nt"')
+    monkeypatch.setattr(rendering, "serialize", lambda _node: 'os_name == "nt"')
 
     with pytest.raises(UnserializableMarkerSet, match="not round-trip sound"):
         marker.to_marker_string(store=store)
@@ -991,7 +993,7 @@ def test_a_warm_store_does_not_buy_work_budget() -> None:
     decidable only because an earlier one paid for their axes.
     """
     within = _narrow_universe()
-    marker = engine.parse(_narrow_linux_span())
+    marker = formula.parse(_narrow_linux_span())
     store = engine.Memo()
 
     engine.simplify_within(marker, within._tree, _MAX_CELLS, _MAX_WORK, store)
