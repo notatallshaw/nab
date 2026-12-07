@@ -716,7 +716,7 @@ def test_deep_admission_uses_no_recursive_solver_stack() -> None:
         root_requirements=prepared.ranges,
         defer_yanked=True,
     )
-    search = YankSearchProvider(
+    search = YankSearchProvider.from_requirements(
         factory(), factory, prepared.roots, roots, ProxyConstraints({}), preferences={}
     )
     original_limit = sys.getrecursionlimit()
@@ -977,7 +977,7 @@ def graph_search(
         defer_yanked=True,
         extras_mode=extras_mode,
     )
-    return YankSearchProvider(
+    return YankSearchProvider.from_requirements(
         factory(),
         factory,
         prepared.roots,
@@ -1536,7 +1536,7 @@ def test_live_dependencies_are_specific_to_the_release() -> None:
         ],
         ["app"],
     )
-    search.live_trial = True
+    search = search.new_query(AdmissionScope(), live_trial=True)
     newest, oldest = search.catalogue.choices("app")
     for candidate in (newest, oldest):
         search.catalogue.prepare(candidate)

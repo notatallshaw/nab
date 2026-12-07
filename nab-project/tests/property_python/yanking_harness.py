@@ -59,8 +59,10 @@ class Observation:
         search: YankSearchProvider,
         candidate: Candidate,
         artifacts: dict[Key, Artifact],
+        *,
+        live_trial: bool,
     ) -> None:
-        self.live_trial = search.live_trial
+        self.live_trial = live_trial
         # Metadata requests have a single solver value, zero.
         self.metadata_requested = any(
             isinstance(package, FileMetadataKey)
@@ -154,7 +156,7 @@ class Harness:
             extras_mode=ExtrasMode.BACKTRACK,
             defer_yanked=True,
         )
-        self.search = YankSearchProvider(
+        self.search = YankSearchProvider.from_requirements(
             factory(),
             factory,
             prepared.roots,
@@ -167,21 +169,24 @@ class Harness:
         )
         self.original_clauses = YankSearchProvider.consume_pending_clauses
         self.original_new_query = self.search.new_query
-        self.current_query = self.search
+        self.current_query = self.search, False
         self.observations: list[Observation] = []
         self.clauses: list[tuple[AdmissionScope[Candidate], Incompatibility]] = []
         self.error: ResolutionError | None = None
 
     def prepare(self, candidate: Candidate) -> CandidateMetadata | None:
+        query, live_trial = self.current_query
         self.observations.append(
-            Observation(self.current_query, candidate, self.artifacts)
+            Observation(query, candidate, self.artifacts, live_trial=live_trial)
         )
         return self.original_prepare(candidate)
 
-    def new_query(self, scope: AdmissionScope[Candidate]) -> YankSearchProvider:
+    def new_query(
+        self, scope: AdmissionScope[Candidate], *, live_trial: bool = False
+    ) -> YankSearchProvider:
         """Observe the actual query that owns each preparation and conflict."""
-        query = self.original_new_query(scope)
-        self.current_query = query
+        query = self.original_new_query(scope, live_trial=live_trial)
+        self.current_query = query, live_trial
         return query
 
     def consume_clauses(self, query: YankSearchProvider) -> list[Incompatibility]:

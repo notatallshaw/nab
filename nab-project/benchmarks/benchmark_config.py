@@ -918,7 +918,7 @@ def retry_yanked_resolution(
         RootRequirement(name, constraint, name)
         for name, constraint in inputs.requirements.items()
     ]
-    search = YankSearchProvider(
+    search = YankSearchProvider.from_requirements(
         provider,
         factory,
         roots,

@@ -113,7 +113,7 @@ def test_failure_ignores_rejections_outside_its_proof() -> None:
         marker_holds=dependency_marker_holds,
     )
     factory = partial(Provider, port, defer_yanked=True)
-    search = YankSearchProvider(
+    search = YankSearchProvider.from_requirements(
         factory(), factory, inputs.roots, declarations, {}, preferences={}
     )
     discarded = search.catalogue.choices("discarded")[0]
@@ -173,7 +173,7 @@ def test_root_failure_with_a_nonempty_listing_reports_the_original_domain(
         marker_holds=dependency_marker_holds,
     )
     factory = partial(Provider, port, defer_yanked=True)
-    search = YankSearchProvider(
+    search = YankSearchProvider.from_requirements(
         factory(), factory, inputs.roots, declarations, {}, preferences={}
     )
 
@@ -206,7 +206,7 @@ def test_an_earlier_broad_failure_does_not_supply_a_zip_remedy_for_a_narrow_root
         provider.choose_version("leaf", Requirement("leaf").specifier.to_range())
         is None
     )
-    search = YankSearchProvider(
+    search = YankSearchProvider.from_requirements(
         provider, factory, inputs.roots, declarations, {}, preferences={}
     )
 
@@ -233,7 +233,7 @@ def test_install_artifact_identity_failure_does_not_invent_a_listing_refusal() -
         dist_policy=DistPolicy.SDIST_ONLY,
         metadata_policy=MetadataPolicy.PREFER_WHEEL,
     )
-    search = YankSearchProvider(
+    search = YankSearchProvider.from_requirements(
         factory(),
         factory,
         [RootRequirement("leaf", allowed)],

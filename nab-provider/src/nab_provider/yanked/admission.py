@@ -8,6 +8,7 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 
 from nab_candidates.file_search import CatalogueAdmission
+from nab_resolver.ranges import IntegerRangeMembership
 
 from .._compat import override
 from .catalogue import Candidate
@@ -35,8 +36,9 @@ class TargetYankAdmission(CatalogueAdmission[Candidate, VersionRange, Requiremen
         *,
         max_steps: int = 100_000,
     ) -> None:
-        """Retain native adoption and the provider-specific incomplete-query policy."""
+        """Keep the catalogue and integer range cache for the target search."""
         self._native_catalogue = catalogue
+        self.integer_membership = IntegerRangeMembership()
         super().__init__(
             catalogue,
             roots,

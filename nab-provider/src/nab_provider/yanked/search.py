@@ -11,7 +11,6 @@ __lazy_modules__ = (
     "nab_provider.ranges",
     "nab_provider.yanked.catalogue",
     "nab_resolver.errors",
-    "nab_resolver.ranges",
     "nab_resolver.types",
 )
 
@@ -41,7 +40,6 @@ from nab_resolver.errors import (
     ResolutionTerminatedError,
 )
 from nab_resolver.priority import TIER_AFFECTED, compute_tier
-from nab_resolver.ranges import IntegerRangeMembership, Range
 from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS, Resolver
 from nab_resolver.types import Incompatibility, IncompatibilityCause
 
@@ -59,6 +57,7 @@ if TYPE_CHECKING:
     from packaging.requirements import Requirement
     from packaging.version import Version
 
+    from nab_resolver.ranges import Range
     from nab_resolver.resolver import ResolverProvider
     from nab_resolver.types import RangeProtocol, RootRequirement
 
@@ -129,6 +128,26 @@ class YankSearchProvider(
 
     def __init__(
         self,
+        admission: TargetYankAdmission,
+        *,
+        scope: AdmissionScope[Candidate] = _ROOT_SCOPE,
+        live_trial: bool = False,
+    ) -> None:
+        """Create a query over the target's shared admission search."""
+        self._target_admission = admission
+        super().__init__(admission, scope=scope)
+        self._mixed_release_packages: set[str] = set()
+        self._dependency_parents: dict[str, set[str]] = {}
+        self._last_dependencies: dict[str, tuple[int, dict[str, Range[int]]]] = {}
+        self._live_trial = live_trial
+        self._release_checkpoint: Callable[[int], int] | None = None
+        self._trial_pins = self.input_pins
+        self._full_version_range = VersionRange.full()
+        self._integer_membership = admission.integer_membership
+
+    @classmethod
+    def from_requirements(
+        cls,
         provider: Provider,
         factory: Callable[[], Provider],
         roots: Sequence[RootRequirement[str, Version]],
@@ -136,37 +155,25 @@ class YankSearchProvider(
         constraint_ranges: Mapping[str, VersionRange],
         *,
         preferences: Mapping[str, Version],
-        admission: TargetYankAdmission | None = None,
-        scope: AdmissionScope[Candidate] = _ROOT_SCOPE,
-    ) -> None:
-        """Retain original declarations and target policy for lazy admission."""
-        self.root_requirements = tuple(roots)
-        if admission is None:
-            catalogue = ProviderCandidateCatalogue(
-                provider, factory, preferences=preferences
-            )
-            root_ranges: dict[str, VersionRange] = {}
-            for root in roots:
-                constraint = require_version_range(root.package, root.constraint)
-                add_range(root_ranges, root.package, constraint)
-            pins = tuple(req for req in requirements if is_pin(req))
-            admission = TargetYankAdmission(
-                catalogue,
-                root_ranges,
-                pins,
-                constraint_ranges,
-                max_steps=_MAX_SOLVER_ROUNDS,
-            )
-        self._target_admission = admission
-        super().__init__(admission, scope=scope)
-        self._mixed_release_packages: set[str] = set()
-        self._dependency_parents: dict[str, set[str]] = {}
-        self._last_dependencies: dict[str, tuple[int, dict[str, Range[int]]]] = {}
-        self.live_trial = False
-        self._release_checkpoint: Callable[[int], int] | None = None
-        self._trial_pins = self.input_pins
-        self._full_version_range = VersionRange.full()
-        self._integer_membership = IntegerRangeMembership()
+    ) -> YankSearchProvider:
+        """Build one admission search from the target's active declarations."""
+        catalogue = ProviderCandidateCatalogue(
+            provider, factory, preferences=preferences
+        )
+        root_ranges: dict[str, VersionRange] = {}
+        for root in roots:
+            constraint = require_version_range(root.package, root.constraint)
+            add_range(root_ranges, root.package, constraint)
+
+        pins = tuple(req for req in requirements if is_pin(req))
+        admission = TargetYankAdmission(
+            catalogue,
+            root_ranges,
+            pins,
+            constraint_ranges,
+            max_steps=_MAX_SOLVER_ROUNDS,
+        )
+        return cls(admission)
 
     @property
     @override
@@ -207,7 +214,7 @@ class YankSearchProvider(
             for candidate in choices
             if self.eligible(candidate)
         )
-        if self.live_trial and encoded.is_empty and self.decisions:
+        if self._live_trial and encoded.is_empty and self.decisions:
             yanked = [candidate for candidate in choices if candidate.yanked]
             blocked = self._pinned_yanked_choice(yanked) if yanked else None
             if blocked is not None:
@@ -254,7 +261,7 @@ class YankSearchProvider(
         decisions: Mapping[FileSearchKey, int],
     ) -> None:
         """Refresh permission and readiness after propagation or backtracking."""
-        if not self.live_trial:
+        if not self._live_trial:
             super().receive_decision_scan_hint(positive_ranges, decisions)
             return
 
@@ -264,7 +271,7 @@ class YankSearchProvider(
     @override
     def is_ready(self, package: FileSearchKey) -> bool:
         """Wait for an exact-pin reason before preparing yanked metadata."""
-        return self.live_trial or super().is_ready(package)
+        return self._live_trial or super().is_ready(package)
 
     @override
     def prioritize(
@@ -286,12 +293,12 @@ class YankSearchProvider(
             )
             # Revisit a repeatedly conflicting live package before trying more
             # unrelated releases. Otherwise wait for parent prerelease requirements.
-            if self.live_trial and tier == TIER_AFFECTED:
+            if self._live_trial and tier == TIER_AFFECTED:
                 return (0, tier)
             return (2 if package in self._mixed_release_packages else 0, tier)
 
         if isinstance(package, FileMetadataKey):
-            if self.live_trial and conflict_counts:
+            if self._live_trial and conflict_counts:
                 # A different release of a package involved in a conflict can
                 # narrow the choices that would otherwise be made next.
                 parent = self.tokens.files[package.candidate].package
@@ -307,7 +314,7 @@ class YankSearchProvider(
     def eligible(self, candidate: Candidate) -> bool:
         """Apply this check's parent versions and non-yanked restrictions."""
         if candidate.yanked:
-            if self.live_trial:
+            if self._live_trial:
                 if any(
                     self.catalogue.pin_allows(pin, candidate)
                     for pin in self._trial_pins
@@ -430,27 +437,23 @@ class YankSearchProvider(
 
         # A newly selected parent can authorize a yanked release when a
         # dependency has no live candidates. Recheck those domains on each visit.
-        if self.live_trial and all(
+        if self._live_trial and all(
             not allowed.is_empty for allowed in encoded.values()
         ):
             self._last_dependencies[parent.package] = token, encoded
         return encoded
 
     @override
-    def new_query(self, scope: AdmissionScope[Candidate]) -> YankSearchProvider:
+    def new_query(
+        self, scope: AdmissionScope[Candidate], *, live_trial: bool = False
+    ) -> YankSearchProvider:
         """Share cached metadata and candidate identities with a new provider."""
-        query = YankSearchProvider(
-            self.catalogue.provider,
-            self.catalogue.factory,
-            self.root_requirements,
-            self.input_pins,
-            self.constraints,
-            preferences=self.catalogue.preferences,
-            admission=self.admission,
-            scope=scope,
-        )
+        query = YankSearchProvider(self.admission, scope=scope, live_trial=live_trial)
         query.tokens = self.tokens
-        query._integer_membership = self._integer_membership
+
+        # The solver uses half-open cells for both file and metadata tokens.
+        query._token_ranges = CandidateTokenRange
+        query._metadata_version = CandidateTokenRange.singleton(0)
         return query
 
     @override
@@ -458,12 +461,7 @@ class YankSearchProvider(
         self, scope: AdmissionScope[Candidate], *, live_trial: bool = False
     ) -> dict[str, Candidate]:
         """Resolve under one set of restrictions with the shared work budget."""
-        query: YankSearchProvider = self.new_query(scope)
-        # The public provider exposes exact points. Only this solver and its
-        # private query exchange half-open cells, including the metadata token.
-        query._token_ranges = CandidateTokenRange
-        query._metadata_version = CandidateTokenRange.singleton(0)
-        query.live_trial = live_trial
+        query = self.new_query(scope, live_trial=live_trial)
         checkpoint = self._release_checkpoint
         # The release trial solves the original roots, outside scoped proofs.
         if checkpoint is not None and scope == _ROOT_SCOPE:

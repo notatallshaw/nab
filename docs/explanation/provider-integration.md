@@ -213,9 +213,10 @@ wheel or an archive with a metadata sidecar can supply dependencies without a bu
 
 ### Native fallback after a yanked file
 
-When a file needs yank admission during the ordinary target search, `YankSearchProvider` first tries
-non-yanked files. PubGrub learns conflicts from each exact file's prepared dependencies and uses
-them when revising earlier choices.
+When the ordinary target search encounters a yanked file that needs admission, nab starts a
+`YankSearchProvider` for that target with `from_requirements()`. Each query shares the same
+candidate identities and prepared metadata. The first query tries non-yanked files. PubGrub learns
+conflicts from each file's dependencies and uses them when revising earlier choices.
 
 ```text
 Ordinary target search encounters a file that needs yank admission

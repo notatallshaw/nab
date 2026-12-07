@@ -23,11 +23,10 @@ from nab_resolver.types import RootRequirement
 def proxy(*, scope: AdmissionScope[Candidate] | None = None) -> YankSearchProvider:
     """Construct an actual query without fetching remote metadata."""
     factory = partial(Provider, make_coordinator())
-    if scope is None:
-        scope = AdmissionScope()
-    return YankSearchProvider(
-        factory(), factory, (), (), {}, preferences={}, scope=scope
+    search = YankSearchProvider.from_requirements(
+        factory(), factory, (), (), {}, preferences={}
     )
+    return search if scope is None else search.new_query(scope)
 
 
 @pytest.mark.parametrize(
@@ -117,7 +116,7 @@ def test_search_limit_does_not_authorize_fallback() -> None:
     factory = partial(
         Provider, port, root_requirements={"dep": allowed}, defer_yanked=True
     )
-    search = YankSearchProvider(
+    search = YankSearchProvider.from_requirements(
         factory(),
         factory,
         [RootRequirement("dep", allowed)],
@@ -157,10 +156,10 @@ def test_live_dependencies_recheck_a_withdrawn_only_requirement() -> None:
     ranges = {req.name: req.specifier.to_range() for req in requirements}
     roots = [RootRequirement(name, allowed) for name, allowed in ranges.items()]
     factory = partial(Provider, port, root_requirements=ranges, defer_yanked=True)
-    search = YankSearchProvider(
+    search = YankSearchProvider.from_requirements(
         factory(), factory, roots, requirements, {}, preferences={}
     )
-    search.live_trial = True
+    search = search.new_query(AdmissionScope(), live_trial=True)
     app = search.catalogue.choices("app")[0]
     pin = search.catalogue.choices("pin")[0]
     search.catalogue.prepare(app)

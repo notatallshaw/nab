@@ -132,7 +132,7 @@ def native_search(
         defer_yanked=True,
         extras_mode=ExtrasMode.BACKTRACK,
     )
-    return YankSearchProvider(
+    return YankSearchProvider.from_requirements(
         factory(),
         factory,
         [RootRequirement(name, allowed) for name, allowed in bounds.items()],

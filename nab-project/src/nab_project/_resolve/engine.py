@@ -1393,7 +1393,7 @@ def _resolve_yanked_target(
 
     active = {root.origin for root in (*roots, *constraint_roots)}
     declarations = [req for req in requirements if str(req) in active]
-    search = YankSearchProvider(
+    search = YankSearchProvider.from_requirements(
         provider,
         factory,
         roots,
