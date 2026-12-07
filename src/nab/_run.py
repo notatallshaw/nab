@@ -341,114 +341,13 @@ class RunSettings(Record):
 _BOTH_PYTHON_AXES = "--python and --project-environment-python both set the python axis"
 
 
-def collect_cli_overrides(  # noqa: PLR0913 - one keyword per CLI flag it maps to a registry key
-    *,
-    cli_resolution: str | None,
-    cli_offline: bool | None,
-    cli_cache_dir: Path | None,
-    cli_http_backend: str | None = None,
-    cli_lock_policy: str | None = None,
-    cli_settings: tuple[str, ...] = (),
-    cli_format: str | None = None,
-    cli_cache: bool | None = None,
-    cli_groups: tuple[str, ...] = (),
-    cli_all_groups: bool | None = None,
-    cli_extras: tuple[str, ...] = (),
-    cli_all_extras: bool | None = None,
-    cli_workspace_discovery: bool | None = None,
-    cli_build_requirements: bool | None = None,
-    cli_no_emit_workspace: bool | None = None,
-    cli_max_concurrency: int | None = None,
-    cli_mode: str | None = None,
-    cli_requires_python: str | None = None,
-    cli_uploaded_prior_to: str | None = None,
-    cli_dist_policy: str | None = None,
-    cli_metadata_policy: str | None = None,
-    cli_assume_universal_deps: bool | None = None,
-    cli_assume_consistent_metadata: bool | None = None,
-    cli_cache_built_metadata: bool | None = None,
-    cli_allow_zip_sdists: bool | None = None,
-    cli_build_policy: str | None = None,
-    cli_build_requires_depth: int | None = None,
-    cli_decision_order: str | None = None,
-    cli_constraint: tuple[str, ...] = (),
-    cli_default_group: tuple[str, ...] = (),
-    cli_base_group: str | None = None,
-    cli_build_group: str | None = None,
-    cli_matrix_python: str | None = None,
-    cli_matrix_platforms: tuple[str, ...] = (),
-    cli_matrix_implementations: tuple[str, ...] = (),
-    cli_matrix_free_threaded: tuple[str, ...] = (),
-    cli_matrix_python_order: str | None = None,
-    cli_matrix_python_patches: tuple[str, ...] = (),
-    cli_python: str | None = None,
-    cli_plan: str | None = None,
-    cli_environment_python: str | None = None,
-    cli_environment_platform: tuple[str, ...] = (),
-    cli_environment_implementation: str | None = None,
+def collect_cli_overrides(
+    parameters: Mapping[str, object], *, python: str | None = None
 ) -> dict[str, object]:
-    """Build the registry-keyed CLI override dict from the named flags.
-
-    The one place the ``cli_param`` -> value mapping is written: the run
-    subcommands and ``nab config`` route their flag values through here so
-    the literal lives once.  ``build_cli_overrides`` then keeps only the
-    keys the user actually set.  USER options and the ``--project-*``
-    overrides for the scalar and array PROJECT options pass through; a
-    structured table has no flag of its own, so the ``--project-matrix-*``
-    and ``--project-environment-*`` flags spell one key each of ``matrix``
-    and ``environment``.  ``--python`` is the short form of
-    ``--project-environment-python``, recorded under its own name; writing
-    both is refused.  A refusal assembling a table exits 1 rather than
-    raising.
-    """
-    values: dict[str, object] = {
-        "plan": cli_plan,
-        "project_resolution": cli_resolution,
-        "offline": cli_offline,
-        "cache_dir": cli_cache_dir,
-        "http_backend": cli_http_backend,
-        "lock_policy": cli_lock_policy,
-        "setting": cli_settings,
-        "format": cli_format,
-        "cache": cli_cache,
-        "groups": cli_groups,
-        "all_groups": cli_all_groups,
-        "extras": cli_extras,
-        "all_extras": cli_all_extras,
-        "workspace_discovery": cli_workspace_discovery,
-        "build_requirements": cli_build_requirements,
-        "no_emit_workspace": cli_no_emit_workspace,
-        "max_concurrency": cli_max_concurrency,
-        "project_mode": cli_mode,
-        "project_requires_python": cli_requires_python,
-        "project_uploaded_prior_to": cli_uploaded_prior_to,
-        "project_dist_policy": cli_dist_policy,
-        "project_metadata_policy": cli_metadata_policy,
-        "project_assume_universal_deps": cli_assume_universal_deps,
-        "project_assume_consistent_metadata": cli_assume_consistent_metadata,
-        "project_cache_built_metadata": cli_cache_built_metadata,
-        "project_allow_zip_sdists": cli_allow_zip_sdists,
-        "project_build_policy": cli_build_policy,
-        "project_build_requires_depth": cli_build_requires_depth,
-        "project_decision_order": cli_decision_order,
-        "project_constraint": cli_constraint,
-        "project_default_group": cli_default_group,
-        "project_base_group": cli_base_group,
-        "project_build_group": cli_build_group,
-        "project_matrix_python": cli_matrix_python,
-        "project_matrix_platforms": cli_matrix_platforms,
-        "project_matrix_implementations": cli_matrix_implementations,
-        "project_matrix_free_threaded": cli_matrix_free_threaded,
-        "project_matrix_python_order": cli_matrix_python_order,
-        "project_matrix_python_patches": cli_matrix_python_patches,
-        "project_environment_python": cli_environment_python,
-        "project_environment_platform": cli_environment_platform,
-        "project_environment_implementation": cli_environment_implementation,
-    }
-
+    """Read overrides using the CLI registry's command parameter names."""
     flags: dict[str, str] = {}
-    if cli_python is not None:
-        if cli_environment_python is not None:
+    if python is not None:
+        if parameters.get("project_environment_python") is not None:
             _fail_cli(
                 SourceConfigError(
                     DiagnosticMessage(
@@ -456,12 +355,12 @@ def collect_cli_overrides(  # noqa: PLR0913 - one keyword per CLI flag it maps t
                     )
                 )
             )
-        _check_python_flag(cli_python)
-        values["project_environment_python"] = cli_python
+        _check_python_flag(python)
+        parameters = {**parameters, "project_environment_python": python}
         flags["project_environment_python"] = "--python"
 
     try:
-        return build_cli_overrides(values, flags)
+        return build_cli_overrides(parameters, flags)
     except SourceConfigError as exc:
         _fail_cli(exc)
 

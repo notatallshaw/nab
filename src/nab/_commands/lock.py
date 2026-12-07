@@ -337,50 +337,7 @@ def lock(  # noqa: PLR0913 - one keyword per flag is the public surface
     path, input_format = select_input(path, script)
     project_document = require_pyproject_file(path, input_format=input_format)
 
-    overrides = collect_cli_overrides(
-        cli_resolution=project_resolution,
-        cli_offline=offline,
-        cli_cache_dir=cache_dir,
-        cli_http_backend=http_backend,
-        cli_settings=setting,
-        cli_plan=plan,
-        cli_format=format,
-        cli_cache=cache,
-        cli_groups=groups,
-        cli_all_groups=all_groups,
-        cli_extras=extras,
-        cli_all_extras=all_extras,
-        cli_workspace_discovery=workspace_discovery,
-        cli_build_requirements=build_requirements,
-        cli_no_emit_workspace=no_emit_workspace,
-        cli_lock_policy=lock_policy,
-        cli_mode=project_mode,
-        cli_requires_python=project_requires_python,
-        cli_uploaded_prior_to=project_uploaded_prior_to,
-        cli_dist_policy=project_dist_policy,
-        cli_metadata_policy=project_metadata_policy,
-        cli_assume_universal_deps=project_assume_universal_deps,
-        cli_assume_consistent_metadata=project_assume_consistent_metadata,
-        cli_cache_built_metadata=project_cache_built_metadata,
-        cli_allow_zip_sdists=project_allow_zip_sdists,
-        cli_build_policy=project_build_policy,
-        cli_build_requires_depth=project_build_requires_depth,
-        cli_decision_order=project_decision_order,
-        cli_constraint=project_constraint,
-        cli_default_group=project_default_group,
-        cli_base_group=project_base_group,
-        cli_build_group=project_build_group,
-        cli_matrix_python=project_matrix_python,
-        cli_matrix_platforms=project_matrix_platforms,
-        cli_matrix_implementations=project_matrix_implementations,
-        cli_matrix_free_threaded=project_matrix_free_threaded,
-        cli_matrix_python_order=project_matrix_python_order,
-        cli_matrix_python_patches=project_matrix_python_patches,
-        cli_python=python,
-        cli_environment_python=project_environment_python,
-        cli_environment_platform=project_environment_platform,
-        cli_environment_implementation=project_environment_implementation,
-    )
+    overrides = collect_cli_overrides(locals(), python=python)
     if all_plans and "plan" in overrides:
         printer().error("choose a single lock plan or use --all-plans")
         raise SystemExit(1)

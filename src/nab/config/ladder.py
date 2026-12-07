@@ -266,23 +266,24 @@ class EffectiveValue(HashableRecord):
 
 
 def build_cli_overrides(
-    locals_by_param: Mapping[str, object], flags: Mapping[str, str]
+    parameters: Mapping[str, object], flags: Mapping[str, str]
 ) -> dict[str, object]:
     """Return registry-keyed overrides for CLI parameters the user set.
 
-    Table sub-flags are collected by :func:`build_cli_tables`.
+    Commands can supply just the parameters they support. Table sub-flags
+    are collected by :func:`build_cli_tables`.
     """
     out: dict[str, object] = {}
     for spec in OPTIONS:
         if spec.cli_param is None:
             continue
-        value = locals_by_param[spec.cli_param]
+        value = parameters.get(spec.cli_param)
         if value is None or (isinstance(value, tuple) and not value):
             continue
         out[spec.name] = value
     # Include named sub-flags before checking whole-value assignments for conflicts.
-    out.update(build_cli_tables(locals_by_param, flags))
-    settings = cli_argument_tokens(locals_by_param.get("setting"), "--setting")
+    out.update(build_cli_tables(parameters, flags))
+    settings = cli_argument_tokens(parameters.get("setting"), "--setting")
     out.update(parse_settings(settings, BY_KEY, out))
 
     return out
