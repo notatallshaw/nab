@@ -1,9 +1,9 @@
 """Benchmark ``nab_resolver.Range`` through the resolver that defaults to it.
 
 Usage:
-    python nab-resolver/benchmarks/range_scenarios.py
-    python nab-resolver/benchmarks/range_scenarios.py --scenario conflict-free-fanout
-    python nab-resolver/benchmarks/range_scenarios.py --repeats 9 --json out.json
+    python -m benchmarks.resolver.range_scenarios
+    python -m benchmarks.resolver.range_scenarios --scenario conflict-free-fanout
+    python -m benchmarks.resolver.range_scenarios --repeats 9 --json out.json
 
 ``Range`` is what ``Resolver`` and ``PartialSolution`` fall back to when a
 consumer passes no ``range_type``, and nab-project always passes packaging's
@@ -423,13 +423,13 @@ def _print_summary(measurements: Sequence[Measurement]) -> None:
         print(f"{measurement.scenario.id}: {calls} hash_misses={misses}")
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     """Run the selected scenarios against the resolver's default range type."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenario", action="append", default=[])
     parser.add_argument("--repeats", type=int, default=DEFAULT_REPEATS)
     parser.add_argument("--json", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.repeats < 1:
         parser.error("--repeats must be at least 1")
 

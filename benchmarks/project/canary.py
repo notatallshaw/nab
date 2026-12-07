@@ -6,7 +6,7 @@ wall time. The set is small enough to finish in a few minutes so it can
 be re-run after each algorithm change.
 
 Usage:
-    python nab-project/benchmarks/canary.py [--commit LABEL] [--runs N]
+    python -m benchmarks.project.canary [--commit LABEL] [--runs N]
         [--scenario STEM:NAME[@STRATEGY]] [--scenarios-list FILE]
 """
 
@@ -32,7 +32,20 @@ if sys.version_info >= (3, 11):
 else:
     import tomli as tomllib  # type: ignore[no-redef]
 
-from benchmark_config import (
+from packaging.ranges import VersionRange
+
+from nab_index.http.httpx import HttpxAsyncTransport
+from nab_project.fetch import FetchCoordinator, index_routes
+from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
+from nab_provider.provider import (
+    BuildPolicy,
+    ResolutionStrategy,
+    split_extra,
+)
+from nab_resolver.errors import ResolutionError
+from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS, Resolver
+
+from ._shared.config import (
     YankStats,
     benchmark_index_settings,
     build_benchmark_config,
@@ -57,27 +70,15 @@ from benchmark_config import (
     validate_scenario_build_policy,
     validate_scenario_settings,
 )
-from benchmark_datetime import parse_datetime
-from benchmark_host import (
+from ._shared.datetime import parse_datetime
+from ._shared.host import (
     BenchmarkHost,
     BenchmarkTimeout,
     parse_requires_matching_host,
     parse_target_marker_environment,
 )
-from benchmark_paths import is_portable_path_component
-from benchmark_source import get_git_source_state
-from packaging.ranges import VersionRange
-
-from nab_index.http.httpx import HttpxAsyncTransport
-from nab_project.fetch import FetchCoordinator, index_routes
-from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
-from nab_provider.provider import (
-    BuildPolicy,
-    ResolutionStrategy,
-    split_extra,
-)
-from nab_resolver.errors import ResolutionError
-from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS, Resolver
+from ._shared.paths import is_portable_path_component
+from ._shared.source import get_git_source_state
 
 BENCHMARKS_DIR = Path(__file__).parent
 SCENARIOS_DIR = BENCHMARKS_DIR / "scenarios"
@@ -805,7 +806,7 @@ def median_run(
     return runs_data, _summarize_runs(runs_data)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Run canary benchmark")
     parser.add_argument("--commit", type=_result_directory_label, default=None)
     parser.add_argument("--runs", type=int, default=3)
@@ -818,7 +819,7 @@ def main() -> None:
     selection.add_argument(
         "--scenarios-list", type=Path, help="File with one scenario per line"
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.runs < 1:
         parser.error("--runs must be at least 1")
 

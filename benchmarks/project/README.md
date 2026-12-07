@@ -1,8 +1,7 @@
-# Benchmarks
+# Project benchmarks
 
-nab ships two live-index benchmark suites that exercise single-environment and universal resolves
-against real-world scenarios. It also includes a small, deterministic offline smoke suite for
-repeatable correctness and performance checks.
+These suites exercise single-environment and universal resolution on live-index scenarios. The
+deterministic offline suite checks correctness and search counters against a local fixture.
 
 The Test workflow's benchmark job runs the offline smoke and resolver range suites on Ubuntu with
 Python 3.15. Download the `offline-benchmarks` artifact for the results, search counters and
@@ -22,8 +21,8 @@ culprit sits several levels below the conflict, where decision order matters.
 Together they detect a change that reaches the right answer by a different path.
 
 ```bash
-python nab-project/benchmarks/deterministic_smoke.py --lane semantic
-python nab-project/benchmarks/deterministic_smoke.py --lane performance --runs 5
+python -m benchmarks.project.deterministic_smoke --lane semantic
+python -m benchmarks.project.deterministic_smoke --lane performance --runs 5
 ```
 
 The scenarios use Nab's default highest resolution strategy and default cross-target alignment.
@@ -43,16 +42,15 @@ or comparative result, and should be collected sequentially under controlled con
 
 ## Single-environment scenarios
 
-`nab-project/benchmarks/scenarios.py` runs scenarios drawn from real-world resolver issues across
-pip, uv, poetry, pex, and pip-tools. Scenario TOML files live under
-`nab-project/benchmarks/scenarios/`.
+`benchmarks/project/scenarios.py` runs scenarios drawn from real-world resolver issues across pip,
+uv, poetry, pex, and pip-tools. Scenario TOML files live under `benchmarks/project/scenarios/`.
 
 ```bash
-python nab-project/benchmarks/scenarios.py
+python -m benchmarks.project.scenarios
 ```
 
 The runner records wall-clock, decision-count, and round-count metrics in one JSON result per
-scenario under `nab-project/benchmarks/results/<commit>/`.
+scenario under `benchmarks/project/results/<commit>/`.
 
 The standard corpus contains one definition per scenario. A normal run resolves each supported
 definition once with the default `highest` strategy. A strategy-matrix run expands that corpus over
@@ -61,16 +59,14 @@ definition once with the default `highest` strategy. A strategy-matrix run expan
 Repeat `--toml` to select one or more canonical files:
 
 ```bash
-python nab-project/benchmarks/scenarios.py --strategy-matrix
-python nab-project/benchmarks/scenarios.py \
+python -m benchmarks.project.scenarios --strategy-matrix
+python -m benchmarks.project.scenarios \
     --strategy-matrix --toml quick --toml pip
-python nab-project/benchmarks/_profile_runner.py \
+python -m benchmarks.project.profile_scenario \
     pip:cburroughs-v3 --resolution lowest
 ```
 
-`strategy_sweep.py` is a compatibility alias for `scenarios.py --strategy-matrix`; it does not
-implement another resolver or result format. Retired selections such as `--toml pip-lowest` fail
-with the canonical replacement command.
+Retired selections such as `--toml pip-lowest` report the replacement command.
 
 Each run initializes `_standard_manifest.json` as incomplete before resolving anything. It becomes
 complete only when every applicable execution has an exact, valid result, every unsupported or
@@ -101,14 +97,14 @@ hashes match and both source trees are clean.
 
 ## Universal-resolution scenarios
 
-`nab-project/benchmarks/universal_scenarios.py` runs universal-resolution scenarios sourced from
-public uv/poetry/pex slowness reports. The cases stress cross-tuple alignment, marker divergence,
-and broad target matrices.
+`benchmarks/project/universal_scenarios.py` runs universal-resolution scenarios sourced from public
+uv/poetry/pex slowness reports. The cases stress cross-tuple alignment, marker divergence, and broad
+target matrices.
 
 ```bash
-python nab-project/benchmarks/universal_scenarios.py
-python nab-project/benchmarks/universal_scenarios.py --scenario marker-heavy
-python nab-project/benchmarks/universal_summary.py
+python -m benchmarks.project.universal_scenarios
+python -m benchmarks.project.universal_scenarios --scenario marker-heavy
+python -m benchmarks.project.universal_summary
 ```
 
 `universal_summary.py` walks the latest results directory and prints a markdown table. To name a

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import TypeGuard
 
-from benchmark_datetime import is_valid_datetime
-from benchmark_json import valid_wall_time
-from benchmark_paths import is_portable_path_component
+from .datetime import is_valid_datetime
+from .json import valid_wall_time
+from .paths import is_portable_path_component
 
 RESULT_SCHEMA_VERSION = 6
 MANIFEST_FILENAME = "_manifest.json"

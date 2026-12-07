@@ -89,10 +89,19 @@ def test_code_changes_run_one_python_per_job_on_all_platforms() -> None:
 
 
 @pytest.mark.parametrize(
-    "path", ["docs/index.md", "nab-project/benchmarks/scenarios/universal.toml"]
+    ("path", "workspaces"),
+    [
+        ("docs/index.md", ["project", "umbrella"]),
+        ("benchmarks/project/scenarios/universal.toml", ["project", "umbrella"]),
+        ("benchmarks/resolver/range_scenarios.py", list(WORKSPACES)),
+    ],
 )
-def test_docs_and_benchmark_inputs_use_one_ordinary_linux_job(path: str) -> None:
-    outputs = select_tests.job_outputs(list(WORKSPACES), WORKSPACES, [path])
+def test_docs_and_benchmark_inputs_use_one_ordinary_linux_job(
+    path: str, workspaces: list[str]
+) -> None:
+    selected = select_tests.select_workspaces([path], WORKSPACES)
+    assert selected == workspaces
+    outputs = select_tests.job_outputs(selected, WORKSPACES, [path])
     assert json.loads(outputs["test-matrix"])["include"] == [
         {"os": "ubuntu", "python": "3.15"}
     ]
@@ -300,7 +309,7 @@ def test_pr_comparison_writes_selected_arguments(
         (["nab-provider/tests/test_provider_imports.py"], {"dists"}),
         (["nab-resolver/tests/test_import_footprint.py"], {"dists"}),
         (["nab-markersets/tests/test_sets.py"], {"standalone"}),
-        (["nab-project/benchmarks/scenarios.py"], {"benchmarks"}),
+        (["benchmarks/project/scenarios.py"], {"benchmarks"}),
         (
             ["nab-project/test-support/nab_test_support/tests/conftest.py"],
             {"benchmarks", "dists", "standalone"},

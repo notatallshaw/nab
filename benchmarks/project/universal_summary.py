@@ -7,9 +7,9 @@ import sys
 from pathlib import Path
 from typing import cast
 
-from benchmark_json import read_benchmark_json
-from benchmark_paths import result_directory_label
-from universal_result import (
+from ._shared.json import read_benchmark_json
+from ._shared.paths import result_directory_label
+from ._shared.universal_result import (
     MANIFEST_FILENAME,
     RESULT_SCHEMA_VERSION,
     is_portable_scenario_name,
@@ -89,11 +89,11 @@ def authoritative_result_paths(
     )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     """Print a markdown table with one row per scenario."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("label", nargs="?", type=result_directory_label)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.label is not None:
         target_dir = RESULTS_DIR / args.label / "universal"
     else:

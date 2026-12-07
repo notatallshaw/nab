@@ -135,8 +135,8 @@ jobs:
         env:
           PYTHONHASHSEED: "0"
         run: |
-          .nox/benchmarks/bin/python nab-project/benchmarks/deterministic_smoke.py --json "$RUNNER_TEMP/deterministic-smoke.json"
-          .nox/benchmarks/bin/python nab-resolver/benchmarks/range_scenarios.py --json "$RUNNER_TEMP/range-scenarios.json"
+          .nox/benchmarks/bin/python -m benchmarks.project.deterministic_smoke --json "$RUNNER_TEMP/deterministic-smoke.json"
+          .nox/benchmarks/bin/python -m benchmarks.resolver.range_scenarios --json "$RUNNER_TEMP/range-scenarios.json"
 
       - name: Upload benchmark reports
         if: matrix.reports

@@ -37,7 +37,7 @@ build-backend = "hatchling.build"
 
 # Run the range benchmark and its harness tests from the checkout.
 [tool.hatch.build.targets.sdist]
-exclude = ["/benchmarks", "/tests/test_range_benchmark.py"]
+exclude = ["/tests/test_range_benchmark.py"]
 
 [tool.hatch.build.targets.sdist.sources]
 "test-support" = ""

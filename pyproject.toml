@@ -293,7 +293,7 @@ requires-python = ">=3.8"
 minversion = "9.0"
 # Keep each distribution's tests package distinct during workspace collection.
 consider_namespace_packages = true
-pythonpath = ["nab-project/test-support"]
+pythonpath = [".", "nab-project/test-support"]
 addopts = [
     "-ra",
     "--import-mode=importlib",
@@ -434,7 +434,6 @@ exclude = [
     "S101",     # Benchmark harness checks
     "T201",     # Print statements (benchmark output)
     "D103",     # Missing docstring in public function
-    "INP001",   # Implicit namespace package (scripts live outside packages)
     "S607",     # subprocess with partial executable path
     "BLE001",   # Blind exception catch (surface every failure mode)
     "C901",     # mccabe complexity (scenario knobs add branches)
@@ -541,6 +540,7 @@ convention = "pep257"
 # https://docs.astral.sh/ruff/settings/#lintisort
 [tool.ruff.lint.isort]
 known-first-party = [
+    "benchmarks",
     "nab",
     "nab_index",
     "nab_markersets",
@@ -630,7 +630,9 @@ include = [
 ]
 # Editable installs hide the workspace packages from pyright's auto-detection;
 # point it at the source trees directly so cross-package imports resolve.
+# Include the checkout root for benchmark imports from the resolver test tree.
 extraPaths = [
+    ".",
     "nab-resolver/src",
     "nab-markersets/src",
     "nab-candidates/src",

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib
 import os
 import shutil
 import subprocess
@@ -11,15 +10,16 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = [pytest.mark.benchmark, pytest.mark.usefixtures("benchmark_import_path")]
+from benchmarks.project._shared import source
+
+pytestmark = pytest.mark.benchmark
 
 
 def test_source_state_tracks_the_script_checkout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    source = importlib.import_module("benchmark_source")
     checkout = tmp_path / "nab"
-    scripts = checkout / "nab-project" / "benchmarks"
+    scripts = checkout / "benchmarks" / "project"
     scripts.mkdir(parents=True)
     monkeypatch.setattr(source, "BENCHMARKS_DIR", scripts)
     monkeypatch.chdir(tmp_path)
@@ -82,7 +82,6 @@ def test_source_state_tracks_the_script_checkout(
 def test_source_export_has_no_clean_revision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    source = importlib.import_module("benchmark_source")
     monkeypatch.setattr(source, "BENCHMARKS_DIR", tmp_path)
     # Stop Git finding a real checkout if the test's temporary directory is inside one.
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
@@ -94,7 +93,6 @@ def test_source_export_has_no_clean_revision(
 
 
 def test_failed_status_preserves_known_commit(monkeypatch: pytest.MonkeyPatch) -> None:
-    source = importlib.import_module("benchmark_source")
     commit = "a" * 40
 
     def git(_directory: Path, *args: str) -> bytes:

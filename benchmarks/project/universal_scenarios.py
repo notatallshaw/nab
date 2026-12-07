@@ -8,7 +8,7 @@ Output mirrors ``scenarios.py`` but with a ``per_tuple`` array so the
 divergence between tuples is visible.
 
 Usage:
-    python nab-project/benchmarks/universal_scenarios.py [--commit LABEL] [--force]
+    python -m benchmarks.project.universal_scenarios [--commit LABEL] [--force]
         [--scenario NAME]
 
 The runner is opt-in: it lives outside the standard scenario flow so
@@ -33,25 +33,11 @@ else:
     import tomli as tomllib  # type: ignore[no-redef] # pragma: no cover
 
 
-from benchmark_datetime import parse_datetime
-from benchmark_json import read_benchmark_json
-from benchmark_paths import result_directory_label
-from benchmark_source import get_git_source_state
 from packaging.pylock import Pylock, PylockSelectError
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
-from universal_result import (
-    MANIFEST_FILENAME,
-    RESULT_SCHEMA_VERSION,
-    expected_conflict,
-    is_dependency_table,
-    is_package_specifier_table,
-    is_portable_scenario_name,
-    result_is_accepted,
-    result_is_well_formed,
-)
 
 from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_project.build_policy import enforce_build_policy_for_targets
@@ -70,6 +56,21 @@ from nab_provider.tags import PlatformSpec
 from nab_provider.target import Matrix
 from nab_provider.value import replace
 from nab_resolver.errors import ResolutionTerminatedError
+
+from ._shared.datetime import parse_datetime
+from ._shared.json import read_benchmark_json
+from ._shared.paths import result_directory_label
+from ._shared.source import get_git_source_state
+from ._shared.universal_result import (
+    MANIFEST_FILENAME,
+    RESULT_SCHEMA_VERSION,
+    expected_conflict,
+    is_dependency_table,
+    is_package_specifier_table,
+    is_portable_scenario_name,
+    result_is_accepted,
+    result_is_well_formed,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -638,7 +639,7 @@ def process_scenario(
     return accepted
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     """Run the selected universal scenarios."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -657,7 +658,7 @@ def main() -> None:
         action="store_true",
         help="Re-run scenarios even when cached results match",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     source = get_git_source_state()
     commit = args.commit or str(source["commit"] or "no-git")

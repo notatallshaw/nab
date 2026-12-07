@@ -25,8 +25,7 @@ def _documentation(path: str) -> bool:
 def _benchmark(path: str) -> bool:
     return path.startswith(
         (
-            "nab-resolver/benchmarks/",
-            "nab-project/benchmarks/",
+            "benchmarks/",
             "nab-project/tests/benchmark/",
         )
     ) or path in {
@@ -134,6 +133,10 @@ def _selection_root(path: str) -> str | None:
     """Shared pytest fixtures can affect a run for any package."""
     if path.startswith("nab-project/test-support/") and path.endswith(".py"):
         return None
+    if path.startswith("benchmarks/"):
+        _, owner, *_ = path.split("/", 2)
+        return {"project": "nab-project", "resolver": "nab-resolver"}.get(owner)
+
     return path.split("/", 1)[0]
 
 

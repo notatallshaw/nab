@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -10,26 +9,16 @@ from types import ModuleType
 
 import pytest
 
-pytestmark = [pytest.mark.benchmark, pytest.mark.usefixtures("benchmark_import_path")]
+from benchmarks.project import compare
 
-_BENCHMARKS = Path(__file__).resolve().parents[2] / "benchmarks"
+pytestmark = pytest.mark.benchmark
+
 _STRATEGIES = ("highest", "lowest", "lowest-direct")
 _COMPLETED_LOGICAL = ("cases:done",)
 _UNSUPPORTED_LOGICAL = ("cases:nope",)
 _INAPPLICABLE_LOGICAL = ("cases:host",)
 _DIGIT_LIMIT_VERSION = "1." + "0" * 5_000
 _REQUIRES_MATCHING_HOST_LOGICAL = ("cases:host",)
-
-
-def _harness() -> ModuleType:
-    spec = importlib.util.spec_from_file_location(
-        "_benchmark_compare", _BENCHMARKS / "compare.py"
-    )
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def _execution_keys(logical_keys: tuple[str, ...]) -> list[str]:
@@ -192,19 +181,18 @@ def test_comparison_uses_the_manifest_and_keeps_scenario_inputs(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    module = _harness()
-    first_dir = _write_run(module, tmp_path, "first", source_commit="a" * 40)
+    first_dir = _write_run(compare, tmp_path, "first", source_commit="a" * 40)
     second_dir = _write_run(
-        module, tmp_path, "second", source_commit="b" * 40, rounds=2
+        compare, tmp_path, "second", source_commit="b" * 40, rounds=2
     )
     (first_dir / "_provenance.json").write_text("{}")
     (first_dir / "universal").mkdir()
     (first_dir / "universal" / "result.json").write_text("{}")
 
-    first = module.load_run(first_dir)
-    second = module.load_run(second_dir)
-    module.require_comparable(first, second)
-    module.compare_scenario(
+    first = compare.load_run(first_dir)
+    second = compare.load_run(second_dir)
+    compare.require_comparable(first, second)
+    compare.compare_scenario(
         first.results["cases/done.json"],
         second.results["cases/done.json"],
         "cases/done.json",
@@ -217,23 +205,22 @@ def test_comparison_uses_the_manifest_and_keeps_scenario_inputs(
 def test_proxy_rounds_are_compared_only_when_recorded_in_both_runs(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    module = _harness()
-    first_dir = _write_run(module, tmp_path, "first", source_commit="a" * 40)
-    second_dir = _write_run(module, tmp_path, "second", source_commit="b" * 40)
+    first_dir = _write_run(compare, tmp_path, "first", source_commit="a" * 40)
+    second_dir = _write_run(compare, tmp_path, "second", source_commit="b" * 40)
     key = "cases/done.json"
     _rewrite_json(
         second_dir / key, lambda data: data["stats"].update(yanked_proxy_rounds=1)
     )
-    second = module.load_run(second_dir)
-    first = module.load_run(first_dir)
-    module.compare_scenario(first.results[key], second.results[key], key)
+    second = compare.load_run(second_dir)
+    first = compare.load_run(first_dir)
+    compare.compare_scenario(first.results[key], second.results[key], key)
     assert "Yanked proxy rounds: 0 -> 1" in capsys.readouterr().out
 
     _rewrite_json(
         first_dir / key, lambda data: data["stats"].pop("yanked_proxy_rounds")
     )
-    legacy = module.load_run(first_dir)
-    module.compare_scenario(legacy.results[key], second.results[key], key)
+    legacy = compare.load_run(first_dir)
+    compare.compare_scenario(legacy.results[key], second.results[key], key)
     assert capsys.readouterr().out == ""
 
 
@@ -241,19 +228,18 @@ def test_comparison_reports_changed_pins(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    module = _harness()
-    first = module.load_run(
-        _write_run(module, tmp_path, "first", source_commit="a" * 40)
+    first = compare.load_run(
+        _write_run(compare, tmp_path, "first", source_commit="a" * 40)
     )
-    second_dir = _write_run(module, tmp_path, "second", source_commit="b" * 40)
+    second_dir = _write_run(compare, tmp_path, "second", source_commit="b" * 40)
     _rewrite_json(
         second_dir / "cases" / "done.json",
         lambda data: data["result"].update(pins={"demo": "2.0"}),
     )
-    second = module.load_run(second_dir)
+    second = compare.load_run(second_dir)
 
-    module.require_comparable(first, second)
-    module.compare_scenario(
+    compare.require_comparable(first, second)
+    compare.compare_scenario(
         first.results["cases/done.json"],
         second.results["cases/done.json"],
         "cases/done.json",
@@ -263,9 +249,8 @@ def test_comparison_reports_changed_pins(
 
 
 def test_pin_changes_reports_each_changed_package() -> None:
-    module = _harness()
 
-    assert module._pin_changes(
+    assert compare._pin_changes(
         {"changed": "1.0", "removed": "2.0", "same": "3.0"},
         {"added": "4.0", "changed": "1.1", "same": "3.0"},
     ) == [
@@ -305,25 +290,23 @@ def test_load_run_rejects_an_invalid_manifest(
     tmp_path: Path,
     mutate: Callable[[dict], None],
 ) -> None:
-    module = _harness()
-    run_dir = _write_run(module, tmp_path, "run", source_commit="a" * 40)
-    manifest_path = run_dir / module.MANIFEST_FILENAME
+    run_dir = _write_run(compare, tmp_path, "run", source_commit="a" * 40)
+    manifest_path = run_dir / compare.MANIFEST_FILENAME
     _rewrite_json(manifest_path, mutate)
 
-    with pytest.raises(module.ComparisonError):
-        module.load_run(run_dir)
+    with pytest.raises(compare.ComparisonError):
+        compare.load_run(run_dir)
 
 
 def test_load_run_rejects_a_schema_three_manifest(tmp_path: Path) -> None:
-    module = _harness()
-    run_dir = _write_run(module, tmp_path, "run", source_commit="a" * 40)
+    run_dir = _write_run(compare, tmp_path, "run", source_commit="a" * 40)
     _rewrite_json(
-        run_dir / module.MANIFEST_FILENAME,
+        run_dir / compare.MANIFEST_FILENAME,
         lambda data: data.update(benchmark_schema=3),
     )
 
-    with pytest.raises(module.ComparisonError, match="run is not complete"):
-        module.load_run(run_dir)
+    with pytest.raises(compare.ComparisonError, match="run is not complete"):
+        compare.load_run(run_dir)
 
 
 @pytest.mark.parametrize(
@@ -359,17 +342,16 @@ def test_load_run_rejects_invalid_settings(
     mutate: Callable[[dict], None],
     reason: str,
 ) -> None:
-    module = _harness()
     settings = _settings()
     mutate(settings)
     run_dir = _write_run(
-        module, tmp_path, "run", source_commit="a" * 40, settings=settings
+        compare, tmp_path, "run", source_commit="a" * 40, settings=settings
     )
 
     with pytest.raises(
-        module.ComparisonError, match=f"invalid standard benchmark {reason}"
+        compare.ComparisonError, match=f"invalid standard benchmark {reason}"
     ):
-        module.load_run(run_dir)
+        compare.load_run(run_dir)
 
 
 @pytest.mark.parametrize(
@@ -383,12 +365,11 @@ def test_load_run_rejects_result_file_set_changes(
     tmp_path: Path,
     mutate: Callable[[Path], None],
 ) -> None:
-    module = _harness()
-    run_dir = _write_run(module, tmp_path, "run", source_commit="a" * 40)
+    run_dir = _write_run(compare, tmp_path, "run", source_commit="a" * 40)
     mutate(run_dir)
 
-    with pytest.raises(module.ComparisonError):
-        module.load_run(run_dir)
+    with pytest.raises(compare.ComparisonError):
+        compare.load_run(run_dir)
 
 
 @pytest.mark.parametrize(
@@ -406,9 +387,8 @@ def test_percent_change_is_relative_to_the_baseline(
     new: float,
     expected: str,
 ) -> None:
-    module = _harness()
 
-    assert module.percent_change(old, new) == expected
+    assert compare.percent_change(old, new) == expected
 
 
 @pytest.mark.parametrize(
@@ -481,24 +461,22 @@ def test_load_run_rejects_an_invalid_result_payload(
     tmp_path: Path,
     mutate: Callable[[dict], None],
 ) -> None:
-    module = _harness()
-    run_dir = _write_run(module, tmp_path, "run", source_commit="a" * 40)
+    run_dir = _write_run(compare, tmp_path, "run", source_commit="a" * 40)
     _rewrite_json(run_dir / "cases" / "done.json", mutate)
 
-    with pytest.raises(module.ComparisonError):
-        module.load_run(run_dir)
+    with pytest.raises(compare.ComparisonError):
+        compare.load_run(run_dir)
 
 
 def test_load_run_rejects_an_overflowing_json_exponent(tmp_path: Path) -> None:
-    module = _harness()
-    run_dir = _write_run(module, tmp_path, "run", source_commit="a" * 40)
+    run_dir = _write_run(compare, tmp_path, "run", source_commit="a" * 40)
     result = run_dir / "cases" / "done.json"
     payload = json.loads(result.read_text())
     payload["input"]["example"] = "replace_with_exponent"
     result.write_text(json.dumps(payload).replace('"replace_with_exponent"', "1e999"))
 
-    with pytest.raises(module.ComparisonError, match="non-finite number"):
-        module.load_run(run_dir)
+    with pytest.raises(compare.ComparisonError, match="non-finite number"):
+        compare.load_run(run_dir)
 
 
 @pytest.mark.parametrize("field", ["source", "settings_hash", "execution_key"])
@@ -506,70 +484,65 @@ def test_load_run_rejects_result_provenance(
     tmp_path: Path,
     field: str,
 ) -> None:
-    module = _harness()
-    run_dir = _write_run(module, tmp_path, "run", source_commit="a" * 40)
+    run_dir = _write_run(compare, tmp_path, "run", source_commit="a" * 40)
     result_path = run_dir / "cases" / "done.json"
     _rewrite_json(result_path, lambda data: data["input"].update({field: "wrong"}))
 
-    with pytest.raises(module.ComparisonError, match="does not match its manifest"):
-        module.load_run(run_dir)
+    with pytest.raises(compare.ComparisonError, match="does not match its manifest"):
+        compare.load_run(run_dir)
 
 
 def test_comparison_rejects_scenario_input_differences(
     tmp_path: Path,
 ) -> None:
-    module = _harness()
-    first = module.load_run(
-        _write_run(module, tmp_path, "first", source_commit="a" * 40)
+    first = compare.load_run(
+        _write_run(compare, tmp_path, "first", source_commit="a" * 40)
     )
-    second_dir = _write_run(module, tmp_path, "second", source_commit="b" * 40)
+    second_dir = _write_run(compare, tmp_path, "second", source_commit="b" * 40)
     result_path = second_dir / "cases" / "done.json"
     _rewrite_json(
         result_path,
         lambda data: data["input"].update(requirements=["other"]),
     )
-    second = module.load_run(second_dir)
+    second = compare.load_run(second_dir)
 
-    with pytest.raises(module.ComparisonError, match="inputs differ"):
-        module.require_comparable(first, second)
+    with pytest.raises(compare.ComparisonError, match="inputs differ"):
+        compare.require_comparable(first, second)
 
 
 def test_comparison_rejects_manifest_identity_differences(tmp_path: Path) -> None:
-    module = _harness()
-    first = module.load_run(
-        _write_run(module, tmp_path, "first", source_commit="a" * 40)
+    first = compare.load_run(
+        _write_run(compare, tmp_path, "first", source_commit="a" * 40)
     )
     settings = _settings()
     settings["max_iterations"] = 100_000
     second_dir = _write_run(
-        module, tmp_path, "second", source_commit="b" * 40, settings=settings
+        compare, tmp_path, "second", source_commit="b" * 40, settings=settings
     )
-    changed_identity = module.load_run(second_dir)
+    changed_identity = compare.load_run(second_dir)
 
-    with pytest.raises(module.ComparisonError, match="different identities"):
-        module.require_comparable(first, changed_identity)
+    with pytest.raises(compare.ComparisonError, match="different identities"):
+        compare.require_comparable(first, changed_identity)
 
 
 def test_comparison_rejects_different_host_requirements(tmp_path: Path) -> None:
-    module = _harness()
-    first = module.load_run(
-        _write_run(module, tmp_path, "first", source_commit="a" * 40)
+    first = compare.load_run(
+        _write_run(compare, tmp_path, "first", source_commit="a" * 40)
     )
-    second_dir = _write_run(module, tmp_path, "second", source_commit="b" * 40)
+    second_dir = _write_run(compare, tmp_path, "second", source_commit="b" * 40)
     _rewrite_json(
-        second_dir / module.MANIFEST_FILENAME,
+        second_dir / compare.MANIFEST_FILENAME,
         lambda data: data.update(
             requires_matching_host_logical_keys=["cases:done", "cases:host"]
         ),
     )
-    second = module.load_run(second_dir)
+    second = compare.load_run(second_dir)
 
-    with pytest.raises(module.ComparisonError, match="different identities"):
-        module.require_comparable(first, second)
+    with pytest.raises(compare.ComparisonError, match="different identities"):
+        compare.require_comparable(first, second)
 
 
 def test_comparison_rejects_runs_without_completed_executions(tmp_path: Path) -> None:
-    module = _harness()
 
     def make_all_inapplicable(run_dir: Path) -> None:
         def rewrite_manifest(data: dict) -> None:
@@ -582,16 +555,16 @@ def test_comparison_rejects_runs_without_completed_executions(tmp_path: Path) ->
             data["completed_execution_keys"] = []
             data["file_execution_keys"] = []
 
-        _rewrite_json(run_dir / module.MANIFEST_FILENAME, rewrite_manifest)
+        _rewrite_json(run_dir / compare.MANIFEST_FILENAME, rewrite_manifest)
         for result_path in run_dir.glob("cases*/done.json"):
             result_path.unlink()
 
-    first_dir = _write_run(module, tmp_path, "first", source_commit="a" * 40)
-    second_dir = _write_run(module, tmp_path, "second", source_commit="b" * 40)
+    first_dir = _write_run(compare, tmp_path, "first", source_commit="a" * 40)
+    second_dir = _write_run(compare, tmp_path, "second", source_commit="b" * 40)
     make_all_inapplicable(first_dir)
     make_all_inapplicable(second_dir)
 
-    first = module.load_run(first_dir)
-    second = module.load_run(second_dir)
-    with pytest.raises(module.ComparisonError, match="no completed executions"):
-        module.require_comparable(first, second)
+    first = compare.load_run(first_dir)
+    second = compare.load_run(second_dir)
+    with pytest.raises(compare.ComparisonError, match="no completed executions"):
+        compare.require_comparable(first, second)

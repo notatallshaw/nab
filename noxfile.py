@@ -292,8 +292,7 @@ def standalone(session: nox.Session) -> None:
 @nox.session
 def benchmarks(session: nox.Session) -> None:
     """Run the benchmark-harness tests the workspace sessions deselect."""
-    # These cover the scripts under nab-resolver/benchmarks and
-    # nab-project/benchmarks, which no coverage check owns.
+    # These exercise the checkout-only benchmark commands.
     _install(
         session,
         "tests",

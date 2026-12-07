@@ -1,23 +1,18 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import re
-import sys
 from collections import Counter
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 
-# canary.py imports its siblings by bare name.
-pytestmark = [
-    pytest.mark.benchmark,
-    pytest.mark.usefixtures("benchmark_import_path"),
-]
+from benchmarks.project import canary
 
-_CANARY = Path(__file__).resolve().parents[2] / "benchmarks" / "canary.py"
+pytestmark = pytest.mark.benchmark
+
 _EXPECTED_CANARY_CASES = 19
 _EXPECTED_V2_INPUT_HASHES = {
     "uv-lowest:boto3-urllib3-transient": "ad435caf32fab80e8454ccdd649197d94c39cf034c9d28d3bc2c36bac0005275",
@@ -40,22 +35,6 @@ _EXPECTED_V2_INPUT_HASHES = {
     "ai-stack:rag-chroma-langchain": "0aeb86e88d6f7410ef858b51c4104d1f5c79349b9c25a1b71e7b59e053b642fe",
     "ai-stack:streamlit-langchain": "145f34978276b96146e589c080ece06229d3b4817e619f2dfbf7ae95b247f784",
 }
-
-
-def _harness() -> ModuleType:
-    spec = importlib.util.spec_from_file_location(
-        "_benchmark_canary_selection", _CANARY
-    )
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    benchmark_dir = str(_CANARY.parent)
-    sys.path.insert(0, benchmark_dir)
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.path.remove(benchmark_dir)
-    return module
 
 
 def _write_scenario(path: Path, name: str = "example") -> dict[str, object]:
@@ -100,11 +79,6 @@ def _assert_main_preflight_error(
         "get_git_source_state",
         lambda: {"commit": "a" * 40, "dirty": False, "diff_hash": None},
     )
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["canary.py", "--commit", "safe", "--scenario", "quick:example"],
-    )
 
     def fail_host(*_args: object, **_kwargs: object) -> object:
         pytest.fail("scenario preflight reached host capture")
@@ -112,7 +86,7 @@ def _assert_main_preflight_error(
     monkeypatch.setattr(module.BenchmarkHost, "current", classmethod(fail_host))
 
     with pytest.raises(SystemExit) as exc_info:
-        module.main()
+        module.main(["--commit", "safe", "--scenario", "quick:example"])
 
     assert exc_info.value.code == 2
     assert message in capsys.readouterr().err
@@ -120,10 +94,9 @@ def _assert_main_preflight_error(
 
 
 def test_default_canary_manifest_preserves_19_strategies() -> None:
-    module = _harness()
 
-    cases = module.load_canary_manifest()
-    selected = module.select_scenarios(cases)
+    cases = canary.load_canary_manifest()
+    selected = canary.select_scenarios(cases)
 
     assert len(selected) == _EXPECTED_CANARY_CASES
     assert selected == cases
@@ -139,27 +112,21 @@ def test_default_canary_manifest_preserves_19_strategies() -> None:
 def test_canary_runs_the_definition_read_during_selection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    module = _harness()
     scenario = tmp_path / "quick.toml"
     scenario.write_text('[empty]\nrequirements = []\npython_version = "3.12"\n')
     results = tmp_path / "results"
-    monkeypatch.setattr(module, "SCENARIOS_DIR", tmp_path)
-    monkeypatch.setattr(module, "RESULTS_DIR", results)
-    monkeypatch.setattr(module, "CACHE_DIR", tmp_path / "cache")
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["canary", "--scenario", "quick:empty", "--commit", "snapshot", "--runs", "1"],
-    )
-    find = module.find_scenario
+    monkeypatch.setattr(canary, "SCENARIOS_DIR", tmp_path)
+    monkeypatch.setattr(canary, "RESULTS_DIR", results)
+    monkeypatch.setattr(canary, "CACHE_DIR", tmp_path / "cache")
+    find = canary.find_scenario
 
     def read_then_remove(spec: str) -> dict | None:
         definition = find(spec)
         scenario.unlink(missing_ok=True)
         return definition
 
-    monkeypatch.setattr(module, "find_scenario", read_then_remove)
-    module.main()
+    monkeypatch.setattr(canary, "find_scenario", read_then_remove)
+    canary.main(["--scenario", "quick:empty", "--commit", "snapshot", "--runs", "1"])
 
     (report,) = (results / "snapshot").glob("canary_*.json")
     stored = json.loads(report.read_text())["empty"]
@@ -168,29 +135,27 @@ def test_canary_runs_the_definition_read_during_selection(
 
 
 def test_default_canaries_do_not_build_packages() -> None:
-    module = _harness()
-    cases = module.load_canary_manifest()
+    cases = canary.load_canary_manifest()
 
     assert all(
-        "build_packages" not in module.find_scenario(case.scenario) for case in cases
+        "build_packages" not in canary.find_scenario(case.scenario) for case in cases
     )
 
 
 def test_default_canary_manifest_preserves_v2_input_identities() -> None:
-    module = _harness()
     actual: dict[str, str] = {}
     labels: list[str] = []
 
-    for case in module.load_canary_manifest():
-        scenario = module.find_scenario(case.scenario)
+    for case in canary.load_canary_manifest():
+        scenario = canary.find_scenario(case.scenario)
         assert scenario is not None
-        resolution = module.scenario_resolution(
+        resolution = canary.scenario_resolution(
             scenario,
             scenario_name=case.scenario,
             override=case.resolution,
         )
-        identity = module.canary_v2_identity(case, scenario, resolution)
-        actual[identity.scenario] = module.scenario_input_hash(
+        identity = canary.canary_v2_identity(case, scenario, resolution)
+        actual[identity.scenario] = canary.scenario_input_hash(
             identity.scenario,
             identity.definition,
         )
@@ -198,12 +163,11 @@ def test_default_canary_manifest_preserves_v2_input_identities() -> None:
 
     assert actual == _EXPECTED_V2_INPUT_HASHES
     assert labels == [
-        case.scenario.split(":", 1)[-1] for case in module.load_canary_manifest()
+        case.scenario.split(":", 1)[-1] for case in canary.load_canary_manifest()
     ]
 
 
 def test_canary_manifest_rejects_unknown_fields(tmp_path: Path) -> None:
-    module = _harness()
     manifest = tmp_path / "canary.toml"
     manifest.write_text(
         "schema = 1\n"
@@ -215,11 +179,10 @@ def test_canary_manifest_rejects_unknown_fields(tmp_path: Path) -> None:
     )
 
     with pytest.raises(ValueError, match="exactly 'schema' and 'case'"):
-        module.load_canary_manifest(manifest)
+        canary.load_canary_manifest(manifest)
 
 
 def test_canary_manifest_rejects_unknown_resolution(tmp_path: Path) -> None:
-    module = _harness()
     manifest = tmp_path / "canary.toml"
     manifest.write_text(
         'schema = 1\n[[case]]\nscenario = "quick:requests"\nresolution = "middle"\n',
@@ -227,11 +190,10 @@ def test_canary_manifest_rejects_unknown_resolution(tmp_path: Path) -> None:
     )
 
     with pytest.raises(ValueError, match="resolution must be one of"):
-        module.load_canary_manifest(manifest)
+        canary.load_canary_manifest(manifest)
 
 
 def test_canary_manifest_rejects_duplicate_scenarios(tmp_path: Path) -> None:
-    module = _harness()
     manifest = tmp_path / "canary.toml"
     manifest.write_text(
         "schema = 1\n"
@@ -245,43 +207,40 @@ def test_canary_manifest_rejects_duplicate_scenarios(tmp_path: Path) -> None:
     )
 
     with pytest.raises(ValueError, match="duplicate scenarios: quick:requests"):
-        module.load_canary_manifest(manifest)
+        canary.load_canary_manifest(manifest)
 
 
 def test_manual_canary_strategy_is_explicit() -> None:
-    module = _harness()
 
-    explicit = module.parse_canary_case("quick:requests@lowest-direct")
-    default = module.parse_canary_case("quick:requests")
+    explicit = canary.parse_canary_case("quick:requests@lowest-direct")
+    default = canary.parse_canary_case("quick:requests")
 
-    assert explicit == module.CanaryCase(
-        "quick:requests", module.ResolutionStrategy.LOWEST_DIRECT
+    assert explicit == canary.CanaryCase(
+        "quick:requests", canary.ResolutionStrategy.LOWEST_DIRECT
     )
-    assert default == module.CanaryCase("quick:requests", None)
+    assert default == canary.CanaryCase("quick:requests", None)
 
 
 def test_retired_clone_selector_has_actionable_replacement() -> None:
-    module = _harness()
 
     with pytest.raises(
         ValueError,
         match=r"use 'pip:trustllm@lowest'",
     ):
-        module.select_scenarios([module.CanaryCase("pip-lowest:trustllm", None)])
+        canary.select_scenarios([canary.CanaryCase("pip-lowest:trustllm", None)])
 
 
 def test_bare_canary_discovery_rejects_a_strategy_clone(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     scenarios_dir = tmp_path / "scenarios"
     _write_scenario(scenarios_dir / "quick.toml")
     _write_scenario(scenarios_dir / "quick-lowest.toml")
-    monkeypatch.setattr(module, "SCENARIOS_DIR", scenarios_dir)
+    monkeypatch.setattr(canary, "SCENARIOS_DIR", scenarios_dir)
 
     with pytest.raises(ValueError, match="legacy strategy-clone"):
-        module.find_scenario("example")
+        canary.find_scenario("example")
 
 
 @pytest.mark.parametrize(
@@ -295,9 +254,8 @@ def test_bare_canary_discovery_rejects_a_strategy_clone(
     ],
 )
 def test_result_directory_label_accepts_one_component(label: str) -> None:
-    module = _harness()
 
-    assert module._result_directory_label(label) == label
+    assert canary._result_directory_label(label) == label
 
 
 @pytest.mark.parametrize(
@@ -320,13 +278,12 @@ def test_result_directory_label_accepts_one_component(label: str) -> None:
     ],
 )
 def test_result_directory_label_rejects_escaping_or_nested_paths(label: str) -> None:
-    module = _harness()
 
     with pytest.raises(
         argparse.ArgumentTypeError,
         match="commit label must use a portable ASCII filename",
     ):
-        module._result_directory_label(label)
+        canary._result_directory_label(label)
 
 
 @pytest.mark.parametrize(
@@ -358,10 +315,9 @@ def test_result_directory_label_rejects_escaping_or_nested_paths(label: str) -> 
 def test_result_directory_label_rejects_nonportable_windows_names(
     label: str,
 ) -> None:
-    module = _harness()
 
     with pytest.raises(argparse.ArgumentTypeError):
-        module._result_directory_label(label)
+        canary._result_directory_label(label)
 
 
 def test_invalid_commit_label_exits_before_creating_results(
@@ -369,13 +325,11 @@ def test_invalid_commit_label_exits_before_creating_results(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    module = _harness()
     results_dir = tmp_path / "results"
-    monkeypatch.setattr(module, "RESULTS_DIR", results_dir)
-    monkeypatch.setattr(sys, "argv", ["canary.py", "--commit", "../escape"])
+    monkeypatch.setattr(canary, "RESULTS_DIR", results_dir)
 
     with pytest.raises(SystemExit) as exc_info:
-        module.main()
+        canary.main(["--commit", "../escape"])
 
     assert exc_info.value.code == 2
     assert "commit label must use a portable ASCII filename" in capsys.readouterr().err
@@ -386,7 +340,6 @@ def test_result_directory_rejects_symlinked_child(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     results_dir = tmp_path / "results"
     results_dir.mkdir()
     link = results_dir / "safe"
@@ -396,17 +349,16 @@ def test_result_directory_rejects_symlinked_child(
         return path == link or original_is_symlink(path)
 
     monkeypatch.setattr(Path, "is_symlink", is_symlink)
-    monkeypatch.setattr(module, "RESULTS_DIR", results_dir)
+    monkeypatch.setattr(canary, "RESULTS_DIR", results_dir)
 
     with pytest.raises(ValueError, match="must be a direct child of RESULTS_DIR"):
-        module._result_directory("safe")
+        canary._result_directory("safe")
 
 
 def test_existing_summary_is_not_overwritten(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     scenarios_dir = tmp_path / "scenarios"
     scenarios_dir.mkdir()
     (scenarios_dir / "inside.toml").write_text(
@@ -418,17 +370,12 @@ def test_existing_summary_is_not_overwritten(
     out_dir.mkdir(parents=True)
     existing = out_dir / "canary_123.json"
     existing.write_text("sentinel\n", encoding="utf-8")
-    monkeypatch.setattr(module, "SCENARIOS_DIR", scenarios_dir)
-    monkeypatch.setattr(module, "RESULTS_DIR", results_dir)
-    monkeypatch.setattr(module.time, "time", lambda: 123)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["canary.py", "--commit", "safe", "--scenario", "inside:skipped"],
-    )
+    monkeypatch.setattr(canary, "SCENARIOS_DIR", scenarios_dir)
+    monkeypatch.setattr(canary, "RESULTS_DIR", results_dir)
+    monkeypatch.setattr(canary.time, "time", lambda: 123)
 
     with pytest.raises(FileExistsError):
-        module.main()
+        canary.main(["--commit", "safe", "--scenario", "inside:skipped"])
 
     assert existing.read_text(encoding="utf-8") == "sentinel\n"
 
@@ -437,61 +384,56 @@ def test_find_scenario_reads_a_real_toml_inside_scenarios_dir(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     scenarios_dir = tmp_path / "scenarios"
     expected = _write_scenario(scenarios_dir / "inside.toml")
-    monkeypatch.setattr(module, "SCENARIOS_DIR", scenarios_dir)
+    monkeypatch.setattr(canary, "SCENARIOS_DIR", scenarios_dir)
 
-    assert module.find_scenario("inside:example") == expected
+    assert canary.find_scenario("inside:example") == expected
 
 
 def test_find_scenario_rejects_parent_traversal_to_a_real_toml(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     scenarios_dir = tmp_path / "scenarios"
     scenarios_dir.mkdir()
     _write_scenario(tmp_path / "outside.toml")
-    monkeypatch.setattr(module, "SCENARIOS_DIR", scenarios_dir)
+    monkeypatch.setattr(canary, "SCENARIOS_DIR", scenarios_dir)
 
     with pytest.raises(ValueError, match="scenario file stem must use a portable"):
-        module.find_scenario("../outside:example")
+        canary.find_scenario("../outside:example")
 
 
 def test_find_scenario_rejects_absolute_path_to_a_real_toml(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     scenarios_dir = tmp_path / "scenarios"
     scenarios_dir.mkdir()
     outside = tmp_path / "outside.toml"
     _write_scenario(outside)
-    monkeypatch.setattr(module, "SCENARIOS_DIR", scenarios_dir)
+    monkeypatch.setattr(canary, "SCENARIOS_DIR", scenarios_dir)
 
     with pytest.raises(ValueError, match="scenario file stem must use a portable"):
-        module.find_scenario(f"{outside.with_suffix('')}:example")
+        canary.find_scenario(f"{outside.with_suffix('')}:example")
 
 
 def test_find_scenario_rejects_windows_parent_traversal(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     scenarios_dir = tmp_path / "scenarios"
     scenarios_dir.mkdir()
-    monkeypatch.setattr(module, "SCENARIOS_DIR", scenarios_dir)
+    monkeypatch.setattr(canary, "SCENARIOS_DIR", scenarios_dir)
 
     with pytest.raises(ValueError, match="scenario file stem must use a portable"):
-        module.find_scenario("..\\outside:example")
+        canary.find_scenario("..\\outside:example")
 
 
 def test_find_scenario_rejects_symlink_outside_scenarios_dir(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     scenarios_dir = tmp_path / "scenarios"
     scenarios_dir.mkdir()
     outside = tmp_path / "outside.toml"
@@ -499,17 +441,16 @@ def test_find_scenario_rejects_symlink_outside_scenarios_dir(
     link = scenarios_dir / "linked.toml"
     _write_scenario(link)
     _resolve_path_as(monkeypatch, link, outside)
-    monkeypatch.setattr(module, "SCENARIOS_DIR", scenarios_dir)
+    monkeypatch.setattr(canary, "SCENARIOS_DIR", scenarios_dir)
 
     with pytest.raises(ValueError, match="resolves outside SCENARIOS_DIR"):
-        module.find_scenario("linked:example")
+        canary.find_scenario("linked:example")
 
 
 def test_bare_scenario_rejects_symlink_outside_scenarios_dir(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     scenarios_dir = tmp_path / "scenarios"
     scenarios_dir.mkdir()
     outside = tmp_path / "outside.toml"
@@ -517,10 +458,10 @@ def test_bare_scenario_rejects_symlink_outside_scenarios_dir(
     link = scenarios_dir / "linked.toml"
     _write_scenario(link)
     _resolve_path_as(monkeypatch, link, outside)
-    monkeypatch.setattr(module, "SCENARIOS_DIR", scenarios_dir)
+    monkeypatch.setattr(canary, "SCENARIOS_DIR", scenarios_dir)
 
     with pytest.raises(ValueError, match="resolves outside SCENARIOS_DIR"):
-        module.find_scenario("example")
+        canary.find_scenario("example")
 
 
 def test_missing_scenario_exits_before_creating_results(
@@ -528,7 +469,6 @@ def test_missing_scenario_exits_before_creating_results(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    module = _harness()
     scenarios_dir = tmp_path / "scenarios"
     scenarios_dir.mkdir()
     (scenarios_dir / "inside.toml").write_text(
@@ -536,24 +476,20 @@ def test_missing_scenario_exits_before_creating_results(
         encoding="utf-8",
     )
     results_dir = tmp_path / "results"
-    monkeypatch.setattr(module, "SCENARIOS_DIR", scenarios_dir)
-    monkeypatch.setattr(module, "RESULTS_DIR", results_dir)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "canary.py",
-            "--commit",
-            "safe",
-            "--scenario",
-            "inside:known",
-            "--scenario",
-            "missing:example",
-        ],
-    )
+    monkeypatch.setattr(canary, "SCENARIOS_DIR", scenarios_dir)
+    monkeypatch.setattr(canary, "RESULTS_DIR", results_dir)
 
     with pytest.raises(SystemExit) as exc_info:
-        module.main()
+        canary.main(
+            [
+                "--commit",
+                "safe",
+                "--scenario",
+                "inside:known",
+                "--scenario",
+                "missing:example",
+            ]
+        )
 
     assert exc_info.value.code == 2
     assert "scenario not found: 'missing:example'" in capsys.readouterr().err
@@ -563,7 +499,6 @@ def test_missing_scenario_exits_before_creating_results(
 def test_selection_validates_requirement_lists_before_vcs_pin_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     scenarios = {
         "quick:first": {
             "requirements": [],
@@ -574,16 +509,16 @@ def test_selection_validates_requirement_lists_before_vcs_pin_settings(
         },
         "quick:second": {"requirements": "demo"},
     }
-    monkeypatch.setattr(module, "find_scenario", scenarios.get)
+    monkeypatch.setattr(canary, "find_scenario", scenarios.get)
 
     with pytest.raises(
         TypeError,
         match="quick:second: requirements must be a list, got str",
     ):
-        module.select_scenarios(
+        canary.select_scenarios(
             [
-                module.CanaryCase("quick:first", None),
-                module.CanaryCase("quick:second", None),
+                canary.CanaryCase("quick:first", None),
+                canary.CanaryCase("quick:second", None),
             ]
         )
 
@@ -597,7 +532,6 @@ def test_selection_validates_unknown_settings_across_the_whole_selection(
     monkeypatch: pytest.MonkeyPatch,
     unsupported_reason: str | None,
 ) -> None:
-    module = _harness()
     second: dict[str, object] = {
         "requirements": [],
         "trust_unverified_sdist_dependencies": False,
@@ -611,7 +545,7 @@ def test_selection_validates_unknown_settings_across_the_whole_selection(
         },
         "quick:second": second,
     }
-    monkeypatch.setattr(module, "find_scenario", scenarios.get)
+    monkeypatch.setattr(canary, "find_scenario", scenarios.get)
 
     with pytest.raises(
         ValueError,
@@ -620,10 +554,10 @@ def test_selection_validates_unknown_settings_across_the_whole_selection(
             "['trust_unverified_sdist_dependencies']"
         ),
     ):
-        module.select_scenarios(
+        canary.select_scenarios(
             [
-                module.CanaryCase("quick:first", None),
-                module.CanaryCase("quick:second", None),
+                canary.CanaryCase("quick:first", None),
+                canary.CanaryCase("quick:second", None),
             ]
         )
 
@@ -658,7 +592,6 @@ def test_selection_validates_vcs_settings_before_project_metadata(
     vcs_settings: dict[str, object],
     message: str,
 ) -> None:
-    module = _harness()
     scenarios = {
         "quick:first": {
             "requirements": [],
@@ -671,16 +604,16 @@ def test_selection_validates_vcs_settings_before_project_metadata(
             "optional_dependencies": {"all": "demo"},
         },
     }
-    monkeypatch.setattr(module, "find_scenario", scenarios.get)
+    monkeypatch.setattr(canary, "find_scenario", scenarios.get)
 
     with pytest.raises(
         (TypeError, ValueError),
         match=re.escape(message),
     ):
-        module.select_scenarios(
+        canary.select_scenarios(
             [
-                module.CanaryCase("quick:first", None),
-                module.CanaryCase("quick:second", None),
+                canary.CanaryCase("quick:first", None),
+                canary.CanaryCase("quick:second", None),
             ]
         )
 
@@ -729,7 +662,6 @@ def test_selection_validates_fields_across_the_whole_selection(
     second_scenario: dict[str, object],
     message: str,
 ) -> None:
-    module = _harness()
     scenarios = {
         "quick:first": {
             "requirements": [],
@@ -740,13 +672,13 @@ def test_selection_validates_fields_across_the_whole_selection(
             **second_scenario,
         },
     }
-    monkeypatch.setattr(module, "find_scenario", scenarios.get)
+    monkeypatch.setattr(canary, "find_scenario", scenarios.get)
 
     with pytest.raises((TypeError, ValueError), match=re.escape(message)):
-        module.select_scenarios(
+        canary.select_scenarios(
             [
-                module.CanaryCase("quick:first", None),
-                module.CanaryCase("quick:second", None),
+                canary.CanaryCase("quick:first", None),
+                canary.CanaryCase("quick:second", None),
             ]
         )
 
@@ -754,26 +686,24 @@ def test_selection_validates_fields_across_the_whole_selection(
 def test_selection_validates_index_routes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     scenario = {
         "requirements": [],
         "indexes": [{"name": "private", "url": "https://example.test/simple"}],
         "index_routes": [{"name": "demo>=1", "index": "private"}],
     }
-    monkeypatch.setattr(module, "find_scenario", lambda _name: scenario)
+    monkeypatch.setattr(canary, "find_scenario", lambda _name: scenario)
     message = (
         "quick:example: index_routes[0].name must be a valid distribution name, "
         "got 'demo>=1'"
     )
 
     with pytest.raises(ValueError, match=re.escape(message)):
-        module.select_scenarios([module.CanaryCase("quick:example", None)])
+        canary.select_scenarios([canary.CanaryCase("quick:example", None)])
 
 
 def test_selection_validates_all_indexes_before_any_index_routes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     scenarios = {
         "quick:first": {
             "requirements": [],
@@ -784,16 +714,16 @@ def test_selection_validates_all_indexes_before_any_index_routes(
             "indexes": "private",
         },
     }
-    monkeypatch.setattr(module, "find_scenario", scenarios.get)
+    monkeypatch.setattr(canary, "find_scenario", scenarios.get)
 
     with pytest.raises(
         TypeError,
         match="quick:second: indexes must be an array of tables, got str",
     ):
-        module.select_scenarios(
+        canary.select_scenarios(
             [
-                module.CanaryCase("quick:first", None),
-                module.CanaryCase("quick:second", None),
+                canary.CanaryCase("quick:first", None),
+                canary.CanaryCase("quick:second", None),
             ]
         )
 
@@ -838,18 +768,17 @@ def test_selection_validates_field_phases_across_the_whole_selection(
     error: type[Exception],
     message: str,
 ) -> None:
-    module = _harness()
     scenarios = {
         "quick:first": {"requirements": [], **first},
         "quick:second": {"requirements": [], **second},
     }
-    monkeypatch.setattr(module, "find_scenario", scenarios.get)
+    monkeypatch.setattr(canary, "find_scenario", scenarios.get)
 
     with pytest.raises(error, match=re.escape(message)):
-        module.select_scenarios(
+        canary.select_scenarios(
             [
-                module.CanaryCase("quick:first", None),
-                module.CanaryCase("quick:second", None),
+                canary.CanaryCase("quick:first", None),
+                canary.CanaryCase("quick:second", None),
             ]
         )
 
@@ -857,7 +786,6 @@ def test_selection_validates_field_phases_across_the_whole_selection(
 def test_selection_validates_build_compatibility_before_resolution_and_host(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     scenario = {
         "requirements": [],
         "platform_system": "Linux",
@@ -865,20 +793,19 @@ def test_selection_validates_build_compatibility_before_resolution_and_host(
         "resolution": "middle",
         "requires_matching_host": "yes",
     }
-    monkeypatch.setattr(module, "find_scenario", lambda _name: scenario)
+    monkeypatch.setattr(canary, "find_scenario", lambda _name: scenario)
     message = (
         "quick:example: build_packages cannot be combined "
         "with a marker environment overlay"
     )
 
     with pytest.raises(ValueError, match=re.escape(message)):
-        module.select_scenarios([module.CanaryCase("quick:example", None)])
+        canary.select_scenarios([canary.CanaryCase("quick:example", None)])
 
 
 def test_selection_validates_unsupported_build_shape_but_not_compatibility(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     valid_quarantine = {
         "requirements": [],
         "unsupported_reason": "marker/build metadata is unsound",
@@ -889,30 +816,29 @@ def test_selection_validates_unsupported_build_shape_but_not_compatibility(
         **valid_quarantine,
         "build_packages": ["demo>=1"],
     }
-    selected = [module.CanaryCase("quick:example", None)]
+    selected = [canary.CanaryCase("quick:example", None)]
 
     monkeypatch.setattr(
-        module,
+        canary,
         "find_scenario",
         lambda _name: valid_quarantine,
     )
-    assert module.select_scenarios(selected) == selected
+    assert canary.select_scenarios(selected) == selected
 
-    monkeypatch.setattr(module, "find_scenario", lambda _name: invalid_quarantine)
+    monkeypatch.setattr(canary, "find_scenario", lambda _name: invalid_quarantine)
     with pytest.raises(ValueError, match="valid distribution name"):
-        module.select_scenarios(selected)
+        canary.select_scenarios(selected)
 
 
 def test_selection_rejects_unknown_marker_variables_on_unsupported_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     scenario = {
         "requirements": [],
         "unsupported_reason": "not runnable",
         "marker_environment": {"platform_codename": "Windows"},
     }
-    monkeypatch.setattr(module, "find_scenario", lambda _name: scenario)
+    monkeypatch.setattr(canary, "find_scenario", lambda _name: scenario)
 
     with pytest.raises(
         ValueError,
@@ -920,7 +846,7 @@ def test_selection_rejects_unknown_marker_variables_on_unsupported_rows(
             "quick:example: unknown marker_environment variables: ['platform_codename']"
         ),
     ):
-        module.select_scenarios([module.CanaryCase("quick:example", None)])
+        canary.select_scenarios([canary.CanaryCase("quick:example", None)])
 
 
 @pytest.mark.parametrize(
@@ -969,9 +895,8 @@ def test_selected_scenario_preflight_fails_before_host_and_output(
     scenario: dict[str, object],
     message: str,
 ) -> None:
-    module = _harness()
     _assert_main_preflight_error(
-        module,
+        canary,
         tmp_path,
         monkeypatch,
         capsys,
@@ -1000,15 +925,13 @@ def test_invalid_canary_arguments_create_no_report(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    module = _harness()
     monkeypatch.chdir(tmp_path)
     (tmp_path / "bad.txt").write_bytes(b"\xff")
     results = tmp_path / "results"
-    monkeypatch.setattr(module, "RESULTS_DIR", results)
-    monkeypatch.setattr(sys, "argv", ["canary.py", *arguments])
+    monkeypatch.setattr(canary, "RESULTS_DIR", results)
 
     with pytest.raises(SystemExit) as caught:
-        module.main()
+        canary.main([*arguments])
 
     assert caught.value.code == 2
     assert message in capsys.readouterr().err
@@ -1020,25 +943,13 @@ def test_empty_scenarios_list_exits_before_creating_results(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    module = _harness()
     scenarios_list = tmp_path / "empty.txt"
     scenarios_list.write_text("\n  \n", encoding="utf-8")
     results_dir = tmp_path / "results"
-    monkeypatch.setattr(module, "RESULTS_DIR", results_dir)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "canary.py",
-            "--commit",
-            "safe",
-            "--scenarios-list",
-            str(scenarios_list),
-        ],
-    )
+    monkeypatch.setattr(canary, "RESULTS_DIR", results_dir)
 
     with pytest.raises(SystemExit) as exc_info:
-        module.main()
+        canary.main(["--commit", "safe", "--scenarios-list", str(scenarios_list)])
 
     assert exc_info.value.code == 2
     assert "at least one scenario must be selected" in capsys.readouterr().err

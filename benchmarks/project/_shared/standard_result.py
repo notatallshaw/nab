@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import TypedDict, TypeGuard
 
-from benchmark_json import valid_wall_time
 from packaging.utils import is_normalized_name
 from packaging.version import Version
+
+from .json import valid_wall_time
 
 STAT_LABELS = {
     "rounds": "Rounds",
