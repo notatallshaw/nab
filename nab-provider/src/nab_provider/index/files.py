@@ -22,6 +22,9 @@ from .hashes import parse_hash_table, sidecar_hash
 if TYPE_CHECKING:
     from pathlib import Path
 
+    _RawHashTable = dict[object, object]
+    _StoredHashTable = str | tuple[str, object] | _RawHashTable
+
 __all__ = [
     "DistFile",
     "SdistFile",
@@ -34,13 +37,15 @@ __all__ = [
 ]
 
 
-def _compact_table(table: dict[object, object]) -> object:
+def _compact_table(
+    table: _RawHashTable, *, intern_algorithm: bool = False
+) -> _StoredHashTable:
     """Return the form of ``table`` a record holds until something reads it.
 
     An index almost always publishes one sha256 digest, and that is held as the
-    digest alone.  Any other one-entry table with a string name is held as an
-    interned ``(algo, digest)`` pair, and anything else as the dict it was
-    served as.
+    digest alone. Any other one-entry table with a string name is held as an
+    ``(algo, digest)`` pair. Rehydrated rows already share their algorithm names.
+    Intern names on the paths that hold tables from independent records.
     """
     if len(table) == 1:
         # Looking sha256 up directly skips building the items view.
@@ -50,30 +55,11 @@ def _compact_table(table: dict[object, object]) -> object:
 
         ((algo, digest),) = table.items()
         if type(algo) is str:
-            return (sys.intern(algo), digest)
+            return (sys.intern(algo) if intern_algorithm else algo, digest)
     return table
 
 
-def _compact_shared_table(table: dict[object, object]) -> object:
-    """Compact ``table`` for a caller whose rows already share one name object.
-
-    One JSON listing's rows are decoded together and get a single object for
-    a repeated name, and :func:`parse_hash_table` interns whatever a reader
-    parses out of the pair, so :func:`_compact_table`'s per-row intern buys
-    nothing here.
-    """
-    if len(table) == 1:
-        sha256 = table.get("sha256")
-        if type(sha256) is str:
-            return sha256
-
-        ((algo, digest),) = table.items()
-        if type(algo) is str:
-            return (algo, digest)
-    return table
-
-
-def _expand_table(held: object) -> object:
+def _expand_table(held: _StoredHashTable | None) -> _RawHashTable | None:
     """Return ``held`` as the index served it, undoing :func:`_compact_table`."""
     if isinstance(held, str):
         return {"sha256": held}
@@ -107,7 +93,7 @@ class _DeferredIntegrity:
 
     __slots__ = ("_raw_hashes",)
 
-    _raw_hashes: object
+    _raw_hashes: _StoredHashTable | None
 
     def __getattr__(self, name: str) -> object:
         if name != "hashes":
@@ -153,7 +139,7 @@ def defer_hashes(record: WheelFile | SdistFile, table: object) -> None:
     if not isinstance(table, dict):
         return
     del record.hashes
-    record._raw_hashes = _compact_table(table)
+    record._raw_hashes = _compact_table(table, intern_algorithm=True)
 
 
 def defer_sidecar_hash(wheel: WheelFile, table: object) -> None:
@@ -165,7 +151,7 @@ def defer_sidecar_hash(wheel: WheelFile, table: object) -> None:
     if not isinstance(table, dict):
         return
     del wheel.metadata_hash
-    wheel._raw_metadata = _compact_table(table)
+    wheel._raw_metadata = _compact_table(table, intern_algorithm=True)
 
 
 class WheelFile(_DeferredIntegrity, HashableRecord):
@@ -206,7 +192,7 @@ class WheelFile(_DeferredIntegrity, HashableRecord):
 
     # Older pickles can contain the derived URL alone.
     _metadata_url: tuple[str, str] | str | None
-    _raw_metadata: object
+    _raw_metadata: _StoredHashTable | None
     filename: str
     url: str
     version: str
@@ -363,14 +349,14 @@ def rehydrated_wheel(  # noqa: PLR0913, PLR0917 - the record's fields, in its ow
     if isinstance(hashes, str):
         wheel._raw_hashes = hashes
     elif isinstance(hashes, dict):
-        wheel._raw_hashes = _compact_shared_table(hashes)
+        wheel._raw_hashes = _compact_table(hashes)
     else:
         wheel.hashes = hashes
 
     if isinstance(metadata_hash, str):
         wheel._raw_metadata = metadata_hash
     elif isinstance(metadata_hash, dict):
-        wheel._raw_metadata = _compact_shared_table(metadata_hash)
+        wheel._raw_metadata = _compact_table(metadata_hash)
     else:
         wheel.metadata_hash = metadata_hash
 
@@ -454,7 +440,7 @@ def rehydrated_sdist(
     if isinstance(hashes, str):
         sdist._raw_hashes = hashes
     elif isinstance(hashes, dict):
-        sdist._raw_hashes = _compact_shared_table(hashes)
+        sdist._raw_hashes = _compact_table(hashes)
     else:
         sdist.hashes = hashes
 

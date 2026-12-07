@@ -135,18 +135,17 @@ def test_a_rehydrated_lone_sha256_table_is_held_as_the_digest_alone() -> None:
 
 
 def test_a_rehydrated_one_algorithm_table_keeps_the_name_the_row_carried() -> None:
-    """One blob decodes to one name object, so re-interning it per row buys nothing."""
     algo = b"sha512".decode()
     assert algo is not SHA512
 
     wheel = _rehydrated_wheel({algo: SHA512_DIGEST})
-    hashes, metadata = wheel._raw_hashes, wheel._raw_metadata
-    assert isinstance(hashes, tuple)
-    assert isinstance(metadata, tuple)
 
-    assert hashes == (algo, SHA512_DIGEST)
-    assert hashes[0] is algo
-    assert metadata[0] is algo
+    hashes, sidecar = wheel.raw_hashes(), wheel.raw_sidecar()
+    assert isinstance(hashes, dict)
+    assert isinstance(sidecar, dict)
+    assert hashes == sidecar == {algo: SHA512_DIGEST}
+    assert next(iter(hashes)) is algo
+    assert next(iter(sidecar)) is algo
 
     # Reading the field parses and interns, so the pair a caller sees is unchanged.
     assert wheel.hashes == ((SHA512, SHA512_DIGEST),)
