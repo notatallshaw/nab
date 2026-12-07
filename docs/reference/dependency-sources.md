@@ -2,25 +2,24 @@
 
 ## VCS policy
 
-`[tool.nab.vcs]` controls whether nab clones a VCS URL. The default `"declared"` policy permits the
-exact source selected by a `[[tool.nab.vcs-sources]]` entry.
+`[tool.nab.vcs]` controls which repository URLs nab can use, including for cached checkouts.
 
-To pin a root VCS requirement, put the package name in the dependency list and its URL in
-`[[tool.nab.vcs-sources]]`. A direct URL written as `pkg @ git+https://...` still triggers policy
-validation when the resolver reaches it. Resolving a VCS URL requires a source-table entry. Excluded
-markers and unrequested extras skip those checks. See
-[Pin a Git or Mercurial dependency](../how-to/vcs.md).
+| `vcs.policy`         | Which sources nab may use                                       |
+| -------------------- | --------------------------------------------------------------- |
+| `declared` (default) | The exact source named in each `[[tool.nab.vcs-sources]]` entry |
+| `allow`              | Sources matching both `allowed-schemes` and `allowed-repos`     |
+| `block`              | None                                                            |
 
-| `vcs.policy`         | Which declared sources nab may use                               |
-| -------------------- | ---------------------------------------------------------------- |
-| `declared` (default) | The repository named in each source entry                        |
-| `allow`              | Repositories matching both `allowed-schemes` and `allowed-repos` |
-| `block`              | None, including cached checkouts                                 |
+Put the package name in the dependency list and the repository in `[[tool.nab.vcs-sources]]`. Nab
+checks any active direct URL requirement, such as `pkg @ git+https://...`, against the policy and
+requires a source entry to resolve it. Markers and unrequested extras can exclude requirements
+before the check.
 
 Git accepts `git+https`, `git+ssh`, `git+http`, `git+git` and `git+file`. Mercurial accepts
 `hg+https` and `hg+file`. The repository prefix excludes `git+` or `hg+`.
 
-For example, permit pinned commits from one HTTPS repository prefix:
+Both allowlists are empty by default. This example permits pinned commits from one HTTPS repository
+prefix.
 
 ```toml
 [tool.nab.vcs]
@@ -61,12 +60,8 @@ directory belongs to a linked worktree outside the tree.
 
 ## Pinned VCS sources
 
-`[[tool.nab.vcs-sources]]` pins a package to a VCS URL. An explicit `vcs.policy = "block"` refuses
-both new clones and cached checkouts.
-
-With `vcs.policy = "allow"`, the scheme must be in `vcs.allowed-schemes` and the repository in
-`vcs.allowed-repos`. Pins take a full 40-character hexadecimal commit or changeset ID. Git permits
-floating revisions with `vcs.require-pin = false`. Both allowlists are empty by default.
+Pins take a full 40-character hexadecimal commit or changeset ID. To follow a Git branch or tag, put
+its name after `@` and set `vcs.require-pin = false`.
 
 Reading static metadata works at any `build-policy`. If that metadata is missing or dynamic, nab
 needs `build-policy = "build-remote"` to invoke the clone's backend; see
