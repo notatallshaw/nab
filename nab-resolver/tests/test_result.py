@@ -10,17 +10,12 @@ from typing import Any
 import pytest
 
 import nab_resolver.result as result_module
+from nab_resolver._search.solution import build_solution_data
 from nab_resolver.errors import ResolutionError
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver, Solution
-from nab_resolver.result import build_solution_data
 from nab_resolver.root import ROOT
-from nab_resolver.types import (
-    Incompatibility,
-    IncompatibilityCause,
-    RootRequirement,
-    Term,
-)
+from nab_resolver.types import RootRequirement
 
 from .solver_fixtures import DictProvider
 
@@ -124,7 +119,8 @@ class TestRoots:
         packages: Packages = {"a": {1: {}}, "b": {1: {}}, "c": {1: {}}}
         root_order = _order_not_preserved_by_set(tuple(packages))
         requirements = [
-            RootRequirement[str, int](package, Range.full()) for package in root_order
+            RootRequirement[str, int](package, Range.full())
+            for package in (*root_order, root_order[0])
         ]
 
         solution = Resolver(DictProvider(packages)).solve(requirements)
@@ -200,41 +196,24 @@ class TestEdges:
 
 class TestBuildSolutionData:
     def test_the_root_sentinel_is_neither_pinned_nor_a_root(self) -> None:
-        # Term[Any, int] sidesteps the invariant PackageType TypeVar so
-        # ROOT and str entries can share a list.
-        terms: list[Term[Any, int]] = [
-            Term(ROOT, Range.singleton(1)),
-            Term("a", Range.full(), positive=False),
-        ]
-        root_clause = Incompatibility(terms, cause=IncompatibilityCause.ROOT)
-
         pins, edges, roots = build_solution_data(
             {ROOT: 1, "a": 3},
-            [root_clause],
-            lambda package, version: {},
-            root_sentinel=ROOT,
+            (ROOT, "a"),
+            lambda _package, _version: {},
         )
 
         assert pins == {"a": 3}
         assert edges == ()
         assert roots == ("a",)
 
-    def test_clauses_that_are_not_root_causes_contribute_no_roots(self) -> None:
-        terms: list[Term[Any, int]] = [
-            Term("a", Range.singleton(1)),
-            Term("b", Range.full(), positive=False),
-        ]
-        dependency_clause = Incompatibility(
-            terms, cause=IncompatibilityCause.DEPENDENCY
-        )
+    def test_missing_decision_reports_the_reachable_package(self) -> None:
+        with pytest.raises(RuntimeError, match="reachable package 'missing'"):
+            build_solution_data({}, ("missing",), lambda _package, _version: {})
 
-        pins, edges, roots = build_solution_data(
-            {"a": 1, "b": 1},
-            [dependency_clause],
-            lambda package, version: {},
-            root_sentinel=ROOT,
-        )
-
-        assert pins == {}
-        assert edges == ()
-        assert roots == ()
+    def test_dependency_on_the_virtual_root_is_incomplete(self) -> None:
+        with pytest.raises(RuntimeError, match="reachable package <root>"):
+            build_solution_data(
+                {ROOT: 1, "a": 3},
+                ("a",),
+                lambda _package, _version: {ROOT: Range.full()},
+            )

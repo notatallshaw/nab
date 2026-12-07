@@ -55,7 +55,6 @@ SUPPORTED_API = {
 
 # Module exports beyond the supported embedding API.
 EXTRA_EXPORTS = {
-    "nab_resolver.result": {"build_solution_data"},
     "nab_resolver.ranges": {
         "NEGATIVE_INFINITY",
         "POSITIVE_INFINITY",
