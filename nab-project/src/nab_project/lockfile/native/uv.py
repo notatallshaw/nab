@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections import defaultdict
 from functools import reduce
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlencode, urlsplit
 
 from packaging.markers import Marker
 from packaging.utils import canonicalize_name
+from packaging.version import InvalidVersion, Version
 
 from nab_index.file_urls import is_file_url, parse_file_url
 from nab_markersets.markersets import (
@@ -44,6 +45,7 @@ from .saved import uv_project_identity, write_native_document
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
+    from typing import TypedDict
 
     from packaging.pylock import Package, PackageArchive, PackageSdist, PackageWheel
     from packaging.requirements import Requirement
@@ -53,8 +55,62 @@ if TYPE_CHECKING:
     from ..model import LockInput, TargetLock
     from ..pylock import ProjectedPackage
 
+    _UvArtifact = dict[str, str | int | None]
 
-def _uv_package_setting(document: Mapping[str, Any], path: Path) -> bool | None:
+    class _UvRequirementOptions(TypedDict, total=False):
+        specifier: str
+        path: str
+        url: str
+        extras: list[str]
+        marker: str
+        editable: str
+        virtual: str
+
+    class _UvRequirement(_UvRequirementOptions):
+        name: str
+
+    class _UvReferenceOptions(TypedDict, total=False):
+        version: str
+        source: dict[str, str]
+        extra: list[str]
+        marker: str
+
+    class _UvReference(_UvReferenceOptions):
+        name: str
+
+    _UvMetadata = TypedDict(
+        "_UvMetadata",
+        {
+            "requires-dist": list[_UvRequirement],
+            "provides-extras": list[str],
+            "requires-dev": dict[str, list[_UvRequirement]],
+        },
+        total=False,
+    )
+
+    _UvPackageOptions = TypedDict(
+        "_UvPackageOptions",
+        {
+            "sdist": _UvArtifact,
+            "wheels": list[_UvArtifact],
+            "dependencies": list[_UvReference],
+            "optional-dependencies": dict[str, list[_UvReference]],
+            "dev-dependencies": dict[str, list[_UvReference]],
+            "resolution-markers": list[str],
+            "metadata": _UvMetadata,
+        },
+        total=False,
+    )
+
+    class _UvDistribution(_UvPackageOptions):
+        source: dict[str, str]
+
+    class _UvPackage(_UvDistribution):
+        name: str
+        version: str
+
+
+def _uv_package_setting(document: Mapping[str, object], path: Path) -> bool | None:
     """Return an explicit package choice from one uv project declaration."""
     tool = document.get("tool", {})
     settings: object = tool.get("uv", {}) if isinstance(tool, dict) else {}
@@ -104,9 +160,9 @@ def read_uv_packages(
 
 def _artifact(
     file: PackageWheel | PackageSdist, directory: Path, registry_path: Path | None
-) -> dict[str, Any]:
+) -> _UvArtifact:
     """Preserve the artifact location relative to its serving index."""
-    data: dict[str, str | int | None]
+    data: _UvArtifact
     if file.path is None:
         data = {"url": file.url}
     elif registry_path is not None:
@@ -124,7 +180,7 @@ def _artifact(
 
 def _distribution(
     package: Package, directory: Path, *, package_setting: bool | None
-) -> dict[str, Any]:
+) -> _UvDistribution:
     """Encode the resolved source and the files available from that source."""
     if package.directory:
         local = package.directory
@@ -166,11 +222,11 @@ def _distribution(
     return _registry(package, directory)
 
 
-def _archive(archive: PackageArchive, name: str, directory: Path) -> dict[str, Any]:
+def _archive(archive: PackageArchive, name: str, directory: Path) -> _UvDistribution:
     """Uv locates path archives at their source, and registry files at their index."""
     url = archive.url or ""
     filename = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
-    artifact = {"hash": file_digest(name, archive.hashes)}
+    artifact: _UvArtifact = {"hash": file_digest(name, archive.hashes)}
     if is_file_url(url):
         if archive.subdirectory is not None and Path(archive.subdirectory).parts:
             msg = (
@@ -194,7 +250,7 @@ def _archive(archive: PackageArchive, name: str, directory: Path) -> dict[str, A
     return {"source": source, "sdist": artifact}
 
 
-def _registry(package: Package, directory: Path) -> dict[str, Any]:
+def _registry(package: Package, directory: Path) -> _UvDistribution:
     """Store wheel and sdist paths relative to the index that serves them."""
     index = package.index or ""
     registry_path = parse_file_url(index) if is_file_url(index) else None
@@ -204,7 +260,7 @@ def _registry(package: Package, directory: Path) -> dict[str, Any]:
         else index.rstrip("/")
     )
 
-    data: dict[str, Any] = {"source": {"registry": registry}}
+    data: _UvDistribution = {"source": {"registry": registry}}
     if package.sdist:
         data["sdist"] = _artifact(package.sdist, directory, registry_path)
     if package.wheels is not None:
@@ -214,9 +270,9 @@ def _registry(package: Package, directory: Path) -> dict[str, Any]:
     return data
 
 
-def _requirement(req: Requirement) -> dict[str, Any]:
+def _requirement(req: Requirement) -> _UvRequirement:
     """Record the root input uv compares with the manifest during a lock check."""
-    data: dict[str, Any] = {"name": canonicalize_name(req.name)}
+    data: _UvRequirement = {"name": canonicalize_name(req.name)}
     if req.specifier:
         data["specifier"] = str(req.specifier)
     if req.url is not None:
@@ -276,7 +332,7 @@ class _PackageGraph:
                 MarkerSet.empty(),
             )
 
-        self.rows: list[dict[str, Any]] = [
+        self.rows: list[_UvPackage] = [
             {
                 "name": p.name,
                 "version": str(p.version),
@@ -303,26 +359,31 @@ class _PackageGraph:
             for label in package.labels:
                 self.by_target[label, package.name] = i
 
-    def root_declaration(self, req: Requirement) -> dict[str, Any]:
+    def root_declaration(self, req: Requirement) -> _UvRequirement:
         """Record the editable source for a substituted workspace requirement."""
         data = _requirement(req)
         name = data["name"]
+        source = self.workspace_sources.get(name)
         if (
-            name in self.workspace_sources
+            source is not None
             and name not in self.excluded
             and not (req.url or req.specifier)
         ):
-            data.update(self.workspace_sources[name])
+            if "editable" in source:
+                data["editable"] = source["editable"]
+            if "virtual" in source:
+                data["virtual"] = source["virtual"]
         return data
 
     def reference(
         self, index: int, extras: tuple[str, ...], marker: Marker | None
-    ) -> dict[str, Any]:
+    ) -> _UvReference:
         """Qualify references only when the name identifies more than one row."""
         row = self.rows[index]
-        ref = {"name": row["name"]}
+        ref: _UvReference = {"name": row["name"]}
         if len(self.by_name[row["name"]]) > 1:
-            ref.update(version=row["version"], source=row["source"])
+            ref["version"] = row["version"]
+            ref["source"] = row["source"]
 
         if extras:
             ref["extra"] = list(extras)
@@ -396,7 +457,7 @@ class _PackageGraph:
                 if not parent_extras or not set(parent_extras).isdisjoint(requested):
                     pending.append((dependency, dep_extras))
 
-    def attach_edges(self, parent: ProjectedPackage, row: dict[str, Any]) -> None:
+    def attach_edges(self, parent: ProjectedPackage, row: _UvPackage) -> None:
         """Collect the dependency edges active in each target and parent extra."""
         by_extra: dict[str, dict[tuple[int, tuple[str, ...]], set[str]]] = defaultdict(
             lambda: defaultdict(set)
@@ -441,7 +502,7 @@ class _PackageGraph:
                     choices[key].add(label)
         return choices
 
-    def root_edges(self, requirements: Sequence[Requirement]) -> list[dict[str, Any]]:
+    def root_edges(self, requirements: Sequence[Requirement]) -> list[_UvReference]:
         guards: dict[tuple[int, tuple[str, ...]], set[Marker | None]] = defaultdict(set)
         all_labels = set(self.lock.targets)
         for requirement in requirements:
@@ -458,7 +519,7 @@ class _PackageGraph:
             for (i, extras), markers in guards.items()
         ]
 
-    def locked_rows(self) -> list[dict[str, Any]]:
+    def locked_rows(self) -> list[_UvPackage]:
         """Emit resolved packages with their install edges and fork markers."""
         retained = []
         for package, row in zip(self.packages, self.rows, strict=True):
@@ -475,7 +536,7 @@ class _PackageGraph:
 
 
 def _group_inputs(
-    lock: LockInput, document: Mapping[str, Any], main: Sequence[Requirement]
+    lock: LockInput, document: Mapping[str, object], main: Sequence[Requirement]
 ) -> dict[str, list[Requirement]]:
     """Collect named groups, including configured runtime and build roots."""
     groups = dependency_groups(document)
@@ -495,7 +556,7 @@ def _group_inputs(
 
 
 def _root_source(
-    document: Mapping[str, Any], *, package: bool | None, path: str = "."
+    document: Mapping[str, object], *, package: bool | None, path: str = "."
 ) -> dict[str, str]:
     """Use Nab's override when set, or infer the root type from the build system."""
     if package is None:
@@ -505,10 +566,10 @@ def _root_source(
 
 def _resolved_root(
     graph: _PackageGraph,
-    document: Mapping[str, Any],
+    document: Mapping[str, object],
     directory: Path,
     project_dir: Path,
-) -> dict[str, Any] | None:
+) -> _UvPackage | None:
     """Reuse a resolved pin for this checkout when uv also needs it as a root."""
     indices = graph.by_name.get(graph.project)
     if not indices or graph.project in graph.excluded:
@@ -537,8 +598,8 @@ def _resolved_root(
 
 
 def _workspace_manifest(
-    graph: _PackageGraph, document: Mapping[str, Any], directory: Path
-) -> dict[str, Any]:
+    graph: _PackageGraph, document: Mapping[str, object], directory: Path
+) -> dict[str, object]:
     """Use native manifest roots for a workspace without a root project."""
     members = graph.lock.workspace_members
     for name in members:
@@ -561,7 +622,7 @@ def _workspace_manifest(
         if name in graph.workspace_sources:
             graph.workspace_sources[name] = row["source"]
 
-    manifest: dict[str, Any] = {"members": list(members)}
+    manifest: dict[str, object] = {"members": list(members)}
     groups = _group_inputs(graph.lock, document, ())
     if groups:
         manifest["dependency-groups"] = {
@@ -573,17 +634,34 @@ def _workspace_manifest(
     return manifest
 
 
+def _root_version(document: Mapping[str, object]) -> str:
+    """Read the root package version without changing its recorded text."""
+    project = toml_io.require_table(document.get("project", {}), "[project]")
+    version = project.get("version", "0")
+    if not isinstance(version, str):
+        msg = "uv lock requires a string value for project.version"
+        raise LockValidationError(msg)
+
+    try:
+        Version(version)
+    except InvalidVersion as exc:
+        msg = f"invalid project.version for uv lock: {version!r}"
+        raise LockValidationError(msg) from exc
+
+    return version
+
+
 def _project_root(
     graph: _PackageGraph,
-    document: Mapping[str, Any],
+    document: Mapping[str, object],
     main: Sequence[Requirement],
-    root: dict[str, Any] | None,
-) -> dict[str, Any]:
+    root: _UvPackage | None,
+) -> _UvPackage:
     """Record runtime, optional and development requirements on the root project."""
     if root is None:
         root = {
             "name": graph.project,
-            "version": document.get("project", {}).get("version", "0"),
+            "version": _root_version(document),
             "source": _root_source(
                 document, package=graph.lock.uv_packages.get(graph.project)
             ),
@@ -592,7 +670,7 @@ def _project_root(
         root.setdefault("dependencies", refs)
 
     # uv uses declared requirements to check freshness and resolved edges to install.
-    metadata: dict[str, Any] = {}
+    metadata: _UvMetadata = {}
     declarations = [graph.root_declaration(req) for req in main]
     optional = project_optional_dependencies(
         document, require_static=bool(graph.lock.extras)
@@ -630,7 +708,7 @@ def _project_root(
 
 def write_uv_lock(
     lock_input: LockInput,
-    document: Mapping[str, Any],
+    document: Mapping[str, object],
     *,
     project_dir: Path,
     output_path: Path | None = None,
@@ -644,9 +722,9 @@ def write_uv_lock(
     directory = output_path.parent if output_path else project_dir
     graph = _PackageGraph(lock_input, directory, name, excluded_workspace)
 
-    project = document.get("project", {})
+    project = toml_io.require_table(document.get("project", {}), "[project]")
     requires_python = lock_input.requires_python or project.get("requires-python") or ""
-    result: dict[str, Any] = {
+    result: dict[str, object] = {
         "version": 1,
         "revision": 5,
         "requires-python": requires_python,
