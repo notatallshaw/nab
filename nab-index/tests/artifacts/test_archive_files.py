@@ -10,7 +10,7 @@ import pytest
 from nab_index.archive.extract import extract_sdist_archive
 from nab_index.archive.files import read_archive_files, source_relative_path
 
-from .archives import build_tarball
+from ..archives import build_tarball
 
 
 def _tar(files: dict[str, str]) -> bytes:

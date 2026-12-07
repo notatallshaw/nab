@@ -60,7 +60,7 @@ from nab_provider.index.store import sdist_artifact_key
 from nab_provider.metadata import parse_metadata
 from nab_test_support import get_int_max_str_digits
 
-from .archives import build_tarball, build_zip
+from ..archives import build_tarball, build_zip
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"

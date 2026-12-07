@@ -4,7 +4,7 @@ import pytest
 
 from nab_index.simple import _links
 
-from .url_normalization import BASE, expected_url
+from ..url_normalization import BASE, expected_url
 
 
 @pytest.mark.parametrize(

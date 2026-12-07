@@ -11,7 +11,7 @@ import pytest
 from nab_index.archive.sdist import _sdist_member_top_level, read_sdist_metadata
 from nab_test_support import get_int_max_str_digits
 
-from .archives import build_tarball, build_zip
+from ..archives import build_tarball, build_zip
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable

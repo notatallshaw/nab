@@ -109,7 +109,7 @@ TYPED_TEST_FILES = [
     "tasks/engine_markersets_fixtures/deferred.py",
     "tasks/engine_markersets_fixtures/eager.py",
     "nab-candidates/tests/test_solver_only.py",
-    "nab-index/tests/atomic_fd_checks.py",
+    "nab-index/tests/cache/atomic_fd_checks.py",
     "nab-index/tests/http_backend_install_checks.py",
     "nab-project/tests/data/backends/cache_backend.py",
     "nab-project/tests/data/backends/inspect_installation.py",

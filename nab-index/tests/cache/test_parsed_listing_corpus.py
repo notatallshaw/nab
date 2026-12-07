@@ -11,7 +11,7 @@ from nab_index.cache._parsed_listing import decode_listing, encode
 from nab_index.simple._records import parse_files
 from nab_provider.errors import MalformedSimpleResponseError
 
-from .listing_roundtrip import INDEX, assert_listing_roundtrip
+from ..listing_roundtrip import INDEX, assert_listing_roundtrip
 
 CORPUS_DIR = Path(__file__).parent / "corpus_parsed_listing"
 

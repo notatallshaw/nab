@@ -57,7 +57,7 @@ from nab_provider.errors import (
 from nab_provider.index.files import SdistFile, WheelFile
 from nab_test_support import get_int_max_str_digits
 
-from .archives import build_tarball
+from ..archives import build_tarball
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
