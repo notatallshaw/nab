@@ -18,7 +18,7 @@ from packaging.version import Version
 from nab_index.cache import OnDiskCache
 from nab_index.http.httpx import HttpxAsyncTransport
 from nab_project._resolve.cache import resolve_cache_scope
-from nab_project._sources import extract_source_metadata
+from nab_project._sources.materialize import extract_source_metadata
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_for_targets
 from nab_provider.errors import SourceBuildPolicyError, UnsupportedSdistError
@@ -157,7 +157,7 @@ def test_local_directory_removed_before_the_backend_runs(
         path.rename(tmp_path / "removed")
         return path
 
-    monkeypatch.setattr("nab_project._sources.realpath", remove_checkout)
+    monkeypatch.setattr("nab_project._sources.materialize.realpath", remove_checkout)
     inputs = ResolveInputs(local_sources=(LocalSource("pkg", str(source)),))
 
     with pytest.raises(UnsupportedSdistError, match="no pyproject.toml or setup.py"):

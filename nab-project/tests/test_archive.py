@@ -32,8 +32,10 @@ from packaging.version import Version
 
 from nab_index.archive.extract import extract_sdist_archive
 from nab_index.http.httpx import HttpxAsyncTransport
-from nab_project import _sources as sources
-from nab_project._sources import _fetch_archive_bytes, _SourceCopyError
+from nab_project._sources import archive as archive_cache
+from nab_project._sources import materialize as sources
+from nab_project._sources.archive import fetch_archive_bytes
+from nab_project._sources.materialize import SourceCopyError
 from nab_project.download import (
     DownloadEntry,
     DownloadError,
@@ -181,7 +183,7 @@ def _fetching_provider(
 
 def _fetch_bytes(provider: Provider, source: ArchiveSource) -> bytes:
     """Fetch and verify ``source``'s archive the way materialisation does."""
-    return _fetch_archive_bytes(
+    return fetch_archive_bytes(
         canonicalize_name(source.name),
         source,
         ArchiveRequest.parse(source.url),
@@ -651,15 +653,15 @@ class TestArchiveMaterialize:
         ("failure_target", "expected"),
         [
             (
-                "nab_project._sources.tempfile.TemporaryDirectory",
+                "nab_project._sources.materialize.tempfile.TemporaryDirectory",
                 "could not create a temporary build tree",
             ),
             (
-                "nab_project._sources.shutil.copytree",
+                "nab_project._sources.materialize.shutil.copytree",
                 "could not copy cached source tree",
             ),
             (
-                "nab_project._sources.os.link",
+                "nab_project._sources.materialize.os.link",
                 "could not copy cached source tree",
             ),
         ],
@@ -734,7 +736,7 @@ class TestArchiveMaterialize:
         assert provider.coordinator.calls_to("request_direct_archive") == []
 
         copy_failure = excinfo.value.__cause__
-        assert isinstance(copy_failure, _SourceCopyError)
+        assert isinstance(copy_failure, SourceCopyError)
         assert isinstance(copy_failure.__cause__, RecursionError)
 
     @requires_data_filter
@@ -788,7 +790,7 @@ class TestArchiveMaterialize:
             seen_mid_extract.append(target.exists())
             return extract_sdist_archive(payload, target_dir, allow_zip=allow_zip)
 
-        monkeypatch.setattr(sources, "extract_sdist_archive", watching_extract)
+        monkeypatch.setattr(archive_cache, "extract_sdist_archive", watching_extract)
         provider = _provider([source], cache)
         provider.coordinator.index.store_sdist_archive("foo", digest, data)
 
@@ -827,7 +829,7 @@ class TestArchiveMaterialize:
             (target / "tree" / "WINNER").write_text("", encoding="utf-8")
             return root
 
-        monkeypatch.setattr(sources, "extract_sdist_archive", racing_extract)
+        monkeypatch.setattr(archive_cache, "extract_sdist_archive", racing_extract)
         provider = _provider([source], cache)
         provider.coordinator.index.store_sdist_archive("foo", digest, data)
 
@@ -858,10 +860,10 @@ class TestArchiveMaterialize:
             extract_sdist_archive(payload, target_dir, allow_zip=allow_zip)
             raise KeyboardInterrupt
 
-        monkeypatch.setattr(sources, "extract_sdist_archive", interrupted_extract)
+        monkeypatch.setattr(archive_cache, "extract_sdist_archive", interrupted_extract)
 
         with pytest.raises(KeyboardInterrupt):
-            sources._extract_archive(cache, digest, data, (("sha256", digest),))
+            archive_cache._extract_archive(cache, digest, data, (("sha256", digest),))
 
         assert list(cache.iterdir()) == []
 
@@ -917,9 +919,9 @@ class TestArchiveChosenNames:
     @pytest.mark.parametrize(
         "marker",
         [
-            sources._COMPLETE_MARKER,
-            sources._HASHES_MARKER,
-            sources._ROOT_MARKER,
+            archive_cache._COMPLETE_MARKER,
+            archive_cache._HASHES_MARKER,
+            archive_cache._ROOT_MARKER,
         ],
     )
     def test_root_named_like_a_cache_marker_resolves(
@@ -949,7 +951,7 @@ class TestArchiveChosenNames:
     def test_flat_archive_keeps_its_own_marker_named_file(self, tmp_path: Path) -> None:
         # A flat archive ships its files where the cache keeps its bookkeeping,
         # so a file of the same name has to survive with the archive's bytes.
-        data = _make_flat_sdist(_PYPROJECT, (sources._HASHES_MARKER, b"shipped"))
+        data = _make_flat_sdist(_PYPROJECT, (archive_cache._HASHES_MARKER, b"shipped"))
         digest = hashlib.sha256(data).hexdigest()
         cache = tmp_path / "arch"
         target = cache / digest
@@ -958,8 +960,10 @@ class TestArchiveChosenNames:
 
         assert str(versions[0][0]) == "1.0.0"
 
-        assert (target / "tree" / sources._HASHES_MARKER).read_bytes() == b"shipped"
-        record = (target / sources._HASHES_MARKER).read_text(encoding="utf-8")
+        assert (
+            target / "tree" / archive_cache._HASHES_MARKER
+        ).read_bytes() == b"shipped"
+        record = (target / archive_cache._HASHES_MARKER).read_text(encoding="utf-8")
         assert record == f"sha256={digest}"
 
 
@@ -1033,7 +1037,7 @@ class TestWarmArchiveCache:
         with pytest.raises(UnsupportedSdistError, match="download.*failed"):
             provider.fetch_versions("foo")
         with pytest.raises(UnsupportedSdistError, match="cache entry is incomplete"):
-            sources._extracted_root(target)
+            archive_cache._extracted_root(target)
 
     def test_partial_tree_without_marker_is_not_served(self, tmp_path: Path) -> None:
         # Without the completion marker the tree is a crashed run's leftover,
@@ -1992,6 +1996,6 @@ def test_declared_tarball_source_refuses_zip_bytes(tmp_path: Path) -> None:
     data = output.getvalue()
     digest = hashlib.sha256(data).hexdigest()
     with pytest.raises(UnsupportedSdistError, match="archive could not be extracted"):
-        sources._extract_archive(
+        archive_cache._extract_archive(
             tmp_path / "cache", digest, data, (("sha256", digest),)
         )

@@ -35,7 +35,10 @@ PROVIDER_SOURCES = sorted(
 )
 """Shipped provider code that can read the port, including nested modules."""
 
-HOST_SOURCES = (PROJECT_SRC / "_build" / "remote.py", PROJECT_SRC / "_sources.py")
+HOST_SOURCES = (
+    PROJECT_SRC / "_build" / "remote.py",
+    *sorted((PROJECT_SRC / "_sources").rglob("*.py")),
+)
 """The host-side halves of source materialisation and the remote build.
 
 They hold the port under the name ``port``, so the census walks them for that

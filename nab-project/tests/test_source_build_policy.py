@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from packaging.version import Version
 
-from nab_project import _sources as sources
 from nab_project import build_backend
+from nab_project._sources import materialize as sources
 from nab_project.project_input.workspace import read_workspace_members
 from nab_provider.errors import SourceBuildPolicyError
 from nab_provider.metadata import WheelMetadata
