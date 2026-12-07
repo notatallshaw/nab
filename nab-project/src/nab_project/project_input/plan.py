@@ -8,11 +8,9 @@ __lazy_modules__ = (
     "nab_provider.marker_holds",
     "nab_provider.pep508",
     "nab_provider.requirements_file",
-    "nab_provider.target",
     "packaging.utils",
 )
 
-from contextlib import suppress
 from typing import TYPE_CHECKING, NamedTuple
 
 from packaging.utils import canonicalize_name
@@ -29,11 +27,6 @@ from nab_provider.requirements_file import (
     iter_group_requirements,
     self_extra_markers,
 )
-from nab_provider.target import (
-    MicroBoundaries,
-    NonIntervalMarkerError,
-    micro_boundaries,
-)
 from nab_provider.value import FACTORY, FactoryDefault, factory_value
 
 from ..conflicts import (
@@ -46,14 +39,13 @@ from ..conflicts import (
 )
 from . import pyproject as pyproject_files
 from .document import InputFormat, read_input_document
-from .group_conflicts import check_group_disjointness
+from .group_conflicts import check_group_disjointness, selection_targets
 from .workspace import workspace_document
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from pathlib import Path
 
-    from packaging.markers import Marker
     from packaging.requirements import Requirement
 
     from nab_provider.target import ResolveTarget
@@ -707,7 +699,7 @@ def _conflict_check_targets(
     selected_extras: Sequence[str],
     targets: Sequence[ResolveTarget],
     group_refs: Sequence[Requirement],
-) -> list[ResolveTarget]:
+) -> Sequence[ResolveTarget]:
     """Return ``targets`` split at the micro boundaries a self-ref marker cuts.
 
     A target covering one Python minor starts at its ``.0`` floor. Splitting
@@ -718,11 +710,7 @@ def _conflict_check_targets(
     extras.extend(extra for req in group_refs for extra in sorted(req.extras))
     markers = self_extra_markers(tables.optional, tables.project_name, extras)
     markers.extend(req.marker for req in group_refs if req.marker is not None)
-    return [
-        sliced
-        for target in targets
-        for sliced in _tileable_boundaries(target, markers).slices(target)
-    ]
+    return selection_targets(targets, markers)
 
 
 def _group_extra_references(
@@ -756,22 +744,6 @@ def _conflict_active_extras(
     return expand_self_extras(
         tables.optional, tables.project_name, extras, target.marker_env
     )
-
-
-def _tileable_boundaries(
-    target: ResolveTarget, markers: Sequence[Marker]
-) -> MicroBoundaries:
-    """Return the boundaries the tileable ``markers`` cut ``target``'s minor at.
-
-    The self-extra closure includes markers from branches the target may never
-    reach. Skip markers that cannot partition the minor during planning.
-    Resolution raises if it reaches one of those markers.
-    """
-    boundaries = MicroBoundaries()
-    for marker in markers:
-        with suppress(NonIntervalMarkerError):
-            boundaries = boundaries.merge(micro_boundaries(target, [marker]))
-    return boundaries
 
 
 def _check_conflict_minimums(

@@ -7,7 +7,7 @@ This package reads the declarations that feed resolution and saved-lock checks.
 | `document.py`        | Read a project document or interpret a script's metadata as a project document.                         |
 | `pyproject.py`       | Read project and build requirements, extras, and dependency groups from a parsed table.                 |
 | `plan.py`            | Select roots and installation contexts for each conflict fork and carry their effective project inputs. |
-| `group_conflicts.py` | Check whether selected dependency groups can share a version in each target.                            |
+| `group_conflicts.py` | Split targets at selection marker boundaries and check the groups' direct version requirements.         |
 | `script.py`          | Parse and validate inline script metadata.                                                              |
 | `workspace.py`       | Find workspace roots and read member and source declarations.                                           |
 | `sources.py`         | Read dependency inputs from local files or hash-verified archives.                                      |
