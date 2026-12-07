@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 import pytest
 from packaging.markers import Marker
+from packaging.pylock import PylockSelectError
 from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
@@ -39,6 +40,7 @@ from nab_project.conflicts import (
     conflict_forks,
 )
 from nab_project.inputs import ResolveInputs
+from nab_project.lockfile.coverage import CoverageError
 from nab_project.lockfile.disjointness import DisjointnessError
 from nab_project.lockfile.errors import LockValidationError, MissingHashError
 from nab_project.lockfile.model import IndexPin, LockInput, TargetLock, VcsPin
@@ -88,6 +90,7 @@ from nab_provider.stats import ProviderStats
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import Matrix, ResolveTarget
 from nab_provider.testing import FakeFetchPort, make_metadata, make_sdist, make_wheel
+from nab_provider.value import replace
 from nab_resolver.errors import ResolutionError, ResolutionLimitError
 from nab_resolver.resolver import Resolver
 from nab_test_support.coordinator import make_coordinator
@@ -3403,6 +3406,68 @@ class TestMicroBoundaryNarrowing:
         assert labels.count("py312-linux_x86_64") == 1
         # Three minors resolved once each, plus 3.10's two slices: no full re-run.
         assert len(labels) == 5
+
+    @pytest.mark.parametrize("partial", [False, True], ids=["complete", "partial"])
+    def test_resolve_with_coordinator_refines_only_the_requested_slice(
+        self, *, partial: bool
+    ) -> None:
+        minor = ResolveTarget.for_declared(
+            python_version="3.13", spec=PlatformSpec("linux_x86_64")
+        )
+        target = minor.with_micro_slice("3.13.4", ('python_full_version >= "3.13.4"',))
+        coordinator = self._coordinator(
+            {
+                "1.0": self._meta("foo", "1.0"),
+                "2.0": self._meta("mid", "2.0"),
+            }
+        )
+        roots = _reqs(
+            'foo; python_full_version < "3.13.4"',
+            'mid; python_full_version >= "3.13.6"',
+        )
+        targets = [target]
+        if partial:
+            targets.append(
+                ResolveTarget.for_declared(
+                    python_version="3.13",
+                    python_full_version="3.13.4",
+                    spec=PlatformSpec("windows_amd64"),
+                )
+            )
+            roots.append(Requirement('foo==2.0; sys_platform == "win32"'))
+
+        result = resolve_with_coordinator(
+            coordinator, targets, roots, inputs=_no_build()
+        )
+
+        assert result.success is not partial
+        assert [
+            (row.target.python_full_version, set(row.pins))
+            for row in result.target_results
+            if row.success
+        ] == [("3.13.4", set()), ("3.13.6", {"mid"})]
+
+        lock_input = build_lock_input(result)
+        lock = build_pylock(lock_input)
+        with pytest.raises(PylockSelectError):
+            list(
+                lock.select(environment=dict(minor.marker_env), tags=minor.tags.ordered)
+            )
+
+        later = result.targets[-1]
+        selected = lock.select(
+            environment=dict(later.marker_env), tags=later.tags.ordered
+        )
+        assert {package.name for package, _ in selected} == {"mid"}
+
+        # Remove a row while retaining the requested range used to check it.
+        only_later = replace(
+            lock_input,
+            targets={later.label: lock_input.targets[later.label]},
+            environments=[Marker(later.environment_marker_string)],
+        )
+        with pytest.raises(CoverageError):
+            build_pylock(only_later)
 
     @pytest.mark.parametrize("available", [False, True], ids=["missing", "available"])
     def test_exact_build_survives_another_builds_patch_split(

@@ -7,7 +7,6 @@ __lazy_modules__ = (
     "nab_provider.marker_holds",
     "nab_provider.target",
     "nab_resolver.errors",
-    "packaging.markers",
     "packaging.ranges",
     "packaging.utils",
 )
@@ -17,7 +16,6 @@ from collections import defaultdict
 from contextlib import suppress
 from typing import TYPE_CHECKING, Final
 
-from packaging.markers import Marker
 from packaging.ranges import VersionRange
 from packaging.utils import canonicalize_name
 
@@ -33,6 +31,7 @@ from nab_resolver.errors import ResolutionError
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from packaging.markers import Marker
     from packaging.requirements import Requirement
 
     from nab_provider.target import ResolveTarget
@@ -60,20 +59,7 @@ def selection_targets(
             with suppress(NonIntervalMarkerError):
                 boundaries = boundaries.merge(micro_boundaries(target, (marker,)))
 
-        if target.micro_clauses and (
-            boundaries.versions or boundaries.local_comparisons
-        ):
-            restriction = Marker(" and ".join(target.micro_clauses))
-            # The splitter works over the whole minor. Keep only the parts
-            # inside the original slice after adding its boundaries.
-            boundaries = boundaries.merge(micro_boundaries(target, (restriction,)))
-            slices.extend(
-                part
-                for part in boundaries.slices(target)
-                if restriction.evaluate_prepared(part.marker_env)
-            )
-        else:
-            slices.extend(boundaries.slices(target))
+        slices.extend(boundaries.slices(target))
     return slices
 
 

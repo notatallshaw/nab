@@ -165,6 +165,7 @@ def test_build_passes_its_own_row_snapshot_to_coverage(
         targets: Sequence[ResolveTarget],
         *,
         environments: Sequence[Marker],
+        requested_targets: Sequence[ResolveTarget] | None = None,
         store: DecisionStore | None = None,
         environment_sets: Sequence[MarkerSet] | None = None,
         uses_implementation_version: bool | None = None,
@@ -175,6 +176,7 @@ def test_build_passes_its_own_row_snapshot_to_coverage(
         original(
             targets,
             environments=environments,
+            requested_targets=requested_targets,
             store=store,
             environment_sets=environment_sets,
             uses_implementation_version=uses_implementation_version,

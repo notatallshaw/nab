@@ -644,6 +644,10 @@ class LockInput(Record):
     of the environment it resolved for. ``target_environments`` records the
     declaration used for each label when emitting per-package markers.
 
+    The requested targets supply the ranges for coverage validation when
+    resolution started from targets with patch bounds. In a partial resolve
+    these are the ranges for the results that succeeded.
+
     ``validation_inputs`` carries normalized declarations for producer-side checks.
 
     ``provenance`` is optional metadata about the inputs that
@@ -669,10 +673,12 @@ class LockInput(Record):
         "uv_packages",
         "workspace_members",
         "target_environments",
+        "requested_targets",
     )
 
     targets: Mapping[str, TargetLock]
     target_environments: Mapping[str, str] | None = None
+    requested_targets: tuple[ResolveTarget, ...] | None
     env_base_names: Mapping[tuple[tuple[str, str], ...], frozenset[str]]
     environments: list[Marker]
     requires_python: str | None
@@ -719,6 +725,7 @@ class LockInput(Record):
         build_group: str | None = None,
         validation_inputs: InputSnapshot | None = None,
         target_environments: Mapping[str, str] | None = None,
+        requested_targets: tuple[ResolveTarget, ...] | None = None,
     ) -> None:
         """Collect the resolved targets and lockfile metadata."""
         self.targets = factory_value(targets, dict)
@@ -738,6 +745,7 @@ class LockInput(Record):
         self.uv_packages = factory_value(uv_packages, dict)
         self.workspace_members = workspace_members
         self.target_environments = target_environments
+        self.requested_targets = requested_targets
 
     @property
     def active_groups(self) -> tuple[str, ...]:

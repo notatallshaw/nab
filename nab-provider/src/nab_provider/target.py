@@ -499,12 +499,15 @@ def _non_interval(
 def slices_from_points(
     target: ResolveTarget, points: Sequence[Version]
 ) -> list[ResolveTarget]:
-    """Partition a minor at the first version of each new marker outcome.
+    """Refine a target at the given numeric patch boundaries."""
+    return MicroBoundaries(frozenset(points)).slices(target)
 
-    Each slice resolves at a final patch release when it contains one.
-    A slice containing only prereleases uses its earliest version.
-    """
-    if not points:
+
+def _numeric_slices(
+    target: ResolveTarget, points: Sequence[Version]
+) -> list[ResolveTarget]:
+    """Partition the whole minor, preferring final releases as representatives."""
+    if not points and not target.micro_clauses:
         return [target]
 
     floor = Version(f"{target.python_version}.0.dev0")
@@ -590,30 +593,53 @@ class MicroBoundaries(NamedTuple):
         )
 
     def slices(self, target: ResolveTarget) -> list[ResolveTarget]:
-        """Split a patch interval again when a local suffix changes its dependencies."""
-        intervals = slices_from_points(target, sorted(self.versions))
-        if not self.local_comparisons:
-            return intervals
+        """Refine a minor or an existing slice within its current bounds."""
+        if (
+            not (self.versions or self.local_comparisons)
+            or not target.is_minor_interval
+        ):
+            return [target]
 
-        result: list[ResolveTarget] = []
-        for interval in intervals:
-            version = interval.python_full_version
-            bounds = interval.micro_clauses
-            # A marker naming a specific local label was rejected during scanning.
-            # All suffixes on this release therefore give the same result.
-            local = target.with_micro_slice(f"{version}+local", (*bounds, _LOCAL_BUILD))
-            if any(
-                marker.evaluate_prepared(interval.marker_env)
-                != marker.evaluate_prepared(local.marker_env)
-                for marker in self.local_comparisons
-            ):
-                result.append(
-                    target.with_micro_slice(version, (*bounds, _PUBLIC_BUILD))
-                )
-                result.append(local)
-            else:
-                result.append(interval)
-        return result
+        if not target.micro_clauses:
+            return _whole_minor_slices(target, self)
+
+        restriction = Marker(" and ".join(target.micro_clauses))
+        # Include the original edges so every resulting slice is either
+        # entirely inside or entirely outside the requested target.
+        combined = self.merge(micro_boundaries(target, (restriction,)))
+        contained = [
+            part
+            for part in _whole_minor_slices(target, combined)
+            if restriction.evaluate_prepared(part.marker_env)
+        ]
+        return contained if len(contained) > 1 else [target]
+
+
+def _whole_minor_slices(
+    target: ResolveTarget, boundaries: MicroBoundaries
+) -> list[ResolveTarget]:
+    """Split the minor along numeric and local-build boundaries."""
+    intervals = _numeric_slices(target, sorted(boundaries.versions))
+    if not boundaries.local_comparisons:
+        return intervals
+
+    result: list[ResolveTarget] = []
+    for interval in intervals:
+        version = interval.python_full_version
+        bounds = interval.micro_clauses
+        # A marker naming a specific local label was rejected during scanning.
+        # All suffixes on this release therefore give the same result.
+        local = target.with_micro_slice(f"{version}+local", (*bounds, _LOCAL_BUILD))
+        if any(
+            marker.evaluate_prepared(interval.marker_env)
+            != marker.evaluate_prepared(local.marker_env)
+            for marker in boundaries.local_comparisons
+        ):
+            result.append(target.with_micro_slice(version, (*bounds, _PUBLIC_BUILD)))
+            result.append(local)
+        else:
+            result.append(interval)
+    return result
 
 
 def micro_boundaries(
@@ -1043,7 +1069,7 @@ class ResolveTarget(HashableRecord):
     # tells the two apart.
     concrete_micro: Final[bool]
     # The python_full_version clauses bounding this target's micro slice, set
-    # by :func:`slices_from_points` when a consulted marker splits the minor.
+    # by :meth:`MicroBoundaries.slices` when a consulted marker splits the minor.
     # Empty for an ordinary target.  Appended to
     # :attr:`environment_marker_string` so the per-package pins of one slice
     # do not leak onto another slice of the same python/platform.
@@ -1338,10 +1364,16 @@ class ResolveTarget(HashableRecord):
         """
         env = dict(self.marker_env)
         apply_python_axis_overlay(env, {"python_full_version": python_full_version})
+        selection = _selection_suffix(self.selection) if self.selection else ""
+        label = self.label.removesuffix(selection)
+        if self.micro_clauses:
+            previous = self.python_full_version.replace(".", "")
+            label = label.removesuffix(f"-pf{previous}")
+
         compact = python_full_version.replace(".", "")
         return replace(
             self,
-            label=f"{self.label}-pf{compact}",
+            label=f"{label}-pf{compact}{selection}",
             marker_env=env,
             micro_clauses=clauses,
         )

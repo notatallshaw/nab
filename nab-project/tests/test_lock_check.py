@@ -674,6 +674,20 @@ def test_standard_markers_supply_micro_boundaries(tmp_path: Path) -> None:
     assert list(_check_target_slices(lock, concrete, [])) == [concrete]
 
 
+def test_saved_lock_check_refines_only_the_requested_slice(tmp_path: Path) -> None:
+    case = _saved(tmp_path)
+    lock = Pylock.from_dict(toml_io.load_path(case[0]))
+    target = case[3][0].with_micro_slice("3.14.3", ('python_full_version >= "3.14.3"',))
+    requirements = [
+        parse_requirement('demo==2; python_full_version < "3.14.3"'),
+        parse_requirement('demo; python_full_version >= "3.14.5"'),
+    ]
+
+    slices = list(_check_target_slices(lock, target, requirements))
+
+    assert [part.python_full_version for part in slices] == ["3.14.3", "3.14.5"]
+
+
 def test_standard_artifact_size_is_checked(tmp_path: Path) -> None:
     case = _saved(tmp_path)
     document = toml_io.load_path(case[0])

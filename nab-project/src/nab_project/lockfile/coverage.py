@@ -9,11 +9,10 @@ entries firing under one context; this check forbids a resolved context
 with no entry.
 
 The universe is not expressible as a single PEP 508 marker, so the check
-runs through the marker algebra.  For each target the resolve ran it asks
-whether the union of the emitted rows admits the whole range the target
-stands for: a minor-interval target stands for its whole minor, a whole
-target for one micro.  A point in that range no row admits is returned as a
-witness, and validation names the uncovered interpreter.
+runs through the marker algebra. For each requested target it asks
+whether the union of the emitted rows admits the whole requested range.
+A point in that range no row admits is returned as a witness, and
+validation names the uncovered interpreter.
 """
 
 from __future__ import annotations
@@ -72,6 +71,7 @@ def validate_marker_coverage(
     targets: Sequence[ResolveTarget],
     *,
     environments: Sequence[Marker],
+    requested_targets: Sequence[ResolveTarget] | None = None,
     store: DecisionStore | None = None,
     environment_sets: Sequence[MarkerSet] | None = None,
     uses_implementation_version: bool | None = None,
@@ -89,6 +89,9 @@ def validate_marker_coverage(
     built here when omitted.
 
     ``uses_implementation_version`` supplies the prepared rows' raw-variable flag.
+
+    The requested targets, when supplied, carry patch bounds from before
+    splitting. Otherwise each resolved slice stands for its whole minor.
     """
     if not environments:
         return
@@ -107,7 +110,12 @@ def validate_marker_coverage(
         else covered
     )
 
-    for pins, references in _references_by_pins(targets).items():
+    references_by_pins = (
+        _references_by_pins(targets, include_bounds=False)
+        if requested_targets is None
+        else _references_by_pins(requested_targets, include_bounds=True)
+    )
+    for pins, references in references_by_pins.items():
         env = dict(pins)
 
         # Complementing the whole matrix carries every row's atoms on every
@@ -161,18 +169,21 @@ def _check_target_coverage(
 
 
 def _references_by_pins(
-    targets: Sequence[ResolveTarget],
+    targets: Sequence[ResolveTarget], *, include_bounds: bool
 ) -> dict[tuple[tuple[str, str], ...], list[tuple[ResolveTarget, str]]]:
     """Group the distinct target references by the platform axes they pin.
 
     Targets differing only in Python version pin the same axes, so one
-    restricted union serves them all.  Deduped by marker string, so a split
-    minor's slices and the conflict forks of one environment count once.
+    restricted union serves them all. References with the same marker count
+    once, including when several forks share an environment.
     """
     grouped: dict[tuple[tuple[str, str], ...], list[tuple[ResolveTarget, str]]] = {}
     seen: set[str] = set()
     for target in targets:
         marker = declared_range_marker(target)
+        if include_bounds:
+            marker = " and ".join((marker, *target.micro_clauses))
+
         if marker in seen:
             continue
         seen.add(marker)

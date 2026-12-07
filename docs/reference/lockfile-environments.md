@@ -42,6 +42,9 @@ For the first comparison, the lower row uses `<= "3.13.4"` with `!= "3.13.4"` so
 such as 3.13.4rc1. For the second, PEP 440 excludes prereleases of 3.13.4 from the less-than
 comparison, so the dependency is already absent at 3.13.4.dev0.
 
+When a library caller supplies an existing slice, any further splits preserve its patch and
+local-build bounds.
+
 ### CPython implementation versions
 
 On CPython, `implementation_version` matches `python_full_version` and can split the minor the same
