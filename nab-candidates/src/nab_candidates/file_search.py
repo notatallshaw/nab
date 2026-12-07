@@ -948,11 +948,7 @@ class FileSearchProvider(
             candidate = ordered[offset]
             token = self.tokens.ids.get(candidate)
             # Even an excluded yanked file can trigger an admission check.
-            if (
-                candidate.yanked
-                or token is None
-                or not version_range.is_disjoint(Range.singleton(token))
-            ):
+            if candidate.yanked or token is None or token in version_range:
                 break
 
             lower = token if lower is None else min(lower, token)
@@ -1286,6 +1282,7 @@ class FileSearchProvider(
             (name, allowed, None) for name, allowed in self.roots.items()
         )
         visited: set[CandidateType] = set()
+        listings: dict[str, frozenset[CandidateType] | None] = dict.fromkeys(domains)
         while pending:
             name, allowed, fixed_file = pending.popleft()
             allowed = self._bounded_range(name, allowed)
@@ -1299,7 +1296,7 @@ class FileSearchProvider(
             for file, base in self._reachable_files(files, allowed, visited):
                 if any(
                     (not live_only or not source.yanked)
-                    and self._unlisted_source(source, domains)
+                    and self._unlisted_source(source, listings)
                     for source in (file, base)
                 ):
                     return True
@@ -1384,11 +1381,22 @@ class FileSearchProvider(
 
         return allowed
 
-    def _unlisted_source(self, file: CandidateType, domains: set[str]) -> bool:
+    def _unlisted_source(
+        self, file: CandidateType, listings: dict[str, frozenset[CandidateType] | None]
+    ) -> bool:
         package = file.package
+        if package not in listings:
+            return False
+
+        listed = listings[package]
+        if listed is None:
+            # A proof can probe many files against this same listing.
+            listed = listings[package] = frozenset(
+                self.catalogue.cached_choices(package) or ()
+            )
+
         return (
-            package in domains
-            and file not in (self.catalogue.cached_choices(package) or ())
+            file not in listed
             and file not in self.admission.exact_files.get(package, ())
             and self.eligible(file)
             and self.catalogue.range_contains(

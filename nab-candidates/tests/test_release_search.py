@@ -1050,6 +1050,29 @@ def test_file_order_restores_an_excluded_prefix_when_the_domain_widens() -> None
     assert provider.candidate_token("app", allowed) == first_token
 
 
+@pytest.mark.property
+@given(
+    registration_order=st.permutations(tuple(range(1, 9))),
+    domains=st.lists(st.sets(st.integers(1, 8)), min_size=2, max_size=8),
+)
+def test_file_order_respects_each_new_token_domain(
+    registration_order: list[int], domains: list[set[int]]
+) -> None:
+    files = {version: File("app", str(version)) for version in registration_order}
+    session = PythonFileResolution.from_catalogue(
+        Wheels(*files.values()), {"app": VersionRange.full()}, (), {}
+    )
+    provider = session.provider
+    # File identities can be registered before the catalogue supplies release order.
+    tokens = {version: provider.identify(file) for version, file in files.items()}
+
+    for domain in domains:
+        allowed = Range.from_versions(tokens[version] for version in domain)
+        expected = tokens[max(domain)] if domain else None
+
+        assert provider.candidate_token("app", allowed) == expected
+
+
 def test_fallback_ranks_prereleases_using_the_selected_dependency() -> None:
     bad, good = File("app", "1", "bad"), File("app", "1", "good")
     stable, prerelease = File("runtime", "2"), File("runtime", "3rc1")
