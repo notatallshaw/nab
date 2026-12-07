@@ -344,48 +344,55 @@ def _linear_satisfier(
 class TestSatisfierBinarySearch:
     """The earliest-satisfier search and its O(1) effective-range support."""
 
-    def _root(self) -> Incompatibility:
+    def _root(self) -> Incompatibility[str, int]:
         return Incompatibility([], cause=IncompatibilityCause.ROOT)
 
     def test_satisfier_unknown_package(self) -> None:
-        ps = PartialSolution()
+        ps: PartialSolution[str, int] = PartialSolution()
         assert ps.satisfier(Term("missing", Range.full())) is None
 
     def test_satisfier_positive_only_trail(self) -> None:
-        ps = PartialSolution()
+        ps: PartialSolution[str, int] = PartialSolution()
         for upper in (100, 50, 20, 10):
             ps.derive("foo", Range.less_than(upper), positive=True, cause=self._root())
-        # foo is now [.., 10); "foo < 30" first holds once it narrows under 30.
-        s = ps.satisfier(Term("foo", Range.less_than(30)))
+
+        term: Term[str, int] = Term("foo", Range.less_than(30))
+        s = ps.satisfier(term)
+
         assert s is not None
-        assert s is _linear_satisfier(ps, Term("foo", Range.less_than(30)))
+        assert s is _linear_satisfier(ps, term)
 
     def test_satisfier_negative_only_trail(self) -> None:
-        ps = PartialSolution()
+        ps: PartialSolution[str, int] = PartialSolution()
         ps.derive("foo", Range.at_least(5), positive=False, cause=self._root())
         ps.derive("foo", Range.at_least(3), positive=False, cause=self._root())
-        term = Term("foo", Range.at_least(3), positive=False)
+
+        term: Term[str, int] = Term("foo", Range.at_least(3), positive=False)
         s = ps.satisfier(term)
+
         assert s is not None
         assert s is _linear_satisfier(ps, term)
 
     def test_satisfier_positive_term_negative_only_trail_is_none(self) -> None:
-        ps = PartialSolution()
+        ps: PartialSolution[str, int] = PartialSolution()
         ps.derive("foo", Range.at_least(5), positive=False, cause=self._root())
+
         assert ps.satisfier(Term("foo", Range.less_than(5))) is None
 
     def test_satisfier_mixed_trail(self) -> None:
-        ps = PartialSolution()
+        ps: PartialSolution[str, int] = PartialSolution()
         ps.derive("foo", Range.at_least(1), positive=True, cause=self._root())
         ps.derive("foo", Range.less_than(100), positive=True, cause=self._root())
         ps.derive("foo", Range.less_than(10), positive=False, cause=self._root())
-        term = Term("foo", Range.at_least(10))
+
+        term: Term[str, int] = Term("foo", Range.at_least(10))
         s = ps.satisfier(term)
+
         assert s is not None
         assert s is _linear_satisfier(ps, term)
 
     def test_satisfier_matches_linear_over_mixed_trail(self) -> None:
-        ps = PartialSolution()
+        ps: PartialSolution[str, int] = PartialSolution()
         ps.decide("foo", 50)
         ps.backtrack(0)
         for kind, version in [
@@ -396,11 +403,16 @@ class TestSatisfierBinarySearch:
             (True, 3),
             (False, 40),
         ]:
-            rng = Range.at_least(version) if kind else Range.greater_than(version)
+            rng: Range[int] = (
+                Range.at_least(version) if kind else Range.greater_than(version)
+            )
             ps.derive("foo", rng, positive=kind, cause=self._root())
+
         for lo in range(0, 95, 7):
             for positive in (True, False):
-                term = Term("foo", Range.at_least(lo), positive=positive)
+                term: Term[str, int] = Term(
+                    "foo", Range.at_least(lo), positive=positive
+                )
                 assert ps.satisfier(term) is _linear_satisfier(ps, term)
 
 
