@@ -15,10 +15,8 @@ tests exercise:
 
 from __future__ import annotations
 
-import os
 from string import ascii_lowercase, digits
 
-from hypothesis import HealthCheck, settings
 from hypothesis import strategies as st
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
@@ -26,6 +24,7 @@ from packaging.version import Version
 
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
+from nab_test_support.property_budgets import property_settings
 
 PACKAGE_NAMES = [f"pkg{i}" for i in range(10)]
 
@@ -33,25 +32,8 @@ VERSION_POOL = [
     Version(f"{major}.{minor}") for major in range(1, 6) for minor in range(3)
 ]
 
-_DEEP = os.environ.get("HYPOTHESIS_PROFILE") == "deep"
-
-PROPERTY_SETTINGS = settings(
-    max_examples=1000 if _DEEP else 100,
-    deadline=None,
-    suppress_health_check=[HealthCheck.too_slow],
-)
-"""Default settings for fast properties.
-
-The ``deep`` profile (env ``HYPOTHESIS_PROFILE=deep``) bumps
-``max_examples`` to 1000 so a long offline run can hunt for
-counter-examples that the default 100-example budget would miss.
-"""
-
-BRUTE_FORCE_SETTINGS = settings(
-    max_examples=200 if _DEEP else 30,
-    deadline=None,
-    suppress_health_check=[HealthCheck.too_slow],
-)
+PROPERTY_SETTINGS = property_settings()
+BRUTE_FORCE_SETTINGS = property_settings(30, deep=200)
 """Settings for properties that compare against brute-force enumeration."""
 
 MAX_BRUTE_FORCE_COMBINATIONS = 10_000

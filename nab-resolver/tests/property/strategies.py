@@ -17,44 +17,21 @@ reachable choice can be tried and Hypothesis can shrink failures.
 
 from __future__ import annotations
 
-import os
-
-from hypothesis import HealthCheck, settings
 from hypothesis import strategies as st
 
 from nab_resolver.ranges import Range
 from nab_resolver.types import Term
+from nab_test_support.property_budgets import property_settings
 
 PACKAGE_NAMES = [f"pkg{i}" for i in range(15)]
 
 VERSION_RANGE = range(1, 21)
 
-_DEEP = os.environ.get("HYPOTHESIS_PROFILE") == "deep"
-
-PROPERTY_SETTINGS = settings(
-    max_examples=2000 if _DEEP else 200,
-    deadline=None,
-    suppress_health_check=[HealthCheck.too_slow],
-)
-"""Default settings for fast properties.
-
-The ``deep`` profile (env ``HYPOTHESIS_PROFILE=deep``) bumps
-``max_examples`` to 2000 so a long offline run can hunt for
-counter-examples that the default 200-example budget would miss.
-"""
-
-DEEP_SETTINGS = settings(
-    max_examples=5000 if _DEEP else 500,
-    deadline=None,
-    suppress_health_check=[HealthCheck.too_slow],
-)
+PROPERTY_SETTINGS = property_settings(200, deep=2000)
+DEEP_SETTINGS = property_settings(500, deep=5000)
 """Heavier settings for properties that benefit from more examples."""
 
-BRUTE_FORCE_SETTINGS = settings(
-    max_examples=200 if _DEEP else 50,
-    deadline=None,
-    suppress_health_check=[HealthCheck.too_slow],
-)
+BRUTE_FORCE_SETTINGS = property_settings(50, deep=200)
 """Settings for properties that compare against brute-force enumeration."""
 
 

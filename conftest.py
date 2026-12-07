@@ -9,6 +9,8 @@ import sysconfig
 import pytest
 from hypothesis import HealthCheck, settings
 
+from nab_test_support.property_budgets import DEEP_EXAMPLES
+
 pytest_plugins = ("nab_test_support.tests.conftest",)
 
 settings.register_profile("dev", settings.get_profile("default"), max_examples=20)
@@ -16,7 +18,7 @@ settings.register_profile("ci", settings.get_profile("ci"), max_examples=200)
 settings.register_profile(
     "deep",
     settings.get_profile("default"),
-    max_examples=2000,
+    max_examples=DEEP_EXAMPLES,
     deadline=None,
     print_blob=True,
     suppress_health_check=[HealthCheck.too_slow],

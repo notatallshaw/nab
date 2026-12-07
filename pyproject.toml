@@ -628,6 +628,7 @@ include = [
     "nab-candidates/tests/test_solver_only.py",
     "nab-index/tests/atomic_fd_checks.py",
     "nab-index/tests/http_backend_install_checks.py",
+    "nab-project/test-support/nab_test_support/property_budgets.py",
     "nab-project/tests/data/backends/inspect_installation.py",
     "nab-project/tests/data/backends/metadata_backend.py",
     "nab-project/tests/data/backends/project_backend.py",
@@ -642,6 +643,7 @@ include = [
 # Editable installs hide the workspace packages from pyright's auto-detection;
 # point it at the source trees directly so cross-package imports resolve.
 # Include the checkout root for benchmark imports from the resolver test tree.
+# Include the shared test support that pytest loads from the checkout.
 extraPaths = [
     ".",
     "nab-resolver/src",
@@ -649,6 +651,7 @@ extraPaths = [
     "nab-candidates/src",
     "nab-provider/src",
     "nab-project/src",
+    "nab-project/test-support",
     "nab-index/src",
     "src",
 ]

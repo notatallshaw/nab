@@ -19,11 +19,10 @@ Invariants:
 
 from __future__ import annotations
 
-import os
 from datetime import datetime, timezone
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import given
 from hypothesis import strategies as st
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
@@ -32,6 +31,7 @@ from nab.config.values.overrides import check_package_override_overlap
 from nab_provider.errors import ConfigError
 from nab_provider.overrides import PackageOverride
 from nab_provider.provider import BuildPolicy, DistPolicy
+from nab_test_support.property_budgets import property_settings
 
 pytestmark = pytest.mark.property
 
@@ -42,13 +42,7 @@ NAME = "foo"
 # the always-overlaps case is exercised.
 SPECIFIERS = ["", "<=2", ">=2", "<3", ">=3", ">1,<4", "==2"]
 
-_DEEP = os.environ.get("HYPOTHESIS_PROFILE") == "deep"
-
-PROPERTY_SETTINGS = settings(
-    max_examples=1000 if _DEEP else 100,
-    deadline=None,
-    suppress_health_check=[HealthCheck.too_slow],
-)
+PROPERTY_SETTINGS = property_settings()
 
 
 @st.composite

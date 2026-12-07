@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import os
 from itertools import product
 
 import pytest
-from hypothesis import example, given, settings
+from hypothesis import example, given
 from hypothesis import strategies as st
 from packaging.markers import Marker, default_environment
 from packaging.specifiers import SpecifierSet
@@ -21,12 +20,10 @@ from nab_provider.target import (
     MicroBoundaries,
     ResolveTarget,
 )
+from nab_test_support.property_budgets import property_settings
 
 pytestmark = pytest.mark.property
-PROPERTY_SETTINGS = settings(
-    max_examples=1000 if os.environ.get("HYPOTHESIS_PROFILE") == "deep" else 100,
-    deadline=None,
-)
+PROPERTY_SETTINGS = property_settings(allow_slow=False)
 
 minors = st.sampled_from(KNOWN_PYTHON_MINORS)
 platform_ids = st.sampled_from(sorted(PLATFORM_MARKERS))

@@ -1,14 +1,6 @@
 """Example budgets for the index property suites."""
 
-import os
+from nab_test_support.property_budgets import property_settings
 
-from hypothesis import HealthCheck, settings
-
-_DEEP = os.environ.get("HYPOTHESIS_PROFILE") == "deep"
-
-PROPERTY_SETTINGS = settings(
-    max_examples=1000 if _DEEP else 100,
-    deadline=None,
-    suppress_health_check=[HealthCheck.too_slow],
-)
-DEEP_SETTINGS = settings(PROPERTY_SETTINGS, max_examples=3000 if _DEEP else 300)
+PROPERTY_SETTINGS = property_settings()
+DEEP_SETTINGS = property_settings(300, deep=3000)
