@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
 _SOLVER_PACKAGES = (
     "nab",
+    "nab_candidates",
     "nab_index",
     "nab_markersets",
     "nab_project",
