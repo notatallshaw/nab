@@ -18,8 +18,8 @@ from typing import TYPE_CHECKING
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import Version
 
+from nab_candidates.records import HashableRecord
 from nab_markersets.python_versions import validate_python_version
-from nab_project.value import ValueType
 from nab_provider.targets.matrix import (
     ImplementationOverride,
     Matrix,
@@ -62,7 +62,7 @@ if TYPE_CHECKING:
         pypy_abi: str | None
 
 
-class MatrixConfig(ValueType):
+class MatrixConfig(HashableRecord):
     """Shared matrix defaults and independently expanded include entries."""
 
     __slots__ = __match_args__ = (

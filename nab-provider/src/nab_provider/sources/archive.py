@@ -17,9 +17,10 @@ __lazy_modules__ = (
     "nab_provider.sources.subdirectory",
 )
 
+from nab_candidates.records import HashableRecord
+
 from ..digest import is_hex_digest
 from ..index.hashes import ACCEPTED_HASH_ALGORITHMS
-from ..value import SlottedValue
 from .subdirectory import decode_subdirectory
 
 __all__ = [
@@ -32,7 +33,7 @@ class ArchiveRequestError(Exception):
     """Raised when an archive URL cannot be parsed."""
 
 
-class ArchiveRequest(SlottedValue):
+class ArchiveRequest(HashableRecord):
     """Parsed representation of a direct-URL archive requirement.
 
     ``url`` is the archive URL with the ``#`` fragment stripped.

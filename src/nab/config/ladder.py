@@ -24,8 +24,8 @@ import enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from nab_candidates.records import HashableRecord
 from nab_project import toml_io
-from nab_project.value import ValueType
 from nab_provider.policy import ResolveMode
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
@@ -143,7 +143,7 @@ def pyproject_registry_keys() -> frozenset[str]:
     )
 
 
-class Origin(ValueType):
+class Origin(HashableRecord):
     """Where a value came from: a source kind plus a display label."""
 
     __slots__ = __match_args__ = ("kind", "label")
@@ -177,7 +177,7 @@ def scope_label(kind: SourceKind) -> str:
 _NO_RAW: Mapping[str, Any] = {}
 
 
-class Layer(ValueType):
+class Layer(HashableRecord):
     """Bindings discovered from one configuration source.
 
     ``raw`` retains tables that must be folded before parsing.
@@ -201,7 +201,7 @@ class Layer(ValueType):
         self.raw = raw
 
 
-class RejectedLayer(ValueType):
+class RejectedLayer(HashableRecord):
     """A source binding rejected for its key or scope."""
 
     __slots__ = __match_args__ = ("origin", "key", "reason")
@@ -217,7 +217,7 @@ class RejectedLayer(ValueType):
         self.reason = reason
 
 
-class EffectiveValue(ValueType):
+class EffectiveValue(HashableRecord):
     """One option's winning value plus its full shadowed stack."""
 
     __slots__ = __match_args__ = (

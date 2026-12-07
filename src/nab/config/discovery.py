@@ -19,11 +19,11 @@ from typing import TYPE_CHECKING
 
 import tomli
 
+from nab_candidates.records import HashableRecord
 from nab_project import toml_io
 from nab_project.paths import PathState, path_state, realpath
 from nab_project.project_input.document import InputFormat, read_input_document
 from nab_project.project_input.errors import ScriptMetadataError
-from nab_project.value import ValueType
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from .. import env
@@ -50,7 +50,7 @@ if TYPE_CHECKING:
     from .._cli.definition.model import Opt
 
 
-class SourceRoots(ValueType):
+class SourceRoots(HashableRecord):
     """Injectable roots for configuration discovery.
 
     A ``None`` field skips that source. Project discovery does not walk upward.

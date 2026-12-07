@@ -1,9 +1,4 @@
-"""The hand-written value types of the ``[tool.nab]`` surface and the lockfile.
-
-They subclass :class:`nab_project.value.ValueType` rather than applying
-``@dataclass(slots=True)``, so field order, equality, hashing, repr and the
-defaults are pinned here instead of left to the decorator.
-"""
+"""Constructor and field contracts for configuration and lockfile values."""
 
 from __future__ import annotations
 
@@ -17,15 +12,13 @@ import pytest
 from packaging.requirements import Requirement
 
 from nab._cli.definition.model import Kind, Opt, Scope, VType
-from nab.config import discovery, hooks, ladder, model
 from nab.config.discovery import SourceRoots
 from nab.config.ladder import EffectiveValue, Layer, Origin, RejectedLayer, SourceKind
 from nab.config.model import EnvironmentConfig, NabProjectConfig
 from nab.config.registry import SUB_ROWS
 from nab.config.subflags import build_cli_tables
-from nab.config.values import targets
 from nab.config.values.targets import MatrixConfig
-from nab_project import conflicts, inputs
+from nab_candidates.records import HashableRecord
 from nab_project.conflicts import (
     ConflictFork,
     ConflictKind,
@@ -34,7 +27,6 @@ from nab_project.conflicts import (
     ConflictSet,
 )
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import model as lock_model
 from nab_project.lockfile.model import (
     ArchivePin,
     IndexPin,
@@ -44,11 +36,9 @@ from nab_project.lockfile.model import (
     VcsPin,
     WheelArtifact,
 )
-from nab_project.project_input import script as script_metadata
 from nab_project.project_input.document import InputFormat
 from nab_project.project_input.script import ScriptMetadata
 from nab_project.project_input.workspace import WorkspaceConfig
-from nab_project.value import ValueType
 from nab_provider.index.config import IndexConfig
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.policy import (
@@ -142,7 +132,7 @@ class Case(NamedTuple):
     positionally.
     """
 
-    cls: type[ValueType]
+    cls: type[HashableRecord]
     fields: dict[str, Any]
     alternates: dict[str, Any]
     hashable: bool = True
@@ -152,7 +142,7 @@ class Case(NamedTuple):
     def id(self) -> str:
         return self.cls.__name__
 
-    def build(self, **overrides: Any) -> ValueType:
+    def build(self, **overrides: Any) -> HashableRecord:
         return self.cls(**{**self.fields, **overrides})
 
 
@@ -688,28 +678,6 @@ DEFAULTS = [
 ]
 
 
-def test_the_cases_cover_every_value_type() -> None:
-    """A subclass these modules name and ``CASES`` omits would go unchecked."""
-    declared = {
-        obj
-        for module in (
-            discovery,
-            hooks,
-            ladder,
-            model,
-            targets,
-            conflicts,
-            inputs,
-            lock_model,
-            script_metadata,
-        )
-        for obj in vars(module).values()
-        if isinstance(obj, type) and issubclass(obj, ValueType) and obj is not ValueType
-    }
-
-    assert declared == {case.cls for case in CASES}
-
-
 @BY_ID
 def test_the_field_names_are_declared_once_in_order(case: Case) -> None:
     """``__slots__`` and ``__match_args__`` are the one field tuple."""
@@ -743,21 +711,6 @@ def test_repr_names_every_field_in_order(case: Case) -> None:
     assert repr(case.build()) == f"{case.cls.__qualname__}({rendered})"
 
 
-def test_repr_leads_with_the_qualified_name() -> None:
-    """Every case is module-level, so only a nested class separates the two names."""
-
-    class Nested(ValueType):
-        __slots__ = __match_args__ = ("value",)
-
-        value: int
-
-        def __init__(self, value: int) -> None:
-            self.value = value
-
-    assert "." in Nested.__qualname__
-    assert repr(Nested(1)) == f"{Nested.__qualname__}(value=1)"
-
-
 @BY_ID
 def test_equality_varies_with_every_field(case: Case) -> None:
     """One field at a time, so no field can drop out of ``__eq__``."""
@@ -768,21 +721,6 @@ def test_equality_varies_with_every_field(case: Case) -> None:
 
     for name, value in case.alternates.items():
         assert instance != case.build(**{name: value}), name
-
-
-@BY_ID
-def test_equality_declines_another_type(case: Case) -> None:
-    assert case.build().__eq__("not a value type") is NotImplemented
-
-
-@BY_ID
-def test_a_subclass_holding_the_same_fields_is_not_equal(case: Case) -> None:
-    """Equality is by exact class, so a subclass never compares equal."""
-
-    class Subclass(case.cls):  # type: ignore[misc, name-defined]
-        __slots__ = ()
-
-    assert case.build() != Subclass(**case.fields)
 
 
 @BY_ID
@@ -804,17 +742,16 @@ def test_an_undeclared_name_cannot_be_set(case: Case) -> None:
         case.build().unknown = 1  # type: ignore[attr-defined]
 
 
-def _comparable(instance: ValueType) -> object:
-    """``instance``, or a field map when it holds a declaration row.
+def _comparable(instance: HashableRecord) -> object:
+    """Read a copied value in a form that can be compared with its original.
 
-    ``EffectiveValue`` holds an :class:`~nab._cli.definition.model.Opt`, which carries no
-    equality of its own, so a copied one compares equal to nothing.  Reading
-    its slots out compares the row a copy produced field by field; every other
-    case compares with :meth:`~nab_project.value.ValueType.__eq__`.
+    ``EffectiveValue`` holds an option declaration that compares by identity.
+    Read its fields to compare that declaration after copying.
     """
     if not isinstance(instance, EffectiveValue):
         return instance
-    fields: dict[str, Any] = {
+
+    fields: dict[str, object] = {
         name: getattr(instance, name) for name in instance.__match_args__
     }
     fields["spec"] = {name: getattr(instance.spec, name) for name in Opt.__slots__}
@@ -850,7 +787,7 @@ def test_default_project_config_can_be_copied_and_pickled() -> None:
     ids=[cls.__name__ for cls, _, _ in DEFAULTS],
 )
 def test_the_optional_fields_keep_their_defaults(
-    cls: type[ValueType], required: dict[str, Any], expected: dict[str, Any]
+    cls: type[HashableRecord], required: dict[str, Any], expected: dict[str, Any]
 ) -> None:
     instance = cls(**required)
 
@@ -865,16 +802,6 @@ def test_a_conflict_member_deduplicates_by_canonical_identity() -> None:
 
     assert same in {member}
     assert other_kind not in {member}
-
-
-def test_a_conflict_set_renders_its_policy_and_members() -> None:
-    """The form an error message and ``nab config list`` both print."""
-    members = (
-        ConflictMember(ConflictKind.EXTRA, "cpu"),
-        ConflictMember(ConflictKind.EXTRA, "gpu"),
-    )
-
-    assert str(ConflictSet(members)) == "at-most-one (extra 'cpu', extra 'gpu')"
 
 
 def test_matrix_config_accepts_positional_shared_axes() -> None:

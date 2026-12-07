@@ -12,7 +12,7 @@ __lazy_modules__ = (
 
 import logging
 from datetime import timezone
-from typing import TYPE_CHECKING, Any, ClassVar, Final
+from typing import TYPE_CHECKING, ClassVar, Final
 
 from packaging.utils import canonicalize_name
 from packaging.version import Version
@@ -21,7 +21,6 @@ from nab_candidates.records import HashableRecord, Record, replace_record
 from nab_provider.index.hashes import ACCEPTED_HASH_ALGORITHMS
 from nab_provider.value import FACTORY, FactoryDefault, factory_value
 
-from ..value import ValueType
 from .errors import LockValidationError, MissingHashError
 
 if TYPE_CHECKING:
@@ -91,7 +90,7 @@ def _require_primary_digest(
     raise MissingHashError(msg)
 
 
-class WheelArtifact(ValueType):
+class WheelArtifact(HashableRecord):
     """A single wheel file to record in the lockfile.
 
     ``hashes`` is the set of (algorithm, digest) pairs the index
@@ -147,7 +146,7 @@ class WheelArtifact(ValueType):
         return _require_primary_digest(self.hashes, self.filename)
 
 
-class SdistArtifact(ValueType):
+class SdistArtifact(HashableRecord):
     """An sdist tarball to record in the lockfile.
 
     See :class:`WheelArtifact` for the meaning of ``hashes``,
@@ -193,7 +192,7 @@ class SdistArtifact(ValueType):
         return _require_primary_digest(self.hashes, self.filename)
 
 
-class IndexPin(ValueType):
+class IndexPin(HashableRecord):
     """A package resolved from a Simple-API index.
 
     ``index`` is the URL of the Simple-API root that served the
@@ -234,15 +233,11 @@ class IndexPin(ValueType):
         self.requires_python = requires_python
 
     def replace(self, **changes: object) -> IndexPin:
-        """Return a copy with the requested changes."""
-        kept: dict[str, Any] = {
-            name: getattr(self, name) for name in self.__match_args__
-        }
-        kept.update(changes)
-        return IndexPin(**kept)
+        """Copy this record with the supplied fields updated."""
+        return replace_record(self, **changes)
 
 
-class LocalPin(ValueType):
+class LocalPin(HashableRecord):
     """A package resolved from a local checkout.
 
     ``path`` is the absolute filesystem path the resolver was pointed
@@ -278,7 +273,7 @@ class LocalPin(ValueType):
         self.subdirectory = subdirectory
 
 
-class VcsPin(ValueType):
+class VcsPin(HashableRecord):
     """A package resolved from a VCS clone.
 
     ``repo_url`` is the reproducible pip-style installable URL: the
@@ -340,7 +335,7 @@ class VcsPin(ValueType):
         self.vcs_type = vcs_type
 
 
-class ArchivePin(ValueType):
+class ArchivePin(HashableRecord):
     """A package resolved from a direct-URL archive.
 
     ``url`` is the archive URL with the hash fragment stripped, written
@@ -385,7 +380,7 @@ class ArchivePin(ValueType):
 PinShape = IndexPin | LocalPin | VcsPin | ArchivePin
 
 
-class Provenance(ValueType):
+class Provenance(HashableRecord):
     """Optional ``[tool.nab]`` provenance block written into the lock.
 
     PEP 751 lets tools record any additional metadata under

@@ -24,3 +24,6 @@ Python packages.
 `CandidateIdentity` describes what the file search reads from a candidate. A hashable class with
 `package`, `base`, `label` and `yanked` attributes satisfies that protocol. Use `VersionCandidate`
 as a starting point for PEP 440 versions.
+
+`records` supplies field comparison, representation, and constructor-based copying for hand-written
+records. Use `HashableRecord` when the comparison fields support hashing.

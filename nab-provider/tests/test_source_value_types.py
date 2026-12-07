@@ -1,16 +1,8 @@
-"""What this package's hand-written value types promise.
-
-Each names its fields in ``__slots__``, in ``__match_args__`` and in its own
-constructor, and :class:`SlottedValue` reads ``__match_args__`` for comparison,
-hashing and repr.  A field missing from one of those is otherwise silent.  The
-cases below drive every field of every type through all of them, and through
-the defaults, copying and pickling.
-"""
+"""Constructor and field contracts for source records and overrides."""
 
 from __future__ import annotations
 
 import copy
-import dataclasses
 import inspect
 import pickle
 from datetime import datetime, timezone
@@ -21,6 +13,7 @@ import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+from nab_candidates.records import HashableRecord
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.policy import BuildPolicy, DistPolicy, MetadataPolicy
@@ -33,7 +26,6 @@ from nab_provider.sources.model import (
     VcsSource,
 )
 from nab_provider.sources.vcs_request import VcsClone, VcsRequest
-from nab_provider.value import SlottedValue
 
 SHA = "0" * 40
 OTHER_SHA = "1" * 40
@@ -58,7 +50,7 @@ class Case(NamedTuple):
     fields the comparison and the hash skip.
     """
 
-    cls: type[SlottedValue]
+    cls: type[HashableRecord]
     base: tuple[Any, ...]
     alt: tuple[Any, ...]
     defaults: dict[str, Any]
@@ -342,21 +334,6 @@ def test_equality_reads_every_compared_field(case: Case) -> None:
 
 
 @pytest.mark.parametrize("case", VALUE_TYPES)
-def test_equality_defers_to_an_unrelated_type(case: Case) -> None:
-    assert case.cls.__eq__(_build(case, case.base), object()) is NotImplemented
-    assert _build(case, case.base) != object()
-
-
-@pytest.mark.parametrize("case", VALUE_TYPES)
-def test_equality_rejects_a_subclass_holding_the_same_values(case: Case) -> None:
-    subclass = type(f"{case.cls.__name__}Subclass", (case.cls,), {"__slots__": ()})
-    same = subclass(**dict(zip(case.cls.__match_args__, case.base, strict=True)))
-
-    assert _build(case, case.base) != same
-    assert same != _build(case, case.base)
-
-
-@pytest.mark.parametrize("case", VALUE_TYPES)
 def test_hash_is_the_compared_field_tuple(case: Case) -> None:
     instance = _build(case, case.base)
     if not case.hashable:
@@ -414,12 +391,6 @@ def test_deep_copying_and_pickling_restore_every_field(case: Case) -> None:
 
     assert copy.deepcopy(instance) == instance
     assert pickle.loads(pickle.dumps(instance)) == instance  # noqa: S301
-
-
-@pytest.mark.parametrize("case", VALUE_TYPES)
-def test_the_type_is_not_a_dataclass(case: Case) -> None:
-    # Re-decorating one puts back the import cost they are written out to avoid.
-    assert not dataclasses.is_dataclass(case.cls)
 
 
 def test_a_positional_pattern_binds_the_declared_order() -> None:

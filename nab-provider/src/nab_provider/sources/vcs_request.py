@@ -13,7 +13,8 @@ import re
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import unquote, urlsplit
 
-from ..value import SlottedValue
+from nab_candidates.records import HashableRecord
+
 from .subdirectory import decode_subdirectory
 
 if TYPE_CHECKING:
@@ -76,7 +77,7 @@ class VcsCloneError(Exception):
     """Raised when a clone or ref resolution fails."""
 
 
-class VcsClone(SlottedValue):
+class VcsClone(HashableRecord):
     """Result of :func:`nab_index.vcs.prepare_clone`.
 
     ``path`` is the absolute filesystem path to the (possibly
@@ -96,7 +97,7 @@ class VcsClone(SlottedValue):
         self.subdirectory = subdirectory
 
 
-class VcsRequest(SlottedValue):
+class VcsRequest(HashableRecord):
     """Parsed representation of a ``git+https://repo.git@ref#...`` URL.
 
     ``ref`` may be a 40-char SHA or a branch / tag name.  ``ref`` of

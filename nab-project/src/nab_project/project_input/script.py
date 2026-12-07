@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 import tomli
 from packaging.specifiers import SpecifierSet
 
+from nab_candidates.records import HashableRecord
 from nab_provider.metadata import validate_specifier_versions
 from nab_provider.project_requirements import (
     InvalidProjectRequirementError,
@@ -25,7 +26,6 @@ from nab_provider.project_requirements import (
 )
 
 from .. import toml_io
-from ..value import ValueType
 from .errors import ScriptMetadataError
 
 if TYPE_CHECKING:
@@ -39,7 +39,7 @@ __all__ = ["ScriptMetadata", "read_script_metadata"]
 _BLOCK_HEADER = re.compile(r"/// ([A-Za-z0-9-]+)")
 
 
-class ScriptMetadata(ValueType):
+class ScriptMetadata(HashableRecord):
     """Validated script requirements and its tool configuration."""
 
     __slots__ = __match_args__ = ("dependencies", "requires_python", "tool")

@@ -129,6 +129,7 @@ def test_empty_field_overrides_ignore_inherited_values(
 
     assert left == right
     assert hash(left) == hash(right)
+    assert HashableData(1).__eq__(left) is NotImplemented
 
 
 def test_slotted_values_support_copy_and_pickle() -> None:

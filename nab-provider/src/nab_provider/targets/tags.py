@@ -37,8 +37,6 @@ from packaging.version import Version
 
 from nab_candidates.records import HashableRecord
 
-from ..value import SlottedValue
-
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
@@ -615,7 +613,7 @@ class _Unplaced(enum.Enum):
 _UNPLACED: Final = _Unplaced.TOKEN
 
 
-class _AxisIndex(SlottedValue):
+class _AxisIndex(HashableRecord):
     """Where a tag sits in a target's preference order.
 
     ``multiplied`` holds the first index of each interpreter/abi block the
@@ -661,7 +659,7 @@ class _AxisIndex(SlottedValue):
         return self.fixed.get(tag)
 
 
-class TagSet(SlottedValue):
+class TagSet(HashableRecord):
     """The wheel tags one target accepts, in install-preference order.
 
     A target's tags are the cross product of its interpreter/abi axis with
