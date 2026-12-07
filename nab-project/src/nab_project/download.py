@@ -24,6 +24,7 @@ __lazy_modules__ = (
     "nab_index.simple.local",
     "nab_project._concurrency",
     "nab_project.lockfile",
+    "nab_project.lockfile.errors",
     "nab_provider.errors",
     "pathlib",
     "posixpath",
@@ -49,6 +50,7 @@ from nab_provider.errors import HttpError
 from nab_provider.value import replace
 
 from ._concurrency import validate_max_concurrency
+from .lockfile.errors import MissingHashError
 from .lockfile.model import ArchivePin, IndexPin, LocalPin, LockInput, VcsPin
 
 if TYPE_CHECKING:
@@ -58,7 +60,7 @@ if TYPE_CHECKING:
     from nab_index.cache import BuildWheelCache
     from nab_index.http.transport import AsyncHttpTransport
 
-    from .lockfile.model import PinShape
+    from .lockfile.model import PinShape, SdistArtifact, WheelArtifact
 
 __all__ = [
     "DownloadEntry",
@@ -74,7 +76,7 @@ logger = logging.getLogger(__name__)
 
 
 class DownloadError(Exception):
-    """A downloaded artefact failed hash verification or the HTTP fetch."""
+    """An artefact could not be fetched or verified."""
 
 
 class DownloadEntry(HashableRecord):
@@ -149,7 +151,8 @@ def iter_artifacts(lock_input: LockInput) -> Iterable[DownloadEntry]:
     A wheel, sdist, or direct-URL archive for each pin, deduplicated
     by URL across the targets the resolve ran against so an artefact
     shared by several of them is downloaded once.  Local and VCS pins
-    carry no downloadable URL and are skipped.
+    carry no downloadable URL and are skipped. An artefact without a supported
+    hash raises :class:`DownloadError`.
     """
     seen: set[str] = set()
     for label in sorted(lock_input.targets):
@@ -160,13 +163,22 @@ def iter_artifacts(lock_input: LockInput) -> Iterable[DownloadEntry]:
                     yield entry
 
 
+def _download_digest(
+    artifact: ArchivePin | SdistArtifact | WheelArtifact,
+) -> tuple[str, str]:
+    try:
+        return artifact.primary_digest
+    except MissingHashError as exc:
+        raise DownloadError(str(exc)) from exc
+
+
 def _entries_for_pin(canonical: str, pin: PinShape) -> Iterable[DownloadEntry]:
     # Index and archive pins carry a downloadable, hash-verified URL; local and
     # VCS pins live elsewhere on disk and carry no hash, so they are skipped.
     if isinstance(pin, IndexPin):
         yield from _iter_index_pin(canonical, pin)
     elif isinstance(pin, ArchivePin):
-        algo, digest = pin.primary_digest
+        algo, digest = _download_digest(pin)
         parts = urlsplit(pin.url)
         local_path = parse_file_url(pin.url) if parts.scheme == "file" else None
         yield DownloadEntry(
@@ -189,7 +201,7 @@ def _iter_index_pin(canonical: str, pin: IndexPin) -> Iterable[DownloadEntry]:
     # Recorded digests are lowercased to match hashlib.hexdigest() output:
     # index-fed flows already lowercase, but a caller-built LockInput may not.
     if pin.sdist is not None:
-        algo, digest = pin.sdist.primary_digest
+        algo, digest = _download_digest(pin.sdist)
         yield DownloadEntry(
             package=canonical,
             version=pin.version,
@@ -200,7 +212,7 @@ def _iter_index_pin(canonical: str, pin: IndexPin) -> Iterable[DownloadEntry]:
             local_path=pin.sdist.local_path,
         )
     for wheel in pin.wheels:
-        algo, digest = wheel.primary_digest
+        algo, digest = _download_digest(wheel)
         yield DownloadEntry(
             package=canonical,
             version=pin.version,
@@ -295,10 +307,10 @@ def download_lock(
     """
     try:
         validate_max_concurrency(max_concurrency)
-        output_dir.mkdir(parents=True, exist_ok=True)
         artefacts = _coalesce_download_targets(
             iter_artifacts(lock_input), offline=offline
         )
+        output_dir.mkdir(parents=True, exist_ok=True)
     except BaseException:
         run_download(transport.aclose)
         raise
