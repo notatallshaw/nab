@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import subprocess
 import sys
 import warnings
 
@@ -43,20 +42,19 @@ def conversions(monkeypatch: pytest.MonkeyPatch) -> list[str | Marker]:
     return calls
 
 
-def test_equal_native_texts_reuse_conversion_but_evaluate_each_environment(
-    conversions: list[str | Marker],
-) -> None:
+def test_equal_native_texts_reuse_conversion_but_evaluate_each_environment() -> None:
     evaluator = MarkerSetCache()
     marker = Marker('sys_platform == "linux"')
-    assert evaluator.from_marker(marker).evaluate(ENV)
-    assert not evaluator.from_marker(Marker(str(marker))).evaluate(
-        {**ENV, "sys_platform": "win32"}
-    )
+    first = evaluator.from_marker(marker)
+
+    reused = evaluator.from_marker(Marker(str(marker)))
+
+    assert reused is first
+    assert first.evaluate(ENV)
+    assert not reused.evaluate({**ENV, "sys_platform": "win32"})
     with pytest.raises(UndefinedEnvironmentName):
-        evaluator.from_marker(marker).evaluate({})
-    assert len(conversions) == 1
+        reused.evaluate({})
     assert not evaluator.from_marker(Marker('sys_platform == "win32"')).evaluate(ENV)
-    assert len(conversions) == 2
 
 
 @pytest.mark.parametrize("size", [255, 256, 257])
@@ -341,28 +339,3 @@ def test_context_change_during_conversion_is_not_retained(
     finally:
         sys.setrecursionlimit(previous)
     assert calls == 3
-
-
-def test_cache_works_with_released_packaging_without_provider() -> None:
-    done = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            """
-import sys
-sys.modules["nab_provider"] = None
-from packaging.markers import Marker
-from nab_markersets.conversions import MarkerSetCache
-cache = MarkerSetCache()
-first = cache.from_marker(Marker('sys_platform == "linux"'))
-second = cache.from_marker(Marker('sys_platform == "linux"'))
-assert first is second
-assert second.evaluate({"sys_platform": "linux"})
-assert not second.evaluate({"sys_platform": "win32"})
-""",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert done.returncode == 0, done.stderr

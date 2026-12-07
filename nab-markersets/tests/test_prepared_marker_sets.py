@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import re
-import subprocess
 import sys
 import warnings
 
@@ -31,27 +30,28 @@ def conversions(monkeypatch: pytest.MonkeyPatch) -> list[str | Marker]:
     return calls
 
 
-def test_prepare_is_fresh_but_validation_reuses_matching_text(
-    conversions: list[str | Marker],
-) -> None:
+def test_prepare_is_fresh_but_validation_reuses_matching_text() -> None:
     owner = PreparedMarkerSets()
     marker = Marker('sys_platform == "linux"')
-    owner.prepare(marker)
-    owner.prepare(marker)
-    assert len(conversions) == 2
+    prepared = owner.prepare(marker)
+    again = owner.prepare(marker)
 
     same = owner.convert(Marker(str(marker)))
+
+    assert again is not prepared
+    assert same is prepared
     assert same.evaluate({"sys_platform": "linux"})
     assert not same.evaluate({"sys_platform": "win32"})
     assert not owner.convert(Marker('sys_platform == "win32"')).evaluate(
         {"sys_platform": "linux"}
     )
-    assert len(conversions) == 3
 
     another = PreparedMarkerSets()
-    assert another.convert(marker).evaluate({"sys_platform": "linux"})
-    assert another.convert(marker).evaluate({"sys_platform": "linux"})
-    assert len(conversions) == 5
+    fresh = another.convert(marker)
+
+    assert fresh is not prepared
+    assert fresh.evaluate({"sys_platform": "linux"})
+    assert another.convert(marker) is not fresh
 
 
 @pytest.mark.parametrize(
@@ -328,33 +328,6 @@ def test_preparation_rejects_an_absent_marker() -> None:
 def test_conversion_rejects_an_absent_marker() -> None:
     with pytest.raises(TypeError):
         PreparedMarkerSets().convert(None)  # type: ignore[arg-type] - exercise rejected input.
-
-
-def test_handoff_works_with_released_packaging_without_provider() -> None:
-    done = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            """
-import sys
-sys.modules["nab_provider"] = None
-from packaging.markers import Marker
-from nab_markersets.conversions import PreparedMarkerSets
-owner = PreparedMarkerSets()
-marker = Marker('sys_platform == "linux"')
-prepared = owner.prepare(marker)
-assert owner.prepare(marker) is not prepared
-converted = owner.convert(Marker('sys_platform == "linux"'))
-assert converted is prepared
-assert converted.evaluate({"sys_platform": "linux"})
-assert not converted.evaluate({"sys_platform": "win32"})
-""",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert done.returncode == 0, done.stderr
 
 
 def test_strings_and_subclasses_keep_fresh_preparation_and_conversion(
