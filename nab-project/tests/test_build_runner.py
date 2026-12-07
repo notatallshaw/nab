@@ -4863,7 +4863,7 @@ class TestBuildEnvHeaderScheme:
             expected = venv_path / "include" / "site" / f"python{py_version}"
 
             assert set(SCHEME_NAMES) <= set(paths)
-            assert Path(paths["headers"]) == expected
+            assert Path(paths["headers"]).samefile(expected)
             assert (
                 expected / "greenlet" / "greenlet.h"
             ).read_bytes() == b"#define GREENLET_H\n"
