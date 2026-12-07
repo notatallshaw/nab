@@ -57,9 +57,10 @@ file is `$XDG_CONFIG_HOME/nab/nab.toml`. Otherwise Nab reads `~/.config/nab/nab.
 Directory-level `nab.toml` discovery uses the directory containing `pyproject.toml` or, with
 `--script`, the script's directory. It does not search parent directories.
 
-To reuse another package manager's settings in a native lock, enable the import for
-[uv's package choices](formats.md#import-uvs-package-choices) or
-[PDM or Poetry settings](formats.md#import-pdm-or-poetry-settings).
+Configuration discovery is limited to Nab's files, its table in the project,
+and its environment variables. To reuse another tool's settings in a native
+lock, enable the import for [uv's package choices](formats.md#import-uvs-package-choices)
+or [PDM or Poetry settings](formats.md#import-pdm-or-poetry-settings).
 
 ## Environment variables
 
