@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 __lazy_modules__ = (
+    "collections.abc",
     "nab",
     "nab.config.errors",
     "nab.config.hooks",
@@ -14,6 +15,7 @@ __lazy_modules__ = (
 )
 
 import logging
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -43,8 +45,6 @@ from .registry import OPTIONS
 from .subflags import BY_PARENT
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from nab_project.project_input.prepared import PreparedProjectInput
 
     from .._cli.definition.model import Opt
@@ -112,7 +112,7 @@ def _load_toml_layer(
     raw = _read_raw_table(path, kind, project_input=project_input)
     origin = Origin(kind, str(path))
     values: dict[str, object] = {}
-    raw_tables: dict[str, object] = {}
+    raw_tables: dict[str, Mapping[str, object]] = {}
 
     with declaring_dir(path.parent), key_prefix(project_key_path("", kind)):
         for key, value in raw.items():
@@ -141,7 +141,7 @@ def _load_toml_layer(
                 raise SourceConfigError(msg)
 
             values[key] = spec.parse(value, where)
-            if key in BY_PARENT:
+            if key in BY_PARENT and isinstance(value, Mapping):
                 raw_tables[key] = value
 
     return Layer(origin, values, raw_tables)
