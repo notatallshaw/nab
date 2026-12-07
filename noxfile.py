@@ -105,6 +105,7 @@ TYPED_TEST_FILES = [
     "nab-index/tests/http_backend_install_checks.py",
     "nab-project/tests/test_project_fetch_port.py",
     "nab-provider/tests/test_provider_imports.py",
+    "nab-provider/tests/test_version_candidate_integration.py",
     "nab-provider/tests/priority_conflict_case.py",
     "nab-resolver/tests/range_hash_seed_checks.py",
 ]
