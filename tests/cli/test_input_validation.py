@@ -52,6 +52,44 @@ def test_local_source_naming_another_project_exits(
     assert capsys.readouterr().err.splitlines() == [expected]
 
 
+@pytest.mark.parametrize("command", ["lock", "download"])
+@pytest.mark.parametrize("universal", [False, True], ids=["specific", "universal"])
+def test_undeclared_vcs_repository_exits(
+    command: str,
+    universal: bool,
+    hermetic_roots: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    body = (
+        '[project]\nname = "demo"\nversion = "1"\n'
+        'dependencies = ["foo @ git+https://example.invalid/foo.git@'
+        '0123456789abcdef0123456789abcdef01234567"]\n'
+    )
+    if universal:
+        body += (
+            '[tool.nab]\nmode = "universal"\n'
+            '[tool.nab.matrix]\npython = "==3.11"\nplatforms = ["linux_x86_64"]\n'
+        )
+    pyproject = make_pyproject(hermetic_roots, body)
+    output = hermetic_roots / ("pylock.toml" if command == "lock" else "vendor")
+
+    run_cli(
+        command,
+        str(pyproject),
+        "--output",
+        str(output),
+        "--offline",
+        "--no-cache",
+        status=1,
+    )
+
+    error = capsys.readouterr().err
+    assert f"cannot {command}" in error
+    assert 'vcs.policy is "declared"' in error
+    assert "foo.git" in error
+    assert not output.exists()
+
+
 @pytest.mark.parametrize(
     ("command", "selection"),
     [
