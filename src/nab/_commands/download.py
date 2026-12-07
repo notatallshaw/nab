@@ -32,9 +32,8 @@ from .._resolve import (
     load_config_or_exit,
     make_transport,
     plan_targets_or_exit,
-    resolve_extra_selection,
-    resolve_group_selection,
     resolve_or_exit,
+    resolve_project_selection,
 )
 from .._run import (
     check_project_overrides_or_exit,
@@ -183,11 +182,12 @@ def download(  # noqa: PLR0913 - one keyword per flag is the public surface
         extras=settings.extras,
         all_extras=settings.all_extras,
     )
-    selected_groups = resolve_group_selection(
-        path, groups=settings.groups, all_groups=settings.all_groups
-    )
-    selected_extras = resolve_extra_selection(
-        path, extras=settings.extras, all_extras=settings.all_extras
+    selected_groups, selected_extras = resolve_project_selection(
+        path,
+        groups=settings.groups,
+        all_groups=settings.all_groups,
+        extras=settings.extras,
+        all_extras=settings.all_extras,
     )
 
     config = load_config_or_exit(

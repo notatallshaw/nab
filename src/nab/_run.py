@@ -84,11 +84,10 @@ if TYPE_CHECKING:
 
 def require_pyproject_file(
     path: Path, *, input_format: InputFormat = InputFormat.PROJECT
-) -> None:
-    """Exit 1 for a missing, non-file, or pylock project path.
+) -> dict[str, object] | None:
+    """Check the input path and return its TOML when it parses.
 
-    Stat and read failures pass through so the config reader reports the
-    errno.
+    Let the caller report read and parse failures in its own context.
     """
     state = path_state(path)
 
@@ -104,7 +103,12 @@ def require_pyproject_file(
         printer().error(f"{path} not found")
         sys.exit(1)
 
-    if _is_pylock(path):
+    try:
+        document = toml_io.load_path(path)
+    except (OSError, UnicodeDecodeError, tomli.TOMLDecodeError):
+        return None
+
+    if "lock-version" in document and "project" not in document:
         expected = (
             "a Python script" if input_format is InputFormat.SCRIPT else "a pyproject"
         )
@@ -126,6 +130,8 @@ def require_pyproject_file(
             )
         )
         sys.exit(1)
+
+    return document
 
 
 def default_cache_dir() -> Path:
@@ -625,20 +631,6 @@ def _fail_cli(exc: SourceConfigError) -> NoReturn:
     """Exit 1 on a command-line value, with no ``config error:`` prefix."""
     printer().error(exc)
     raise SystemExit(1)
-
-
-def _is_pylock(path: Path) -> bool:
-    """Whether ``path`` holds a PEP 751 lock rather than a pyproject.
-
-    ``lock-version`` is the one required key PEP 751 gives a lock and a
-    pyproject never carries.  An unreadable or malformed file is left for
-    the pyproject parser to report.
-    """
-    try:
-        data = toml_io.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomli.TOMLDecodeError):
-        return False
-    return "lock-version" in data and "project" not in data
 
 
 def check_project_overrides_or_exit(project_overrides: Mapping[str, object]) -> None:
