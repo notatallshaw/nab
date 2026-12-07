@@ -55,7 +55,6 @@ from nab_candidates.lookahead import (
 )
 from nab_resolver import priority as decision_priority
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
-from nab_resolver.root import ROOT
 from nab_resolver.types import IncompatibilityCause
 
 from ._provider import extras as _extras
@@ -1931,9 +1930,6 @@ class Provider:
 
         ranges = []
         for parent, version in self.solution_decisions.items():
-            if parent is ROOT:
-                continue
-
             dependencies = self.deps_cache.get((parent, version))
             if dependencies is None:
                 return False

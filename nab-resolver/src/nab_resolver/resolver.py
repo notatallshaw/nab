@@ -153,7 +153,8 @@ class ResolverProvider(Protocol[PackageType, VersionType]):
     Providers whose readiness depends on selected candidates may implement
     ``receive_decision_scan_hint(positive_ranges, decisions)``. This optional
     callback receives current snapshots before ``begin_decision_scan`` and the
-    readiness checks, including after backtracking.
+    readiness checks, including after backtracking. The maps contain provider
+    package keys.
 
     Modeled after pubgrub-rs v0.3+ ``DependencyProvider``:
     https://docs.rs/pubgrub/latest/pubgrub/trait.DependencyProvider.html
@@ -266,9 +267,9 @@ class ResolverProvider(Protocol[PackageType, VersionType]):
 
         Called before choosing a version. With deferred availability, the
         provider receives the snapshot before its generation is read.
-        ``decisions`` is the subset with concrete versions (not derivations);
-        decision-based reasoning is safer because decisions cannot be undone
-        in isolation.  Default is a no-op.
+        Both maps contain provider package keys. ``decisions`` gives the chosen
+        versions. Backtracking a decision also undoes its derivations, so
+        providers can use decisions to explain why a candidate is blocked.
         """
         ...
 
@@ -833,6 +834,17 @@ class Resolver(Generic[PackageType, VersionType]):
         """
         return self.solve(requirements, constraints).pins
 
+    def refresh_provider_hint(self) -> ResolverProvider[PackageType, VersionType]:
+        """Send the provider its current package snapshots when it reads them."""
+        provider = self.provider
+
+        # The inherited no-op cannot read either snapshot.
+        if provider is not self._hint_ignoring_provider:
+            provider.receive_partial_solution_hint(
+                self.solution.positive_ranges(), self.solution.decisions()
+            )
+        return provider
+
     def solve(
         self,
         requirements: Mapping[PackageType, RangeProtocol[VersionType]]
@@ -894,7 +906,7 @@ class Resolver(Generic[PackageType, VersionType]):
             # Phase 3: Decision making.
             deferred = self.deferred
             hinted_provider = (
-                decide.refresh_provider_hint(self)
+                self.refresh_provider_hint()
                 if deferred is not None and self.solution.undecided_packages()
                 else None
             )
@@ -1119,11 +1131,7 @@ class Resolver(Generic[PackageType, VersionType]):
             if constraint is not None:
                 final_range = final_range & constraint
 
-            if self.provider is not self._hint_ignoring_provider:
-                self.provider.receive_partial_solution_hint(
-                    self.solution.positive_ranges(), self.solution.decisions()
-                )
-
+            self.refresh_provider_hint()
             if self.provider.choose_version(package, final_range) != chosen:
                 return False
             if list(self.provider.consume_force_backtrack_targets()):

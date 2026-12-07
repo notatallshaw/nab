@@ -7,7 +7,10 @@ import pytest
 from nab_resolver._compat import override
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import BaseProvider, Resolver
+from nab_resolver.root import ROOT
 from nab_resolver.types import RangeProtocol
+
+from .solver_fixtures import DictProvider
 
 
 class HintProvider(BaseProvider[int, int]):
@@ -65,7 +68,7 @@ def test_new_parent_pin_precedes_unpinned_competitor(*, dynamic: bool) -> None:
     result = resolver.solve({10: Range[int].singleton(1), 30: Range[int].full()})
     assert result.pins == {10: 1, 20: 1, 30: 1}
     assert provider.queries == ([10, 20, 30] if dynamic else [10, 30, 20])
-    assert [set(hint) & {10, 20, 30} for hint in provider.hints] == [
+    assert [set(hint) for hint in provider.hints] == [
         set(),
         {10},
         {10, 20} if dynamic else {10, 30},
@@ -95,3 +98,57 @@ def test_empty_solve_delivers_no_hint_or_query() -> None:
     assert resolver.solve({}).pins == {}
     assert provider.hints == []
     assert provider.queries == []
+
+
+class SnapshotProvider(DictProvider):
+    """Retain both hint types across advancement and backtracking."""
+
+    def __init__(self) -> None:
+        super().__init__({"app": {2: {"missing": Range.singleton(1)}, 1: {}}})
+        self.choice_hints: list[
+            tuple[Mapping[str, RangeProtocol[int]], Mapping[str, int]]
+        ] = []
+        self.scan_hints: list[
+            tuple[Mapping[str, RangeProtocol[int]], Mapping[str, int]]
+        ] = []
+
+    @override
+    def receive_partial_solution_hint(
+        self,
+        positive_ranges: Mapping[str, RangeProtocol[int]],
+        decisions: Mapping[str, int],
+    ) -> None:
+        self.choice_hints.append((positive_ranges, decisions))
+
+    def receive_decision_scan_hint(
+        self,
+        positive_ranges: Mapping[str, RangeProtocol[int]],
+        decisions: Mapping[str, int],
+    ) -> None:
+        self.scan_hints.append((positive_ranges, decisions))
+
+
+@pytest.mark.parametrize("scan", [False, True], ids=["choose", "scan"])
+def test_provider_hints_keep_real_package_keys_after_backtracking(
+    *, scan: bool
+) -> None:
+    provider = SnapshotProvider()
+    resolver = Resolver(provider)
+
+    solution = resolver.solve({"app": Range.full()})
+
+    assert resolver.stats.backjumps > 0
+    assert solution.pins == {"app": 1}
+    hints = provider.scan_hints if scan else provider.choice_hints
+    retained_ranges, retained_decisions = next(
+        (ranges, decisions) for ranges, decisions in hints if decisions.get("app") == 2
+    )
+    assert dict(retained_decisions.items()) == {"app": 2}
+    assert len(retained_decisions) == 1
+    assert tuple(retained_decisions) == ("app",)
+    assert retained_ranges["app"] == Range.singleton(2)
+    assert dict(retained_ranges.items()) == {
+        "app": Range.singleton(2),
+        "missing": Range.singleton(1),
+    }
+    assert all(ROOT not in snapshot for pair in hints for snapshot in pair)
