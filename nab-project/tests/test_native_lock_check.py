@@ -26,13 +26,80 @@ from nab_project.lockfile.model import (
 )
 from nab_project.lockfile.native.pdm import write_pdm_lock
 from nab_project.lockfile.native.poetry import write_poetry_lock
-from nab_project.lockfile.native.saved import NativeSolution
+from nab_project.lockfile.native.saved import NativeSolution, decode_native_solution
 from nab_project.lockfile.native.uv import write_uv_lock
 from nab_project.lockfile.preferences import read_lock_preferences
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 
 _HASH = (("sha256", "ab" * 32),)
+
+
+@pytest.mark.parametrize(
+    ("row", "message"),
+    [
+        pytest.param("demo", "package row must be a table", id="scalar"),
+        pytest.param(
+            {"name": "demo", "version": 1}, "string name and version", id="number"
+        ),
+    ],
+)
+def test_native_solution_requires_package_identities(row: object, message: str) -> None:
+    solution = {
+        "reusable": True,
+        "local-files": {},
+        "requires-python": "",
+        "targets": [],
+    }
+
+    with pytest.raises(TypeError, match=message):
+        decode_native_solution({"package": [row]}, solution)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message", "error"),
+    [
+        pytest.param("reusable", 1, "reusable must be a boolean", TypeError, id="flag"),
+        pytest.param(
+            "requires-python",
+            3,
+            "requires-python must be a string",
+            TypeError,
+            id="python",
+        ),
+        pytest.param(
+            "targets", {}, "targets must be an array", TypeError, id="targets"
+        ),
+        pytest.param(
+            "targets",
+            [{"index": [-1]}],
+            "index needs non-negative package indices",
+            ValueError,
+            id="negative-index",
+        ),
+        pytest.param(
+            "targets",
+            [{"index": [True]}],
+            "index needs non-negative package indices",
+            ValueError,
+            id="boolean-index",
+        ),
+    ],
+)
+def test_native_solution_refuses_invalid_fields(
+    field: str, value: object, message: str, error: type[Exception]
+) -> None:
+    data = {"package": [{"name": "demo", "version": "1"}]}
+    solution: dict[str, object] = {
+        "reusable": True,
+        "local-files": {},
+        "requires-python": "",
+        "targets": [],
+    }
+    solution[field] = value
+
+    with pytest.raises(error, match=message):
+        decode_native_solution(data, solution)
 
 
 @pytest.mark.parametrize("format_name", ["pdm", "poetry", "uv"])
@@ -174,6 +241,37 @@ def test_local_file_hashes_and_nonindex_hints(tmp_path: Path) -> None:
         check_saved_lock(
             dest, project, current, ResolveInputs(), [target], native_format="pdm"
         )
+
+
+def test_native_lock_reuses_the_pins_for_the_selected_fork(tmp_path: Path) -> None:
+    project = tmp_path / "pyproject.toml"
+    project.write_text('[project]\nname="app"\nversion="1"\n', encoding="utf-8")
+    base = ResolveTarget.for_host()
+    targets = {}
+    for extra, version in (("cpu", "1"), ("gpu", "2")):
+        target = base.with_selection((("extra", extra),))
+        pin = ArchivePin(
+            "demo", version, f"https://example.org/demo-{version}.tar.gz", _HASH
+        )
+        targets[target.label] = TargetLock(target, {"demo": pin})
+
+    value = LockInput(
+        targets=targets,
+        validation_inputs=snapshot_inputs(
+            project, ResolveInputs(), [entry.target for entry in targets.values()]
+        ),
+    )
+    output = tmp_path / "uv.lock"
+    write_uv_lock(
+        value, toml_io.load_path(project), project_dir=tmp_path, output_path=output
+    )
+
+    saved = NativeSolution(toml_io.load_path(output), "uv")
+
+    for entry in targets.values():
+        assert saved.fixed_versions(entry.target, entry.target.selection) == {
+            "demo": Version(entry.pins["demo"].version)
+        }
 
 
 def test_native_file_reproduction_reads_without_writing(tmp_path: Path) -> None:
