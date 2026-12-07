@@ -32,7 +32,7 @@ __lazy_modules__ = (
 )
 
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import tomli
 from packaging.specifiers import SpecifierSet
@@ -372,7 +372,7 @@ def read_pyproject_config(
     *,
     discover_workspace: bool = True,
     anchor: datetime | None = None,
-    cli_overrides: Mapping[str, Any] | None = None,
+    cli_overrides: Mapping[str, object] | None = None,
     input_format: InputFormat = InputFormat.PROJECT,
     project_input: PreparedProjectInput | None = None,
     plan_settings: Layer | None = None,
@@ -404,7 +404,7 @@ def read_pyproject_config(
     document = _read_pyproject_document(
         path, input_format=input_format, project_input=project_input
     )
-    _reject_unknown_pyproject_keys(
+    project_table = _checked_project_table(
         document,
         kind=SourceKind.SCRIPT
         if input_format is InputFormat.SCRIPT
@@ -422,7 +422,7 @@ def read_pyproject_config(
         input_format=input_format,
     )
     with resolve_anchor(anchor):
-        layers = discover_layers(roots, project_input=project_input)
+        layers = discover_layers(roots, project_table=project_table)
         if plan_settings is not None:
             layers.append(plan_settings)
         cli_layer = build_cli_layer(cli_overrides or {})
@@ -865,7 +865,7 @@ def _read_pyproject_document(
     *,
     input_format: InputFormat = InputFormat.PROJECT,
     project_input: PreparedProjectInput | None = None,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """Parse ``path``, reporting an unreadable or malformed file as ``ConfigError``."""
     try:
         return read_input_document(
@@ -881,32 +881,24 @@ def _read_pyproject_document(
         raise ConfigError(msg) from exc
 
 
-def _reject_unknown_pyproject_keys(
-    document: Mapping[str, Any], *, kind: SourceKind | None = None
-) -> None:
-    """Reject a USER-scope or unknown key in pyproject ``[tool.nab]``.
-
-    Run before the registry merge so the resolve reports a typo'd
-    ``[tool.nab]`` key and a USER-scope key set in pyproject with the
-    established messages.  A USER-scope option (``offline``, ``cache-dir``)
-    surfaces the category error; an unknown key fails loud rather than being
-    silently dropped.
-    """
+def _checked_project_table(
+    document: Mapping[str, object], *, kind: SourceKind
+) -> Mapping[str, object]:
+    """Validate the project's Nab table before folding its settings."""
     raw = toml_io.tool_nab_section(document)
-    if not isinstance(raw, dict):
+    if not toml_io.is_table(raw):
         msg = f"[tool.nab] must be a table, got {type(raw).__name__}"
         raise ConfigError(msg)
-    # Parser fold: a USER-scope registry option in pyproject [tool.nab]
-    # surfaces the registry category error before the generic unknown-key
-    # error below.
-    reject_user_keys_in_pyproject(
-        raw, kind=SourceKind.PYPROJECT if kind is None else kind
-    )
+
+    # Recognized user settings get the scope error before the unknown-key check.
+    reject_user_keys_in_pyproject(raw, kind=kind)
     known = pyproject_registry_keys()
     unknown = sorted(set(raw) - known)
     if unknown:
         msg = f"unknown [tool.nab] keys: {unknown!r}; expected one of {sorted(known)!r}"
         raise ConfigError(msg)
+
+    return raw
 
 
 def plan_targets(config: NabProjectConfig) -> tuple[ResolveTarget, ...]:
@@ -1112,7 +1104,7 @@ def _option_label(value: EffectiveValue) -> str:
     return value.spec.cli_flag
 
 
-def _declared_group_names(document: Mapping[str, Any]) -> tuple[str, ...]:
+def _declared_group_names(document: Mapping[str, object]) -> tuple[str, ...]:
     """Return the group names the project declares in ``[dependency-groups]``."""
     groups = document.get("dependency-groups")
     if not isinstance(groups, dict):
@@ -1153,7 +1145,7 @@ def _validate_uv_package_mode(
 def _validate_configured_groups(
     base_group: EffectiveValue,
     build_group: EffectiveValue,
-    document: Mapping[str, Any],
+    document: Mapping[str, object],
 ) -> None:
     """Check ``base-group`` and ``build-group`` against each other and the file.
 
@@ -1225,7 +1217,7 @@ def _validate_build_group_is_free(
     _reject_declared_group_collision(build_group, declared)
 
 
-def _read_project_requires_python(document: Mapping[str, Any]) -> str | None:
+def _read_project_requires_python(document: Mapping[str, object]) -> str | None:
     """Read ``[project].requires-python``, the fallback declaration source.
 
     ``[tool.nab].requires-python`` (and ``--project-requires-python``) wins

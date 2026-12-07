@@ -101,15 +101,14 @@ def reject_user_keys_in_pyproject(
             raise SourceConfigError(_gate_reason(spec, kind))
 
 
-def _load_toml_layer(
+def _parse_toml_layer(
     path: Path,
     kind: SourceKind,
+    raw: Mapping[str, object],
     *,
     rejections: list[RejectedLayer] | None = None,
-    project_input: PreparedProjectInput | None = None,
 ) -> Layer:
-    """Read a TOML source, collecting or raising scope errors."""
-    raw = _read_raw_table(path, kind, project_input=project_input)
+    """Parse a source's settings, collecting or raising scope errors."""
     origin = Origin(kind, str(path))
     values: dict[str, object] = {}
     raw_tables: dict[str, Mapping[str, object]] = {}
@@ -341,6 +340,7 @@ def discover_layers(
     rejections: list[RejectedLayer] | None = None,
     read_pyproject: bool = True,
     project_input: PreparedProjectInput | None = None,
+    project_table: Mapping[str, object] | None = None,
 ) -> list[Layer]:
     """Read every present TOML source into ordered layers (low -> high).
 
@@ -351,6 +351,9 @@ def discover_layers(
     ``read_pyproject=False`` drops the pyproject layer while keeping the
     project-dir ``nab.toml``, for a caller reading a USER-scope option
     that pyproject cannot set.
+
+    A caller that already read the project or script can supply its Nab
+    settings as ``project_table``.
     """
     if roots.project_dir is None or not read_pyproject:
         pyproject_path = None
@@ -377,18 +380,22 @@ def discover_layers(
         if path is None:
             continue
 
-        state = path_state(path)
-        if state is PathState.ABSENT:
-            continue
-        if not state.should_read:
-            # Report invalid file types here. Send failed stat calls through
-            # the read so the error names the filesystem problem.
-            msg = f"{path} exists but is not a regular file"
-            raise SourceConfigError(msg)
+        if project_table is not None and kind in (
+            SourceKind.PYPROJECT,
+            SourceKind.SCRIPT,
+        ):
+            raw = project_table
+        else:
+            state = path_state(path)
+            if state is PathState.ABSENT:
+                continue
+            if not state.should_read:
+                # Report invalid file types here. Send failed stat calls through
+                # the read so the error names the filesystem problem.
+                msg = f"{path} exists but is not a regular file"
+                raise SourceConfigError(msg)
 
-        layers.append(
-            _load_toml_layer(
-                path, kind, rejections=rejections, project_input=project_input
-            )
-        )
+            raw = _read_raw_table(path, kind, project_input=project_input)
+
+        layers.append(_parse_toml_layer(path, kind, raw, rejections=rejections))
     return layers
