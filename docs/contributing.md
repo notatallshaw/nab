@@ -186,7 +186,7 @@ Keep subprocess test programs in Python files so the normal tools can check them
 | Hypothesis | `.venv/bin/python -m pytest -m property`                     | Generated inputs and sequences of operations against a model |
 | CrossHair  | `.venv/bin/python -m pytest -m crosshair nab-resolver/tests` | Symbolic inputs for bounded solver and range properties      |
 
-- Install the `crosshair` group from `pylock.dev.toml` in a Python 3.12 development environment to
+- Install the `crosshair` group from `pylock.dev.toml` in a Python 3.15 development environment to
   use the same backend as the dedicated CI job.
 - CI sets `HYPOTHESIS_PROFILE=ci` for repeatable inputs. For a longer local search, pass
   `--hypothesis-profile=deep` to pytest or set `HYPOTHESIS_PROFILE=deep`.

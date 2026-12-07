@@ -216,12 +216,12 @@ created-at = 2026-11-30T17:12:59.179584+00:00
 command-line = [
     "nab",
     "lock",
-    "--build-requirements",
-    "--no-emit-workspace",
     "--output",
     ".github/requirements/pylock.build.toml",
     "--lock-policy",
     "prefer-existing",
+    "--build-requirements",
+    "--no-emit-workspace",
 ]
 input-path = "pyproject.toml"
 mode = "universal"
