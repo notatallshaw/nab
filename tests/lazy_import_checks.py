@@ -131,8 +131,35 @@ def _cli_plain_output() -> None:
     assert "nab_resolver.diagnostics" in sys.modules
 
 
+def _cli_option_registry() -> None:
+    from typing import Literal, get_type_hints
+
+    from nab._lock import lock
+    from nab.config.registry import OPTIONS
+
+    assert OPTIONS
+    annotations = get_type_hints(lock)
+    assert annotations["project_mode"] == (Literal["specific", "universal"] | None)
+    assert "nab.flagtypes" in sys.modules
+
+    definition_modules = {
+        name for name in sys.modules if name.startswith("nab._cli.definition.")
+    }
+    assert definition_modules == {"nab._cli.definition.model"}
+
+
+def _cli_flagtypes() -> None:
+    from nab import flagtypes
+
+    assert flagtypes.__name__ == "nab.flagtypes"
+    cli_modules = {name for name in sys.modules if name.startswith("nab.")}
+    assert cli_modules == {"nab.flagtypes"}
+
+
 CASES: dict[str, Callable[[], None]] = {
     "cli-plain-output": _cli_plain_output,
+    "cli-option-registry": _cli_option_registry,
+    "cli-flagtypes": _cli_flagtypes,
     "resolver-decision": _resolver_decision,
     "marker-python-versions": _marker_python_versions,
     "provider-extra-keys": _provider_extra_keys,

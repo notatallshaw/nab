@@ -5,12 +5,11 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
-if TYPE_CHECKING:
-    from pathlib import Path
+import nab
 
 pytestmark = pytest.mark.skipif(
     sys.implementation.name != "cpython", reason="uses CPython's -X importtime"
@@ -74,7 +73,11 @@ _HELP_IMPORTS = (
 
 
 def _trace_imports(
-    module: str, *arguments: str, cwd: Path, status: int = 0
+    module: str,
+    *arguments: str,
+    cwd: Path,
+    status: int = 0,
+    interpreter_options: tuple[str, ...] = (),
 ) -> set[str]:
     """Trace imports in the same process that serves the command."""
     env = {
@@ -85,7 +88,16 @@ def _trace_imports(
 
     options = ["-X", "lazy_imports=normal"] if sys.version_info >= (3, 15) else []
     result = subprocess.run(  # noqa: S603 - run the current interpreter and the installed CLI
-        [sys.executable, *options, "-X", "importtime", "-m", module, *arguments],
+        [
+            sys.executable,
+            *interpreter_options,
+            *options,
+            "-X",
+            "importtime",
+            "-m",
+            module,
+            *arguments,
+        ],
         capture_output=True,
         text=True,
         check=False,
@@ -123,6 +135,19 @@ def test_cli_startup_defers_runtime_packages(cli_startup_imports: set[str]) -> N
 
     assert not roots & _RUNTIME_PACKAGES
     assert not cli_startup_imports & _STARTUP_IMPORTS
+    assert not any(
+        name.startswith("nab._cli.definition.") for name in cli_startup_imports
+    )
+
+
+def test_entry_module_does_not_load_typing() -> None:
+    # Skip site initialization because editable install hooks may load typing.
+    package_root = Path(nab.__file__).resolve().parent.parent
+    imports = _trace_imports(
+        "nab._entry", cwd=package_root, interpreter_options=("-E", "-S")
+    )
+
+    assert "typing" not in imports
 
 
 @pytest.mark.parametrize(
@@ -172,13 +197,13 @@ def test_settings_commands_do_not_load_resolving_or_index_readers(
     assert resolver_modules <= _DIAGNOSTICS
 
 
-def test_empty_offline_lock_does_not_load_archive_or_email_readers(
+def test_empty_offline_lock_defers_archive_metadata_and_http_readers(
     project: Path,
 ) -> None:
-    imports = _trace_imports("nab", "lock", "--offline", cwd=project)
+    imports = _trace_imports("nab", "lock", "--offline", "--no-cache", cwd=project)
 
     assert (project / "pylock.toml").is_file()
-    assert not imports & {"email", "tarfile", "zipfile"}
+    assert not imports & {"email", "tarfile", "truststore", "urllib3", "zipfile"}
 
 
 def test_cache_verify_does_not_load_file_selection(tmp_path: Path) -> None:

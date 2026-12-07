@@ -8051,24 +8051,6 @@ class _RecordingTransport:
         self.closes += 1
 
 
-_OFFLINE_LOCK_PROBE = """
-import sys
-import sysconfig
-
-from nab.cli import main
-
-sys.argv = ["nab", "lock", sys.argv[1], "--offline", "--no-cache", "--output", "-"]
-try:
-    main()
-except SystemExit as exc:
-    assert not exc.code, f"the lock exited {exc.code}"
-
-roots = {name.partition(".")[0] for name in sys.modules}
-leaked = sorted(roots & {"truststore", "urllib3"})
-assert not leaked, f"an offline lock loaded {leaked}"
-"""
-
-
 class TestResolveTransportCleanup:
     """Command-owned clients close even when preparation refuses the project."""
 
@@ -8316,17 +8298,6 @@ class TestResolveTransport:
             asyncio.run(transport.aclose())
 
         make.assert_not_called()
-
-    def test_an_offline_lock_leaves_urllib3_unimported(self, tmp_path: Path) -> None:
-        """urllib3 and truststore stay unimported across a whole offline lock."""
-        pyproject = _make_pyproject(
-            tmp_path, '[project]\nname = "root"\nversion = "0"\ndependencies = []\n'
-        )
-        subprocess.run(  # noqa: S603 - the probe is this file's own source
-            [sys.executable, "-c", _OFFLINE_LOCK_PROBE, str(pyproject)],
-            check=True,
-            env={**os.environ, "XDG_CONFIG_HOME": str(tmp_path / "config")},
-        )
 
 
 _PACKAGE_ENTRY_STATEMENTS = (

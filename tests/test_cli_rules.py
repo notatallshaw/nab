@@ -1580,8 +1580,6 @@ def test_a_refused_write_replaces_the_status_it_would_have_returned(
 # The console entry, which is the shape that owns its process: it flushes
 # both streams itself and leaves through ``os._exit``, so a stream that
 # refused the write never reaches the interpreter's own flush at shutdown.
-_CONSOLE = "from nab._entry import console_entry; console_entry()"
-
 _FULL = Path("/dev/full")
 
 
@@ -1608,8 +1606,8 @@ def test_output_that_cannot_be_written_exits_120_without_a_traceback(
     """
     kept = tmp_path / "kept.txt"
     with _FULL.open("w", encoding="utf-8") as full, kept.open("w") as elsewhere:
-        finished = subprocess.run(  # noqa: S603 - the probe is this file's own source
-            [sys.executable, "-c", _CONSOLE, *line],
+        finished = subprocess.run(  # noqa: S603 - invoke the CLI with the current interpreter
+            [sys.executable, "-m", "nab", *line],
             stdout=full if stream == "stdout" else elsewhere,
             stderr=full if stream == "stderr" else subprocess.PIPE,
             check=False,
