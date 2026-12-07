@@ -41,10 +41,12 @@ The fetch coordinator can use these optional interfaces to decide what to prefet
   package when the index supplies no metadata sidecar. The coordinator overlaps these reads after
   the origin has served a partial wheel read and there is spare fetch capacity.
 
-Custom fetch coordinators can implement just the interfaces they use. Automatic version deferral and
-admission apply to the default prefetch window and the built-in provider. Package overrides disable
-the Python-bound check. A version preference also postpones default prefetch for a transitive
-dependency, except when overrides or lowest-version ordering apply.
+Custom fetch coordinators can implement just the interfaces they use. With the built-in provider:
+
+- Automatic prerelease deferral and Python-bound admission apply to the default prefetch window.
+- Package overrides disable the Python-bound check.
+- A version preference postpones default prefetch for transitive dependencies. Package overrides and
+  lowest-version ordering skip that postponement.
 
 ## Cache-only fetches
 
@@ -117,16 +119,18 @@ resolver = Resolver(
 print(resolver.resolve({"app": VersionRange.full()}))
 ```
 
-Here `make_coordinator` supplies an in-memory implementation of `FetchPort`. To use your own HTTP
-session and downloader, provide an implementation of that interface. The fetcher stores queued
-results in the shared index. `materialize_source(request)` returns the source tree and its metadata
-directly. `build_sdist_metadata(...)` returns the built metadata. The provider caches it by sdist
-version and URL and checks it for each target. Use `nab_project.resolve.resolve_for_targets` when
-resolving a project.
+`make_coordinator` supplies an in-memory `FetchPort`. To use your own HTTP session and downloader,
+implement `FetchPort` and publish queued results in the shared index. `materialize_source(request)`
+returns the source tree and metadata directly. `build_sdist_metadata(...)` returns built metadata,
+which the provider caches by sdist version and URL and checks for each target.
 
-Use `nab_project.resolve.resolve_with_coordinator()` when you already have an open fetch handle and
-the requirements to resolve. The handle implements `nab_project.resolve.ProjectFetchPort`, which
-adds index names, prefetch settings, and a build-preparation capability to `FetchPort`.
+| Starting point                        | Entry point                                      |
+| ------------------------------------- | ------------------------------------------------ |
+| Project file and transport            | `nab_project.resolve.resolve_for_targets()`      |
+| Requirements and an open fetch handle | `nab_project.resolve.resolve_with_coordinator()` |
+
+The open handle implements `nab_project.resolve.ProjectFetchPort`. It adds index names, prefetch
+settings and build preparation to `FetchPort`.
 
 ### Collect active dependency declarations
 

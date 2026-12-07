@@ -194,3 +194,26 @@ resolves or hits a work limit makes the benchmark fail.
 
 The suites are opt-in diagnostic harnesses. Wall time is noisy, so prefer decision and round counts
 when comparing resolver search.
+
+## Published universal lock comparison
+
+The [front-page charts](../../README.md#universal-lock-benchmark) measure fresh locks and locks with
+unchanged inputs using cold and warm caches. The performance configuration uses these settings in
+`nab.toml`:
+
+```toml
+http-backend = "httpx2"
+decision-order = "arrival"
+dist-policy = "wheel-only"
+metadata-policy = "prefer-wheel"
+assume-consistent-metadata = true
+max-concurrency = 50
+```
+
+The unchanged-input comparison also uses `lock-policy = "reuse"`. It can keep the saved file without
+querying an index. See [lock reuse](../../docs/reference/lock-policy.md).
+
+Arrival order can change the selected pins. Wheel-only resolution requires prebuilt wheels, and
+metadata reuse assumes that a release's wheels agree. A larger concurrency limit can increase memory
+and connection use. See [distribution policy](../../docs/reference/distribution-policy.md) and
+[decision order](../../docs/reference/resolution-settings.md).

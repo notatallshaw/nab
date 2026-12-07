@@ -17,15 +17,18 @@ component.
 
 ## Package responsibilities
 
-| Distribution     | Owns                                                                                                      |
-| ---------------- | --------------------------------------------------------------------------------------------------------- |
-| `nab-resolver`   | Generic PubGrub solving over abstract versions and ranges; standard library only                          |
-| `nab-markersets` | Marker parsing, composition, algebra and bounded conversion reuse; callers own reuse lifetimes            |
-| `nab-candidates` | Searches releases and individual files, tracks their dependencies, and proves admission for yanked files  |
-| `nab-provider`   | Target and tag compatibility, active requirements, metadata preparation and Nab's file-selection policies |
-| `nab-index`      | Simple API, HTTP cache, wheel range reads, archive/VCS fetches and local indexes                          |
-| `nab-project`    | Fetch coordination, workspaces, PEP 517 builds, locks, downloads and resolve orchestration                |
-| `nab`            | Configuration, CLI commands and output                                                                    |
+| Distribution     | Responsibility                                                                                        | Other nab libraries used                                   |
+| ---------------- | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `nab-resolver`   | PubGrub solving over abstract versions and ranges                                                     | None                                                       |
+| `nab-markersets` | Parsing and combining PEP 508 markers, with reusable conversions                                      | None                                                       |
+| `nab-candidates` | Release and file searches, dependency tracking and yanked-file admission                              | resolver                                                   |
+| `nab-provider`   | Target and tag compatibility, active requirements, metadata preparation and file selection            | candidates, markersets, resolver                           |
+| `nab-index`      | Simple API, HTTP cache, wheel range reads, archives, repository clones and local indexes              | candidates, provider                                       |
+| `nab-project`    | Fetch coordination, project inputs, PEP 517 builds, resolve orchestration, lock writing and downloads | candidates, markersets, provider, index, resolver          |
+| `nab`            | Configuration, CLI commands and output                                                                | candidates, markersets, provider, index, project, resolver |
+
+`nab-resolver` uses only the standard library. The other distributions use `packaging`. The index
+library also uses urllib3 and truststore for HTTP.
 
 ### Preparing project inputs
 
@@ -39,8 +42,13 @@ component.
 - `nab-index` reads declaration files from archives without extracting a tree and stores them for
   offline use. `nab-provider` expands dependency references between the imported projects and keeps
   the conditions on their extras.
-- `nab-project` combines the selected roots and checks conflicts. Its TOML writer produces locks and
-  synthetic build projects in a fixed layout. Datetimes use a `T` separator.
+- `nab-project` combines the selected roots and checks conflicts.
+
+### Writing a lock
+
+The lock writers use the pins selected for each target. PEP 751, uv, Poetry and PDM share the code
+that groups compatible pins and validates the resulting installation markers. Each writer adds its
+format's fields. Requirements output lists the selected files for each target.
 
 ### Matrix ownership
 
@@ -60,17 +68,7 @@ The provider expands and deduplicates targets and validates interpreter/ABI comb
 parses and renders the declarations. The project layer checks project metadata and whether the
 results can share a lock.
 
-## Dependencies between packages
-
-```text
-nab-resolver   ->  standard library
-nab-candidates ->  nab-resolver, packaging
-nab-markersets ->  packaging
-nab-provider   ->  nab-candidates, nab-markersets, nab-resolver, packaging
-nab-index      ->  nab-candidates, nab-provider, packaging
-nab-project    ->  nab-candidates, nab-markersets, nab-provider, nab-index, nab-resolver, packaging
-nab            ->  nab-candidates, nab-markersets, nab-provider, nab-index, nab-project, nab-resolver
-```
+## Index and source interfaces
 
 Index configuration, file records, and listing reports live in `nab_provider.index`. The index
 client fills these records from remote and cached listings, and the provider uses the listing report

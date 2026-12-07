@@ -17,8 +17,8 @@ decision-order = "stable"
 ```
 
 With the index response held fixed, both settings reproduce the pin set. An absolute cutoff also
-becomes the UTC `created-at`, so identical inputs produce identical lock bytes. `--upgrade` replaces
-that timestamp with the run time.
+becomes the UTC `created-at`, so identical inputs produce identical lock bytes. With `--upgrade`,
+the lock records the run time as `created-at` and still applies the absolute cutoff to uploads.
 
 The cutoff does not freeze an index. A later yank changes the listing, a deleted file is
 unavailable, and nab trusts reported upload times. Files with no upload time are excluded, except
@@ -34,8 +34,8 @@ uploaded-prior-to = "P7D"
 ```
 
 A relative `P<n>D` cutoff is measured from `created-at`. Re-locking reuses the existing lock's
-timestamp; `--upgrade` moves the window. A first lock, stdout, requirements output, or a pylock
-without `created-at` anchors to the run time.
+timestamp. `--upgrade` moves the window. Nab also uses the run time when writing a first lock,
+printing to stdout, writing requirements or reading a lock without `created-at`.
 
 ## Replaying the command
 
