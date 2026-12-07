@@ -18,7 +18,6 @@ __all__ = [
     "is_readable_filename",
     "parse_sdist_filename",
     "parse_wheel_filename",
-    "zip_sdist_version",
 ]
 
 
@@ -138,27 +137,6 @@ def parse_sdist_filename(filename: str) -> tuple[NormalizedName, str] | None:
         return None
 
     return (_intern_name(name_part), version)
-
-
-def zip_sdist_version(filename: str, canonical: str) -> str | None:
-    """Return the version when ``filename`` is ``canonical``'s ``.zip`` sdist.
-
-    ``canonical`` is the queried package's already-canonicalized name.
-
-    Returns the canonical version string, and ``None`` for any other suffix,
-    a stem carrying no version, a version that will not parse (including a
-    digit run past CPython's int-from-string limit), and a file belonging to
-    another project.  Never raises.
-    """
-    if not filename.endswith(".zip"):
-        return None
-
-    parsed = parse_sdist_filename(filename)
-    if parsed is None:
-        return None
-
-    name, version = parsed
-    return version if name == canonical else None
 
 
 def is_readable_filename(filename: str) -> bool:

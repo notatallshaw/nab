@@ -1461,7 +1461,6 @@ class TestFetchCoordinator:
                 no_usable_file: bool = False,
                 all_yanked: bool = False,
                 has_yanked_files: bool | None = None,
-                zip_sdists: frozenset[str] = frozenset(),
             ) -> None:
                 serving_at_event.append(self.get_listing_index(package))
                 super().store_listing(
@@ -1473,7 +1472,6 @@ class TestFetchCoordinator:
                     no_usable_file=no_usable_file,
                     all_yanked=all_yanked,
                     has_yanked_files=has_yanked_files,
-                    zip_sdists=zip_sdists,
                 )
 
         with _coord() as coord:
@@ -2498,7 +2496,6 @@ class TestMultiIndexCoordinator:
                 "foo-1.0.zip",
             }
             assert not coord.index.is_unreadable_only_listing("foo")
-            assert coord.index.zip_sdist_versions("foo") == frozenset({"1.0"})
 
     @respx.mock
     def test_zip_with_an_unsupported_url_is_stored_as_unreachable(self) -> None:
@@ -3236,13 +3233,11 @@ def _warm_parsed(
     fresh: bool = True,
     blob: bool = True,
     digest_override: str | None = None,
-    zip_sdists: frozenset[str] = frozenset(),
 ) -> None:
     """Write a policy sidecar, raw body, and parsed blob for ``package``.
 
     ``fresh`` controls the freshness window; ``blob`` omits the parsed blob;
     ``digest_override`` binds the blob to a foreign body so ``decode`` misses;
-    ``zip_sdists`` seeds the releases the blob says the parse dropped.
     """
     if body is None:
         body = json.dumps(LISTING_JSON).encode()
@@ -3254,7 +3249,7 @@ def _warm_parsed(
     digest = cache.put_simple(package, body, policy)
     if blob:
         bound = digest_override if digest_override is not None else digest
-        cache.put_simple_parsed(package, encode_parsed(list(files), bound, zip_sdists))
+        cache.put_simple_parsed(package, encode_parsed(list(files), bound))
 
 
 def _file_filter_provider(
@@ -3344,7 +3339,6 @@ def test_prepared_routed_page_keeps_reports_from_skipped_indexes(
         ]
         assert isinstance(coord.index.listing_source("pkg"), ListingSnapshot)
         assert coord.index.is_unreachable_only_listing("pkg")
-        assert coord.index.zip_sdist_versions("pkg") == {"3"}
 
 
 @pytest.mark.parametrize("speculative", [False, True])
@@ -3988,29 +3982,6 @@ class TestWarmSyncListingPath:
             assert coord.request_listing("pkg").is_set()
             assert coord.warm_sync_stats.listing_hits == 1
             assert coord.index.is_all_yanked_listing("pkg")
-
-    def test_warm_hit_stores_the_releases_the_parse_dropped(
-        self, tmp_path: Path
-    ) -> None:
-        """An inline serve reports the blob's releases through the fetch path.
-
-        Nothing else on this path reads the body a ``.zip`` sdist was listed in.
-        """
-        cache = OnDiskCache(tmp_path, _PYPI)
-        files: list[WheelFile | SdistFile] = [_sync_sdist("1.0")]
-        _warm_parsed(cache, "pkg", files, zip_sdists=frozenset({"1.0"}))
-
-        with _coord(cache_dir=tmp_path) as coord:
-            coord._prefetch_metadata_after_listing = (  # type: ignore[method-assign]
-                lambda package, records, metadata_filter=None: None
-            )
-            calls = _spy_submit(coord)
-
-            coord.request_listing("pkg").wait(timeout=5)
-
-            assert _listing_submits(calls) == []
-            assert coord.warm_sync_stats.listing_hits == 1
-            assert coord.index.zip_sdist_versions("pkg") == frozenset({"1.0"})
 
     def test_skew_reader_never_serves_torn_pair(self, tmp_path: Path) -> None:
         """Interleaved writer/reader: every non-None probe is a bound pair."""

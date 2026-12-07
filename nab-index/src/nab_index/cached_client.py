@@ -59,11 +59,10 @@ from .cache import (
     is_sendable_etag,
 )
 from .cache._parsed_listing import (
-    ParsedListing,
-    decode_listing,
+    corruption_reason as _parsed_corruption,
 )
 from .cache._parsed_listing import (
-    corruption_reason as _parsed_corruption,
+    decode_listing,
 )
 from .cache._parsed_listing import (
     encode as _encode_parsed,
@@ -82,7 +81,6 @@ from .client import (
     holds_unreachable_link,
     holds_unreadable_format,
     malformed_listing_error,
-    zip_sdist_versions,
 )
 from .http.transport import IDENTITY_HEADERS, raise_unless_ok
 from .lazy_wheel import (
@@ -108,7 +106,6 @@ __all__ = [
     "ParsedCacheStats",
     "SdistArchiveHold",
     "read_fresh_listing",
-    "read_fresh_parsed_listing",
 ]
 
 logger = logging.getLogger(__name__)
@@ -293,34 +290,14 @@ def _freshness_lifetime(response: HttpResponse) -> int:
     return _expires_lifetime(expires, _header(response, "date"))
 
 
-def read_fresh_parsed_listing(
-    cache: CacheBackend, package: str, *, offline: bool
-) -> ParsedListing | None:
-    """Return the cached file records and ZIP versions, when available."""
-    result = read_fresh_listing(cache, package, offline=offline)
-    if result is None:
-        return None
-    return ParsedListing(result.files, result.diagnostics.zip_sdists)
-
-
 def read_fresh_listing(
     cache: CacheBackend, package: str, *, offline: bool
 ) -> ListingResult | None:
     """Read a fresh (or offline) parsed listing for ``package``, or ``None``.
 
-    The write-free subset of :meth:`CachedAsyncSimpleClient.get_files`' fresh-hit
-    branch: same policy, same ``is_fresh() or offline`` test, same blob, same
-    parsed record decoder. A hit returns the same records, ZIP
-    releases and withdrawal report as an asynchronous lookup. Every
-    other case (no policy, stale-online, no blob, a non-binding digest, a
-    corrupt blob, a blob holding no records) declines to ``None`` and, unlike
-    ``get_files``, never reads the raw body, revalidates, rebuilds, writes, or
-    logs. It never raises, so a caller's pending is never stranded.
-
-    A blob that rehydrates to no records declines for the same reason
-    :meth:`CachedAsyncSimpleClient._parsed_hit` does: an empty listing also has
-    to say whether the page offered only formats nab does not read, and only the
-    raw body answers that.
+    A matching record supplies the files and withdrawal report without opening
+    the raw body. Return ``None`` when the caller needs the full lookup path,
+    including for empty records whose availability comes from the raw response.
     """
     policy = cache.get_simple_policy(package)
     if policy is None:
@@ -665,7 +642,7 @@ class CachedAsyncSimpleClient(ListingReports):
         package" and the "nothing nab reads" report. Only the raw body answers
         that, and an empty listing is small enough to reparse.
 
-        A served blob also restores the ZIP releases and withdrawal report.
+        A served blob also restores the withdrawal report.
 
         A served blob counts a ``hit``, an absent one a ``miss``, and a
         present-but-not-served one a ``rebuild``.
@@ -707,7 +684,7 @@ class CachedAsyncSimpleClient(ListingReports):
         none, so writing one would rebuild and rewrite it on every later read
         without ever serving it.
 
-        The blob also carries the ZIP releases and withdrawal report from the page.
+        The blob also carries the withdrawal report from the page.
 
         A refused write is dropped: the blob only accelerates a read the raw
         body already answers. Only the first refusal warns.
@@ -718,7 +695,6 @@ class CachedAsyncSimpleClient(ListingReports):
         blob = _encode_parsed(
             listing.files,
             digest,
-            listing.diagnostics.zip_sdists,
             page_url=page_url,
             all_yanked=listing.diagnostics.all_yanked,
         )
@@ -812,13 +788,10 @@ class CachedAsyncSimpleClient(ListingReports):
         entries resolve against.
         """
         files = _parse_files(data, self._index_url, package, page_url=page_url)
-        zip_sdists = zip_sdist_versions(data, package)
         if files:
             # An ordinary retained file rules out a fully withdrawn page.
             all_yanked = bool(files[0].yanked) and holds_only_yanked(data)
-            return ListingResult(
-                files, ListingDiagnostics(all_yanked=all_yanked, zip_sdists=zip_sdists)
-            )
+            return ListingResult(files, ListingDiagnostics(all_yanked=all_yanked))
 
         diagnostics = ListingDiagnostics(
             unreadable_only=holds_unreadable_format(data),
@@ -827,7 +800,6 @@ class CachedAsyncSimpleClient(ListingReports):
             ),
             all_yanked=holds_only_yanked(data),
             no_usable_file=holds_named_files(data),
-            zip_sdists=zip_sdists,
         )
         return ListingResult(files, diagnostics)
 

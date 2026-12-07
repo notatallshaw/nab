@@ -88,7 +88,6 @@ def test_scan_directory_without_index_html_returns_empty(tmp_path: Path) -> None
     assert not scan.diagnostics.unreachable_only
     assert not scan.diagnostics.all_yanked
     assert not scan.diagnostics.no_usable_file
-    assert scan.diagnostics.zip_sdists == frozenset()
 
 
 def _anchor(filename: str, *, yanked: bool = False) -> str:

@@ -49,7 +49,6 @@ from ._filenames import (
     is_readable_filename,
     parse_sdist_filename,
     parse_wheel_filename,
-    zip_sdist_version,
 )
 from ._listing import ListingDiagnostics, ListingReports, ListingResult
 from ._pep503 import hash_fragment, metadata_declaration, read_page
@@ -210,7 +209,6 @@ def _scan_pep503_directory(
     yanked = 0
     nameless = 0
     has_remote_files = False
-    zip_sdists: set[str] = set()
 
     for anchor in anchors:
         if anchor.yanked:
@@ -224,12 +222,6 @@ def _scan_pep503_directory(
             unreachable |= link.unreachable
             nameless += not link.unreachable
             continue
-
-        if (
-            not anchor.yanked
-            and (version := zip_sdist_version(filename, canonical)) is not None
-        ):
-            zip_sdists.add(version)
 
         if not is_readable_filename(filename):
             unreadable |= not anchor.yanked
@@ -261,7 +253,6 @@ def _scan_pep503_directory(
         unreachable_only=not files and unreachable,
         all_yanked=yanked > 0 and named == 0,
         no_usable_file=not files and named > 0,
-        zip_sdists=frozenset(zip_sdists),
     )
     return ListingResult(files, diagnostics)
 
@@ -528,7 +519,6 @@ def _scan_flat_wheelhouse(
     A flat directory has no yank marks or package listing page.
     """
     files: list[WheelFile | SdistFile] = []
-    zip_sdists: set[str] = set()
 
     matches = (
         entry
@@ -550,8 +540,6 @@ def _scan_flat_wheelhouse(
             has_metadata=False,
         )
         if record is not None:
-            if filename.endswith(".zip"):
-                zip_sdists.add(record.version)
             requires_python = (
                 _read_wheel_requires_python(entry, canonical)
                 if isinstance(record, WheelFile)
@@ -559,7 +547,7 @@ def _scan_flat_wheelhouse(
             )
             files.append(replace(record, requires_python=requires_python))
 
-    return ListingResult(files, ListingDiagnostics(zip_sdists=frozenset(zip_sdists)))
+    return ListingResult(files)
 
 
 def _read_sdist_requires_python(sdist_path: Path) -> str | None:

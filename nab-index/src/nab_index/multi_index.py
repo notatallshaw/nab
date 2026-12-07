@@ -85,10 +85,6 @@ class IndexClient(Protocol):
         """Whether a listing for ``package`` held files and yanked every one."""
         ...
 
-    def served_zip_sdists(self, package: str) -> frozenset[str]:
-        """Versions ``package`` was served as a ``.zip`` sdist."""
-        ...
-
     async def get_metadata_text(
         self,
         package: str,
@@ -303,14 +299,6 @@ class MultiIndexClient:
         """Whether an index listed the package with every release yanked."""
         return any(
             client.served_all_yanked(package) for client in self._clients.values()
-        )
-
-    def served_zip_sdists(self, package: str) -> frozenset[str]:
-        """Return the package's ZIP sdist versions reported by any index."""
-        return frozenset(
-            version
-            for client in self._clients.values()
-            for version in client.served_zip_sdists(package)
         )
 
     async def get_metadata_text(

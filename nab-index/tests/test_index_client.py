@@ -15,8 +15,6 @@ from nab_index.client import (
     holds_unreachable_link,
     holds_unreadable_format,
     is_readable_filename,
-    zip_sdist_version,
-    zip_sdist_versions,
 )
 from nab_provider.yanking import YankedListing
 from nab_test_support import get_int_max_str_digits
@@ -305,58 +303,6 @@ def test_a_yanked_zip_sdist_is_yanked_rather_than_unreadable() -> None:
     data = {"files": [{"filename": "foo-1.0.zip", "yanked": True}]}
     assert not holds_unreadable_format(data)
     assert holds_only_yanked(data)
-
-
-@pytest.mark.parametrize(
-    ("filename", "expected"),
-    [
-        pytest.param("foo-1.0.zip", "1.0", id="canonical"),
-        pytest.param("Foo_Bar-1.0.zip", None, id="another-project"),
-        pytest.param("foo-1.0.0.zip", "1.0.0", id="version-spelled-out"),
-        pytest.param("foo-1.0RC1.zip", "1.0rc1", id="version-normalized"),
-        pytest.param("foo-1.0.tar.gz", None, id="readable-sdist"),
-        pytest.param("foo-1.0.tar.bz2", None, id="other-dropped-sdist-format"),
-        pytest.param("foo-1.5.win32.exe", None, id="installer"),
-        pytest.param("foo.zip", None, id="no-version"),
-        pytest.param("-1.0.zip", None, id="no-name"),
-        pytest.param("foo-notaversion.zip", None, id="unparseable-version"),
-        pytest.param(
-            f"foo-{OVERSIZED}.zip",
-            None,
-            id="oversized-version",
-            marks=requires_int_limit,
-        ),
-        pytest.param("foo\x00-1.0.zip", None, id="nul-does-not-name-the-package"),
-    ],
-)
-def test_zip_sdist_version(filename: str, expected: str | None) -> None:
-    assert zip_sdist_version(filename, "foo") == expected
-
-
-def test_zip_sdist_versions_collects_every_release() -> None:
-    data = {
-        "files": [
-            {"filename": "foo-1.0.zip"},
-            {"filename": "foo-2.0.zip"},
-            {"filename": "foo-2.0-py3-none-any.whl"},
-        ]
-    }
-    assert zip_sdist_versions(data, "Foo") == frozenset({"1.0", "2.0"})
-
-
-@pytest.mark.parametrize(
-    "data",
-    [
-        pytest.param(["files"], id="body-not-an-object"),
-        pytest.param({"files": [{"filename": "bar-1.0.zip"}]}, id="another-project"),
-        pytest.param(
-            {"files": [{"filename": "foo-1.0.zip", "yanked": True}]},
-            id="yanked-entry",
-        ),
-    ],
-)
-def test_zip_sdist_versions_empty(data: object) -> None:
-    assert zip_sdist_versions(data, "foo") == frozenset()
 
 
 @pytest.mark.parametrize(

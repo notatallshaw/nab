@@ -13,7 +13,7 @@ from packaging.version import Version
 
 from nab_index.cache import CachePolicy, OfflineError, OnDiskCache
 from nab_index.cache import _store as cache_module
-from nab_index.cache._parsed_listing import decode, encode
+from nab_index.cache._parsed_listing import decode_listing, encode
 from nab_index.cached_client import CachedAsyncSimpleClient
 from nab_index.client import AsyncSimpleClient, SdistFile, WheelFile
 from nab_index.multi_index import MultiIndexClient
@@ -488,7 +488,7 @@ def test_304_from_normalized_url_replaces_old_parsed_file_urls(tmp_path: Path) -
     body, policy = entry
     old_blob = cache.get_simple_parsed(package)
     assert old_blob is not None
-    old_parsed = decode(old_blob, policy)
+    old_parsed = decode_listing(old_blob, policy)
     assert old_parsed is not None
     assert old_parsed.files == old_files
     cache.refresh_simple_policy(package, replace(policy, fetched_at=0, max_age=0))
@@ -505,7 +505,7 @@ def test_304_from_normalized_url_replaces_old_parsed_file_urls(tmp_path: Path) -
     assert entry is not None
     assert entry[0] == body
     assert entry[1].page_url == _PROJECT_URL
-    assert decode(old_blob, entry[1]) is None
+    assert decode_listing(old_blob, entry[1]) is None
 
     assert asyncio.run(fetch(transport)) == files
     assert len(transport.calls) == 2
@@ -513,6 +513,6 @@ def test_304_from_normalized_url_replaces_old_parsed_file_urls(tmp_path: Path) -
     assert entry is not None
     new_blob = cache.get_simple_parsed(package)
     assert new_blob is not None
-    new_parsed = decode(new_blob, entry[1])
+    new_parsed = decode_listing(new_blob, entry[1])
     assert new_parsed is not None
     assert new_parsed.files == files

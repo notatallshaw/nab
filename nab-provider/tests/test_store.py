@@ -24,11 +24,10 @@ def test_complete_listing_reads_share_the_published_snapshot() -> None:
 
     snapshot = ListingSnapshot(decode)
     wait, _ = index.get_or_create_pending("listing:pkg")
-    index.store_listing("pkg", snapshot, zip_sdists=frozenset({"1"}))
+    index.store_listing("pkg", snapshot)
 
     assert wait.is_set()
     assert index.listing_source("pkg") is snapshot
-    assert index.zip_sdist_versions("pkg") == {"1"}
     context = index.consistent_metadata_context("pkg", snapshot)
     assert context is not None
     assert reads == []
@@ -93,7 +92,7 @@ def test_replacing_a_listing_replaces_its_diagnostics() -> None:
 def test_replacing_a_listing_with_an_error_and_recovering() -> None:
     index = InMemoryIndex()
     wheel = make_wheel()
-    index.store_listing("pkg", [wheel], zip_sdists=frozenset({"2"}))
+    index.store_listing("pkg", [wheel])
     files = index.get_listing("pkg")
     assert files is not None
     context = index.consistent_metadata_context("pkg", files)
@@ -103,7 +102,6 @@ def test_replacing_a_listing_with_an_error_and_recovering() -> None:
     index.store_listing_error("pkg", failure)
     assert index.get_listing_error("pkg") is failure
     assert index.get_listing("pkg") is None
-    assert not index.zip_sdist_versions("pkg")
     assert index.consistent_metadata_context("pkg", files) is None
 
     index.store_listing("pkg", [wheel])

@@ -1,4 +1,4 @@
-"""Tests for the module-level ``read_fresh_parsed_listing`` read helper.
+"""Tests for the module-level ``read_fresh_listing`` read helper.
 
 The helper is the synchronous, write-free subset of ``get_files``' fresh-hit
 branch used by the warm-sync listing path: it serves records only on a clean
@@ -24,7 +24,7 @@ from nab_index.cache._records import write_record
 from nab_index.cache._store import CACHE_VERSION_SIMPLE
 from nab_index.cached_client import (
     CachedAsyncSimpleClient,
-    read_fresh_parsed_listing,
+    read_fresh_listing,
 )
 from nab_index.client import _parse_files
 
@@ -132,7 +132,7 @@ def _warm_bound(
 
 def _read_files(cache: OnDiskCache, *, offline: bool) -> list | None:
     """The records the helper serves for ``pkg``, or ``None`` on a decline."""
-    parsed = read_fresh_parsed_listing(cache, "pkg", offline=offline)
+    parsed = read_fresh_listing(cache, "pkg", offline=offline)
     return None if parsed is None else parsed.files
 
 
@@ -148,7 +148,7 @@ class TestParsedBlobSize:
         assert _cache(tmp_path).get_simple_parsed_size("pkg") is None
 
 
-class TestReadFreshParsedListing:
+class TestReadFreshListing:
     def test_fresh_hit_returns_records(self, tmp_path: Path) -> None:
         cache = _cache(tmp_path)
         files, _ = _warm_bound(cache)
@@ -165,7 +165,7 @@ class TestReadFreshParsedListing:
         assert _read_files(cache, offline=True) == files
 
     def test_absent_policy_returns_none(self, tmp_path: Path) -> None:
-        assert read_fresh_parsed_listing(_cache(tmp_path), "pkg", offline=False) is None
+        assert read_fresh_listing(_cache(tmp_path), "pkg", offline=False) is None
 
     @pytest.mark.parametrize(
         "raw",
@@ -179,7 +179,7 @@ class TestReadFreshParsedListing:
         cache = _cache(tmp_path)
         _warm_bound(cache)
         write_record(tmp_path.joinpath(*_POLICY_PATH_PARTS), raw)
-        assert read_fresh_parsed_listing(cache, "pkg", offline=False) is None
+        assert read_fresh_listing(cache, "pkg", offline=False) is None
 
     def test_over_nested_policy_returns_none(
         self,
@@ -189,12 +189,12 @@ class TestReadFreshParsedListing:
         cache = _cache(tmp_path)
         _warm_bound(cache)
         write_record(tmp_path.joinpath(*_POLICY_PATH_PARTS), over_nested_json)
-        assert read_fresh_parsed_listing(cache, "pkg", offline=False) is None
+        assert read_fresh_listing(cache, "pkg", offline=False) is None
 
     def test_stale_online_returns_none(self, tmp_path: Path) -> None:
         cache = _cache(tmp_path)
         _warm_bound(cache, fresh=False)
-        assert read_fresh_parsed_listing(cache, "pkg", offline=False) is None
+        assert read_fresh_listing(cache, "pkg", offline=False) is None
 
     def test_absent_blob_returns_none(self, tmp_path: Path) -> None:
         cache = _cache(tmp_path)
@@ -204,20 +204,20 @@ class TestReadFreshParsedListing:
             CachePolicy(fetched_at=int(time.time()), max_age=99999, etag=None),
         )
         assert cache.get_simple_parsed("pkg") is None
-        assert read_fresh_parsed_listing(cache, "pkg", offline=False) is None
+        assert read_fresh_listing(cache, "pkg", offline=False) is None
 
     def test_digest_mismatch_returns_none(self, tmp_path: Path) -> None:
         cache = _cache(tmp_path)
         files, _ = _warm_bound(cache)
         cache.put_simple_parsed("pkg", encode(files, "f" * 64))
-        assert read_fresh_parsed_listing(cache, "pkg", offline=False) is None
+        assert read_fresh_listing(cache, "pkg", offline=False) is None
 
     @pytest.mark.parametrize("blob", [b"\xff\xfe not json", b"", b"\x00\x01\x02"])
     def test_corrupt_blob_returns_none(self, tmp_path: Path, blob: bytes) -> None:
         cache = _cache(tmp_path)
         _warm_bound(cache)
         cache.put_simple_parsed("pkg", blob)
-        assert read_fresh_parsed_listing(cache, "pkg", offline=False) is None
+        assert read_fresh_listing(cache, "pkg", offline=False) is None
 
     def test_over_nested_blob_returns_none(
         self,
@@ -227,7 +227,7 @@ class TestReadFreshParsedListing:
         cache = _cache(tmp_path)
         _warm_bound(cache)
         cache.put_simple_parsed("pkg", over_nested_json)
-        assert read_fresh_parsed_listing(cache, "pkg", offline=False) is None
+        assert read_fresh_listing(cache, "pkg", offline=False) is None
 
     def test_empty_listing_returns_none(self, tmp_path: Path) -> None:
         # A page of formats nab does not read parses to zero files; the blob
@@ -236,13 +236,13 @@ class TestReadFreshParsedListing:
         files, _ = _warm_bound(cache, body=_INSTALLER_ONLY_BYTES)
 
         assert files == []
-        assert read_fresh_parsed_listing(cache, "pkg", offline=False) is None
+        assert read_fresh_listing(cache, "pkg", offline=False) is None
 
     def test_hit_does_not_write(self, tmp_path: Path) -> None:
         cache = _cache(tmp_path)
         _warm_bound(cache)
         before = cache.get_simple_parsed("pkg")
-        read_fresh_parsed_listing(cache, "pkg", offline=False)
+        read_fresh_listing(cache, "pkg", offline=False)
         assert cache.get_simple_parsed("pkg") == before
 
     def test_decline_does_not_write(self, tmp_path: Path) -> None:
@@ -250,7 +250,7 @@ class TestReadFreshParsedListing:
         files, _ = _warm_bound(cache)
         mismatched = encode(files, "f" * 64)
         cache.put_simple_parsed("pkg", mismatched)
-        read_fresh_parsed_listing(cache, "pkg", offline=False)
+        read_fresh_listing(cache, "pkg", offline=False)
         # Leave the mismatched blob unchanged without rebuilding it.
         assert cache.get_simple_parsed("pkg") == mismatched
 
@@ -277,7 +277,7 @@ class TestIdenticalByConstruction:
             _LISTING_BYTES,
             CachePolicy(fetched_at=int(time.time()), max_age=99999, etag=None),
         )
-        assert read_fresh_parsed_listing(cache, "pkg", offline=False) is None
+        assert read_fresh_listing(cache, "pkg", offline=False) is None
         client = CachedAsyncSimpleClient(_FakeTransport([]), cache, _INDEX)
         assert _run(client.get_files("pkg")) == _PARSED
 
@@ -287,7 +287,7 @@ class TestIdenticalByConstruction:
         cache = _cache(tmp_path)
         files, _ = _warm_bound(cache)
         cache.put_simple_parsed("pkg", encode(files, "f" * 64))
-        assert read_fresh_parsed_listing(cache, "pkg", offline=False) is None
+        assert read_fresh_listing(cache, "pkg", offline=False) is None
         client = CachedAsyncSimpleClient(_FakeTransport([]), cache, _INDEX)
         assert _run(client.get_files("pkg")) == files
 
@@ -297,7 +297,7 @@ class TestIdenticalByConstruction:
         cache = _cache(tmp_path)
         files, _ = _warm_bound(cache)
         cache.put_simple_parsed("pkg", b"not json")
-        assert read_fresh_parsed_listing(cache, "pkg", offline=False) is None
+        assert read_fresh_listing(cache, "pkg", offline=False) is None
         client = CachedAsyncSimpleClient(_FakeTransport([]), cache, _INDEX)
         assert _run(client.get_files("pkg")) == files
 
@@ -307,7 +307,7 @@ class TestIdenticalByConstruction:
         cache = _cache(tmp_path)
         _warm_bound(cache, body=_INSTALLER_ONLY_BYTES)
 
-        assert read_fresh_parsed_listing(cache, "pkg", offline=False) is None
+        assert read_fresh_listing(cache, "pkg", offline=False) is None
 
         client = CachedAsyncSimpleClient(_FakeTransport([]), cache, _INDEX)
 
@@ -319,7 +319,7 @@ class TestIdenticalByConstruction:
     ) -> None:
         cache = _cache(tmp_path)
         files, _ = _warm_bound(cache, fresh=False)
-        assert read_fresh_parsed_listing(cache, "pkg", offline=False) is None
+        assert read_fresh_listing(cache, "pkg", offline=False) is None
         transport = _FakeTransport(
             [_FakeResponse(b"", status=304, headers={"etag": "e"})]
         )

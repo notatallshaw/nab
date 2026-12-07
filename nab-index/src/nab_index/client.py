@@ -44,7 +44,6 @@ from ._filenames import (
     is_readable_filename,
     parse_sdist_filename,
     parse_wheel_filename,
-    zip_sdist_version,
 )
 from ._json_decode import decode_json
 from ._pep503 import json_listing
@@ -73,8 +72,6 @@ __all__ = [
     "holds_unreadable_format",
     "is_readable_filename",
     "malformed_listing_error",
-    "zip_sdist_version",
-    "zip_sdist_versions",
 ]
 
 # The pre-PEP 714 key.  PEP 714 defines no ``data-`` prefixed JSON key,
@@ -137,20 +134,6 @@ def holds_unreadable_format(data: JsonValue) -> bool:
     """
     return any(
         not is_readable_filename(filename) for filename in _listed_filenames(data)
-    )
-
-
-def zip_sdist_versions(data: JsonValue, package: str) -> frozenset[str]:
-    """Versions of ``package`` a Simple-API body offers as ``.zip`` sdists.
-
-    This includes files a listing parser drops for another reason, such as
-    an unreachable URL.
-    """
-    canonical = canonicalize_name(package)
-    return frozenset(
-        version
-        for filename in _listed_filenames(data)
-        if (version := zip_sdist_version(filename, canonical)) is not None
     )
 
 

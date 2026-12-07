@@ -21,7 +21,6 @@ class ListingDiagnostics(NamedTuple):
     unreachable_only: bool = False
     all_yanked: bool = False
     no_usable_file: bool = False
-    zip_sdists: frozenset[str] = frozenset()
 
 
 _EMPTY_DIAGNOSTICS = ListingDiagnostics()
@@ -67,7 +66,3 @@ class ListingReports:
     def served_all_yanked(self, package: str) -> bool:
         """Whether the last listing had files and every one was yanked."""
         return self._last_listing(package).all_yanked
-
-    def served_zip_sdists(self, package: str) -> frozenset[str]:
-        """Versions ``package`` was served as a ``.zip`` sdist."""
-        return self._last_listing(package).zip_sdists

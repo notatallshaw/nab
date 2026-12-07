@@ -908,7 +908,6 @@ class FetchCoordinator:
                         parsed.snapshot
                         if isinstance(parsed, PreparedListing)
                         else records,
-                        zip_sdists=parsed.diagnostics.zip_sdists,
                         all_yanked=parsed.diagnostics.all_yanked,
                         has_yanked_files=bool(
                             getattr(records, "has_yanked_files", False)
@@ -1579,7 +1578,6 @@ class FetchCoordinator:
             unreachable_only=client.served_unreachable_only(req.package),
             no_usable_file=client.served_no_usable_file(req.package),
             all_yanked=client.served_all_yanked(req.package),
-            zip_sdists=client.served_zip_sdists(req.package),
         )
         if isinstance(files, PreparedListing):
             self._run_listing_tail(req.package, files.prefetch, req.metadata_filter)

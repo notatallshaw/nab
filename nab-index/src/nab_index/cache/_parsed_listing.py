@@ -1,8 +1,8 @@
 """Translate parsed listing records to and from an opaque cache blob.
 
 The UTF-8 JSON wire form is ``[header, rows]``. The header carries format,
-codec, sort-key scheme, source-body digest, served zip-sdist versions,
-sparse withdrawal flags, the response page URL and whether every file was withdrawn.
+codec, sort-key scheme, source-body digest, sparse withdrawal flags, the
+response page URL and whether every file was withdrawn.
 An incompatible header, body digest or page URL is a cache miss.
 
 Rows preserve source order and tag each flat record as a wheel or sdist. A
@@ -27,7 +27,7 @@ __lazy_modules__ = (
 
 import json
 import sys
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
 from nab_provider.records import (
     SdistFile,
@@ -47,18 +47,14 @@ if TYPE_CHECKING:
     from ._policy import CachePolicy
 
 __all__ = [
-    "ParsedListing",
     "corruption_reason",
-    "decode",
     "decode_listing",
     "encode",
 ]
 
-# Record version, redundant with the bucket suffix but guards against a stale
-# blob surfacing under the current bucket. Bump it when the header or row shape
-# changes, or when the same body parses to different records: ``body_digest``
-# pins only the input.
-FORMAT_VERSION = 11
+# The version identifies the blob format within the bucket. Bump it when the
+# header or rows change, or when the same response parses to different records.
+FORMAT_VERSION = 12
 # Serialization variant that wrote the rows, so a future codec switch
 # self-heals rather than misdecodes.
 CODEC = 1
@@ -67,7 +63,7 @@ CODEC = 1
 KEY_SCHEME = 0
 
 _TOP_LEN = 2
-_HEADER_LEN = 8
+_HEADER_LEN = 7
 _PAIR_LEN = 2
 _TAG_WHEEL = 0
 _TAG_SDIST = 1
@@ -76,41 +72,30 @@ _TAG_SDIST = 1
 _BUILD_ID = (FORMAT_VERSION, CODEC, KEY_SCHEME)
 _BUILD_CELLS = len(_BUILD_ID)
 _H_DIGEST = 3
-_H_ZIP_SDISTS = 4
-_H_YANKS = 5
-_H_PAGE_URL = 6
-_H_ALL_YANKED = 7
+_H_YANKS = 4
+_H_PAGE_URL = 5
+_H_ALL_YANKED = 6
 
 
 class _InvalidRecordError(ValueError):
     """A row or header cell whose shape is not what this codec wrote."""
 
 
-class ParsedListing(NamedTuple):
-    """A decoded listing's records and releases offered as ``.zip`` sdists."""
-
-    files: list[WheelFile | SdistFile]
-    zip_sdists: frozenset[str]
-
-
 def encode(
     files: list[WheelFile | SdistFile],
     body_digest: str,
-    zip_sdists: frozenset[str] = frozenset(),
     *,
     page_url: str | None = None,
     all_yanked: bool | None = None,
 ) -> bytes:
     """Encode parsed listing ``files`` into a cache blob bound to ``body_digest``.
 
-    ``body_digest`` is the sha256 hex of the raw body the records were parsed
-    from; :func:`decode` rehydrates only when it matches the policy's digest.
+    ``body_digest`` is the sha256 hex of the response body. The reader checks it
+    against the digest in the current cache policy.
     ``page_url`` binds relative file URLs to the page used to resolve them.
-    ``zip_sdists`` names the releases offered as a ``.zip`` sdist, including
-    links that cannot become records. ``local_path`` is not stored (a
-    parsed-cache entry always comes from a remote body) and ``metadata_url``
-    is a derived property, so neither rides the wire. Supply ``all_yanked``
-    from the page when parsing may have discarded live entries.
+    Rows come from remote bodies, so they store no local path. The wheel's
+    URL determines its metadata URL. Supply ``all_yanked`` from the page
+    when parsing may have discarded live entries.
     """
     rows: list[list[object]] = []
     yanks: dict[str, bool | str] = {}
@@ -153,19 +138,11 @@ def encode(
 
     if all_yanked is None:
         all_yanked = bool(rows) and len(yanks) == len(rows)
-    header = [*_BUILD_ID, body_digest, sorted(zip_sdists), yanks, page_url, all_yanked]
+    header = [*_BUILD_ID, body_digest, yanks, page_url, all_yanked]
 
     # Escape non-ASCII: a field kept verbatim from the listing, such as
     # ``requires_python``, can hold a lone surrogate with no UTF-8 form.
     return json.dumps([header, rows], separators=(",", ":")).encode()
-
-
-def decode(blob: bytes, policy: CachePolicy) -> ParsedListing | None:
-    """Restore the listing records and ZIP releases from a matching blob."""
-    result = decode_listing(blob, policy)
-    if result is None:
-        return None
-    return ParsedListing(result.files, result.diagnostics.zip_sdists)
 
 
 def decode_listing(blob: bytes, policy: CachePolicy) -> ListingResult | None:
@@ -197,10 +174,7 @@ def decode_listing(blob: bytes, policy: CachePolicy) -> ListingResult | None:
 
     # Bad records cause a cache miss even when the header matches.
     try:
-        diagnostics = ListingDiagnostics(
-            all_yanked=header[_H_ALL_YANKED] is True,
-            zip_sdists=_decode_zip_sdists(header[_H_ZIP_SDISTS]),
-        )
+        diagnostics = ListingDiagnostics(all_yanked=header[_H_ALL_YANKED] is True)
         return ListingResult(
             _restore_yanks(_decode_rows(rows), header[_H_YANKS]), diagnostics
         )
@@ -228,7 +202,6 @@ def corruption_reason(blob: bytes) -> str | None:
         header = _current_header(raw_header)
         if header is None:
             return None
-        _decode_zip_sdists(header[_H_ZIP_SDISTS])
     except _InvalidRecordError:
         return "unexpected header shape"
 
@@ -261,13 +234,6 @@ def _current_header(value: JsonValue) -> list[JsonValue] | None:
     if page_url is not None and not isinstance(page_url, str):
         raise _InvalidRecordError
     return value
-
-
-def _decode_zip_sdists(value: JsonValue) -> frozenset[str]:
-    """Rehydrate the header cell naming the releases served as a ``.zip`` sdist."""
-    if not isinstance(value, list):
-        raise _InvalidRecordError
-    return frozenset(map(_text, value))
 
 
 def _restore_yanks(

@@ -234,7 +234,6 @@ class _ListingResult(NamedTuple):
     unreachable_only: bool = False
     no_usable_file: bool = False
     all_yanked: bool = False
-    zip_sdists: frozenset[str] = frozenset()
 
 
 _NO_LISTING = _ListingResult()
@@ -333,7 +332,7 @@ class InMemoryIndex:
 
         return self._listings.get(package, _NO_LISTING).files
 
-    def store_listing(  # noqa: PLR0913 - independent diagnostics accompany one listing
+    def store_listing(
         self,
         package: str,
         data: Sequence[WheelFile | SdistFile] | ListingSnapshot,
@@ -344,7 +343,6 @@ class InMemoryIndex:
         no_usable_file: bool = False,
         all_yanked: bool = False,
         has_yanked_files: bool | None = None,
-        zip_sdists: frozenset[str] = frozenset(),
     ) -> None:
         """Cache the listing for ``package`` and unblock any waiter.
 
@@ -360,10 +358,6 @@ class InMemoryIndex:
         ``has_yanked_files`` may be False when a parser has already proved
         the listing has no withdrawals. Otherwise leave it unset to derive
         the sparse withdrawal index from the records.
-
-        ``zip_sdists`` names the releases served as a ``.zip`` sdist, which
-        nothing in ``data`` records.  It replaces whatever a prior store left,
-        so re-storing a listing without one clears it.
         """
         materialised: list[WheelFile | SdistFile] | ListingSnapshot
         if isinstance(data, ListingSnapshot):
@@ -386,7 +380,6 @@ class InMemoryIndex:
             unreachable_only=unreachable_only,
             no_usable_file=no_usable_file,
             all_yanked=all_yanked,
-            zip_sdists=zip_sdists,
         )
         self._publish_listing(package, result)
 
@@ -415,10 +408,6 @@ class InMemoryIndex:
     def is_all_yanked_listing(self, package: str) -> bool:
         """Whether ``package``'s empty listing held files and yanked every one."""
         return self._listings.get(package, _NO_LISTING).all_yanked
-
-    def zip_sdist_versions(self, package: str) -> frozenset[str]:
-        """Versions of ``package`` an index served as a ``.zip`` sdist."""
-        return self._listings.get(package, _NO_LISTING).zip_sdists
 
     def store_listing_error(self, package: str, error: BaseException) -> None:
         """Record a failed listing fetch and unblock any waiter.

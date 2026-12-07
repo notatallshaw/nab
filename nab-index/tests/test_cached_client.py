@@ -240,10 +240,8 @@ def test_file_diagnostics_follow_each_response() -> None:
         assert archive.filename == "pkg-1.0.zip"
         assert not client.served_unreadable_only("pkg")
         assert not client.served_no_usable_file("pkg")
-        assert client.served_zip_sdists("pkg") == frozenset({"1.0"})
 
         assert await client.get_files("pkg") == []
-        assert not client.served_zip_sdists("pkg")
 
     asyncio.run(read())
 
@@ -613,13 +611,11 @@ class TestZipSdistListing:
         async def go() -> None:
             async with CachedAsyncSimpleClient(transport, cache) as client:
                 fresh = await client.get_files("pkg")
-                assert client.served_zip_sdists("pkg") == frozenset({"1.0"})
                 assert not client.served_unreadable_only("pkg")
             async with CachedAsyncSimpleClient(
                 offline_transport, cache, offline=True, parsed_stats=stats
             ) as client:
                 warm = await client.get_files("pkg")
-                assert client.served_zip_sdists("pkg") == frozenset({"1.0"})
 
             assert warm == fresh
             assert len(warm) == 1
@@ -646,8 +642,9 @@ class TestZipSdistListing:
             CachePolicy(fetched_at=int(time.time()), max_age=600, etag=None),
         )
         old_files = _parse_files(LISTING, "https://pypi.org/simple/", "pkg")
-        header, rows = json.loads(encode_parsed(old_files, digest, frozenset({"1.0"})))
-        header[0] = 6
+        header, rows = json.loads(encode_parsed(old_files, digest))
+        header[0] = 11
+        header.insert(4, ["1.0"])
         old_blob = json.dumps([header, rows]).encode()
         if legacy_bucket:
             old_path = tmp_path / "simple-parsed-v0" / "pypi" / "pkg.parsed"
@@ -1521,38 +1518,27 @@ class TestGetFiles:
         assert not unreadable_only
         assert cache.get_negative("pkg") is not None
 
-    def test_zip_sdist_beside_a_wheel_names_its_release(self, tmp_path: Path) -> None:
-        """Both records survive and the served ZIP set names its release."""
+    def test_zip_sdist_beside_a_wheel_retains_both(self, tmp_path: Path) -> None:
+        """Keep the two artifact records for the same release."""
         cache = _make_cache(tmp_path)
         transport = _FakeTransport([_FakeResponse(WHEEL_AND_ZIP_BYTES)])
 
-        files, zip_sdists = _get_files_and_zip_sdists(transport, cache, "pkg")
+        files = _run_get_files(transport, cache, "pkg")
 
         assert [file.filename for file in files] == [
             "pkg-1.0-py3-none-any.whl",
             "pkg-1.0.zip",
         ]
-        assert zip_sdists == frozenset({"1.0"})
-
-    def test_readable_listing_names_no_release(self, tmp_path: Path) -> None:
-        cache = _make_cache(tmp_path)
-        transport = _FakeTransport([_FakeResponse(LISTING_BYTES)])
-
-        _, zip_sdists = _get_files_and_zip_sdists(transport, cache, "pkg")
-
-        assert zip_sdists == frozenset()
 
     def test_zip_sdist_survives_a_cached_read(self, tmp_path: Path) -> None:
-        """A warm parsed read preserves ZIP records and served releases."""
+        """A warm parsed read preserves ZIP records."""
         cache = _make_cache(tmp_path)
         transport = _FakeTransport([_FakeResponse(WHEEL_AND_ZIP_BYTES)])
-        _get_files_and_zip_sdists(transport, cache, "pkg")
+        _run_get_files(transport, cache, "pkg")
 
         stats = ParsedCacheStats()
         offline = _FakeTransport()
-        files, zip_sdists = _get_files_and_zip_sdists(
-            offline, cache, "pkg", parsed_stats=stats
-        )
+        files = _run_get_files(offline, cache, "pkg", parsed_stats=stats)
 
         assert offline.calls == []
         assert stats.hit == 1
@@ -1560,27 +1546,6 @@ class TestGetFiles:
             "pkg-1.0-py3-none-any.whl",
             "pkg-1.0.zip",
         ]
-        assert zip_sdists == frozenset({"1.0"})
-
-    def test_a_seeded_blob_names_the_zip_release(self, tmp_path: Path) -> None:
-        """A blob already on disk preserves the served ZIP set."""
-        cache = _make_cache(tmp_path)
-        policy = CachePolicy(fetched_at=int(time.time()), max_age=99999, etag=None)
-        digest = cache.put_simple("pkg", WHEEL_AND_ZIP_BYTES, policy)
-        assert digest is not None
-
-        files = _parse_files(
-            json.loads(WHEEL_AND_ZIP_BYTES), "https://pypi.org/simple/", "pkg"
-        )
-        cache.put_simple_parsed("pkg", encode_parsed(files, digest, frozenset({"1.0"})))
-
-        stats = ParsedCacheStats()
-        _, zip_sdists = _get_files_and_zip_sdists(
-            _FakeTransport(), cache, "pkg", parsed_stats=stats
-        )
-
-        assert stats.hit == 1
-        assert zip_sdists == frozenset({"1.0"})
 
     def test_304_parses_the_cached_body_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -4522,9 +4487,12 @@ def _run_get_files(
     package: str,
     *,
     offline: bool = False,
+    parsed_stats: ParsedCacheStats | None = None,
 ) -> list[WheelFile | SdistFile]:
     async def go() -> list[WheelFile | SdistFile]:
-        async with CachedAsyncSimpleClient(transport, cache, offline=offline) as client:
+        async with CachedAsyncSimpleClient(
+            transport, cache, offline=offline, parsed_stats=parsed_stats
+        ) as client:
             return await client.get_files(package)
 
     return asyncio.run(go())
@@ -4543,31 +4511,6 @@ def _get_files_and_report(
         async with CachedAsyncSimpleClient(transport, cache) as client:
             files = await client.get_files(package)
         return files, client.served_unreadable_only(package)
-
-    return asyncio.run(go())
-
-
-def _get_files_and_zip_sdists(
-    transport: AsyncHttpTransport,
-    cache: CacheBackend,
-    package: str,
-    parsed_stats: ParsedCacheStats | None = None,
-) -> tuple[list[WheelFile | SdistFile], frozenset[str]]:
-    """Return ``get_files``' records and the releases served as a ``.zip`` sdist.
-
-    Both are per-client state, so they are read while the client the call ran
-    on is still in scope.  ``parsed_stats``, when given, records whether the
-    read was served from the parsed blob.
-    """
-
-    async def go() -> tuple[list[WheelFile | SdistFile], frozenset[str]]:
-        async with CachedAsyncSimpleClient(
-            transport,
-            cache,
-            parsed_stats=parsed_stats,
-        ) as client:
-            files = await client.get_files(package)
-        return files, client.served_zip_sdists(package)
 
     return asyncio.run(go())
 

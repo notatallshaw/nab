@@ -245,7 +245,6 @@ def _pack(page: PreparedListing, key: _PageKey) -> bytes:
     pool = _parsed_listing.encode(
         records,
         key.body_digest,
-        page.diagnostics.zip_sdists,
         page_url=key.page_url,
         all_yanked=page.diagnostics.all_yanked,
     )

@@ -3056,15 +3056,6 @@ class TestLadderSdistAvailability:
         assert self._FILTERED in str(excinfo.value)
         return excinfo.value.filtered_sdist_version
 
-    @staticmethod
-    def _with_zip_sdists(
-        files: list[WheelFile | SdistFile], versions: frozenset[str]
-    ) -> FakeFetchPort:
-        """Serve ``files`` for pkg, with ``versions`` also published as ``.zip``."""
-        coordinator = make_coordinator()
-        coordinator.index.store_listing("pkg", files, zip_sdists=versions)
-        return coordinator
-
     def test_upload_cutoff_filtered_sdist_names_the_filter(self) -> None:
         """A cutoff keeping the wheel and dropping the sdist names the filter."""
         coordinator = make_coordinator(
@@ -3164,21 +3155,6 @@ class TestLadderSdistAvailability:
 
         assert self._ABSENT in str(excinfo.value)
 
-    @pytest.mark.parametrize("zip_version", ["1.0", "1.0.0", "2.0", "not-a-version"])
-    @pytest.mark.parametrize("allowed", [False, True])
-    def test_zip_diagnostics_without_usable_records_do_not_suggest_permission(
-        self, zip_version: str, *, allowed: bool
-    ) -> None:
-        coordinator = self._with_zip_sdists(
-            [make_wheel("1.0", has_metadata=False)], frozenset({zip_version})
-        )
-        provider = Provider(coordinator, target=_PY312, allow_zip_sdists=allowed)
-        with pytest.raises(MetadataError) as excinfo:
-            provider.get_dependencies("pkg", V("1.0"))
-
-        assert self._ABSENT in str(excinfo.value)
-        assert "allow-zip-sdists" not in str(excinfo.value)
-
     def test_unusable_zip_url_does_not_suggest_permission(self) -> None:
         files = read_listing(
             {
@@ -3195,7 +3171,7 @@ class TestLadderSdistAvailability:
 
         assert len(files) == 1
 
-        coordinator = self._with_zip_sdists(files, frozenset({"1.0"}))
+        coordinator = make_coordinator(files)
         provider = Provider(coordinator, target=_PY312)
         with pytest.raises(MetadataError) as excinfo:
             provider.get_dependencies("pkg", V("1.0"))
@@ -3205,12 +3181,18 @@ class TestLadderSdistAvailability:
 
     def test_filtered_tar_gz_beside_a_zip_names_the_filter(self) -> None:
         """A filtered ``.tar.gz`` is the one the user can bring back."""
-        coordinator = self._with_zip_sdists(
+        coordinator = make_coordinator(
             [
                 make_wheel("1.0", has_metadata=False),
                 make_sdist("1.0", requires_python=">=3.13"),
-            ],
-            frozenset({"1.0"}),
+                SdistFile(
+                    filename="pkg-1.0.zip",
+                    version="1.0",
+                    url="https://example.com/pkg-1.0.zip",
+                    requires_python=None,
+                    upload_time=None,
+                ),
+            ]
         )
         provider = Provider(coordinator, target=_PY312)
 

@@ -538,7 +538,6 @@ class TestFlatWheelhouse:
         files = run(client.get_files("FOO-bar"))
 
         assert sorted(file.filename for file in files) == sorted(wanted)
-        assert client.served_zip_sdists("FOO-bar") == {"3"}
         assert sorted(converted) == sorted(wanted)
 
     def test_finds_wheel_in_non_ascii_directory(self, tmp_path: Path) -> None:
@@ -611,27 +610,6 @@ class TestFlatWheelhouse:
 
         assert len(run(client.get_files("foo"))) == 2
         assert not client.served_unreadable_only("foo")
-
-    def test_zip_beside_readable_wheel_names_its_release(self, tmp_path: Path) -> None:
-        """The version set records ZIP releases beside other formats."""
-        (tmp_path / "foo-1.0.zip").write_bytes(b"")
-        (tmp_path / "foo-1.0-py3-none-any.whl").write_bytes(b"")
-        client = LocalIndexClient(tmp_path.as_uri())
-        run(client.get_files("foo"))
-
-        assert client.served_zip_sdists("foo") == frozenset({"1.0"})
-
-    def test_zip_of_another_package_names_no_release(self, tmp_path: Path) -> None:
-        (tmp_path / "bar-1.0.zip").write_bytes(b"")
-        (tmp_path / "foo-1.0-py3-none-any.whl").write_bytes(b"")
-        client = LocalIndexClient(tmp_path.as_uri())
-        run(client.get_files("foo"))
-        assert client.served_zip_sdists("foo") == frozenset()
-
-    def test_unlisted_package_names_no_release(self, tmp_path: Path) -> None:
-        """A package the client was never asked for has nothing recorded."""
-        client = LocalIndexClient(tmp_path.as_uri())
-        assert client.served_zip_sdists("foo") == frozenset()
 
     def test_filters_other_packages(self, tmp_path: Path) -> None:
         (tmp_path / "foo-1.0-py3-none-any.whl").write_bytes(b"")
@@ -1035,7 +1013,6 @@ class TestPep503Directory:
         assert [file.version for file in files] == ["2"]
         assert not client.served_unreadable_only("Foo")
         assert not client.served_no_usable_file("foo")
-        assert client.served_zip_sdists("Foo") == frozenset({"2"})
 
     @pytest.mark.parametrize(
         "prefix", ["", "https://files.example/"], ids=["local", "remote"]
@@ -1107,8 +1084,8 @@ class TestPep503Directory:
         assert all(isinstance(file, SdistFile) for file in files)
         assert not client.served_unreadable_only("foo")
 
-    def test_page_zip_beside_a_wheel_names_its_release(self, tmp_path: Path) -> None:
-        """A page keeping one readable file still records the ``.zip``'s release."""
+    def test_page_zip_beside_a_wheel_keeps_both_files(self, tmp_path: Path) -> None:
+        """A ZIP sdist and a wheel on the same page both reach the caller."""
         body = (
             '<a href="foo-1.0.zip">foo-1.0</a>'
             '<a href="foo-2.0-py3-none-any.whl">foo-2.0</a>'
@@ -1119,19 +1096,6 @@ class TestPep503Directory:
 
         assert len(run(client.get_files("foo"))) == 2
         assert not client.served_unreadable_only("foo")
-        assert client.served_zip_sdists("foo") == frozenset({"1.0"})
-
-    def test_page_installer_names_no_release(self, tmp_path: Path) -> None:
-        """An ``.exe`` is unreadable but is not an sdist, so it names nothing."""
-        body = (
-            '<a href="foo-1.0.win32.exe">foo-1.0</a>'
-            '<a href="foo-2.0-py3-none-any.whl">foo-2.0</a>'
-        )
-        package_dir = self._make_index(tmp_path, body)
-        (package_dir / "foo-2.0-py3-none-any.whl").write_bytes(b"")
-        client = LocalIndexClient(tmp_path.as_uri())
-        assert len(run(client.get_files("foo"))) == 1
-        assert client.served_zip_sdists("foo") == frozenset()
 
     def test_page_of_other_names_is_not_an_unreadable_listing(
         self, tmp_path: Path

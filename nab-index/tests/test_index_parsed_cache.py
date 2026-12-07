@@ -35,7 +35,7 @@ from nab_index.cache import (
     is_recognized_bucket,
 )
 from nab_index.cache import _store as cache_module
-from nab_index.cache._parsed_listing import corruption_reason, decode, encode
+from nab_index.cache._parsed_listing import corruption_reason, decode_listing, encode
 from nab_index.cache._policy import decode_policy, encode_policy
 from nab_index.cache._records import read_record, write_record
 from nab_index.cache._store import CACHE_VERSION_SIMPLE, CACHE_VERSION_SIMPLE_PARSED
@@ -197,8 +197,8 @@ def test_cancelled_listing_write_finishes_before_close(
         try:
             assert await asyncio.to_thread(started.wait, 2)
             # Complete another lookup while the first page is still being written.
-            await client.get_files("pkg")
-            assert client.served_zip_sdists("pkg") == frozenset({"2"})
+            files = await client.get_files("pkg")
+            assert [file.filename for file in files] == ["pkg-2.zip"]
             request.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await request
@@ -212,7 +212,6 @@ def test_cancelled_listing_write_finishes_before_close(
         await closing
 
     _run(exercise())
-    assert client.served_zip_sdists("pkg") == frozenset({"2"})
 
     stored = cache.get_simple("pkg")
     assert stored is not None
@@ -220,9 +219,8 @@ def test_cancelled_listing_write_finishes_before_close(
     assert body == _LISTING_BYTES
     blob = cache.get_simple_parsed("pkg")
     assert blob is not None
-    parsed = decode(blob, policy)
+    parsed = decode_listing(blob, policy)
     assert parsed is not None
-    assert parsed.zip_sdists == frozenset()
 
     assert [file.filename for file in parsed.files] == [
         "pkg-1.0-py3-none-any.whl",
@@ -233,7 +231,7 @@ def test_cancelled_listing_write_finishes_before_close(
 def _decoded(blob: bytes | None, policy: CachePolicy) -> list[WheelFile | SdistFile]:
     """The records ``blob`` rehydrates to, asserting it decoded at all."""
     assert blob is not None
-    parsed = decode(blob, policy)
+    parsed = decode_listing(blob, policy)
     assert parsed is not None
     return parsed.files
 
@@ -502,7 +500,7 @@ class TestDroppedBodyWrite:
         assert result is not None
         body, policy = result
         assert body == _LISTING_BYTES
-        assert decode(before, policy) is not None
+        assert decode_listing(before, policy) is not None
 
 
 _UNREADABLE_LISTING_BYTES = json.dumps(
@@ -657,7 +655,7 @@ class TestWritePathParsedBlob:
         assert new_body == body
         assert policy.page_url == moved
         assert policy.body_digest == digest
-        assert decode(old_blob, policy) is None
+        assert decode_listing(old_blob, policy) is None
         new_blob = cache.get_simple_parsed("pkg")
         assert new_blob is not None
         assert _decoded(new_blob, policy) == first
@@ -1627,7 +1625,7 @@ def test_identical_200_repairs_invalid_cache(
     assert stored is not None
     assert blob is not None
     assert stored[0] == _LISTING_BYTES
-    assert decode(blob, stored[1]) is not None
+    assert decode_listing(blob, stored[1]) is not None
 
 
 def test_identical_200_repairs_a_concurrently_replaced_body(
