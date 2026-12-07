@@ -96,7 +96,9 @@ TYPED_TREES = [
 
 # Check the generated CLI bijection and the Python scripts tests run separately.
 TYPED_TEST_FILES = [
+    "tests/_dispatch_fixture.py",
     "tests/cli_bijection.py",
+    "tests/dispatch_order_check.py",
     "tests/entry_import_failure.py",
     "tests/lazy_import_checks.py",
     "tests/native_install_checks.py",

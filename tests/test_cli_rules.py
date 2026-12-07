@@ -19,14 +19,14 @@ say so.
 
 from __future__ import annotations
 
-import builtins
 import errno
 import io
+import json
 import subprocess
 import sys
 import types
 from pathlib import Path
-from typing import Any, ClassVar, Protocol
+from typing import Any, ClassVar
 
 import pytest
 
@@ -37,6 +37,8 @@ from nab._cli.parse import Parsed, UsageError, build, parse
 from nab._cli.render import page, terminal_width, wrap
 from nab.cli import run
 from nab_test_support import get_int_max_str_digits
+
+from ._subprocess import unmeasured_subprocess_env
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
@@ -1336,140 +1338,83 @@ class TestSuggestions:
         assert suggest("lok", ("cache", "config", "lock", "download")) == ("lock",)
 
 
-class _ProbeRun(Protocol):
-    def __call__(self, **values: object) -> None: ...
-
-
-class _ProbeCommand(types.ModuleType):
-    """A command module that records invocations unless a test supplies a hook."""
-
-    def __init__(self) -> None:
-        super().__init__("nab_probe_command")
-        self.calls: list[dict[str, object]] = []
-        self.run: _ProbeRun = self._record
-
-    def _record(self, **values: object) -> None:
-        self.calls.append(values)
-
-
 class TestDispatch:
-    """What dispatch returns, including the two errors it catches."""
+    """Check argument conversion, exit results, and command import order."""
 
-    @pytest.fixture
-    def command(self, monkeypatch: pytest.MonkeyPatch) -> _ProbeCommand:
-        """Register the probe where command imports will find it."""
-        module = _ProbeCommand()
-        monkeypatch.setitem(sys.modules, module.__name__, module)
-        return module
+    _TABLE: ClassVar = {
+        "fixture": ("tests._dispatch_fixture", "report_arguments", "Report arguments.")
+    }
 
     def _parsed(self, values: dict[str, object]) -> Parsed:
-        """A line whose root options are the dests the shipped table declares.
-
-        Reading them off a real parse rather than off literals is what
-        makes a renamed root row fail here instead of at run time.
-        """
+        """Use the root options from an ordinary parse of a real command."""
         options = _shipped(["cache", "dir"]).options
-        return Parsed("probe", values, options, "nab probe")
+        return Parsed("fixture", values, options, "nab fixture")
 
-    _TABLE: ClassVar = {"probe": ("nab_probe_command", "run", "a probe")}
-    _PATHS: ClassVar = {"probe": ("path", "output")}
-
-    def test_a_command_runs_with_its_paths_coerced(
-        self, command: _ProbeCommand
+    @pytest.mark.parametrize(
+        ("path_dests", "expected"),
+        [
+            pytest.param(
+                {"fixture": ("path", "output")},
+                {"path": {"path": "pyproject.toml"}, "output": None, "cache": True},
+                id="convert-path",
+            ),
+            pytest.param(
+                {},
+                {"path": "pyproject.toml", "output": None, "cache": True},
+                id="leave-text",
+            ),
+        ],
+    )
+    def test_dispatch_passes_arguments_to_the_command(
+        self,
+        capsys: pytest.CaptureFixture[str],
+        path_dests: dict[str, tuple[str, ...]],
+        expected: dict[str, object],
     ) -> None:
         parsed = self._parsed({"path": "pyproject.toml", "output": None, "cache": True})
 
-        assert dispatch(parsed, self._TABLE, self._PATHS) == (0, "")
-        assert command.calls == [
-            {"path": Path("pyproject.toml"), "output": None, "cache": True}
-        ]
+        assert dispatch(parsed, self._TABLE, path_dests) == (0, "")
+        assert json.loads(capsys.readouterr().out) == expected
 
-    def test_a_command_with_no_paths_to_coerce_still_runs(
-        self, command: _ProbeCommand
+    @pytest.mark.parametrize(
+        ("code", "expected"),
+        [
+            pytest.param(3, (3, ""), id="status"),
+            pytest.param("nothing to lock", (1, "nothing to lock"), id="message"),
+            pytest.param(None, (0, ""), id="no-status"),
+        ],
+    )
+    def test_dispatch_reports_command_exit(
+        self, code: int | str | None, expected: tuple[int, str]
     ) -> None:
-        parsed = self._parsed({"path": "x", "output": "y"})
+        table = {"fixture": ("tests._dispatch_fixture", "exit_command", "Exit.")}
 
-        assert dispatch(parsed, self._TABLE, {}) == (0, "")
-        assert command.calls == [{"path": "x", "output": "y"}]
+        assert dispatch(self._parsed({"code": code}), table, {}) == expected
 
-    def test_a_command_that_exits_reports_its_status(
-        self, command: _ProbeCommand
-    ) -> None:
-        def run(**_values: object) -> None:
-            raise SystemExit(3)
-
-        command.run = run
-
-        assert dispatch(self._parsed({}), self._TABLE, {}) == (3, "")
-
-    def test_a_command_that_exits_with_a_message_reports_it(
-        self, command: _ProbeCommand
-    ) -> None:
-        def run(**_values: object) -> None:
-            raise SystemExit("nothing to lock")
-
-        command.run = run
-
-        assert dispatch(self._parsed({}), self._TABLE, {}) == (1, "nothing to lock")
-
-    def test_a_command_that_exits_with_no_status_succeeded(
-        self, command: _ProbeCommand
-    ) -> None:
-        def run(**_values: object) -> None:
-            raise SystemExit
-
-        command.run = run
-
-        assert dispatch(self._parsed({}), self._TABLE, {}) == (0, "")
-
-    def test_the_resume_runs_between_the_import_and_the_command(
-        self, command: _ProbeCommand, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """``resume`` marks the end of startup: the module is in, nothing has run."""
-        events: list[str] = []
-        real_import = builtins.__import__
-
-        def record_import(name: str, *args: Any, **kwargs: Any) -> Any:
-            if name == "nab_probe_command":
-                events.append("import")
-            return real_import(name, *args, **kwargs)
-
-        def run(**_values: object) -> None:
-            events.append("command")
-
-        command.run = run
-        monkeypatch.setattr(builtins, "__import__", record_import)
-
-        dispatch(
-            self._parsed({}), self._TABLE, {}, resume=lambda: events.append("resume")
+    def test_resume_runs_between_import_and_invocation(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        subprocess.run(
+            [sys.executable, "-m", "tests.dispatch_order_check"],
+            cwd=root,
+            env=unmeasured_subprocess_env(),
+            check=True,
+            timeout=30,
         )
 
-        assert events == ["import", "resume", "command"]
-
-    def test_a_line_the_printer_refuses_never_resumes(
-        self, command: _ProbeCommand, monkeypatch: pytest.MonkeyPatch
+    def test_invalid_verbosity_skips_resume_and_invocation(
+        self, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A printer refusal leaves the caller state unchanged."""
         monkeypatch.setenv("NAB_VERBOSITY", "loud")
         resumed: list[int] = []
 
-        status, _message = dispatch(
+        status, message = dispatch(
             self._parsed({}), self._TABLE, {}, resume=lambda: resumed.append(1)
         )
 
         assert status == 2
-        assert resumed == []
-
-    def test_a_malformed_verbosity_is_a_usage_error_and_no_command_runs(
-        self, command: _ProbeCommand, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("NAB_VERBOSITY", "loud")
-
-        status, message = dispatch(self._parsed({}), self._TABLE, {})
-
-        assert status == 2
         assert message.startswith("error: NAB_VERBOSITY=")
-        assert command.calls == []
+        assert not resumed
+        assert capsys.readouterr().out == ""
 
 
 _TABLE_RULES = frozenset(case[0] for case in _PARSES + _DISPATCHES + _REFUSALS)
