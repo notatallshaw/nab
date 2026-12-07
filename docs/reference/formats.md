@@ -100,9 +100,9 @@ To reuse uv's package choices in a Nab-generated uv lock, set `import-uv-package
 `[tool.nab]` or at the top level of `nab.toml`. For a single run, pass
 `--setting project.import-uv-packages=true`.
 
-Nab reads `[tool.uv].package` from the root project and the local projects it already knows about
-from its workspace and local-source settings. It uses the usual source defaults where no choice is
-declared.
+This imports `[tool.uv].package` from the root `pyproject.toml` and the `pyproject.toml` files for
+local sources and workspace members. Nab uses its source defaults where a project leaves that field
+unset.
 
 Choose the import or the manual `uv-packages` table. An enabled import and a manual table cannot be
 used together.
