@@ -29,7 +29,6 @@ dependencies = [
     "nab-project==0.0.33.dev0",
     "nab-index==0.0.33.dev0",
     "tomli>=2.2",
-    "typing_extensions>=4.6",
 ]
 
 [project.optional-dependencies]

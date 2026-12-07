@@ -7,7 +7,11 @@ import sys
 import tempfile
 from importlib import import_module
 from importlib.resources import files
+from importlib.util import find_spec
 from pathlib import Path
+from pkgutil import walk_packages
+
+_OPTIONAL_HTTP_MODULES = {"nab_index.http.httpx", "nab_index.http.httpx2"}
 
 
 def _check_missing_http_backends() -> None:
@@ -51,15 +55,20 @@ def _check_missing_http_backends() -> None:
 
 def main(packages: list[str]) -> None:
     """Check installed packages and exercise the CLI once per installation."""
+    if "nab" in packages and find_spec("typing_extensions") is not None:
+        msg = "The default Nab installation pulled in typing_extensions"
+        raise SystemExit(msg)
+
     for package in packages:
         module = package.replace("-", "_")
         if not files(module).joinpath("py.typed").is_file():
             msg = f"{package}: installed package is missing {module}/py.typed"
             raise SystemExit(msg)
 
-        # The marker package root alone does not load the selected packaging backend.
-        if package == "nab-markersets":
-            import_module("nab_markersets.markersets")
+        installed = import_module(module)
+        for member in walk_packages(installed.__path__, module + "."):
+            if member.name not in _OPTIONAL_HTTP_MODULES:
+                import_module(member.name)
 
     if "nab" in packages:
         _check_missing_http_backends()

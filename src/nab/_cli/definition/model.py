@@ -12,8 +12,7 @@ from ..._compat import override
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
-
-    from typing_extensions import Protocol
+    from typing import Protocol
 
     class _SourceKind(Protocol):
         """A configuration source, as the config layer names it."""
