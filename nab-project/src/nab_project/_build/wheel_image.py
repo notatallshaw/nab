@@ -23,10 +23,13 @@ from nab_index.cache import UNPACKED_WHEEL_BUCKET
 
 if TYPE_CHECKING:
     import zipfile
+    from collections.abc import Callable
     from typing import IO
 
     from installer.destinations import SchemeDictionaryDestination
     from installer.sources import WheelFile
+
+    _CloneFiles = Callable[[int, int], None]
 
 
 def _digest(stream: IO[bytes]) -> bytes:
@@ -51,19 +54,28 @@ def _install_file(stream: IO[bytes], target: Path, staged: Path | None) -> str:
     return urlsafe_b64encode(digest.digest()).rstrip(b"=").decode("ascii")
 
 
-def _clone(source: IO[bytes], target: Path) -> bool:
-    """Try a private filesystem clone. The caller falls back once per wheel."""
+def file_clone() -> _CloneFiles | None:  # pragma: no cover - platform capability
+    """Return the available copy-on-write operation for two file descriptors."""
     try:
         import fcntl
     except ImportError:
-        return False
-    request = getattr(fcntl, "FICLONE", None)
-    if request is None:
-        return False
+        return None
 
+    request = getattr(fcntl, "FICLONE", None)
+    if not isinstance(request, int):
+        return None
+
+    def reflink(output: int, source: int) -> None:
+        fcntl.ioctl(output, request, source)
+
+    return reflink
+
+
+def _clone(operation: _CloneFiles, source: IO[bytes], target: Path) -> bool:
+    """Try a private filesystem clone. The caller falls back once per wheel."""
     try:
         with target.open("wb") as output:
-            fcntl.ioctl(output.fileno(), request, source.fileno())
+            operation(output.fileno(), source.fileno())
     except OSError:
         return False
     return True
@@ -202,7 +214,8 @@ def _write_members(
 ) -> bool:
     directories = set()
     matches_record = True
-    try_clone = cached is not None
+    clone_file = file_clone() if cached is not None else None
+
     # The wheel supplies filenames and hashes each time. Numbered cache files
     # keep archive-controlled paths out of the shared directory.
     for number, (member, record) in enumerate(members):
@@ -220,13 +233,13 @@ def _write_members(
 
             source = payload.open("rb")
         with source:
-            try_clone = try_clone and _clone(source, target)
-            if try_clone:
+            if clone_file is not None and _clone(clone_file, source, target):
                 with target.open("rb") as clone:
                     digest = (
                         urlsafe_b64encode(_digest(clone)).rstrip(b"=").decode("ascii")
                     )
             else:
+                clone_file = None
                 digest = _install_file(
                     source, target, staged / str(number) if staged else None
                 )
