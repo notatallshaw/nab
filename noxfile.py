@@ -99,6 +99,7 @@ TYPED_TEST_FILES = [
     "tests/cli_bijection.py",
     "tests/lazy_import_checks.py",
     "tests/native_install_checks.py",
+    "nab-candidates/tests/test_solver_only.py",
     "nab-provider/tests/test_provider_imports.py",
     "nab-provider/tests/priority_conflict_case.py",
 ]

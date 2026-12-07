@@ -1,9 +1,7 @@
-"""Check that all five type-checkers are aimed at the same source trees.
+"""Keep type checkers pointed at the source trees and standalone test files.
 
-``noxfile.py`` passes ``TYPED_TREES`` on the command line for mypy, ty,
-pyrefly and zuban, while pyright reads only ``[tool.pyright] include``. A
-tree added in one place and forgotten in the other narrows a checker back
-down without failing anything, which is the drift this catches.
+Nox passes the file list directly to mypy, ty, pyrefly and zuban. Pyright
+reads only its configuration, so compare its include list with both path lists.
 """
 
 from __future__ import annotations
@@ -19,15 +17,17 @@ NOXFILE = REPO_ROOT / "noxfile.py"
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 
 
-def _typed_trees() -> set[str]:
-    """The tree list noxfile.py hands to the command-line checkers."""
+def _nox_paths(name: str) -> set[str]:
+    """Read a path list shared by the command-line checkers."""
     module = ast.parse(NOXFILE.read_text(encoding="utf-8"))
     for node in module.body:
         if not isinstance(node, ast.Assign):
             continue
-        if any(isinstance(t, ast.Name) and t.id == "TYPED_TREES" for t in node.targets):
+        if any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
             return set(ast.literal_eval(node.value))
-    raise AssertionError("noxfile.py defines no TYPED_TREES")
+
+    msg = f"noxfile.py defines no {name}"
+    raise AssertionError(msg)
 
 
 def _tool_config(tool: str) -> dict[str, Any]:
@@ -35,16 +35,18 @@ def _tool_config(tool: str) -> dict[str, Any]:
     return tomli.loads(PYPROJECT.read_text(encoding="utf-8"))["tool"][tool]
 
 
-def test_pyright_include_covers_every_typed_tree() -> None:
+def test_pyright_include_covers_typed_trees_and_test_scripts() -> None:
     """pyright is run with no path argument, so include is its whole scope."""
-    assert _typed_trees() <= set(_tool_config("pyright")["include"])
+    checked = _nox_paths("TYPED_TREES") | _nox_paths("TYPED_TEST_FILES")
+
+    assert checked <= set(_tool_config("pyright")["include"])
 
 
 def test_pyrefly_project_includes_covers_every_typed_tree() -> None:
     """A bare ``pyrefly check`` takes its scope from here, not from noxfile.py."""
-    assert _typed_trees() <= set(_tool_config("pyrefly")["project-includes"])
+    assert _nox_paths("TYPED_TREES") <= set(_tool_config("pyrefly")["project-includes"])
 
 
 def test_mypy_path_covers_every_typed_tree() -> None:
     """Each tree is a package base; mypy and zuban both read this setting."""
-    assert _typed_trees() <= set(_tool_config("mypy")["mypy_path"])
+    assert _nox_paths("TYPED_TREES") <= set(_tool_config("mypy")["mypy_path"])

@@ -15,3 +15,8 @@ python -m pip install ./nab-resolver ./nab-candidates
 
 The [installer guide](https://nab.readthedocs.io/en/latest/how-to/resolve-package-files.html) shows
 how to supply a catalogue and choose between files that share a version.
+
+`resolution` and `file_search` search exact files through a catalogue supplied by the caller.
+`admission` checks which pins permit yanked files. These modules work with the catalogue's own
+version and range types. `versions` and `release_search` provide the PEP 440 implementation for
+Python packages.

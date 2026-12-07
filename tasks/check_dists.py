@@ -27,10 +27,10 @@ import build_dists
 PACKAGES = build_dists.PACKAGES
 
 
-def _run(command: list[str]) -> None:
+def _run(command: list[str], *, cwd: Path | None = None) -> None:
     """Run a command, streaming its output, and stop the check if it fails."""
     print("+ " + " ".join(command), flush=True)
-    result = subprocess.run(command, check=False)
+    result = subprocess.run(command, check=False, cwd=cwd)
     if result.returncode != 0:
         msg = f"command failed: {' '.join(command)}"
         raise SystemExit(msg)
@@ -89,6 +89,21 @@ def _install_each_sdist(dist_root: Path, scratch: Path) -> None:
             _run([str(python), "-I", str(test)])
 
 
+def _check_solver_only(dist_root: Path, scratch: Path) -> None:
+    """Run platform-neutral file selection without the Python version adapter."""
+    python = build_dists.create_install_env(scratch / "solver-only")
+    wheels = [
+        str(build_dists.wheel_file(dist_root, package))
+        for package in ("nab-resolver", "nab-candidates")
+    ]
+    # Packaging is a dependency of the PEP 440 adapter, outside this test's path.
+    _run([str(python), "-m", "pip", "install", "--no-deps", *wheels])
+    _run(
+        [str(python), "-E", "-s", "-m", "tests.test_solver_only"],
+        cwd=build_dists.source_dir("nab-candidates"),
+    )
+
+
 def _check_wheel_license(wheel: Path) -> None:
     """Fail unless the wheel carries its LICENSE and records License-File."""
     with zipfile.ZipFile(wheel) as archive:
@@ -133,6 +148,7 @@ def main() -> None:
 
         _install_each_sdist(dist_root, workdir)
         build_dists.smoke_test(dist_root)
+        _check_solver_only(dist_root, workdir)
 
         for package in PACKAGES:
             _check_wheel_license(build_dists.wheel_file(dist_root, package))

@@ -295,6 +295,8 @@ def test_pr_comparison_writes_selected_arguments(
         ([], {"benchmarks", "dists", "standalone"}),
         (["docs/index.md"], set()),
         (["nab-index/src/nab_index/simple/client.py"], {"benchmarks", "dists"}),
+        (["nab-candidates/tests/test_solver_only.py"], {"dists"}),
+        (["nab-provider/tests/test_provider_imports.py"], {"dists"}),
         (["nab-resolver/tests/test_import_footprint.py"], {"dists"}),
         (["nab-markersets/tests/test_sets.py"], {"standalone"}),
         (["nab-project/benchmarks/scenarios.py"], {"benchmarks"}),
