@@ -4837,79 +4837,37 @@ class TestBuildEnvHeaderScheme:
     greenlet, a build requirement of gevent, ships ``greenlet.h`` that way.
     """
 
-    def _py_version(self) -> str:
-        return f"{sys.version_info.major}.{sys.version_info.minor}"
-
-    def _patch_probe(self, monkeypatch: pytest.MonkeyPatch, venv_path: Path) -> None:
-        """Answer the scheme probe with what a venv interpreter prints."""
-        py_version = self._py_version()
-        site = venv_path / "lib" / f"python{py_version}" / "site-packages"
-        payload = json.dumps(
-            {
-                "paths": {
-                    "purelib": str(site),
-                    "platlib": str(site),
-                    "scripts": str(venv_path / "bin"),
-                    "data": str(venv_path),
-                    "include": f"/usr/include/python{py_version}",
-                },
-                "prefix": str(venv_path),
-                "py_version": py_version,
-            }
-        )
-
-        def _run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-            return subprocess.CompletedProcess(cmd, 0, stdout=payload, stderr="")
-
-        monkeypatch.setattr(subprocess, "run", _run)
-
-    def test_scheme_paths_cover_every_installer_scheme(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        venv_path = tmp_path / "venv"
-        self._patch_probe(monkeypatch, venv_path)
-
-        paths = _venv_scheme_paths(venv_path / "bin" / "python")
-
-        assert set(SCHEME_NAMES) <= set(paths)
-        expected = venv_path / "include" / "site" / f"python{self._py_version()}"
-        assert paths["headers"] == str(expected)
-
     def test_header_payload_lands_under_the_dist_include_dir(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path
     ) -> None:
-        env = NabBuildEnv(requires=[], config=ResolveInputs())
-        venv_path = tmp_path / "venv"
-        venv_path.mkdir()
-        (tmp_path / "wheels").mkdir()
-        env._venv_path = venv_path
-        env._python_executable = venv_path / "bin" / "python"
-
-        wheel = tmp_path / "greenlet-3.2.4-py3-none-any.whl"
+        package = tmp_path / "greenlet"
+        package.mkdir()
+        wheel = package / "greenlet-3.2.4-py3-none-any.whl"
         make_installable_wheel(
             wheel,
             "greenlet",
             "3.2.4",
             data_files={"headers/greenlet.h": b"#define GREENLET_H\n"},
         )
-
-        monkeypatch.setattr(env, "_resolve_and_download", lambda *_a, **_k: [wheel])
-        self._patch_probe(monkeypatch, venv_path)
-
-        env.install(["greenlet==3.2.4"])
-
-        py_version = self._py_version()
-        header = (
-            venv_path
-            / "include"
-            / "site"
-            / f"python{py_version}"
-            / "greenlet"
-            / "greenlet.h"
+        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        (package / "index.html").write_text(
+            f'<a href="{wheel.name}#sha256={digest}">{wheel.name}</a>\n',
+            encoding="utf-8",
         )
-        assert header.read_bytes() == b"#define GREENLET_H\n"
-        site = venv_path / "lib" / f"python{py_version}" / "site-packages"
-        assert (site / "greenlet" / "__init__.py").is_file()
+        config = ResolveInputs(indexes=(IndexConfig("local", tmp_path.as_uri()),))
+        py_version = f"{sys.version_info.major}.{sys.version_info.minor}"
+
+        with NabBuildEnv(["greenlet==3.2.4"], config=config) as env:
+            paths = _venv_scheme_paths(Path(env.python_executable))
+            venv_path = Path(env.python_executable).parent.parent
+            expected = venv_path / "include" / "site" / f"python{py_version}"
+
+            assert set(SCHEME_NAMES) <= set(paths)
+            assert Path(paths["headers"]) == expected
+            assert (
+                expected / "greenlet" / "greenlet.h"
+            ).read_bytes() == b"#define GREENLET_H\n"
+            assert (Path(paths["purelib"]) / "greenlet" / "__init__.py").is_file()
 
 
 class TestBuildEnvFollowUpInstall:
@@ -5172,17 +5130,13 @@ class TestVenvSchemeProbeErrors:
 
 
 class TestVenvSchemeProbeIsolation:
-    """A module in the working directory must not answer the scheme probe."""
+    """The child reads the scheme with its own standard library."""
 
-    def test_sysconfig_module_in_the_working_directory_is_ignored(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    def test_sysconfig_module_on_the_inherited_import_path_is_ignored(
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Runs a real interpreter, so ``-I`` is what the assertion pins."""
-        (tmp_path / "sysconfig.py").write_text(
-            "def get_paths():\n    return {'purelib': '/elsewhere/site-packages'}\n",
-            encoding="utf-8",
-        )
-        monkeypatch.chdir(tmp_path)
+        shadowed = Path(__file__).with_name("data") / "shadowed_modules"
+        monkeypatch.setenv("PYTHONPATH", str(shadowed))
 
         paths = _venv_scheme_paths(Path(sys.executable))
 
