@@ -107,11 +107,7 @@ from .ladder import (
 )
 from .values.overrides import check_package_override_overlap
 from .values.scalars import parse_requires_python
-from .values.targets import (
-    MatrixConfig,
-    matrix_from_config,
-    parse_platform,
-)
+from .values.targets import parse_platform
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -250,7 +246,7 @@ class NabProjectConfig(HashableRecord):
     local_sources: tuple[LocalSource, ...]
     vcs_sources: tuple[VcsSource, ...]
     archive_sources: tuple[ArchiveSource, ...]
-    matrix: MatrixConfig | None
+    matrix: Matrix | None
     resolution: ResolutionStrategy
     decision_order: DecisionOrder
     workspace: WorkspaceConfig | None
@@ -305,7 +301,7 @@ class NabProjectConfig(HashableRecord):
         local_sources: tuple[LocalSource, ...] = (),
         vcs_sources: tuple[VcsSource, ...] = (),
         archive_sources: tuple[ArchiveSource, ...] = (),
-        matrix: MatrixConfig | None = None,
+        matrix: Matrix | None = None,
         resolution: ResolutionStrategy = ResolutionStrategy.HIGHEST,
         decision_order: DecisionOrder = DecisionOrder.STABLE,
         workspace: WorkspaceConfig | None = None,
@@ -521,7 +517,7 @@ def _config_from_effective(
     mode_value = effective["mode"]
     matrix_value = effective["matrix"]
     mode: ResolveMode = mode_value.value
-    matrix: MatrixConfig | None = matrix_value.value
+    matrix: Matrix | None = matrix_value.value
     if mode is ResolveMode.UNIVERSAL and matrix is None:
         raise ConfigError(
             _missing_matrix_message(mode_value, input_format=input_format)
@@ -530,7 +526,7 @@ def _config_from_effective(
     if mode is ResolveMode.SPECIFIC and matrix is not None:
         if mode_value.origin.outranks(matrix_value.origin):
             matrix = None
-        elif matrix_from_config(matrix).target_count() > 1:
+        elif matrix.target_count() > 1:
             raise ConfigError(_specific_mode_message(matrix_value))
 
     dist_policy, trust_unverified = effective["dist-policy"].value
@@ -554,7 +550,7 @@ def _config_from_effective(
 
     targets: Matrix | tuple[ResolveTarget, ...] | None = None
     if matrix is not None:
-        targets = matrix_from_config(matrix)
+        targets = matrix
     elif environment is not None:
         targets = _plan_targets(None, environment)
 
@@ -950,7 +946,7 @@ def plan_targets(config: NabProjectConfig) -> tuple[ResolveTarget, ...]:
 
 
 def _plan_targets(
-    matrix: MatrixConfig | None, environment: EnvironmentConfig | None
+    matrix: Matrix | None, environment: EnvironmentConfig | None
 ) -> tuple[ResolveTarget, ...]:
     """Plan the targets from the two declaring surfaces, pre-assembly.
 
@@ -959,7 +955,7 @@ def _plan_targets(
     assembling one.
     """
     if matrix is not None:
-        return tuple(matrix_from_config(matrix).expand())
+        return tuple(matrix.expand())
     if environment is not None:
         if environment.platform is not None:
             return (declared_target(environment),)
@@ -1034,7 +1030,7 @@ def _check_requires_python_admits_target(
     target: ResolveTarget,
     *,
     source: str,
-    matrix: MatrixConfig | None,
+    matrix: Matrix | None,
     declarations: tuple[tuple[str, str], ...] = (),
 ) -> None:
     """Reject a ``requires-python`` declaration that excludes the resolve target.

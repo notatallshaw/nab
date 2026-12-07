@@ -17,7 +17,6 @@ from nab.config.ladder import EffectiveValue, Layer, Origin, RejectedLayer, Sour
 from nab.config.model import EnvironmentConfig, NabProjectConfig
 from nab.config.registry import SUB_ROWS
 from nab.config.subflags import build_cli_tables
-from nab.config.values.targets import MatrixConfig
 from nab_candidates.records import HashableRecord
 from nab_project.conflicts import (
     ConflictFork,
@@ -51,7 +50,7 @@ from nab_provider.policy import (
 )
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
-from nab_provider.targets.matrix import ImplementationOverride, MatrixInclude
+from nab_provider.targets.matrix import ImplementationOverride, Matrix, MatrixInclude
 from nab_provider.targets.tags import PlatformSpec
 
 
@@ -117,7 +116,7 @@ WHEEL = WheelArtifact(
 SDIST = SdistArtifact(
     "acme-1.0.tar.gz", "https://acme.test/acme-1.0.tar.gz", (("sha256", "b" * 64),)
 )
-MATRIX = MatrixConfig("3.12", (PlatformSpec("linux_x86_64"),))
+MATRIX = Matrix("3.12", (PlatformSpec("linux_x86_64"),))
 ENVIRONMENT = EnvironmentConfig(python="3.12", platform=PlatformSpec("macos_arm64"))
 
 
@@ -148,7 +147,7 @@ class Case(NamedTuple):
 
 CASES = [
     Case(
-        MatrixConfig,
+        Matrix,
         {
             "python": "3.12",
             "platforms": (PlatformSpec("linux_x86_64"),),
@@ -590,7 +589,7 @@ BY_ID = pytest.mark.parametrize("case", CASES, ids=[c.id for c in CASES])
 
 DEFAULTS = [
     (
-        MatrixConfig,
+        Matrix,
         {"python": "3.12", "platforms": ()},
         {
             "python_order": "asc",
@@ -804,10 +803,8 @@ def test_a_conflict_member_deduplicates_by_canonical_identity() -> None:
     assert other_kind not in {member}
 
 
-def test_matrix_config_accepts_positional_shared_axes() -> None:
-    matrix = MatrixConfig(
-        "3.12", (PlatformSpec("linux_x86_64"),), "asc", None, ("cpython",)
-    )
+def test_matrix_accepts_positional_shared_axes() -> None:
+    matrix = Matrix("3.12", (PlatformSpec("linux_x86_64"),), "asc", None, ("cpython",))
     assert matrix == MATRIX
     assert matrix.free_threaded is None
     assert matrix.include == ()

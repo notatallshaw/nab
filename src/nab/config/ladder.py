@@ -13,7 +13,6 @@ __lazy_modules__ = (
     "nab.config.errors",
     "nab.config.hooks",
     "nab.config.subflags",
-    "nab.config.values.targets",
     "nab_project",
     "nab_provider.policy",
     "nab_resolver.diagnostics",
@@ -40,10 +39,11 @@ from .subflags import (
     cli_table_label,
     fold_cli_table,
 )
-from .values.targets import MatrixConfig, matrix_from_config
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+
+    from nab_provider.targets.matrix import Matrix
 
     from .._cli.definition.model import Opt
 
@@ -340,15 +340,11 @@ def resolve_config(
 def _apply_mode_default(effective: dict[str, EffectiveValue]) -> None:
     """Derive an unset mode from the matrix selected by configuration precedence."""
     mode = effective["mode"]
-    matrix: MatrixConfig | None = effective["matrix"].value
+    matrix: Matrix | None = effective["matrix"].value
     if mode.origin.kind is not SourceKind.DEFAULT or matrix is None:
         return
 
-    value = (
-        ResolveMode.UNIVERSAL
-        if matrix_from_config(matrix).target_count() > 1
-        else ResolveMode.SPECIFIC
-    )
+    value = ResolveMode.UNIVERSAL if matrix.target_count() > 1 else ResolveMode.SPECIFIC
     origin = Origin(SourceKind.DEFAULT, "inferred from matrix")
     effective["mode"] = EffectiveValue(
         spec=mode.spec,

@@ -36,10 +36,13 @@ if TYPE_CHECKING:
     from nab_provider.policy import DistPolicy
     from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
     from nab_provider.sources.vcs_admission import VcsConfig
-    from nab_provider.targets.matrix import ImplementationOverride, MatrixInclude
+    from nab_provider.targets.matrix import (
+        ImplementationOverride,
+        Matrix,
+        MatrixInclude,
+    )
 
     from ..flagtypes import EnumValue
-    from .values.targets import MatrixConfig
 
 __all__ = [
     "declaring_dir",
@@ -215,7 +218,7 @@ def _current_declaring_dir() -> Path:
     return base
 
 
-def parse_matrix(value: object, where: str) -> targets.MatrixConfig:
+def parse_matrix(value: object, where: str) -> Matrix:
     """Return the ``matrix`` row's config, its table named for the declaring file."""
     prefix = _KEY_PREFIX.get()
     table = None if prefix is None else f"{prefix}matrix"
@@ -265,7 +268,7 @@ def render_conflicts(value: Sequence[ConflictSet]) -> str:
     return "; ".join(str(cs) for cs in value)
 
 
-def render_matrix(value: MatrixConfig | None) -> str:
+def render_matrix(value: Matrix | None) -> str:
     """Render shared matrix axes and the values explicitly supplied by each entry."""
     if value is None:
         return "<none>"

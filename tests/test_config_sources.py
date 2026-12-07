@@ -54,7 +54,7 @@ from nab.config.subflags import (
     cli_table_label,
     fold_cli_table,
 )
-from nab.config.values.targets import MatrixConfig, parse_matrix
+from nab.config.values.targets import parse_matrix
 from nab_project.conflicts import (
     ConflictKind,
     ConflictMember,
@@ -72,6 +72,7 @@ from nab_provider.provider import (
 )
 from nab_provider.sources.model import ArchiveSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
+from nab_provider.targets.matrix import Matrix
 from nab_provider.targets.tags import PlatformSpec
 
 
@@ -3132,7 +3133,7 @@ class TestCrossFieldProjectOptions:
         _project(tmp_path, _MATRIX_PYPROJECT)
         eff = _resolve(SourceRoots(project_dir=tmp_path))
         value = eff["matrix"].value
-        assert value == MatrixConfig(
+        assert value == Matrix(
             python=">=3.11,<3.12", platforms=(PlatformSpec("linux_x86_64"),)
         )
         assert eff["matrix"].origin.kind is SourceKind.PYPROJECT
@@ -3141,7 +3142,7 @@ class TestCrossFieldProjectOptions:
         _project(tmp_path)
         _write(tmp_path / "nab.toml", _MATRIX_PROJECT_TOML)
         eff = _resolve(SourceRoots(project_dir=tmp_path))
-        assert eff["matrix"].value == MatrixConfig(
+        assert eff["matrix"].value == Matrix(
             python=">=3.11,<3.12", platforms=(PlatformSpec("linux_x86_64"),)
         )
         assert eff["matrix"].origin.kind is SourceKind.PROJECT_TOML
@@ -3197,7 +3198,7 @@ class TestCrossFieldProjectOptions:
         _project(tmp_path, _MATRIX_PYPROJECT)
         _write(tmp_path / "nab.toml", _MATRIX_PROJECT_TOML)
         eff = _resolve(SourceRoots(project_dir=tmp_path))
-        assert eff["matrix"].value == MatrixConfig(
+        assert eff["matrix"].value == Matrix(
             python=">=3.11,<3.12", platforms=(PlatformSpec("linux_x86_64"),)
         )
         assert eff["matrix"].origin.kind is SourceKind.PROJECT_TOML
@@ -3211,7 +3212,7 @@ class TestCrossFieldProjectOptions:
     def test_matrix_render_axes(self) -> None:
         spec = next(s for s in OPTIONS if s.key == "matrix")
         rendered = spec.render(
-            MatrixConfig(
+            Matrix(
                 python=">=3.11",
                 platforms=(PlatformSpec("linux_x86_64"), PlatformSpec("macos_arm64")),
             )

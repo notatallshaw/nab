@@ -26,11 +26,11 @@ from nab_provider.policy import (
 )
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig
+from nab_provider.targets.matrix import Matrix
 
 from ... import env
 from ...config import hooks
 from ...config.values import overrides, project, scalars, sources, targets
-from ...config.values.targets import MatrixConfig
 from ...flagtypes import (
     BuildPolicyFlag,
     CacheAction,
@@ -472,7 +472,7 @@ class ProjectKeys(
     )
 
     matrix = Key(
-        Layer[MatrixConfig | None](
+        Layer[Matrix | None](
             rdefault=None,
             parse=hooks.parse_matrix,
             render=hooks.render_matrix,

@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import Version
 
-from nab_candidates.records import HashableRecord
 from nab_markersets.python_versions import validate_python_version
 from nab_provider.targets.matrix import (
     ImplementationOverride,
@@ -60,68 +59,6 @@ if TYPE_CHECKING:
         platform_version: str
         free_threaded: bool
         pypy_abi: str | None
-
-
-class MatrixConfig(HashableRecord):
-    """Shared matrix defaults and independently expanded include entries."""
-
-    __slots__ = __match_args__ = (
-        "python",
-        "platforms",
-        "python_order",
-        "python_patches",
-        "implementations",
-        "implementation_overrides",
-        "free_threaded",
-        "include",
-    )
-
-    python: str
-    platforms: tuple[PlatformSpec, ...]
-    python_order: str
-    python_patches: Mapping[str, str] | None
-    implementations: tuple[str, ...]
-    implementation_overrides: Mapping[str, ImplementationOverride] | None
-    free_threaded: bool | tuple[bool, ...] | None
-    include: tuple[MatrixInclude, ...]
-
-    def __init__(
-        self,
-        python: str,
-        platforms: tuple[PlatformSpec, ...],
-        python_order: str = "asc",
-        python_patches: Mapping[str, str] | None = None,
-        implementations: tuple[str, ...] = ("cpython",),
-        implementation_overrides: Mapping[str, ImplementationOverride] | None = None,
-        *,
-        free_threaded: bool | tuple[bool, ...] | None = None,
-        include: tuple[MatrixInclude, ...] = (),
-    ) -> None:
-        """Keep explicit feature settings separate from inherited defaults."""
-        self.python = python
-        self.platforms = platforms
-        self.python_order = python_order
-        self.python_patches = python_patches
-        self.implementations = implementations
-        self.implementation_overrides = implementation_overrides
-        self.free_threaded = free_threaded
-        self.include = include
-
-
-def matrix_from_config(matrix: MatrixConfig) -> Matrix:
-    """Build the expandable matrix from its parsed declaration."""
-    return Matrix(
-        python=matrix.python,
-        platforms=matrix.platforms,
-        python_order=matrix.python_order,
-        python_patches=(
-            dict(matrix.python_patches) if matrix.python_patches is not None else None
-        ),
-        implementations=matrix.implementations,
-        implementation_overrides=matrix.implementation_overrides,
-        free_threaded=matrix.free_threaded,
-        include=matrix.include,
-    )
 
 
 def _reject_duplicates(where: str, items: tuple[str, ...]) -> None:
@@ -457,7 +394,7 @@ _MATRIX_KEYS = frozenset(
 
 def parse_matrix(
     value: object, where: str, *, table: str | None = "tool.nab.matrix"
-) -> MatrixConfig:
+) -> Matrix:
     """Parse a matrix table.
 
     ``table`` supplies the header used in sub-table errors. Plan settings
@@ -494,7 +431,7 @@ def parse_matrix(
     patches = _parse_python_patches(value.get("python-patches"), where)
     implementations = _parse_implementations(value.get("implementations"), where)
     include = _parse_matrix_include(value.get("include"), where, table)
-    config = MatrixConfig(
+    matrix = Matrix(
         python=python,
         platforms=platforms,
         python_order=python_order,
@@ -506,8 +443,13 @@ def parse_matrix(
         free_threaded=_parse_matrix_free_threaded(value, where),
         include=include,
     )
-    _validate_matrix_axes(config, where)
-    return config
+    try:
+        matrix.target_count()
+    except ValueError as exc:
+        msg = f"{where} is invalid: {exc}"
+        raise SourceConfigError(msg) from exc
+
+    return matrix
 
 
 def _parse_matrix_platform_axis(value: object, where: str) -> tuple[PlatformSpec, ...]:
@@ -702,16 +644,6 @@ def _parse_matrix_free_threaded(
     if len(choices) == 1:
         return choices[0]
     return tuple(choices)
-
-
-def _validate_matrix_axes(config: MatrixConfig, where: str) -> None:
-    """Validate the matrix axes before returning the parsed configuration."""
-    matrix = matrix_from_config(config)
-    try:
-        matrix.target_count()
-    except ValueError as exc:
-        msg = f"{where} is invalid: {exc}"
-        raise SourceConfigError(msg) from exc
 
 
 def _parse_implementations(value: object, where: str) -> tuple[str, ...]:
