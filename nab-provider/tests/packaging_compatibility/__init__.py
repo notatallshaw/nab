@@ -1,0 +1,1 @@
+"""Packaging compatibility tests."""

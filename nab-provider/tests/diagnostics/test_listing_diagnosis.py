@@ -42,7 +42,7 @@ from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_coordinator, make_sdist, make_wheel, pkg_override
 
-from .provider_fixtures import short_reason
+from ..provider_fixtures import short_reason
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

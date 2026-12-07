@@ -34,7 +34,7 @@ from nab_provider.testing import (
     pkg_override,
 )
 
-from .provider_fixtures import PYTHON_312 as _PY312
+from ..provider_fixtures import PYTHON_312 as _PY312
 
 V = Version
 

@@ -35,7 +35,7 @@ from nab_provider.testing import (
     pkg_override,
 )
 
-from .declared_target import target
+from ..declared_target import target
 
 
 class _RejectingTags(TagSet):

@@ -17,8 +17,8 @@ from nab_resolver.errors import ResolutionError
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 
-from .provider_fixtures import PYTHON_312 as _PY312
-from .provider_fixtures import short_reason
+from ..provider_fixtures import PYTHON_312 as _PY312
+from ..provider_fixtures import short_reason
 
 V = Version
 

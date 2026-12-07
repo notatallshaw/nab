@@ -18,7 +18,7 @@ from nab_provider.metadata import (
     validate_specifier_versions,
 )
 
-from .integer_limits import AT_DIGIT_LIMIT, OVER_DIGIT_LIMIT, requires_int_limit
+from ..integer_limits import AT_DIGIT_LIMIT, OVER_DIGIT_LIMIT, requires_int_limit
 
 
 def test_new_major_metadata_version_is_rejected() -> None:

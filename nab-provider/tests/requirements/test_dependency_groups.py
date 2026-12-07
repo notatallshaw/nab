@@ -13,7 +13,7 @@ from nab_provider.requirements.expand import (
 )
 from nab_provider.requirements.project import InvalidProjectRequirementError
 
-from .integer_limits import AT_DIGIT_LIMIT, OVER_DIGIT_LIMIT, requires_int_limit
+from ..integer_limits import AT_DIGIT_LIMIT, OVER_DIGIT_LIMIT, requires_int_limit
 
 
 def _include_chain(depth: int, leaf: str) -> dict[str, list[str | dict[str, str]]]:

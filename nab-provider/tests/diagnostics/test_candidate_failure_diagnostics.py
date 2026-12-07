@@ -13,7 +13,7 @@ from nab_provider.errors import MetadataError
 from nab_provider.provider import Provider
 from nab_provider.testing import make_coordinator, make_sdist, make_wheel
 
-from .provider_fixtures import PYTHON_312, short_reason
+from ..provider_fixtures import PYTHON_312, short_reason
 
 
 def rendered_reason(provider: Provider, package: str) -> str:

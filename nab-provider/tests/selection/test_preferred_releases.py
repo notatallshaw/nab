@@ -22,7 +22,7 @@ from nab_provider.targets.tags import TagSet
 from nab_provider.testing import make_coordinator, make_metadata, make_sdist, make_wheel
 from nab_provider.yanked.files import append_yanked_file
 
-from .declared_target import target
+from ..declared_target import target
 
 
 def test_release_groups_keep_aliases_and_reject_different_local_versions() -> None:

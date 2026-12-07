@@ -20,7 +20,7 @@ from nab_provider.targets.markers import (
     IntractableMarkerError,
 )
 
-from .integer_limits import AT_DIGIT_LIMIT, OVER_DIGIT_LIMIT, requires_int_limit
+from ..integer_limits import AT_DIGIT_LIMIT, OVER_DIGIT_LIMIT, requires_int_limit
 
 
 class TestAddExtraMarker:

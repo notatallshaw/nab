@@ -18,7 +18,7 @@ from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_coordinator, make_sdist, make_wheel, pkg_override
 from nab_provider.yanked.files import mark_yanked
 
-from .integer_limits import OVER_DIGIT_LIMIT, requires_int_limit
+from ..integer_limits import OVER_DIGIT_LIMIT, requires_int_limit
 
 V = Version
 

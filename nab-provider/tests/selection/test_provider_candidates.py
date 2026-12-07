@@ -28,8 +28,8 @@ from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_coordinator, make_metadata, make_sdist, make_wheel
 from nab_resolver.resolver import Resolver
 
-from .provider_fixtures import PYTHON_312 as _PY312
-from .provider_fixtures import short_reason
+from ..provider_fixtures import PYTHON_312 as _PY312
+from ..provider_fixtures import short_reason
 
 V = Version
 

@@ -119,8 +119,8 @@ TYPED_TEST_FILES = [
     "nab-project/tests/data/backends/wheels.py",
     "nab-project/tests/test_project_fetch_port.py",
     "nab-provider/tests/test_provider_imports.py",
-    "nab-provider/tests/test_version_candidate_integration.py",
-    "nab-provider/tests/priority_conflict_case.py",
+    "nab-provider/tests/selection/test_version_candidate_integration.py",
+    "nab-provider/tests/diagnostics/priority_conflict_case.py",
     "nab-resolver/tests/range_hash_seed_checks.py",
 ]
 CHECKED = [*TYPED_TREES, *TYPED_TEST_FILES]
