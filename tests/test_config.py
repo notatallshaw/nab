@@ -14,18 +14,13 @@ from packaging.markers import Marker, default_environment
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
+from nab.config.discovery import SourceRoots, discover_layers, read_env_layer
 from nab.config.errors import SourceConfigError
 from nab.config.ladder import (
-    OPTIONS,
     EffectiveValue,
     Origin,
     SourceKind,
-    SourceRoots,
     build_cli_layer,
-    discover_layers,
-    read_env_layer,
-    render_explain,
-    render_get,
     resolve_config,
 )
 from nab.config.model import (
@@ -37,6 +32,8 @@ from nab.config.model import (
     plan_targets,
     read_pyproject_config,
 )
+from nab.config.registry import OPTIONS
+from nab.config.report import render_explain, render_get
 from nab.config.subflags import CliTable, build_cli_tables
 from nab.config.values.scalars import parse_decision_order
 from nab.config.values.targets import MatrixConfig
