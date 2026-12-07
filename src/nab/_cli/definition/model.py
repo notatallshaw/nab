@@ -12,15 +12,9 @@ from ..._compat import override
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
-    from typing import Protocol
+    from typing import NoReturn
 
-    class _SourceKind(Protocol):
-        """A configuration source, as the config layer names it."""
-
-        @property
-        def value(self) -> str:
-            """The source name used to enforce option scope."""
-            ...
+    from ...flagtypes import EnumValue
 
 
 __all__ = [
@@ -94,7 +88,7 @@ class _Unset:
 UNSET = _Unset()
 
 
-def _no_hook(*_arguments: Any) -> Any:
+def _no_hook(*_arguments: object) -> NoReturn:
     """Stand in for the parse and render a keyless row does not declare."""
     msg = "a row with no configuration key carries no parse or render hook"
     raise TypeError(msg)
@@ -203,7 +197,7 @@ class Opt:
         default: Any = UNSET,
         rdefault: Any = UNSET,
         required: bool = False,
-        parse: Callable[[Any, str], Any] | None = None,
+        parse: Callable[[object, str], Any] | None = None,
         render: Callable[[Any], str] | None = None,
         type_label: str = "",
         deprecated: bool = False,
@@ -237,7 +231,7 @@ class Opt:
 
         # Annotated here, not in the field block: zuban reads a class-level
         # ``Callable`` as a method and drops the first argument at every call.
-        self.parse: Callable[[Any, str], Any] = _no_hook if parse is None else parse
+        self.parse: Callable[[object, str], Any] = _no_hook if parse is None else parse
         self.render: Callable[[Any], str] = _no_hook if render is None else render
 
         self.type_label = type_label
@@ -319,7 +313,7 @@ class Opt:
         """The ``NAB_*`` variable that may set this row, or ``None``."""
         return f"NAB_{self.name.upper().replace('-', '_')}" if self.env else None
 
-    def allowed_in_toml(self, kind: _SourceKind) -> bool:
+    def allowed_in_toml(self, kind: EnumValue) -> bool:
         """Whether a TOML source of ``kind`` may set this row.
 
         The four TOML kinds are matched by value, so this check needs no

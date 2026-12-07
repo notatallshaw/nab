@@ -214,7 +214,7 @@ class ProjectKeys(
     )
 
     uploaded_prior_to = Value[str | None](
-        key=Layer[datetime | None](
+        key=Layer[datetime | str | None](
             rdefault=None,
             parse=hooks.parse_uploaded_prior_to,
             render=hooks.render_uploaded_prior_to,

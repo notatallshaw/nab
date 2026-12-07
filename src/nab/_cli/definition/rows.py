@@ -44,7 +44,7 @@ class Layer(Generic[_ConfigValue]):
         self,
         *,
         rdefault: _ConfigValue,
-        parse: Callable[[Any, str], _ConfigValue],
+        parse: Callable[[object, str], _ConfigValue],
         render: Callable[[_ConfigValue], str],
         label: str = "",
         sample: str = "",
