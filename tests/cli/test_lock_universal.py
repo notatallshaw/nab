@@ -22,16 +22,9 @@ from nab._commands.lock import (
 from nab_project.lockfile.disjointness import DisjointnessError
 from nab_project.lockfile.errors import (
     DivergentBaseDependencyError,
-    MissingHashError,
-)
-from nab_project.lockfile.model import (
-    IndexPin,
-    TargetLock,
-    WheelArtifact,
 )
 from nab_project.resolve import (
     ResolveResult,
-    TargetResult,
 )
 from nab_provider.errors import ConfigError, HttpError
 from nab_provider.provider import (
@@ -55,7 +48,6 @@ from .support import (
     V,
     begin_quiet,
     failed_target_result,
-    foo_index_pin,
     lock_cli,
     make_pyproject,
     make_target,
@@ -176,42 +168,6 @@ def _mixed_implementation_universal_result() -> ResolveResult:
         targets=tuples,
         target_results=[
             resolved_target_result(tup, {"foo": V("1.0")}) for tup in tuples
-        ],
-    )
-
-
-def _late_hashless_universal_result() -> ResolveResult:
-    """Two tuples, where only the second one pins a hashless artefact.
-
-    A dependency marker selects the package for one target.
-    """
-    first, second = (make_target(py_minor) for py_minor in ("3.11", "3.12"))
-    hashless = IndexPin(
-        name="priv",
-        version="1.0",
-        index="pypi",
-        wheels=(
-            WheelArtifact(
-                filename="priv-1.0-py3-none-any.whl",
-                url="https://example.com/priv-1.0-py3-none-any.whl",
-                hashes=(),
-            ),
-        ),
-    )
-    return ResolveResult(
-        targets=(first, second),
-        target_results=[
-            resolved_target_result(first, {"foo": V("1.0")}),
-            TargetResult(
-                target=second,
-                success=True,
-                pins={"foo": V("1.0"), "priv": V("1.0")},
-                lock=TargetLock(
-                    target=second,
-                    pins={"foo": foo_index_pin(), "priv": hashless},
-                    dependencies={},
-                ),
-            ),
         ],
     )
 
@@ -695,24 +651,6 @@ class TestLockCommandUniversal:
             lock(pyproject)
         assert (tmp_path / "pylock.toml").exists()
 
-    def test_pylock_missing_hash_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A MissingHashError during universal pylock surfaces as exit 1."""
-        pyproject = make_universal_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                return_value=universal_result(success=True),
-            ),
-            patch(
-                "nab._commands.lock.write_lock", side_effect=MissingHashError("no hash")
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, output=tmp_path / "pylock.toml")
-        assert "cannot lock" in capsys.readouterr().err
-
     def test_pylock_disjointness_error_exits(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -1165,25 +1103,6 @@ class TestLockCommandUniversal:
         err = capsys.readouterr().err
         assert "cannot lock" in err
         assert "malformed Simple-API" in err
-
-    def test_requirements_missing_hash_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """``MissingHashError`` raised by the requirements writer exits 1."""
-        pyproject = make_universal_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                return_value=universal_result(success=True),
-            ),
-            patch(
-                "nab._commands.lock.write_requirements_with_hashes",
-                side_effect=MissingHashError("no hash"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, format="requirements")
-        assert "cannot lock" in capsys.readouterr().err
 
     def test_print_blocks_includes_succeeded_tuples(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -1794,52 +1713,6 @@ class TestLockCommandUniversal:
         assert "try: emit pylock output instead" in err
         assert "{python_version}" not in err
         assert list(tmp_path.glob("req-*.txt")) == []
-
-    def test_template_missing_hash_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A MissingHashError during a per-tuple write surfaces as exit 1."""
-        pyproject = make_universal_pyproject(tmp_path)
-        out = tmp_path / "req-{python_version}.txt"
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                return_value=universal_result(success=True),
-            ),
-            patch(
-                "nab._commands.lock.write_requirements_with_hashes",
-                side_effect=MissingHashError("no hash"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, format="requirements", output=out)
-        assert "cannot lock" in capsys.readouterr().err
-
-    def test_template_missing_hash_writes_no_file(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A refusal on the second tuple leaves the first tuple's file alone.
-
-        The hashless pin is reachable only from the 3.12 tuple, so the run
-        must refuse before req-3.11.txt has been rewritten.
-        """
-        pyproject = make_universal_pyproject(tmp_path)
-        out = tmp_path / "req-{python_version}.txt"
-        first = tmp_path / "req-3.11.txt"
-        first.write_text("stale==0.1\n")
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                return_value=_late_hashless_universal_result(),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, format="requirements", output=out)
-        err = capsys.readouterr().err
-        assert "no acceptable hash" in err
-        assert "Wrote" not in err
-        assert first.read_text() == "stale==0.1\n"
-        assert not (tmp_path / "req-3.12.txt").exists()
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX filename limits")
     def test_template_accepts_filenames_at_the_filesystem_limit(

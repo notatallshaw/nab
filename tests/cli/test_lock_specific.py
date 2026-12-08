@@ -33,14 +33,8 @@ from nab_project.lockfile.errors import (
     MissingHashError,
     MissingSdistError,
 )
-from nab_project.lockfile.model import (
-    IndexPin,
-    TargetLock,
-    WheelArtifact,
-)
 from nab_project.resolve import (
     ResolveResult,
-    TargetResult,
 )
 from nab_provider.errors import ConfigError, HttpError
 from nab_provider.provider import (
@@ -77,34 +71,6 @@ from .support import (
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
 )
-
-
-def _hashless_resolve_result() -> ResolveResult:
-    """A host resolve whose one wheel carries no hash at all."""
-    target = ResolveTarget.for_host()
-    pin = IndexPin(
-        name="foo",
-        version="1.0",
-        index="pypi",
-        wheels=(
-            WheelArtifact(
-                filename="foo-1.0-py3-none-any.whl",
-                url="https://example.com/foo-1.0-py3-none-any.whl",
-                hashes=(),
-            ),
-        ),
-    )
-    return ResolveResult(
-        targets=(target,),
-        target_results=[
-            TargetResult(
-                target=target,
-                success=True,
-                pins={"foo": V("1.0")},
-                lock=TargetLock(target=target, pins={"foo": pin}),
-            )
-        ],
-    )
 
 
 def _sdist_archive(name: str = "foo", version: str = "1.0") -> bytes:
@@ -566,40 +532,6 @@ class TestLockCommandSpecific:
         assert "%20" in rendered
         requirement = Requirement(rendered)
         assert requirement.url == source_url
-
-    def test_requirements_without_hashes_writes_to_file(self, tmp_path: Path) -> None:
-        """requirements-without-hashes renders one name==version per line."""
-        pyproject = make_pyproject(tmp_path)
-        out = tmp_path / "requirements.txt"
-        with patch(
-            "nab._resolve.resolve_for_targets", return_value=stub_resolve_result()
-        ):
-            lock(pyproject, output=out, format="requirements-without-hashes")
-        text = out.read_text()
-        assert text.strip() == "foo==1.0"
-
-    def test_hashless_pin_locks_without_hashes(self, tmp_path: Path) -> None:
-        """A pin whose artefact lacks a usable hash still locks plain pins."""
-        pyproject = make_pyproject(tmp_path)
-        out = tmp_path / "requirements.txt"
-        result = _hashless_resolve_result()
-        with patch("nab._resolve.resolve_for_targets", return_value=result):
-            lock(pyproject, output=out, format="requirements-without-hashes")
-        assert out.read_text().strip() == "foo==1.0"
-
-    def test_hashless_pin_fails_pylock(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """The same hashless pin is fatal for the hash-bearing pylock format."""
-        pyproject = make_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        result = _hashless_resolve_result()
-        with (
-            patch("nab._resolve.resolve_for_targets", return_value=result),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, output=out, format="pylock")
-        assert "has no hash" in capsys.readouterr().err
 
     def test_failed_target_reports_resolution_failure(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

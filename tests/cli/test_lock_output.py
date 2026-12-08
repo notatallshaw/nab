@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
 
@@ -30,6 +31,7 @@ from nab_provider.targets.model import (
 )
 from nab_provider.testing import make_metadata
 
+from .._http_server import serve_directory
 from .._local_artifacts import make_wheel_archive, publish_artifacts
 from .support import (
     V,
@@ -56,6 +58,179 @@ def _lock_input(pins: dict[str, PinShape]) -> LockInput:
 def _stub_lock_input(pins: dict[str, Version] | None = None) -> LockInput:
     """``_lock_input`` over index pins, for the emit helpers."""
     return _lock_input(make_index_pins(pins if pins is not None else {"foo": V("1.0")}))
+
+
+_HASHLESS_WHEEL = "foo-1.0-py3-none-any.whl"
+
+
+@pytest.fixture
+def hashless_index_url(hermetic_roots: Path) -> Iterator[str]:
+    """Serve one hashed wheel and one wheel advertised without a hash."""
+    index = hermetic_roots / "simple"
+    for name in ("control", "foo"):
+        filename = f"{name}-1.0-py3-none-any.whl"
+        metadata = make_metadata(name, "1.0")
+        wheel = make_wheel_archive(name, "1.0", metadata, "py3-none-any")
+        publish_artifacts(index, name, {filename: wheel})
+
+        if name == "foo":
+            package = index / name
+            (package / f"{filename}.metadata").write_text(metadata, encoding="utf-8")
+            (package / "index.html").write_text(
+                f'<a href="{filename}" data-core-metadata="true">{filename}</a>\n',
+                encoding="utf-8",
+            )
+
+    with serve_directory(hermetic_roots) as origin:
+        yield f"{origin}/simple/"
+
+
+@pytest.fixture
+def project_with_hashless_wheel(hermetic_roots: Path, hashless_index_url: str) -> Path:
+    return make_pyproject(
+        hermetic_roots,
+        '[project]\nname = "app"\nversion = "1"\n'
+        'dependencies = ["control", "foo"]\n'
+        f'[[tool.nab.indexes]]\nname = "fixture"\nurl = "{hashless_index_url}"\n',
+    )
+
+
+def test_requirements_without_hashes_accept_an_unhashed_wheel(
+    project_with_hashless_wheel: Path, hermetic_roots: Path
+) -> None:
+    output = hermetic_roots / "requirements.txt"
+
+    lock_cli(
+        str(project_with_hashless_wheel),
+        "--no-cache",
+        "--format",
+        "requirements-without-hashes",
+        "--output",
+        str(output),
+    )
+
+    assert output.read_text(encoding="utf-8").splitlines() == [
+        "control==1.0",
+        "foo==1.0",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("output_format", "output_name", "universal"),
+    [
+        pytest.param("pylock", "pylock.toml", False, id="pylock"),
+        pytest.param("pylock", "pylock.toml", True, id="universal-pylock"),
+        pytest.param("requirements", "-", True, id="universal-requirements"),
+    ],
+)
+def test_hash_checked_formats_refuse_an_unhashed_wheel(
+    output_format: str,
+    output_name: str,
+    universal: bool,
+    hermetic_roots: Path,
+    project_with_hashless_wheel: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output = Path("-") if output_name == "-" else hermetic_roots / output_name
+    flags = (
+        (
+            "--project-mode",
+            "universal",
+            "--project-matrix-python",
+            "==3.11",
+            "--project-matrix-platforms",
+            "linux_x86_64",
+        )
+        if universal
+        else ()
+    )
+
+    lock_cli(
+        str(project_with_hashless_wheel),
+        "--no-cache",
+        "--format",
+        output_format,
+        "--output",
+        str(output),
+        *flags,
+        status=1,
+    )
+
+    result = capsys.readouterr()
+    message = "has no hash" if output_format == "pylock" else "has no acceptable hash"
+    assert "cannot lock" in result.err
+    assert _HASHLESS_WHEEL in result.err
+    assert message in result.err
+    assert not result.out
+    assert not (hermetic_roots / output_name).exists()
+
+
+def test_hashless_later_target_preserves_output_files(
+    hermetic_roots: Path,
+    hashless_index_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    first = hermetic_roots / "req-3.11.txt"
+    first.write_bytes(b"previous==1\n")
+    project = make_pyproject(
+        hermetic_roots,
+        '[project]\nname = "app"\nversion = "1"\n'
+        """dependencies = ["control", "foo; python_version >= '3.12'"]\n"""
+        '[tool.nab]\nmode = "universal"\n'
+        '[tool.nab.matrix]\npython = ">=3.11,<3.13"\npython-order = "asc"\n'
+        'platforms = ["linux_x86_64"]\n'
+        f'[[tool.nab.indexes]]\nname = "fixture"\nurl = "{hashless_index_url}"\n',
+    )
+
+    lock_cli(
+        str(project),
+        "--no-cache",
+        "--format",
+        "requirements",
+        "--output",
+        str(hermetic_roots / "req-{python_version}.txt"),
+        status=1,
+    )
+
+    error = capsys.readouterr().err
+    assert "cannot lock" in error
+    assert _HASHLESS_WHEEL in error
+    assert "has no acceptable hash" in error
+    assert first.read_bytes() == b"previous==1\n"
+    assert not (hermetic_roots / "req-3.12.txt").exists()
+
+
+def test_reproduce_preserves_the_lock_when_the_index_loses_a_hash(
+    hermetic_roots: Path,
+    project_with_hashless_wheel: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    index = hermetic_roots / "simple"
+    package = index / "foo"
+    listing = package / "index.html"
+    hashless_listing = listing.read_bytes()
+    publish_artifacts(
+        index, "foo", {_HASHLESS_WHEEL: (package / _HASHLESS_WHEEL).read_bytes()}
+    )
+    output = hermetic_roots / "pylock.toml"
+    arguments = (
+        str(project_with_hashless_wheel),
+        "--no-cache",
+        "--output",
+        str(output),
+    )
+    lock_cli(*arguments)
+    original = output.read_bytes()
+    listing.write_bytes(hashless_listing)
+    capsys.readouterr()
+
+    lock_cli(*arguments, "--reproduce", status=1)
+
+    error = capsys.readouterr().err
+    assert "cannot lock" in error
+    assert _HASHLESS_WHEEL in error
+    assert "has no hash" in error
+    assert output.read_bytes() == original
 
 
 def _workspace_pyproject(tmp_path: Path, *, universal: bool) -> Path:
