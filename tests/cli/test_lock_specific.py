@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import errno
 import hashlib
@@ -27,7 +26,6 @@ from nab._commands.lock import (
 )
 from nab.config.discovery import SourceRoots
 from nab.config.model import plan_targets, read_pyproject_config
-from nab_index.simple.local import LocalIndexClient, UnreadableLocalIndexError
 from nab_project.fetch.coordinator import FetchCoordinator
 from nab_project.lockfile.errors import (
     MissingHashError,
@@ -36,13 +34,12 @@ from nab_project.lockfile.errors import (
 from nab_project.resolve import (
     ResolveResult,
 )
-from nab_provider.errors import ConfigError, HttpError
+from nab_provider.errors import ConfigError
 from nab_provider.provider import (
     InvalidUploadTimeError,
     MissingExtraError,
     SiblingMetadataDivergenceError,
 )
-from nab_provider.requirements.project import InvalidProjectRequirementError
 from nab_provider.targets.environment import (
     host_environment,
 )
@@ -62,7 +59,6 @@ from .support import (
     failed_target_result,
     lock_cli,
     make_pyproject,
-    malformed_simple_error,
     resolved_target_result,
     sidecarless_wheel,
     stub_resolve_result,
@@ -795,66 +791,13 @@ class TestLockCommandSpecific:
             lock(pyproject)
         assert "cannot lock" in capsys.readouterr().err
 
-    def test_invalid_requirement_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A malformed dependency string exits 1 instead of tracebacking."""
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=InvalidProjectRequirementError("invalid requirement 'x y'"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        assert "invalid requirement" in capsys.readouterr().err
-
-    def test_http_error_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """An index HTTP failure during resolve exits 1, not a traceback."""
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=HttpError("GET https://pypi.org/simple/foo/ failed: 503"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        err = capsys.readouterr().err
-        assert "cannot lock" in err
-        assert "503" in err
-
-    def test_malformed_simple_response_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A malformed Simple-API listing exits 1 without a traceback."""
-        error = malformed_simple_error()
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch("nab._resolve.resolve_for_targets", side_effect=error),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        err = capsys.readouterr().err
-        assert "malformed Simple-API" in err
-        assert "Traceback" not in err
-
     def test_unreadable_local_index_exits(
         self,
-        tmp_path: Path,
+        hermetic_roots: Path,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        """An unreadable file:// index exits 1 without a traceback.
-
-        A local index makes no request, so its failures are not HTTP errors.
-        Raises the local client's real error so the test tracks whatever type
-        a wheelhouse the process cannot list produces.
-        """
-        wheelhouse = tmp_path / "wheelhouse"
+        wheelhouse = (hermetic_roots / "wheelhouse").resolve()
         wheelhouse.mkdir()
         (wheelhouse / "foo-1.0-py3-none-any.whl").write_bytes(b"")
 
@@ -870,16 +813,14 @@ class TestLockCommandSpecific:
 
         monkeypatch.setattr(Path, "iterdir", denied)
 
-        client = LocalIndexClient(wheelhouse.as_uri())
-        with pytest.raises(UnreadableLocalIndexError) as caught:
-            asyncio.run(client.get_listing("foo"))
+        project = make_pyproject(
+            hermetic_roots,
+            '[project]\nname = "demo"\nversion = "1"\ndependencies = ["foo"]\n'
+            '[[tool.nab.indexes]]\nname = "fixture"\n'
+            f'url = "{wheelhouse.as_uri()}"\n',
+        )
 
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch("nab._resolve.resolve_for_targets", side_effect=caught.value),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
+        lock_cli(str(project), "--offline", "--no-cache", status=1)
 
         err = capsys.readouterr().err
         assert "Permission denied" in err
@@ -899,25 +840,6 @@ class TestLockCommandSpecific:
         ):
             lock(pyproject)
         assert "cannot lock" in capsys.readouterr().err
-
-    def test_lookup_error_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """``LookupError`` exits 1 with the message instead of a traceback.
-
-        Surface for unknown group / extra selections; the resolver
-        raises ``LookupError`` so the user sees the typo immediately.
-        """
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=LookupError("unknown group 'ghost'"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        assert "unknown group" in capsys.readouterr().err
 
     def test_missing_extra_exits(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

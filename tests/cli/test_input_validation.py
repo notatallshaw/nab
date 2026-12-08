@@ -2,14 +2,36 @@
 
 from __future__ import annotations
 
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING
 
 import pytest
 
+from .._http_server import serving
 from .support import make_pylock_with_groups, make_pyproject, run_cli
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+_UNIVERSAL_SETTINGS = (
+    '[tool.nab]\nmode = "universal"\n'
+    '[tool.nab.matrix]\npython = "==3.11"\nplatforms = ["linux_x86_64"]\n'
+)
+
+
+class _DeniedIndex(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.send_error(HTTPStatus.FORBIDDEN)
+
+
+class _BrokenSimpleIndex(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "application/vnd.pypi.simple.v1+json")
+        self.end_headers()
+        self.wfile.write(b"{")
 
 
 @pytest.mark.parametrize("command", ["lock", "download"])
@@ -66,10 +88,7 @@ def test_undeclared_vcs_repository_exits(
         '0123456789abcdef0123456789abcdef01234567"]\n'
     )
     if universal:
-        body += (
-            '[tool.nab]\nmode = "universal"\n'
-            '[tool.nab.matrix]\npython = "==3.11"\nplatforms = ["linux_x86_64"]\n'
-        )
+        body += _UNIVERSAL_SETTINGS
     pyproject = make_pyproject(hermetic_roots, body)
     output = hermetic_roots / ("pylock.toml" if command == "lock" else "vendor")
 
@@ -87,6 +106,94 @@ def test_undeclared_vcs_repository_exits(
     assert f"cannot {command}" in error
     assert 'vcs.policy is "declared"' in error
     assert "foo.git" in error
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("handler", "diagnostic"),
+    [
+        pytest.param(_DeniedIndex, "403", id="http-error"),
+        pytest.param(_BrokenSimpleIndex, "malformed Simple-API", id="malformed-json"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("command", "universal"),
+    [
+        pytest.param("lock", False, id="lock"),
+        pytest.param("lock", True, id="universal-lock"),
+        pytest.param("download", False, id="download"),
+    ],
+)
+def test_command_reports_the_index_response_error(
+    command: str,
+    universal: bool,
+    handler: type[BaseHTTPRequestHandler],
+    diagnostic: str,
+    hermetic_roots: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output = hermetic_roots / ("pylock.toml" if command == "lock" else "vendor")
+    with serving(ThreadingHTTPServer(("127.0.0.1", 0), handler)) as port:
+        body = (
+            '[project]\nname = "demo"\nversion = "1"\ndependencies = ["foo"]\n'
+            + (_UNIVERSAL_SETTINGS if universal else "")
+            + '[[tool.nab.indexes]]\nname = "fixture"\n'
+            + f'url = "http://127.0.0.1:{port}/simple/"\n'
+        )
+        project = make_pyproject(hermetic_roots, body)
+        run_cli(command, str(project), "--output", str(output), "--no-cache", status=1)
+
+    result = capsys.readouterr()
+    assert f"cannot {command}" in result.err
+    assert diagnostic in result.err
+    assert "Traceback" not in result.err
+    assert not result.out
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("requirements", "selection", "diagnostic", "name"),
+    [
+        pytest.param(
+            '["foo =>1"]',
+            (),
+            "invalid requirement in [project].dependencies",
+            "foo =>1",
+            id="invalid-requirement",
+        ),
+        pytest.param(
+            "[]",
+            ("--groups", "ghost"),
+            "Dependency group 'ghost' not found",
+            "ghost",
+            id="unknown-group",
+        ),
+    ],
+)
+def test_universal_lock_refuses_bad_declarations(
+    requirements: str,
+    selection: tuple[str, ...],
+    diagnostic: str,
+    name: str,
+    hermetic_roots: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    project = make_pyproject(
+        hermetic_roots,
+        '[project]\nname = "demo"\nversion = "1"\n'
+        f"dependencies = {requirements}\n[dependency-groups]\ndev = []\n"
+        + _UNIVERSAL_SETTINGS,
+    )
+    output = hermetic_roots / "pylock.toml"
+
+    run_cli(
+        "lock", str(project), "--offline", "--output", str(output), *selection, status=1
+    )
+
+    error = capsys.readouterr().err
+    assert diagnostic in error
+    assert name in error
+    assert "Traceback" not in error
     assert not output.exists()
 
 

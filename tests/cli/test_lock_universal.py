@@ -26,12 +26,11 @@ from nab_project.lockfile.errors import (
 from nab_project.resolve import (
     ResolveResult,
 )
-from nab_provider.errors import ConfigError, HttpError
+from nab_provider.errors import ConfigError
 from nab_provider.provider import (
     InvalidUploadTimeError,
     MissingExtraError,
 )
-from nab_provider.requirements.project import InvalidProjectRequirementError
 from nab_provider.targets.markers import (
     IntractableMarkerError,
 )
@@ -52,7 +51,6 @@ from .support import (
     make_pyproject,
     make_target,
     make_universal_pyproject,
-    malformed_simple_error,
     multi_tuple_universal_result,
     resolved_target_result,
     run_cli,
@@ -337,22 +335,6 @@ class TestLockCommandUniversal:
         ]
         assert block["python-specifier"] == "==3.11"
         assert block["platforms"] == ["linux_x86_64"]
-
-    def test_invalid_requirement_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A malformed dependency string exits 1 instead of tracebacking."""
-        pyproject = make_universal_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=InvalidProjectRequirementError("invalid requirement 'x y'"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, output=out)
-        assert "invalid requirement" in capsys.readouterr().err
 
     def test_invalid_upload_time_exits(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -1038,38 +1020,6 @@ class TestLockCommandUniversal:
             )
         assert "has no [project] table" in capsys.readouterr().err
 
-    def test_lookup_error_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """LookupError (e.g. unknown group) exits 1 with the message."""
-        pyproject = make_universal_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=LookupError("unknown group 'ghost'"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, format="requirements-without-hashes")
-        assert "unknown group" in capsys.readouterr().err
-
-    def test_http_error_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """An index HTTP failure during a tuple resolve exits 1, not a traceback."""
-        pyproject = make_universal_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=HttpError("GET https://pypi.org/simple/foo/ failed: 503"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, format="requirements-without-hashes")
-        err = capsys.readouterr().err
-        assert "cannot lock" in err
-        assert "503" in err
-
     def test_missing_extra_exits(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -1088,21 +1038,6 @@ class TestLockCommandUniversal:
         err = capsys.readouterr().err
         assert "does not provide extra 'nonexistent'" in err
         assert "Traceback" not in err
-
-    def test_malformed_simple_response_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A malformed Simple-API listing exits 1 without a traceback."""
-        error = malformed_simple_error()
-        pyproject = make_universal_pyproject(tmp_path)
-        with (
-            patch("nab._resolve.resolve_for_targets", side_effect=error),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, format="requirements-without-hashes")
-        err = capsys.readouterr().err
-        assert "cannot lock" in err
-        assert "malformed Simple-API" in err
 
     def test_print_blocks_includes_succeeded_tuples(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
