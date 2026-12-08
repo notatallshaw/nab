@@ -1,7 +1,7 @@
 """Check pylock marker emission against the repository's fixtures and lockfiles."""
 
+import json
 from pathlib import Path
-from runpy import run_path
 
 import tomli
 from packaging.markers import Marker
@@ -20,9 +20,9 @@ def _environment_union(rows: list[str]) -> MarkerSet:
 
 
 def test_emitter_preserves_marker_simplifications() -> None:
-    fixtures = run_path(
-        str(_ROOT / "nab-markersets" / "tests" / "simplify_corpus_fixtures.py")
-    )["FIXTURES"]
+    corpus_path = _ROOT / "nab-markersets" / "tests" / "simplify_corpus.json"
+    fixtures = json.loads(corpus_path.read_text(encoding="utf-8"))
+
     raw_chars = emitted_chars = 0
     for fixture in fixtures:
         within = _environment_union(fixture["environments"])
