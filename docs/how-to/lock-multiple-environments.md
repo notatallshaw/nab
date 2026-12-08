@@ -84,10 +84,9 @@ nab lock --format requirements \
   --output 'requirements-{python_version}-{platform_id}.txt'
 ```
 
-These commands resolve again; they do not export the saved lock. The combined stdout format is for
-inspection. File templates must distinguish every target, so use the second command with the base
-matrix only. See [Output formats](../reference/formats.md) for implementation/ABI collisions and
-conflict selections.
+Both commands resolve the project again. Use the combined stdout output for inspection. The file
+template works when Python version and platform distinguish the target outputs. See
+[Output formats](../reference/formats.md) for conflict selections and targets that share a filename.
 
 For one shared installable file, keep pylock output and follow [Use a lock](use-the-lock.md). If any
 target fails, Nab writes no new output; see [Resolution failures](../reference/diagnostics.md).
