@@ -26,10 +26,7 @@ from nab_project.lockfile.errors import (
 from nab_project.resolve import (
     ResolveResult,
 )
-from nab_provider.provider import (
-    InvalidUploadTimeError,
-    MissingExtraError,
-)
+from nab_provider.provider import InvalidUploadTimeError
 from nab_provider.targets.markers import (
     IntractableMarkerError,
 )
@@ -981,25 +978,6 @@ class TestLockCommandUniversal:
                 cache=False,
             )
         assert "has no [project] table" in capsys.readouterr().err
-
-    def test_missing_extra_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A root extra the package does not declare exits 1, not a traceback."""
-        pyproject = make_universal_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=MissingExtraError(
-                    "foo==1.0 does not provide extra 'nonexistent'"
-                ),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, format="requirements-without-hashes")
-        err = capsys.readouterr().err
-        assert "does not provide extra 'nonexistent'" in err
-        assert "Traceback" not in err
 
     def test_print_blocks_includes_succeeded_tuples(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

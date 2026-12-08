@@ -8,7 +8,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from nab_provider.testing import make_metadata
+
 from .._http_server import serving
+from .._local_artifacts import make_wheel_archive, publish_artifacts
 from .support import make_pylock_with_groups, make_pyproject, run_cli
 
 if TYPE_CHECKING:
@@ -240,6 +243,51 @@ def test_lock_refuses_unusable_project_settings(
 
     result = capsys.readouterr()
     assert diagnostic in result.err
+    assert "Traceback" not in result.err
+    assert not result.out
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("command", "universal"),
+    [
+        pytest.param("lock", False, id="lock"),
+        pytest.param("lock", True, id="universal-lock"),
+        pytest.param("download", False, id="download"),
+    ],
+)
+def test_command_refuses_an_extra_the_wheel_does_not_provide(
+    command: str,
+    universal: bool,
+    hermetic_roots: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    index = hermetic_roots / "simple"
+    wheel = make_wheel_archive(
+        "foo", "1.0", make_metadata("foo", "1.0"), "py3-none-any"
+    )
+    publish_artifacts(index, "foo", {"foo-1.0-py3-none-any.whl": wheel})
+    body = (
+        '[project]\nname = "demo"\nversion = "1"\ndependencies = ["foo[nonexistent]"]\n'
+        + (_UNIVERSAL_SETTINGS if universal else "")
+        + f'[[tool.nab.indexes]]\nname = "fixture"\nurl = "{index.as_uri()}"\n'
+    )
+    project = make_pyproject(hermetic_roots, body)
+    output = hermetic_roots / ("pylock.toml" if command == "lock" else "vendor")
+
+    run_cli(
+        command,
+        str(project),
+        "--offline",
+        "--no-cache",
+        "--output",
+        str(output),
+        status=1,
+    )
+
+    result = capsys.readouterr()
+    assert f"cannot {command}" in result.err
+    assert "foo==1.0 does not provide extra 'nonexistent'" in result.err
     assert "Traceback" not in result.err
     assert not result.out
     assert not output.exists()

@@ -36,7 +36,6 @@ from nab_project.resolve import (
 )
 from nab_provider.provider import (
     InvalidUploadTimeError,
-    MissingExtraError,
     SiblingMetadataDivergenceError,
 )
 from nab_provider.targets.environment import (
@@ -809,26 +808,6 @@ class TestLockCommandSpecific:
         ):
             lock(pyproject)
         assert "cannot lock" in capsys.readouterr().err
-
-    def test_missing_extra_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A root extra the package does not declare exits 1, not a traceback."""
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=MissingExtraError(
-                    "foo==1.0 does not provide extra 'nonexistent'"
-                ),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        err = capsys.readouterr().err
-        assert "cannot lock" in err
-        assert "does not provide extra 'nonexistent'" in err
-        assert "Traceback" not in err
 
     def test_unevaluable_root_marker_exits_cleanly(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
