@@ -239,7 +239,7 @@ def load_config_or_exit(
     project_input: PreparedProjectInput | None = None,
     plan_settings: Layer | None = None,
 ) -> NabProjectConfig:
-    require_pyproject_file(path, input_format=input_format)
+    project_document = require_pyproject_file(path, input_format=input_format)
 
     try:
         return read_pyproject_config(
@@ -249,6 +249,7 @@ def load_config_or_exit(
             cli_overrides=cli_overrides,
             input_format=input_format,
             project_input=project_input,
+            project_document=project_document,
             plan_settings=plan_settings,
         )
     except (ConfigError, InputChangedError) as exc:

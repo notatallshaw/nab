@@ -375,6 +375,7 @@ def read_pyproject_config(
     cli_overrides: Mapping[str, object] | None = None,
     input_format: InputFormat = InputFormat.PROJECT,
     project_input: PreparedProjectInput | None = None,
+    project_document: Mapping[str, object] | None = None,
     plan_settings: Layer | None = None,
 ) -> NabProjectConfig:
     """Read the project's effective :class:`NabProjectConfig`.
@@ -387,6 +388,9 @@ def read_pyproject_config(
 
     ``anchor`` fixes the instant used by ``P<n>D`` durations. It defaults to
     the current UTC time; the lock CLI may reuse a lock's recorded timestamp.
+
+    Callers that already read the input can supply its ``project_document``.
+    A prepared project input supplies its own declarations and checks their source.
 
     By default, workspace discovery finds the declared or nearest ancestor
     workspace and adds its members as local sources, with explicit sources
@@ -401,9 +405,13 @@ def read_pyproject_config(
     if anchor is None:
         anchor = datetime.now(timezone.utc)
     pyproject_dir = realpath(path.parent)
-    document = _read_pyproject_document(
-        path, input_format=input_format, project_input=project_input
-    )
+    if project_document is not None and project_input is None:
+        document = project_document
+    else:
+        document = _read_pyproject_document(
+            path, input_format=input_format, project_input=project_input
+        )
+
     _validate_project_settings(
         document,
         kind=SourceKind.SCRIPT

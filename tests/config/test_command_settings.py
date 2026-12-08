@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
-from contextlib import nullcontext
+from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -13,9 +13,11 @@ from packaging.version import Version
 
 from nab._cli.definition.model import Scope
 from nab._commands.lock import lock
+from nab._resolve import load_config_or_exit
 from nab.config.registry import OPTIONS
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.builder import read_lockfile_anchor
+from nab_project.project_input.prepared import PreparedProjectInput
 from nab_project.resolve import resolve_for_targets
 from nab_project.toml_io import load_path
 from nab_provider.provider import (
@@ -94,6 +96,39 @@ def _read_lock(path: Path) -> Pylock:
     result = Pylock.from_dict(load_path(path))
     result.validate()
     return result
+
+
+def test_resolve_configuration_reads_the_guarded_project_once(
+    hermetic_roots: Path,
+    record_parses: Callable[[], AbstractContextManager[list[str]]],
+) -> None:
+    path = hermetic_roots / "pyproject.toml"
+    body = (
+        '[project]\nname = "demo"\nversion = "1"\n[tool.nab]\nresolution = "lowest"\n'
+    )
+    path.write_bytes(body.encode("utf-8"))
+
+    with record_parses() as parsed:
+        config = load_config_or_exit(path, discover_workspace=False)
+
+    assert config.resolution is ResolutionStrategy.LOWEST
+    assert parsed.count(body) == 1
+
+
+def test_resolve_configuration_refuses_a_changed_prepared_project(
+    hermetic_roots: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = write_project_with_settings(hermetic_roots, 'resolution = "lowest"\n')
+    original = load_path(path)
+    prepared = PreparedProjectInput(
+        path, original, original, identity={}, local_inputs=()
+    )
+    write_project_with_settings(hermetic_roots, 'resolution = "highest"\n')
+
+    with pytest.raises(SystemExit, match="1"):
+        load_config_or_exit(path, discover_workspace=False, project_input=prepared)
+
+    assert "project inputs changed while locking" in capsys.readouterr().err
 
 
 def _resolve_arguments(
