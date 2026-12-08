@@ -26,7 +26,6 @@ from nab_project.lockfile.errors import (
 from nab_project.resolve import (
     ResolveResult,
 )
-from nab_provider.errors import ConfigError
 from nab_provider.provider import (
     InvalidUploadTimeError,
     MissingExtraError,
@@ -351,43 +350,6 @@ class TestLockCommandUniversal:
         ):
             lock(pyproject, output=out)
         assert "naive upload time" in capsys.readouterr().err
-
-    def test_config_error_during_resolve_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A ConfigError raised by the universal resolve exits 1."""
-        pyproject = make_universal_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=ConfigError(
-                    "[tool.nab].conflicts names extra 'gpuu', which the project"
-                    " does not declare in [project.optional-dependencies]"
-                ),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, output=out)
-        err = capsys.readouterr().err
-        assert "[tool.nab].conflicts names extra 'gpuu'" in err
-        assert "gpuu" in err
-
-    def test_not_implemented_vcs_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """An admitted VCS dep hits the unimplemented universal path and exits 1, not a traceback."""
-        pyproject = make_universal_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=NotImplementedError("resolver path is not implemented"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, output=out)
-        assert "resolver path is not implemented" in capsys.readouterr().err
 
     def test_string_project_table_exits_cleanly(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

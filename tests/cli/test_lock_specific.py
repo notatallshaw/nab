@@ -34,7 +34,6 @@ from nab_project.lockfile.errors import (
 from nab_project.resolve import (
     ResolveResult,
 )
-from nab_provider.errors import ConfigError
 from nab_provider.provider import (
     InvalidUploadTimeError,
     MissingExtraError,
@@ -724,36 +723,6 @@ class TestLockCommandSpecific:
         ):
             lock(pyproject)
         assert "naive upload time" in capsys.readouterr().err
-
-    def test_not_implemented_vcs_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A VCS URL admitted by policy but unimplemented exits 1, not a traceback."""
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=NotImplementedError("resolver path is not implemented"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        assert "resolver path is not implemented" in capsys.readouterr().err
-
-    def test_config_error_during_resolve_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A ConfigError raised mid-resolve (e.g. constraint with extras) exits 1."""
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=ConfigError("Constraints cannot have extras: idna[foo]<3"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        assert "Constraints cannot have extras" in capsys.readouterr().err
 
     def test_string_project_table_exits_cleanly(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

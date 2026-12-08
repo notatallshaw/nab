@@ -198,6 +198,54 @@ def test_universal_lock_refuses_bad_declarations(
 
 
 @pytest.mark.parametrize(
+    ("declaration", "diagnostic"),
+    [
+        pytest.param(
+            'dependencies = ["idna"]\n[tool.nab]\nconstraints = ["idna[foo]<3"]\n',
+            "constraints[0] cannot have extras",
+            id="constraint-with-extra",
+        ),
+        pytest.param(
+            'dependencies = ["foo @ git+https://example.invalid/foo.git@'
+            '0123456789abcdef0123456789abcdef01234567"]\n'
+            '[tool.nab.vcs]\npolicy = "allow"\n'
+            'allowed-schemes = ["git+https"]\n'
+            'allowed-repos = ["https://example.invalid/foo.git"]\n',
+            "move the Git URL for foo to vcs-sources",
+            id="direct-vcs-url",
+        ),
+        pytest.param(
+            "[project.optional-dependencies]\ncpu = []\n"
+            '[tool.nab]\nmode = "universal"\n'
+            'conflicts = [[{ extra = "cpu" }, { extra = "gpuu" }]]\n'
+            '[tool.nab.matrix]\npython = "==3.11"\nplatforms = ["linux_x86_64"]\n',
+            "conflicts names extra 'gpuu'",
+            id="undeclared-conflict-member",
+        ),
+    ],
+)
+def test_lock_refuses_unusable_project_settings(
+    declaration: str,
+    diagnostic: str,
+    hermetic_roots: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    project = make_pyproject(
+        hermetic_roots,
+        '[project]\nname = "demo"\nversion = "1"\n' + declaration,
+    )
+    output = hermetic_roots / "pylock.toml"
+
+    run_cli("lock", str(project), "--offline", "--output", str(output), status=1)
+
+    result = capsys.readouterr()
+    assert diagnostic in result.err
+    assert "Traceback" not in result.err
+    assert not result.out
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
     ("command", "selection"),
     [
         pytest.param("lock", (), id="lock"),
