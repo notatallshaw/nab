@@ -1907,7 +1907,7 @@ def _emit_requirements(
     with_hashes = output_format == "requirements"
     multi_target = len(lock_input.targets) > 1
     if _is_stdout(output) or (output is None and multi_target):
-        text, _ = _render_requirements_or_exit(lock_input, with_hashes)
+        text, _ = _render_requirements_or_exit(lock_input, with_hashes=with_hashes)
         _print_lock(text)
         return
 
@@ -1918,7 +1918,7 @@ def _emit_requirements(
         if multi_target:
             _refuse_untemplated(lock_input, target)
         _, count = _render_requirements_or_exit(
-            lock_input, with_hashes, output_path=target
+            lock_input, with_hashes=with_hashes, output_path=target
         )
         printer().done(f"Wrote {target} ({format_package_count(count)})")
         return
@@ -2023,7 +2023,7 @@ def _render_template_files(
         # The writer replaces a directory entry, so resolve only its parent.
         destination = realpath(path.parent) / path.name
         text, count = _render_requirements_or_exit(
-            _for_target(lock_input, label), with_hashes
+            _for_target(lock_input, label), with_hashes=with_hashes
         )
 
         if previous := files.get(destination):
@@ -2129,8 +2129,8 @@ def _discard(staged: Path) -> None:
 
 def _render_requirements_or_exit(
     lock_input: LockInput,
-    with_hashes: bool,  # noqa: FBT001 - internal, one call shape
     *,
+    with_hashes: bool,
     output_path: Path | None = None,
 ) -> tuple[str, int]:
     """Render the requirements text and pin count, exiting on a missing hash.
@@ -2139,13 +2139,13 @@ def _render_requirements_or_exit(
     text lands through a temp file and a rename rather than truncating
     the destination first.
     """
+    writer = (
+        write_requirements_with_hashes
+        if with_hashes
+        else write_requirements_without_hashes
+    )
     try:
-        if with_hashes:
-            text = write_requirements_with_hashes(lock_input, output_path=output_path)
-        else:
-            text = write_requirements_without_hashes(
-                lock_input, output_path=output_path
-            )
+        text = writer(lock_input, output_path=output_path)
     except MissingHashError as e:
         printer().error(e, prefix="cannot lock: ")
         sys.exit(1)
