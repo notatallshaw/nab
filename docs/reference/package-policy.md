@@ -166,5 +166,6 @@ url = "https://pypi.org/simple/"
 uploaded-prior-to = false
 ```
 
-PyPI keeps the cooldown. Whenever a cutoff applies, files without upload times are excluded; see
-[Index serialization](indexes.md#serialization).
+PyPI keeps the cooldown. An HTTP file needs a published upload time to pass an active cutoff. Local
+files are eligible regardless of their timestamps. See
+[Upload cutoffs](reproducibility.md#fixed-upload-cutoffs).

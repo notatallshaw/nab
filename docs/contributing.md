@@ -173,7 +173,8 @@ Use `.venv/bin/nox -s dists` to test built wheels and source distributions. This
 resolver in a standalone install and checks the CLI's missing HTTP backend messages in a default nab
 install.
 
-Keep subprocess test programs in Python files so the normal tools can check them.
+Keep subprocess test programs in Python files so the normal tools can check them. Pass test inputs
+as arguments or fixture files.
 
 - For import checks, observe what a fresh interpreter loads.
 - For CLI exit and stream behavior, run the entry point in a child process and check its status and

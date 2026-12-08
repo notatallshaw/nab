@@ -4,7 +4,7 @@ Create one lock for Python 3.12, 3.13, 3.14 and 3.15 on Linux x86-64 and Apple S
 install its dependencies on a matching machine. You only need one of those environments to follow
 the tutorial.
 
-nab and its multi-target lockfile format are experimental.
+Nab and its multi-target lockfile format are experimental.
 [What nab locks](../explanation/locking.md) explains requirements, targets and the installer's role.
 
 ## Install nab
@@ -20,7 +20,7 @@ Or install with uv:
 uv tool install nab
 ```
 
-nab runs on CPython 3.10 and newer. See [Install nab](../how-to/install.md) for other installation
+Nab runs on CPython 3.10 and newer. See [Install nab](../how-to/install.md) for other installation
 methods.
 
 ## Declare the project and its targets
@@ -108,8 +108,8 @@ Commit `pyproject.toml` and `pylock.toml` together. Copy the same lock to anothe
 environment and run the pip installation command there. An environment outside the declared targets
 needs a new lock that includes it.
 
-After changing dependencies or targets, run `nab lock pyproject.toml` again and review the diff.
-Existing pins do not seed the new resolve.
+After changing dependencies or targets, run `nab lock pyproject.toml` again and review the diff. The
+default `resolve` policy chooses versions using the current requirements and index records.
 
 Check the saved lock without resolving or writing it:
 

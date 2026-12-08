@@ -85,6 +85,9 @@ Add a short comment when novel code relies on a non-obvious cache, ownership or 
 Explain why the step is needed; avoid repeating what the statement says. A function docstring and a
 formatter cannot replace this review of the body.
 
+Limit a `try` block that translates errors to the operation that raises them. Perform independent
+setup and validation first.
+
 Review each stacked pull request against its own parent. Put readability fixes on the pull request
 that introduces or changes the function, then rebase its descendants. Keep behavior, failure order,
 public interfaces and measurement boundaries unchanged.
