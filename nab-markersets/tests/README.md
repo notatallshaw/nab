@@ -8,6 +8,6 @@
 | `rows`       | Environment construction, row covers and truth masks |
 | `versions`   | Python version selection and reuse                   |
 
-The root holds compatibility checks, executable documentation examples, and the marker corpus
-shared with the project lock-emission tests. Use `nox -s standalone` to run this suite without
-the other Nab distributions.
+The root holds compatibility checks, executable documentation examples, and the marker corpus shared
+with the project lock-emission tests. Use `nox -s standalone` to run this suite without the other
+Nab distributions.
