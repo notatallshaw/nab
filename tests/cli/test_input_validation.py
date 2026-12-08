@@ -248,6 +248,16 @@ def test_lock_refuses_unusable_project_settings(
     assert not output.exists()
 
 
+@pytest.fixture
+def wheel_only_index(hermetic_roots: Path) -> Path:
+    index = hermetic_roots / "simple"
+    wheel = make_wheel_archive(
+        "foo", "1.0", make_metadata("foo", "1.0"), "py3-none-any"
+    )
+    publish_artifacts(index, "foo", {"foo-1.0-py3-none-any.whl": wheel})
+    return index
+
+
 @pytest.mark.parametrize(
     ("command", "universal"),
     [
@@ -260,17 +270,13 @@ def test_command_refuses_an_extra_the_wheel_does_not_provide(
     command: str,
     universal: bool,
     hermetic_roots: Path,
+    wheel_only_index: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    index = hermetic_roots / "simple"
-    wheel = make_wheel_archive(
-        "foo", "1.0", make_metadata("foo", "1.0"), "py3-none-any"
-    )
-    publish_artifacts(index, "foo", {"foo-1.0-py3-none-any.whl": wheel})
     body = (
         '[project]\nname = "demo"\nversion = "1"\ndependencies = ["foo[nonexistent]"]\n'
         + (_UNIVERSAL_SETTINGS if universal else "")
-        + f'[[tool.nab.indexes]]\nname = "fixture"\nurl = "{index.as_uri()}"\n'
+        + f'[[tool.nab.indexes]]\nname = "fixture"\nurl = "{wheel_only_index.as_uri()}"\n'
     )
     project = make_pyproject(hermetic_roots, body)
     output = hermetic_roots / ("pylock.toml" if command == "lock" else "vendor")
@@ -288,6 +294,39 @@ def test_command_refuses_an_extra_the_wheel_does_not_provide(
     result = capsys.readouterr()
     assert f"cannot {command}" in result.err
     assert "foo==1.0 does not provide extra 'nonexistent'" in result.err
+    assert "Traceback" not in result.err
+    assert not result.out
+    assert not output.exists()
+
+
+def test_source_only_lock_refuses_wheel_only_release(
+    hermetic_roots: Path,
+    wheel_only_index: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    project = make_pyproject(
+        hermetic_roots,
+        '[project]\nname = "demo"\nversion = "1"\ndependencies = ["foo"]\n'
+        '[tool.nab]\ndist-policy = "sdist-only"\nmetadata-policy = "prefer-wheel"\n'
+        f'[[tool.nab.indexes]]\nname = "fixture"\nurl = "{wheel_only_index.as_uri()}"\n',
+    )
+    output = hermetic_roots / "pylock.toml"
+
+    run_cli(
+        "-v",
+        "lock",
+        str(project),
+        "--offline",
+        "--no-cache",
+        "--output",
+        str(output),
+        status=1,
+    )
+
+    result = capsys.readouterr()
+    assert "no versions of foo are available" in result.err
+    assert 'dist-policy = "sdist-only"' in result.err
+    assert "with no admissible sdist" in result.err
     assert "Traceback" not in result.err
     assert not result.out
     assert not output.exists()

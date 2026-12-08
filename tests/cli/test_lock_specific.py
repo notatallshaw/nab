@@ -27,10 +27,6 @@ from nab._commands.lock import (
 from nab.config.discovery import SourceRoots
 from nab.config.model import plan_targets, read_pyproject_config
 from nab_project.fetch.coordinator import FetchCoordinator
-from nab_project.lockfile.errors import (
-    MissingHashError,
-    MissingSdistError,
-)
 from nab_project.resolve import (
     ResolveResult,
 )
@@ -745,20 +741,6 @@ class TestLockCommandSpecific:
         assert "[project] must be a table" in err
         assert "Traceback" not in err
 
-    def test_missing_hash_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=MissingHashError("no hash"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        assert "cannot lock" in capsys.readouterr().err
-
     def test_unreadable_local_index_exits(
         self,
         hermetic_roots: Path,
@@ -793,21 +775,6 @@ class TestLockCommandSpecific:
         err = capsys.readouterr().err
         assert "Permission denied" in err
         assert "Traceback" not in err
-
-    def test_missing_sdist_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """MissingSdistError exits 1 with the message instead of a traceback."""
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=MissingSdistError("foo==1.0 has no sdist"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        assert "cannot lock" in capsys.readouterr().err
 
     def test_unevaluable_root_marker_exits_cleanly(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
