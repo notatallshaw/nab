@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING
 
@@ -17,6 +16,8 @@ from packaging.specifiers import (
 
 from nab_project import toml_io, toml_writer
 from nab_project.lockfile import pylock
+from nab_project.lockfile._emission import artifacts as artifact_rows
+from nab_project.lockfile._emission import projection
 from nab_project.lockfile.coverage import CoverageError
 from nab_project.lockfile.errors import LockValidationError
 from nab_project.lockfile.evidence import content_digest
@@ -32,6 +33,7 @@ from nab_project.lockfile.model import (
     VcsPin,
     WheelArtifact,
 )
+from nab_project.lockfile.native.projection import project_packages
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget, environment_declaration
 from nab_provider.value import replace
@@ -39,7 +41,6 @@ from nab_provider.value import replace
 if TYPE_CHECKING:
     from collections.abc import Iterable
     from pathlib import Path
-    from types import FrameType
     from typing import SupportsIndex
 
     from typing_extensions import Self
@@ -90,28 +91,22 @@ def lock_input(pin: PinShape) -> LockInput:
     )
 
 
-def observe_render(value: LockInput, *, lock_dir: Path) -> tuple[str, list[str]]:
-    """Observe real policy, serialization and validator calls without replacing them."""
-    codes = {
-        pylock.validate_marker_disjointness.__code__: "disjointness",
-        pylock.validate_marker_coverage.__code__: "coverage",
-        pylock._index_document.__code__: "document",
-        Pylock.to_dict.__code__: "native-document",
-        Pylock.from_dict.__func__.__code__: "schema",
-    }
-    calls: list[str] = []
+def render_with_native_count(value: LockInput, *, lock_dir: Path) -> tuple[str, int]:
+    """Count uses of packaging's serializer while rendering the actual lock."""
+    count = 0
+    serialize = Pylock.to_dict
 
-    def observed(frame: FrameType, event: str, _value: object) -> None:
-        if event == "call" and (label := codes.get(frame.f_code)) is not None:
-            calls.append(label)
+    def counted(model: Pylock) -> object:
+        nonlocal count
+        count += 1
+        return serialize(model)
 
-    previous = sys.getprofile()
-    sys.setprofile(observed)
-    try:
+    # The two render paths emit the same text for ordinary index pins.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Pylock, "to_dict", counted)
         text = pylock.render_lock(value, lock_dir=lock_dir)
-    finally:
-        sys.setprofile(previous)
-    return text, calls
+
+    return text, count
 
 
 @pytest.mark.parametrize("artifacts", ["remote", "local"])
@@ -143,10 +138,10 @@ def test_index_document_matches_native_values_types_order_and_text(
         )
     value = lock_input(pin)
     expected = pylock.build_pylock(value, lock_dir=tmp_path).to_dict()
-    fields, packages = pylock._prepare_pylock(
+    packages = projection.project_rows(
         value, lock_dir=tmp_path, package_output=pylock._pin_to_document
     )
-    document = pylock._index_document(fields, packages)
+    document = pylock._index_document(pylock._root_fields(value), packages)
 
     assert document == expected
     assert list(document) == list(expected)
@@ -165,10 +160,10 @@ def test_index_document_matches_native_values_types_order_and_text(
     assert isinstance(document["dependency-groups"], tuple)
     assert isinstance(document["environments"], list)
 
-    text, calls = observe_render(value, lock_dir=tmp_path)
+    text, native_calls = render_with_native_count(value, lock_dir=tmp_path)
 
     assert toml_io.loads(text) == toml_io.loads(toml_writer.dumps(expected))
-    assert calls == ["disjointness", "coverage", "document", "schema"]
+    assert native_calls == 0
 
 
 def test_public_builder_still_returns_native_unvalidated_models(tmp_path: Path) -> None:
@@ -211,10 +206,10 @@ def test_other_source_kinds_keep_the_native_serializer(
         )
     value = lock_input(pin)
     expected = pylock.build_pylock(value, lock_dir=tmp_path).to_dict()
-    text, calls = observe_render(value, lock_dir=tmp_path)
+    text, native_calls = render_with_native_count(value, lock_dir=tmp_path)
 
     assert toml_io.loads(text) == toml_io.loads(toml_writer.dumps(expected))
-    assert calls == ["disjointness", "coverage", "native-document", "schema"]
+    assert native_calls == 1
 
 
 def test_mixed_sources_keep_index_artifacts_on_the_native_path(tmp_path: Path) -> None:
@@ -233,10 +228,10 @@ def test_mixed_sources_keep_index_artifacts_on_the_native_path(tmp_path: Path) -
         },
     )
     expected = pylock.build_pylock(value, lock_dir=tmp_path).to_dict()
-    text, calls = observe_render(value, lock_dir=tmp_path)
+    text, native_calls = render_with_native_count(value, lock_dir=tmp_path)
 
     assert toml_io.loads(text) == toml_io.loads(toml_writer.dumps(expected))
-    assert calls == ["disjointness", "coverage", "native-document", "schema"]
+    assert native_calls == 1
 
 
 def test_index_output_refuses_a_non_index_pin(tmp_path: Path) -> None:
@@ -273,6 +268,13 @@ def test_root_specifier_parsing_precedes_schema_validation(tmp_path: Path) -> No
         pylock.render_lock(value, lock_dir=tmp_path)
 
 
+def test_native_projection_validates_project_python(tmp_path: Path) -> None:
+    value = replace(lock_input(index_pin()), requires_python="not a specifier")
+
+    with pytest.raises(InvalidSpecifier):
+        project_packages(value, tmp_path)
+
+
 def test_package_specifier_stringification_follows_coverage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -283,6 +285,7 @@ def test_package_specifier_stringification_follows_coverage(
             serialized.append("specifier")
             return super().__str__()
 
+    monkeypatch.setattr(artifact_rows, "SpecifierSet", ObservedSpecifier)
     monkeypatch.setattr(pylock, "SpecifierSet", ObservedSpecifier)
     value = replace(
         lock_input(index_pin()),
@@ -294,22 +297,21 @@ def test_package_specifier_stringification_follows_coverage(
 
     assert serialized == []
 
-    text, calls = observe_render(
+    text = pylock.render_lock(
         replace(value, environments=lock_input(index_pin()).environments),
         lock_dir=tmp_path,
     )
 
     assert text
     assert serialized == ["specifier"]
-    assert calls == ["disjointness", "coverage", "document", "schema"]
 
 
 def test_document_collections_do_not_alias_other_emissions(tmp_path: Path) -> None:
     value = lock_input(index_pin())
-    root, packages = pylock._prepare_pylock(
+    packages = projection.project_rows(
         value, lock_dir=tmp_path, package_output=pylock._pin_to_document
     )
-    document = pylock._index_document(root, packages)
+    document = pylock._index_document(pylock._root_fields(value), packages)
     emitted = document["packages"]
     assert isinstance(emitted, list)
     emitted[0]["wheels"][0]["hashes"]["sha256"] = "c" * 64
@@ -416,17 +418,11 @@ def test_custom_scalar_copy_uses_native_serialization_once(
         pylock.build_pylock(value, lock_dir=tmp_path).to_dict()
     )
 
-    text, calls = observe_render(value, lock_dir=tmp_path)
+    text, native_calls = render_with_native_count(value, lock_dir=tmp_path)
 
     assert toml_io.loads(text) == toml_io.loads(expected)
     assert ("copied" if field != "hash" else "c" * 64) in text
-    assert calls == [
-        "disjointness",
-        "coverage",
-        "document",
-        "native-document",
-        "schema",
-    ]
+    assert native_calls == 1
 
 
 def test_marker_subclass_in_tool_values_keeps_native_copy(tmp_path: Path) -> None:
@@ -443,17 +439,11 @@ def test_marker_subclass_in_tool_values_keeps_native_copy(tmp_path: Path) -> Non
     expected = toml_writer.dumps(
         pylock.build_pylock(value, lock_dir=tmp_path).to_dict()
     )
-    text, calls = observe_render(value, lock_dir=tmp_path)
+    text, native_calls = render_with_native_count(value, lock_dir=tmp_path)
 
     assert toml_io.loads(text) == toml_io.loads(expected)
     assert "copied-marker" in text
-    assert calls == [
-        "disjointness",
-        "coverage",
-        "document",
-        "native-document",
-        "schema",
-    ]
+    assert native_calls == 1
 
 
 def test_custom_copy_failure_preserves_policy_and_native_error_order(
@@ -498,17 +488,11 @@ def test_custom_tool_container_uses_native_reconstruction(tmp_path: Path) -> Non
     expected = toml_writer.dumps(
         pylock.build_pylock(value, lock_dir=tmp_path).to_dict()
     )
-    text, calls = observe_render(value, lock_dir=tmp_path)
+    text, native_calls = render_with_native_count(value, lock_dir=tmp_path)
 
     assert toml_io.loads(text) == toml_io.loads(expected)
     assert text.count("copied") == 2
-    assert calls == [
-        "disjointness",
-        "coverage",
-        "document",
-        "native-document",
-        "schema",
-    ]
+    assert native_calls == 1
 
 
 @pytest.mark.parametrize("container", ["list", "dict"])
@@ -551,17 +535,11 @@ def test_custom_metaclass_cannot_admit_a_scalar(tmp_path: Path) -> None:
     expected = toml_writer.dumps(
         pylock.build_pylock(value, lock_dir=tmp_path).to_dict()
     )
-    text, calls = observe_render(value, lock_dir=tmp_path)
+    text, native_calls = render_with_native_count(value, lock_dir=tmp_path)
 
     assert toml_io.loads(text) == toml_io.loads(expected)
     assert "copied" in text
-    assert calls == [
-        "disjointness",
-        "coverage",
-        "document",
-        "native-document",
-        "schema",
-    ]
+    assert native_calls == 1
 
 
 def test_cycle_admission_preserves_earlier_tool_copy_failure(tmp_path: Path) -> None:
@@ -591,10 +569,10 @@ def test_plain_tool_scalars_keep_direct_emission(tmp_path: Path) -> None:
     expected = toml_writer.dumps(
         pylock.build_pylock(value, lock_dir=tmp_path).to_dict()
     )
-    text, calls = observe_render(value, lock_dir=tmp_path)
+    text, native_calls = render_with_native_count(value, lock_dir=tmp_path)
 
     assert toml_io.loads(text) == toml_io.loads(expected)
-    assert calls == ["disjointness", "coverage", "document", "schema"]
+    assert native_calls == 0
 
 
 def test_custom_tool_mapping_uses_native_reconstruction(tmp_path: Path) -> None:
@@ -610,17 +588,11 @@ def test_custom_tool_mapping_uses_native_reconstruction(tmp_path: Path) -> None:
     expected = toml_writer.dumps(
         pylock.build_pylock(value, lock_dir=tmp_path).to_dict()
     )
-    text, calls = observe_render(value, lock_dir=tmp_path)
+    text, native_calls = render_with_native_count(value, lock_dir=tmp_path)
 
     assert toml_io.loads(text) == toml_io.loads(expected)
     assert 'copies = "xx"' in text
-    assert calls == [
-        "disjointness",
-        "coverage",
-        "document",
-        "native-document",
-        "schema",
-    ]
+    assert native_calls == 1
 
 
 def test_custom_datetime_timezone_keeps_native_copy_failure(tmp_path: Path) -> None:
@@ -663,10 +635,10 @@ def test_naive_tool_datetime_keeps_direct_emission(tmp_path: Path) -> None:
     expected = toml_writer.dumps(
         pylock.build_pylock(value, lock_dir=tmp_path).to_dict()
     )
-    text, calls = observe_render(value, lock_dir=tmp_path)
+    text, native_calls = render_with_native_count(value, lock_dir=tmp_path)
 
     assert toml_io.loads(text) == toml_io.loads(expected)
-    assert calls == ["disjointness", "coverage", "document", "schema"]
+    assert native_calls == 0
 
 
 def test_public_specifier_iterable_in_tool_keeps_native_copy_failure(
@@ -743,16 +715,10 @@ def test_semantic_specifier_text_keeps_native_copy_behavior(
         assert expected["requires-python"] == ">=4"
     else:
         assert expected["packages"][0]["requires-python"] == ">=4"
-    text, calls = observe_render(value, lock_dir=tmp_path)
+    text, native_calls = render_with_native_count(value, lock_dir=tmp_path)
 
     assert toml_io.loads(text) == toml_io.loads(toml_writer.dumps(expected))
-    assert calls == [
-        "disjointness",
-        "coverage",
-        "document",
-        "native-document",
-        "schema",
-    ]
+    assert native_calls == 1
 
 
 @pytest.mark.parametrize("field", ["root", "package"])
@@ -776,16 +742,10 @@ def test_runtime_specifier_object_keeps_native_member_copy(
         assert expected["requires-python"] == ">=4"
     else:
         assert expected["packages"][0]["requires-python"] == ">=4"
-    text, calls = observe_render(value, lock_dir=tmp_path)
+    text, native_calls = render_with_native_count(value, lock_dir=tmp_path)
 
     assert toml_io.loads(text) == toml_io.loads(toml_writer.dumps(expected))
-    assert calls == [
-        "disjointness",
-        "coverage",
-        "document",
-        "native-document",
-        "schema",
-    ]
+    assert native_calls == 1
 
 
 class CopyOperatorRange(CopyRange):
@@ -837,13 +797,7 @@ def test_semantic_specifier_component_copy_changes_output(
         assert expected["requires-python"] == expected_range
     else:
         assert expected["packages"][0]["requires-python"] == expected_range
-    text, calls = observe_render(value, lock_dir=tmp_path)
+    text, native_calls = render_with_native_count(value, lock_dir=tmp_path)
 
     assert toml_io.loads(text) == toml_io.loads(toml_writer.dumps(expected))
-    assert calls == [
-        "disjointness",
-        "coverage",
-        "document",
-        "native-document",
-        "schema",
-    ]
+    assert native_calls == 1

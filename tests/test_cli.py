@@ -68,7 +68,11 @@ from nab_index.simple.local import LocalIndexClient, UnreadableLocalIndexError
 from nab_project.download import DownloadError, DownloadResult
 from nab_project.fetch.coordinator import DEFAULT_MAX_CONCURRENCY, FetchCoordinator
 from nab_project.lockfile.disjointness import DisjointnessError
-from nab_project.lockfile.errors import MissingHashError, MissingSdistError
+from nab_project.lockfile.errors import (
+    DivergentBaseDependencyError,
+    MissingHashError,
+    MissingSdistError,
+)
 from nab_project.lockfile.model import (
     ArchivePin,
     IndexPin,
@@ -79,7 +83,6 @@ from nab_project.lockfile.model import (
     TargetLock,
     WheelArtifact,
 )
-from nab_project.lockfile.pylock import DivergentBaseDependencyError
 from nab_project.resolve import (
     ResolveResult,
     TargetResult,

@@ -14,7 +14,6 @@ from nab_provider.marker_holds import intractable_as_error
 from nab_provider.value import replace
 
 from ..errors import LockValidationError
-from ..pylock import project_packages
 from .common import (
     configuration_table,
     distribution_files,
@@ -22,6 +21,7 @@ from .common import (
     install_contexts,
     tool_configuration,
 )
+from .projection import project_packages
 from .saved import write_native_document
 
 if TYPE_CHECKING:
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from nab_provider.target import ResolveTarget
 
     from ..model import LockInput
-    from ..pylock import ProjectedPackage
+    from .projection import ProjectedPackage
 
     _PdmSource = dict[str, str | bool | list[dict[str, str]] | None]
 

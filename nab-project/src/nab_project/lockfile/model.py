@@ -349,7 +349,7 @@ class ArchivePin(ValueType):
 
     Unlike a VCS or directory source, an archive is content-pinned by
     its hash, so the pin carries a real ``version`` and the emitter
-    records it (see :func:`_pin_to_package`).
+    records it (see :func:`~nab_project.lockfile._emission.artifacts.pin_to_package`).
     """
 
     __slots__ = __match_args__ = ("name", "version", "url", "hashes", "subdirectory")

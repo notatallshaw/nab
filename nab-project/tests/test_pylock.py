@@ -30,13 +30,23 @@ from packaging.version import Version
 from nab_markersets.conversions import PreparedMarkerSets
 from nab_markersets.errors import IntractableMarkerSet
 from nab_markersets.markersets import DecisionStore, MarkerSet, union_markers
-from nab_project.lockfile import disjointness, pylock
+from nab_project.lockfile import disjointness
+from nab_project.lockfile._emission import forks, markers, projection
+from nab_project.lockfile._emission.markers import (
+    _collapsed_env_marker,
+    _finalize_cached,
+    _pinned_values,
+    env_disjunction,
+    finalize_marker,
+    pinned_env_rows,
+)
+from nab_project.lockfile._emission.projection import _emission_scope
 from nab_project.lockfile.coverage import CoverageError
 from nab_project.lockfile.disjointness import (
     DisjointnessError,
     validate_marker_disjointness,
 )
-from nab_project.lockfile.errors import LockValidationError
+from nab_project.lockfile.errors import LockValidationError, UnsoundSimplificationError
 from nab_project.lockfile.model import (
     IndexPin,
     LockInput,
@@ -44,18 +54,7 @@ from nab_project.lockfile.model import (
     TargetLock,
     WheelArtifact,
 )
-from nab_project.lockfile.pylock import (
-    UnsoundSimplificationError,
-    _collapsed_env_marker,
-    _emission_scope,
-    _env_disjunction,
-    _finalize_cached,
-    _pinned_env_rows,
-    _pinned_values,
-    build_pylock,
-    finalize_marker,
-    render_lock,
-)
+from nab_project.lockfile.pylock import build_pylock, render_lock
 from nab_provider.marker_holds import IntractableMarkerError
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget, environment_declaration
@@ -364,7 +363,7 @@ def ungated(monkeypatch: pytest.MonkeyPatch) -> None:
     layer through the public entry point. These tests disable that check to
     exercise the simplification layer.
     """
-    monkeypatch.setattr(pylock, "validate_marker_coverage", lambda *_, **__: None)
+    monkeypatch.setattr(projection, "validate_marker_coverage", lambda *_, **__: None)
 
 
 def _non_covering_lock() -> LockInput:
@@ -659,7 +658,7 @@ class TestFinalizeMemo:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         calls: list[str] = []
-        real = pylock.finalize_marker
+        real = markers.finalize_marker
 
         def counting(
             raw: Marker | None,
@@ -672,7 +671,7 @@ class TestFinalizeMemo:
             calls.append(name)
             return real(raw, within, name, store, prepared_sets=prepared_sets)
 
-        monkeypatch.setattr(pylock, "finalize_marker", counting)
+        monkeypatch.setattr(markers, "finalize_marker", counting)
         targets: dict[str, TargetLock] = {}
         for t in (*_LINUX, *_WIN):
             pins: dict[str, IndexPin] = {"bar": _index_pin("bar")}
@@ -708,7 +707,7 @@ def test_single_entry_names_skip_handoff_preparation(
             prepared.append(marker)
             return super().prepare(marker)
 
-    monkeypatch.setattr(pylock, "PreparedMarkerSets", ObservedOwner)
+    monkeypatch.setattr(projection, "PreparedMarkerSets", ObservedOwner)
     emitted = build_pylock(_span_lock())
     assert any(package.marker is not None for package in emitted.packages)
     assert prepared == []
@@ -739,7 +738,7 @@ def test_finalized_sets_reach_sorted_validation_only_within_their_build(
         calls.append(marker)
         return original(marker)
 
-    monkeypatch.setattr(pylock, "PreparedMarkerSets", ObservedOwner)
+    monkeypatch.setattr(projection, "PreparedMarkerSets", ObservedOwner)
     monkeypatch.setattr(MarkerSet, "from_marker", classmethod(observed))
     linux, windows = _target("3.11"), _target("3.11", "windows_amd64")
     targets = {
@@ -928,7 +927,7 @@ class TestEmissionStore:
         seen: list[DecisionStore | None] = []
         real_simplify = MarkerSet.simplify
         real_equivalent = MarkerSet.equivalent_within
-        real_coverage = pylock.validate_marker_coverage
+        real_coverage = projection.validate_marker_coverage
 
         def recording_simplify(
             self: MarkerSet, *, within: MarkerSet, store: DecisionStore | None = None
@@ -965,7 +964,7 @@ class TestEmissionStore:
 
         monkeypatch.setattr(MarkerSet, "simplify", recording_simplify)
         monkeypatch.setattr(MarkerSet, "equivalent_within", recording_equivalent)
-        monkeypatch.setattr(pylock, "validate_marker_coverage", recording_coverage)
+        monkeypatch.setattr(projection, "validate_marker_coverage", recording_coverage)
         build_pylock(_span_lock())
 
         assert len(seen) >= 3
@@ -975,7 +974,7 @@ class TestEmissionStore:
 
 def _env_rows(*texts: str) -> tuple[Mapping[str, str], ...] | None:
     """The pinned-value table for environment rows written as marker text."""
-    return _pinned_env_rows([Marker(text) for text in texts])
+    return pinned_env_rows([Marker(text) for text in texts])
 
 
 def _point(python: str, platform: str) -> str:
@@ -1012,7 +1011,7 @@ class TestPinnedEnvironmentRows:
         )
 
     def test_no_declared_environments_leave_no_table(self) -> None:
-        assert _pinned_env_rows([]) is None
+        assert pinned_env_rows([]) is None
 
     def test_a_disjoined_row_leaves_no_table(self) -> None:
         assert _env_rows('sys_platform == "linux" or sys_platform == "win32"') is None
@@ -1133,7 +1132,7 @@ class TestFactoringEquivalence:
         seen = 0
         for size in range(1, len(texts) + 1):
             for selection in itertools.combinations(texts, size):
-                emitted = _env_disjunction(list(selection), table)
+                emitted = env_disjunction(list(selection), table)
                 raw = union_markers([Marker(text) for text in selection])
                 if str(emitted) == str(raw):
                     continue
@@ -1153,7 +1152,7 @@ class TestFactoringReachesEmission:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         handed: dict[str, str] = {}
-        real = pylock.finalize_marker
+        real = markers.finalize_marker
 
         def capture(
             raw: Marker | None,
@@ -1167,7 +1166,7 @@ class TestFactoringReachesEmission:
                 handed[name] = str(raw)
             return real(raw, within, name, store, prepared_sets=prepared_sets)
 
-        monkeypatch.setattr(pylock, "finalize_marker", capture)
+        monkeypatch.setattr(markers, "finalize_marker", capture)
         assert _marker_of(_span_lock(), "foo") == 'sys_platform == "linux"'
 
         assert handed == {
@@ -1179,7 +1178,7 @@ class TestFactoringReachesEmission:
 def environment_disjunctions(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     """Collect the target groups passed to environment-marker validation."""
     calls: list[tuple[str, ...]] = []
-    original = pylock._env_disjunction
+    original = forks.env_disjunction
 
     def record(
         texts: Sequence[str], rows: tuple[Mapping[str, str], ...] | None
@@ -1187,7 +1186,7 @@ def environment_disjunctions(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str,
         calls.append(tuple(texts))
         return original(texts, rows)
 
-    monkeypatch.setattr(pylock, "_env_disjunction", record)
+    monkeypatch.setattr(forks, "env_disjunction", record)
     return calls
 
 

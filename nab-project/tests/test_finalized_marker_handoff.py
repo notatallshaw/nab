@@ -13,7 +13,8 @@ from packaging.version import Version
 
 from nab_markersets.conversions import PreparedMarkerSets
 from nab_markersets.markersets import DecisionStore, MarkerSet
-from nab_project.lockfile import disjointness, pylock
+from nab_project.lockfile import disjointness
+from nab_project.lockfile._emission import markers
 from nab_provider.conflict_kind import KIND_EXTRA
 
 
@@ -39,7 +40,7 @@ def test_finalizer_hands_off_the_emitted_and_fallback_sets(
     owner = PreparedMarkerSets()
     raw = Marker('sys_platform == "linux" and os_name == "posix"')
     within = MarkerSet.from_marker('os_name == "posix"')
-    emitted = pylock.finalize_marker(raw, within, prepared_sets=owner)
+    emitted = markers.finalize_marker(raw, within, prepared_sets=owner)
     assert emitted is not None
     assert str(emitted) != str(raw)
     before = len(conversions)
@@ -50,7 +51,7 @@ def test_finalizer_hands_off_the_emitted_and_fallback_sets(
     assert len(conversions) == before
 
     raw = Marker('extras == "unused"')
-    assert pylock.finalize_marker(raw, MarkerSet.full(), prepared_sets=owner) is raw
+    assert markers.finalize_marker(raw, MarkerSet.full(), prepared_sets=owner) is raw
     before = len(conversions)
     assert owner.convert(raw).is_empty()
     assert len(conversions) == before
@@ -61,10 +62,10 @@ def test_final_assembly_hands_off_the_complete_gated_marker(
 ) -> None:
     owner = PreparedMarkerSets()
     parts = [
-        pylock._GatedMarker(Marker('sys_platform == "linux"'), ((KIND_EXTRA, "a"),)),
-        pylock._GatedMarker(Marker('sys_platform == "win32"'), ((KIND_EXTRA, "b"),)),
+        markers.GatedMarker(Marker('sys_platform == "linux"'), ((KIND_EXTRA, "a"),)),
+        markers.GatedMarker(Marker('sys_platform == "win32"'), ((KIND_EXTRA, "b"),)),
     ]
-    marker = pylock._finalize_parts(
+    marker = markers.finalize_parts(
         parts, MarkerSet.full(), "demo", {}, DecisionStore(), prepared_sets=owner
     )
     assert marker is not None
@@ -82,13 +83,13 @@ def test_package_selector_and_conflict_condition_both_apply(
     environment: str | None,
 ) -> None:
     parts = [
-        pylock._GatedMarker(
+        markers.GatedMarker(
             Marker(environment) if environment is not None else None,
             ((KIND_EXTRA, "cli"),),
             Marker('"cpu" in extras and "gpu" not in extras'),
         )
     ]
-    marker = pylock._finalize_parts(
+    marker = markers.finalize_parts(
         parts, MarkerSet.full(), "demo", {}, DecisionStore()
     )
     assert marker is not None
@@ -113,12 +114,12 @@ def test_single_condition_is_finalized_with_its_environment() -> None:
     )
     environment = Marker('python_version == "3.13"')
     condition = Marker('"docs" in dependency_groups or "lint" in dependency_groups')
-    parts = [pylock._GatedMarker(environment, (), condition)]
+    parts = [markers.GatedMarker(environment, (), condition)]
 
-    emitted = pylock._finalize_parts(parts, within, "demo", {}, DecisionStore())
+    emitted = markers.finalize_parts(parts, within, "demo", {}, DecisionStore())
 
     assert emitted is not None
-    assert str(emitted) == str(pylock.finalize_marker(emitted, within))
+    assert str(emitted) == str(markers.finalize_marker(emitted, within))
 
 
 def test_absent_marker_is_full_for_disjointness_with_a_handoff() -> None:

@@ -53,7 +53,10 @@ from nab_project.conflicts import (
     conflict_member_groups,
 )
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import pylock as projection_engine
+from nab_project.lockfile._emission import forks as projection_engine
+from nab_project.lockfile._emission import projection
+from nab_project.lockfile._emission.artifacts import pin_to_package
+from nab_project.lockfile._emission.projection import _pin_discriminator
 from nab_project.lockfile.builder import (
     ArtifactMemo,
     _common_requires_python,
@@ -66,6 +69,7 @@ from nab_project.lockfile.disjointness import (
     validate_marker_disjointness,
 )
 from nab_project.lockfile.errors import (
+    DivergentBaseDependencyError,
     LockValidationError,
     MissingHashError,
     MissingSdistError,
@@ -88,13 +92,7 @@ from nab_project.lockfile.model import (
     package_metadata_override_records,
 )
 from nab_project.lockfile.preferences import read_lockfile_packages
-from nab_project.lockfile.pylock import (
-    DivergentBaseDependencyError,
-    _pin_discriminator,
-    _pin_to_package,
-    build_pylock,
-    write_lock,
-)
+from nab_project.lockfile.pylock import build_pylock, write_lock
 from nab_project.lockfile.requirements import (
     write_requirements_with_hashes,
     write_requirements_without_hashes,
@@ -1773,7 +1771,7 @@ class TestErrorPaths:
             pass
 
         with pytest.raises(TypeError, match="unknown pin shape"):
-            _pin_to_package(Weird(), lock_dir=Path("/tmp"))  # type: ignore[arg-type]
+            pin_to_package(Weird(), lock_dir=Path("/tmp"))  # type: ignore[arg-type]
 
     def test_unknown_discriminator_in_pin_raises(self) -> None:
         class Weird:
@@ -7000,7 +6998,7 @@ def _projection_work(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
         return original_product(*values)
 
     def condition(
-        axes: projection_engine._ForkAxes,
+        axes: projection_engine.ForkAxes,
         name: str,
         peers: Sequence[str],
         erased: frozenset[tuple[str, str]],
@@ -7026,7 +7024,7 @@ def _projection_memos(
     original = projection_engine._ProjectionMemo
 
     def create(
-        axes: projection_engine._ForkAxes, budget: int
+        axes: projection_engine.ForkAxes, budget: int
     ) -> projection_engine._ProjectionMemo:
         store = original(axes, budget)
         stores.append(store)
@@ -7051,10 +7049,10 @@ def _projection_references(memo: projection_engine._ProjectionMemo) -> int:
 
 
 def _synchronous_fork_projections(
-    axes: projection_engine._ForkAxes,
+    axes: projection_engine.ForkAxes,
     pin_groups: Mapping[str, Sequence[tuple[list[PinShape], list[str]]]],
-    env_fork_counts: Mapping[projection_engine._EnvSignature, int],
-    env_base_names: Mapping[projection_engine._EnvSignature, frozenset[str]],
+    env_fork_counts: Mapping[projection_engine.EnvSignature, int],
+    env_base_names: Mapping[projection_engine.EnvSignature, frozenset[str]],
 ) -> dict[tuple[str, str], projection_engine._Projection]:
     """Reference propagation that intersects every dependency after each full round."""
     same_pin, edges = {}, {}
@@ -7101,13 +7099,13 @@ def _synchronous_fork_projections(
 def _check_projection_rounds(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """Compare complete projections with the all-edge reference on real lock inputs."""
     checked = []
-    original = projection_engine._fork_projections
+    original = projection.fork_projections
 
     def compare(
-        axes: projection_engine._ForkAxes,
+        axes: projection_engine.ForkAxes,
         pin_groups: Mapping[str, Sequence[tuple[list[PinShape], list[str]]]],
-        counts: Mapping[projection_engine._EnvSignature, int],
-        base_names: Mapping[projection_engine._EnvSignature, frozenset[str]],
+        counts: Mapping[projection_engine.EnvSignature, int],
+        base_names: Mapping[projection_engine.EnvSignature, frozenset[str]],
     ) -> dict[tuple[str, str], projection_engine._Projection]:
         expected = _synchronous_fork_projections(axes, pin_groups, counts, base_names)
         result = original(axes, pin_groups, counts, base_names)
@@ -7115,7 +7113,7 @@ def _check_projection_rounds(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         checked.append(len(result))
         return result
 
-    monkeypatch.setattr(projection_engine, "_fork_projections", compare)
+    monkeypatch.setattr(projection, "fork_projections", compare)
     return checked
 
 
@@ -7276,7 +7274,7 @@ class TestConflictSetCrossGating:
             axes,
             targets=targets,
             env_signatures=signatures,
-            forks=projection_engine._fork_index(targets, signatures),
+            forks=projection_engine.fork_index(targets, signatures),
             markers={
                 **axes.markers,
                 **{
@@ -7580,7 +7578,7 @@ class TestConflictSetCrossGating:
         original = projection_engine._dependency_drops
 
         def intersect(
-            axes: projection_engine._ForkAxes,
+            axes: projection_engine.ForkAxes,
             projections: Mapping[tuple[str, str], projection_engine._Projection],
             label: str,
             declared: frozenset[str],
@@ -7658,7 +7656,7 @@ class TestConflictSetCrossGating:
         original = projection_engine._project_fork
 
         def project(
-            axes: projection_engine._ForkAxes,
+            axes: projection_engine.ForkAxes,
             name: str,
             label: str,
             limit: frozenset[tuple[str, str]],

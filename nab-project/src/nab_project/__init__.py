@@ -8,8 +8,9 @@ Supported imports:
         collect_dependency_requirements, read_lockfile_anchor
     nab_project.lockfile.check  check_saved_lock, can_reuse_saved_lock,
         can_reuse_pylock_document
-    nab_project.lockfile.errors  LockValidationError, MissingHashError,
-        MissingSdistError, MissingVcsCommitError
+    nab_project.lockfile.errors  DivergentBaseDependencyError, LockValidationError,
+        MissingHashError, MissingSdistError, MissingVcsCommitError,
+        UnsoundSimplificationError
     nab_project.lockfile.evidence  snapshot_inputs, selection_inputs_digest,
         content_digest, make_validation_record, validation_digest, VALIDATION_VERSION,
         LockConsistencyError
@@ -22,8 +23,7 @@ Supported imports:
     nab_project.lockfile.policy  LockPolicy
     nab_project.lockfile.preferences  LockPreferences, SavedPreferences,
         read_lock_preferences, read_lockfile_packages
-    nab_project.lockfile.pylock  DivergentBaseDependencyError, build_pylock,
-        render_lock, write_lock
+    nab_project.lockfile.pylock  build_pylock, render_lock, write_lock
     nab_project.lockfile.requirements  write_requirements_with_hashes,
         write_requirements_without_hashes
     nab_project.lockfile.disjointness  DisjointnessError
