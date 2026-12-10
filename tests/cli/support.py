@@ -1,16 +1,13 @@
 from __future__ import annotations
 
-import asyncio
 import io
 import zipfile
 from pathlib import Path
 
-import pytest
 from packaging.version import Version
 
 from nab import output as nab_output
 from nab.cli import run
-from nab_index.simple.client import AsyncSimpleClient
 from nab_project.lockfile.model import (
     IndexPin,
     PinShape,
@@ -22,7 +19,6 @@ from nab_project.resolve import (
     ResolveResult,
     TargetResult,
 )
-from nab_provider.errors import HttpError
 from nab_provider.targets.model import (
     ResolveTarget,
 )
@@ -213,14 +209,6 @@ class SidecarTransport:
 
     async def aclose(self) -> None:
         return None
-
-
-def malformed_simple_error() -> HttpError:
-    """Get the index client's error for an invalid JSON listing."""
-    transport = SidecarTransport({"https://pypi.org/simple/foo/": b"<!doctype html>"})
-    with pytest.raises(HttpError, match="malformed Simple-API") as caught:
-        asyncio.run(AsyncSimpleClient(transport).get_listing("foo"))
-    return caught.value
 
 
 def make_universal_pyproject(tmp_path: Path) -> Path:

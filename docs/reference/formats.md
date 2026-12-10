@@ -70,6 +70,9 @@ Wrote req-3.12-extra-cpu.txt (12 packages, tuple py312-linux_x86_64-extra-cpu)
 Wrote req-3.12-extra-gpu.txt (14 packages, tuple py312-linux_x86_64-extra-gpu)
 ```
 
+Nab renders every target before writing the files. A missing required hash stops the command before
+it replaces any destination.
+
 When a dependency marker splits a Python minor at a patch version, its slices can share a file if
 the rendered requirements are identical, including any hashes. Other path collisions fail. The error
 lists template variables that distinguish the targets. If no variable distinguishes them, use pylock

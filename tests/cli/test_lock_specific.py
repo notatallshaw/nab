@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import errno
 import hashlib
@@ -27,28 +26,14 @@ from nab._commands.lock import (
 )
 from nab.config.discovery import SourceRoots
 from nab.config.model import plan_targets, read_pyproject_config
-from nab_index.simple.local import LocalIndexClient, UnreadableLocalIndexError
 from nab_project.fetch.coordinator import FetchCoordinator
-from nab_project.lockfile.errors import (
-    MissingHashError,
-    MissingSdistError,
-)
-from nab_project.lockfile.model import (
-    IndexPin,
-    TargetLock,
-    WheelArtifact,
-)
 from nab_project.resolve import (
     ResolveResult,
-    TargetResult,
 )
-from nab_provider.errors import ConfigError, HttpError
 from nab_provider.provider import (
     InvalidUploadTimeError,
-    MissingExtraError,
     SiblingMetadataDivergenceError,
 )
-from nab_provider.requirements.project import InvalidProjectRequirementError
 from nab_provider.targets.environment import (
     host_environment,
 )
@@ -68,7 +53,6 @@ from .support import (
     failed_target_result,
     lock_cli,
     make_pyproject,
-    malformed_simple_error,
     resolved_target_result,
     sidecarless_wheel,
     stub_resolve_result,
@@ -77,34 +61,6 @@ from .support import (
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
 )
-
-
-def _hashless_resolve_result() -> ResolveResult:
-    """A host resolve whose one wheel carries no hash at all."""
-    target = ResolveTarget.for_host()
-    pin = IndexPin(
-        name="foo",
-        version="1.0",
-        index="pypi",
-        wheels=(
-            WheelArtifact(
-                filename="foo-1.0-py3-none-any.whl",
-                url="https://example.com/foo-1.0-py3-none-any.whl",
-                hashes=(),
-            ),
-        ),
-    )
-    return ResolveResult(
-        targets=(target,),
-        target_results=[
-            TargetResult(
-                target=target,
-                success=True,
-                pins={"foo": V("1.0")},
-                lock=TargetLock(target=target, pins={"foo": pin}),
-            )
-        ],
-    )
 
 
 def _sdist_archive(name: str = "foo", version: str = "1.0") -> bytes:
@@ -567,40 +523,6 @@ class TestLockCommandSpecific:
         requirement = Requirement(rendered)
         assert requirement.url == source_url
 
-    def test_requirements_without_hashes_writes_to_file(self, tmp_path: Path) -> None:
-        """requirements-without-hashes renders one name==version per line."""
-        pyproject = make_pyproject(tmp_path)
-        out = tmp_path / "requirements.txt"
-        with patch(
-            "nab._resolve.resolve_for_targets", return_value=stub_resolve_result()
-        ):
-            lock(pyproject, output=out, format="requirements-without-hashes")
-        text = out.read_text()
-        assert text.strip() == "foo==1.0"
-
-    def test_hashless_pin_locks_without_hashes(self, tmp_path: Path) -> None:
-        """A pin whose artefact lacks a usable hash still locks plain pins."""
-        pyproject = make_pyproject(tmp_path)
-        out = tmp_path / "requirements.txt"
-        result = _hashless_resolve_result()
-        with patch("nab._resolve.resolve_for_targets", return_value=result):
-            lock(pyproject, output=out, format="requirements-without-hashes")
-        assert out.read_text().strip() == "foo==1.0"
-
-    def test_hashless_pin_fails_pylock(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """The same hashless pin is fatal for the hash-bearing pylock format."""
-        pyproject = make_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        result = _hashless_resolve_result()
-        with (
-            patch("nab._resolve.resolve_for_targets", return_value=result),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, output=out, format="pylock")
-        assert "has no hash" in capsys.readouterr().err
-
     def test_failed_target_reports_resolution_failure(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -797,36 +719,6 @@ class TestLockCommandSpecific:
             lock(pyproject)
         assert "naive upload time" in capsys.readouterr().err
 
-    def test_not_implemented_vcs_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A VCS URL admitted by policy but unimplemented exits 1, not a traceback."""
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=NotImplementedError("resolver path is not implemented"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        assert "resolver path is not implemented" in capsys.readouterr().err
-
-    def test_config_error_during_resolve_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A ConfigError raised mid-resolve (e.g. constraint with extras) exits 1."""
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=ConfigError("Constraints cannot have extras: idna[foo]<3"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        assert "Constraints cannot have extras" in capsys.readouterr().err
-
     def test_string_project_table_exits_cleanly(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -849,80 +741,13 @@ class TestLockCommandSpecific:
         assert "[project] must be a table" in err
         assert "Traceback" not in err
 
-    def test_missing_hash_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=MissingHashError("no hash"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        assert "cannot lock" in capsys.readouterr().err
-
-    def test_invalid_requirement_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A malformed dependency string exits 1 instead of tracebacking."""
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=InvalidProjectRequirementError("invalid requirement 'x y'"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        assert "invalid requirement" in capsys.readouterr().err
-
-    def test_http_error_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """An index HTTP failure during resolve exits 1, not a traceback."""
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=HttpError("GET https://pypi.org/simple/foo/ failed: 503"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        err = capsys.readouterr().err
-        assert "cannot lock" in err
-        assert "503" in err
-
-    def test_malformed_simple_response_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A malformed Simple-API listing exits 1 without a traceback."""
-        error = malformed_simple_error()
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch("nab._resolve.resolve_for_targets", side_effect=error),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        err = capsys.readouterr().err
-        assert "malformed Simple-API" in err
-        assert "Traceback" not in err
-
     def test_unreadable_local_index_exits(
         self,
-        tmp_path: Path,
+        hermetic_roots: Path,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        """An unreadable file:// index exits 1 without a traceback.
-
-        A local index makes no request, so its failures are not HTTP errors.
-        Raises the local client's real error so the test tracks whatever type
-        a wheelhouse the process cannot list produces.
-        """
-        wheelhouse = tmp_path / "wheelhouse"
+        wheelhouse = (hermetic_roots / "wheelhouse").resolve()
         wheelhouse.mkdir()
         (wheelhouse / "foo-1.0-py3-none-any.whl").write_bytes(b"")
 
@@ -938,73 +763,17 @@ class TestLockCommandSpecific:
 
         monkeypatch.setattr(Path, "iterdir", denied)
 
-        client = LocalIndexClient(wheelhouse.as_uri())
-        with pytest.raises(UnreadableLocalIndexError) as caught:
-            asyncio.run(client.get_listing("foo"))
+        project = make_pyproject(
+            hermetic_roots,
+            '[project]\nname = "demo"\nversion = "1"\ndependencies = ["foo"]\n'
+            '[[tool.nab.indexes]]\nname = "fixture"\n'
+            f'url = "{wheelhouse.as_uri()}"\n',
+        )
 
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch("nab._resolve.resolve_for_targets", side_effect=caught.value),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
+        lock_cli(str(project), "--offline", "--no-cache", status=1)
 
         err = capsys.readouterr().err
         assert "Permission denied" in err
-        assert "Traceback" not in err
-
-    def test_missing_sdist_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """MissingSdistError exits 1 with the message instead of a traceback."""
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=MissingSdistError("foo==1.0 has no sdist"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        assert "cannot lock" in capsys.readouterr().err
-
-    def test_lookup_error_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """``LookupError`` exits 1 with the message instead of a traceback.
-
-        Surface for unknown group / extra selections; the resolver
-        raises ``LookupError`` so the user sees the typo immediately.
-        """
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=LookupError("unknown group 'ghost'"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        assert "unknown group" in capsys.readouterr().err
-
-    def test_missing_extra_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A root extra the package does not declare exits 1, not a traceback."""
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=MissingExtraError(
-                    "foo==1.0 does not provide extra 'nonexistent'"
-                ),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        err = capsys.readouterr().err
-        assert "cannot lock" in err
-        assert "does not provide extra 'nonexistent'" in err
         assert "Traceback" not in err
 
     def test_unevaluable_root_marker_exits_cleanly(

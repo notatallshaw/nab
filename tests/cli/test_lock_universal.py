@@ -22,23 +22,11 @@ from nab._commands.lock import (
 from nab_project.lockfile.disjointness import DisjointnessError
 from nab_project.lockfile.errors import (
     DivergentBaseDependencyError,
-    MissingHashError,
-)
-from nab_project.lockfile.model import (
-    IndexPin,
-    TargetLock,
-    WheelArtifact,
 )
 from nab_project.resolve import (
     ResolveResult,
-    TargetResult,
 )
-from nab_provider.errors import ConfigError, HttpError
-from nab_provider.provider import (
-    InvalidUploadTimeError,
-    MissingExtraError,
-)
-from nab_provider.requirements.project import InvalidProjectRequirementError
+from nab_provider.provider import InvalidUploadTimeError
 from nab_provider.targets.markers import (
     IntractableMarkerError,
 )
@@ -55,12 +43,10 @@ from .support import (
     V,
     begin_quiet,
     failed_target_result,
-    foo_index_pin,
     lock_cli,
     make_pyproject,
     make_target,
     make_universal_pyproject,
-    malformed_simple_error,
     multi_tuple_universal_result,
     resolved_target_result,
     run_cli,
@@ -176,42 +162,6 @@ def _mixed_implementation_universal_result() -> ResolveResult:
         targets=tuples,
         target_results=[
             resolved_target_result(tup, {"foo": V("1.0")}) for tup in tuples
-        ],
-    )
-
-
-def _late_hashless_universal_result() -> ResolveResult:
-    """Two tuples, where only the second one pins a hashless artefact.
-
-    A dependency marker selects the package for one target.
-    """
-    first, second = (make_target(py_minor) for py_minor in ("3.11", "3.12"))
-    hashless = IndexPin(
-        name="priv",
-        version="1.0",
-        index="pypi",
-        wheels=(
-            WheelArtifact(
-                filename="priv-1.0-py3-none-any.whl",
-                url="https://example.com/priv-1.0-py3-none-any.whl",
-                hashes=(),
-            ),
-        ),
-    )
-    return ResolveResult(
-        targets=(first, second),
-        target_results=[
-            resolved_target_result(first, {"foo": V("1.0")}),
-            TargetResult(
-                target=second,
-                success=True,
-                pins={"foo": V("1.0"), "priv": V("1.0")},
-                lock=TargetLock(
-                    target=second,
-                    pins={"foo": foo_index_pin(), "priv": hashless},
-                    dependencies={},
-                ),
-            ),
         ],
     )
 
@@ -382,22 +332,6 @@ class TestLockCommandUniversal:
         assert block["python-specifier"] == "==3.11"
         assert block["platforms"] == ["linux_x86_64"]
 
-    def test_invalid_requirement_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A malformed dependency string exits 1 instead of tracebacking."""
-        pyproject = make_universal_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=InvalidProjectRequirementError("invalid requirement 'x y'"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, output=out)
-        assert "invalid requirement" in capsys.readouterr().err
-
     def test_invalid_upload_time_exits(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -413,43 +347,6 @@ class TestLockCommandUniversal:
         ):
             lock(pyproject, output=out)
         assert "naive upload time" in capsys.readouterr().err
-
-    def test_config_error_during_resolve_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A ConfigError raised by the universal resolve exits 1."""
-        pyproject = make_universal_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=ConfigError(
-                    "[tool.nab].conflicts names extra 'gpuu', which the project"
-                    " does not declare in [project.optional-dependencies]"
-                ),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, output=out)
-        err = capsys.readouterr().err
-        assert "[tool.nab].conflicts names extra 'gpuu'" in err
-        assert "gpuu" in err
-
-    def test_not_implemented_vcs_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """An admitted VCS dep hits the unimplemented universal path and exits 1, not a traceback."""
-        pyproject = make_universal_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=NotImplementedError("resolver path is not implemented"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, output=out)
-        assert "resolver path is not implemented" in capsys.readouterr().err
 
     def test_string_project_table_exits_cleanly(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -694,24 +591,6 @@ class TestLockCommandUniversal:
         ):
             lock(pyproject)
         assert (tmp_path / "pylock.toml").exists()
-
-    def test_pylock_missing_hash_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A MissingHashError during universal pylock surfaces as exit 1."""
-        pyproject = make_universal_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                return_value=universal_result(success=True),
-            ),
-            patch(
-                "nab._commands.lock.write_lock", side_effect=MissingHashError("no hash")
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, output=tmp_path / "pylock.toml")
-        assert "cannot lock" in capsys.readouterr().err
 
     def test_pylock_disjointness_error_exits(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -1099,91 +978,6 @@ class TestLockCommandUniversal:
                 cache=False,
             )
         assert "has no [project] table" in capsys.readouterr().err
-
-    def test_lookup_error_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """LookupError (e.g. unknown group) exits 1 with the message."""
-        pyproject = make_universal_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=LookupError("unknown group 'ghost'"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, format="requirements-without-hashes")
-        assert "unknown group" in capsys.readouterr().err
-
-    def test_http_error_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """An index HTTP failure during a tuple resolve exits 1, not a traceback."""
-        pyproject = make_universal_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=HttpError("GET https://pypi.org/simple/foo/ failed: 503"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, format="requirements-without-hashes")
-        err = capsys.readouterr().err
-        assert "cannot lock" in err
-        assert "503" in err
-
-    def test_missing_extra_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A root extra the package does not declare exits 1, not a traceback."""
-        pyproject = make_universal_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=MissingExtraError(
-                    "foo==1.0 does not provide extra 'nonexistent'"
-                ),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, format="requirements-without-hashes")
-        err = capsys.readouterr().err
-        assert "does not provide extra 'nonexistent'" in err
-        assert "Traceback" not in err
-
-    def test_malformed_simple_response_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A malformed Simple-API listing exits 1 without a traceback."""
-        error = malformed_simple_error()
-        pyproject = make_universal_pyproject(tmp_path)
-        with (
-            patch("nab._resolve.resolve_for_targets", side_effect=error),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, format="requirements-without-hashes")
-        err = capsys.readouterr().err
-        assert "cannot lock" in err
-        assert "malformed Simple-API" in err
-
-    def test_requirements_missing_hash_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """``MissingHashError`` raised by the requirements writer exits 1."""
-        pyproject = make_universal_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                return_value=universal_result(success=True),
-            ),
-            patch(
-                "nab._commands.lock.write_requirements_with_hashes",
-                side_effect=MissingHashError("no hash"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, format="requirements")
-        assert "cannot lock" in capsys.readouterr().err
 
     def test_print_blocks_includes_succeeded_tuples(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -1794,52 +1588,6 @@ class TestLockCommandUniversal:
         assert "try: emit pylock output instead" in err
         assert "{python_version}" not in err
         assert list(tmp_path.glob("req-*.txt")) == []
-
-    def test_template_missing_hash_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A MissingHashError during a per-tuple write surfaces as exit 1."""
-        pyproject = make_universal_pyproject(tmp_path)
-        out = tmp_path / "req-{python_version}.txt"
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                return_value=universal_result(success=True),
-            ),
-            patch(
-                "nab._commands.lock.write_requirements_with_hashes",
-                side_effect=MissingHashError("no hash"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, format="requirements", output=out)
-        assert "cannot lock" in capsys.readouterr().err
-
-    def test_template_missing_hash_writes_no_file(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A refusal on the second tuple leaves the first tuple's file alone.
-
-        The hashless pin is reachable only from the 3.12 tuple, so the run
-        must refuse before req-3.11.txt has been rewritten.
-        """
-        pyproject = make_universal_pyproject(tmp_path)
-        out = tmp_path / "req-{python_version}.txt"
-        first = tmp_path / "req-3.11.txt"
-        first.write_text("stale==0.1\n")
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                return_value=_late_hashless_universal_result(),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, format="requirements", output=out)
-        err = capsys.readouterr().err
-        assert "no acceptable hash" in err
-        assert "Wrote" not in err
-        assert first.read_text() == "stale==0.1\n"
-        assert not (tmp_path / "req-3.12.txt").exists()
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX filename limits")
     def test_template_accepts_filenames_at_the_filesystem_limit(

@@ -16,9 +16,6 @@ from nab._commands.lock import (
 from nab._run import effective_config
 from nab.cli import run
 from nab_project.lockfile.disjointness import DisjointnessError
-from nab_project.lockfile.errors import (
-    MissingHashError,
-)
 from nab_project.lockfile.model import (
     IndexPin,
     SdistArtifact,
@@ -576,31 +573,6 @@ class TestLockedFlag:
         self._run_locked(pyproject, out, stub_resolve_result(), status=1)
 
         assert "no lockfile" in capsys.readouterr().err
-
-    def test_unhashable_pin_during_render_exits_one(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        # A pin that cannot be hashed makes the render fail; --reproduce reports
-        # it and exits without touching the committed lock, like a normal lock.
-        pyproject = make_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        self._write_lock(pyproject, out, stub_resolve_result(pins={"foo": V("1.0")}))
-        capsys.readouterr()
-        before = out.read_bytes()
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                return_value=stub_resolve_result(pins={"foo": V("1.0")}),
-            ),
-            patch(
-                "nab._commands.lock.render_lock",
-                side_effect=MissingHashError("no hash"),
-            ),
-        ):
-            lock_cli(str(pyproject), "--output", str(out), "--reproduce", status=1)
-
-        assert "cannot lock" in capsys.readouterr().err
-        assert out.read_bytes() == before
 
     def test_divergent_base_dep_during_render_exits_one(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

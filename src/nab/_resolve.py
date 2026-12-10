@@ -44,7 +44,7 @@ from nab_index.http.transport import (
     DeferredHttpTransport,
     prefetch_settings_for_backend,
 )
-from nab_project.lockfile.errors import MissingHashError, MissingSdistError
+from nab_project.lockfile.errors import MissingSdistError
 from nab_project.project_input.document import InputFormat
 from nab_project.project_input.errors import InputChangedError, ScriptMetadataError
 from nab_project.project_input.pyproject import (
@@ -369,7 +369,6 @@ def resolve_or_exit(  # noqa: PLR0913 - one argument per resolve_for_targets key
         NonIntervalMarkerError,
         UnevaluableMarkerError,
         IntractableMarkerError,
-        MissingHashError,
         MissingSdistError,
         MetadataError,
         MetadataHashMismatchError,
