@@ -12,6 +12,7 @@ must supply its own current metadata.
 | `runner`      | Call the PEP 517 hooks in the isolated interpreter and read the resulting wheel metadata.  |
 | `wheel_image` | Install and verify cached wheel files in fresh build environments.                         |
 | `env`         | Resolve for the host interpreter, install build wheels and enforce the nested-build depth. |
+| `_scheme`     | Read install paths from the new interpreter using only its standard library.               |
 | `preparation` | Fetch verified inputs for upcoming local builds while the current backend runs.            |
 | `cache`       | Read and write backend metadata for source identities eligible for reuse.                  |
 | `source_tree` | Fingerprint the inputs to an explicitly cacheable local build.                             |

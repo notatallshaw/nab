@@ -13,6 +13,8 @@ import hashlib
 import io
 import json
 import os
+import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -26,7 +28,7 @@ from datetime import datetime, timezone
 from functools import partial
 from importlib.util import cache_from_source, module_from_spec, spec_from_file_location
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 from unittest.mock import MagicMock, Mock, patch
 
 import httpx
@@ -98,7 +100,11 @@ from nab_resolver.errors import ResolutionError, ResolutionLimitError
 from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator
 
-from .build_wheels import make_installable_wheel, wheel_record_hash
+from .data.backends.wheels import make_installable_wheel, wheel_record_hash
+
+if TYPE_CHECKING:
+    from .data.backends.project_backend import BackendSettings
+    from .data.backends.sdist_backend import SdistSettings
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
@@ -123,142 +129,7 @@ def _unpack_fixture_sdist(data: bytes, target_dir: Path) -> Path:
     return entries[0] if len(entries) == 1 and entries[0].is_dir() else target_dir
 
 
-# An in-tree backend for prepare-metadata and wheel fallback tests.
-_FAKE_BACKEND_SRC = '''\
-"""Minimal PEP 517 backend used by nab_project._build tests."""
-import os
-
-
-def _write_metadata(metadata_directory, name, version, requires_dist):
-    distinfo = f"{name.replace('-', '_')}-{version}.dist-info"
-    target = os.path.join(metadata_directory, distinfo)
-    os.makedirs(target, exist_ok=True)
-    metadata_path = os.path.join(target, "METADATA")
-    body_lines = [
-        "Metadata-Version: 2.1",
-        f"Name: {name}",
-        f"Version: {version}",
-        "Requires-Python: >=3.10",
-    ]
-    for r in requires_dist:
-        body_lines.append(f"Requires-Dist: {r}")
-    body_lines.append("Provides-Extra: cli")
-    body_lines.append("")
-    with open(metadata_path, "w", encoding="utf-8") as f:
-        f.write("\\n".join(body_lines))
-    return distinfo
-
-
-def get_requires_for_build_wheel(config_settings=None):
-    return []
-
-
-def prepare_metadata_for_build_wheel(metadata_directory, config_settings=None):
-    return _write_metadata(
-        metadata_directory,
-        name="fake-pkg",
-        version="1.2.3",
-        requires_dist=["click>=8", "rich>=13; extra == \\"cli\\""],
-    )
-
-
-def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
-    """Stub: build a tiny zip with just dist-info/METADATA.
-
-    Used by the hatchling-quirk-skip test, which exercises the
-    fallback path that reads METADATA out of a built wheel.
-    """
-    import os
-    import zipfile
-
-    name = "fake-dyn"
-    version = "9.9.9"
-    escaped = name.replace("-", "_")
-    distinfo = f"{escaped}-{version}.dist-info"
-    metadata = (
-        "Metadata-Version: 2.1\\n"
-        f"Name: {name}\\n"
-        f"Version: {version}\\n"
-        "Requires-Python: >=3.10\\n"
-        "Requires-Dist: click>=8\\n"
-    )
-    wheel_name = f"{escaped}-{version}-py3-none-any.whl"
-    target = os.path.join(wheel_directory, wheel_name)
-    with zipfile.ZipFile(target, "w") as zf:
-        zf.writestr(f"{distinfo}/METADATA", metadata)
-        zf.writestr(
-            f"{distinfo}/WHEEL",
-            "Wheel-Version: 1.0\\nGenerator: nab-test\\n"
-            "Root-Is-Purelib: true\\nTag: py3-none-any\\n",
-        )
-        zf.writestr(f"{distinfo}/RECORD", "")
-    return wheel_name
-'''
-
-_METADATA_ERROR_BACKEND_SRC = """\
-from pathlib import Path
-
-
-def get_requires_for_build_wheel(config_settings=None):
-    return []
-
-
-def prepare_metadata_for_build_wheel(metadata_directory, config_settings=None):
-    target = Path(metadata_directory) / "custom-1.0.dist-info"
-    target.mkdir()
-    body = {body!r}
-    if body is not None:
-        (target / "METADATA").write_bytes(body)
-    return target.name
-"""
-
-
-# The backend shipped inside a buildable sdist fixture.  Writes a real,
-# installer-valid wheel, since the point is that the build env installs it.
-_SDIST_BACKEND_SRC = '''\
-"""In-tree PEP 517 backend for a nab_project._build sdist fixture."""
-import base64
-import hashlib
-import os
-import zipfile
-
-NAME = "{name}"
-VERSION = "{version}"
-
-
-def get_requires_for_build_wheel(config_settings=None):
-    return []
-
-
-def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
-    escaped = NAME.replace("-", "_")
-    distinfo = escaped + "-" + VERSION + ".dist-info"
-    members = {{
-        escaped + "/__init__.py": b"",
-        distinfo + "/METADATA": (
-            "Metadata-Version: 2.1\\nName: " + NAME + "\\nVersion: " + VERSION + "\\n"
-            + {requires_python}
-        ).encode(),
-        distinfo + "/WHEEL": (
-            b"Wheel-Version: 1.0\\nGenerator: nab-test\\n"
-            b"Root-Is-Purelib: true\\nTag: py3-none-any\\n"
-        ),
-    }}
-    records = []
-    for member, data in members.items():
-        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=")
-        records.append(
-            member + ",sha256=" + digest.decode() + "," + str(len(data))
-        )
-    records.append(distinfo + "/RECORD,,")
-
-    wheel_name = escaped + "-" + VERSION + "-py3-none-any.whl"
-    with zipfile.ZipFile(os.path.join(wheel_directory, wheel_name), "w") as zf:
-        for member, data in members.items():
-            zf.writestr(member, data)
-        zf.writestr(distinfo + "/RECORD", "\\n".join(records) + "\\n")
-    return wheel_name
-'''
+_BACKENDS = Path(__file__).with_name("data") / "backends"
 
 
 def _make_pep643_sdist(path: Path, name: str, version: str) -> None:
@@ -277,39 +148,47 @@ def _make_buildable_sdist(
     requires: tuple[str, ...] = (),
     *,
     requires_python: str | None = None,
+    wheel_tag: str = "py3-none-any",
+    trace_build: bool = False,
+    dynamic: str | None = None,
 ) -> None:
-    """Write an sdist with an in-tree backend and optional dynamic Requires-Python."""
-    escaped = name.replace("-", "_")
+    """Write an sdist with a checked in-tree backend and its fixture settings."""
     root = f"{name}-{version}"
-    requires_block = ", ".join(f'"{req}"' for req in requires)
-    python_header = f"Requires-Python: {requires_python}\n" if requires_python else ""
+    if dynamic is None and requires_python is not None:
+        dynamic = "Requires-Python"
+    dynamic_header = f"Dynamic: {dynamic}\n" if dynamic is not None else ""
+    settings: SdistSettings = {
+        "name": name,
+        "version": version,
+        "requires_python": requires_python,
+        "wheel_tag": wheel_tag,
+        "trace_build": trace_build,
+    }
     members = {
         "PKG-INFO": (
-            f"Metadata-Version: 2.2\nName: {name}\nVersion: {version}\n"
-            + ("Dynamic: Requires-Python\n" if requires_python is not None else "")
-        ),
+            f"Metadata-Version: 2.2\nName: {name}\nVersion: {version}\n{dynamic_header}"
+        ).encode(),
         "pyproject.toml": (
             "[build-system]\n"
-            f"requires = [{requires_block}]\n"
-            f'build-backend = "{escaped}_backend"\n'
+            f"requires = {json.dumps(requires)}\n"
+            'build-backend = "fixture_backend"\n'
             'backend-path = ["."]\n'
-        ),
-        f"{escaped}_backend.py": _SDIST_BACKEND_SRC.format(
-            name=name, version=version, requires_python=repr(python_header)
-        ),
+        ).encode(),
+        "fixture_backend/__init__.py": (_BACKENDS / "sdist_backend.py").read_bytes(),
+        "fixture_backend/wheels.py": (_BACKENDS / "wheels.py").read_bytes(),
+        "fixture_backend/backend-settings.json": json.dumps(settings).encode(),
     }
     if path.suffix == ".zip":
         with zipfile.ZipFile(path, "w") as archive:
-            for member, text in members.items():
-                archive.writestr(f"{root}/{member}", text)
+            for member, data in members.items():
+                archive.writestr(f"{root}/{member}", data)
         return
 
-    with tarfile.open(path, "w:gz") as tf:
-        for member, text in members.items():
-            data = text.encode()
+    with tarfile.open(path, "w:gz") as archive:
+        for member, data in members.items():
             info = tarfile.TarInfo(f"{root}/{member}")
             info.size = len(data)
-            tf.addfile(info, io.BytesIO(data))
+            archive.addfile(info, io.BytesIO(data))
 
 
 def _build_remote_python_requirement(
@@ -509,18 +388,51 @@ def _write_fake_backend_project(
     tmp_path: Path,
     *,
     extra_pyproject: str = "",
+    requires: tuple[str, ...] = (),
+    settings: BackendSettings | None = None,
+    backend: str = "project_backend.py",
 ) -> Path:
-    """Write a source tree using the in-tree fake backend."""
-    (tmp_path / "nab_test_backend.py").write_text(_FAKE_BACKEND_SRC, encoding="utf-8")
+    """Copy a checked backend into a temporary PEP 517 project."""
+    shutil.copyfile(_BACKENDS / backend, tmp_path / "nab_test_backend.py")
+    if settings:
+        (tmp_path / "backend-settings.json").write_text(
+            json.dumps(settings), encoding="utf-8"
+        )
     pyproject = tmp_path / "pyproject.toml"
     pyproject.write_text(
         "[build-system]\n"
-        "requires = []\n"
+        f"requires = {json.dumps(requires)}\n"
         'build-backend = "nab_test_backend"\n'
         'backend-path = ["."]\n' + extra_pyproject,
         encoding="utf-8",
     )
     return tmp_path
+
+
+def _write_metadata_backend_project(path: Path, body: bytes | None) -> None:
+    """Create a backend that returns the supplied bytes as METADATA."""
+    _write_fake_backend_project(path, backend="metadata_backend.py")
+    if body is not None:
+        (path / "metadata-payload").write_bytes(body)
+
+
+def _inspect_installation(
+    env: NabBuildEnv, *args: str, environ: Mapping[str, str] | None = None
+) -> str | list[list[str]]:
+    """Read from the build interpreter without inheriting the test import path."""
+    isolation = ("-I",) if environ is None else ()
+    output = subprocess.check_output(  # noqa: S603 - interpreter and checked fixture
+        [
+            env.python_executable,
+            *isolation,
+            str(_BACKENDS / "inspect_installation.py"),
+            *args,
+        ],
+        env=environ,
+        timeout=30,
+    )
+    result: str | list[list[str]] = json.loads(output)
+    return result
 
 
 def _tempdir_denying(denied: str) -> Callable[..., tempfile.TemporaryDirectory[str]]:
@@ -670,7 +582,7 @@ class TestRunBuildBackend:
         (tmp_path / "pyproject.toml").mkdir()
 
         # setup.py is here so a fall-through would take the legacy branch.
-        (tmp_path / "setup.py").write_text("from setuptools import setup\n")
+        (tmp_path / "setup.py").touch()
 
         env = MagicMock()
         env.__enter__ = MagicMock(return_value=env)
@@ -690,7 +602,7 @@ class TestRunBuildBackend:
     ) -> None:
         # Same for the setup.py fallback: an unreadable one is a legacy
         # project whose build fails, not a tree with no build inputs.
-        (tmp_path / "setup.py").write_text("from setuptools import setup\n")
+        (tmp_path / "setup.py").touch()
         with (
             deny_access(tmp_path / "setup.py"),
             patch(
@@ -708,7 +620,7 @@ class TestRunBuildBackend:
 
         The environment and hook caller are stubbed to keep the test offline.
         """
-        (tmp_path / "setup.py").write_text("from setuptools import setup\nsetup()\n")
+        (tmp_path / "setup.py").touch()
 
         env = MagicMock()
         env.__enter__ = MagicMock(return_value=env)
@@ -742,27 +654,6 @@ class TestRunBuildBackend:
             b"[build-system]\nrequires = []\n# \xe9\n"
         )
         with pytest.raises(BuildBackendError, match="could not read"):
-            run_build_backend(tmp_path, config=config)
-
-    def test_backend_metadata_missing_version_raises(
-        self, tmp_path: Path, config: ResolveInputs
-    ) -> None:
-        """A backend that returns a METADATA without ``Version`` triggers a
-        clean :class:`BuildBackendError`, not an obscure parse traceback.
-        """
-        broken_backend = _FAKE_BACKEND_SRC.replace(
-            'f"Version: {version}",',
-            "# Version intentionally omitted to trigger the error path",
-        )
-        (tmp_path / "nab_test_backend.py").write_text(broken_backend, encoding="utf-8")
-        (tmp_path / "pyproject.toml").write_text(
-            "[build-system]\n"
-            "requires = []\n"
-            'build-backend = "nab_test_backend"\n'
-            'backend-path = ["."]\n',
-            encoding="utf-8",
-        )
-        with pytest.raises(BuildBackendError, match="missing Name or Version"):
             run_build_backend(tmp_path, config=config)
 
     @pytest.mark.parametrize(
@@ -805,10 +696,7 @@ class TestRunBuildBackend:
         expected: str,
         cause_type: type[BaseException] | None,
     ) -> None:
-        _write_fake_backend_project(tmp_path)
-        (tmp_path / "nab_test_backend.py").write_text(
-            _METADATA_ERROR_BACKEND_SRC.format(body=body), encoding="utf-8"
-        )
+        _write_metadata_backend_project(tmp_path, body)
 
         errors = []
         for _ in range(2):
@@ -836,11 +724,7 @@ class TestRunBuildBackend:
         temporary_root = tmp_path / "quoted'root\\nested"
         temporary_root.mkdir(parents=True)
         monkeypatch.setattr(tempfile, "tempdir", str(temporary_root))
-        _write_fake_backend_project(tmp_path)
-        (tmp_path / "nab_test_backend.py").write_text(
-            _METADATA_ERROR_BACKEND_SRC.format(body=b"Name: custom\nVersion: 1.0\n"),
-            encoding="utf-8",
-        )
+        _write_metadata_backend_project(tmp_path, b"Name: custom\nVersion: 1.0\n")
 
         read_text = Path.read_text
         denied_paths: list[Path] = []
@@ -1120,9 +1004,7 @@ class TestRunBuildBackend:
     def test_requirement_hook_must_return_a_list(
         self, tmp_path: Path, config: ResolveInputs
     ) -> None:
-        _write_fake_backend_project(tmp_path)
-        backend = tmp_path / "nab_test_backend.py"
-        backend.write_text(backend.read_text().replace("return []", 'return "wheel"'))
+        _write_fake_backend_project(tmp_path, settings={"hook_requirements": "wheel"})
 
         with pytest.raises(BuildBackendError, match="must return a list"):
             run_build_backend(tmp_path, config=config, offline=True)
@@ -1914,60 +1796,33 @@ class TestRunBuildBackendNonStringHookPath:
 
 
 class TestRunBuildBackendDefaults:
-    def test_extra_build_requires_branch(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    def test_installs_requirement_returned_by_build_backend(
+        self, tmp_path: Path
     ) -> None:
-        """A non-empty get_requires_for_build_wheel resolves and installs it.
-
-        The requirement is resolved from a local ``file://`` index; the
-        download step (HTTP-only, so it cannot fetch ``file://``) is
-        stubbed to write the wheel locally, so the whole flow runs
-        offline.
-        """
-        index_dir = tmp_path / "index"
-        _make_local_index(index_dir, "buildstub", "1.0")
-        config = ResolveInputs(indexes=(IndexConfig("local", index_dir.as_uri()),))
-
-        def fake_download_lock(
-            lock_input: LockInput,
-            _transport: object,
-            wheel_dir: Path,
-            **_kwargs: object,
-        ) -> DownloadResult:
-            written = []
-            for lock in lock_input.targets.values():
-                for name, pin in lock.pins.items():
-                    wheel = wheel_dir / f"{name}-{pin.version}-py3-none-any.whl"
-                    make_installable_wheel(wheel, name, pin.version)
-                    written.append(wheel)
-            return DownloadResult(written=tuple(written), skipped=())
-
-        monkeypatch.setattr("nab_project._build.env.download_lock", fake_download_lock)
-        backend_src = _FAKE_BACKEND_SRC.replace(
-            "def get_requires_for_build_wheel(config_settings=None):\n    return []",
-            "def get_requires_for_build_wheel(config_settings=None):\n"
-            "    return ['buildstub']",
+        index = tmp_path / "index"
+        index.mkdir()
+        make_installable_wheel(
+            index / "buildstub-1.0-py3-none-any.whl", "buildstub", "1.0"
         )
-        proj = tmp_path / "proj"
-        proj.mkdir()
-        (proj / "nab_test_backend.py").write_text(backend_src, encoding="utf-8")
-        (proj / "pyproject.toml").write_text(
-            "[build-system]\n"
-            "requires = []\n"
-            'build-backend = "nab_test_backend"\n'
-            'backend-path = ["."]\n',
-            encoding="utf-8",
+        config = ResolveInputs(indexes=(IndexConfig("local", index.as_uri()),))
+        project = tmp_path / "proj"
+        project.mkdir()
+        _write_fake_backend_project(
+            project,
+            settings={
+                "hook_requirements": ["buildstub"],
+                "import_in_metadata_hook": "buildstub",
+            },
         )
-        metadata = run_build_backend(proj, config=config)
+
+        metadata = run_build_backend(project, config=config)
+
         assert metadata.name == "fake-pkg"
 
     def test_backend_exception_remapped(
         self, tmp_path: Path, config: ResolveInputs
     ) -> None:
-        _write_fake_backend_project(tmp_path)
-        (tmp_path / "nab_test_backend.py").write_text(
-            "raise RuntimeError('hook crashed')"
-        )
+        _write_fake_backend_project(tmp_path, settings={"error": "hook crashed"})
 
         with pytest.raises(BuildBackendError, match="nab_test_backend"):
             run_build_backend(tmp_path, config=config)
@@ -2150,17 +2005,7 @@ class TestNabBuildEnvInstall:
         with NabBuildEnv(requires, config=config) as env:
             if stage == "hook":
                 env.install(["basedep"])
-            result = subprocess.check_output(  # noqa: S603 - isolated fixture interpreter
-                [
-                    env.python_executable,
-                    "-I",
-                    "-c",
-                    "from importlib.metadata import version; import basedep; print(version('basedep'))",
-                ],
-                text=True,
-            )
-
-        assert result.strip() == "1.0"
+            assert _inspect_installation(env, "version", "basedep") == "1.0"
 
     def test_install_wraps_unlistable_wheel_dir(self, tmp_path: Path) -> None:
         """An OSError listing the wheel directory surfaces as BuildEnvError."""
@@ -2586,9 +2431,7 @@ class TestBuildEnvOffline:
 
     def test_legacy_setup_py_refusal_names_both_defaults(self, tmp_path: Path) -> None:
         """The refusal names the default backend and the default requirement."""
-        (tmp_path / "setup.py").write_text(
-            "from setuptools import setup\nsetup()\n", encoding="utf-8"
-        )
+        (tmp_path / "setup.py").touch()
 
         with pytest.raises(
             BuildBackendError,
@@ -2878,7 +2721,7 @@ class TestBuildEnvInstallsOnePreferredWheel:
         """Serve demo 1.0 as two wheels the host accepts, in ``order``.
 
         One carries the host's most specific tag and one carries its most
-        generic tag. Each records its kind in ``__init__``.
+        generic tag. Each carries a data file that identifies its kind.
         """
         tags = ResolveTarget.for_host().tags
         by_mark = {"specific": tags.ordered[0], "generic": tags.ordered[-1]}
@@ -2893,7 +2736,7 @@ class TestBuildEnvInstallsOnePreferredWheel:
                 path,
                 "demo",
                 "1.0",
-                package_files={"__init__.py": f"MARK = {mark!r}\n".encode()},
+                package_files={"selection-marker": mark.encode()},
             )
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             links.append(f'<a href="{filename}#sha256={digest}">{filename}</a>')
@@ -2916,16 +2759,11 @@ class TestBuildEnvInstallsOnePreferredWheel:
         config = ResolveInputs(indexes=(IndexConfig("local", index_dir.as_uri()),))
 
         with NabBuildEnv(requires=["demo"], config=config) as env:
-            venv_path = env._venv_path
-            assert venv_path is not None
-            installed = [
-                p.read_text(encoding="utf-8")
-                for p in venv_path.rglob("demo/__init__.py")
-            ]
-            dist_infos = list(venv_path.rglob("demo-1.0.dist-info"))
-
-        assert installed == ["MARK = 'specific'\n"]
-        assert len(dist_infos) == 1
+            assert _inspect_installation(env, "distributions") == [["demo", "1.0"]]
+            assert (
+                _inspect_installation(env, "data", "demo", "selection-marker")
+                == "specific"
+            )
 
 
 class TestDownloadedBuildWheelPython:
@@ -2947,7 +2785,7 @@ class TestDownloadedBuildWheelPython:
                 wheel,
                 "demo",
                 "1.0",
-                package_files={"__init__.py": f"MARK = {mark!r}\n".encode()},
+                package_files={"selection-marker": mark.encode()},
                 requires_python=wheel_requires_python,
                 tags=("py2-none-any", "py3-none-any")
                 if mark == "plain"
@@ -3060,16 +2898,10 @@ class TestDownloadedBuildWheelPython:
             assert env._installed_files == []
         else:
             with env:
-                output = subprocess.check_output(  # noqa: S603 - interpreter created by this test
-                    [
-                        env.python_executable,
-                        "-I",
-                        "-c",
-                        "import demo; print(demo.MARK)",
-                    ],
-                    text=True,
+                assert (
+                    _inspect_installation(env, "data", "demo", "selection-marker")
+                    == expected
                 )
-                assert output.strip() == expected
 
         assert len(resolutions) == 1
 
@@ -3474,13 +3306,9 @@ def test_build_wheel_cutoff_refusal_does_not_claim_nonpublication(
 
     source = tmp_path / "source"
     source.mkdir()
-    _write_fake_backend_project(source)
-    project = source / "pyproject.toml"
-    project.write_text(
-        project.read_text().replace("requires = []", 'requires = ["buildstub==1.0"]')
+    _write_fake_backend_project(
+        source, requires=("buildstub==1.0",), settings={"import_on_load": "buildstub"}
     )
-    backend = source / "nab_test_backend.py"
-    backend.write_text("import buildstub\n" + backend.read_text())
 
     config = ResolveInputs(
         indexes=(IndexConfig("fixture", "https://index.example/simple/"),),
@@ -3519,30 +3347,11 @@ def test_index_sdist_failure_preserves_build_requirement_diagnostics(
     make_installable_wheel(wheel, "badleaf", "1.0", requires_python=requires_python)
 
     sdist = app / "app-1.0.tar.gz"
-    members = {
-        "PKG-INFO": (
-            "Metadata-Version: 2.2\nName: app\nVersion: 1.0\nDynamic: Requires-Dist\n"
-        ),
-        "pyproject.toml": (
-            '[build-system]\nrequires = ["badleaf==1.0"]\n'
-            'build-backend = "app_backend"\nbackend-path = ["."]\n'
-        ),
-        "app_backend.py": _SDIST_BACKEND_SRC.format(
-            name="app", version="1.0", requires_python=repr("")
-        ),
-    }
-    source = tmp_path / "source"
-    source.mkdir()
-    with tarfile.open(sdist, "w:gz") as archive:
-        for name, text in members.items():
-            data = text.encode()
-            (source / name).write_bytes(data)
-            member = tarfile.TarInfo(f"app-1.0/{name}")
-            member.size = len(data)
-            archive.addfile(member, io.BytesIO(data))
+    _make_buildable_sdist(
+        sdist, "app", "1.0", ("badleaf==1.0",), dynamic="Requires-Dist"
+    )
     monkeypatch.setattr(
-        "nab_project._build.remote.extract_sdist_archive",
-        lambda _data, _target: source,
+        "nab_project._build.remote.extract_sdist_archive", _unpack_fixture_sdist
     )
 
     for artifact in (wheel, sdist):
@@ -3725,23 +3534,15 @@ class TestBuildRequirementPythonFallback:
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> tuple[list[SdistFile], dict[str, str]]:
         """Create sdists whose backends read Requires-Python from the environment."""
-        backend = _SDIST_BACKEND_SRC.replace(
-            "+ {requires_python}",
-            "+ 'Requires-Python: ' + os.environ['NAB_TEST_PYTHON_' + VERSION] + '\\n'",
-        ).replace(
-            "    escaped = NAME.replace",
-            '    with open(os.environ["NAB_TEST_BUILD_TRACE"], "a") as trace:\n'
-            '        trace.write(VERSION + "\\n")\n'
-            "    escaped = NAME.replace",
-        )
-        monkeypatch.setattr(sys.modules[__name__], "_SDIST_BACKEND_SRC", backend)
         monkeypatch.setattr(env_mod, "extract_sdist_archive", _unpack_fixture_sdist)
         monkeypatch.setenv("NAB_TEST_BUILD_TRACE", str(tmp_path / "builds.txt"))
         sdists = []
         metadata = {}
         for version in ("1.0", "2.0", "3.0"):
             archive = tmp_path / f"buildstub-{version}.tar.gz"
-            _make_buildable_sdist(archive, "buildstub", version, requires_python=">=3")
+            _make_buildable_sdist(
+                archive, "buildstub", version, requires_python=">=3", trace_build=True
+            )
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             sdists.append(
                 SdistFile(
@@ -3843,19 +3644,9 @@ class TestBuildRequirementPythonFallback:
     @staticmethod
     def _installed_distributions(env: NabBuildEnv) -> list[tuple[str, str]]:
         """List packages installed in the build environment, ignoring PYTHONPATH."""
-        output = subprocess.check_output(  # noqa: S603 - interpreter created by this test
-            [
-                env.python_executable,
-                "-I",
-                "-c",
-                (
-                    "import importlib.metadata as m, json; "
-                    "print(json.dumps(sorted((d.metadata['Name'], d.version) for d in m.distributions())))"
-                ),
-            ],
-            text=True,
-        )
-        return [tuple(item) for item in json.loads(output)]
+        result = _inspect_installation(env, "distributions")
+        assert isinstance(result, list)
+        return [(name, version) for name, version in result]
 
     @pytest.mark.parametrize(
         (
@@ -4158,21 +3949,10 @@ class TestBuildRequirementBuildFailures:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Keep the deciding Python restriction when a nested build cannot resolve."""
-        (tmp_path / self.PENDING.sdist.filename).write_bytes(b"sdist fixture")
-        source = tmp_path / "source"
-        source.mkdir()
-        (source / "pyproject.toml").write_text(
-            '[build-system]\nrequires = ["badleaf==1.0"]\n'
-            'build-backend = "demo_backend"\nbackend-path = ["."]\n'
+        _make_buildable_sdist(
+            tmp_path / self.PENDING.sdist.filename, "demo", "1.0", ("badleaf==1.0",)
         )
-        (source / "demo_backend.py").write_text(
-            _SDIST_BACKEND_SRC.format(
-                name="demo", version="1.0", requires_python=repr("")
-            )
-        )
-        monkeypatch.setattr(
-            env_mod, "extract_sdist_archive", lambda _data, _target: source
-        )
+        monkeypatch.setattr(env_mod, "extract_sdist_archive", _unpack_fixture_sdist)
 
         def coordinator(
             _transport: AsyncHttpTransport,
@@ -4241,15 +4021,13 @@ class TestBuildRequirementBuildFailures:
 
     @pytest.mark.parametrize(
         ("result", "message"),
-        [("42", "non-string path"), ("''", "invalid output name")],
+        [(42, "non-string path"), ("", "invalid output name")],
     )
     def test_invalid_wheel_path(
-        self, tmp_path: Path, result: str, message: str
+        self, tmp_path: Path, result: int | str, message: str
     ) -> None:
-        source = _write_fake_backend_project(tmp_path)
-        backend = source / "nab_test_backend.py"
-        backend.write_text(
-            backend.read_text().replace("return wheel_name", f"return {result}")
+        source = _write_fake_backend_project(
+            tmp_path, settings={"wheel_result": result}
         )
 
         with pytest.raises(BuildBackendError, match=message):
@@ -4342,15 +4120,11 @@ class TestBuiltWheelValidation:
     def test_real_backend_with_incompatible_tags_is_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(
-            sys.modules[__name__],
-            "_SDIST_BACKEND_SRC",
-            _SDIST_BACKEND_SRC.replace("py3-none-any", "py2-none-any"),
-        )
         _make_buildable_sdist(
             tmp_path / self.PENDING.sdist.filename,
             self.PENDING.name,
             self.PENDING.version,
+            wheel_tag="py2-none-any",
         )
         monkeypatch.setattr(env_mod, "extract_sdist_archive", _unpack_fixture_sdist)
         env = NabBuildEnv(requires=[], config=ResolveInputs(build_requires_depth=1))
@@ -4836,54 +4610,9 @@ class TestBuildEnvHeaderScheme:
     greenlet, a build requirement of gevent, ships ``greenlet.h`` that way.
     """
 
-    def _py_version(self) -> str:
-        return f"{sys.version_info.major}.{sys.version_info.minor}"
-
-    def _patch_probe(self, monkeypatch: pytest.MonkeyPatch, venv_path: Path) -> None:
-        """Answer the scheme probe with what a venv interpreter prints."""
-        py_version = self._py_version()
-        site = venv_path / "lib" / f"python{py_version}" / "site-packages"
-        payload = json.dumps(
-            {
-                "paths": {
-                    "purelib": str(site),
-                    "platlib": str(site),
-                    "scripts": str(venv_path / "bin"),
-                    "data": str(venv_path),
-                    "include": f"/usr/include/python{py_version}",
-                },
-                "prefix": str(venv_path),
-                "py_version": py_version,
-            }
-        )
-
-        def _run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-            return subprocess.CompletedProcess(cmd, 0, stdout=payload, stderr="")
-
-        monkeypatch.setattr(subprocess, "run", _run)
-
-    def test_scheme_paths_cover_every_installer_scheme(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        venv_path = tmp_path / "venv"
-        self._patch_probe(monkeypatch, venv_path)
-
-        paths = _venv_scheme_paths(venv_path / "bin" / "python")
-
-        assert set(SCHEME_NAMES) <= set(paths)
-        expected = venv_path / "include" / "site" / f"python{self._py_version()}"
-        assert paths["headers"] == str(expected)
-
     def test_header_payload_lands_under_the_dist_include_dir(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path
     ) -> None:
-        env = NabBuildEnv(requires=[], config=ResolveInputs())
-        venv_path = tmp_path / "venv"
-        venv_path.mkdir()
-        (tmp_path / "wheels").mkdir()
-        env._venv_path = venv_path
-        env._python_executable = venv_path / "bin" / "python"
-
         wheel = tmp_path / "greenlet-3.2.4-py3-none-any.whl"
         make_installable_wheel(
             wheel,
@@ -4891,24 +4620,20 @@ class TestBuildEnvHeaderScheme:
             "3.2.4",
             data_files={"headers/greenlet.h": b"#define GREENLET_H\n"},
         )
+        config = ResolveInputs(indexes=(IndexConfig("local", tmp_path.as_uri()),))
+        py_version = f"{sys.version_info.major}.{sys.version_info.minor}"
 
-        monkeypatch.setattr(env, "_resolve_and_download", lambda *_a, **_k: [wheel])
-        self._patch_probe(monkeypatch, venv_path)
+        with NabBuildEnv(["greenlet==3.2.4"], config=config) as env:
+            paths = _venv_scheme_paths(Path(env.python_executable))
+            venv_path = Path(env.python_executable).parent.parent
+            expected = venv_path / "include" / "site" / f"python{py_version}"
 
-        env.install(["greenlet==3.2.4"])
-
-        py_version = self._py_version()
-        header = (
-            venv_path
-            / "include"
-            / "site"
-            / f"python{py_version}"
-            / "greenlet"
-            / "greenlet.h"
-        )
-        assert header.read_bytes() == b"#define GREENLET_H\n"
-        site = venv_path / "lib" / f"python{py_version}" / "site-packages"
-        assert (site / "greenlet" / "__init__.py").is_file()
+            assert set(SCHEME_NAMES) <= set(paths)
+            assert Path(paths["headers"]).samefile(expected)
+            assert (
+                expected / "greenlet" / "greenlet.h"
+            ).read_bytes() == b"#define GREENLET_H\n"
+            assert (Path(paths["purelib"]) / "greenlet" / "__init__.py").is_file()
 
 
 def test_build_env_reports_missing_wheel_with_available_metadata(
@@ -4943,196 +4668,148 @@ class TestBuildEnvFollowUpInstall:
     needing it at all.
     """
 
-    def _env(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> tuple[NabBuildEnv, dict[str, str], Path]:
-        from nab_project._build import env as env_mod
-
-        env = NabBuildEnv(requires=["probefoo"], config=ResolveInputs())
-        venv_path = tmp_path / "venv"
-        venv_path.mkdir()
-        (tmp_path / "wheels").mkdir()
-        env._venv_path = venv_path
-        env._python_executable = venv_path / "bin" / "python"
-        site = venv_path / "site-packages"
-        scheme = {
-            "purelib": str(site),
-            "platlib": str(site),
-            "scripts": str(venv_path / "bin"),
-            "data": str(venv_path),
-            "headers": str(venv_path / "include"),
-        }
-        monkeypatch.setattr(env_mod, "_venv_scheme_paths", lambda _python: scheme)
-        return env, scheme, site
-
-    def test_lower_pin_replaces_the_installed_version(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        env, scheme, site = self._env(tmp_path, monkeypatch)
-
-        first = tmp_path / "probefoo-2.0-py3-none-any.whl"
+    def test_lower_pin_replaces_the_installed_version(self, tmp_path: Path) -> None:
         make_installable_wheel(
-            first, "probefoo", "2.0", package_files={"only_in_v2.py": b"VALUE = 2\n"}
-        )
-        env._install_wheels([first], scheme)
-        assert (site / "probefoo" / "only_in_v2.py").is_file()
-
-        second = tmp_path / "probefoo-1.0-py3-none-any.whl"
-        make_installable_wheel(second, "probefoo", "1.0")
-        monkeypatch.setattr(env, "_resolve_and_download", lambda *_a, **_k: [second])
-
-        env.install(["probefoo<2"])
-
-        assert sorted(p.name for p in site.iterdir()) == [
-            "probefoo",
-            "probefoo-1.0.dist-info",
-        ]
-        assert sorted(p.name for p in (site / "probefoo").iterdir()) == ["__init__.py"]
-
-    def test_replacement_ignores_an_external_bytecode_cache(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        env, scheme, site = self._env(tmp_path, monkeypatch)
-        env._scripts_dir = site.parent / "bin"
-        external_cache = tmp_path / "external-cache"
-
-        def import_value() -> str:
-            """Import the installed value in a fresh subprocess."""
-            code = (
-                f"import sys; sys.path.insert(0, {str(site)!r}); "
-                "import probefoo; print(probefoo.VALUE)"
-            )
-
-            environ = dict(os.environ)
-            environ.pop("PYTHONDONTWRITEBYTECODE", None)
-            environ["PYTHONPYCACHEPREFIX"] = str(external_cache)
-            environ.update(env.make_extra_environ())
-
-            result = subprocess.run(  # noqa: S603 - controlled interpreter and script
-                [sys.executable, "-c", code],
-                check=True,
-                capture_output=True,
-                text=True,
-                env=environ,
-            )
-            return result.stdout.strip()
-
-        first = tmp_path / "probefoo-2.0-py3-none-any.whl"
-        make_installable_wheel(
-            first,
+            tmp_path / "probefoo-2.0-py3-none-any.whl",
             "probefoo",
             "2.0",
-            package_files={"__init__.py": b'VALUE = "v2"\n'},
+            package_files={
+                "only_in_v2.py": (_BACKENDS / "wheel_payload_v2.py").read_bytes()
+            },
         )
-        env._install_wheels([first], scheme)
-        source = site / "probefoo" / "__init__.py"
-        source.touch()
-        first_mtime = source.stat().st_mtime_ns
-        assert import_value() == "v2"
-
-        second = tmp_path / "probefoo-1.0-py3-none-any.whl"
         make_installable_wheel(
-            second,
-            "probefoo",
-            "1.0",
-            package_files={"__init__.py": b'VALUE = "v1"\n'},
+            tmp_path / "probefoo-1.0-py3-none-any.whl", "probefoo", "1.0"
         )
-        monkeypatch.setattr(env, "_resolve_and_download", lambda *_a, **_k: [second])
+        config = ResolveInputs(indexes=(IndexConfig("local", tmp_path.as_uri()),))
 
-        env.install(["probefoo<2"])
+        with NabBuildEnv(["probefoo"], config=config) as env:
+            site = Path(_venv_scheme_paths(Path(env.python_executable))["purelib"])
+            assert (site / "probefoo" / "only_in_v2.py").is_file()
 
-        # Equal source size and mtime let stale bytecode pass validation.
-        os.utime(source, ns=(first_mtime, first_mtime))
+            env.install(["probefoo<2"])
 
-        assert import_value() == "v1"
+            assert sorted(p.name for p in (site / "probefoo").iterdir()) == [
+                "__init__.py"
+            ]
+            assert not (site / "probefoo-2.0.dist-info").exists()
+            assert _inspect_installation(env, "version", "probefoo") == "1.0"
+
+    def test_replacement_ignores_an_external_bytecode_cache(
+        self, tmp_path: Path
+    ) -> None:
+        for version, payload in (
+            ("2.0", "wheel_payload_v2.py"),
+            ("1.0", "wheel_payload_v1.py"),
+        ):
+            make_installable_wheel(
+                tmp_path / f"probefoo-{version}-py3-none-any.whl",
+                "probefoo",
+                version,
+                package_files={"__init__.py": (_BACKENDS / payload).read_bytes()},
+            )
+        config = ResolveInputs(indexes=(IndexConfig("local", tmp_path.as_uri()),))
+        external_cache = tmp_path / "external-cache"
+
+        with NabBuildEnv(["probefoo"], config=config) as env:
+            site = Path(_venv_scheme_paths(Path(env.python_executable))["purelib"])
+            source = site / "probefoo" / "__init__.py"
+            source.touch()
+            first_mtime = source.stat().st_mtime_ns
+            inherited = dict(os.environ)
+            inherited.pop("PYTHONDONTWRITEBYTECODE", None)
+            inherited["PYTHONPYCACHEPREFIX"] = str(external_cache)
+            unsanitized = {**inherited, "PYTHONPATH": ""}
+            assert (
+                _inspect_installation(
+                    env, "attribute", "probefoo", "VALUE", environ=unsanitized
+                )
+                == "v2"
+            )
+            assert any(
+                p.parent.name == "probefoo" for p in external_cache.rglob("*.pyc")
+            )
+
+            env.install(["probefoo<2"])
+            # Equal source size and mtime let stale bytecode pass validation.
+            os.utime(source, ns=(first_mtime, first_mtime))
+
+            hook_environment = {**inherited, **env.make_extra_environ()}
+            assert (
+                _inspect_installation(
+                    env, "attribute", "probefoo", "VALUE", environ=hook_environment
+                )
+                == "v1"
+            )
 
     def test_package_dropped_by_the_new_resolve_is_removed(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path
     ) -> None:
-        env, scheme, site = self._env(tmp_path, monkeypatch)
+        for name in ("probefoo", "probebar"):
+            make_installable_wheel(
+                tmp_path / f"{name}-1.0-py3-none-any.whl", name, "1.0"
+            )
+        config = ResolveInputs(indexes=(IndexConfig("local", tmp_path.as_uri()),))
 
-        kept = tmp_path / "probefoo-1.0-py3-none-any.whl"
-        make_installable_wheel(kept, "probefoo", "1.0")
-        dropped = tmp_path / "probebar-1.0-py3-none-any.whl"
-        make_installable_wheel(dropped, "probebar", "1.0")
-        env._install_wheels([kept, dropped], scheme)
-        assert (site / "probebar" / "__init__.py").is_file()
+        with NabBuildEnv(["probefoo"], config=config) as env:
+            env.install(["probebar"])
+            site = Path(_venv_scheme_paths(Path(env.python_executable))["purelib"])
+            assert (site / "probebar" / "__init__.py").is_file()
 
-        monkeypatch.setattr(env, "_resolve_and_download", lambda *_a, **_k: [kept])
+            env.install(["probefoo<2"])
 
-        env.install(["probefoo<2"])
-
-        assert sorted(p.name for p in site.iterdir()) == [
-            "probefoo",
-            "probefoo-1.0.dist-info",
-        ]
+            assert _inspect_installation(env, "distributions") == [["probefoo", "1.0"]]
 
     def test_dropped_package_does_not_take_a_shared_data_file_with_it(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path
     ) -> None:
         """Two distributions can ship the same path within a scheme."""
-        env, scheme, _site = self._env(tmp_path, monkeypatch)
         shared = "data/share/probe.txt"
+        for name, content in (("probeold", b"old\n"), ("probenew", b"new\n")):
+            make_installable_wheel(
+                tmp_path / f"{name}-1.0-py3-none-any.whl",
+                name,
+                "1.0",
+                data_files={shared: content},
+            )
+        config = ResolveInputs(indexes=(IndexConfig("local", tmp_path.as_uri()),))
 
-        dropped = tmp_path / "probeold-1.0-py3-none-any.whl"
-        make_installable_wheel(
-            dropped, "probeold", "1.0", data_files={shared: b"old\n"}
-        )
-        env._install_wheels([dropped], scheme)
+        with NabBuildEnv([], config=config) as env:
+            env.install(["probeold"])
+            data = Path(_venv_scheme_paths(Path(env.python_executable))["data"])
+            assert (data / "share" / "probe.txt").read_bytes() == b"old\n"
 
-        added = tmp_path / "probenew-1.0-py3-none-any.whl"
-        make_installable_wheel(added, "probenew", "1.0", data_files={shared: b"new\n"})
-        monkeypatch.setattr(env, "_resolve_and_download", lambda *_a, **_k: [added])
+            env.install(["probenew"])
 
-        env.install(["probenew"])
+            assert (data / "share" / "probe.txt").read_bytes() == b"new\n"
 
-        assert (Path(scheme["data"]) / "share" / "probe.txt").read_bytes() == b"new\n"
-
+    @pytest.mark.parametrize(
+        "member", ["__init__.py", "mod[1].py"], ids=["package", "literal-brackets"]
+    )
     def test_bytecode_of_a_dropped_package_goes_with_it(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, member: str
     ) -> None:
-        """A leftover ``__pycache__`` would keep the package importable."""
-        env, scheme, site = self._env(tmp_path, monkeypatch)
-
-        kept = tmp_path / "probefoo-1.0-py3-none-any.whl"
-        make_installable_wheel(kept, "probefoo", "1.0")
-        dropped = tmp_path / "probebar-1.0-py3-none-any.whl"
-        make_installable_wheel(dropped, "probebar", "1.0")
-        env._install_wheels([kept, dropped], scheme)
-
-        compiled = Path(cache_from_source(str(site / "probebar" / "__init__.py")))
-        compiled.parent.mkdir()
-        compiled.write_bytes(b"")
-
-        monkeypatch.setattr(env, "_resolve_and_download", lambda *_a, **_k: [kept])
-
-        env.install(["probefoo<2"])
-
-        assert not (site / "probebar").exists()
-
-    def test_bytecode_of_a_module_named_like_a_pattern_goes_with_it(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Glob syntax in a wheel member name does not strand its bytecode."""
-        env, scheme, site = self._env(tmp_path, monkeypatch)
-
-        kept = tmp_path / "probefoo-1.0-py3-none-any.whl"
-        make_installable_wheel(kept, "probefoo", "1.0")
-        dropped = tmp_path / "probebar-1.0-py3-none-any.whl"
+        """Remove the cache directory even when a module name contains glob syntax."""
         make_installable_wheel(
-            dropped, "probebar", "1.0", package_files={"mod[1].py": b""}
+            tmp_path / "probefoo-1.0-py3-none-any.whl", "probefoo", "1.0"
         )
-        env._install_wheels([kept, dropped], scheme)
+        make_installable_wheel(
+            tmp_path / "probebar-1.0-py3-none-any.whl",
+            "probebar",
+            "1.0",
+            package_files={member: b""},
+        )
+        config = ResolveInputs(indexes=(IndexConfig("local", tmp_path.as_uri()),))
 
-        compiled = Path(cache_from_source(str(site / "probebar" / "mod[1].py")))
-        compiled.parent.mkdir()
-        compiled.write_bytes(b"")
+        with NabBuildEnv(["probefoo"], config=config) as env:
+            env.install(["probebar"])
+            site = Path(_venv_scheme_paths(Path(env.python_executable))["purelib"])
+            compiled = Path(cache_from_source(str(site / "probebar" / member)))
+            compiled.parent.mkdir()
+            compiled.write_bytes(b"")
 
-        monkeypatch.setattr(env, "_resolve_and_download", lambda *_a, **_k: [kept])
+            env.install(["probefoo<2"])
 
-        env.install(["probefoo<2"])
-
-        assert not (site / "probebar").exists()
+            assert not (site / "probebar").exists()
 
 
 # Windows rejects ``*`` and ``?`` in a filename, leaving the bracket stem.
@@ -5195,17 +4872,13 @@ class TestVenvSchemeProbeErrors:
 
 
 class TestVenvSchemeProbeIsolation:
-    """A module in the working directory must not answer the scheme probe."""
+    """The child reads the scheme with its own standard library."""
 
-    def test_sysconfig_module_in_the_working_directory_is_ignored(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    def test_sysconfig_module_on_the_inherited_import_path_is_ignored(
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Runs a real interpreter, so ``-I`` is what the assertion pins."""
-        (tmp_path / "sysconfig.py").write_text(
-            "def get_paths():\n    return {'purelib': '/elsewhere/site-packages'}\n",
-            encoding="utf-8",
-        )
-        monkeypatch.chdir(tmp_path)
+        shadowed = Path(__file__).with_name("data") / "shadowed_modules"
+        monkeypatch.setenv("PYTHONPATH", str(shadowed))
 
         paths = _venv_scheme_paths(Path(sys.executable))
 
@@ -5258,27 +4931,30 @@ class TestEndToEndAirflow:
 
     @pytest.mark.network
     def test_airflow_task_sdk_dynamic_version(self) -> None:
-        """End-to-end: a real PyPI roundtrip resolves hatchling and its
-        deps, builds a venv, calls hatchling's metadata hook on
-        airflow's task-sdk, and returns ``Version("1.3.0")`` back to
-        the caller.
+        """Compare built metadata with the version in the local task-sdk source.
 
-        Skipped by default; run with ``pytest -m network``.  Requires
-        the airflow checkout under
-        ``/home/damian/opensource/remote/projects/resolver/airflow``.
+        Run with ``pytest -m network`` and a local Airflow checkout.
         """
         task_sdk = Path(
             "/home/damian/opensource/remote/projects/resolver/airflow/task-sdk"
         )
-        if not (task_sdk / "pyproject.toml").is_file():
+        pyproject = task_sdk / "pyproject.toml"
+        if not pyproject.is_file():
             pytest.skip(f"airflow checkout not present at {task_sdk}")
 
-        metadata = run_build_backend(
-            task_sdk,
-            config=ResolveInputs(),
+        config = tomli.loads(pyproject.read_text(encoding="utf-8"))
+        version_source = task_sdk / config["tool"]["hatch"]["version"]["path"]
+        expected = re.search(
+            r"""^__version__\s*=\s*['"]([^'"]+)['"]""",
+            version_source.read_text(encoding="utf-8"),
+            re.MULTILINE,
         )
+        assert expected is not None
+
+        metadata = run_build_backend(task_sdk, config=ResolveInputs())
+
         assert metadata.name == "apache-airflow-task-sdk"
-        assert str(metadata.version) == "1.3.0"
+        assert metadata.version == Version(expected[1])
 
 
 # Silence pyflakes when sys/Path aren't used directly above.
@@ -5345,14 +5021,8 @@ def test_build_backend_uses_selected_transport_for_nested_and_extra_requirements
     _make_local_index(index, "click", "8.0")
     source = tmp_path / "source"
     source.mkdir()
-    _write_fake_backend_project(source)
-    project = source / "pyproject.toml"
-    project.write_text(
-        project.read_text().replace("requires = []", 'requires = ["buildstub"]')
-    )
-    backend = source / "nab_test_backend.py"
-    backend.write_text(
-        backend.read_text().replace("    return []", '    return ["extradep"]')
+    _write_fake_backend_project(
+        source, requires=("buildstub",), settings={"hook_requirements": ["extradep"]}
     )
     project = tmp_path / "pyproject.toml"
     project.write_text(
@@ -5426,17 +5096,12 @@ def test_isolated_builds_reuse_index_records_and_verified_wheels(
 def test_build_skips_requirements_excluded_on_the_host(
     stage: str, tmp_path: Path
 ) -> None:
-    source = _write_fake_backend_project(tmp_path)
     excluded = 'oldpython; python_version < "3"'
     if stage == "bootstrap":
-        manifest = source / "pyproject.toml"
-        manifest.write_text(
-            manifest.read_text().replace("requires = []", f"requires = [{excluded!r}]")
-        )
+        source = _write_fake_backend_project(tmp_path, requires=(excluded,))
     else:
-        backend = source / "nab_test_backend.py"
-        backend.write_text(
-            backend.read_text().replace("return []", f"return [{excluded!r}]")
+        source = _write_fake_backend_project(
+            tmp_path, settings={"hook_requirements": [excluded]}
         )
     factory = _BuildTransportFactory(Urllib3AsyncTransport)
 
@@ -5485,16 +5150,13 @@ def test_backend_repeats_bootstrap_requirement(
     build_index_url: str, tmp_path: Path
 ) -> None:
     _make_local_index(tmp_path / "index", "basedep", "1.0")
-    source = _write_fake_backend_project(tmp_path)
-    manifest = source / "pyproject.toml"
-    manifest.write_text(
-        manifest.read_text().replace("requires = []", 'requires = ["basedep"]')
-    )
-    backend = source / "nab_test_backend.py"
-    backend.write_text(
-        backend.read_text().replace(
-            "return []", 'import basedep\n    return ["basedep"]'
-        )
+    source = _write_fake_backend_project(
+        tmp_path,
+        requires=("basedep",),
+        settings={
+            "hook_requirements": ["basedep"],
+            "import_in_requirement_hook": "basedep",
+        },
     )
     config = ResolveInputs(indexes=(IndexConfig("fixture", build_index_url),))
     factory = _BuildTransportFactory(Urllib3AsyncTransport)
@@ -5564,15 +5226,9 @@ def test_local_builds_share_a_preparation_worker(
         _make_local_index(index, requirement, "1.0")
         source = tmp_path / name
         source.mkdir()
-        _write_fake_backend_project(source)
-        manifest = source / "pyproject.toml"
-        manifest.write_text(
-            manifest.read_text().replace(
-                "requires = []", f'requires = ["{requirement}>=1"]'
-            )
+        _write_fake_backend_project(
+            source, requires=(f"{requirement}>=1",), settings={"name": name}
         )
-        backend = source / "nab_test_backend.py"
-        backend.write_text(backend.read_text().replace("fake-pkg", name))
         declarations.append(LocalSource(name, str(source)))
 
     project = tmp_path / "pyproject.toml"

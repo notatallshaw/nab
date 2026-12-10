@@ -22,7 +22,7 @@ from installer.utils import get_launcher_kind
 from nab_index.cache import UNPACKED_WHEEL_BUCKET, OnDiskCache
 from nab_project._build.wheel_image import install_library_wheel
 
-from .build_wheels import make_installable_wheel
+from .data.backends.wheels import make_installable_wheel
 
 if TYPE_CHECKING:
     from collections.abc import Callable

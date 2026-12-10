@@ -621,6 +621,11 @@ include = [
     "src",
     "tests/cli_bijection.py",
     "tests/lazy_import_checks.py",
+    "nab-project/tests/data/backends/inspect_installation.py",
+    "nab-project/tests/data/backends/metadata_backend.py",
+    "nab-project/tests/data/backends/project_backend.py",
+    "nab-project/tests/data/backends/sdist_backend.py",
+    "nab-project/tests/data/backends/wheels.py",
 ]
 # Editable installs hide the workspace packages from pyright's auto-detection;
 # point it at the source trees directly so cross-package imports resolve.
@@ -638,6 +643,8 @@ extraPaths = [
 [tool.pyrefly]
 preset = "all"
 min-severity = "warn"
+# Resolve imports from isolated build fixtures.
+search-path = ["nab-project/tests/data"]
 project-includes = [
     "nab-resolver/src",
     "nab-markersets/src",

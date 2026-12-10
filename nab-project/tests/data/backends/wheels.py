@@ -34,14 +34,15 @@ def make_installable_wheel(
     directory, keyed by their path within it (``headers/foo.h``).
     ``package_files`` are placed inside the ``<name>/`` package.
     """
-    dist = f"{name}-{version}"
+    package = name.replace("-", "_")
+    dist = f"{package}-{version}"
     metadata = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
     if requires_python is not None:
         metadata += f"Requires-Python: {requires_python}\n"
     metadata += "".join(f"Requires-Dist: {req}\n" for req in requires_dist)
 
     files = {
-        f"{name}/__init__.py": b"",
+        f"{package}/__init__.py": b"",
         f"{dist}.dist-info/METADATA": metadata.encode(),
         f"{dist}.dist-info/WHEEL": (
             f"Wheel-Version: 1.0\nGenerator: nab-test\nRoot-Is-Purelib: {str(purelib).lower()}\n"
@@ -49,7 +50,7 @@ def make_installable_wheel(
         ).encode(),
     }
     for module, data in (package_files or {}).items():
-        files[f"{name}/{module}"] = data
+        files[f"{package}/{module}"] = data
     for data_path, data in (data_files or {}).items():
         files[f"{dist}.data/{data_path}"] = data
     record = "".join(f"{p},{wheel_record_hash(d)},{len(d)}\n" for p, d in files.items())
