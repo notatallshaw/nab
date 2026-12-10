@@ -16,9 +16,13 @@ class DictProvider(BaseProvider[str, int]):
     """In-memory provider for testing. Packages are strings, versions are ints."""
 
     def __init__(
-        self, packages: Mapping[str, Mapping[int, Mapping[str, Range]]]
+        self,
+        packages: Mapping[str, Mapping[int, Mapping[str, RangeProtocol[int]]]],
+        *,
+        widened: RangeProtocol[int] | None = None,
     ) -> None:
         self._packages = packages
+        self._widened = widened
 
     def _get_versions(self, package: str) -> list[int]:
         return sorted(self._packages.get(package, ()), reverse=True)
@@ -36,7 +40,9 @@ class DictProvider(BaseProvider[str, int]):
     ) -> bool:
         return any(v in version_range for v in self._get_versions(package))
 
-    def get_dependencies(self, package: str, version: int) -> Mapping[str, Range]:
+    def get_dependencies(
+        self, package: str, version: int
+    ) -> Mapping[str, RangeProtocol[int]]:
         return self._packages.get(package, {}).get(version, {})
 
     def prioritize(
@@ -50,8 +56,8 @@ class DictProvider(BaseProvider[str, int]):
         return sum(1 for v in versions if v in version_range)
 
     def widen_decision(self, package: str, version: int) -> RangeProtocol[int] | None:
-        """No widening: dependency clauses keep the exact decided version."""
-        return None
+        """Return the supplied range for clauses that can share a version span."""
+        return self._widened
 
 
 LogEntry = tuple[str, str, int | None]
@@ -77,7 +83,9 @@ class CallLogProvider(DictProvider):
         return chosen
 
     @override
-    def get_dependencies(self, package: str, version: int) -> Mapping[str, Range]:
+    def get_dependencies(
+        self, package: str, version: int
+    ) -> Mapping[str, RangeProtocol[int]]:
         self._log.append(("get_dependencies", package, version))
         return super().get_dependencies(package, version)
 

@@ -2,42 +2,58 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
 from nab_resolver._search.report import format_error
 from nab_resolver.errors import ResolutionError
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver
+from nab_resolver.types import RangeFactory, RangeProtocol
 
 from .solver_fixtures import DictProvider, FlaggedRange
 
 
-@pytest.mark.parametrize("range_name", ["Range", "FlaggedRange"])
+def _recording_factory(
+    factory: type[RangeFactory[int]], constructions: list[int]
+) -> type[RangeFactory[int]]:
+    """Construct the real ranges and count calls to their singleton factory."""
+
+    class RecordingFactory:
+        @classmethod
+        def full(cls) -> RangeProtocol[int]:
+            return factory.full()
+
+        @classmethod
+        def empty(cls) -> RangeProtocol[int]:
+            return factory.empty()
+
+        @classmethod
+        def singleton(cls, version: int, /) -> RangeProtocol[int]:
+            constructions.append(version)
+            return factory.singleton(version)
+
+    return RecordingFactory
+
+
+@pytest.mark.parametrize("factory", [Range, FlaggedRange])
 @pytest.mark.parametrize("dependency", [None, "bar", "foo"])
 @pytest.mark.parametrize("widen", [False, True])
 def test_decision_constructs_one_singleton(
-    monkeypatch: pytest.MonkeyPatch,
-    range_name: str,
+    factory: type[RangeFactory[int]],
     dependency: str | None,
     widen: bool,
 ) -> None:
-    range_type: Any = Range if range_name == "Range" else FlaggedRange
-    dependencies = {} if dependency is None else {dependency: range_type.full()}
-    provider = DictProvider({"foo": {2: dependencies}, "bar": {1: {}}})
-    widened = range_type.full() if widen else None
-    monkeypatch.setattr(provider, "widen_decision", lambda *_args: widened)
-    resolver = Resolver(provider, range_type=range_type, root_version=0)
-    singleton = range_type.singleton
+    dependencies = {} if dependency is None else {dependency: factory.full()}
+    provider = DictProvider(
+        {"foo": {2: dependencies}, "bar": {1: {}}},
+        widened=factory.full() if widen else None,
+    )
     constructions: list[int] = []
+    resolver = Resolver(
+        provider, range_type=_recording_factory(factory, constructions), root_version=0
+    )
 
-    def record_singleton(cls: Any, version: int) -> Any:
-        constructions.append(version)
-        return singleton(version)
-
-    monkeypatch.setattr(range_type, "singleton", classmethod(record_singleton))
-    result = resolver.resolve({"foo": range_type.full()})
+    result = resolver.resolve({"foo": factory.full()})
 
     assert result == ({"foo": 2, "bar": 1} if dependency == "bar" else {"foo": 2})
     # The virtual root and foo each construct their own singleton.
@@ -45,35 +61,26 @@ def test_decision_constructs_one_singleton(
     assert constructions.count(2) == 1
 
 
-def test_self_dependency_rules_out_the_incompatible_part_of_the_span(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_self_dependency_rules_out_the_incompatible_part_of_the_span() -> None:
     versions = {v: {"foo": Range.less_than(2)} for v in (1, 2, 3)}
-    provider = DictProvider({"foo": versions})
-    monkeypatch.setattr(provider, "widen_decision", lambda *_args: Range.full())
-    resolver = Resolver(provider, root_version=0)
-    singleton = Range.singleton
+    provider = DictProvider({"foo": versions}, widened=Range.full())
     constructions: list[int] = []
+    resolver = Resolver(
+        provider, range_type=_recording_factory(Range, constructions), root_version=0
+    )
 
-    def record_singleton(cls: Any, version: int) -> Range[int]:
-        constructions.append(version)
-        return singleton(version)
+    result = resolver.resolve({"foo": Range.full()})
 
-    monkeypatch.setattr(Range, "singleton", classmethod(record_singleton))
-
-    assert resolver.resolve({"foo": Range.full()}) == {"foo": 1}
+    assert result == {"foo": 1}
     assert resolver.stats.conflicts == 1
     assert constructions.count(3) == 1
     assert 2 not in constructions
     assert constructions.count(1) == 1
 
 
-def test_widened_self_dependency_reports_the_observed_version(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    provider = DictProvider({"foo": {3: {"foo": Range.at_most(1)}}})
-    monkeypatch.setattr(
-        provider, "widen_decision", lambda *_args: Range.greater_than(1)
+def test_widened_self_dependency_reports_the_observed_version() -> None:
+    provider = DictProvider(
+        {"foo": {3: {"foo": Range.at_most(1)}}}, widened=Range.greater_than(1)
     )
     resolver = Resolver(provider)
 

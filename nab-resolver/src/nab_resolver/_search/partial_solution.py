@@ -324,7 +324,8 @@ class PartialSolution(Generic[PackageType, VersionType]):
     """Tracks the resolver's current partial solution as a decision trail.
 
     This is the PubGrub equivalent of a SAT solver's assignment trail.
-    See: https://en.wikipedia.org/wiki/Conflict-driven_clause_learning#Organization
+    Unit propagation reads the trail, package index and effective ranges
+    directly. The partial solution maintains all three together.
     """
 
     def __init__(
@@ -341,7 +342,7 @@ class PartialSolution(Generic[PackageType, VersionType]):
         """
         self._contradiction_epoch = contradiction_epoch
         self._range_type = range_type
-        self._assignments: list[Assignment[PackageType, VersionType]] = []
+        self.assignments: list[Assignment[PackageType, VersionType]] = []
         self._decision_level = 0
         self._positive_ranges: dict[PackageType, RangeProtocol[VersionType]] = {}
         self._negative_ranges: dict[PackageType, RangeProtocol[VersionType]] = {}
@@ -357,10 +358,10 @@ class PartialSolution(Generic[PackageType, VersionType]):
         self._changed: set[PackageType] = set()
 
         # Memoises positive - negative per package.
-        self._effective_range_cache: dict[PackageType, RangeProtocol[VersionType]] = {}
+        self.effective_range_cache: dict[PackageType, RangeProtocol[VersionType]] = {}
 
         # Per-package index of trail entries; lets satisfier() avoid the full scan.
-        self._assignments_by_package: defaultdict[
+        self.assignments_by_package: defaultdict[
             PackageType, list[Assignment[PackageType, VersionType]]
         ] = defaultdict(list)
 
@@ -398,7 +399,7 @@ class PartialSolution(Generic[PackageType, VersionType]):
     @property
     def trail_length(self) -> int:
         """Return the number of assignments currently on the trail."""
-        return len(self._assignments)
+        return len(self.assignments)
 
     def assignments_for(
         self, package: PackageType
@@ -407,7 +408,7 @@ class PartialSolution(Generic[PackageType, VersionType]):
 
         Read-only view; callers must not mutate the result.
         """
-        entries = self._assignments_by_package.get(package)
+        entries = self.assignments_by_package.get(package)
         if entries is None:
             return ()
         return entries
@@ -455,17 +456,17 @@ class PartialSolution(Generic[PackageType, VersionType]):
 
         Computes ``positive - negative``, cached per package.
         """
-        cached = self._effective_range_cache.get(package)
+        cached = self.effective_range_cache.get(package)
         if cached is not None:
             return cached
 
         # Backtracking invalidates the cache but retains the surviving trail prefix.
-        entries = self._assignments_by_package.get(package)
+        entries = self.assignments_by_package.get(package)
         if not entries:
             return default
 
         effective = self._range_at(entries[-1])
-        self._effective_range_cache[package] = effective
+        self.effective_range_cache[package] = effective
         return effective
 
     def _range_at(
@@ -493,10 +494,10 @@ class PartialSolution(Generic[PackageType, VersionType]):
         """Index the trail entry and make its effective range current."""
         package = assignment.package
         effective = self._range_at(assignment)
-        self._assignments.append(assignment)
-        self._assignments_by_package[package].append(assignment)
+        self.assignments.append(assignment)
+        self.assignments_by_package[package].append(assignment)
 
-        self._effective_range_cache[package] = effective
+        self.effective_range_cache[package] = effective
         self._changed.add(package)
         if effective.is_empty:
             self._contradiction_epoch += 1
@@ -520,7 +521,7 @@ class PartialSolution(Generic[PackageType, VersionType]):
             accumulated_range=exact_range,
             decision_level=self._decision_level,
             is_decision=True,
-            trail_index=len(self._assignments),
+            trail_index=len(self.assignments),
             version=version,
             positive=True,
             cum_positive=exact_range,
@@ -574,7 +575,7 @@ class PartialSolution(Generic[PackageType, VersionType]):
             accumulated_range=new_range,
             decision_level=self._decision_level,
             is_decision=False,
-            trail_index=len(self._assignments),
+            trail_index=len(self.assignments),
             cause=cause,
             positive=positive,
             cum_positive=self._positive_ranges.get(package),
@@ -596,26 +597,23 @@ class PartialSolution(Generic[PackageType, VersionType]):
         _detach_snapshots(self._decision_snapshots)
 
         self._decision_level = target_level
-        if (
-            not self._assignments
-            or self._assignments[-1].decision_level <= target_level
-        ):
+        if not self.assignments or self.assignments[-1].decision_level <= target_level:
             return
 
         # Trail levels never decrease, so removed assignments form a suffix.
         changed_packages: dict[PackageType, None] = {}
-        assignments = self._assignments
+        assignments = self.assignments
         while assignments and assignments[-1].decision_level > target_level:
             changed_packages[assignments.pop().package] = None
 
         # Untouched packages keep their cached state.
         self._changed.update(changed_packages)
         for package in changed_packages:
-            self._effective_range_cache.pop(package, None)
-            entries = self._assignments_by_package[package]
+            self.effective_range_cache.pop(package, None)
+            entries = self.assignments_by_package[package]
             if entries[0].decision_level > target_level:
                 entries.clear()
-                del self._assignments_by_package[package]
+                del self.assignments_by_package[package]
                 self._positive_ranges.pop(package, None)
                 self._negative_ranges.pop(package, None)
                 self._decided_versions.pop(package, None)
@@ -748,7 +746,7 @@ class PartialSolution(Generic[PackageType, VersionType]):
         too.  That lets a binary search replace the linear scan.
         See: https://github.com/dart-lang/pub/blob/master/doc/solver.md#conflict-resolution
         """
-        entries = self._assignments_by_package.get(term.package, ())
+        entries = self.assignments_by_package.get(term.package, ())
         count = len(entries)
         if count == 0:
             return None

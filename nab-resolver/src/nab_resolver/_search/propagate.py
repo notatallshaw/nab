@@ -81,9 +81,9 @@ def unit_propagation(
 
     solution = resolver.solution
     stamps = resolver.clause_contradicted_by
-    trail = solution._assignments  # noqa: SLF001 - same package
-    by_package = solution._assignments_by_package  # noqa: SLF001
-    effective_ranges = solution._effective_range_cache  # noqa: SLF001
+    trail = solution.assignments
+    by_package = solution.assignments_by_package
+    effective_ranges = solution.effective_range_cache
     epoch = solution.contradiction_epoch
     incompatibilities = resolver.incompatibilities
 
