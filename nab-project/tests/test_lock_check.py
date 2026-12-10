@@ -295,22 +295,41 @@ def _replace_record(lock: Path, document: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize(
     "change",
-    ["roots", "policy-sha256", "targets", "excluded", "build-requirements", "local"],
+    ["roots", "policy", "targets", "excluded", "build-requirements", "local"],
 )
 def test_selection_and_admission_changes_need_update(
     tmp_path: Path, change: str
 ) -> None:
-    case = _saved(tmp_path)
-    lock, path, inputs, targets = case
-    current = snapshot_inputs(path, inputs, targets)
+    lock, path, inputs, targets = _saved(
+        tmp_path, text='[build-system]\nrequires=["demo>=1"]\n'
+    )
+    exclude = frozenset()
+    build_requirements = change == "build-requirements"
     if change == "roots":
-        current["roots"]["base"] = ["other"]
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("demo>=1", "other"), encoding="utf-8")
+    elif change == "policy":
+        inputs = inputs.replace(allow_zip_sdists=True)
+    elif change == "targets":
+        targets = targets[:1]
+    elif change == "excluded":
+        exclude = frozenset({"demo"})
     elif change == "local":
-        current["local"]["local"] = {"name": "local"}
-    else:
-        current[change] = "changed"
+        local = tmp_path / "local"
+        local.mkdir()
+        (local / "pyproject.toml").write_text(
+            '[project]\nname="local"\nversion="1"\n', encoding="utf-8"
+        )
+        inputs = inputs.replace(local_sources=(LocalSource("local", str(local)),))
+
+    current = snapshot_inputs(
+        path, inputs, targets, build_requirements=build_requirements, exclude=exclude
+    )
+
     with pytest.raises(LockConsistencyError, match="changed"):
-        check_saved_lock(lock, path, current, inputs, targets)
+        check_saved_lock(
+            lock, path, current, inputs, targets, build_requirements=build_requirements
+        )
 
 
 def test_missing_and_malformed_locks(tmp_path: Path) -> None:
@@ -324,29 +343,43 @@ def test_missing_and_malformed_locks(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "change",
-    ["name", "dynamic", "requires-python", "dependencies", "optional-dependencies"],
+    ("field", "replacement"),
+    [
+        pytest.param("name", "renamed", id="name"),
+        pytest.param("dynamic", ["version"], id="dynamic"),
+        pytest.param("requires-python", ">=3.15", id="python-bound"),
+        pytest.param("dependencies", ["other"], id="runtime-requirements"),
+        pytest.param(
+            "optional-dependencies", {"feature": ["other"]}, id="extra-requirements"
+        ),
+    ],
 )
-def test_local_topology_changes_need_update(tmp_path: Path, change: str) -> None:
+def test_local_topology_changes_need_update(
+    tmp_path: Path, field: str, replacement: object
+) -> None:
     local = tmp_path / "local"
     local.mkdir()
     source = local / "pyproject.toml"
-    source.write_text('[project]\nname="local"\nversion="1"\ndependencies=[]\n')
+    project: dict[str, object] = {
+        "name": "local",
+        "version": "1",
+        "requires-python": ">=3.10",
+        "dependencies": [],
+    }
+    source.write_text(toml_writer.dumps({"project": project}), encoding="utf-8")
     case = _saved(
         tmp_path,
         inputs=ResolveInputs(local_sources=(LocalSource("local", str(local)),)),
     )
-    lock, path, inputs, targets = case
-    current = snapshot_inputs(path, inputs, targets)
-    current["local"]["local"][change] = (
-        {"feature": ["other"]}
-        if change == "optional-dependencies"
-        else ["other"]
-        if change in {"dynamic", "dependencies"}
-        else "changed"
+    _check(case)
+
+    source.write_text(
+        toml_writer.dumps({"project": {**project, field: replacement}}),
+        encoding="utf-8",
     )
+
     with pytest.raises(LockConsistencyError, match="changed|dynamic"):
-        check_saved_lock(lock, path, current, inputs, targets)
+        _check(case)
 
 
 @pytest.mark.parametrize("location", ["path", "url"])

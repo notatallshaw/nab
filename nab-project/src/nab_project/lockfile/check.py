@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from packaging.markers import Marker, prepare_environment
@@ -48,11 +48,13 @@ if TYPE_CHECKING:
     from packaging.version import Version
 
     from nab_provider.metadata import WheelMetadata
+    from nab_provider.sources.model import LocalSource
     from nab_provider.targets.model import ResolveTarget
 
     from ..inputs import ResolveInputs
     from ..project_input.plan import ResolveFork
     from ..project_input.prepared import PreparedProjectInput
+    from .evidence import InputSnapshot
     from .native.saved import NativeSolution
 
 __all__ = [
@@ -99,10 +101,9 @@ def _check_local_artifacts(lock: Pylock, base: Path) -> None:
                 raise LockConsistencyError(msg)
 
 
-def _record(document: Mapping[str, Any]) -> Mapping[str, Any]:
+def _record(document: Mapping[str, object]) -> Mapping[str, object]:
     """Check that supported fingerprints belong to this standard Pylock document."""
-    tool = document.get("tool", {})
-    nab: Mapping[str, Any] = tool.get("nab", {}) if isinstance(tool, dict) else {}
+    nab = toml_io.tool_nab_section(document)
     record = read_validation_record(
         nab.get("validation") if isinstance(nab, dict) else None
     )
@@ -113,11 +114,11 @@ def _record(document: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def _current_local_metadata(
-    current: Mapping[str, Any], inputs: ResolveInputs
+    current: InputSnapshot, inputs: ResolveInputs
 ) -> dict[str, WheelMetadata]:
     """Read local declarations that can be checked without provider overrides."""
     metadata = {}
-    overrides = {
+    overrides: dict[str, LocalSource] = {
         canonicalize_name(src.name): src
         for src in inputs.local_sources
         if src.workspace_version_overrides
@@ -134,7 +135,8 @@ def _current_local_metadata(
         ):
             message = f"local metadata overrides for {name} require a lock update"
             raise LockConsistencyError(message)
-        parsed = project_metadata(dict(project))
+
+        parsed = project_metadata(project)
         if parsed is None:
             message = f"cannot read static local metadata for {name}"
             raise LockConsistencyError(message)
@@ -300,7 +302,7 @@ def _check_constraints(
             raise LockConsistencyError(message)
 
 
-def _inputs_unchanged(record: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+def _inputs_unchanged(record: Mapping[str, object], current: InputSnapshot) -> bool:
     """Reject changed selections and check whether all inputs match."""
     if any(project.get("dynamic") for project in current["local"].values()):
         message = "dynamic local metadata requires a lock update"
@@ -314,10 +316,10 @@ def _inputs_unchanged(record: Mapping[str, Any], current: Mapping[str, Any]) -> 
 
 
 def _check_saved_inputs(  # noqa: PLR0913 - explicit saved-lock input and selector keywords
-    record: Mapping[str, Any],
+    record: Mapping[str, object],
     lock: Pylock | NativeSolution,
     path: Path,
-    current: Mapping[str, Any],
+    current: InputSnapshot,
     inputs: ResolveInputs,
     targets: Sequence[ResolveTarget],
     *,
@@ -380,7 +382,7 @@ def _check_saved_inputs(  # noqa: PLR0913 - explicit saved-lock input and select
 
 
 def _read_native(
-    document: Mapping[str, Any],
+    document: Mapping[str, object],
     format_name: str,
     path: Path,
     input_format: InputFormat,
@@ -410,7 +412,7 @@ def _read_native(
 def check_saved_lock(  # noqa: PLR0913 - public keyword API for independent lock inputs and selections
     lockfile: Path,
     path: Path,
-    current: Mapping[str, Any],
+    current: InputSnapshot,
     inputs: ResolveInputs,
     targets: Sequence[ResolveTarget],
     *,
@@ -475,7 +477,7 @@ def _http_url(url: str | None) -> bool:
     return url is not None and urlsplit(url).scheme in {"http", "https"}
 
 
-def _reuse_inputs_supported(current: Mapping[str, Any], inputs: ResolveInputs) -> bool:
+def _reuse_inputs_supported(current: InputSnapshot, inputs: ResolveInputs) -> bool:
     """Refuse mutable/file sources outside the saved-checker's reuse domain."""
     if (
         inputs.local_sources
@@ -528,7 +530,7 @@ def _reuse_artifacts_supported(lock: Pylock) -> bool:
 def can_reuse_saved_lock(  # noqa: PLR0913 - mirror the saved checker inputs and selection keywords
     lockfile: Path,
     path: Path,
-    current: Mapping[str, Any],
+    current: InputSnapshot,
     inputs: ResolveInputs,
     targets: Sequence[ResolveTarget],
     *,
@@ -594,8 +596,8 @@ def can_reuse_saved_lock(  # noqa: PLR0913 - mirror the saved checker inputs and
 
 
 def can_reuse_pylock_document(
-    document: Mapping[str, Any],
-    current: Mapping[str, Any],
+    document: Mapping[str, object],
+    current: InputSnapshot,
     inputs: ResolveInputs,
 ) -> bool:
     """Check a registry-only PEP 751 document against unchanged inputs."""

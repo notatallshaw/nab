@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from functools import partial
 from importlib.util import find_spec
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from nab_index.atomic import atomic_write_text
 from nab_index.cache import (
@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
     from nab_index.cache import CacheReadEvidence
     from nab_project.inputs import ResolveInputs
+    from nab_project.lockfile.evidence import InputSnapshot
     from nab_project.lockfile.model import Provenance
 
 
@@ -134,7 +135,7 @@ class RegistryLockReplay:
     def replay(  # noqa: PLR0911 - each verification failure declines reuse
         self,
         inputs: ResolveInputs,
-        current_inputs: dict[str, Any],
+        current_inputs: InputSnapshot,
         provenance: Provenance,
     ) -> str | None:
         """Write the verified result with this invocation's creation time."""

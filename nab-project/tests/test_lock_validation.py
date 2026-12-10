@@ -395,7 +395,7 @@ def test_file_index_urls_keep_path_escaping(
 ) -> None:
     index = IndexConfig("local", (tmp_path / name).as_uri())
 
-    assert _value(index, tmp_path)["url"] == url
+    assert _value(index, tmp_path) == {"name": "local", "url": url}
 
 
 def test_file_requirement_with_spaces_can_be_fingerprinted(tmp_path: Path) -> None:

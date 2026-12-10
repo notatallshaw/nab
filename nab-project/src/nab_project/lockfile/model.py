@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from nab_provider.targets.model import ResolveTarget
 
     from ..conflicts import ConflictSet
+    from .evidence import InputSnapshot
 
     _ProvenanceBlock = TypedDict(
         "_ProvenanceBlock",
@@ -692,7 +693,7 @@ class LockInput(Record):
     """The group for ``[build-system].requires``, set by ``[tool.nab].build-group``.
     With ``None``, the lock omits this group."""
 
-    validation_inputs: Mapping[str, object] | None
+    validation_inputs: InputSnapshot | None
 
     workspace_version_overrides: frozenset[str] | None
     uv_packages: Mapping[str, bool]
@@ -717,7 +718,7 @@ class LockInput(Record):
         conflicts: tuple[ConflictSet, ...] = (),
         base_group: str | None = None,
         build_group: str | None = None,
-        validation_inputs: Mapping[str, object] | None = None,
+        validation_inputs: InputSnapshot | None = None,
         target_environments: Mapping[str, str] | None = None,
         requested_targets: tuple[ResolveTarget, ...] | None = None,
     ) -> None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from nab_index.urls import strip_userinfo
 from nab_project.lockfile.evidence import validation_digest
@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
     from nab_index.http.transport import AsyncHttpTransport
     from nab_project.inputs import ResolveInputs
+    from nab_project.lockfile.evidence import InputSnapshot
     from nab_project.lockfile.model import LockInput
     from nab_project.project_input.sources import DependencySourceReader
 
@@ -42,7 +43,7 @@ class PlanOutputs:
     def resolve(
         self,
         inputs: ResolveInputs,
-        snapshot: Mapping[str, Any],
+        snapshot: InputSnapshot,
         solve: Callable[[], LockInput],
         *,
         reconcile: bool,

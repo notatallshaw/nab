@@ -31,7 +31,7 @@ __lazy_modules__ = (
 )
 
 import logging
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Final
 
 import tomli
 from packaging.requirements import InvalidRequirement
@@ -204,8 +204,8 @@ def _workspace_entries(entries: object, members: frozenset[str]) -> object:
 
 
 def workspace_document(
-    document: Mapping[str, Any], members: frozenset[str]
-) -> dict[str, Any]:
+    document: Mapping[str, object], members: frozenset[str]
+) -> dict[str, object]:
     """Apply local source substitutions to runtime dependencies, extras and groups."""
     output = dict(document)
     project = document.get("project")
