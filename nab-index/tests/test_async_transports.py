@@ -10,6 +10,7 @@ import itertools
 import json
 import ssl
 import tarfile
+from base64 import b64encode
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from functools import partial
@@ -304,6 +305,7 @@ class _MovedIndex(ThreadingHTTPServer):
     hops: dict[str, str]
     body: bytes
     seen: list[str]
+    authorization: list[str | None]
     transient: list[int]
 
 
@@ -311,6 +313,7 @@ class _MovedIndexHandler(_QuietHandler):
     def do_GET(self) -> None:
         assert isinstance(self.server, _MovedIndex)
         self.server.seen.append(self.path)
+        self.server.authorization.append(self.headers.get("Authorization"))
         location = self.server.hops.get(self.path)
         if location is not None:
             self.send_response(301)
@@ -340,6 +343,7 @@ def _moved_index(
     server.hops = dict(hops)
     server.body = body
     server.seen = []
+    server.authorization = []
     server.transient = list(transient)
     return _running_server(server)
 
@@ -1425,6 +1429,52 @@ class TestUrllib3AsyncTransport:
             resp.raise_for_status()
             assert resp.status_code == 200
             assert len(index.seen) == 2
+
+    @pytest.mark.parametrize("bounded", [False, True], ids=["get", "bounded-get"])
+    @pytest.mark.parametrize(
+        ("userinfo", "supplied", "expected"),
+        [
+            pytest.param(
+                "u%40team:p%3Ass@",
+                None,
+                "Basic " + b64encode(b"u@team:p:ss").decode(),
+                id="encoded-userinfo",
+            ),
+            pytest.param(
+                "ignored:ignored@", "Bearer fixture", "Bearer fixture", id="explicit"
+            ),
+            pytest.param("", None, None, id="path-at-sign"),
+        ],
+    )
+    def test_request_keeps_authentication_on_the_same_origin_only(
+        self,
+        userinfo: str,
+        supplied: str | None,
+        expected: str | None,
+        *,
+        bounded: bool,
+    ) -> None:
+        with _moved_index({}, b"destination") as target:
+            location = f"http://127.0.0.1:{target.server_port}/final"
+            with _moved_index({"/start@pkg": "/hop", "/hop": location}, b"") as source:
+                url = f"http://{userinfo}127.0.0.1:{source.server_port}/start@pkg"
+                headers = None if supplied is None else {"authorization": supplied}
+
+                async def go() -> _Urllib3Response:
+                    transport = Urllib3AsyncTransport()
+                    try:
+                        if bounded:
+                            return await transport.get_bounded(url, 32, headers=headers)
+
+                        return await transport.get(url, headers=headers)
+                    finally:
+                        await transport.aclose()
+
+                response = asyncio.run(go())
+
+                assert response.content == b"destination"
+                assert source.authorization == [expected, expected]
+                assert target.authorization == [None]
 
     def test_get_follows_redirects_past_the_transient_retry_budget(self) -> None:
         """A redirect chain longer than MAX_RETRIES is still followed."""
