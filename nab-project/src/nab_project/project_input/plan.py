@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 __lazy_modules__ = (
+    "copy",
     "nab_project.conflicts",
     "nab_project.project_input.workspace",
     "nab_provider.marker_holds",
@@ -13,6 +14,7 @@ __lazy_modules__ = (
 )
 
 from contextlib import suppress
+from copy import copy
 from typing import TYPE_CHECKING, NamedTuple
 
 from packaging.utils import canonicalize_name
@@ -451,9 +453,9 @@ def _plan_forks(
 
     plan = conflict_forks(extras, groups, inputs.conflicts, configured)
     forks: list[ResolveFork] = []
-    # Forks of an extra-based conflict share a group selection, so the
-    # group-pair scan runs once per distinct one.
-    scanned_group_selections: set[tuple[str, ...]] = set()
+    # Forks of an extra conflict can share groups. Reuse their parsed
+    # requirements for disjointness, the solver roots and the install contexts.
+    group_selections: dict[tuple[str, ...], dict[str, list[Requirement]]] = {}
     for fork in plan:
         if inputs.conflicts:
             _check_conflict_exclusions(
@@ -464,33 +466,41 @@ def _plan_forks(
                 targets,
             )
 
-        if (
-            len(fork.active_groups) > 1
-            and fork.active_groups not in scanned_group_selections
-        ):
-            scanned_group_selections.add(fork.active_groups)
-            check_group_disjointness(
-                _group_requirements_by_group(
-                    tables.groups, fork.active_groups, path, project=tables
-                ),
-                targets,
+        per_group = group_selections.get(fork.active_groups)
+        if per_group is None:
+            per_group = _group_requirements_by_group(
+                tables.groups, fork.active_groups, path, project=tables
             )
+            if len(fork.active_groups) > 1:
+                check_group_disjointness(per_group, targets)
+            group_selections[fork.active_groups] = per_group
 
         project, carried = _carried_by(
             fork, inputs, project_requirements, build_requirements
         )
+        # Keep each fork's mutable requirements independent of its contexts.
+        group_roots = [
+            copy(requirement)
+            for group in fork.active_groups
+            for requirement in per_group[group]
+        ]
         forks.append(
             ResolveFork(
                 selection=fork.selection,
                 requirements=tuple(
                     _fork_requirements(
-                        path, tables, fork, project=project, selectors=carried
+                        path,
+                        tables,
+                        fork,
+                        project=project,
+                        selectors=carried,
+                        group_roots=group_roots,
                     )
                 ),
                 contexts=InstallContexts(
                     project=project,
                     selectors=_selector_requirements(
-                        path, tables, fork, contexts=carried
+                        path, tables, fork, per_group=per_group, contexts=carried
                     ),
                     name_project=inputs.base_group is not None,
                 ),
@@ -505,7 +515,14 @@ def _plan_forks(
             base_fork, inputs, project_requirements, build_requirements
         )
         base_requirements = _fork_requirements(
-            path, tables, base_fork, project=base_project, selectors=base_carried
+            path,
+            tables,
+            base_fork,
+            project=base_project,
+            selectors=base_carried,
+            group_roots=_group_requirements(
+                tables.groups, base_fork.active_groups, path, project=tables
+            ),
         )
     return forks, base_requirements
 
@@ -515,6 +532,7 @@ def _selector_requirements(
     tables: _ProjectTables,
     fork: ConflictFork,
     *,
+    per_group: Mapping[str, list[Requirement]],
     contexts: Mapping[str, tuple[Requirement, ...]],
 ) -> dict[tuple[str, str], tuple[Requirement, ...]]:
     """Split a fork's active extras and groups into one requirement list each.
@@ -538,12 +556,9 @@ def _selector_requirements(
         member = (ConflictKind.EXTRA.value, str(canonicalize_name(extra)))
         selectors[member] = tuple(_extra_requirements(tables, [extra], path))
 
-    per_group = _group_requirements_by_group(
-        tables.groups, fork.active_groups, path, project=tables
-    )
     for group, requirements in per_group.items():
         member = (ConflictKind.GROUP.value, str(canonicalize_name(group)))
-        selectors[member] = tuple(requirements)
+        selectors[member] = tuple(copy(requirement) for requirement in requirements)
     return selectors
 
 
@@ -554,6 +569,7 @@ def _fork_requirements(
     *,
     project: Sequence[Requirement],
     selectors: Mapping[str, tuple[Requirement, ...]],
+    group_roots: Sequence[Requirement],
 ) -> list[Requirement]:
     """Fold one fork's contexts, groups and extras into one requirement list.
 
@@ -563,9 +579,7 @@ def _fork_requirements(
     requirements = list(project)
     for group_requirements in selectors.values():
         requirements.extend(group_requirements)
-    requirements.extend(
-        _group_requirements(tables.groups, fork.active_groups, path, project=tables)
-    )
+    requirements.extend(group_roots)
     requirements.extend(_extra_requirements(tables, fork.active_extras, path))
     return requirements
 

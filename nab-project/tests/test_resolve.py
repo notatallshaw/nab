@@ -2209,6 +2209,35 @@ class TestResolveUniversalPyproject:
             "group 'dev' requires pkg>=2 but group 'gpu' requires pkg<1."
         )
 
+    def test_shared_group_requirements_are_independent_between_forks(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "pyproject.toml"
+        path.write_text(
+            '[project]\nname = "app"\nversion = "1"\n'
+            "[project.optional-dependencies]\ncpu = []\ngpu = []\n"
+            '[dependency-groups]\ndev = ["demo[extra]>=2"]\n',
+            encoding="utf-8",
+        )
+        target = ResolveTarget.for_declared(
+            python_version="3.12", spec=PlatformSpec("linux_x86_64")
+        )
+        inputs = ResolveInputs(conflicts=(_extras_conflict("cpu", "gpu"),))
+        first, second = plan_project_inputs(
+            path, inputs, [target], extras=("cpu", "gpu"), groups=("dev",)
+        ).forks
+        assert first.contexts is not None
+
+        (root,) = first.requirements
+        root.extras.add("new")
+        root.specifier.prereleases = True
+
+        (context_root,) = first.contexts.selectors[("group", "dev")]
+        (other_root,) = second.requirements
+        for requirement in (context_root, other_root):
+            assert requirement.extras == {"extra"}
+            assert not requirement.specifier.prereleases
+
     def test_conflict_in_the_last_of_four_forks_raises(self, tmp_path: Path) -> None:
         """Two conflict sets fork four ways, and the last fork's conflict raises."""
         pyproject = tmp_path / "pyproject.toml"
