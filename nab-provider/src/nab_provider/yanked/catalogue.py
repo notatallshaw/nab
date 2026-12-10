@@ -181,7 +181,6 @@ class ProviderCandidateCatalogue(
         self._candidate_groups: dict[str, _CandidateGroups] = {}
         self.rejections: dict[Candidate, MetadataBlock] = {}
         self._root_extra_absence: dict[tuple[str, str], bool] = {}
-        self.child_stats: ProviderStats = type(provider.stats)()
 
     @override
     def read_choices(self, package: str) -> tuple[Candidate, ...]:
@@ -320,7 +319,7 @@ class ProviderCandidateCatalogue(
             return None
         finally:
             if provider is not self.provider:
-                merge_stats(self.child_stats, provider.stats)
+                merge_stats(self.provider.stats, provider.stats)
                 self.provider.consulted_markers.update(provider.consulted_markers)
 
     def read_metadata(

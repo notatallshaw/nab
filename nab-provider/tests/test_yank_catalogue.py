@@ -203,6 +203,29 @@ def test_native_admission_reuses_a_repeated_yanked_requirement() -> None:
     assert rounds[0] == rounds[1]
 
 
+def test_reused_yank_search_counts_prepared_metadata_once() -> None:
+    app = make_wheel("1", package="app")
+    dep = mark_yanked(make_wheel("2", package="dep"), reason="withdrawn")
+    port = make_coordinator(
+        listings={"app": [app], "dep": [dep]},
+        metadata_by_version={
+            "1": make_metadata("app", "1", "dep==2"),
+            "2": make_metadata("dep", "2"),
+        },
+    )
+    search = native_search(port, "app")
+
+    pins, provider = search.resolve()
+    assert pins == {"app": Version("1"), "dep": Version("2")}
+    calls = provider.stats.get_dependencies_calls
+    assert calls == 2
+
+    repeated, reused = search.resolve()
+
+    assert repeated == pins
+    assert reused.stats.get_dependencies_calls == calls
+
+
 @pytest.mark.parametrize(
     ("live_version", "constrained", "expected_rounds"),
     [("2", False, 10), ("1.0", False, 8), ("2", True, 8)],
