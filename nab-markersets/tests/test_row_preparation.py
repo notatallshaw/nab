@@ -289,7 +289,7 @@ def test_failed_raw_walk_never_builds_a_key_or_record(*, preowned: bool) -> None
     with work.budget(0):
         with pytest.raises(engine.IntractableMarkerSet, match="work exceeds"):
             row_operations._charge_universe_work(universe, store)
-        assert universe._key is None
+        assert universe.cached_key is None
         assert store.row_work is record
         assert len(store.rows) == row_count
 
