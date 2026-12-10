@@ -874,11 +874,8 @@ command-line = [
     "lock",
     "--output",
     ".github/requirements/native-locks/pylock.poetry.toml",
-    "--lock-policy",
-    "resolve",
     "--plan",
     "poetry",
-    "--upgrade",
 ]
 input-path = "pyproject.toml"
 mode = "specific"
@@ -889,6 +886,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "729135a1111e2643ead1d58707e624884fc4e8f55e25d1d52be1bb5e8fb4be53"
-selection-inputs-sha256 = "9d160bc5f8c94333ce498f0b638753ed9db7e9864603ff81d819fb5476ca53af"
+all-inputs-sha256 = "1b8eef2ca8fbb18833c21d06177db69b446e3ef40c7a117762af6395ee8e0cad"
+selection-inputs-sha256 = "60211ecc3dbb8b8fea3128688fda8e826b5812d69f2a96ba22e8c5dbeb75d8a5"
 contents-sha256 = "c01f4459efbe429b6c2f349bfe6249db4fa02316f90bb44c2c5c7b5a5c96c2ab"

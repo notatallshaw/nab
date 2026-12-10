@@ -21,7 +21,6 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "nab-resolver==0.0.33.dev0",
     "nab-candidates==0.0.33.dev0",
     "nab-provider==0.0.33.dev0",
     "packaging>=26.4",

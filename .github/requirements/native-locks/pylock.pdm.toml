@@ -650,11 +650,8 @@ command-line = [
     "lock",
     "--output",
     ".github/requirements/native-locks/pylock.pdm.toml",
-    "--lock-policy",
-    "resolve",
     "--plan",
     "pdm",
-    "--upgrade",
 ]
 input-path = "pyproject.toml"
 mode = "specific"
@@ -665,6 +662,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "9c651a9638120cf52907dee5693446a93868cea8887b499327829d0e56332cf4"
-selection-inputs-sha256 = "c2565a2c71f9d00ec9d942c996845322a712ab94dd88f158702ae8251397b5b3"
+all-inputs-sha256 = "147925a0ad6485927f720f4de8ad1c44034019366b9ef2163a134d8d3692202a"
+selection-inputs-sha256 = "8c7c2513fc41dbdf48258c4c729877e7fd6047a8c20c1f560ca4796afc1af5d9"
 contents-sha256 = "ef4fb415cf0e5c60cba2d204a87db6944aa6ae0ac01cb710f9e2e9863b50b99d"

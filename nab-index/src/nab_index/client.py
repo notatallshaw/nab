@@ -21,7 +21,6 @@ __lazy_modules__ = (
     "nab_provider.errors",
     "nab_provider.records",
     "nab_provider.serialization",
-    "nab_resolver.diagnostics",
     "packaging.utils",
     "shutil",
     "stat",
@@ -56,7 +55,6 @@ from nab_provider.records import (
     rehydrated_wheel,
 )
 from nab_provider.serialization import SimpleSerialization
-from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from ._filenames import (
     is_readable_filename,
@@ -281,30 +279,9 @@ def _listing_body(
     if serialization is not SimpleSerialization.NEGOTIATE and is_html != (
         serialization is SimpleSerialization.HTML
     ):
-        served = (
-            f"Content-Type {content_type!r}"
-            if content_type is not None
-            else "no Content-Type"
+        raise serialization.mismatch_error(
+            url_for_diagnostic(index_url), package, content_type, served_html=is_html
         )
-        instead = (
-            f" set serialization = {SimpleSerialization.HTML.value!r},"
-            if is_html
-            else ""
-        )
-        index = url_for_diagnostic(index_url)
-        report = DiagnosticMessage(
-            (
-                f"{index} served {package!r} with {served}, but this index is "
-                f"pinned to serialization = {serialization.value!r}."
-            ),
-            suggestions=(
-                Suggestion(
-                    f"drop the pin,{instead} or set url to an endpoint that serves "
-                    f"{serialization.value}."
-                ),
-            ),
-        )
-        raise MalformedSimpleResponseError(report)
 
     if not is_html:
         return body

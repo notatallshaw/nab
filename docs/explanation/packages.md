@@ -65,16 +65,17 @@ results can share a lock.
 ```text
 nab-resolver   ->  standard library
 nab-candidates ->  nab-resolver, packaging
-nab-markersets ->  nab-resolver, packaging
+nab-markersets ->  packaging
 nab-provider   ->  nab-candidates, nab-markersets, nab-resolver, packaging
-nab-index      ->  nab-candidates, nab-provider, nab-resolver, packaging
+nab-index      ->  nab-candidates, nab-provider, packaging
 nab-project    ->  nab-candidates, nab-markersets, nab-provider, nab-index, nab-resolver, packaging
 nab            ->  nab-candidates, nab-markersets, nab-provider, nab-index, nab-project, nab-resolver
 ```
 
-`nab-index` imports the provider's file records, index configuration and fetch errors. It uses
-`nab_resolver.diagnostics` to report malformed index responses. Candidate and file records share
-comparison helpers from `nab_candidates.records`.
+`nab-index` uses the provider's file records, index configuration and fetch errors. The index reads
+response headers to choose a decoder, and the provider explains how to fix a serialization pin that
+disagrees with the response. Candidate and file records share comparison helpers from
+`nab_candidates.records`.
 
 ## Finding compatible files
 

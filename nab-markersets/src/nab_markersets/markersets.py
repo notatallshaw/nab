@@ -16,7 +16,6 @@ __lazy_modules__ = (
     "functools",
     "nab_markersets.errors",
     "nab_markersets.python_versions",
-    "nab_resolver.diagnostics",
     "packaging.markers",
 )
 
@@ -24,8 +23,6 @@ from functools import reduce, wraps
 from typing import TYPE_CHECKING, ParamSpec, TypeVar, overload
 
 from packaging.markers import Marker
-
-from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from . import _markersets
 from ._compat import override
@@ -36,6 +33,8 @@ from .python_versions import validate_python_environment
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
     from collections.abc import Set as AbstractSet
+
+    from typing_extensions import Self
 
     from ._markersets import Formula
 
@@ -252,18 +251,11 @@ class MarkerSet:
     #: The normalised op-tree this set denotes.
     _tree: Formula
 
-    # NoReturn is the truthful annotation and mypy then reads every class-level
-    # access as Never.
-    def __new__(cls, *_args: object, **_kwargs: object) -> MarkerSet:  # noqa: PYI034
+    def __new__(cls, *_args: object, **_kwargs: object) -> Self:
         """Refuse direct construction, naming the three factories instead."""
-        msg = DiagnosticMessage(
-            "cannot create 'MarkerSet' instances directly",
-            suggestions=(
-                Suggestion(
-                    "use MarkerSet.from_marker(), MarkerSet.full(), or "
-                    "MarkerSet.empty()"
-                ),
-            ),
+        msg = (
+            "cannot create 'MarkerSet' instances directly. "
+            "Use MarkerSet.from_marker(), MarkerSet.full(), or MarkerSet.empty()."
         )
         raise TypeError(msg)
 

@@ -35,7 +35,8 @@ False
 pip install nab-markersets
 ```
 
-The marker algebra uses the marker parser and evaluator from `packaging` 26.4 or newer.
+The only runtime dependency is `packaging` 26.4 or newer, which provides the marker parser and
+evaluator.
 
 ## When to use it
 
