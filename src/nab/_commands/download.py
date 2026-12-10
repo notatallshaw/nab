@@ -39,12 +39,12 @@ from .._run import (
     check_project_overrides_or_exit,
     check_script_options,
     collect_cli_overrides,
-    layered_run_settings_or_exit,
     project_config_overrides,
-    read_config_ladder,
+    read_config_ladder_or_exit,
     reject_python_flag_in_universal,
     require_pyproject_file,
     resolve_cache_dir,
+    run_settings_with_notice,
     select_input,
 )
 from ..flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runtime
@@ -172,11 +172,11 @@ def download(  # noqa: PLR0913 - one keyword per flag is the public surface
     project_overrides = project_config_overrides(overrides)
     check_project_overrides_or_exit(project_overrides)
 
-    ladder = read_config_ladder(
+    ladder = read_config_ladder_or_exit(
         path, overrides, input_format=input_format, project_document=project_document
     )
     reject_python_flag_in_universal(ladder, python)
-    settings = layered_run_settings_or_exit(ladder, produces_lock=False)
+    settings = run_settings_with_notice(ladder, produces_lock=False)
     check_script_options(
         input_format,
         groups=settings.groups,

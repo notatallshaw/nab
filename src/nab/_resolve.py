@@ -121,38 +121,48 @@ def resolve_project_selection(
     """Validate and expand group and extra selections from one project read."""
     document: Mapping[str, object] | None = None
     selected: list[tuple[str, ...]] = []
-    try:
-        for name, options, include_all, reader in (
-            ("groups", groups, all_groups, dependency_groups),
-            ("extras", extras, all_extras, project_optional_dependencies),
-        ):
-            if include_all and options:
-                printer().error(f"--all-{name} and --{name} are mutually exclusive")
-                raise SystemExit(1)
-            if not (include_all or options):
-                selected.append(())
-                continue
+    for name, options, include_all, reader in (
+        ("groups", groups, all_groups, dependency_groups),
+        ("extras", extras, all_extras, project_optional_dependencies),
+    ):
+        if include_all and options:
+            printer().error(f"--all-{name} and --{name} are mutually exclusive")
+            raise SystemExit(1)
+        if not (include_all or options):
+            selected.append(())
+            continue
 
-            if document is None:
-                document = require_pyproject_file(path)
-                if document is None:
-                    document = load_path(path)
+        if document is None:
+            document = _load_selection_document_or_exit(path)
+
+        try:
             defined = reader(document)
-            selected.append(
-                tuple(defined) if include_all else tuple(dict.fromkeys(options))
-            )
+        except (TypeError, InvalidProjectRequirementError) as e:
+            printer().error(e, prefix=f"in {path}: ")
+            raise SystemExit(1) from None
+
+        selected.append(
+            tuple(defined) if include_all else tuple(dict.fromkeys(options))
+        )
+
+    selected_groups, selected_extras = selected
+    return selected_groups, selected_extras
+
+
+def _load_selection_document_or_exit(path: Path) -> Mapping[str, object]:
+    document = require_pyproject_file(path)
+    if document is not None:
+        return document
+
+    # The input guard defers read and parse diagnostics to its caller.
+    try:
+        return load_path(path)
     except OSError as e:
         printer().error(f"cannot read {path}: {e}")
         raise SystemExit(1) from None
     except (UnicodeDecodeError, tomli.TOMLDecodeError) as e:
         printer().error(f"{path} is not valid TOML: {e}")
         raise SystemExit(1) from None
-    except (TypeError, InvalidProjectRequirementError) as e:
-        printer().error(e, prefix=f"in {path}: ")
-        raise SystemExit(1) from None
-
-    selected_groups, selected_extras = selected
-    return selected_groups, selected_extras
 
 
 def _make_urllib3_transport() -> AsyncHttpTransport:

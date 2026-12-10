@@ -155,24 +155,20 @@ from .._resolve import (
     resolve_project_selection,
 )
 from .._run import (
-    ConfigLadder,
     check_project_overrides_or_exit,
     check_script_options,
     collect_cli_overrides,
     config_override_arguments,
-    exit_config_error,
     layered_run_settings,
-    layered_run_settings_or_exit,
-    lock_anchor,
     project_config_overrides,
-    read_config_ladder,
+    read_config_ladder_or_exit,
     reject_python_flag_in_universal,
     require_pyproject_file,
     resolve_cache_dir,
+    run_settings_with_notice,
     select_input,
 )
 from .._version import __version__
-from ..config.errors import SourceConfigError
 from ..config.hooks import resolve_anchor
 from ..config.model import NabProjectConfig, ResolveMode
 from ..flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runtime
@@ -388,13 +384,12 @@ def lock(  # noqa: PLR0913 - one keyword per flag is the public surface
     if all_plans and "plan" in overrides:
         printer().error("choose a single lock plan or use --all-plans")
         raise SystemExit(1)
-    ladder = _checked_ladder(
-        read_config_ladder(
-            path,
-            overrides,
-            input_format=input_format,
-            project_document=project_document,
-        )
+
+    ladder = read_config_ladder_or_exit(
+        path,
+        overrides,
+        input_format=input_format,
+        project_document=project_document,
     )
     settings = layered_run_settings(ladder)
     selected_plan = settings.plan
@@ -483,13 +478,6 @@ def _selected_plans(
     except (OSError, ValueError, TypeError) as exc:
         printer().error(exc, prefix="input error: ")
         raise SystemExit(1) from None
-
-
-def _checked_ladder(ladder: ConfigLadder) -> dict[str, EffectiveValue]:
-    """Require a valid configuration before selecting named declarations."""
-    if isinstance(ladder, SourceConfigError):
-        exit_config_error(ladder)
-    return ladder
 
 
 class _LockActions(NamedTuple):
@@ -586,8 +574,8 @@ def _prepare_lock_configuration(
         "all-extras": False,
         "build-requirements": False,
     }
-    ladder = _checked_ladder(
-        read_config_ladder(path, effective, project_input=prepared, plan_settings=layer)
+    ladder = read_config_ladder_or_exit(
+        path, effective, project_input=prepared, plan_settings=layer
     )
     return _LockConfiguration(
         ladder,
@@ -663,7 +651,7 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
     project_input = source.project_input
     output = source.output
     reject_python_flag_in_universal(ladder, actions.python)
-    settings = layered_run_settings_or_exit(ladder)
+    settings = run_settings_with_notice(ladder)
     if actions.upgrade_packages:
         settings = replace_record(settings, lock_policy=LockPolicy.PREFER_EXISTING)
 
@@ -2250,7 +2238,7 @@ def _build_provenance(
 
 
 def _reused_lock_anchor(
-    ladder: ConfigLadder,
+    ladder: Mapping[str, EffectiveValue],
     *,
     output: Path | None,
     output_format: str,
@@ -2267,8 +2255,8 @@ def _reused_lock_anchor(
     anchor ``--upgrade`` actually drops.  Stdout, the requirements formats,
     and a first lock have nothing to reuse.
     """
-    absolute = lock_anchor(ladder)
-    if absolute is not None:
+    absolute = ladder["uploaded-prior-to"].value
+    if isinstance(absolute, datetime):
         return absolute, None
     if _is_stdout(output) or output_format not in _PROJECT_LOCK_FORMATS:
         return None, None
@@ -2279,7 +2267,7 @@ def _reused_lock_anchor(
 
 
 def _determine_lock_anchor(
-    ladder: ConfigLadder,
+    ladder: Mapping[str, EffectiveValue],
     *,
     output: Path | None,
     output_format: str,
