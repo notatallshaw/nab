@@ -1640,16 +1640,18 @@ def test_apply_memo_reuses_a_repeated_comparison() -> None:
 def test_apply_memo_misses_when_int_limit_changes() -> None:
     # A version comparison parses both operands, so a result memoised under one
     # int-string limit must not be replayed under a limit that forbids the parse.
-    lit = "1." + "9" * 5000
+    limit = sys.int_info.str_digits_check_threshold
+    lit = "1." + "9" * (limit + 1)
     original = get_int_max_str_digits()
     sys.set_int_max_str_digits(0)
     try:
         assert formula._apply(lit, ">=", "3.9", key="python_full_version") is False
+
+        sys.set_int_max_str_digits(limit)
+        with pytest.raises(ValueError, match="limit"):
+            formula._apply(lit, ">=", "3.9", key="python_full_version")
     finally:
         sys.set_int_max_str_digits(original)
-
-    with pytest.raises(ValueError, match="limit"):
-        formula._apply(lit, ">=", "3.9", key="python_full_version")
 
 
 def test_mint_overflow_at_parse_limit_reports_complexity(
