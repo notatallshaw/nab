@@ -17,6 +17,7 @@ __lazy_modules__ = (
     "nab_index._repository_version",
     "nab_index._simple_media",
     "nab_index.transport",
+    "nab_index.urls",
     "nab_provider.errors",
     "nab_provider.records",
     "nab_provider.serialization",
@@ -69,6 +70,7 @@ from ._repository_version import check_repository_version
 from ._simple_media import is_html_listing, simple_accept_header
 from ._urljoin import join_url
 from .transport import IDENTITY_HEADERS, raise_unless_ok
+from .urls import url_for_diagnostic
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -96,6 +98,7 @@ __all__ = [
     "holds_unreachable_link",
     "holds_unreadable_format",
     "is_readable_filename",
+    "malformed_listing_error",
     "verify_sdist_hash",
     "zip_sdist_version",
     "zip_sdist_versions",
@@ -245,6 +248,16 @@ def _header(response: HttpResponse, key: str) -> str | None:
     return _OBS_FOLD.sub(" ", value)
 
 
+def malformed_listing_error(
+    index_url: str, package: str, detail: str
+) -> MalformedSimpleResponseError:
+    """Report a malformed listing without showing index URL credentials."""
+    index = url_for_diagnostic(index_url)
+    return MalformedSimpleResponseError(
+        f"{index} served a malformed Simple-API response for {package!r}: {detail}"
+    )
+
+
 def _listing_body(
     response: HttpResponse,
     index_url: str,
@@ -278,9 +291,10 @@ def _listing_body(
             if is_html
             else ""
         )
+        index = url_for_diagnostic(index_url)
         report = DiagnosticMessage(
             (
-                f"{index_url} served {package!r} with {served}, but this index is "
+                f"{index} served {package!r} with {served}, but this index is "
                 f"pinned to serialization = {serialization.value!r}."
             ),
             suggestions=(
@@ -298,19 +312,14 @@ def _listing_body(
     try:
         text = body.decode("utf-8")
     except UnicodeDecodeError as exc:
-        msg = (
-            f"{index_url} served a malformed Simple-API response for "
-            f"{package!r}: HTML body is not valid UTF-8"
-        )
-        raise MalformedSimpleResponseError(msg) from exc
+        raise malformed_listing_error(
+            index_url, package, "HTML body is not valid UTF-8"
+        ) from exc
 
     try:
         return json_listing(text, response.url)
     except ValueError as exc:
-        msg = (
-            f"{index_url} served a malformed Simple-API response for {package!r}: {exc}"
-        )
-        raise MalformedSimpleResponseError(msg) from exc
+        raise malformed_listing_error(index_url, package, str(exc)) from exc
 
 
 class AsyncSimpleClient:
@@ -360,11 +369,9 @@ class AsyncSimpleClient:
         try:
             data = decode_json(body)
         except ValueError as exc:
-            msg = (
-                f"{self._index_url} served a malformed Simple-API response for "
-                f"{package!r}: body is {exc}"
-            )
-            raise MalformedSimpleResponseError(msg) from exc
+            raise malformed_listing_error(
+                self._index_url, package, f"body is {exc}"
+            ) from exc
         return _parse_files(data, self._index_url, package, page_url=response.url)
 
     async def get_metadata_text(self, metadata_url: str) -> str:
@@ -412,22 +419,22 @@ def _parse_files(
     base_url = _listing_base_url(index_url, package, page_url)
     files: list[WheelFile | SdistFile] = []
     if not isinstance(data, dict):
-        msg = (
-            f"{index_url} served a malformed Simple-API response for "
-            f"{package!r}: body is {type(data).__name__}, expected a JSON object"
+        raise malformed_listing_error(
+            index_url, package, f"body is {type(data).__name__}, expected a JSON object"
         )
-        raise MalformedSimpleResponseError(msg)
+
     meta = data.get("meta")
     if isinstance(meta, dict):
         check_repository_version(meta.get("api-version"), base_url)
 
     raw_files = data.get("files")
     if not isinstance(raw_files, list):
-        msg = (
-            f"{index_url} served a malformed Simple-API response for "
-            f"{package!r}: 'files' is {type(raw_files).__name__}, expected a list"
+        raise malformed_listing_error(
+            index_url,
+            package,
+            f"'files' is {type(raw_files).__name__}, expected a list",
         )
-        raise MalformedSimpleResponseError(msg)
+
     for file_info in raw_files:
         if not isinstance(file_info, dict):
             continue

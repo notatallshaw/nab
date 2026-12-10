@@ -16,10 +16,10 @@ from .retry import is_certificate_error, next_delay
 from .retry_limits import MAX_RETRIES, RETRY_STATUSES
 from .transport import (
     ContentDecodingError,
-    HttpError,
     accepts_gzip,
     decode_body,
     merge_request_headers,
+    request_failure,
 )
 
 if TYPE_CHECKING:
@@ -53,19 +53,16 @@ async def get_with_retries(
                     else raw
                 )
         except terminal_errors as exc:
-            msg = f"GET {url} failed: {exc}"
-            raise HttpError(msg) from exc
+            raise request_failure(url, exc) from exc
         except (request_error, ContentDecodingError) as exc:
             failures += 1
             if is_certificate_error(exc) or failures > MAX_RETRIES:
-                msg = f"GET {url} failed: {exc}"
-                raise HttpError(msg) from exc
+                raise request_failure(url, exc) from exc
 
             delay = next_delay(failures)
         except Exception as exc:
             # Invalid URLs and IDNA errors can escape the HTTP error hierarchy.
-            msg = f"GET {url} failed: {exc}"
-            raise HttpError(msg) from exc
+            raise request_failure(url, exc) from exc
         else:
             # An exhausted status retry returns the response the index served.
             if response.status_code not in RETRY_STATUSES or failures >= MAX_RETRIES:

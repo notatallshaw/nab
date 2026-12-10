@@ -2,7 +2,8 @@
 
 import pytest
 
-from nab_index.urls import strip_userinfo
+from nab_index.transport import request_failure
+from nab_index.urls import strip_userinfo, url_for_diagnostic
 
 
 @pytest.mark.parametrize(
@@ -27,3 +28,16 @@ from nab_index.urls import strip_userinfo
 )
 def test_url_identity_without_credentials(url: str, expected: str) -> None:
     assert strip_userinfo(url) == expected
+
+
+def test_diagnostic_hides_an_unparseable_credentialed_url() -> None:
+    assert url_for_diagnostic("https://name:secret@[invalid/") == "<invalid URL>"
+
+
+def test_request_failure_hides_credentials_in_both_url_fields() -> None:
+    url = "https://name:secret@example.com/simple/"
+    error = request_failure(url, ValueError(f"cannot parse {url}"))
+
+    assert str(error) == (
+        "GET https://example.com/simple/ failed: cannot parse https://example.com/simple/"
+    )
