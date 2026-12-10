@@ -439,6 +439,10 @@ def iter_group_requirements(
             raise LookupError(detail) from group
         msg = f"invalid [dependency-groups]: {detail}"
         raise InvalidProjectRequirementError(msg) from group
+    except ValueError as exc:
+        # Rendering a compound specifier can convert its versions before reparsing.
+        msg = f"invalid requirement in [dependency-groups]: {exc}"
+        raise InvalidProjectRequirementError(msg) from exc
 
     # Parse fresh requirements for each group using Nab's version checks.
     for name, requirements in resolved:

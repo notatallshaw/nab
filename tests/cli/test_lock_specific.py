@@ -1346,6 +1346,34 @@ class TestLockCommandSpecific:
         assert "parse limit" in err
         assert "Traceback" not in err
 
+    def test_oversized_compound_group_version_exits(
+        self,
+        hermetic_roots: Path,
+        capsys: pytest.CaptureFixture[str],
+        oversized_integer: str,
+    ) -> None:
+        project = make_pyproject(
+            hermetic_roots,
+            '[project]\nname = "root"\nversion = "0"\ndependencies = []\n'
+            f'[dependency-groups]\ndev = ["foo=={oversized_integer},>=1"]\n',
+        )
+
+        lock_cli(
+            str(project),
+            "--groups",
+            "dev",
+            "--offline",
+            "--no-cache",
+            "--output",
+            "-",
+            status=1,
+        )
+
+        result = capsys.readouterr()
+        assert "invalid requirement in [dependency-groups]" in result.err
+        assert "integer string conversion" in result.err
+        assert not result.out
+
     def test_missing_file_exits(self, tmp_path: Path) -> None:
         """Exit 1 when pyproject.toml doesn't exist."""
         with pytest.raises(SystemExit, match="1"):

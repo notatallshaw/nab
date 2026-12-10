@@ -164,15 +164,23 @@ class TestResolveGroupsToRequirements:
         assert "marker" not in message
 
     @requires_int_limit
-    @pytest.mark.parametrize("operator", ["==", "==="])
-    def test_oversized_specifier_version_raises(self, operator: str) -> None:
-        """An oversized version converts only on comparison; parsing forces it."""
+    @pytest.mark.parametrize(
+        ("operator", "other_specifier"),
+        [
+            pytest.param("==", "", id="equality"),
+            pytest.param("===", "", id="arbitrary-equality"),
+            pytest.param("==", ",>=1", id="compound"),
+        ],
+    )
+    def test_oversized_specifier_version_raises(
+        self, operator: str, other_specifier: str
+    ) -> None:
         with pytest.raises(
             InvalidProjectRequirementError,
             match=r"\[dependency-groups\]: Exceeds the limit",
         ):
             resolve_groups_to_requirements(
-                {"dev": [f"foo{operator}{OVER_DIGIT_LIMIT}"]}, ("dev",)
+                {"dev": [f"foo{operator}{OVER_DIGIT_LIMIT}{other_specifier}"]}, ("dev",)
             )
 
     def test_at_limit_specifier_version_resolves(self) -> None:
