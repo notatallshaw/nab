@@ -115,13 +115,13 @@ TYPED_TEST_FILES = [
     "nab-project/tests/data/backends/wheels.py",
     "nab-index/tests/cache/atomic_fd_checks.py",
     "nab-index/tests/http_backend_install_checks.py",
-    "nab-project/tests/test_project_fetch_port.py",
+    "nab-project/tests/retrieval/test_project_fetch_port.py",
     "nab-candidates/tests/test_solver_only.py",
     "nab-provider/tests/test_provider_imports.py",
     "nab-provider/tests/selection/test_version_candidate_integration.py",
     "nab-provider/tests/diagnostics/priority_conflict_case.py",
     "tests/native_install_checks.py",
-    "nab-resolver/tests/range_hash_seed_checks.py",
+    "nab-resolver/tests/ranges/range_hash_seed_checks.py",
 ]
 CHECKED = [*TYPED_TREES, *TYPED_TEST_FILES]
 
