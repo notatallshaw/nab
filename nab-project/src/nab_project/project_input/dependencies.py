@@ -18,8 +18,8 @@ from nab_provider.requirements_file import (
     resolve_groups_to_requirements,
 )
 
-from . import toml_io
-from .pyproject_files import (
+from .. import toml_io
+from .pyproject import (
     build_system_requires,
     dependency_groups,
     project_dependencies,
@@ -34,18 +34,10 @@ if TYPE_CHECKING:
 
     from packaging.requirements import Requirement
 
-__all__ = ["dependency_input_requirements", "input_table"]
+__all__ = ["dependency_input_requirements"]
 
 # A hash inside a URL is part of the requirement.
 _REQUIREMENT_COMMENT = re.compile(r"(?:^|\s)#")
-
-
-def input_table(value: object, where: str) -> dict[str, object]:
-    """Validate a TOML table before interpreting its declarations."""
-    if not toml_io.is_table(value):
-        msg = f"{where} must be a table"
-        raise ValueError(msg)
-    return value
 
 
 class _Project(NamedTuple):
@@ -76,7 +68,7 @@ def _projects(declaration: Mapping[str, object]) -> list[_Project]:
         raise TypeError(msg)
     result = []
     for entry in value:
-        table = input_table(entry, "dependency input project")
+        table = toml_io.require_table(entry, "dependency input project")
         unknown = table.keys() - {
             "path",
             "extras",

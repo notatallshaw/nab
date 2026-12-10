@@ -5,9 +5,10 @@ from pathlib import Path
 import pytest
 
 from nab_project import toml_io
-from nab_project.dependency_sources import DependencySourceReader
-from nab_project.input_source import InputChangedError, InputFormat, read_input_document
-from nab_project.prepared_input import LocalInputSnapshot, PreparedProjectInput
+from nab_project.project_input.document import InputFormat, read_input_document
+from nab_project.project_input.errors import InputChangedError
+from nab_project.project_input.prepared import LocalInputSnapshot, PreparedProjectInput
+from nab_project.project_input.sources import DependencySourceReader
 
 
 def test_views_are_independent_and_do_not_change_normal_source_reads(

@@ -16,8 +16,7 @@ from packaging.requirements import Requirement
 
 from nab_project import toml_io
 from nab_project.inputs import ResolveInputs
-from nab_project.resolve import complete_project_requirements, plan_project_inputs
-from nab_project.workspace import (
+from nab_project.project_input.workspace import (
     WorkspaceConfig,
     WorkspaceDiscoveryError,
     discover_workspace_root,
@@ -27,6 +26,7 @@ from nab_project.workspace import (
     workspace_document,
     workspace_local_sources,
 )
+from nab_project.resolve import complete_project_requirements, plan_project_inputs
 from nab_provider.provider import LocalSource
 from nab_provider.target import ResolveTarget
 from nab_provider.value import replace
@@ -676,7 +676,9 @@ class TestMergeWorkspaceLocalSources:
             LocalSource("foo", "/workspace/foo"),
             LocalSource("bar", "/workspace/bar"),
         )
-        with caplog.at_level(logging.INFO, logger="nab_project.workspace"):
+        with caplog.at_level(
+            logging.INFO, logger="nab_project.project_input.workspace"
+        ):
             out = merge_workspace_local_sources(explicit, discovered)
         assert out == (
             LocalSource("foo", "/explicit/foo"),

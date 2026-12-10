@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from nab_project.dependency_inputs import input_table
+from nab_project.toml_io import require_table
 from nab_provider.requirements_file import require_string_list
 
 from .ladder import Layer, SourceKind, plan_settings_layer
@@ -37,7 +37,7 @@ class LockPlan(NamedTuple):
             msg = f"unknown lock plan {name!r}; declared: {sorted(plans)}"
             raise ValueError(msg)
         where = f"lock plan {name!r}"
-        table = input_table(plans[name], where)
+        table = require_table(plans[name], where)
         unknown = table.keys() - {
             "groups",
             "extras",
@@ -78,7 +78,7 @@ class LockPlan(NamedTuple):
             dependencies,
             build,
             parse_input_tables(table.get("inputs", {}), f"{where} inputs"),
-            input_table(table.get("settings", {}), f"{where} settings"),
+            require_table(table.get("settings", {}), f"{where} settings"),
             output,
             format_name,
         )

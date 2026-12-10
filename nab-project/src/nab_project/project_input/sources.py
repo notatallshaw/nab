@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -11,16 +10,19 @@ from nab_index.archive.sdist import verify_sdist_hash
 from nab_index.cache import dependency_inputs
 from nab_index.urls import strip_userinfo
 from nab_provider.archive import ArchiveRequest
+from nab_provider.digest import is_hex_digest
 
-from .dependency_inputs import dependency_input_requirements
-from .input_source import InputChangedError
-from .prepared_input import LocalInputSnapshot
+from .dependencies import dependency_input_requirements
+from .errors import InputChangedError
+from .prepared import LocalInputSnapshot
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from pathlib import Path
 
 __all__ = ["DependencySourceReader"]
+
+_SHA256_HEX_LENGTH = 64
 
 
 def _archive_input(declaration: Mapping[str, object]) -> tuple[ArchiveRequest, str]:
@@ -30,7 +32,7 @@ def _archive_input(declaration: Mapping[str, object]) -> tuple[ArchiveRequest, s
     if not isinstance(url, str) or not isinstance(digest, str):
         msg = "remote dependency inputs need a URL and SHA-256 hash"
         raise TypeError(msg)
-    if re.fullmatch(r"[0-9a-fA-F]{64}", digest) is None:
+    if len(digest) != _SHA256_HEX_LENGTH or not is_hex_digest(digest):
         msg = "dependency input SHA-256 must contain 64 hexadecimal digits"
         raise ValueError(msg)
     digest = digest.lower()
@@ -53,12 +55,12 @@ class DependencySourceReader:
         offline: bool = False,
     ) -> None:
         """Keep cache and network policy for one input preparation operation."""
-        self.root = root
-        self.cache_dir = (
+        self._root = root.absolute()
+        self._cache_dir = (
             None if cache_dir is None else cache_dir / dependency_inputs.BUCKET
         )
-        self.fetch = fetch
-        self.offline = offline
+        self._fetch = fetch
+        self._offline = offline
         self._local_inputs: dict[Path, LocalInputSnapshot] = {}
 
     @property
@@ -73,10 +75,10 @@ class DependencySourceReader:
     ) -> list[str]:
         """Read selected declarations from one local or hash-pinned source."""
         return dependency_input_requirements(
-            selection, self.bind(source), root=self.root
+            selection, self._bind(source), root=self._root
         )
 
-    def bind(self, declaration: Mapping[str, object]) -> Callable[[str], str]:
+    def _bind(self, declaration: Mapping[str, object]) -> Callable[[str], str]:
         """Bind one declared source; fetching remains lazy until a file is needed."""
         if unknown := declaration.keys() - {"path", "url", "sha256"}:
             msg = f"unknown input source keys: {sorted(unknown)}"
@@ -90,7 +92,7 @@ class DependencySourceReader:
                 msg = "dependency input path cannot be combined with URL/hash"
                 raise ValueError(msg)
 
-            root = (self.root / local).absolute()
+            root = self._root / local
             return partial(_read_local_input, root, root.resolve(), self._local_inputs)
 
         request, digest = _archive_input(declaration)
@@ -106,23 +108,23 @@ class DependencySourceReader:
         def read_archive(relative: str) -> str:
             nonlocal verified_archive
             relative = source_relative_path(relative)
-            if self.cache_dir is not None:
-                cached = dependency_inputs.read_text(self.cache_dir, digest, relative)
+            if self._cache_dir is not None:
+                cached = dependency_inputs.read_text(self._cache_dir, digest, relative)
                 if cached is not None:
                     return cached
-            if self.offline:
+            if self._offline:
                 msg = (
                     f"dependency input {strip_userinfo(url)}: {relative} is not cached"
                 )
                 raise ValueError(msg)
             if verified_archive is None:
-                data = self.fetch(request.url)
+                data = self._fetch(request.url)
                 verify_sdist_hash(data, ("sha256", digest))
                 verified_archive = data
 
             text = read_archive_files(verified_archive, [relative])[relative]
-            if self.cache_dir is not None:
-                dependency_inputs.write_text(self.cache_dir, digest, relative, text)
+            if self._cache_dir is not None:
+                dependency_inputs.write_text(self._cache_dir, digest, relative, text)
             return text
 
         return read_archive

@@ -39,10 +39,10 @@ from nab_project.fetch import DEFAULT_MAX_CONCURRENCY
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.model import LocalPin, LockInput, PinShape
 from nab_project.lockfile.pylock import build_pylock
-from nab_project.pyproject_files import (
-    read_pyproject_groups,
-    read_pyproject_name,
-    read_pyproject_optional_dependencies,
+from nab_project.project_input.pyproject import (
+    dependency_groups,
+    project_name,
+    project_optional_dependencies,
 )
 from nab_project.resolve import (
     ResolveBatch,
@@ -60,6 +60,7 @@ from nab_project.resolve import (
     resolve_for_targets,
     resolve_with_coordinator,
 )
+from nab_project.toml_io import load_path
 from nab_provider.errors import ConfigError, HttpError
 from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.metadata import WheelMetadata
@@ -242,11 +243,12 @@ def _locked(lock_input: LockInput) -> dict[str, PinShape]:
 
 def _tables(path: Path) -> _ProjectTables:
     """The pyproject tables the requirement loaders read."""
+    document = load_path(path)
     return _ProjectTables(
         dependencies=[],
-        groups=read_pyproject_groups(path),
-        optional=read_pyproject_optional_dependencies(path),
-        project_name=read_pyproject_name(path),
+        groups=dependency_groups(document),
+        optional=project_optional_dependencies(document),
+        project_name=project_name(document),
     )
 
 
@@ -3223,13 +3225,13 @@ class TestLoadGroupRequirements:
     def test_empty_selection_returns_empty(self, tmp_path: Path) -> None:
         path = tmp_path / "pyproject.toml"
         path.write_text("[project]\nname = 'x'\n")
-        assert _group_requirements(read_pyproject_groups(path), [], path) == []
+        assert _group_requirements(dependency_groups(load_path(path)), [], path) == []
 
     def test_missing_table_raises_with_selected_names(self, tmp_path: Path) -> None:
         path = tmp_path / "pyproject.toml"
         path.write_text("[project]\nname = 'x'\n")
         with pytest.raises(LookupError, match=r"\[dependency-groups\] is missing"):
-            _group_requirements(read_pyproject_groups(path), ["dev"], path)
+            _group_requirements(dependency_groups(load_path(path)), ["dev"], path)
 
     def test_returns_requirements_for_selected_groups(self, tmp_path: Path) -> None:
         """Selected groups expand into ``Requirement`` instances."""
@@ -3237,7 +3239,7 @@ class TestLoadGroupRequirements:
         path.write_text(
             "[project]\nname = 'x'\n[dependency-groups]\ndev = ['pytest>=7']\n"
         )
-        reqs = _group_requirements(read_pyproject_groups(path), ["dev"], path)
+        reqs = _group_requirements(dependency_groups(load_path(path)), ["dev"], path)
         assert [str(r) for r in reqs] == ["pytest>=7"]
 
 
@@ -3775,13 +3777,18 @@ class TestLoadGroupRequirementsByGroup:
     def test_empty_selection_returns_empty(self, tmp_path: Path) -> None:
         path = tmp_path / "pyproject.toml"
         path.write_text("[project]\nname = 'x'\n")
-        assert _group_requirements_by_group(read_pyproject_groups(path), [], path) == {}
+        assert (
+            _group_requirements_by_group(dependency_groups(load_path(path)), [], path)
+            == {}
+        )
 
     def test_missing_table_raises_with_selected_names(self, tmp_path: Path) -> None:
         path = tmp_path / "pyproject.toml"
         path.write_text("[project]\nname = 'x'\n")
         with pytest.raises(LookupError, match=r"\[dependency-groups\] is missing"):
-            _group_requirements_by_group(read_pyproject_groups(path), ["dev"], path)
+            _group_requirements_by_group(
+                dependency_groups(load_path(path)), ["dev"], path
+            )
 
     def test_maps_each_group_to_its_requirements(self, tmp_path: Path) -> None:
         path = tmp_path / "pyproject.toml"
@@ -3792,7 +3799,7 @@ class TestLoadGroupRequirementsByGroup:
             "docs = ['sphinx<7', 'furo']\n"
         )
         per_group = _group_requirements_by_group(
-            read_pyproject_groups(path), ["dev", "docs"], path
+            dependency_groups(load_path(path)), ["dev", "docs"], path
         )
         assert [str(r) for r in per_group["dev"]] == ["pytest>=7"]
         assert [str(r) for r in per_group["docs"]] == ["sphinx<7", "furo"]
@@ -3984,7 +3991,7 @@ class TestCheckGroupDisjointness:
             "test = ['sphinx<6']\n"
         )
         per_group = _group_requirements_by_group(
-            read_pyproject_groups(path), ["dev", "lint", "test"], path
+            dependency_groups(load_path(path)), ["dev", "lint", "test"], path
         )
         with pytest.raises(ResolutionError) as info:
             _check_group_disjointness(per_group, [_target({})])

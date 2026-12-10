@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from nab_project.dependency_inputs import dependency_input_requirements, input_table
+from nab_project.project_input.dependencies import dependency_input_requirements
 from nab_provider.requirements_file import InvalidProjectRequirementError
 
 
@@ -190,19 +190,6 @@ def test_relative_direct_dependencies_are_not_rebound_to_the_consuming_project(
     )
     with pytest.raises(ValueError, match="cannot rebind"):
         dependency_input_requirements({}, lambda path: text, root=tmp_path)
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        pytest.param(None, id="missing-table"),
-        pytest.param([], id="array-instead-of-table"),
-        pytest.param({1: "not a TOML key"}, id="non-string-key"),
-    ],
-)
-def test_input_tables_require_string_keys(value: object) -> None:
-    with pytest.raises(ValueError, match="must be a table"):
-        input_table(value, "input")
 
 
 @pytest.mark.parametrize(

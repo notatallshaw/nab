@@ -33,12 +33,9 @@ from typing import TYPE_CHECKING, Any
 import tomli
 
 from nab_project import toml_io
-from nab_project.input_source import (
-    InputFormat,
-    ScriptMetadataError,
-    read_input_document,
-)
 from nab_project.paths import PathState, path_state, realpath
+from nab_project.project_input.document import InputFormat, read_input_document
+from nab_project.project_input.errors import ScriptMetadataError
 from nab_project.value import ValueType
 from nab_provider.policy import ResolveMode
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
@@ -61,7 +58,7 @@ from .values import CliTableError, MatrixConfig, SourceConfigError, matrix_from_
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
-    from nab_project.prepared_input import PreparedProjectInput
+    from nab_project.project_input.prepared import PreparedProjectInput
 
 __all__ = [
     "BY_KEY",

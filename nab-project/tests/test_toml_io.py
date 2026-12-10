@@ -129,3 +129,16 @@ def test_cached_reader_rereads_changed_bytes(tmp_path: Path) -> None:
     path.unlink()
     with pytest.raises(FileNotFoundError):
         toml_io.load_path(path, cache=cache)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(None, id="missing-table"),
+        pytest.param([], id="array-instead-of-table"),
+        pytest.param({1: "not a TOML key"}, id="non-string-key"),
+    ],
+)
+def test_require_table_rejects_non_table_values(value: object) -> None:
+    with pytest.raises(ValueError, match="must be a table"):
+        toml_io.require_table(value, "input")

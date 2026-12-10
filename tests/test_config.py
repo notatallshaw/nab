@@ -61,7 +61,7 @@ from nab_project.fetch import (
     index_routes,
 )
 from nab_project.inputs import ResolveInputs
-from nab_project.workspace import WorkspaceConfig
+from nab_project.project_input.workspace import WorkspaceConfig
 from nab_provider.errors import ConfigError
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import ArchiveSource, ResolveMode

@@ -7,14 +7,11 @@ from pathlib import Path
 import pytest
 
 from nab_project.conflicts import ConflictKind, ConflictMember, ConflictSet
-from nab_project.input_source import (
-    InputFormat,
-    ScriptMetadataError,
-    read_input_document,
-)
 from nab_project.inputs import ResolveInputs
+from nab_project.project_input.document import InputFormat, read_input_document
+from nab_project.project_input.errors import ScriptMetadataError
+from nab_project.project_input.script import read_script_metadata
 from nab_project.resolve import plan_project_inputs
-from nab_project.script_metadata import read_script_metadata
 from nab_provider.project_requirements import InvalidProjectRequirementError
 
 

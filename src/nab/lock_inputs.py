@@ -7,10 +7,10 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from nab_index.urls import strip_userinfo
-from nab_project.dependency_inputs import input_table
 from nab_project.lockfile.evidence import validation_digest
-from nab_project.prepared_input import LocalInputSnapshot, PreparedProjectInput
+from nab_project.project_input.prepared import LocalInputSnapshot, PreparedProjectInput
 from nab_project.resolve import ResolveBatch, complete_project_requirements
+from nab_project.toml_io import require_table
 
 from .config.model import plan_targets, read_pyproject_config
 
@@ -20,9 +20,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from nab_index.http.transport import AsyncHttpTransport
-    from nab_project.dependency_sources import DependencySourceReader
     from nab_project.inputs import ResolveInputs
     from nab_project.lockfile.model import LockInput
+    from nab_project.project_input.sources import DependencySourceReader
 
     from .config.ladder import EffectiveValue
     from .config.lock_plans import LockPlan
@@ -134,7 +134,7 @@ def prepare_lock_input(
     configuration = LocalInputSnapshot.capture(path.parent / "nab.toml")
     local_inputs = (*reader.local_inputs, configuration)
     view = dict(document)
-    project = dict(input_table(view.get("project", {}), "project"))
+    project = dict(require_table(view.get("project", {}), "project"))
     view["project"] = project
     project["dependencies"] = sorted(requirements)
 

@@ -22,7 +22,7 @@ from nab.config.ladder import SourceKind
 from nab.config.model import plan_targets, read_pyproject_config
 from nab_index.simple.listing import ListingResult
 from nab_index.simple.local import LocalIndexClient
-from nab_project.input_source import InputFormat
+from nab_project.project_input.document import InputFormat
 from nab_provider.errors import ConfigError
 from nab_provider.testing import make_metadata
 

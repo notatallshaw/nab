@@ -65,7 +65,7 @@ from nab_project.conflicts import (
     ConflictPolicy,
     ConflictSet,
 )
-from nab_project.workspace import WorkspaceConfig
+from nab_project.project_input.workspace import WorkspaceConfig
 from nab_provider.policy import ResolveMode
 from nab_provider.provider import (
     ArchiveSource,

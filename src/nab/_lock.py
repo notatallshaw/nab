@@ -28,7 +28,6 @@ __lazy_modules__ = (
     "nab.output",
     "nab_index.atomic",
     "nab_project",
-    "nab_project.dependency_sources",
     "nab_project.lockfile.builder",
     "nab_project.lockfile.check",
     "nab_project.lockfile.disjointness",
@@ -40,7 +39,8 @@ __lazy_modules__ = (
     "nab_project.lockfile.requirements",
     "nab_project.lockfile.validate",
     "nab_project.paths",
-    "nab_project.pyproject_files",
+    "nab_project.project_input.pyproject",
+    "nab_project.project_input.sources",
     "nab_project.resolve",
     "nab_provider.requirements_file",
     "nab_provider.target",
@@ -72,12 +72,6 @@ from packaging.utils import InvalidName, canonicalize_name
 from nab_candidates.records import Record
 from nab_index.atomic import create_staging_file, default_file_mode
 from nab_project import toml_io
-from nab_project.input_source import (
-    InputChangedError,
-    InputFormat,
-    ScriptMetadataError,
-    read_input_document,
-)
 from nab_project.lockfile.builder import read_lockfile_anchor
 from nab_project.lockfile.check import can_reuse_saved_lock, check_saved_lock
 from nab_project.lockfile.disjointness import DisjointnessError
@@ -113,17 +107,17 @@ from nab_project.lockfile.validate import (
     check_locked,
 )
 from nab_project.paths import PathState, path_state, realpath
-from nab_project.pyproject_files import (
+from nab_project.project_input.document import InputFormat, read_input_document
+from nab_project.project_input.errors import InputChangedError, ScriptMetadataError
+from nab_project.project_input.pyproject import (
     build_system_requires,
     project_dependencies,
     project_optional_dependencies,
 )
-from nab_project.pyproject_files import (
+from nab_project.project_input.pyproject import (
     dependency_groups as input_dependency_groups,
 )
-from nab_project.pyproject_files import (
-    project_name as input_project_name,
-)
+from nab_project.project_input.pyproject import project_name as input_project_name
 from nab_project.resolve import (
     active_group_names,
     build_lock_input,
@@ -193,7 +187,7 @@ if TYPE_CHECKING:
 
     from nab_project.inputs import ResolveInputs
     from nab_project.lockfile.preferences import SavedPreferences
-    from nab_project.prepared_input import PreparedProjectInput
+    from nab_project.project_input.prepared import PreparedProjectInput
     from nab_provider.target import ResolveTarget
 
     from ._run import RunSettings
@@ -521,7 +515,7 @@ def _prepare_lock_configuration(
         return _LockConfiguration(ladder, None, None, output)
 
     # Ordinary locks do not load archive or plan readers.
-    from nab_project.dependency_sources import DependencySourceReader  # noqa: PLC0415
+    from nab_project.project_input.sources import DependencySourceReader  # noqa: PLC0415
 
     from .lock_inputs import prepare_lock_input  # noqa: PLC0415 - named plans only
 

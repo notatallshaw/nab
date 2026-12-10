@@ -17,7 +17,7 @@ __lazy_modules__ = (
     "nab_project",
     "nab_project.lockfile.policy",
     "nab_project.paths",
-    "nab_project.workspace",
+    "nab_project.project_input.workspace",
     "nab_provider.archive",
     "nab_provider.iso8601",
     "nab_provider.overrides",
@@ -63,8 +63,8 @@ from nab_project.conflicts import (
 )
 from nab_project.lockfile.policy import LockPolicy
 from nab_project.paths import is_usable_path_name, resolve_path
+from nab_project.project_input.workspace import WorkspaceConfig, WorkspaceDiscoveryError
 from nab_project.value import ValueType
-from nab_project.workspace import WorkspaceConfig, WorkspaceDiscoveryError
 from nab_provider.archive import ArchiveRequest, ArchiveRequestError
 from nab_provider.errors import ConfigError
 from nab_provider.iso8601 import parse_iso_datetime

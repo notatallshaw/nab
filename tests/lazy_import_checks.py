@@ -85,7 +85,7 @@ def _remote_build() -> None:
 
 
 def _project_dependencies() -> None:
-    from nab_project import pyproject_files
+    from nab_project.project_input import pyproject as pyproject_files
 
     with _first_use("nab_provider.requirements_file"):
         requirements = pyproject_files.project_dependencies(
@@ -157,10 +157,21 @@ def _cli_flagtypes() -> None:
     assert cli_modules == {"nab.flagtypes"}
 
 
+def _plan_schema() -> None:
+    from nab.config.lock_plans import LockPlan
+
+    plan = LockPlan.read("lint", {"lint": {"groups": ["style"]}})
+
+    assert plan.groups == ("style",)
+    assert "nab_project.project_input.dependencies" not in sys.modules
+    assert "nab_project.project_input.sources" not in sys.modules
+
+
 CASES: dict[str, Callable[[], None]] = {
     "cli-plain-output": _cli_plain_output,
     "cli-option-registry": _cli_option_registry,
     "cli-flagtypes": _cli_flagtypes,
+    "plan-schema": _plan_schema,
     "resolver-decision": _resolver_decision,
     "marker-python-versions": _marker_python_versions,
     "provider-extra-keys": _provider_extra_keys,

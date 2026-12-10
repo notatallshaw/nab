@@ -16,7 +16,6 @@ from packaging.version import Version
 
 from nab_project import toml_io
 from nab_project.conflicts import ConflictKind, ConflictMember, ConflictSet
-from nab_project.input_source import InputFormat
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.evidence import (
     _POLICY_DEFAULTS,
@@ -29,6 +28,7 @@ from nab_project.lockfile.evidence import (
     validation_digest,
 )
 from nab_project.lockfile.pylock import build_pylock, render_lock
+from nab_project.project_input.document import InputFormat
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.pep508 import parse_requirement

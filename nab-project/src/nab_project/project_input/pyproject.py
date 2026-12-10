@@ -1,19 +1,8 @@
-"""Read a project's declarations off disk.
-
-These readers parse TOML, so they sit here rather than beside the pure
-requirement algebra in :mod:`nab_provider.requirements_file`.
-
-Every table has a reader named for it, taking an already-parsed document
-(``build_system_requires`` also takes the path, which names the file in its
-errors), and a ``read_pyproject_*`` wrapper that parses the file for it.  A
-caller reading several tables of one file parses it once and passes the
-document to each, since a wrapper per table parses the file per table.
-"""
+"""Read dependency declarations from a parsed pyproject.toml."""
 
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "nab_project",
     "nab_provider.requirements_file",
     "packaging.utils",
 )
@@ -29,8 +18,6 @@ from nab_provider.requirements_file import (
     parse_requirements,
     require_string_list,
 )
-
-from . import toml_io
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -48,11 +35,6 @@ __all__ = [
     "project_dynamic_fields",
     "project_name",
     "project_optional_dependencies",
-    "read_pyproject_build_requires",
-    "read_pyproject_dependencies",
-    "read_pyproject_groups",
-    "read_pyproject_name",
-    "read_pyproject_optional_dependencies",
 ]
 
 
@@ -74,11 +56,13 @@ def _project_table(document: Mapping[str, object]) -> Mapping[str, object]:
     return project
 
 
+def _dynamic_fields(project: Mapping[str, object]) -> list[str]:
+    return require_string_list(project.get("dynamic", []), "[project].dynamic")
+
+
 def project_dynamic_fields(document: Mapping[str, object]) -> list[str]:
     """Return the fields the project's build backend may supply or extend."""
-    return require_string_list(
-        _project_table(document).get("dynamic", []), "[project].dynamic"
-    )
+    return _dynamic_fields(_project_table(document))
 
 
 def project_dependencies(document: Mapping[str, object]) -> list[Requirement]:
@@ -89,16 +73,13 @@ def project_dependencies(document: Mapping[str, object]) -> list[Requirement]:
     one that is not a table raises :class:`InvalidProjectTableError`. A malformed
     dependency or a dynamic list raises :class:`InvalidProjectRequirementError`.
     """
-    try:
-        project = document["project"]
-    except KeyError as exc:
-        raise MissingProjectTableError(*exc.args) from exc
-    if not isinstance(project, dict):
-        msg = f"[project] must be a table, got {type(project).__name__}"
-        raise InvalidProjectTableError(msg)
+    project_key = "project"
+    if project_key not in document:
+        raise MissingProjectTableError(project_key)
 
+    project = _project_table(document)
     source = "[project].dependencies"
-    if "dependencies" in project_dynamic_fields(document):
+    if "dependencies" in _dynamic_fields(project):
         msg = (
             "[project].dependencies is declared dynamic. The build backend may add "
             "requirements beyond those listed in pyproject.toml."
@@ -164,14 +145,15 @@ def project_optional_dependencies(
     The table contains raw TOML values. The provider checks the requirement
     lists when expanding extras. An absent table reads as an empty dict.
     """
-    if require_static and "optional-dependencies" in project_dynamic_fields(document):
+    project = _project_table(document)
+    if require_static and "optional-dependencies" in _dynamic_fields(project):
         msg = (
             "[project.optional-dependencies] is declared dynamic. The build backend "
             "may add extras or dependencies beyond those listed in pyproject.toml."
         )
         raise InvalidProjectRequirementError(msg)
 
-    raw = _project_table(document).get("optional-dependencies", {})
+    raw = project.get("optional-dependencies", {})
     if not isinstance(raw, dict):
         msg = (
             f"[project.optional-dependencies] must be a table, got {type(raw).__name__}"
@@ -218,28 +200,3 @@ def expand_group_extras(
         else:
             expanded.append(requirement)
     return expanded
-
-
-def read_pyproject_dependencies(path: Path) -> list[Requirement]:
-    """Parse ``path`` and read [project].dependencies from it."""
-    return project_dependencies(toml_io.load_path(path))
-
-
-def read_pyproject_build_requires(path: Path) -> list[Requirement]:
-    """Parse ``path`` and read [build-system].requires from it."""
-    return build_system_requires(toml_io.load_path(path), path)
-
-
-def read_pyproject_name(path: Path) -> str | None:
-    """Parse ``path`` and read [project].name from it."""
-    return project_name(toml_io.load_path(path))
-
-
-def read_pyproject_optional_dependencies(path: Path) -> Mapping[str, object]:
-    """Parse ``path`` and read [project.optional-dependencies] from it."""
-    return project_optional_dependencies(toml_io.load_path(path))
-
-
-def read_pyproject_groups(path: Path) -> Mapping[str, object]:
-    """Parse ``path`` and read [dependency-groups] from it."""
-    return dependency_groups(toml_io.load_path(path))

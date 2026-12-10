@@ -5,8 +5,8 @@ from __future__ import annotations
 from copy import copy
 from typing import TYPE_CHECKING, NamedTuple
 
-from . import toml_io
-from .input_source import InputChangedError
+from .. import toml_io
+from .errors import InputChangedError
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -58,7 +58,7 @@ class PreparedProjectInput:
         local_inputs: Iterable[LocalInputSnapshot],
     ) -> None:
         """Own the declaration snapshot and the local files read to prepare it."""
-        self.path = path.parent.resolve() / path.name
+        self._path = path.parent.resolve() / path.name
         self._original: Mapping[str, object] | bytes = toml_io.copy_table(original)
         self._document = toml_io.copy_table(document)
         self.identity: Mapping[str, object] = toml_io.copy_table(identity)
@@ -72,17 +72,17 @@ class PreparedProjectInput:
 
     def read(self, path: Path) -> dict[str, object]:
         """Refuse changed source data before returning an independent document."""
-        if path.parent.resolve() / path.name != self.path:
-            msg = f"prepared input belongs to {self.path}, not {path}"
+        if path.parent.resolve() / path.name != self._path:
+            msg = f"prepared input belongs to {self._path}, not {path}"
             raise InputChangedError(msg)
 
-        contents = self.path.read_bytes()
+        contents = self._path.read_bytes()
         original = self._original
         if contents != original:
             if isinstance(original, bytes):
                 original = toml_io.loads(original.decode())
             if not toml_io.values_match(original, toml_io.loads(contents.decode())):
-                msg = f"project inputs changed while locking: {self.path}"
+                msg = f"project inputs changed while locking: {self._path}"
                 raise InputChangedError(msg)
 
             # Keep the verified file bytes so unchanged reads need no TOML parsing.

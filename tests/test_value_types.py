@@ -29,7 +29,7 @@ from nab.config.ladder import (
 from nab.config.model import EnvironmentConfig, NabProjectConfig
 from nab.config.subflags import CliKey, CliTable
 from nab.config.values import MatrixConfig
-from nab_project import conflicts, inputs, script_metadata
+from nab_project import conflicts, inputs
 from nab_project.conflicts import (
     ConflictFork,
     ConflictKind,
@@ -37,7 +37,6 @@ from nab_project.conflicts import (
     ConflictPolicy,
     ConflictSet,
 )
-from nab_project.input_source import InputFormat
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import model as lock_model
 from nab_project.lockfile.model import (
@@ -49,9 +48,11 @@ from nab_project.lockfile.model import (
     VcsPin,
     WheelArtifact,
 )
-from nab_project.script_metadata import ScriptMetadata
+from nab_project.project_input import script as script_metadata
+from nab_project.project_input.document import InputFormat
+from nab_project.project_input.script import ScriptMetadata
+from nab_project.project_input.workspace import WorkspaceConfig
 from nab_project.value import ValueType
-from nab_project.workspace import WorkspaceConfig
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.policy import (
     ArchiveSource,
