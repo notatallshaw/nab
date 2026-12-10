@@ -27,7 +27,7 @@ from hypothesis import strategies as st
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
-from nab.config.values import check_package_override_overlap
+from nab.config.values.overrides import check_package_override_overlap
 from nab_provider.errors import ConfigError
 from nab_provider.overrides import PackageOverride
 from nab_provider.provider import BuildPolicy, DistPolicy

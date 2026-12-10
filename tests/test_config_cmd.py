@@ -32,9 +32,9 @@ from nab._commands.download import download
 from nab._commands.lock import lock
 from nab._run import effective_config
 from nab.cli import run
+from nab.config.errors import SourceConfigError
 from nab.config.ladder import OPTIONS, Scope, docs_url
 from nab.config.subflags import BY_PARENT
-from nab.config.values import SourceConfigError
 from nab_project.download import DownloadResult
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.builder import read_lockfile_anchor

@@ -17,7 +17,7 @@ import pytest
 from packaging.requirements import Requirement
 
 from nab._cli.definition.model import Kind, Opt, Scope, VType
-from nab.config import hooks, ladder, model, values
+from nab.config import hooks, ladder, model
 from nab.config.ladder import (
     EffectiveValue,
     Layer,
@@ -27,8 +27,9 @@ from nab.config.ladder import (
     SourceRoots,
 )
 from nab.config.model import EnvironmentConfig, NabProjectConfig
-from nab.config.subflags import CliKey, CliTable
-from nab.config.values import MatrixConfig
+from nab.config.registry import SUB_ROWS
+from nab.config.subflags import build_cli_tables
+from nab.config.values import targets
 from nab_project import conflicts, inputs
 from nab_project.conflicts import (
     ConflictFork,
@@ -65,7 +66,7 @@ from nab_provider.policy import (
 )
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
-from nab_provider.targets.matrix import ImplementationOverride, MatrixInclude
+from nab_provider.targets.matrix import ImplementationOverride, Matrix, MatrixInclude
 from nab_provider.targets.tags import PlatformSpec
 
 
@@ -113,16 +114,12 @@ OTHER_ORIGIN = Origin(SourceKind.USER_TOML, "/u/nab.toml")
 SPEC = _option("mode")
 
 # One key a ``--project-matrix-*`` line set, as the fold records it.
-CLI_TABLE = CliTable(
-    (
-        CliKey(
-            key="platforms",
-            flag="--project-matrix-platforms",
-            tokens=("linux_x86_64",),
-            value=[{"id": "linux_x86_64"}],
-        ),
-    )
-)
+CLI_TABLE = build_cli_tables(
+    {
+        **{str(row.cli_param): None for row in SUB_ROWS},
+        "project_matrix_platforms": ("linux_x86_64",),
+    }
+)["matrix"]
 
 LOCKED_AT = datetime(2026, 1, 1, tzinfo=timezone.utc)
 LATER = datetime(2026, 2, 1, tzinfo=timezone.utc)
@@ -135,7 +132,7 @@ WHEEL = WheelArtifact(
 SDIST = SdistArtifact(
     "acme-1.0.tar.gz", "https://acme.test/acme-1.0.tar.gz", (("sha256", "b" * 64),)
 )
-MATRIX = MatrixConfig("3.12", (PlatformSpec("linux_x86_64"),))
+MATRIX = Matrix("3.12", (PlatformSpec("linux_x86_64"),))
 ENVIRONMENT = EnvironmentConfig(python="3.12", platform=PlatformSpec("macos_arm64"))
 
 
@@ -150,7 +147,7 @@ class Case(NamedTuple):
     positionally.
     """
 
-    cls: type[ValueType]
+    cls: type[ValueType | Matrix]
     fields: dict[str, Any]
     alternates: dict[str, Any]
     hashable: bool = True
@@ -160,13 +157,13 @@ class Case(NamedTuple):
     def id(self) -> str:
         return self.cls.__name__
 
-    def build(self, **overrides: Any) -> ValueType:
+    def build(self, **overrides: Any) -> ValueType | Matrix:
         return self.cls(**{**self.fields, **overrides})
 
 
 CASES = [
     Case(
-        MatrixConfig,
+        Matrix,
         {
             "python": "3.12",
             "platforms": (PlatformSpec("linux_x86_64"),),
@@ -608,7 +605,7 @@ BY_ID = pytest.mark.parametrize("case", CASES, ids=[c.id for c in CASES])
 
 DEFAULTS = [
     (
-        MatrixConfig,
+        Matrix,
         {"python": "3.12", "platforms": ()},
         {
             "python_order": "asc",
@@ -704,14 +701,19 @@ def test_the_cases_cover_every_value_type() -> None:
             hooks,
             ladder,
             model,
-            values,
+            targets,
             conflicts,
             inputs,
             lock_model,
             script_metadata,
         )
         for obj in vars(module).values()
-        if isinstance(obj, type) and issubclass(obj, ValueType) and obj is not ValueType
+        if obj is Matrix
+        or (
+            isinstance(obj, type)
+            and issubclass(obj, ValueType)
+            and obj is not ValueType
+        )
     }
 
     assert declared == {case.cls for case in CASES}
@@ -857,7 +859,7 @@ def test_default_project_config_can_be_copied_and_pickled() -> None:
     ids=[cls.__name__ for cls, _, _ in DEFAULTS],
 )
 def test_the_optional_fields_keep_their_defaults(
-    cls: type[ValueType], required: dict[str, Any], expected: dict[str, Any]
+    cls: type[ValueType | Matrix], required: dict[str, Any], expected: dict[str, Any]
 ) -> None:
     instance = cls(**required)
 
@@ -884,10 +886,8 @@ def test_a_conflict_set_renders_its_policy_and_members() -> None:
     assert str(ConflictSet(members)) == "at-most-one (extra 'cpu', extra 'gpu')"
 
 
-def test_matrix_config_accepts_positional_shared_axes() -> None:
-    matrix = MatrixConfig(
-        "3.12", (PlatformSpec("linux_x86_64"),), "asc", None, ("cpython",)
-    )
+def test_matrix_accepts_positional_shared_axes() -> None:
+    matrix = Matrix("3.12", (PlatformSpec("linux_x86_64"),), "asc", None, ("cpython",))
     assert matrix == MATRIX
     assert matrix.free_threaded is None
     assert matrix.include == ()

@@ -14,6 +14,7 @@ from packaging.markers import Marker, default_environment
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
+from nab.config.errors import SourceConfigError
 from nab.config.ladder import (
     OPTIONS,
     EffectiveValue,
@@ -37,12 +38,8 @@ from nab.config.model import (
     read_pyproject_config,
 )
 from nab.config.subflags import CliTable, build_cli_tables
-from nab.config.values import (
-    _PEP508_MARKER_VARIABLES,
-    MatrixConfig,
-    SourceConfigError,
-    parse_decision_order,
-)
+from nab.config.values.scalars import parse_decision_order
+from nab.config.values.targets import _PEP508_MARKER_VARIABLES
 from nab_project.conflicts import (
     ConflictKind,
     ConflictMember,
@@ -78,6 +75,7 @@ from nab_provider.targets.environment import (
 )
 from nab_provider.targets.matrix import (
     ImplementationOverride,
+    Matrix,
     MatrixInclude,
 )
 from nab_provider.targets.model import (
@@ -5099,7 +5097,7 @@ class TestMatrix:
         path = write(tmp_path, self._matrix_body())
         config = read_pyproject_config(path)
         assert config.mode is ResolveMode.UNIVERSAL
-        assert config.matrix == MatrixConfig(
+        assert config.matrix == Matrix(
             python=">=3.11,<3.14",
             platforms=(PlatformSpec("linux_x86_64"), PlatformSpec("macos_arm64")),
         )

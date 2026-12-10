@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from nab_candidates.records import Record
+from nab_candidates.records import HashableRecord, Record
 
 from ..value import replace
 from .model import IMPLEMENTATION_MARKERS, PLATFORM_MARKERS, ResolveTarget
@@ -125,7 +125,7 @@ class _MatrixPoint(NamedTuple):
     implementation: str
 
 
-class Matrix(Record):
+class Matrix(HashableRecord):
     """Declare a base target group and additional groups with inherited defaults.
 
     Each group expands Python minors, platforms and implementations independently.
@@ -134,7 +134,7 @@ class Matrix(Record):
     ``free_threaded`` overrides the platform's build setting when supplied.
     """
 
-    __match_args__ = (
+    __slots__ = __match_args__ = (
         "python",
         "platforms",
         "python_order",
@@ -148,7 +148,7 @@ class Matrix(Record):
     python: str
     platforms: tuple[PlatformSpec, ...]
     python_order: str
-    python_patches: dict[str, str] | None
+    python_patches: Mapping[str, str] | None
     implementations: tuple[str, ...]
     implementation_overrides: Mapping[str, ImplementationOverride] | None
     free_threaded: bool | tuple[bool, ...] | None
@@ -159,7 +159,7 @@ class Matrix(Record):
         python: str,
         platforms: tuple[PlatformSpec, ...],
         python_order: str = "asc",
-        python_patches: dict[str, str] | None = None,
+        python_patches: Mapping[str, str] | None = None,
         implementations: tuple[str, ...] = ("cpython",),
         implementation_overrides: Mapping[str, ImplementationOverride] | None = None,
         *,

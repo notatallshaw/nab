@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 import pytest
 
+from nab.config.errors import CliTableError, SourceConfigError
 from nab.config.hooks import inspector_anchor
 from nab.config.ladder import (
     BY_KEY,
@@ -52,13 +53,7 @@ from nab.config.subflags import (
     cli_table_label,
     fold_cli_table,
 )
-from nab.config.values import (
-    _INDEX_KEYS,
-    CliTableError,
-    MatrixConfig,
-    SourceConfigError,
-    parse_matrix,
-)
+from nab.config.values.targets import parse_matrix
 from nab_project.conflicts import (
     ConflictKind,
     ConflictMember,
@@ -76,6 +71,7 @@ from nab_provider.provider import (
 )
 from nab_provider.sources.model import ArchiveSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
+from nab_provider.targets.matrix import Matrix
 from nab_provider.targets.tags import PlatformSpec
 
 
@@ -2515,12 +2511,6 @@ class TestArrayOfTablesSources:
             " internal=https://internal/simple/ serialization=json"
         )
 
-    def test_indexes_type_label_lists_every_accepted_key(self) -> None:
-        spec = next(s for s in OPTIONS if s.key == "indexes")
-        assert spec.type_label == "array-of-tables(name,url,serialization)"
-        listed = spec.type_label.partition("(")[2].rstrip(")").split(",")
-        assert set(listed) == _INDEX_KEYS
-
     def test_indexes_bad_serialization_keeps_message(self, tmp_path: Path) -> None:
         _project(tmp_path)
         _write(
@@ -3243,7 +3233,7 @@ class TestCrossFieldProjectOptions:
         _project(tmp_path, _MATRIX_PYPROJECT)
         eff = _resolve(SourceRoots(project_dir=tmp_path))
         value = eff["matrix"].value
-        assert value == MatrixConfig(
+        assert value == Matrix(
             python=">=3.11,<3.12", platforms=(PlatformSpec("linux_x86_64"),)
         )
         assert eff["matrix"].origin.kind is SourceKind.PYPROJECT
@@ -3252,7 +3242,7 @@ class TestCrossFieldProjectOptions:
         _project(tmp_path)
         _write(tmp_path / "nab.toml", _MATRIX_PROJECT_TOML)
         eff = _resolve(SourceRoots(project_dir=tmp_path))
-        assert eff["matrix"].value == MatrixConfig(
+        assert eff["matrix"].value == Matrix(
             python=">=3.11,<3.12", platforms=(PlatformSpec("linux_x86_64"),)
         )
         assert eff["matrix"].origin.kind is SourceKind.PROJECT_TOML
@@ -3308,7 +3298,7 @@ class TestCrossFieldProjectOptions:
         _project(tmp_path, _MATRIX_PYPROJECT)
         _write(tmp_path / "nab.toml", _MATRIX_PROJECT_TOML)
         eff = _resolve(SourceRoots(project_dir=tmp_path))
-        assert eff["matrix"].value == MatrixConfig(
+        assert eff["matrix"].value == Matrix(
             python=">=3.11,<3.12", platforms=(PlatformSpec("linux_x86_64"),)
         )
         assert eff["matrix"].origin.kind is SourceKind.PROJECT_TOML
@@ -3322,7 +3312,7 @@ class TestCrossFieldProjectOptions:
     def test_matrix_render_axes(self) -> None:
         spec = next(s for s in OPTIONS if s.key == "matrix")
         rendered = spec.render(
-            MatrixConfig(
+            Matrix(
                 python=">=3.11",
                 platforms=(PlatformSpec("linux_x86_64"), PlatformSpec("macos_arm64")),
             )

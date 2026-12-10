@@ -8,7 +8,7 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab",
-    "nab.config.values",
+    "nab.config.values.scalars",
     "os.path",
     "pathlib",
 )
@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from .. import output
-from ..config.values import parse_path
+from ..config.values.scalars import parse_path
 
 if TYPE_CHECKING:
     from collections.abc import Callable

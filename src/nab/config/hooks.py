@@ -8,7 +8,7 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "datetime",
-    "nab.config",
+    "nab.config.errors",
     "nab.config.values",
     "nab_provider.index.config",
 )
@@ -23,8 +23,8 @@ from nab_index.file_urls import parse_file_url
 from nab_project.toml_writer import dumps_value
 from nab_provider.index.config import IndexConfig, SimpleSerialization
 
-from . import values
-from .values import SourceConfigError
+from .errors import SourceConfigError
+from .values import overrides, scalars, sources, targets
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterable, Mapping, Sequence
@@ -36,10 +36,13 @@ if TYPE_CHECKING:
     from nab_provider.policy import DistPolicy
     from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
     from nab_provider.sources.vcs_admission import VcsConfig
-    from nab_provider.targets.matrix import ImplementationOverride, MatrixInclude
+    from nab_provider.targets.matrix import (
+        ImplementationOverride,
+        Matrix,
+        MatrixInclude,
+    )
 
     from ..flagtypes import EnumValue
-    from .values import MatrixConfig
 
 __all__ = [
     "declaring_dir",
@@ -159,7 +162,7 @@ def parse_uploaded_prior_to(value: object, where: str) -> datetime | str:
     """
     if (
         isinstance(value, str)
-        and values.DURATION_PATTERN.match(value)
+        and scalars.DURATION_PATTERN.match(value)
         and _RESOLVE_ANCHOR.get() is None
     ):
         # The inspector leaves the anchor unset, so a relative duration is
@@ -167,8 +170,9 @@ def parse_uploaded_prior_to(value: object, where: str) -> datetime | str:
         # stored value.  The resolve path sets it and falls through, so the
         # duration resolves to the lockfile's cutoff.
         return value
+
     # An absolute datetime ignores the anchor, but the parser requires one.
-    return values.parse_uploaded_prior_to(value, where, anchor=_current_anchor())
+    return scalars.parse_uploaded_prior_to(value, where, anchor=_current_anchor())
 
 
 def parse_local_sources(value: object, where: str) -> tuple[LocalSource, ...]:
@@ -177,14 +181,14 @@ def parse_local_sources(value: object, where: str) -> tuple[LocalSource, ...]:
     # resolve relative to the declaring file's directory (both legal sources
     # share the project dir).  The cross-source local/vcs/archive name check
     # is a whole-config pass on the resolve path.
-    return values.parse_local_sources(
+    return sources.parse_local_sources(
         value, where, pyproject_dir=_current_declaring_dir()
     )
 
 
 def parse_indexes(value: object, where: str) -> tuple[IndexConfig, ...]:
     """Validate file-index URLs and anchor relative paths at their declaring file."""
-    indexes = values.parse_indexes(value, where)
+    indexes = sources.parse_indexes(value, where)
     result = []
     for index in indexes:
         try:
@@ -215,17 +219,17 @@ def _current_declaring_dir() -> Path:
     return base
 
 
-def parse_matrix(value: object, where: str) -> values.MatrixConfig:
+def parse_matrix(value: object, where: str) -> Matrix:
     """Return the ``matrix`` row's config, its table named for the declaring file."""
     prefix = _KEY_PREFIX.get()
     table = None if prefix is None else f"{prefix}matrix"
-    return values.parse_matrix(value, where, table=table)
+    return targets.parse_matrix(value, where, table=table)
 
 
 def parse_packages(value: object, where: str) -> tuple[PackageOverride, ...]:
     """Return the ``packages`` row's overrides, desugared."""
     return _checked_overrides(
-        values.parse_packages_sugar(
+        overrides.parse_packages_sugar(
             value, where, anchor=_current_anchor(), key_prefix=_KEY_PREFIX.get()
         )
     )
@@ -234,18 +238,18 @@ def parse_packages(value: object, where: str) -> tuple[PackageOverride, ...]:
 def parse_package_rules(value: object, where: str) -> tuple[PackageOverride, ...]:
     """Return the ``package-rules`` row's overrides."""
     return _checked_overrides(
-        values.parse_package_rules(
+        overrides.parse_package_rules(
             value, where, anchor=_current_anchor(), key_prefix=_KEY_PREFIX.get()
         )
     )
 
 
 def _checked_overrides(
-    overrides: Iterable[PackageOverride],
+    entries: Iterable[PackageOverride],
 ) -> tuple[PackageOverride, ...]:
     """Return one table's overrides after rejecting same-field overlaps."""
-    built = tuple(overrides)
-    values.check_package_override_overlap(built)
+    built = tuple(entries)
+    overrides.check_package_override_overlap(built)
     return built
 
 
@@ -255,7 +259,7 @@ def parse_index_overrides(value: object, where: str) -> Mapping[str, IndexOverri
     # fields) is validated as on the pyproject path; the
     # key-names-a-declared-index check needs the merged indexes and so runs on
     # the resolve path.
-    return values.parse_index_overrides(value, where, anchor=_current_anchor())
+    return overrides.parse_index_overrides(value, where, anchor=_current_anchor())
 
 
 def render_conflicts(value: Sequence[ConflictSet]) -> str:
@@ -265,7 +269,7 @@ def render_conflicts(value: Sequence[ConflictSet]) -> str:
     return "; ".join(str(cs) for cs in value)
 
 
-def render_matrix(value: MatrixConfig | None) -> str:
+def render_matrix(value: Matrix | None) -> str:
     """Render shared matrix axes and the values explicitly supplied by each entry."""
     if value is None:
         return "<none>"

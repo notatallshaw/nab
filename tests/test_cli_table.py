@@ -19,8 +19,9 @@ from nab._cli.definition import model as optiondefs
 from nab._cli.definition.model import COMMANDS, GLOBAL, UNSET, Kind, Opt, Scope, VType
 from nab._cli.definition.options import ALL, TABLES
 from nab._cli.definition.tables import rows
-from nab.config import hooks, values
+from nab.config import hooks
 from nab.config.ladder import SourceKind, docs_path, docs_url
+from nab.config.values import scalars
 from nab_provider import policy
 
 _PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
@@ -154,7 +155,7 @@ def _row(name: str, **fields: Any) -> Opt:
         "kind": Kind.FLAG,
         "commands": ("lock",),
         "default": False,
-        "parse": values.parse_bool,
+        "parse": scalars.parse_bool,
         "render": hooks.render_bool,
         "help": "what it does",
         "docs": "reference/cli.md",
