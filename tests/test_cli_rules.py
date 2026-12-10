@@ -22,6 +22,7 @@ from __future__ import annotations
 import builtins
 import errno
 import io
+import os
 import subprocess
 import sys
 import types
@@ -1577,44 +1578,39 @@ def test_a_refused_write_replaces_the_status_it_would_have_returned(
     assert run(line) == 120
 
 
-# The console entry, which is the shape that owns its process: it flushes
-# both streams itself and leaves through ``os._exit``, so a stream that
-# refused the write never reaches the interpreter's own flush at shutdown.
-_FULL = Path("/dev/full")
-
-
-@pytest.mark.skipif(
-    not _FULL.exists(), reason="needs a stream that refuses every write"
-)
 @pytest.mark.parametrize(
-    ("line", "stream"),
+    ("line", "block_stdout", "block_stderr", "status"),
     [
-        (["--help"], "stdout"),
-        (["--version"], "stdout"),
-        (["--nope"], "stderr"),
+        pytest.param(["--help"], True, False, 120, id="help"),
+        pytest.param(["--version"], True, False, 120, id="version"),
+        pytest.param(["--nope"], False, True, 120, id="usage-error"),
+        pytest.param(["--nope"], True, True, 120, id="both"),
+        pytest.param(["--version"], False, True, 0, id="unused-stderr"),
+        pytest.param(["--nope"], False, False, 2, id="open-streams"),
+        pytest.param([], False, False, 2, id="missing-command"),
     ],
-    ids=["help", "version", "usage-error"],
 )
-def test_output_that_cannot_be_written_exits_120_without_a_traceback(
-    line: list[str], stream: str, tmp_path: Path
+def test_console_reports_the_outcome_with_disconnected_pipes(
+    line: list[str], block_stdout: bool, block_stderr: bool, status: int
 ) -> None:
-    """help-survives-a-closed-stdout: a full disk replaces the status the run would have returned.
-
-    Both stdout pages fit the 8,192-byte buffer, so the write lands and
-    the flush at the end of ``console_entry`` is what fails; stderr is
-    unbuffered, so the usage error is the case whose write raises.
-    """
-    kept = tmp_path / "kept.txt"
-    with _FULL.open("w", encoding="utf-8") as full, kept.open("w") as elsewhere:
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    with os.fdopen(write_fd, "wb") as disconnected:
         finished = subprocess.run(  # noqa: S603 - invoke the CLI with the current interpreter
             [sys.executable, "-m", "nab", *line],
-            stdout=full if stream == "stdout" else elsewhere,
-            stderr=full if stream == "stderr" else subprocess.PIPE,
+            stdout=disconnected if block_stdout else subprocess.PIPE,
+            stderr=disconnected if block_stderr else subprocess.PIPE,
             check=False,
+            timeout=30,
         )
 
-    assert finished.returncode == 120
-    if stream == "stdout":
+    assert finished.returncode == status
+    if status == 0:
+        assert finished.stdout.startswith(b"nab ")
+    elif status == 2:
+        assert finished.stdout == b""
+        assert (b"--nope" if line else b"a command is required") in finished.stderr
+    elif not block_stderr:
         assert finished.stderr == b""
 
 

@@ -1764,33 +1764,6 @@ size = 215754
 sha256 = "11d28e9123a9156cb405d8d27b44256c9a58fb5decc2073a8f17862057e3aa0f"
 
 [[packages]]
-name = "coverage-enable-subprocess"
-version = "1.0"
-marker = "\"hatch-test\" in dependency_groups"
-dependencies = [
-    { name = "coverage" },
-]
-index = "https://pypi.org/simple/"
-
-[packages.sdist]
-name = "coverage_enable_subprocess-1.0.tar.gz"
-upload-time = 2016-05-11T18:49:48.048901+00:00
-url = "https://files.pythonhosted.org/packages/31/f4/57693bcf041ba641501b7a2fafc9d3d2de647355d78c6a2e07fb53648eaa/coverage_enable_subprocess-1.0.tar.gz"
-size = 2695
-
-[packages.sdist.hashes]
-sha256 = "fdbd3dc9532007cd87ef84f38e16024c5b0ccb4ab2d1755225a7edf937acc011"
-
-[[packages.wheels]]
-name = "coverage_enable_subprocess-1.0-py2.py3-none-any.whl"
-upload-time = 2016-05-11T18:48:49.701495+00:00
-url = "https://files.pythonhosted.org/packages/31/58/d8dd7edbf5e120942b6395b4c034506c68e56f656074522c83b59d9a4991/coverage_enable_subprocess-1.0-py2.py3-none-any.whl"
-size = 4033
-
-[packages.wheels.hashes]
-sha256 = "27982522339ec77662965e0d859da5662162962c874d54d2250426506818cbdc"
-
-[[packages]]
 name = "crosshair-tool"
 version = "0.0.115"
 marker = "\"crosshair\" in dependency_groups"
@@ -9155,6 +9128,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "d52ff550c5266544b242862d01fbf9667679302edaf460d748b452c71c45b6f4"
-selection-inputs-sha256 = "fd2f17d40d597ce744f29a5dd0e64083da9f1b30e5a0fd33058bac3516259629"
-contents-sha256 = "0ab1966be016361931df6404820c09a6fd65f503bf75d7c56e25f03b3637bc6f"
+all-inputs-sha256 = "f62694697ed43d2baf5a11b3515aba1b9e7657b34762159d13dcc6ab0ba82677"
+selection-inputs-sha256 = "5781babfcfc04c93476d4638b30ccde6d69df51dbb867fee4fd2e312acbed162"
+contents-sha256 = "bde52a4bd3b7508e53e775803493a4b163519d07f695626e4a0b852a55b2c188"

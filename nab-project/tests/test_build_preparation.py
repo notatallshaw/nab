@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -166,7 +165,6 @@ def test_worker_entrypoint(
     tmp_path: Path,
     build_index_url: str,
     builder_sidecar: str,
-    monkeypatch: pytest.MonkeyPatch,
     unprepared: str,
 ) -> None:
     command = tmp_path / "command.json"
@@ -183,11 +181,12 @@ def test_worker_entrypoint(
         ),
         encoding="utf-8",
     )
-    name = preparation_module.__name__
-    monkeypatch.delitem(sys.modules, name)
-    monkeypatch.setattr(sys, "argv", [name, str(command)])
-
-    runpy.run_module(name, run_name="__main__")
+    subprocess.run(  # noqa: S603 - the same interpreter and module as the build worker
+        [sys.executable, "-m", "nab_project._build.preparation", str(command)],
+        cwd=tmp_path,
+        check=True,
+        timeout=30,
+    )
 
     url = f"{build_index_url}builder/builder-1-py3-none-any.whl.metadata"
     assert (
@@ -303,13 +302,16 @@ def test_close_cancels_a_running_worker(tmp_path: Path) -> None:
     preparation = BuildInputPreparation(
         (tmp_path / "first", tmp_path / "later"), ResolveInputs(), tmp_path / "cache"
     )
-    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
-    preparation._process = process
+    script = Path(__file__).with_name("data") / "wait_for_input.py"
+    with subprocess.Popen(  # noqa: S603 - the current interpreter and checked test file
+        [sys.executable, "-I", str(script)], stdin=subprocess.PIPE
+    ) as process:
+        preparation._process = process
+        assert process.poll() is None
 
-    assert process.poll() is None
-    preparation.close()
+        preparation.close()
 
-    assert process.returncode
+        assert process.returncode
 
 
 def test_worker_only_fetches_its_listing_and_one_sidecar(build_index_url: str) -> None:

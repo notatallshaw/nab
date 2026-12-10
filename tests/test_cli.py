@@ -14,9 +14,7 @@ import json
 import logging
 import os
 import re
-import runpy
 import stat
-import subprocess
 import sys
 import sysconfig
 import tarfile
@@ -56,7 +54,7 @@ from nab._resolve import (
     resolve_group_selection,
 )
 from nab._run import ConfigLadder, _default_cache_dir, read_config_ladder
-from nab.cli import _system_exit_status, console_entry, main, run
+from nab.cli import _system_exit_status, main, run
 from nab.config.ladder import SourceRoots
 from nab.config.model import plan_targets, read_pyproject_config
 from nab.output import Printer, ProgressReporter, Verbosity
@@ -7011,50 +7009,15 @@ class TestPackageVersion:
         """The literal tracks the version the distribution declares."""
         assert nab_version.__version__ == importlib.metadata.version("nab")
 
-    @pytest.mark.usefixtures("restored_gc_state", "stubbed_gc_freeze")
-    def test_python_dash_m_runs_console_entry(self) -> None:
-        """``python -m nab`` ends in ``os._exit``, not by returning from main().
-
-        ``os._exit`` is patched because the real call would end the test
-        session from inside runpy.
-        """
-        with (
-            patch("nab.cli.main") as mock_main,
-            patch("nab.cli.os._exit") as mock_exit,
-        ):
-            runpy.run_module("nab", run_name="__main__")
-
-        mock_main.assert_called_once()
-        mock_exit.assert_called_once_with(0)
-
-    def test_python_dash_m_takes_the_collector_off_entry(self) -> None:
-        """``python -m nab`` calls :mod:`nab._entry`'s entry, not the CLI's.
-
-        Both end in the same CLI call, so the swap is invisible to any test
-        that only checks what the command did. Only :mod:`nab._entry` builds
-        the CLI's import graph with the collector off.
-        """
-        with (
-            patch("nab._entry.console_entry") as mock_entry,
-            patch("nab.cli.console_entry") as mock_cli_entry,
-        ):
-            runpy.run_module("nab", run_name="__main__")
-
-        mock_entry.assert_called_once_with()
-        assert mock_cli_entry.call_count == 0
-
 
 class TestMain:
     """Tests for the main() entry point."""
 
     def test_a_line_naming_no_command_is_refused(
-        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+        self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """main() reads its line off ``sys.argv`` when it is given none."""
-        monkeypatch.setattr(sys, "argv", ["nab"])
-
         with pytest.raises(SystemExit) as info:
-            main()
+            main([])
 
         assert info.value.code == 2
         assert "a command is required" in capsys.readouterr().err
@@ -7282,129 +7245,8 @@ class TestMain:
         assert gc.isenabled()
 
 
-class TestConsoleEntry:
-    """Tests for ``console_entry``, which both entry paths reach.
-
-    ``os._exit`` ends the process outright, so every test here patches it.
-    """
-
-    def test_exits_zero_when_main_returns(self) -> None:
-        """A command that returns normally exits 0 through ``os._exit``."""
-        with (
-            patch("nab.cli.main") as mock_main,
-            patch("nab.cli.os._exit") as mock_exit,
-        ):
-            console_entry()
-        mock_main.assert_called_once()
-        mock_exit.assert_called_once_with(0)
-
-    def test_carries_the_exit_code_through(self) -> None:
-        """``sys.exit(2)`` inside the command becomes exit status 2."""
-        with (
-            patch("nab.cli.main", side_effect=SystemExit(2)),
-            patch("nab.cli.os._exit") as mock_exit,
-        ):
-            console_entry()
-        mock_exit.assert_called_once_with(2)
-
-    def test_flushes_the_streams_before_exiting(self) -> None:
-        """Output written by the command is flushed, since ``os._exit`` will not."""
-        flushed: list[str] = []
-        with (
-            patch("nab.cli.main"),
-            patch.object(sys.stdout, "flush", lambda: flushed.append("out")),
-            patch.object(sys.stderr, "flush", lambda: flushed.append("err")),
-            patch("nab.cli.os._exit"),
-        ):
-            console_entry()
-        assert flushed == ["out", "err"]
-
-    def test_unflushed_output_exits_120(self) -> None:
-        """A stdout flush that fails still flushes stderr and exits 120."""
-        with (
-            patch("nab.cli.main"),
-            patch.object(sys.stdout, "flush", side_effect=OSError(28, "No space")),
-            patch.object(sys.stderr, "flush") as mock_stderr_flush,
-            patch("nab.cli.os._exit") as mock_exit,
-        ):
-            console_entry()
-        mock_stderr_flush.assert_called_once()
-        mock_exit.assert_called_once_with(120)
-
-    def test_an_unflushable_stderr_also_exits_120(self) -> None:
-        """A stderr flush that fails is the same loss as a stdout one."""
-        with (
-            patch("nab.cli.main"),
-            patch.object(sys.stderr, "flush", side_effect=OSError(28, "No space")),
-            patch("nab.cli.os._exit") as mock_exit,
-        ):
-            console_entry()
-        mock_exit.assert_called_once_with(120)
-
-    def test_a_dispatching_line_resumes_at_the_import_and_again_on_the_way_out(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        """A line that reaches a command runs ``resume`` at both call sites."""
-        resumed: list[int] = []
-        monkeypatch.setattr(
-            sys, "argv", ["nab", "cache", "dir", "--cache-dir", str(tmp_path)]
-        )
-
-        with patch("nab.cli.os._exit") as mock_exit:
-            console_entry(lambda: resumed.append(1))
-
-        assert resumed == [1, 1]
-        assert capsys.readouterr().out == f"{tmp_path}\n"
-        mock_exit.assert_called_once_with(0)
-
-    def test_a_line_that_never_dispatched_still_resumes_the_caller(self) -> None:
-        """A page or a refusal ends before dispatch, so the resume runs here.
-
-        ``os._exit`` follows, so this is the last chance to put back what
-        the process entry paused.
-        """
-        resumed: list[int] = []
-        with (
-            patch("nab.cli.main"),
-            patch("nab.cli.os._exit"),
-        ):
-            console_entry(lambda: resumed.append(1))
-
-        assert resumed == [1]
-
-    def test_a_crash_resumes_the_caller_before_it_propagates(self) -> None:
-        """An exception on its way to the interpreter leaves nothing paused."""
-        resumed: list[int] = []
-        with (
-            patch("nab.cli.main", side_effect=ValueError("boom")),
-            patch("nab.cli.os._exit"),
-            pytest.raises(ValueError, match="boom"),
-        ):
-            console_entry(lambda: resumed.append(1))
-
-        assert resumed == [1]
-
-    def test_a_crash_is_left_to_the_interpreter(self) -> None:
-        """Only ``SystemExit`` takes the fast exit; anything else propagates."""
-        with (
-            patch("nab.cli.main", side_effect=ValueError("boom")),
-            patch("nab.cli.os._exit") as mock_exit,
-            pytest.raises(ValueError, match="boom"),
-        ):
-            console_entry()
-        mock_exit.assert_not_called()
-
-
 class TestClosedStandardStreams:
-    """Tests for a run started with stdout or stderr closed.
-
-    CPython leaves the matching ``sys`` attribute as ``None`` when the
-    descriptor is closed before the process starts. ``os._exit`` ends the
-    process outright, so every test here patches it.
-    """
+    """Exercise missing streams and their restoration for in-process callers."""
 
     def test_lost_diagnostics_only_affect_the_current_call(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -7454,95 +7296,6 @@ class TestClosedStandardStreams:
         with pytest.raises(RuntimeError, match="callback failed"):
             run(("cache", "dir", "--cache-dir", str(tmp_path)), interrupted)
         assert sys.stderr is None
-
-    def test_closed_stdout_exits_120(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """``--version`` with no stdout exits 120 instead of crashing."""
-        monkeypatch.setattr(sys, "argv", ["nab", "--version"])
-        monkeypatch.setattr(sys, "stdout", None)
-        with patch("nab.cli.os._exit") as mock_exit:
-            console_entry()
-        mock_exit.assert_called_once_with(120)
-
-    def test_an_unwritten_closed_stream_exits_zero(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """``--version`` writes no diagnostics, so a closed stderr loses nothing."""
-        monkeypatch.setattr(sys, "argv", ["nab", "--version"])
-        monkeypatch.setattr(sys, "stderr", None)
-        with patch("nab.cli.os._exit") as mock_exit:
-            console_entry()
-        mock_exit.assert_called_once_with(0)
-
-    def test_closed_stderr_keeps_the_lockfile(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The lock still lands; only the run summary has nowhere to go."""
-        pyproject = _make_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        monkeypatch.setattr(
-            sys, "argv", ["nab", "lock", str(pyproject), "--output", str(out)]
-        )
-        monkeypatch.setattr(sys, "stderr", None)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-            ),
-            patch("nab.cli.os._exit") as mock_exit,
-        ):
-            console_entry()
-        assert 'name = "foo"' in out.read_text()
-        mock_exit.assert_called_once_with(120)
-
-    def test_closed_stderr_before_the_printer_exists(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A bad ``--color`` value is reported before the printer is built."""
-        monkeypatch.setattr(sys, "argv", ["nab", "--color", "rainbow", "lock"])
-        monkeypatch.setattr(sys, "stderr", None)
-        with patch("nab.cli.os._exit") as mock_exit:
-            console_entry()
-        mock_exit.assert_called_once_with(120)
-
-    def test_both_streams_closed_exits_120(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Losing both streams still exits 120."""
-        monkeypatch.setattr(sys, "argv", ["nab", "--color", "rainbow", "lock"])
-        monkeypatch.setattr(sys, "stdout", None)
-        monkeypatch.setattr(sys, "stderr", None)
-        with patch("nab.cli.os._exit") as mock_exit:
-            console_entry()
-        mock_exit.assert_called_once_with(120)
-
-    @pytest.mark.usefixtures("restored_gc_state", "stubbed_gc_freeze")
-    def test_python_dash_m_exits_120(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """``python -m nab`` exits 120 rather than returning normally."""
-        monkeypatch.setattr(sys, "argv", ["nab", "--version"])
-        monkeypatch.setattr(sys, "stdout", None)
-        with patch("nab.cli.os._exit") as mock_exit:
-            runpy.run_module("nab", run_name="__main__")
-        mock_exit.assert_called_once_with(120)
-
-    @pytest.mark.usefixtures("restored_gc_state", "stubbed_gc_freeze")
-    def test_python_dash_m_reports_a_loss_over_the_command_status(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A failing command whose error had nowhere to go exits 120, not 2."""
-        monkeypatch.setattr(sys, "argv", ["nab", "--color", "rainbow", "lock"])
-        monkeypatch.setattr(sys, "stderr", None)
-        with patch("nab.cli.os._exit") as mock_exit:
-            runpy.run_module("nab", run_name="__main__")
-        mock_exit.assert_called_once_with(120)
-
-    @pytest.mark.usefixtures("restored_gc_state", "stubbed_gc_freeze")
-    def test_python_dash_m_with_open_streams_keeps_its_status(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A run that loses no output keeps its own exit status."""
-        monkeypatch.setattr(sys, "argv", ["nab", "--color", "rainbow", "lock"])
-        with patch("nab.cli.os._exit") as mock_exit:
-            runpy.run_module("nab", run_name="__main__")
-        mock_exit.assert_called_once_with(2)
 
 
 class TestSystemExitStatus:
@@ -7597,18 +7350,13 @@ class TestMainWiresOutputOptions:
     ) -> tuple[Printer, _TtyStderr]:
         """Run ``main()`` over a stubbed lock; return its printer and stderr."""
         pyproject = _make_pyproject(tmp_path)
-        monkeypatch.setattr(
-            sys,
-            "argv",
-            [
-                "nab",
-                *flags,
-                "lock",
-                str(pyproject),
-                "--output",
-                str(tmp_path / "pylock.toml"),
-            ],
-        )
+        arguments = [
+            *flags,
+            "lock",
+            str(pyproject),
+            "--output",
+            str(tmp_path / "pylock.toml"),
+        ]
 
         stderr = _TtyStderr()
         monkeypatch.setattr(sys, "stderr", stderr)
@@ -7627,7 +7375,7 @@ class TestMainWiresOutputOptions:
             patch("nab._resolve.resolve_for_targets", side_effect=resolve),
             patch("nab._lock.write_lock"),
         ):
-            main()
+            main(arguments)
 
         (printer,) = printers
         return printer, stderr
@@ -7771,7 +7519,6 @@ class TestProgressReachesTheResolve:
                 progress.on_fetch()
             return _stub_resolve_result(pins={})
 
-        monkeypatch.setattr(sys, "argv", argv)
         stderr = _TtyStderr()
         monkeypatch.setattr(sys, "stderr", stderr)
 
@@ -7779,7 +7526,7 @@ class TestProgressReachesTheResolve:
             patch("nab._resolve.resolve_for_targets", side_effect=resolve),
             command_patch,
         ):
-            main()
+            main(argv)
 
         return received, stderr.getvalue()
 
@@ -7790,7 +7537,7 @@ class TestProgressReachesTheResolve:
         pyproject = _make_pyproject(tmp_path)
         received, stderr = self._run_main(
             monkeypatch,
-            ["nab", "lock", str(pyproject), "--output", str(tmp_path / "pylock.toml")],
+            ["lock", str(pyproject), "--output", str(tmp_path / "pylock.toml")],
             patch("nab._lock.write_lock"),
         )
 
@@ -7806,7 +7553,7 @@ class TestProgressReachesTheResolve:
         pyproject = _make_pyproject(tmp_path)
         received, stderr = self._run_main(
             monkeypatch,
-            ["nab", "download", str(pyproject), "--output", str(tmp_path / "vendor")],
+            ["download", str(pyproject), "--output", str(tmp_path / "vendor")],
             patch(
                 "nab._download.download_lock",
                 return_value=DownloadResult(written=(), skipped=()),
@@ -7826,7 +7573,6 @@ class TestProgressReachesTheResolve:
         received, stderr = self._run_main(
             monkeypatch,
             [
-                "nab",
                 "--no-progress",
                 "lock",
                 str(pyproject),
@@ -7847,7 +7593,6 @@ class TestProgressReachesTheResolve:
         received, stderr = self._run_main(
             monkeypatch,
             [
-                "nab",
                 "--no-progress",
                 "download",
                 str(pyproject),
@@ -7874,7 +7619,7 @@ class TestProgressReachesTheResolve:
         pyproject = _make_pyproject(tmp_path)
         _received, stderr = self._run_main(
             monkeypatch,
-            ["nab", "lock", str(pyproject), "--output", "-"],
+            ["lock", str(pyproject), "--output", "-"],
             patch("nab._lock.write_lock", return_value=""),
         )
 
@@ -8217,37 +7962,6 @@ class TestResolveTransport:
             asyncio.run(transport.aclose())
 
         make.assert_not_called()
-
-
-_PACKAGE_ENTRY_STATEMENTS = (
-    "import nab.cli",
-    "import nab._run",
-    "import nab._resolve",
-    "import nab._config_cmd",
-    "from nab._lock import lock",
-    "from nab._download import download",
-)
-
-
-class TestPackageEntryStatements:
-    """Each of these imports works in an interpreter holding no nab module."""
-
-    @pytest.mark.parametrize("statement", _PACKAGE_ENTRY_STATEMENTS)
-    def test_entry_statement_runs_in_a_fresh_interpreter(self, statement: str) -> None:
-        """Each statement is the first thing its interpreter does.
-
-        The suite itself always enters through ``nab.cli``, since
-        ``conftest`` imports it before any test runs, so no test reaches
-        these modules in the order a caller of one of them would.
-        """
-        probe = subprocess.run(  # noqa: S603 - the probe is this file's own source
-            [sys.executable, "-c", statement],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-
-        assert probe.returncode == 0, probe.stderr
 
 
 class TestDownloadCommand:

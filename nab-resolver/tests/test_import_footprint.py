@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from importlib import import_module
@@ -11,7 +12,12 @@ from pkgutil import walk_packages
 
 def test_resolver_import_footprint() -> None:
     """Import the resolver and check that it leaves unused modules unloaded."""
-    subprocess.run([sys.executable, __file__], check=True)  # noqa: S603
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in {"COVERAGE_PROCESS_CONFIG", "COVERAGE_PROCESS_START"}
+    }
+    subprocess.run([sys.executable, __file__], env=env, check=True)  # noqa: S603
 
 
 def check_resolver_imports(*, stdlib_only: bool) -> None:

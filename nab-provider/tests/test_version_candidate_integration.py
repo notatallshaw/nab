@@ -5,6 +5,7 @@ import os
 import pickle
 import subprocess
 import sys
+from pathlib import Path
 
 from packaging.version import Version
 
@@ -35,29 +36,18 @@ def test_native_candidate_identity_preserves_raw_labels_and_withdrawal() -> None
 
 
 def test_native_candidate_pickle_rehashes_under_another_seed() -> None:
-    setup = """import pickle, sys
-from packaging.version import Version
-from nab_provider.yanked.catalogue import Candidate
-candidate = Candidate('sample', Version('1.0'), yanked=False)
-"""
-    payload = subprocess.check_output(  # noqa: S603 - fixed interpreter and literal test program.
-        [
-            sys.executable,
-            "-c",
-            setup + "sys.stdout.buffer.write(pickle.dumps({candidate: 'metadata'}))",
-        ],
+    command = [sys.executable, str(Path(__file__).resolve())]
+    payload = subprocess.check_output(  # noqa: S603 - run this file at a fixed seed
+        [*command, "write"],
         env={**os.environ, "PYTHONHASHSEED": "0"},
+        timeout=30,
     )
-    subprocess.run(  # noqa: S603 - fixed interpreter and literal test program.
-        [
-            sys.executable,
-            "-c",
-            setup
-            + "assert pickle.loads(sys.stdin.buffer.read())[candidate] == 'metadata'",
-        ],
+    subprocess.run(  # noqa: S603 - run this file at a different fixed seed
+        [*command, "read"],
         input=payload,
         env={**os.environ, "PYTHONHASHSEED": "1"},
         check=True,
+        timeout=30,
     )
 
 
@@ -69,3 +59,23 @@ def test_extra_base_keeps_its_native_withdrawal_identity() -> None:
     assert type(base) is Candidate
     assert base == Candidate("sample", Version("1.0"), yanked=True)
     assert base.label == "1.0"
+
+
+def _check_pickle(action: str) -> None:
+    """Write the candidate lookup table or verify it in the receiving process."""
+    candidate = Candidate("sample", Version("1.0"), yanked=False)
+    if action == "write":
+        pickle.dump((hash(candidate), {candidate: "metadata"}), sys.stdout.buffer)
+        return
+
+    payload: tuple[int, dict[Candidate, str]] = pickle.load(  # noqa: S301 - pickle from this test
+        sys.stdin.buffer
+    )
+    writer_hash, metadata = payload
+
+    assert writer_hash != hash(candidate)
+    assert metadata[candidate] == "metadata"
+
+
+if __name__ == "__main__":
+    _check_pickle(sys.argv[1])
