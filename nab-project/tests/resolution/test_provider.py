@@ -27,7 +27,6 @@ from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.simple.local import LocalIndexClient, UnreadableLocalIndexError
 from nab_project._build import remote as project_remote_build
-from nab_project._resolve.engine import _raise_for_source_python
 from nab_project.fetch.coordinator import FetchCoordinator
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_with_coordinator
@@ -2869,8 +2868,8 @@ class TestLocalSources:
         assert [str(v) for v, _ in versions] == ["3.3.0"]
 
 
-class TestLocalVcsPythonGuardOverride:
-    """Source Python overrides apply during admission and final-pin checks."""
+class TestLocalSourcePythonOverride:
+    """Local source Python overrides apply before caching dependencies."""
 
     def _local_provider(
         self, tmp_path: Path, pyproject_rp: str, override_rp: str
@@ -2899,7 +2898,6 @@ class TestLocalVcsPythonGuardOverride:
         provider.get_dependencies("foo", V("1.0"))
         stamped = provider.metadata_cache[("foo", V("1.0"))].requires_python
         assert stamped == SpecifierSet(">=3.0")
-        _raise_for_source_python(provider, provider.target, {"foo": V("1.0")})
 
     def test_narrow_rejects(self, tmp_path: Path) -> None:
         provider = self._local_provider(tmp_path, ">=3.0", ">=3.11")

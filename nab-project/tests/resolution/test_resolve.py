@@ -24,7 +24,6 @@ from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.http.transport import AsyncHttpTransport
 from nab_project._resolve.engine import (
     _augment_resolution_error,
-    _raise_for_source_python,
     _ResolveObserver,
     _walk_no_versions_packages,
 )
@@ -5552,53 +5551,6 @@ class TestResolveUniversalPyprojectGroupConflict:
             target_result.pins == expected_pins
             for target_result in result.target_results
         )
-
-
-class TestLocalVcsRequiresPython:
-    """A local or VCS pin must satisfy the resolve's target Python."""
-
-    def _provider_with_local(
-        self, tmp_path: Path, body: str, *, python_version: str = "3.10.0"
-    ) -> Provider:
-        (tmp_path / "pyproject.toml").write_text(body, encoding="utf-8")
-        coordinator = make_coordinator([], package="foo")
-        provider = Provider(
-            coordinator,
-            target=ResolveTarget.for_host_python(python_version),
-            local_sources=[LocalSource("foo", str(tmp_path))],
-            build_policy=BuildPolicy.NEVER,
-        )
-        provider.fetch_versions("foo")
-        return provider
-
-    def test_excluding_python_raises(self, tmp_path: Path) -> None:
-        provider = self._provider_with_local(
-            tmp_path,
-            '[project]\nname = "foo"\nversion = "1.0"\nrequires-python = ">=3.12"\n',
-        )
-        with pytest.raises(ResolutionError, match="foo 1.0 requires Python"):
-            _raise_for_source_python(provider, provider.target, {"foo": V("1.0")})
-
-    def test_compatible_python_does_not_raise(self, tmp_path: Path) -> None:
-        provider = self._provider_with_local(
-            tmp_path,
-            '[project]\nname = "foo"\nversion = "1.0"\nrequires-python = ">=3.10"\n',
-        )
-        _raise_for_source_python(provider, provider.target, {"foo": V("1.0")})
-
-    def test_no_requires_python_does_not_raise(self, tmp_path: Path) -> None:
-        provider = self._provider_with_local(
-            tmp_path,
-            '[project]\nname = "foo"\nversion = "1.0"\n',
-        )
-        _raise_for_source_python(provider, provider.target, {"foo": V("1.0")})
-
-    def test_non_managed_pin_is_skipped(self, tmp_path: Path) -> None:
-        provider = self._provider_with_local(
-            tmp_path,
-            '[project]\nname = "foo"\nversion = "1.0"\nrequires-python = ">=3.12"\n',
-        )
-        _raise_for_source_python(provider, provider.target, {"bar": V("9.0")})
 
 
 def _index_wheels(name: str, *versions: str) -> list[WheelFile]:
