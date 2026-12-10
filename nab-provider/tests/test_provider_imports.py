@@ -16,7 +16,7 @@ from nab_resolver.resolver import Resolver
 
 _CONTEXT_MODULES = {
     "nab_index",
-    "nab_markersets._markersets",
+    "nab_markersets._algebra",
     "nab_markersets.conversions",
     "nab_markersets.markersets",
     "nab_project",

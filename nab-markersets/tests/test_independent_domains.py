@@ -7,19 +7,20 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from nab_markersets import _markersets as engine
+from nab_markersets._algebra import formula, rendering
+from nab_markersets._algebra import operations as engine
 from nab_markersets.markersets import MarkerSet
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
 
-def _cover(text: str, within: str, max_cells: int = 100_000) -> engine.Formula | None:
+def _cover(text: str, within: str, max_cells: int = 100_000) -> formula.Formula | None:
     """Attempt the independent cover directly so a fallback cannot hide a defect."""
-    source = engine._prepare_cover(engine.to_nnf(engine.parse(text)))
+    source = engine._prepare_cover(rendering.to_nnf(formula.parse(text)))
     store = engine.Memo()
     return engine._independent_cover(
-        source, engine._decompose_rows(engine.parse(within), store), max_cells, store
+        source, engine._decompose_rows(formula.parse(within), store), max_cells, store
     )
 
 
@@ -145,13 +146,15 @@ def test_axis_discarded_by_general_cover_still_reaches_public_fixed_point() -> N
 
 @pytest.mark.parametrize("equal", [False, True])
 def test_nonseparable_equivalence_uses_original_formulas(equal: bool) -> None:
-    left = engine.parse('("a" in extras and python_version >= "3.11") or "b" in extras')
-    right = engine.parse(
+    left = formula.parse(
+        '("a" in extras and python_version >= "3.11") or "b" in extras'
+    )
+    right = formula.parse(
         '("a" in extras and python_version >= "3.11") or "b" in extras'
         if equal
         else '("a" in extras and python_version >= "3.11") or "b" not in extras'
     )
-    universe = engine.parse('python_version >= "3.10" and python_version < "3.12"')
+    universe = formula.parse('python_version >= "3.10" and python_version < "3.12"')
     store = engine.Memo()
     rows = engine._decompose_rows(universe, store)
     assert (
@@ -173,7 +176,7 @@ def test_owned_comparison_budget_restores_unset_meter(
     monkeypatch.setattr(engine._work_meter, "remaining", None, raising=False)
     with pytest.raises(engine.IntractableMarkerSet, match="max_work"):
         engine.equivalent_within_rows(
-            engine.TRUE, engine.TRUE, engine.FALSE, 100_000, max_work=budget
+            formula.TRUE, formula.TRUE, formula.FALSE, 100_000, max_work=budget
         )
     assert engine._work_meter.remaining is None
 
@@ -182,15 +185,15 @@ def test_comparison_borrows_and_consumes_outer_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(engine._work_meter, "remaining", 10_000, raising=False)
-    source = engine.parse('"a" in extras')
+    source = formula.parse('"a" in extras')
     assert engine.equivalent_within_rows(
-        source, source, engine.TRUE, 100_000, max_work=0
+        source, source, formula.TRUE, 100_000, max_work=0
     )
     assert 0 < engine._work_meter.remaining < 10_000
     monkeypatch.setattr(engine._work_meter, "remaining", -1)
     with pytest.raises(engine.IntractableMarkerSet, match="max_work"):
         engine.equivalent_within_rows(
-            source, source, engine.FALSE, 100_000, max_work=10_000
+            source, source, formula.FALSE, 100_000, max_work=10_000
         )
     assert engine._work_meter.remaining < -1
 
@@ -202,9 +205,9 @@ def test_partial_attempt_does_not_reset_fallback_work(
     remaining: list[int] = []
 
     def fallback(
-        left: engine.Formula,
+        left: formula.Formula,
         rows: Sequence[engine._Row],
-        right: Sequence[engine.Formula],
+        right: Sequence[formula.Formula],
         max_cells: int,
         store: engine.Memo,
     ) -> bool:
@@ -213,9 +216,9 @@ def test_partial_attempt_does_not_reset_fallback_work(
 
     monkeypatch.setattr(engine, "_rows_equivalent", fallback)
     monkeypatch.setattr(engine._work_meter, "remaining", 10_000, raising=False)
-    source = engine.parse('"a" in extras')
+    source = formula.parse('"a" in extras')
     assert engine.equivalent_within_rows(
-        source, source, engine.TRUE, 16, max_work=10_000
+        source, source, formula.TRUE, 16, max_work=10_000
     )
     assert len(remaining) == 1
     assert 0 < engine._work_meter.remaining <= remaining[0] < 10_000
@@ -224,13 +227,13 @@ def test_partial_attempt_does_not_reset_fallback_work(
 def test_repeated_source_leaves_are_charged_before_comparison(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = engine.parse('"a" in extras')
+    source = formula.parse('"a" in extras')
     # Deliberately retain repeated executable leaves instead of parser normalization.
-    repeated = engine.AndNode((source,) * 100)
+    repeated = formula.AndNode((source,) * 100)
     monkeypatch.setattr(engine._work_meter, "remaining", None, raising=False)
     with pytest.raises(engine.IntractableMarkerSet, match="max_work"):
         engine.equivalent_within_rows(
-            repeated, repeated, engine.TRUE, 100_000, max_work=1_000
+            repeated, repeated, formula.TRUE, 100_000, max_work=1_000
         )
     assert engine._work_meter.remaining is None
 
@@ -249,21 +252,21 @@ def test_empty_rows_do_not_allocate_a_membership_powerset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _forbid_column_builds(monkeypatch)
-    source = engine.parse('"a" in extras')
+    source = formula.parse('"a" in extras')
     assert engine.equivalent_within_rows(
-        source, engine.FALSE, engine.FALSE, 100_000, max_work=100_000
+        source, formula.FALSE, formula.FALSE, 100_000, max_work=100_000
     )
 
 
 def test_first_row_difference_precedes_later_intractable_row() -> None:
-    left = engine.parse('"a" in extras')
-    universe = engine.parse(
+    left = formula.parse('"a" in extras')
+    universe = formula.parse(
         'sys_platform == "linux" or ('
         + " and ".join(f'"e{index}" in dependency_groups' for index in range(16))
         + ")"
     )
     assert not engine.equivalent_within_rows(
-        left, engine.FALSE, universe, 100_000, max_work=100_000
+        left, formula.FALSE, universe, 100_000, max_work=100_000
     )
 
 
@@ -272,18 +275,18 @@ def test_membership_admission_precedes_positioned_integer_construction(
     monkeypatch: pytest.MonkeyPatch, max_cells: int
 ) -> None:
     atoms = engine._prepare_cover(
-        engine.parse(" and ".join(f'"n{index}" in extras' for index in range(6)))
+        formula.parse(" and ".join(f'"n{index}" in extras' for index in range(6)))
     ).atoms
     axis = engine._FreeSetAxis(atoms, ())
-    reads: list[engine.Atom] = []
-    original = engine.Atom.__getattribute__
+    reads: list[formula.Atom] = []
+    original = formula.Atom.__getattribute__
 
-    def observed(atom: engine.Atom, name: str) -> object:
+    def observed(atom: formula.Atom, name: str) -> object:
         if name == "positive":
             reads.append(atom)
         return original(atom, name)
 
-    monkeypatch.setattr(engine.Atom, "__getattribute__", observed)
+    monkeypatch.setattr(formula.Atom, "__getattribute__", observed)
     assert engine._membership_patterns(axis, 1, max_cells) is None
     assert reads == []
 
@@ -292,10 +295,10 @@ def test_combined_table_allowance_declines_before_mask_construction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _forbid_column_builds(monkeypatch)
-    source = engine.parse('"a" in extras')
+    source = formula.parse('"a" in extras')
     assert (
         engine._independent_rows_equivalent(
-            source, source, [engine._Row({}, engine.TRUE)], 2, 75, engine.Memo()
+            source, source, [engine._Row({}, formula.TRUE)], 2, 75, engine.Memo()
         )
         is None
     )
@@ -330,15 +333,15 @@ def test_cap_declined_factor_becomes_admissible_after_general_atom_shrink(
         rows: Sequence[engine._Row],
         max_cells: int,
         store: engine.Memo,
-    ) -> engine.Formula | None:
+    ) -> formula.Formula | None:
         result = original(source, rows, max_cells, store)
         attempts.append((len(source.atoms), result is None))
         return result
 
     monkeypatch.setattr(engine, "_independent_cover", cover)
     text = '"a" in extras and os_name == "posix"'
-    universe = engine.parse('os_name == "posix"')
-    result = engine.simplify_within(engine.parse(text), universe, 100, 1_000_000)
+    universe = formula.parse('os_name == "posix"')
+    result = engine.simplify_within(formula.parse(text), universe, 100, 1_000_000)
     assert MarkerSet._wrap(result).to_marker_string() == '"a" in extras'
     assert attempts[0] == (2, True)
     assert attempts[-1] == (1, False)
@@ -350,8 +353,8 @@ def test_cap_declined_factor_becomes_admissible_after_general_atom_shrink(
 def test_bound_only_columns_are_reserved_before_truth_compilation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = engine.parse('"a" in extras')
-    bound = engine.parse(
+    source = formula.parse('"a" in extras')
+    bound = formula.parse(
         'python_version >= "3.10" and python_version < "3.12" and "x" in platform_release'
     )
     store = engine.Memo()
@@ -363,14 +366,14 @@ def test_bound_only_columns_are_reserved_before_truth_compilation(
 
     def compile_columns(
         space: engine._CellSpace, size: int
-    ) -> tuple[dict[engine.Atom, int], int]:
+    ) -> tuple[dict[formula.Atom, int], int]:
         calls.append(size)
         return original(space, size)
 
     # No source scalar columns exist; every scalar partition column belongs to the bound.
     predicates = engine.collect_atoms(rows[0].bound)
     space = engine._cell_space(
-        engine.make_and(engine.AtomLeaf(atom) for atom in predicates), 100_000, store
+        formula.make_and(formula.AtomLeaf(atom) for atom in predicates), 100_000, store
     )
     size = 1
     for partition in space.partitions:
@@ -398,10 +401,10 @@ def test_bound_only_columns_are_reserved_before_truth_compilation(
 def test_original_node_work_prices_repeated_complements(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = engine.parse('"a" in extras')
+    source = formula.parse('"a" in extras')
     nested = source
     for _ in range(40):
-        nested = engine.NotNode(nested)
+        nested = formula.NotNode(nested)
     charges: list[int] = []
     original = engine.charge_work
 
@@ -412,20 +415,20 @@ def test_original_node_work_prices_repeated_complements(
     monkeypatch.setattr(engine, "charge_work", charge)
     monkeypatch.setattr(engine._work_meter, "remaining", None, raising=False)
     assert engine.equivalent_within_rows(
-        nested, source, engine.TRUE, 100_000, max_work=100_000
+        nested, source, formula.TRUE, 100_000, max_work=100_000
     )
     # The per-cell comparison prices41 source nodes,1 right node and its loop work.
     assert 2 * (42 + 1) + 1 in charges
 
 
 def test_equivalence_skips_false_and_semantically_empty_rows() -> None:
-    source = engine.parse('"a" in extras')
+    source = formula.parse('"a" in extras')
     store = engine.Memo()
-    empty = engine.parse('python_version == "3.10" and python_full_version >= "3.11"')
+    empty = formula.parse('python_version == "3.10" and python_full_version >= "3.11"')
     rows = [
-        engine._Row({}, engine.FALSE),
+        engine._Row({}, formula.FALSE),
         engine._Row({}, empty),
-        engine._Row({}, engine.TRUE),
+        engine._Row({}, formula.TRUE),
     ]
     assert engine._independent_rows_equivalent(source, source, rows, 2, 100_000, store)
 
@@ -436,7 +439,7 @@ def test_membership_columns_match_each_subset(variable: str) -> None:
     predicates = [
         f'"{name}" {op} {variable}' for name in names for op in ("in", "not in")
     ]
-    atoms = engine.collect_atoms(engine.parse(" and ".join(predicates)))
+    atoms = engine.collect_atoms(formula.parse(" and ".join(predicates)))
     table = engine._membership_columns(atoms, 1 << len(names))
 
     assert table.size == 1 << len(names)
@@ -449,10 +452,10 @@ def test_membership_columns_match_each_subset(variable: str) -> None:
 
 
 def test_unadmitted_membership_domain_declines_without_preparing_columns() -> None:
-    source = engine.parse(" and ".join(f'"n{index}" in extras' for index in range(16)))
+    source = formula.parse(" and ".join(f'"n{index}" in extras' for index in range(16)))
     assert (
         engine._independent_rows_equivalent(
-            source, source, [engine._Row({}, engine.TRUE)], 32, 100_000, engine.Memo()
+            source, source, [engine._Row({}, formula.TRUE)], 32, 100_000, engine.Memo()
         )
         is None
     )
@@ -461,17 +464,17 @@ def test_unadmitted_membership_domain_declines_without_preparing_columns() -> No
 def test_scalar_projection_work_prices_every_column_width(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = engine.parse(
+    source = formula.parse(
         '"a" in extras and python_version >= "3.11" and "x" in platform_release'
     )
-    universe = engine.parse('python_version >= "3.10" and python_version < "3.12"')
+    universe = formula.parse('python_version >= "3.10" and python_version < "3.12"')
     store = engine.Memo()
     rows = engine._decompose_rows(universe, store)
     axis = engine._free_set_axis(engine.collect_atoms(source), rows)
     assert axis is not None
     columns = engine._row_pattern_columns(axis.others, rows[0], 100_000, store)
     membership = engine._row_pattern_columns(
-        axis.members, engine._Row({}, engine.TRUE), 100_000, store
+        axis.members, engine._Row({}, formula.TRUE), 100_000, store
     )
     assert columns is not None
     assert membership is not None

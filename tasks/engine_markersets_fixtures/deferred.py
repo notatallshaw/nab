@@ -19,6 +19,18 @@ def _through_package() -> str:
     return conversions.MarkerSetCache.__name__
 
 
+def _algebra_module() -> str:
+    from nab_markersets._algebra import formula  # noqa: PLC0415 - test a deferred import
+
+    return formula.Atom.__name__
+
+
+def _algebra_symbol() -> str:
+    from nab_markersets._algebra.formula import Atom  # noqa: PLC0415 - test a deferred import
+
+    return Atom.__name__
+
+
 def _dispatch_direct() -> str:
     return _direct()
 

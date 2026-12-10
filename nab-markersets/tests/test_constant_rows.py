@@ -6,7 +6,8 @@ from itertools import product
 
 import pytest
 
-from nab_markersets import _markersets as engine
+from nab_markersets._algebra import formula
+from nab_markersets._algebra import operations as engine
 
 
 @pytest.fixture(autouse=True)
@@ -18,21 +19,21 @@ def _meter(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_restricted_constants_use_one_empty_decision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    left = engine.parse('sys_platform == "linux"')
-    right = engine.parse('sys_platform != "win32"')
-    universe = engine.parse('sys_platform == "linux"')
-    calls: list[engine.Formula] = []
+    left = formula.parse('sys_platform == "linux"')
+    right = formula.parse('sys_platform != "win32"')
+    universe = formula.parse('sys_platform == "linux"')
+    calls: list[formula.Formula] = []
     original = engine.is_empty
 
     def empty(
-        node: engine.Formula, max_cells: int, store: engine.Memo | None = None
+        node: formula.Formula, max_cells: int, store: engine.Memo | None = None
     ) -> bool:
         calls.append(node)
         return original(node, max_cells, store)
 
     monkeypatch.setattr(engine, "is_empty", empty)
     assert engine.equivalent_within_rows(left, right, universe, 1000, engine.Memo())
-    assert calls == [engine.FALSE]
+    assert calls == [formula.FALSE]
 
 
 @pytest.mark.parametrize(
@@ -42,9 +43,9 @@ def test_restricted_constants_use_one_empty_decision(
 def test_constant_rows_keep_their_truth_table(
     *, left_value: bool, right_value: bool, bound_value: bool
 ) -> None:
-    left = engine.TRUE if left_value else engine.FALSE
-    right = engine.TRUE if right_value else engine.FALSE
-    bound = engine.TRUE if bound_value else engine.FALSE
+    left = formula.TRUE if left_value else formula.FALSE
+    right = formula.TRUE if right_value else formula.FALSE
+    bound = formula.TRUE if bound_value else formula.FALSE
     row = engine._Row({}, bound)
 
     actual = engine._rows_equivalent(left, [row], [right], 1000, engine.Memo())
@@ -63,10 +64,10 @@ def test_identical_constants_preserve_work_and_refusal(
 ) -> None:
     store = engine.Memo()
     if warm:
-        assert engine.is_empty(engine.FALSE, 1000, store)
+        assert engine.is_empty(formula.FALSE, 1000, store)
     monkeypatch.setattr(engine._work_meter, "remaining", remaining)
-    node = engine.TRUE if value else engine.FALSE
-    row = engine._Row({}, engine.TRUE)
+    node = formula.TRUE if value else formula.FALSE
+    row = engine._Row({}, formula.TRUE)
 
     if remaining is not None and remaining < 0:
         with pytest.raises(engine.IntractableMarkerSet):
@@ -80,27 +81,27 @@ def test_identical_constants_retain_the_zero_work_decision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = engine.Memo()
-    row = engine._Row({}, engine.TRUE)
-    assert engine._rows_equivalent(engine.TRUE, [row], [engine.TRUE], 1000, store)
+    row = engine._Row({}, formula.TRUE)
+    assert engine._rows_equivalent(formula.TRUE, [row], [formula.TRUE], 1000, store)
 
     monkeypatch.setattr(engine._work_meter, "remaining", -1)
     with pytest.raises(engine.IntractableMarkerSet):
-        engine.is_empty(engine.FALSE, 1000, store)
+        engine.is_empty(formula.FALSE, 1000, store)
 
 
 def test_nonconstant_identity_keeps_partition_guards() -> None:
-    source = engine.parse('python_full_version < "3.12"')
-    row = engine._Row({}, engine.TRUE)
+    source = formula.parse('python_full_version < "3.12"')
+    row = engine._Row({}, formula.TRUE)
     with pytest.raises(engine.IntractableMarkerSet):
         engine._rows_equivalent(source, [row], [source], 1, engine.Memo())
 
 
 def test_identical_constants_do_not_skip_later_rows() -> None:
-    source = engine.parse('sys_platform == "linux"')
+    source = formula.parse('sys_platform == "linux"')
     rows = [
-        engine._Row({"sys_platform": "win32"}, engine.TRUE),
-        engine._Row({"sys_platform": "linux"}, engine.TRUE),
+        engine._Row({"sys_platform": "win32"}, formula.TRUE),
+        engine._Row({"sys_platform": "linux"}, formula.TRUE),
     ]
     assert not engine._rows_equivalent(
-        source, rows, [engine.FALSE, engine.FALSE], 1000, engine.Memo()
+        source, rows, [formula.FALSE, formula.FALSE], 1000, engine.Memo()
     )

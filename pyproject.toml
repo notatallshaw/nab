@@ -698,7 +698,7 @@ missing-super-call = "ignore"
 redundant-cast = "ignore"
 
 [[tool.pyrefly.sub-config]]
-matches = "nab-markersets/src/nab_markersets/_markersets.py"
+matches = "nab-markersets/src/nab_markersets/_algebra/formula.py"
 [tool.pyrefly.sub-config.errors]
 # Atom initializes its interned instances in __new__.
 uninitialized-instance-variable = "ignore"

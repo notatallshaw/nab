@@ -7,7 +7,8 @@ from math import prod
 
 import pytest
 
-from nab_markersets import _markersets as engine
+from nab_markersets._algebra import formula, partitions
+from nab_markersets._algebra import operations as engine
 from nab_markersets._compat import get_int_max_str_digits
 from nab_markersets.errors import IntractableMarkerSet
 
@@ -22,7 +23,7 @@ def subsets(monkeypatch: pytest.MonkeyPatch) -> list[frozenset[str]]:
         seen.append(result)
         return result
 
-    monkeypatch.setattr(engine, "frozenset", observed, raising=False)
+    monkeypatch.setattr(partitions, "frozenset", observed, raising=False)
     return seen
 
 
@@ -41,7 +42,7 @@ def subsets(monkeypatch: pytest.MonkeyPatch) -> list[frozenset[str]]:
 def test_admitted_partitions_and_witness_order_match_eager_preparation(
     text: str,
 ) -> None:
-    node = engine.parse(text)
+    node = formula.parse(text)
     atoms = engine.collect_atoms(node)
     grouped = engine._atoms_by_axis(atoms)
     expected = [
@@ -68,7 +69,7 @@ def test_product_boundary_defers_only_refused_subsets(
     subsets: list[frozenset[str]],
     max_cells: int,
 ) -> None:
-    node = engine.parse('"a" in extras and sys_platform == "linux"')
+    node = formula.parse('"a" in extras and sys_platform == "linux"')
     store = engine.Memo()
     monkeypatch.setattr(engine._work_meter, "remaining", 100, raising=False)
     if max_cells == 7:
@@ -76,7 +77,7 @@ def test_product_boundary_defers_only_refused_subsets(
             engine._cell_space(node, max_cells, store)
         assert subsets == []
         assert engine._work_meter.remaining == 100
-        assert all(key[0][0] != engine.AXIS_SET for key in store.partitions)
+        assert all(key[0][0] != formula.AXIS_SET for key in store.partitions)
     else:
         space = engine._cell_space(node, max_cells, store)
         assert space.units == 8
@@ -89,8 +90,8 @@ def test_product_boundary_defers_only_refused_subsets(
 def test_product_counts_repeated_leaf_occurrences(
     subsets: list[frozenset[str]], max_cells: int
 ) -> None:
-    leaf = engine.parse('"a" in extras')
-    node = engine.AndNode((leaf,) * 9)
+    leaf = formula.parse('"a" in extras')
+    node = formula.AndNode((leaf,) * 9)
     if max_cells == 17:
         with pytest.raises(IntractableMarkerSet, match="cell product exceeds"):
             engine._cell_space(node, max_cells, engine.Memo())
@@ -133,18 +134,18 @@ def test_axis_guards_keep_encounter_order_before_product_refusal(
     store = engine.Memo()
     monkeypatch.setattr(engine._work_meter, "remaining", -1, raising=False)
     with pytest.raises(IntractableMarkerSet, match=error):
-        engine._cell_space(engine.parse(text), max_cells, store)
+        engine._cell_space(formula.parse(text), max_cells, store)
     assert subsets == []
     assert engine._work_meter.remaining == -1
-    assert all(key[0][0] != engine.AXIS_SET for key in store.partitions)
+    assert all(key[0][0] != formula.AXIS_SET for key in store.partitions)
 
 
 def test_refused_product_preserves_a_preexisting_set_partition(
     subsets: list[frozenset[str]],
 ) -> None:
-    node = engine.parse('"a" in extras and sys_platform == "linux"')
+    node = formula.parse('"a" in extras and sys_platform == "linux"')
     store = engine.Memo()
-    set_axis = (engine.AXIS_SET, "extras")
+    set_axis = (formula.AXIS_SET, "extras")
     atoms = engine._atoms_by_axis(engine.collect_atoms(node))[set_axis]
     cached = engine.partition_axis(set_axis, atoms, 7, store)
     assert len(subsets) == 2
@@ -158,10 +159,10 @@ def test_refused_product_preserves_a_preexisting_set_partition(
 def test_a_larger_budget_cache_does_not_skip_the_current_axis_guard(
     subsets: list[frozenset[str]],
 ) -> None:
-    node = engine.parse('"a" in extras and "a" not in extras')
+    node = formula.parse('"a" in extras and "a" not in extras')
     atoms = engine.collect_atoms(node)
     store = engine.Memo()
-    engine.partition_axis((engine.AXIS_SET, "extras"), atoms, 4, store)
+    engine.partition_axis((formula.AXIS_SET, "extras"), atoms, 4, store)
     assert len(subsets) == 2
 
     with pytest.raises(IntractableMarkerSet, match="axis work 2x2 atoms"):
@@ -174,19 +175,19 @@ def test_refusal_then_smaller_query_builds_once_and_reuses(
     subsets: list[frozenset[str]],
 ) -> None:
     store = engine.Memo()
-    refused = engine.parse('"a" in extras and sys_platform == "linux"')
+    refused = formula.parse('"a" in extras and sys_platform == "linux"')
     for _ in range(2):
         with pytest.raises(IntractableMarkerSet, match="cell product exceeds"):
             engine._cell_space(refused, 7, store)
     assert subsets == []
 
-    admitted = engine.parse('"a" in extras')
+    admitted = formula.parse('"a" in extras')
     first = engine._cell_space(admitted, 7, store)
     second = engine._cell_space(admitted, 7, store)
     assert first == second
     assert first.partitions[0] is second.partitions[0]
     direct = engine.partition_axis(
-        (engine.AXIS_SET, "extras"), engine.collect_atoms(admitted), 7, store
+        (formula.AXIS_SET, "extras"), engine.collect_atoms(admitted), 7, store
     )
     assert direct == first.partitions[0]
     assert len(subsets) == 2
@@ -195,7 +196,7 @@ def test_refusal_then_smaller_query_builds_once_and_reuses(
 def test_work_refusal_happens_after_admitted_set_is_cached(
     monkeypatch: pytest.MonkeyPatch, subsets: list[frozenset[str]]
 ) -> None:
-    node = engine.parse('"a" in extras')
+    node = formula.parse('"a" in extras')
     store = engine.Memo()
     monkeypatch.setattr(engine._work_meter, "remaining", 1, raising=False)
     with pytest.raises(IntractableMarkerSet, match="marker operation work exceeds"):
@@ -214,7 +215,7 @@ def test_constant_space_keeps_zero_units_without_charging_a_negative_meter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(engine._work_meter, "remaining", -1, raising=False)
-    space = engine._cell_space(engine.FALSE, -1, engine.Memo())
+    space = engine._cell_space(formula.FALSE, -1, engine.Memo())
     assert space == engine._CellSpace([], [], [], 0, -1)
     assert engine._work_meter.remaining == -1
 
@@ -222,7 +223,7 @@ def test_constant_space_keeps_zero_units_without_charging_a_negative_meter(
 def test_two_names_keep_subset_and_vector_order(
     subsets: list[frozenset[str]],
 ) -> None:
-    node = engine.parse('"b" in extras and "a" not in extras')
+    node = formula.parse('"b" in extras and "a" not in extras')
     space = engine._cell_space(node, 16, engine.Memo())
     assert subsets == [
         frozenset(),
@@ -244,7 +245,7 @@ def test_two_names_keep_subset_and_vector_order(
 def test_mixed_warm_and_cold_sets_keep_exact_product_boundary(
     subsets: list[frozenset[str]], cached_index: int, max_cells: int
 ) -> None:
-    node = engine.parse('"a" in extras and "b" in extras and "c" in dependency_groups')
+    node = formula.parse('"a" in extras and "b" in extras and "c" in dependency_groups')
     grouped = engine._atoms_by_axis(engine.collect_atoms(node))
     axes = list(grouped)
     store = engine.Memo()
@@ -271,18 +272,18 @@ def test_mixed_warm_and_cold_sets_keep_exact_product_boundary(
 def test_repeated_refusal_reuses_the_later_scalar_partition(
     monkeypatch: pytest.MonkeyPatch, subsets: list[frozenset[str]]
 ) -> None:
-    node = engine.parse('"a" in extras and sys_platform == "linux"')
+    node = formula.parse('"a" in extras and sys_platform == "linux"')
     store = engine.Memo()
-    real = engine.partition_value_axis
+    real = partitions.partition_value_axis
     calls: list[str] = []
 
     def observed(
-        variable: str, atoms: Iterable[engine.Atom], max_cells: int, memo: engine.Memo
-    ) -> list[engine.Cell]:
+        variable: str, atoms: Iterable[formula.Atom], max_cells: int, memo: engine.Memo
+    ) -> list[partitions.Cell]:
         calls.append(variable)
         return real(variable, list(atoms), max_cells, memo)
 
-    monkeypatch.setattr(engine, "partition_value_axis", observed)
+    monkeypatch.setattr(partitions, "partition_value_axis", observed)
     for _ in range(2):
         with pytest.raises(IntractableMarkerSet, match="cell product exceeds"):
             engine._cell_space(node, 7, store)
@@ -304,17 +305,19 @@ def test_numeric_literal_and_set_guard_keep_original_priority(
     set_first: bool,
 ) -> None:
     literal = "9" * (get_int_max_str_digits() + 1)
-    version = engine.AtomLeaf(
-        engine.Atom(
-            engine.AXIS_VALUE,
+    version = formula.AtomLeaf(
+        formula.Atom(
+            formula.AXIS_VALUE,
             "python_full_version",
             "python_full_version",
             ">=",
             literal,
         )
     )
-    membership = engine.parse('"a" in extras and "a" not in extras')
-    node = engine.AndNode((membership, version) if set_first else (version, membership))
+    membership = formula.parse('"a" in extras and "a" not in extras')
+    node = formula.AndNode(
+        (membership, version) if set_first else (version, membership)
+    )
     expected = (
         "axis work 2x2 atoms"
         if set_first and max_cells == 3

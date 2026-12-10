@@ -9,7 +9,7 @@ from collections.abc import Sequence
 import pytest
 from packaging.markers import InvalidMarker, Marker, UndefinedComparison
 
-from nab_markersets import _markersets
+from nab_markersets._algebra import formula
 from nab_markersets.errors import IntractableMarkerSet
 from nab_markersets.marker_syntax import extra_equality_name, requires_named_extra
 from nab_markersets.markersets import MarkerSet, variable_names
@@ -105,10 +105,10 @@ def test_joint_construction_rejects_marker_subclasses_like_ordinary_construction
 def test_ordinary_construction_does_not_collect_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def unexpected(_node: Sequence[_markersets.MarkerNode], _names: set[str]) -> None:
+    def unexpected(_node: Sequence[formula.MarkerNode], _names: set[str]) -> None:
         pytest.fail("ordinary construction collected variable names")
 
-    monkeypatch.setattr(_markersets, "_collect_variables", unexpected)
+    monkeypatch.setattr(formula, "_collect_variables", unexpected)
     converted = MarkerSet.from_marker('sys_platform == "linux"')
     assert converted.evaluate({"sys_platform": "linux"})
     assert not converted.evaluate({"sys_platform": "win32"})
@@ -121,7 +121,7 @@ def test_joint_construction_parses_once(monkeypatch: pytest.MonkeyPatch) -> None
         calls.append(source)
         return Marker(source)
 
-    monkeypatch.setattr(_markersets, "Marker", parse)
+    monkeypatch.setattr(formula, "Marker", parse)
     converted, names = MarkerSet.from_marker_with_variables('python_version >= "3.9"')
 
     assert calls == ['python_version >= "3.9"']
@@ -132,14 +132,14 @@ def test_joint_construction_parses_once(monkeypatch: pytest.MonkeyPatch) -> None
 def test_joint_constructor_failure_precedes_name_collection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original = _markersets._collect_variables
-    calls: list[Sequence[_markersets.MarkerNode]] = []
+    original = formula._collect_variables
+    calls: list[Sequence[formula.MarkerNode]] = []
 
-    def collect(node: Sequence[_markersets.MarkerNode], names: set[str]) -> None:
+    def collect(node: Sequence[formula.MarkerNode], names: set[str]) -> None:
         calls.append(node)
         original(node, names)
 
-    monkeypatch.setattr(_markersets, "_collect_variables", collect)
+    monkeypatch.setattr(formula, "_collect_variables", collect)
     with pytest.raises(UndefinedComparison):
         MarkerSet.from_marker_with_variables('sys_platform ~= "linux"')
     assert calls == []

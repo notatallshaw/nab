@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from nab_markersets import _markersets as engine
+from nab_markersets._algebra import formula, partitions, rendering
+from nab_markersets._algebra import operations as engine
 from nab_markersets.errors import IntractableMarkerSet
 from nab_markersets.markersets import DecisionStore, MarkerSet
 
@@ -275,17 +276,17 @@ def test_exhausted_partition_work_does_not_start_the_greedy_fallback(
     fallbacks = []
 
     def exhaust_space(
-        node: engine.Formula, max_cells: int, shared: engine.Memo
+        node: formula.Formula, max_cells: int, shared: engine.Memo
     ) -> engine._CellSpace:
         engine.charge_work(1_000_001)
         return original_space(node, max_cells, shared)
 
     def record_fallback(
-        node: engine.Formula,
+        node: formula.Formula,
         rows: Sequence[engine._Row],
         max_cells: int,
         shared: engine.Memo,
-    ) -> engine.Formula:
+    ) -> formula.Formula:
         fallbacks.append(node)
         return original(node, rows, max_cells, shared)
 
@@ -319,19 +320,19 @@ def test_compiled_partitions_serve_the_emission_equivalence_guard(
         'python_version == "3.9" or python_version == "3.10"'
     )
     store = DecisionStore()
-    original = engine._partition_axis
+    original = partitions.build_partition
     calls = []
 
     def record_partition(
-        axis: engine.Axis,
-        atoms: Sequence[engine.Atom],
+        axis: partitions.Axis,
+        atoms: Sequence[formula.Atom],
         max_cells: int,
         shared: engine.Memo,
-    ) -> list[engine.Cell]:
+    ) -> list[partitions.Cell]:
         calls.append(axis)
         return original(axis, atoms, max_cells, shared)
 
-    monkeypatch.setattr(engine, "_partition_axis", record_partition)
+    monkeypatch.setattr(partitions, "build_partition", record_partition)
     result = source.simplify(within=within, store=store)
     text = result.to_marker_string(store=store)
     assert text is not None
@@ -363,17 +364,17 @@ def test_aggregate_pattern_cap_falls_back_with_remaining_work(
         original_charge(units)
 
     def record_fallback(
-        node: engine.Formula,
+        node: formula.Formula,
         rows: Sequence[engine._Row],
         max_cells: int,
         shared: engine.Memo,
-    ) -> engine.Formula:
+    ) -> formula.Formula:
         for environment in environments:
             assert MarkerSet._wrap(node).evaluate(environment) == source.evaluate(
                 environment
             )
         assert tuple(row.pins for row in rows) == environments
-        assert all(row.bound is engine.TRUE for row in rows)
+        assert all(row.bound is formula.TRUE for row in rows)
         assert max_cells == 4
         assert shared is store
         assert engine._work_meter.remaining == 1_000_000 - sum(charges)
@@ -385,7 +386,7 @@ def test_aggregate_pattern_cap_falls_back_with_remaining_work(
     monkeypatch.setattr(engine._work_meter, "remaining", 777, raising=False)
     result = engine.simplify_within(source._tree, within._tree, 4, 1_000_000, store)
 
-    assert engine.serialize(result) == 'os_name == "posix"'
+    assert rendering.serialize(result) == 'os_name == "posix"'
     assert len(remaining) == 1
     assert 0 < remaining[0] < 1_000_000
     assert engine._work_meter.remaining == 777
@@ -396,7 +397,7 @@ def test_work_limit_precedes_normalization_and_large_child_stack(
 ) -> None:
     source = MarkerSet.from_marker('os_name == "posix"')
     within = MarkerSet.from_marker(" and ".join(['os_name == "posix"'] * 1000))
-    original = engine.to_nnf
+    original = rendering.to_nnf
     charge = engine.charge_work
     normalized = []
     charges = []
@@ -407,22 +408,22 @@ def test_work_limit_precedes_normalization_and_large_child_stack(
 
         __slots__ = ()
 
-        def __iter__(self) -> Iterator[engine.Formula]:
+        def __iter__(self) -> Iterator[formula.Formula]:
             iterated.append(True)
             return super().__iter__()
 
-    assert isinstance(within._tree, engine.AndNode)
-    within = MarkerSet._wrap(engine.AndNode(TrackedChildren(within._tree.children)))
+    assert isinstance(within._tree, formula.AndNode)
+    within = MarkerSet._wrap(formula.AndNode(TrackedChildren(within._tree.children)))
 
     def record_charge(units: int) -> None:
         charges.append(units)
         charge(units)
 
-    def record_normalization(node: engine.Formula) -> engine.Formula:
+    def record_normalization(node: formula.Formula) -> formula.Formula:
         normalized.append(node)
         return original(node)
 
-    monkeypatch.setattr(engine, "to_nnf", record_normalization)
+    monkeypatch.setattr(rendering, "to_nnf", record_normalization)
     monkeypatch.setattr(engine, "charge_work", record_charge)
     monkeypatch.setattr(engine._work_meter, "remaining", 777, raising=False)
     with pytest.raises(IntractableMarkerSet, match="work exceeds"):

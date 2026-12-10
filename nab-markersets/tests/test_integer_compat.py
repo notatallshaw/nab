@@ -8,7 +8,8 @@ import sys
 import pytest
 
 from nab_markersets import _compat
-from nab_markersets.markersets import MarkerSet, _markersets
+from nab_markersets._algebra import formula
+from nab_markersets.markersets import MarkerSet
 
 
 def test_missing_integer_limit_is_unlimited(
@@ -18,7 +19,7 @@ def test_missing_integer_limit_is_unlimited(
     namespace = runpy.run_path(_compat.__file__)
     get_limit = namespace["get_int_max_str_digits"]
     assert get_limit() == 0
-    monkeypatch.setattr(_markersets, "get_int_max_str_digits", get_limit)
+    monkeypatch.setattr(formula, "get_int_max_str_digits", get_limit)
     assert MarkerSet.from_marker('python_version >= "3.9"').evaluate(
         {"python_version": "3.11"}
     )
