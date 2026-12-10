@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from nab_provider.archive import ArchiveRequest, ArchiveRequestError
+from nab_provider.sources.archive import ArchiveRequest, ArchiveRequestError
 
 
 class TestArchiveRequestParse:

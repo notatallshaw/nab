@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
     from packaging.utils import NormalizedName
 
-    from .._json_decode import JsonValue
+    from nab_provider.index.json_values import JsonValue
 
 
 # The pre-PEP 714 key.  PEP 714 defines no ``data-`` prefixed JSON key,

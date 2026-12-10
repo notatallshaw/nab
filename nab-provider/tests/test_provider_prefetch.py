@@ -23,10 +23,8 @@ from nab_provider.provider import (
     Provider,
     ResolutionStrategy,
     UnsupportedSdistError,
-    UnsupportedVcsError,
-    VcsConfig,
-    VcsPolicy,
 )
+from nab_provider.sources.vcs_admission import UnsupportedVcsError, VcsConfig, VcsPolicy
 from nab_provider.testing import (
     FakeFetchPort,
     make_coordinator,

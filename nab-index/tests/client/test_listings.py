@@ -11,6 +11,7 @@ from nab_provider.errors import (
     MalformedSimpleResponseError,
 )
 from nab_provider.index.files import SdistFile, WheelFile
+from nab_provider.index.json_values import JsonValue
 
 INDEX = "https://example.com/"
 
@@ -126,3 +127,168 @@ def test_unusable_url_is_skipped(file_entry: dict[str, object], bad_url: str) ->
     files = parse_files({"files": entries}, INDEX, "foo")
 
     assert [file.url for file in files] == [file_entry["url"]]
+
+
+@pytest.mark.parametrize(
+    ("fields", "advertised", "digest"),
+    [
+        pytest.param({}, False, None, id="absent"),
+        pytest.param({"core-metadata": False}, False, None, id="false"),
+        pytest.param({"core-metadata": True}, True, None, id="boolean"),
+        pytest.param({"dist-info-metadata": True}, True, None, id="legacy-boolean"),
+        pytest.param(
+            {"dist-info-metadata": {"sha256": "ab"}},
+            True,
+            ("sha256", "ab"),
+            id="legacy-digest",
+        ),
+        pytest.param(
+            {"core-metadata": False, "dist-info-metadata": {"sha256": "ab"}},
+            False,
+            None,
+            id="false-over-legacy-digest",
+        ),
+        pytest.param(
+            {"core-metadata": True, "dist-info-metadata": False},
+            True,
+            None,
+            id="true-over-legacy-false",
+        ),
+        pytest.param(
+            {"core-metadata": True, "dist-info-metadata": {"sha256": "ab"}},
+            True,
+            None,
+            id="true-over-legacy-digest",
+        ),
+        pytest.param(
+            {
+                "core-metadata": {"sha256": "AAAA"},
+                "dist-info-metadata": {"sha256": "BBBB"},
+            },
+            True,
+            ("sha256", "aaaa"),
+            id="modern-over-legacy-digest",
+        ),
+        pytest.param(
+            {"core-metadata": {"SHA256": "ABCD"}},
+            True,
+            ("sha256", "abcd"),
+            id="uppercase",
+        ),
+        pytest.param(
+            {"core-metadata": {"blake2b": "ab"}}, True, None, id="unsupported"
+        ),
+        pytest.param(
+            {"core-metadata": {"sha512": "ABCD"}},
+            True,
+            ("sha512", "abcd"),
+            id="sha512",
+        ),
+        pytest.param(
+            {"core-metadata": {"sha384": "ABCD"}},
+            True,
+            ("sha384", "abcd"),
+            id="sha384",
+        ),
+        pytest.param(
+            {"core-metadata": {"sha512": "aaaa", "sha256": "bbbb"}},
+            True,
+            ("sha256", "bbbb"),
+            id="prefer-sha256",
+        ),
+        pytest.param(
+            {"core-metadata": {"sha512": "aaaa", "sha384": "bbbb"}},
+            True,
+            ("sha384", "bbbb"),
+            id="prefer-sha384",
+        ),
+        pytest.param(
+            {"core-metadata": {"blake2b": "aaaa", "sha512": "bbbb"}},
+            True,
+            ("sha512", "bbbb"),
+            id="skip-unsupported",
+        ),
+        pytest.param({"core-metadata": {"sha256": ""}}, True, None, id="empty-digest"),
+        pytest.param(
+            {"core-metadata": {"sha256": "not-a-digest"}},
+            True,
+            None,
+            id="nonhex-digest",
+        ),
+        pytest.param(
+            {"core-metadata": {"sha256": "", "sha512": "a" * 128}},
+            True,
+            ("sha512", "a" * 128),
+            id="skip-empty-digest",
+        ),
+    ],
+)
+def test_listing_advertises_and_binds_wheel_metadata(
+    fields: dict[str, JsonValue], advertised: bool, digest: tuple[str, str] | None
+) -> None:
+    name = "foo-1.0-py3-none-any.whl"
+    (wheel,) = parse_files(
+        {"files": [{"filename": name, "url": name, **fields}]}, INDEX, "foo"
+    )
+
+    assert isinstance(wheel, WheelFile)
+    assert wheel.has_metadata is advertised
+    assert wheel.metadata_hash == digest
+
+
+def test_listing_retains_unparsed_integrity_tables() -> None:
+    data = {
+        "files": [
+            {
+                "filename": "foo-1.0-py3-none-any.whl",
+                "url": "https://example.com/foo-1.0-py3-none-any.whl",
+                "hashes": {"SHA256": "A" * 64},
+                "core-metadata": {"sha256": "b" * 64},
+            },
+            {
+                "filename": "foo-1.0.tar.gz",
+                "url": "https://example.com/foo-1.0.tar.gz",
+                "hashes": {"sha256": "c" * 64},
+            },
+        ],
+    }
+
+    wheel, sdist = parse_files(data, INDEX, "foo")
+    assert isinstance(wheel, WheelFile)
+    assert isinstance(sdist, SdistFile)
+
+    assert wheel.raw_hashes() == {"SHA256": "A" * 64}
+    assert wheel.raw_sidecar() == {"sha256": "b" * 64}
+    assert sdist.raw_hashes() == {"sha256": "c" * 64}
+
+    assert wheel.hashes == (("sha256", "a" * 64),)
+    assert wheel.metadata_hash == ("sha256", "b" * 64)
+    assert sdist.hashes == (("sha256", "c" * 64),)
+
+
+@pytest.mark.parametrize(
+    ("flag", "reason"),
+    [
+        pytest.param({}, False, id="absent"),
+        pytest.param({"yanked": False}, False, id="false"),
+        pytest.param({"yanked": ""}, False, id="empty-reason"),
+        pytest.param({"yanked": True}, True, id="true"),
+        pytest.param({"yanked": "release withdrawn"}, "release withdrawn", id="reason"),
+    ],
+)
+def test_listing_keeps_withdrawal_reason_per_file(
+    flag: dict[str, JsonValue], reason: bool | str
+) -> None:
+    first = "foo-1.0-py3-none-any.whl"
+    second = "foo-2.0-py3-none-any.whl"
+    entries: list[JsonValue] = [
+        {"filename": first, "url": first, **flag},
+        {"filename": second, "url": second},
+    ]
+
+    files = parse_files({"files": entries}, INDEX, "foo")
+
+    assert [(file.filename, file.yanked) for file in files] == [
+        (first, reason),
+        (second, False),
+    ]

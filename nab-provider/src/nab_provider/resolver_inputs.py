@@ -1,9 +1,8 @@
 """Turn a project's PEP 508 requirements into the resolver's input shape.
 
-Pure: no index, coordinator or provider involved.  It asks the config only
-whether a direct-URL requirement is admitted, so it takes a
-:class:`~nab_provider.vcs_admission.VcsConfig` rather than the whole thing,
-and takes the marker predicate as an argument.
+The input builder checks direct URLs with
+:class:`~nab_provider.sources.vcs_admission.VcsConfig` and evaluates markers
+with the caller's predicate.
 """
 
 from __future__ import annotations
@@ -12,7 +11,7 @@ __lazy_modules__ = (
     "collections",
     "nab_provider.errors",
     "nab_provider.extra_keys",
-    "nab_provider.vcs_admission",
+    "nab_provider.sources.vcs_admission",
     "nab_resolver.errors",
     "nab_resolver.types",
     "packaging.utils",
@@ -35,7 +34,7 @@ from .conflict_kind import EMPTY_MEMBERSHIP_SETS, KIND_EXTRA, MARKER_VARIABLE_FO
 from .errors import ConfigError
 from .extra_keys import join_extra, split_extra
 from .pep508 import MARKER_COMPARISON
-from .vcs_admission import admit_vcs_url
+from .sources.vcs_admission import admit_vcs_url
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -46,7 +45,7 @@ if TYPE_CHECKING:
 
     from nab_resolver.types import RangeProtocol
 
-    from .vcs_admission import VcsConfig
+    from .sources.vcs_admission import VcsConfig
 
     # Whether a dependency marker holds for one environment.
     MarkerHolds = Callable[[Marker, Mapping[str, str]], bool]

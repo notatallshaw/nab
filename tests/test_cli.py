@@ -93,9 +93,9 @@ from nab_provider.provider import (
     MissingExtraError,
     ResolutionStrategy,
     SiblingMetadataDivergenceError,
-    UnsupportedVcsError,
 )
 from nab_provider.requirements_file import InvalidProjectRequirementError
+from nab_provider.sources.vcs_admission import UnsupportedVcsError
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import IntractableMarkerError, ResolveTarget, host_environment
 from nab_provider.testing import FakeFetchPort, make_metadata, make_wheel

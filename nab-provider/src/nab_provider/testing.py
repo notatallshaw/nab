@@ -47,13 +47,8 @@ if TYPE_CHECKING:
 
     from .fetch_port import RangeMetadataResult
     from .metadata import WheelMetadata
-    from .policy import (
-        BuildPolicy,
-        DistPolicy,
-        MetadataPolicy,
-        SourceMaterialization,
-        SourceRequest,
-    )
+    from .policy import BuildPolicy, DistPolicy, MetadataPolicy
+    from .sources.model import SourceMaterialization, SourceRequest
 
 __all__ = [
     "REQUESTS",

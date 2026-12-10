@@ -14,9 +14,9 @@ from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.policy import DistPolicy, MetadataPolicy
 from nab_provider.provider import Provider
 from nab_provider.resolver_inputs import build_resolver_inputs
+from nab_provider.sources.vcs_admission import VcsConfig
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_sdist
-from nab_provider.vcs_admission import VcsConfig
 from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver.errors import ResolutionError
 from nab_resolver.types import RootRequirement

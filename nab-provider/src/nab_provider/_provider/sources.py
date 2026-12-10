@@ -10,10 +10,10 @@ from ``[project].version`` or took from the build backend.
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "nab_provider.archive",
     "nab_provider.errors",
     "nab_provider.index.files",
-    "nab_provider.vcs_admission",
+    "nab_provider.sources.archive",
+    "nab_provider.sources.vcs_admission",
     "nab_resolver.diagnostics",
     "packaging.utils",
 )
@@ -24,10 +24,10 @@ from packaging.utils import canonicalize_name
 
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
-from ..archive import ArchiveRequest
 from ..errors import SourceNameMismatchError
 from ..index.files import SdistFile
-from ..vcs_admission import VcsPolicy, admit_vcs_url
+from ..sources.archive import ArchiveRequest
+from ..sources.vcs_admission import VcsPolicy, admit_vcs_url
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -35,8 +35,8 @@ if TYPE_CHECKING:
     from packaging.version import Version
 
     from ..metadata import WheelMetadata
-    from ..policy import ArchiveSource, LocalSource, VcsSource
     from ..provider import Provider
+    from ..sources.model import ArchiveSource, LocalSource, VcsSource
 
 
 def index_local_sources(sources: list[LocalSource]) -> dict[str, LocalSource]:

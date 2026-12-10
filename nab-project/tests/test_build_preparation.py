@@ -34,7 +34,8 @@ from nab_project.lockfile.model import (
 from nab_provider.errors import HttpError
 from nab_provider.index.config import IndexConfig
 from nab_provider.overrides import PackageOverride
-from nab_provider.policy import BuildPolicy, LocalSource
+from nab_provider.policy import BuildPolicy
+from nab_provider.sources.model import LocalSource
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import pkg_override
 

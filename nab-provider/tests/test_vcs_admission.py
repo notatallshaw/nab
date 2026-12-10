@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from nab_provider.vcs_admission import (
+from nab_provider.sources.vcs_admission import (
     UnsupportedVcsError,
     VcsConfig,
     VcsPolicy,
@@ -17,7 +17,7 @@ from nab_provider.vcs_admission import (
     known_vcs_schemes,
     split_vcs_scheme,
 )
-from nab_provider.vcs_request import VcsRequest
+from nab_provider.sources.vcs_request import VcsRequest
 
 _FORTY = "0123456789abcdef0123456789abcdef01234567"
 

@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 from packaging.version import InvalidVersion, Version
 
-from nab_provider.vcs_request import VcsCloneError
+from nab_provider.sources.vcs_request import VcsCloneError
 
 _MARKER = "nab-complete"
 _CONTROL_TIMEOUT = 120

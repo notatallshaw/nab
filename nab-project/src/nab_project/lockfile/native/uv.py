@@ -50,7 +50,7 @@ if TYPE_CHECKING:
     from packaging.pylock import Package, PackageArchive, PackageSdist, PackageWheel
     from packaging.requirements import Requirement
 
-    from nab_provider.policy import LocalSource
+    from nab_provider.sources.model import LocalSource
 
     from ..model import LockInput, TargetLock
     from ..pylock import ProjectedPackage

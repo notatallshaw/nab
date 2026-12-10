@@ -29,6 +29,7 @@ from nab_provider.index.files import (
     defer_sidecar_hash,
     rehydrated_wheel,
 )
+from nab_provider.index.json_values import JsonValue
 from nab_provider.value import replace
 
 DIGEST = "a" * 64
@@ -440,7 +441,7 @@ def test_digest_mismatch_is_not_corruption() -> None:
     assert corruption_reason(encode(SAMPLE, "b" * 64)) is None
 
 
-def _deferred_wheel(hashes: object, *, sidecar: object) -> WheelFile:
+def _deferred_wheel(hashes: JsonValue, *, sidecar: JsonValue) -> WheelFile:
     """A wheel holding ``hashes`` and ``sidecar`` as the index served them."""
     wheel = WheelFile(
         filename="pkg-1.0-py3-none-any.whl",

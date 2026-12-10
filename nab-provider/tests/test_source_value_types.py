@@ -21,21 +21,19 @@ import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_provider.archive import ArchiveRequest
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride, PackageOverride
-from nab_provider.policy import (
+from nab_provider.policy import BuildPolicy, DistPolicy, MetadataPolicy
+from nab_provider.sources.archive import ArchiveRequest
+from nab_provider.sources.model import (
     ArchiveSource,
-    BuildPolicy,
-    DistPolicy,
     LocalSource,
-    MetadataPolicy,
     SourceMaterialization,
     SourceRequest,
     VcsSource,
 )
+from nab_provider.sources.vcs_request import VcsClone, VcsRequest
 from nab_provider.value import SlottedValue
-from nab_provider.vcs_request import VcsClone, VcsRequest
 
 SHA = "0" * 40
 OTHER_SHA = "1" * 40

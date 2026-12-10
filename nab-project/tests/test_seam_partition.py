@@ -18,17 +18,15 @@ from nab_project.inputs import ResolveInputs
 from nab_provider.index.config import IndexConfig
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import (
-    ArchiveSource,
     BuildPolicy,
     DecisionOrder,
     DistPolicy,
-    LocalSource,
     MetadataPolicy,
     ResolutionStrategy,
-    VcsSource,
 )
+from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
+from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
 from nab_provider.testing import pkg_override
-from nab_provider.vcs_admission import VcsConfig, VcsPolicy
 
 if TYPE_CHECKING:
     from pathlib import Path

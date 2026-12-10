@@ -22,13 +22,11 @@ from nab_provider.provider import (
     DistPolicy,
     Provider,
     ResolutionStrategy,
-    VcsConfig,
-    VcsPolicy,
     join_extra,
     split_extra,
 )
 from nab_provider.requirements_file import expand_self_extras
-from nab_provider.vcs_admission import admit_vcs_url
+from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy, admit_vcs_url
 from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 from nab_resolver.types import RootRequirement

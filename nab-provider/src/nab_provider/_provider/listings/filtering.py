@@ -41,8 +41,8 @@ if TYPE_CHECKING:
 
     from packaging.ranges import VersionRange
 
-    from ...policy import ArchiveSource, LocalSource, VcsSource
     from ...provider import DistFile, ListingFilterCache, Provider, ProviderStats
+    from ...sources.model import ArchiveSource, LocalSource, VcsSource
     from ...target import ResolveTarget
 
     _PreparedListing = tuple[

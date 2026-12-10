@@ -16,6 +16,7 @@ from nab_provider.index.files import (
     rehydrated_wheel,
     release_wheel_payload,
 )
+from nab_provider.index.json_values import JsonObject, JsonValue
 from nab_provider.testing import make_wheel
 
 DIGEST = "a" * 64
@@ -25,7 +26,13 @@ SHA512 = "sha512"
 _TIMEOUT = 10.0
 
 
-def _deferred_wheel(hashes: object, *, sidecar: object) -> WheelFile:
+class AlgorithmText(str):
+    """A digest name supplied by a caller as a string subclass."""
+
+    __slots__ = ()
+
+
+def _deferred_wheel(hashes: JsonValue, *, sidecar: JsonValue) -> WheelFile:
     """A wheel holding ``hashes`` and ``sidecar`` as the index served them."""
     wheel = WheelFile(
         filename="pkg-1.0-py3-none-any.whl",
@@ -40,7 +47,7 @@ def _deferred_wheel(hashes: object, *, sidecar: object) -> WheelFile:
     return wheel
 
 
-def _rehydrated_wheel(table: dict[object, str]) -> WheelFile:
+def _rehydrated_wheel(table: JsonObject) -> WheelFile:
     """A wheel rebuilt from a cached listing row that holds ``table`` for both fields."""
     return rehydrated_wheel(
         filename="pkg-1.0-py3-none-any.whl",
@@ -55,7 +62,7 @@ def _rehydrated_wheel(table: dict[object, str]) -> WheelFile:
     )
 
 
-def _deferred_sdist(hashes: object) -> SdistFile:
+def _deferred_sdist(hashes: JsonValue) -> SdistFile:
     """A source distribution holding ``hashes`` as the index served them."""
     sdist = SdistFile(
         filename="pkg-1.0.tar.gz",
@@ -135,35 +142,29 @@ def test_a_rehydrated_lone_sha256_table_is_held_as_the_digest_alone() -> None:
 
 
 def test_a_rehydrated_one_algorithm_table_keeps_the_name_the_row_carried() -> None:
-    """One blob decodes to one name object, so re-interning it per row buys nothing."""
     algo = b"sha512".decode()
     assert algo is not SHA512
 
     wheel = _rehydrated_wheel({algo: SHA512_DIGEST})
-    hashes, metadata = wheel._raw_hashes, wheel._raw_metadata
-    assert isinstance(hashes, tuple)
-    assert isinstance(metadata, tuple)
 
-    assert hashes == (algo, SHA512_DIGEST)
-    assert hashes[0] is algo
-    assert metadata[0] is algo
+    hashes, sidecar = wheel.raw_hashes(), wheel.raw_sidecar()
+    assert isinstance(hashes, dict)
+    assert isinstance(sidecar, dict)
+    assert hashes == sidecar == {algo: SHA512_DIGEST}
+    assert next(iter(hashes)) is algo
+    assert next(iter(sidecar)) is algo
 
     # Reading the field parses and interns, so the pair a caller sees is unchanged.
     assert wheel.hashes == ((SHA512, SHA512_DIGEST),)
     assert wheel.hashes[0][0] is SHA512
 
 
-@pytest.mark.parametrize(
-    "table", [{"sha256": DIGEST, "sha512": "f" * 128}, {7: DIGEST}]
-)
-def test_a_rehydrated_table_the_pair_form_cannot_hold_is_kept_whole(
-    table: dict[object, str],
-) -> None:
-    """Several algorithms, or a name that is not a string, is held as it stands."""
+def test_a_rehydrated_table_with_multiple_algorithms_is_kept_whole() -> None:
+    table: JsonObject = {"sha256": DIGEST, "sha512": "f" * 128}
     wheel = _rehydrated_wheel(table)
 
-    assert wheel._raw_hashes == table
-    assert wheel._raw_metadata == table
+    assert wheel.raw_hashes() is table
+    assert wheel.raw_sidecar() is table
 
 
 def test_a_read_keeps_the_table_it_parsed() -> None:
@@ -228,11 +229,12 @@ def test_a_value_that_is_not_a_table_defers_nothing() -> None:
     assert wheel.metadata_hash is None
 
 
-def test_a_table_keyed_by_a_non_string_defers_as_it_stands() -> None:
-    wheel = _deferred_wheel({7: DIGEST}, sidecar=True)
+def test_a_table_with_a_string_subclass_key_keeps_the_original() -> None:
+    table: JsonObject = {AlgorithmText("SHA512"): SHA512_DIGEST}
+    wheel = _deferred_wheel(table, sidecar=True)
 
-    assert wheel.raw_hashes() == {7: DIGEST}
-    assert wheel.hashes == ()
+    assert wheel.raw_hashes() is table
+    assert wheel.hashes == ((SHA512, SHA512_DIGEST),)
 
 
 def test_a_source_distribution_has_no_sidecar_hash_to_defer() -> None:

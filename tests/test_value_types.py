@@ -56,19 +56,17 @@ from nab_project.value import ValueType
 from nab_provider.index.config import IndexConfig
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.policy import (
-    ArchiveSource,
     BuildPolicy,
     DecisionOrder,
     DistPolicy,
-    LocalSource,
     MetadataPolicy,
     ResolutionStrategy,
     ResolveMode,
-    VcsSource,
 )
+from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
+from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ImplementationOverride, MatrixInclude
-from nab_provider.vcs_admission import VcsConfig, VcsPolicy
 
 
 def _parse(value: Any, where: str) -> Any:

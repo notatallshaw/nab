@@ -138,7 +138,7 @@ if TYPE_CHECKING:
 
     from nab_index.http.transport import AsyncHttpTransport
     from nab_provider.metadata import WheelMetadata
-    from nab_provider.policy import SourceMaterialization, SourceRequest
+    from nab_provider.sources.model import SourceMaterialization, SourceRequest
 
     from .inputs import ResolveInputs
 

@@ -13,13 +13,8 @@ from nab_provider._provider.metadata_resolver import (
     target_dep_signature,
 )
 from nab_provider.metadata import WheelMetadata
-from nab_provider.provider import (
-    BuildPolicy,
-    Provider,
-    UnsupportedVcsError,
-    VcsConfig,
-    VcsPolicy,
-)
+from nab_provider.provider import BuildPolicy, Provider
+from nab_provider.sources.vcs_admission import UnsupportedVcsError, VcsConfig, VcsPolicy
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import (
     FakeFetchPort,

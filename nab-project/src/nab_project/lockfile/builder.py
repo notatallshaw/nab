@@ -19,7 +19,6 @@ __lazy_modules__ = (
     "nab_project.lockfile.groups",
     "nab_project.lockfile.model",
     "nab_project.paths",
-    "nab_provider.archive",
     "nab_provider.digest",
     "nab_provider.errors",
     "nab_provider.extra_keys",
@@ -29,7 +28,8 @@ __lazy_modules__ = (
     "nab_provider.iso8601",
     "nab_provider.metadata",
     "nab_provider.policy",
-    "nab_provider.vcs_request",
+    "nab_provider.sources.archive",
+    "nab_provider.sources.vcs_request",
     "nab_resolver.diagnostics",
     "packaging.specifiers",
     "packaging.utils",
@@ -52,7 +52,6 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
 from nab_index.urls import strip_userinfo
-from nab_provider.archive import ArchiveRequest
 from nab_provider.digest import is_hex_digest
 from nab_provider.errors import IndexAccessError
 from nab_provider.extra_keys import split_extra
@@ -62,8 +61,9 @@ from nab_provider.index.hashes import ACCEPTED_HASH_ALGORITHMS
 from nab_provider.iso8601 import parse_iso_datetime
 from nab_provider.metadata import parse_metadata, validate_specifier_versions
 from nab_provider.policy import DistPolicy
+from nab_provider.sources.archive import ArchiveRequest
+from nab_provider.sources.vcs_request import VcsRequest
 from nab_provider.value import replace
-from nab_provider.vcs_request import VcsRequest
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from .. import toml_io
@@ -93,7 +93,7 @@ if TYPE_CHECKING:
 
     from nab_provider.declarations import DependencyDeclaration
     from nab_provider.index.config import IndexConfig
-    from nab_provider.policy import ArchiveSource, LocalSource, VcsSource
+    from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
     from nab_provider.target import ResolveTarget
 
     from .model import LockInput, PinShape

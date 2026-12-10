@@ -15,7 +15,7 @@ after admission lets the URL through.
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "nab_provider.vcs_request",
+    "nab_provider.sources.vcs_request",
     "nab_resolver.diagnostics",
     "posixpath",
     "urllib.parse",

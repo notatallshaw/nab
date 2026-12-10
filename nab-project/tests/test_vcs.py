@@ -19,17 +19,15 @@ from nab_project.lockfile.model import VcsPin
 from nab_provider.metadata import WheelMetadata
 from nab_provider.provider import (
     BuildPolicy,
-    LocalSource,
     Provider,
     SourceNameMismatchError,
     UnsupportedSdistError,
-    VcsConfig,
-    VcsPolicy,
-    VcsSource,
 )
+from nab_provider.sources.model import LocalSource, VcsSource
+from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
+from nab_provider.sources.vcs_request import VcsClone, VcsCloneError, VcsRequest
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import FakeFetchPort
-from nab_provider.vcs_request import VcsClone, VcsCloneError, VcsRequest
 from nab_test_support.coordinator import make_coordinator
 
 from .vcs_fixtures import cached_git_checkout

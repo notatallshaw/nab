@@ -23,7 +23,8 @@ from ..urls import url_for_diagnostic
 from ._pep503 import json_listing
 
 if TYPE_CHECKING:
-    from .._json_decode import JsonValue
+    from nab_provider.index.json_values import JsonValue
+
     from ..http.transport import HttpResponse
 
 HTTP_NOT_FOUND = 404

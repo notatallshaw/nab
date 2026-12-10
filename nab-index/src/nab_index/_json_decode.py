@@ -2,19 +2,15 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = (
-    "json",
-    "typing",
-)
+__lazy_modules__ = ("json",)
 
 import json
-from typing import TypeAlias
+from typing import TYPE_CHECKING
 
-__all__ = ["JsonValue", "decode_json"]
+if TYPE_CHECKING:
+    from nab_provider.index.json_values import JsonValue
 
-JsonValue: TypeAlias = (
-    bool | int | float | str | list["JsonValue"] | dict[str, "JsonValue"] | None
-)
+__all__ = ["decode_json", "json_array", "json_bool", "json_text"]
 
 
 def decode_json(raw: bytes | str) -> JsonValue:
@@ -28,4 +24,31 @@ def decode_json(raw: bytes | str) -> JsonValue:
     except RecursionError as exc:
         msg = "nested too deeply to decode"
         raise ValueError(msg) from exc
+    return value
+
+
+def json_array(value: JsonValue) -> list[JsonValue]:
+    """Read an array from a decoded JSON value."""
+    if not isinstance(value, list):
+        msg = "expected a list"
+        raise TypeError(msg)
+
+    return value
+
+
+def json_bool(value: JsonValue) -> bool:
+    """Read a JSON boolean."""
+    if type(value) is not bool:
+        msg = "expected a boolean"
+        raise TypeError(msg)
+
+    return value
+
+
+def json_text(value: JsonValue) -> str:
+    """Read a JSON string."""
+    if type(value) is not str:
+        msg = "expected text"
+        raise TypeError(msg)
+
     return value

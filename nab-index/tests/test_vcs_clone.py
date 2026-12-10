@@ -18,7 +18,7 @@ from nab_index.vcs._checkout import (
     _clone_complete,
     _resolve_sha,
 )
-from nab_provider.vcs_request import VcsCloneError, VcsRequest
+from nab_provider.sources.vcs_request import VcsCloneError, VcsRequest
 
 
 def _mark_complete(clone_dir: Path) -> None:

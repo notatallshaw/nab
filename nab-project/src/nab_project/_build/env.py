@@ -44,9 +44,9 @@ __lazy_modules__ = (
     "nab_provider.pep508",
     "nab_provider.policy",
     "nab_provider.requirements_file",
+    "nab_provider.sources.vcs_admission",
     "nab_provider.tags",
     "nab_provider.target",
-    "nab_provider.vcs_admission",
     "nab_resolver.diagnostics",
     "os",
     "packaging.specifiers",
@@ -111,10 +111,10 @@ from nab_provider.overrides import PackageOverride
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import BuildPolicy, DistPolicy
 from nab_provider.requirements_file import InvalidProjectRequirementError
+from nab_provider.sources.vcs_admission import UnsupportedVcsError
 from nab_provider.tags import TagSet
 from nab_provider.target import ResolveTarget, host_environment
 from nab_provider.value import replace
-from nab_provider.vcs_admission import UnsupportedVcsError
 from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 

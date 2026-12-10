@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from .index.files import WheelFile
     from .index.store import InMemoryIndex
     from .metadata import WheelMetadata
-    from .policy import SourceMaterialization, SourceRequest
+    from .sources.model import SourceMaterialization, SourceRequest
 
 __all__ = [
     "BoundedListingPrefetch",

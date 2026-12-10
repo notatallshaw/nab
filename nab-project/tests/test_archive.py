@@ -43,17 +43,17 @@ from nab_project.download import (
 )
 from nab_project.fetch import FetchCoordinator
 from nab_project.lockfile.model import ArchivePin, LockInput, TargetLock
-from nab_provider.archive import ArchiveRequest
 from nab_provider.errors import HttpError, SdistHashMismatchError
 from nab_provider.index.config import IndexConfig
 from nab_provider.metadata import WheelMetadata
 from nab_provider.provider import (
-    ArchiveSource,
     BuildPolicy,
     Provider,
     SourceNameMismatchError,
     UnsupportedSdistError,
 )
+from nab_provider.sources.archive import ArchiveRequest
+from nab_provider.sources.model import ArchiveSource
 from nab_provider.target import ResolveTarget
 from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator
@@ -327,7 +327,7 @@ class TestArchiveIndexing:
             )
 
     def test_archive_collides_with_local_source(self, tmp_path: Path) -> None:
-        from nab_provider.provider import LocalSource
+        from nab_provider.sources.model import LocalSource
 
         digest = "a" * 64
         with pytest.raises(ValueError, match="duplicate source"):

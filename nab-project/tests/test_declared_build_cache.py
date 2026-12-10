@@ -18,11 +18,12 @@ from nab_project._sources import extract_source_metadata
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_for_targets
 from nab_provider.errors import SourceBuildPolicyError, UnsupportedSdistError
-from nab_provider.policy import ArchiveSource, BuildPolicy, LocalSource, VcsSource
+from nab_provider.policy import BuildPolicy
+from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
+from nab_provider.sources.vcs_admission import VcsConfig
+from nab_provider.sources.vcs_request import VcsClone
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import Matrix, ResolveTarget
-from nab_provider.vcs_admission import VcsConfig
-from nab_provider.vcs_request import VcsClone
 
 _BACKEND = """\
 import os

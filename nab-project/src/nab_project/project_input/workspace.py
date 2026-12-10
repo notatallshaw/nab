@@ -3,7 +3,7 @@
 A "workspace" is a table of members declared by a project: either
 ``[tool.nab.workspace]`` in its ``pyproject.toml`` or ``[workspace]`` in
 the project-dir ``nab.toml``.  Every member is synthesised into a
-:class:`~nab_provider.provider.LocalSource`.  The provider then prefers
+:class:`~nab_provider.sources.model.LocalSource`.  The provider then prefers
 those local sources over PyPI by canonical name, so a member package
 resolves against its in-tree source instead of being fetched from the
 index.
@@ -39,7 +39,7 @@ from packaging.utils import InvalidName, canonicalize_name
 
 from nab_candidates.records import HashableRecord
 from nab_provider.pep508 import parse_requirement
-from nab_provider.policy import LocalSource, workspace_requirement
+from nab_provider.sources.model import LocalSource, workspace_requirement
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from .. import toml_io

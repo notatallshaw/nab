@@ -18,16 +18,16 @@ __lazy_modules__ = (
     "nab_project.lockfile.policy",
     "nab_project.paths",
     "nab_project.project_input.workspace",
-    "nab_provider.archive",
     "nab_provider.index.config",
     "nab_provider.iso8601",
     "nab_provider.overrides",
     "nab_provider.pep508",
     "nab_provider.policy",
-    "nab_provider.subdir",
+    "nab_provider.sources.archive",
+    "nab_provider.sources.subdirectory",
+    "nab_provider.sources.vcs_admission",
     "nab_provider.tags",
     "nab_provider.target",
-    "nab_provider.vcs_admission",
     "nab_resolver.diagnostics",
     "packaging.specifiers",
     "packaging.utils",
@@ -64,24 +64,23 @@ from nab_project.lockfile.policy import LockPolicy
 from nab_project.paths import is_usable_path_name, resolve_path
 from nab_project.project_input.workspace import WorkspaceConfig, WorkspaceDiscoveryError
 from nab_project.value import ValueType
-from nab_provider.archive import ArchiveRequest, ArchiveRequestError
 from nab_provider.errors import ConfigError
 from nab_provider.index.config import IndexConfig, SimpleSerialization
 from nab_provider.iso8601 import parse_iso_datetime
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import (
-    ArchiveSource,
     BuildPolicy,
     DecisionOrder,
     DistPolicy,
-    LocalSource,
     MetadataPolicy,
     ResolutionStrategy,
     ResolveMode,
-    VcsSource,
 )
-from nab_provider.subdir import subdirectory_escapes
+from nab_provider.sources.archive import ArchiveRequest, ArchiveRequestError
+from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
+from nab_provider.sources.subdirectory import subdirectory_escapes
+from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy, known_vcs_schemes
 from nab_provider.tags import (
     DEFAULT_LIBC,
     LIBC_MAJOR,
@@ -95,7 +94,6 @@ from nab_provider.target import (
     Matrix,
     MatrixInclude,
 )
-from nab_provider.vcs_admission import VcsConfig, VcsPolicy, known_vcs_schemes
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from ..policy_migrations import DIST_POLICY_REPLACEMENTS

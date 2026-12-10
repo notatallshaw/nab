@@ -15,6 +15,7 @@ class TestParseHashes:
 
     def test_single_entry_malformed(self) -> None:
         assert parse_hash_table({"sha256": 123}) == ()
+        assert parse_hash_table({7: "a" * 64}) == ()
 
     def test_multiple_entries(self) -> None:
         result = parse_hash_table({"sha256": "a" * 64, "md5": "b" * 32})

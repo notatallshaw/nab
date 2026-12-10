@@ -21,7 +21,7 @@ Supported imports:
     nab_provider.target  ResolveTarget
     nab_provider.environment  classify_dependency, marker_environment
     nab_provider.requirements_file  expand_project_requirements
-    nab_provider.vcs_request  VcsClone, VcsCloneError, VcsRequest
+    nab_provider.sources.vcs_request  VcsClone, VcsCloneError, VcsRequest
     nab_provider.yanked.files  YankedListing, YankedSdistFile, YankedWheelFile,
         append_yanked_file, mark_yanked
     nab_provider.yanked.search  YankSearchProvider

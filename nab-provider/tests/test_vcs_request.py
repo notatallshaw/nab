@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from nab_provider.vcs_request import VcsCloneError, VcsRequest, mercurial_transport
+from nab_provider.sources.vcs_request import (
+    VcsCloneError,
+    VcsRequest,
+    mercurial_transport,
+)
 
 
 @pytest.mark.parametrize(

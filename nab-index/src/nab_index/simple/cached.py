@@ -83,7 +83,8 @@ if TYPE_CHECKING:
     from packaging.utils import NormalizedName
     from typing_extensions import Self
 
-    from .._json_decode import JsonValue
+    from nab_provider.index.json_values import JsonValue
+
     from ..cache.prepared_listing import PreparedListing, PreparedListingCache
     from ..http.transport import AsyncHttpTransport, HttpResponse
 

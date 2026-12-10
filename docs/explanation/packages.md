@@ -78,6 +78,10 @@ in its diagnostics. The index reads response headers to choose a decoder, and th
 how to fix a serialization pin that disagrees with the response. Candidate and file records share
 comparison helpers from `nab_candidates.records`.
 
+Declared source models and URL parsing live in `nab_provider.sources`. The provider checks source
+policy and hands a materialization request to the fetch host. The project layer manages the source
+tree and metadata build, using index code for repository and archive operations.
+
 ## Finding compatible files
 
 | Library          | Work during candidate search                                                                                                              |

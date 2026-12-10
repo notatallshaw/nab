@@ -17,17 +17,15 @@ from nab_project.lockfile.policy import LockPolicy
 from nab_project.project_input.workspace import WorkspaceConfig
 from nab_provider.index.config import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexConfig
 from nab_provider.policy import (
-    ArchiveSource,
     BuildPolicy,
     DecisionOrder,
     DistPolicy,
-    LocalSource,
     MetadataPolicy,
     ResolutionStrategy,
     ResolveMode,
-    VcsSource,
 )
-from nab_provider.vcs_admission import VcsConfig
+from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
+from nab_provider.sources.vcs_admission import VcsConfig
 
 from ... import env
 from ...config import hooks, values

@@ -14,13 +14,13 @@ from __future__ import annotations
 __lazy_modules__ = (
     "nab_provider.digest",
     "nab_provider.index.hashes",
-    "nab_provider.subdir",
+    "nab_provider.sources.subdirectory",
 )
 
-from .digest import is_hex_digest
-from .index.hashes import ACCEPTED_HASH_ALGORITHMS
-from .subdir import decode_subdirectory
-from .value import SlottedValue
+from ..digest import is_hex_digest
+from ..index.hashes import ACCEPTED_HASH_ALGORITHMS
+from ..value import SlottedValue
+from .subdirectory import decode_subdirectory
 
 __all__ = [
     "ArchiveRequest",
