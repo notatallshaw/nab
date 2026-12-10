@@ -652,6 +652,8 @@ command-line = [
     ".github/requirements/native-locks/pylock.pdm.toml",
     "--plan",
     "pdm",
+    "--upgrade-package",
+    "hypothesis",
 ]
 input-path = "pyproject.toml"
 mode = "specific"

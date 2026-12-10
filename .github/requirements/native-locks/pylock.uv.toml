@@ -30,6 +30,8 @@ command-line = [
     ".github/requirements/native-locks/pylock.uv.toml",
     "--plan",
     "uv",
+    "--upgrade-package",
+    "hypothesis",
 ]
 input-path = "pyproject.toml"
 mode = "specific"
