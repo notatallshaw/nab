@@ -20,7 +20,7 @@ import sysconfig
 import tarfile
 import tempfile
 import zipfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timezone
 from functools import partial
@@ -429,6 +429,22 @@ def _write_metadata_backend_project(path: Path, body: bytes | None) -> None:
     _write_fake_backend_project(path, backend="metadata_backend.py")
     if body is not None:
         (path / "metadata-payload").write_bytes(body)
+
+
+def _write_wheel_backend_project(path: Path, *, name: str, skip_prepare: bool) -> None:
+    """Use Hatchling's backend name and dynamic dependencies to skip prepare."""
+    module_name = "hatchling.build" if skip_prepare else "nab_test_backend"
+    project = (
+        f'[project]\nname = "{name}"\nversion = "1.0"\ndynamic = ["dependencies"]\n'
+        if skip_prepare
+        else ""
+    )
+    _write_fake_backend_project(
+        path,
+        backend="wheel_backend.py",
+        module_name=module_name,
+        extra_pyproject=project,
+    )
 
 
 def _inspect_installation(
@@ -1374,126 +1390,65 @@ def _unreadable_metadata_wheel(kind: str) -> bytes:
     return _relabel_compression(_wheel_zip(zipfile.ZIP_STORED), 9)
 
 
-def _run_corrupt_wheel_hook(
-    cmd: Sequence[str],
-    _cwd: str | None = None,
-    _extra_environ: Mapping[str, str] | None = None,
-    *,
-    wheel_name: str,
-    data: bytes,
-) -> None:
-    """Answer hook subprocesses for a wheel-only backend emitting the supplied bytes."""
-    hook, control_dir = cmd[-2:]
-    control = Path(control_dir)
-    response: dict[str, object]
-    if hook == "get_requires_for_build_wheel":
-        response = {"return_val": []}
-    elif hook == "build_wheel":
-        arguments = json.loads((control / "input.json").read_text(encoding="utf-8"))
-        output_dir = Path(arguments["kwargs"]["wheel_directory"])
-        (output_dir / wheel_name).write_bytes(data)
-        response = {"return_val": wheel_name}
-    elif hook in {"prepare_metadata_for_build_wheel", "build_sdist"}:
-        response = {"hook_missing": True}
-    else:
-        msg = f"unexpected build hook: {hook}"
-        raise AssertionError(msg)
-
-    (control / "output.json").write_text(json.dumps(response), encoding="utf-8")
-
-
-@pytest.mark.usefixtures("_stub_build_env")
+@pytest.mark.parametrize("skip_prepare", [False, True], ids=["fallback", "hatchling"])
 class TestRunBuildBackendCorruptBuiltWheel:
     """Corrupt built wheels raise ``BuildBackendError`` on both metadata routes."""
-
-    def _pyproject(self, tmp_path: Path) -> None:
-        (tmp_path / "pyproject.toml").write_text(
-            "[build-system]\n"
-            "requires = []\n"
-            'build-backend = "nab_test_backend"\n'
-            'backend-path = ["."]\n',
-            encoding="utf-8",
-        )
 
     def _run(
         self,
         tmp_path: Path,
         config: ResolveInputs,
         wheel_name: str,
-        data: bytes = b"not a zip",
+        data: bytes,
+        *,
+        skip_prepare: bool,
+        message: str = "unreadable wheel",
     ) -> None:
-        """Assert that the backend's wheel is reported as unreadable."""
-        with (
-            patch.object(
-                pyproject_hooks,
-                "quiet_subprocess_runner",
-                partial(_run_corrupt_wheel_hook, wheel_name=wheel_name, data=data),
-            ),
-            pytest.raises(BuildBackendError, match="unreadable wheel"),
-        ):
-            run_build_backend(tmp_path, config=config)
+        _write_wheel_backend_project(tmp_path, name="foo", skip_prepare=skip_prepare)
+        (tmp_path / wheel_name).write_bytes(data)
 
-    def test_default_path_corrupt_wheel_wrapped(
-        self, tmp_path: Path, config: ResolveInputs
+        with pytest.raises(BuildBackendError, match=message):
+            run_build_backend(tmp_path, config=config, offline=True)
+
+    def test_corrupt_wheel_wrapped(
+        self, tmp_path: Path, config: ResolveInputs, skip_prepare: bool
     ) -> None:
-        """An absent prepare hook falls back to building and reading a wheel."""
-        self._pyproject(tmp_path)
-        self._run(tmp_path, config, "foo-1.0-py3-none-any.whl")
+        self._run(
+            tmp_path,
+            config,
+            "foo-1.0-py3-none-any.whl",
+            b"not a zip",
+            skip_prepare=skip_prepare,
+        )
 
     def test_wheel_without_metadata_reports_the_missing_member(
-        self, tmp_path: Path, config: ResolveInputs
+        self, tmp_path: Path, config: ResolveInputs, skip_prepare: bool
     ) -> None:
-        self._pyproject(tmp_path)
         data = io.BytesIO()
         with zipfile.ZipFile(data, "w") as wheel:
             wheel.writestr("foo.py", "")
-        with (
-            patch.object(
-                pyproject_hooks,
-                "quiet_subprocess_runner",
-                partial(
-                    _run_corrupt_wheel_hook,
-                    wheel_name="foo-1.0-py3-none-any.whl",
-                    data=data.getvalue(),
-                ),
-            ),
-            pytest.raises(BuildBackendError, match="no .dist-info/METADATA"),
-        ):
-            run_build_backend(tmp_path, config=config)
+
+        self._run(
+            tmp_path,
+            config,
+            "foo-1.0-py3-none-any.whl",
+            data.getvalue(),
+            skip_prepare=skip_prepare,
+            message=r"no \.dist-info/METADATA",
+        )
 
     def test_invalid_wheel_name_wrapped(
-        self, tmp_path: Path, config: ResolveInputs
-    ) -> None:
-        self._pyproject(tmp_path)
-        self._run(tmp_path, config, "garbage.whl")
-
-    def test_skip_prepare_corrupt_wheel_wrapped(
-        self,
-        tmp_path: Path,
-        config: ResolveInputs,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        self._pyproject(tmp_path)
-        monkeypatch.setattr(runner_mod, "_should_skip_prepare", lambda *_a: True)
-        self._run(tmp_path, config, "foo-1.0-py3-none-any.whl")
-
-    def test_skip_prepare_invalid_wheel_name_wrapped(
-        self,
-        tmp_path: Path,
-        config: ResolveInputs,
-        monkeypatch: pytest.MonkeyPatch,
+        self, tmp_path: Path, config: ResolveInputs, skip_prepare: bool
     ) -> None:
         """A readable archive still needs a valid wheel filename."""
-        self._pyproject(tmp_path)
-        monkeypatch.setattr(runner_mod, "_should_skip_prepare", lambda *_a: True)
         self._run(
             tmp_path,
             config,
             "garbage.whl",
             _wheel_zip(zipfile.ZIP_DEFLATED),
+            skip_prepare=skip_prepare,
         )
 
-    @pytest.mark.parametrize("skip_prepare", [False, True])
     @pytest.mark.parametrize(
         "kind", ["corrupt-deflate", "corrupt-lzma", "unsupported-method"]
     )
@@ -1501,7 +1456,6 @@ class TestRunBuildBackendCorruptBuiltWheel:
         self,
         tmp_path: Path,
         config: ResolveInputs,
-        monkeypatch: pytest.MonkeyPatch,
         kind: str,
         skip_prepare: bool,
     ) -> None:
@@ -1511,15 +1465,12 @@ class TestRunBuildBackendCorruptBuiltWheel:
         ``lzma.LZMAError`` for a corrupt LZMA one, and
         ``NotImplementedError`` for a method zipfile cannot decompress.
         """
-        self._pyproject(tmp_path)
-        monkeypatch.setattr(
-            runner_mod, "_should_skip_prepare", lambda *_a: skip_prepare
-        )
         self._run(
             tmp_path,
             config,
             "foo-1.0-py3-none-any.whl",
             _unreadable_metadata_wheel(kind),
+            skip_prepare=skip_prepare,
         )
 
 
@@ -1545,17 +1496,8 @@ class TestRunBuildBackendBuildTaggedWheel:
         wheel_name: str,
         skip_prepare: bool,
     ) -> None:
-        module_name = "hatchling.build" if skip_prepare else "nab_test_backend"
-        project = (
-            '[project]\nname = "probepkg"\nversion = "1.0"\ndynamic = ["dependencies"]\n'
-            if skip_prepare
-            else ""
-        )
-        _write_fake_backend_project(
-            tmp_path,
-            backend="wheel_backend.py",
-            module_name=module_name,
-            extra_pyproject=project,
+        _write_wheel_backend_project(
+            tmp_path, name="probepkg", skip_prepare=skip_prepare
         )
         _, _, _, tags = parse_wheel_filename(wheel_name)
         make_installable_wheel(
