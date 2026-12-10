@@ -876,6 +876,8 @@ command-line = [
     ".github/requirements/native-locks/pylock.poetry.toml",
     "--plan",
     "poetry",
+    "--upgrade-package",
+    "hypothesis",
 ]
 input-path = "pyproject.toml"
 mode = "specific"
