@@ -271,7 +271,7 @@ def _make_sdist_server(
     *,
     sdist_pkg_info: str | None,
     sdist_pkg_info_by_version: Mapping[str, str | None] | None,
-    sdist_pyproject: Mapping[str, Any] | None,
+    sdist_pyproject: Mapping[str, object] | None,
 ) -> Callable[[str, str, str], None]:
     """Return the callable that writes an sdist fetch's result into ``index``."""
 
@@ -634,7 +634,7 @@ def make_coordinator(  # noqa: PLR0913 - one keyword per index slot a test pre-l
     auto_metadata: bool = False,
     sdist_pkg_info: str | None = None,
     sdist_pkg_info_by_version: Mapping[str, str | None] | None = None,
-    sdist_pyproject: Mapping[str, Any] | None = None,
+    sdist_pyproject: Mapping[str, object] | None = None,
     range_result: RangeMetadataResult | None = None,
     range_error: BaseException | None = None,
     range_by_url: Mapping[str, RangeMetadataResult] | None = None,
