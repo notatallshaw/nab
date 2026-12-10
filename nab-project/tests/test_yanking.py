@@ -997,10 +997,12 @@ def test_using_compact_tokens_keeps_the_public_metadata_dependency_exact() -> No
     search = graph_search([("app", "1", False, [])], ["app"])
     selected = search.run_query(AdmissionScope(), live_trial=True)
     token = search.identify(selected["app"])
+    scoped = search.new_query(AdmissionScope(), live_trial=True)
 
-    dependencies = search.get_dependencies("app", token)
+    key = FileMetadataKey(token)
 
-    assert dependencies[FileMetadataKey(token)] == Range.singleton(0)
+    assert search.get_dependencies("app", token)[key] == Range.singleton(0)
+    assert scoped.get_dependencies("app", token)[key] == Range.between(0, 1)
 
 
 def test_requested_metadata_proxy_requires_a_prepared_candidate() -> None:

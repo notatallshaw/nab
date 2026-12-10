@@ -29,7 +29,12 @@ from nab_resolver.errors import (
 )
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver, ResolverProvider
-from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
+from nab_resolver.types import (
+    Incompatibility,
+    IncompatibilityCause,
+    RootRequirement,
+    Term,
+)
 
 from .catalogue_fixtures import Catalogue, Choice, Data, Pin
 
@@ -514,24 +519,49 @@ def test_shared_provider_keeps_missing_metadata_incomplete() -> None:
         FileSearchProvider(search).run_query(AdmissionScope())
 
 
-def test_shared_provider_uses_the_host_resolver_factory() -> None:
+@pytest.mark.parametrize(
+    ("compact_tokens", "metadata_range"),
+    [(False, Range.singleton(0)), (True, Range.between(0, 1))],
+    ids=["points", "half-open-cells"],
+)
+def test_shared_provider_uses_the_host_resolver_factory(
+    compact_tokens: bool, metadata_range: Range[int]
+) -> None:
     candidate = Choice("app", 1)
     catalogue = Catalogue((candidate,))
-    budgets = []
+    solver_inputs: list[tuple[int, Range[int]]] = []
 
     def make_solver(
-        provider: ResolverProvider[FileSearchKey, int], limit: int
+        provider: ResolverProvider[FileSearchKey, int],
+        limit: int,
+        range_type: type[Range[int]],
     ) -> Resolver[FileSearchKey, int]:
-        budgets.append(limit)
-        return Resolver(provider, max_iterations=limit)
+        solver_inputs.append((limit, range_type.singleton(0)))
+        return Resolver(provider, max_iterations=limit, range_type=range_type)
 
     provider = FileSearchProvider(
         CatalogueAdmission(catalogue, {"app": Range.full()}, (), {}),
         resolver_factory=make_solver,
+        compact_tokens=compact_tokens,
+    )
+    query = provider.new_query(AdmissionScope())
+
+    assert query.solve_query() == {"app": candidate}
+    assert solver_inputs == [(100_000, metadata_range)]
+
+    token = query.identify(candidate)
+    assert query.get_dependencies("app", token) == {
+        FileMetadataKey(token): metadata_range
+    }
+
+
+def test_compact_queries_require_fixed_listings() -> None:
+    admission = CatalogueAdmission(
+        Catalogue(()), {}, (), {}, extend_exact_listings=True
     )
 
-    assert provider.select() == {"app": candidate}
-    assert budgets == [100_000]
+    with pytest.raises(ValueError, match="expandable file listings"):
+        FileSearchProvider(admission, compact_tokens=True)
 
 
 def test_incomplete_refresh_keeps_yanked_metadata_unprepared() -> None:
@@ -591,6 +621,41 @@ class ExactCatalogue(Catalogue):
 
     def base_candidate(self, candidate: Choice) -> Choice:
         return self.bases.get(candidate, Catalogue.base_candidate(candidate))
+
+
+def test_compact_query_selects_a_known_exact_child_without_listing() -> None:
+    parent = Choice("parent", 1)
+    child = FileChoice("child", 1)
+    catalogue = ExactCatalogue((parent,))
+    catalogue.metadata[parent] = Data({"child": Range[int].full()})
+    admission = CatalogueAdmission(
+        catalogue,
+        {"parent": Range[int].full()},
+        (),
+        {},
+        exact_dependencies=lambda candidate: (child,) if candidate is parent else (),
+    )
+    provider = FileSearchProvider(admission, compact_tokens=True)
+
+    selected = provider.select()
+
+    assert selected["child"] is child
+    assert "child" not in catalogue.listed
+
+
+def test_new_resolver_preserves_a_registered_compact_file() -> None:
+    child = FileChoice("child", 1)
+    catalogue = ExactCatalogue(())
+    admission = CatalogueAdmission(catalogue, {"child": Range[int].full()}, (), {})
+    provider = FileSearchProvider(admission, compact_tokens=True)
+    required = provider.encode_candidate(child, Range[int].full())
+
+    result = provider.new_resolver(100).solve(
+        (RootRequirement[FileSearchKey, int]("child", required),)
+    )
+
+    assert result.pins["child"] == provider.identify(child)
+    assert catalogue.listed == []
 
 
 @pytest.mark.parametrize("preferred_child", ["none", "same", "different"])

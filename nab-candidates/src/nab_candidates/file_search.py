@@ -20,6 +20,7 @@ from nab_resolver.resolver import BaseProvider, Resolver
 from nab_resolver.root import ROOT
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 
+from ._candidate_tokens import CandidateTokenRange
 from ._compat import override
 from .admission import (
     UNLISTED_FILE_TOKEN,
@@ -35,7 +36,6 @@ from .admission import (
     dependency_names,
     encode_dependencies,
 )
-from .candidate_tokens import CandidateTokenRange
 from .records import HashableRecord
 
 if TYPE_CHECKING:
@@ -233,6 +233,7 @@ class FileSearchProvider(
 
     _full_integer_range: Range[int] = Range.full()
     _metadata_version: Range[int] = Range.singleton(0)
+    _metadata_cell: Range[int] = CandidateTokenRange.singleton(0)
 
     def __init__(
         self,
@@ -246,17 +247,31 @@ class FileSearchProvider(
         query_is_complete: Callable[[AdmissionScope[CandidateType]], bool]
         | None = None,
         resolver_factory: Callable[
-            [ResolverProvider[FileSearchKey, int], int], Resolver[FileSearchKey, int]
+            [ResolverProvider[FileSearchKey, int], int, type[Range[int]]],
+            Resolver[FileSearchKey, int],
         ]
         | None = None,
         preferred_candidate: Callable[[str], CandidateType | None] | None = None,
         on_candidate_considered: Callable[[CandidateType], None] | None = None,
+        compact_tokens: bool = False,
     ) -> None:
-        """Configure the metadata checks and candidate preferences for this query."""
+        """Configure this query's metadata checks, preferences and token encoding.
+
+        Use ``compact_tokens`` to combine consecutive file IDs from fixed listings
+        into half-open cells. Expandable listings use point ranges for discovery.
+        A custom solver factory receives the range type alongside its round limit.
+        """
+        if compact_tokens and admission.extend_exact_listings:
+            msg = "expandable file listings require point token ranges"
+            raise ValueError(msg)
+
         self._admission = admission
         self.extend_exact_listings = admission.extend_exact_listings
         self._bound_catalogue = admission.catalogue
         self._token_ranges: type[Range[int]] = Range
+        self._exact_cells: dict[Range[int], int] | None = None
+        if compact_tokens:
+            self._use_compact_token_ranges()
         self.roots = admission.roots
         self.constraints = admission.constraints
         self.input_pins = admission.input_pins
@@ -275,7 +290,6 @@ class FileSearchProvider(
             str, dict[FileMetadataKey | None, tuple[RangeType, Range[int]]]
         ] = {}
         self._exact_owners: dict[int, set[tuple[FileSearchKey, int]]] = {}
-        self._exact_cells: dict[Range[int], int] | None = None
         self._order_prefixes: dict[
             tuple[str, bool], tuple[tuple[CandidateType, ...], int, int, int]
         ] = {}
@@ -296,6 +310,16 @@ class FileSearchProvider(
         self.resolver_factory = resolver_factory
         self.preferred_candidate = preferred_candidate
         self.on_candidate_considered = on_candidate_considered
+
+    def encode_tokens(self, tokens: Iterable[int]) -> Range[int]:
+        """Encode a set of registered tokens in this query's range format."""
+        return self._token_ranges.from_versions(tokens)
+
+    def _use_compact_token_ranges(self) -> None:
+        """Represent file and metadata tokens with the same half-open cells."""
+        self._token_ranges = CandidateTokenRange
+        self._metadata_version = self._metadata_cell
+        self._exact_cells = {}
 
     @property
     def admission(
@@ -418,7 +442,7 @@ class FileSearchProvider(
         allowed = self.catalogue.intersect_ranges(
             allowed, self.constraints.get(package, self.catalogue.full_range())
         )
-        versions = self._token_ranges.from_versions(
+        versions = self.encode_tokens(
             self.identify(candidate)
             for candidate in self.catalogue.ordered(package, allowed)
             if self.eligible(candidate)
@@ -1085,6 +1109,7 @@ class FileSearchProvider(
             resolver_factory=self.resolver_factory,
             preferred_candidate=self.preferred_candidate,
             on_candidate_considered=self.on_candidate_considered,
+            compact_tokens=self._token_ranges is CandidateTokenRange,
         )
 
         # Scopes use one candidate snapshot and retain each choice's token identity.
@@ -1126,12 +1151,10 @@ class FileSearchProvider(
 
     def new_resolver(self, limit: int) -> Resolver[FileSearchKey, int]:
         """Refresh deferred queries when this snapshot gains a real fact."""
-        if not self.extend_exact_listings:
+        if not self.extend_exact_listings and self._exact_cells is None:
             # Use the same intervals for decisions and exclusions so
             # consecutive file tokens stay together as choices are removed.
-            self._token_ranges = CandidateTokenRange
-            self._metadata_version = CandidateTokenRange.singleton(0)
-            self._exact_cells = {}
+            self._use_compact_token_ranges()
 
         return Resolver(
             self,
@@ -1379,7 +1402,7 @@ class FileSearchProvider(
         factory = self.resolver_factory
         limit = self.admission.remaining
         if factory is not None:
-            solver = factory(self, limit)
+            solver = factory(self, limit, self._token_ranges)
         elif self.extend_exact_listings or self.admission.refresh_incomplete:
             solver = self.new_resolver(limit)
         else:

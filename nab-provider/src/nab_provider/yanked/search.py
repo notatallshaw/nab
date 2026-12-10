@@ -4,7 +4,6 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "collections",
-    "nab_candidates.candidate_tokens",
     "nab_provider._provider.listings.diagnostics",
     "nab_provider.diagnostics",
     "nab_provider.extra_keys",
@@ -24,7 +23,6 @@ from nab_candidates.admission import (
     AdmissionStatus,
     IncompleteAdmissionError,
 )
-from nab_candidates.candidate_tokens import CandidateTokenRange
 from nab_candidates.file_search import (
     FileMetadataKey,
     FileSearchKey,
@@ -96,12 +94,11 @@ class _NativeFileResolver(Resolver[FileSearchKey, int]):
         self,
         provider: ResolverProvider[FileSearchKey, int],
         remaining: int,
+        range_type: type[Range[int]],
         *,
         checkpoint: Callable[[int], int],
     ) -> None:
-        super().__init__(
-            provider, max_iterations=remaining, range_type=CandidateTokenRange
-        )
+        super().__init__(provider, max_iterations=remaining, range_type=range_type)
         self._checkpoint = checkpoint
 
     @override
@@ -132,10 +129,11 @@ class YankSearchProvider(
         *,
         scope: AdmissionScope[Candidate] = _ROOT_SCOPE,
         live_trial: bool = False,
+        compact_tokens: bool = False,
     ) -> None:
         """Create a query over the target's shared admission search."""
         self._target_admission = admission
-        super().__init__(admission, scope=scope)
+        super().__init__(admission, scope=scope, compact_tokens=compact_tokens)
         self._mixed_release_packages: set[str] = set()
         self._dependency_parents: dict[str, set[str]] = {}
         self._last_dependencies: dict[str, tuple[int, dict[str, Range[int]]]] = {}
@@ -209,7 +207,7 @@ class YankSearchProvider(
                 for choice in choices
             ):
                 self._mixed_release_packages.add(package)
-        encoded = self._token_ranges.from_versions(
+        encoded = self.encode_tokens(
             self.identify(candidate)
             for candidate in choices
             if self.eligible(candidate)
@@ -448,12 +446,11 @@ class YankSearchProvider(
         self, scope: AdmissionScope[Candidate], *, live_trial: bool = False
     ) -> YankSearchProvider:
         """Share cached metadata and candidate identities with a new provider."""
-        query = YankSearchProvider(self.admission, scope=scope, live_trial=live_trial)
+        query = YankSearchProvider(
+            self.admission, scope=scope, live_trial=live_trial, compact_tokens=True
+        )
         query.tokens = self.tokens
 
-        # The solver uses half-open cells for both file and metadata tokens.
-        query._token_ranges = CandidateTokenRange
-        query._metadata_version = CandidateTokenRange.singleton(0)
         return query
 
     @override
