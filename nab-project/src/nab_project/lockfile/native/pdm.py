@@ -13,9 +13,10 @@ from packaging.utils import canonicalize_name
 from nab_provider.marker_holds import intractable_as_error
 from nab_provider.value import replace
 
-from .native import distribution_files, file_digest, install_contexts
-from .native_saved import write_native_document
-from .pylock import LockValidationError, project_packages
+from ..errors import LockValidationError
+from ..pylock import project_packages
+from .common import distribution_files, file_digest, install_contexts
+from .saved import write_native_document
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -25,8 +26,8 @@ if TYPE_CHECKING:
 
     from nab_provider.target import ResolveTarget
 
-    from ..lockfile import LockInput
-    from .pylock import ProjectedPackage
+    from ..model import LockInput
+    from ..pylock import ProjectedPackage
 
 
 def pdm_content_hash(document: Mapping[str, Any]) -> str:

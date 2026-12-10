@@ -1,6 +1,6 @@
 """Download every distribution referenced by a finished resolve.
 
-Consumes a :class:`~nab_project.lockfile.LockInput` and writes every
+Consumes a :class:`~nab_project.lockfile.model.LockInput` and writes every
 recorded wheel, sdist, and direct-URL archive into a target directory,
 verifying the recorded hash.  Local and VCS pins are skipped: their
 contents live elsewhere on disk and the lockfile carries no ``sha256``
@@ -49,7 +49,7 @@ from nab_provider.errors import HttpError
 from nab_provider.value import replace
 
 from ._concurrency import validate_max_concurrency
-from .lockfile import ArchivePin, IndexPin, LocalPin, LockInput, VcsPin
+from .lockfile.model import ArchivePin, IndexPin, LocalPin, LockInput, VcsPin
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable
@@ -58,7 +58,7 @@ if TYPE_CHECKING:
     from nab_index.cache import BuildWheelCache
     from nab_index.http.transport import AsyncHttpTransport
 
-    from .lockfile import PinShape
+    from .lockfile.model import PinShape
 
 __all__ = [
     "DownloadEntry",

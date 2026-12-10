@@ -133,7 +133,7 @@ def test_prepared_identity_and_roots_are_part_of_saved_validation(
     tmp_path: Path,
 ) -> None:
     from nab_project.inputs import ResolveInputs
-    from nab_project.lock_validation import snapshot_inputs
+    from nab_project.lockfile.evidence import snapshot_inputs
     from nab_provider.target import ResolveTarget
 
     path = tmp_path / "pyproject.toml"

@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from nab_index.http.transport import HttpResponse
     from nab_provider.policy import LocalSource
 
-    from ..lockfile import WheelArtifact
+    from ..lockfile.model import WheelArtifact
 
 # Bound each of the two jobs to one listing, one sidecar, and one small wheel.
 _MAX_PREPARED_SOURCES = 2

@@ -16,11 +16,12 @@ from nab_provider.marker_holds import intractable_as_error
 from nab_provider.requirements_file import expand_extra_requirements
 from nab_provider.value import replace
 
-from ..paths import relative_lock_path
-from ..pyproject_files import project_name, project_optional_dependencies
-from .native import distribution_files, file_digest, install_contexts
-from .native_saved import write_native_document
-from .pylock import LockValidationError, finalize_marker, project_packages
+from ...paths import relative_lock_path
+from ...pyproject_files import project_name, project_optional_dependencies
+from ..errors import LockValidationError
+from ..pylock import finalize_marker, project_packages
+from .common import distribution_files, file_digest, install_contexts
+from .saved import write_native_document
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -28,8 +29,8 @@ if TYPE_CHECKING:
 
     from packaging.pylock import Package
 
-    from ..lockfile import LockInput
-    from .pylock import ProjectedPackage
+    from ..model import LockInput
+    from ..pylock import ProjectedPackage
 
 
 def poetry_content_hash(document: Mapping[str, Any]) -> str:

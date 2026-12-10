@@ -30,12 +30,21 @@ from packaging.version import Version
 from nab_markersets.conversions import PreparedMarkerSets
 from nab_markersets.errors import IntractableMarkerSet
 from nab_markersets.markersets import DecisionStore, MarkerSet, union_markers
-from nab_project._lockfile import disjointness, pylock
-from nab_project._lockfile.coverage import CoverageError
-from nab_project._lockfile.disjointness import (
+from nab_project.lockfile import disjointness, pylock
+from nab_project.lockfile.coverage import CoverageError
+from nab_project.lockfile.disjointness import (
+    DisjointnessError,
     validate_marker_disjointness,
 )
-from nab_project._lockfile.pylock import (
+from nab_project.lockfile.errors import LockValidationError
+from nab_project.lockfile.model import (
+    IndexPin,
+    LockInput,
+    SdistArtifact,
+    TargetLock,
+    WheelArtifact,
+)
+from nab_project.lockfile.pylock import (
     UnsoundSimplificationError,
     _collapsed_env_marker,
     _emission_scope,
@@ -46,15 +55,6 @@ from nab_project._lockfile.pylock import (
     build_pylock,
     finalize_marker,
     render_lock,
-)
-from nab_project.lockfile import (
-    DisjointnessError,
-    IndexPin,
-    LockInput,
-    LockValidationError,
-    SdistArtifact,
-    TargetLock,
-    WheelArtifact,
 )
 from nab_provider.marker_holds import IntractableMarkerError
 from nab_provider.tags import PlatformSpec

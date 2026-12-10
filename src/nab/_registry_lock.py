@@ -22,7 +22,7 @@ from nab_index.cache import (
     verify_cache_reads,
 )
 from nab_project import toml_io
-from nab_project.lock_check import can_reuse_pylock_document
+from nab_project.lockfile.check import can_reuse_pylock_document
 
 from ._compat import override
 
@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
     from nab_index.cache import CacheReadEvidence
     from nab_project.inputs import ResolveInputs
-    from nab_project.lockfile import Provenance
+    from nab_project.lockfile.model import Provenance
 
 
 _SOLVER_PACKAGES = (

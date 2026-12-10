@@ -120,7 +120,7 @@ def validate_marker_disjointness(
     and the validator would over-report when entries have ``marker
     is None``.  Every resolve declares one environment per target, so
     that path is reached only by a caller that builds a
-    :class:`~nab_project.lockfile.LockInput` with no targets of its own.
+    :class:`~nab_project.lockfile.model.LockInput` with no targets of its own.
 
     ``exclusive_groups`` declares mutually-exclusive selections from
     ``[tool.nab].conflicts``: each entry is a set of ``(kind, name)``

@@ -107,6 +107,7 @@ class LockDisqualification(HashableRecord):
     reason: Final[str]
 
     def __init__(self, reason: str) -> None:
+        """Keep the reason a saved lock cannot be reproduced."""
         self.reason = reason
 
 
@@ -123,6 +124,7 @@ class RootRequirement(HashableRecord):
     source: Final[str]
 
     def __init__(self, requirement: Requirement, source: str) -> None:
+        """Keep the requirement with the declaration that supplied it."""
         self.requirement = requirement
         self.source = source
 

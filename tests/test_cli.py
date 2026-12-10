@@ -69,20 +69,19 @@ from nab_index.simple.client import AsyncSimpleClient
 from nab_index.simple.local import LocalIndexClient, UnreadableLocalIndexError
 from nab_project.download import DownloadError, DownloadResult
 from nab_project.fetch import DEFAULT_MAX_CONCURRENCY, FetchCoordinator
-from nab_project.lockfile import (
+from nab_project.lockfile.disjointness import DisjointnessError
+from nab_project.lockfile.errors import MissingHashError, MissingSdistError
+from nab_project.lockfile.model import (
     ArchivePin,
-    DisjointnessError,
-    DivergentBaseDependencyError,
     IndexPin,
     LocalPin,
     LockInput,
-    MissingHashError,
-    MissingSdistError,
     PinShape,
     SdistArtifact,
     TargetLock,
     WheelArtifact,
 )
+from nab_project.lockfile.pylock import DivergentBaseDependencyError
 from nab_project.resolve import (
     ResolveResult,
     TargetResult,
@@ -5658,7 +5657,7 @@ class TestLockAnchorReuse:
         ):
             lock(pyproject, output=prior)
         # New pylock's [tool.nab].created-at must equal the prior anchor.
-        from nab_project.lockfile import read_lockfile_anchor
+        from nab_project.lockfile.builder import read_lockfile_anchor
 
         assert read_lockfile_anchor(prior) == self._RECORDED
 
@@ -5668,7 +5667,7 @@ class TestLockAnchorReuse:
             "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
         ):
             lock(pyproject, output=prior, upgrade=True)
-        from nab_project.lockfile import read_lockfile_anchor
+        from nab_project.lockfile.builder import read_lockfile_anchor
 
         new_anchor = read_lockfile_anchor(prior)
         assert new_anchor is not None
@@ -5688,7 +5687,7 @@ class TestLockAnchorReuse:
             "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
         ):
             lock(pyproject, output=out)
-        from nab_project.lockfile import read_lockfile_anchor
+        from nab_project.lockfile.builder import read_lockfile_anchor
 
         assert read_lockfile_anchor(out) == absolute
 
@@ -5707,7 +5706,7 @@ class TestLockAnchorReuse:
             "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
         ):
             lock(pyproject, output=out)
-        from nab_project.lockfile import read_lockfile_anchor
+        from nab_project.lockfile.builder import read_lockfile_anchor
 
         assert tomli.loads(out.read_text())["tool"]["nab"]["created-at"] == absolute
         assert read_lockfile_anchor(out) == absolute

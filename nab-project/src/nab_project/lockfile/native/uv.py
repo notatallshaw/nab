@@ -23,12 +23,11 @@ from nab_provider.requirements_file import (
     iter_group_requirements,
 )
 
-from .. import toml_io
-from ..conflicts import ConflictPolicy
-from ..input_source import InputFormat, read_input_document
-from ..lockfile import drop_workspace_pins
-from ..paths import relative_lock_path
-from ..pyproject_files import (
+from ... import toml_io
+from ...conflicts import ConflictPolicy
+from ...input_source import InputFormat, read_input_document
+from ...paths import relative_lock_path
+from ...pyproject_files import (
     build_system_requires,
     dependency_groups,
     expand_group_extras,
@@ -36,10 +35,12 @@ from ..pyproject_files import (
     project_name,
     project_optional_dependencies,
 )
-from ..workspace import workspace_document
-from .native import file_digest
-from .native_saved import uv_project_identity, write_native_document
-from .pylock import LockValidationError, finalize_marker, project_packages
+from ...workspace import workspace_document
+from ..errors import LockValidationError
+from ..model import drop_workspace_pins
+from ..pylock import finalize_marker, project_packages
+from .common import file_digest
+from .saved import uv_project_identity, write_native_document
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
@@ -49,8 +50,8 @@ if TYPE_CHECKING:
 
     from nab_provider.policy import LocalSource
 
-    from ..lockfile import LockInput, TargetLock
-    from .pylock import ProjectedPackage
+    from ..model import LockInput, TargetLock
+    from ..pylock import ProjectedPackage
 
 
 def _uv_package_setting(document: Mapping[str, Any], path: Path) -> bool | None:

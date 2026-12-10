@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from nab_index.urls import strip_userinfo
 from nab_project.dependency_inputs import input_table
-from nab_project.lock_validation import validation_digest
+from nab_project.lockfile.evidence import validation_digest
 from nab_project.prepared_input import PreparedProjectInput
 from nab_project.resolve import ResolveBatch, complete_project_requirements
 
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from nab_index.http.transport import AsyncHttpTransport
     from nab_project.dependency_sources import DependencySourceReader
     from nab_project.inputs import ResolveInputs
-    from nab_project.lockfile import LockInput
+    from nab_project.lockfile.model import LockInput
 
     from .config.ladder import EffectiveValue
     from .config.lock_plans import LockPlan

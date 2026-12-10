@@ -16,15 +16,15 @@ from packaging.specifiers import (
 )
 
 from nab_project import toml_io, toml_writer
-from nab_project._lockfile import pylock
-from nab_project._lockfile.coverage import CoverageError
-from nab_project.lock_validation import content_digest
-from nab_project.lockfile import (
+from nab_project.lockfile import pylock
+from nab_project.lockfile.coverage import CoverageError
+from nab_project.lockfile.errors import LockValidationError
+from nab_project.lockfile.evidence import content_digest
+from nab_project.lockfile.model import (
     ArchivePin,
     IndexPin,
     LocalPin,
     LockInput,
-    LockValidationError,
     PinShape,
     Provenance,
     SdistArtifact,

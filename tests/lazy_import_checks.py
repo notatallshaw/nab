@@ -97,7 +97,7 @@ def _project_dependencies() -> None:
 def _cli_lock() -> None:
     from nab import _lock
 
-    with _first_use("nab_project.lockfile"), TemporaryDirectory() as temporary:
+    with _first_use("nab_project.lockfile.pylock"), TemporaryDirectory() as temporary:
         project = Path(temporary)
         source = project / "pyproject.toml"
         source.write_text(
@@ -110,10 +110,11 @@ def _cli_lock() -> None:
 
 
 def _lock_policy() -> None:
-    from nab_project.lock_policy import LockPolicy
+    from nab_project.lockfile.policy import LockPolicy
 
     assert LockPolicy.RESOLVE.value == "resolve"
-    assert "nab_project.lock_check" not in sys.modules
+    assert "nab_project.lockfile.check" not in sys.modules
+    assert "nab_project.lockfile.model" not in sys.modules
     assert "packaging.pylock" not in sys.modules
 
 

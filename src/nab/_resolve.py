@@ -42,7 +42,7 @@ import tomli
 
 from nab_index.http.transport import prefetch_settings_for_backend
 from nab_project.input_source import InputChangedError, InputFormat, ScriptMetadataError
-from nab_project.lockfile import MissingHashError, MissingSdistError
+from nab_project.lockfile.errors import MissingHashError, MissingSdistError
 from nab_project.pyproject_files import (
     MissingProjectTableError,
     read_pyproject_groups,
@@ -93,7 +93,7 @@ if TYPE_CHECKING:
 
     from nab_index.http.transport import AsyncHttpTransport, HttpResponse
     from nab_project.declarations import DependencyDeclaration
-    from nab_project.lock_preferences import SavedPreferences
+    from nab_project.lockfile.preferences import SavedPreferences
     from nab_project.prepared_input import PreparedProjectInput
     from nab_project.resolve import ResolveResult
     from nab_provider.provider import ResolutionStrategy

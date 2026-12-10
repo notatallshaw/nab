@@ -123,7 +123,7 @@ from .fetch import (
 )
 from .input_source import InputFormat, read_input_document
 from .inputs import ResolveInputs
-from .lockfile import LockInput, TargetLock
+from .lockfile.model import LockInput, TargetLock
 from .workspace import workspace_document
 
 if TYPE_CHECKING:
@@ -138,7 +138,7 @@ if TYPE_CHECKING:
     from nab_provider.provider import ResolutionStrategy
     from nab_provider.resolver_inputs import MarkerHolds
 
-    from .lock_preferences import SavedPreferences
+    from .lockfile.preferences import SavedPreferences
     from .prepared_input import PreparedProjectInput
 
 

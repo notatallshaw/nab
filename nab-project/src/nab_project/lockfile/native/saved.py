@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+__lazy_modules__ = ("nab_project.lockfile.model",)
+
 import hashlib
 from collections import defaultdict
 from functools import partial
@@ -17,22 +19,23 @@ from packaging.version import Version
 from nab_index.atomic import atomic_write_text
 from nab_index.file_urls import is_file_url, parse_file_url
 
-from .. import toml_io, toml_writer
-from ..lock_validation import (
+from ... import toml_io, toml_writer
+from ...paths import relative_lock_path
+from ..errors import LockValidationError
+from ..evidence import (
     content_digest,
     make_validation_record,
     read_validation_record,
     validation_digest,
 )
-from ..paths import relative_lock_path
-from .pylock import LockValidationError
+from ..model import ArchivePin, IndexPin
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
 
     from nab_provider.target import ResolveTarget
 
-    from ..lockfile import LockInput
+    from ..model import LockInput
 
 
 class _RowSelection(NamedTuple):
@@ -46,8 +49,6 @@ class _RowSelection(NamedTuple):
 
 def _saved_artifacts(lock: LockInput, base: Path) -> tuple[dict[str, str], bool]:
     """Retain local file digests and identify locks eligible for remote-index reuse."""
-    from ..lockfile import ArchivePin, IndexPin
-
     files: dict[str, str] = {}
     reusable = True
     seen: set[int] = set()
@@ -89,8 +90,6 @@ def _saved_artifacts(lock: LockInput, base: Path) -> tuple[dict[str, str], bool]
 
 def _solution(lock: LockInput, data: Mapping[str, Any], base: Path) -> dict[str, Any]:
     """Refer to native package rows and retain each distinct selection once."""
-    from ..lockfile import ArchivePin, IndexPin
-
     rows = {
         (p["name"], Version(p["version"])): i for i, p in enumerate(data["package"])
     }
@@ -252,6 +251,7 @@ class NativeSolution:
     def __init__(
         self, data: Mapping[str, Any], format_name: str, exclude: Collection[str] = ()
     ) -> None:
+        """Load selections and exclude packages supplied by the workspace."""
         producer = data["tool"]["nab"]
         record = read_validation_record(producer["validation"])
         solution = producer["solution"]

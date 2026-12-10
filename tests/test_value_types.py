@@ -29,7 +29,7 @@ from nab.config.ladder import (
 from nab.config.model import EnvironmentConfig, NabProjectConfig
 from nab.config.subflags import CliKey, CliTable
 from nab.config.values import MatrixConfig
-from nab_project import conflicts, inputs, lockfile, script_metadata
+from nab_project import conflicts, inputs, script_metadata
 from nab_project.conflicts import (
     ConflictFork,
     ConflictKind,
@@ -39,7 +39,8 @@ from nab_project.conflicts import (
 )
 from nab_project.input_source import InputFormat
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import (
+from nab_project.lockfile import model as lock_model
+from nab_project.lockfile.model import (
     ArchivePin,
     IndexPin,
     LocalPin,
@@ -701,7 +702,7 @@ def test_the_cases_cover_every_value_type() -> None:
             values,
             conflicts,
             inputs,
-            lockfile,
+            lock_model,
             script_metadata,
         )
         for obj in vars(module).values()

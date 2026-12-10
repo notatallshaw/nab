@@ -13,7 +13,7 @@ import pytest
 from nab import _lock
 from nab.cli import run
 from nab_project import toml_io, toml_writer
-from nab_project.lock_policy import LockPolicy
+from nab_project.lockfile.policy import LockPolicy
 
 from .lock_registry import Registry
 

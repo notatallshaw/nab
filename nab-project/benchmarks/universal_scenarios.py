@@ -57,7 +57,7 @@ from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_project.build_policy import enforce_build_policy_for_targets
 from nab_project.fetch import FetchCoordinator
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import build_pylock, render_lock
+from nab_project.lockfile.pylock import build_pylock, render_lock
 from nab_project.resolve import (
     ResolveResult,
     build_lock_input,
@@ -74,7 +74,7 @@ from nab_resolver.errors import ResolutionTerminatedError
 if TYPE_CHECKING:
     from collections.abc import Generator
 
-    from nab_project.lockfile import LockInput
+    from nab_project.lockfile.model import LockInput
     from nab_project.resolve import TargetResult
 
 BENCHMARKS_DIR = Path(__file__).parent

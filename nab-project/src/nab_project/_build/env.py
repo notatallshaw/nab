@@ -92,6 +92,7 @@ from nab_candidates.records import Record
 from nab_index.archive.extract import extract_sdist_archive
 from nab_index.cache import BuildWheelCache, OnDiskCache, invalidate_cache_reads
 from nab_index.http.urllib3 import Urllib3AsyncTransport
+from nab_index.urls import strip_userinfo
 from nab_index.wheel.metadata import read_wheel_metadata
 from nab_markersets.markersets import variable_names
 from nab_provider.errors import (
@@ -122,7 +123,7 @@ from .._compat import override
 from .._resolve.cache import current_cache
 from ..download import DownloadError, download_lock, iter_artifacts
 from ..inputs import ResolveInputs
-from ..lockfile import IndexPin, strip_userinfo
+from ..lockfile.model import IndexPin
 from .errors import BuildBackendError
 from .wheel_image import install_library_wheel
 
@@ -138,7 +139,13 @@ if TYPE_CHECKING:
     from nab_index.http.transport import AsyncHttpTransport, HttpResponse
     from nab_provider.overrides import IndexOverride
 
-    from ..lockfile import LockInput, PinShape, SdistArtifact, TargetLock, WheelArtifact
+    from ..lockfile.model import (
+        LockInput,
+        PinShape,
+        SdistArtifact,
+        TargetLock,
+        WheelArtifact,
+    )
 
 __all__ = [
     "NabBuildEnv",

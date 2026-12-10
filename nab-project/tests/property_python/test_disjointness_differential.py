@@ -1,4 +1,4 @@
-"""Differential property tests for :mod:`nab_project._lockfile.disjointness`.
+"""Differential property tests for :mod:`nab_project.lockfile.disjointness`.
 
 `PEP 751`_ requires that all packages to be installed narrow down to
 a single entry at install time, so ``validate_marker_disjointness``
@@ -28,7 +28,7 @@ from packaging.pylock import Package
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from nab_project._lockfile.disjointness import (
+from nab_project.lockfile.disjointness import (
     DisjointnessError,
     validate_marker_disjointness,
 )

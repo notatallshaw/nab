@@ -16,8 +16,9 @@ __lazy_modules__ = (
     "itertools",
     "nab_candidates.admission",
     "nab_index.cache",
-    "nab_project._lockfile.builder",
-    "nab_project.lockfile",
+    "nab_project.lockfile.builder",
+    "nab_project.lockfile.errors",
+    "nab_project.lockfile.model",
     "nab_provider.errors",
     "nab_provider.policy",
     "nab_provider.provider",
@@ -60,14 +61,14 @@ from nab_resolver.resolver import Resolver, ResolverObserver
 from nab_resolver.types import IncompatibilityCause, RootRequirement
 
 from .._compat import override
-from .._lockfile.builder import attach_dependency_requirements
 from ..diagnostics import ResolutionMessage
-from ..lockfile import (
+from ..lockfile.builder import (
     ArtifactMemo,
-    IndexPin,
-    LockValidationError,
+    attach_dependency_requirements,
     build_target_lock,
 )
+from ..lockfile.errors import LockValidationError
+from ..lockfile.model import IndexPin
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -87,8 +88,8 @@ if TYPE_CHECKING:
     from ..declarations import DependencyDeclaration
     from ..fetch import FetchCoordinator
     from ..inputs import ResolveInputs
-    from ..lock_preferences import SavedPreferences
-    from ..lockfile import TargetLock
+    from ..lockfile.model import TargetLock
+    from ..lockfile.preferences import SavedPreferences
 
 
 _logger = logging.getLogger(__name__)

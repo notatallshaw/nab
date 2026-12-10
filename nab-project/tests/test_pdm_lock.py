@@ -10,19 +10,19 @@ import tomli
 from packaging.markers import Marker
 from packaging.tags import Tag
 
-from nab_project.lockfile import (
-    BASE_MEMBER,
+from nab_project.lockfile.errors import LockValidationError
+from nab_project.lockfile.groups import BASE_MEMBER
+from nab_project.lockfile.model import (
     ArchivePin,
     IndexPin,
     LocalPin,
     LockInput,
-    LockValidationError,
     SdistArtifact,
     TargetLock,
     VcsPin,
     WheelArtifact,
 )
-from nab_project.native_lock import write_pdm_lock
+from nab_project.lockfile.native.pdm import write_pdm_lock
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 
@@ -200,7 +200,7 @@ def test_host_platform_uses_native_installer_names(
 ) -> None:
     target = ResolveTarget.for_host()
     tags = (Tag("py3", "none", value) for value in platforms)
-    monkeypatch.setattr("nab_project._lockfile.pdm.sys_tags", lambda: tags)
+    monkeypatch.setattr("nab_project.lockfile.native.pdm.sys_tags", lambda: tags)
     pin = VcsPin(
         "demo",
         "1",

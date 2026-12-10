@@ -43,13 +43,8 @@ from nab_project.conflicts import (
     ConflictPolicy,
     ConflictSet,
 )
-from nab_project.lockfile import (
-    IndexPin,
-    LockInput,
-    TargetLock,
-    WheelArtifact,
-    write_lock,
-)
+from nab_project.lockfile.model import IndexPin, LockInput, TargetLock, WheelArtifact
+from nab_project.lockfile.pylock import write_lock
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 

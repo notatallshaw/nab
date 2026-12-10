@@ -5,7 +5,7 @@ Owns ``write_lock`` and ``build_pylock`` plus the
 resolve ran against collapse into one or more ``Package`` entries per
 name, with a marker attached when they disagree; the emit-time
 disjointness validation lives in
-:mod:`nab_project._lockfile.disjointness`.
+:mod:`nab_project.lockfile.disjointness`.
 """
 
 from __future__ import annotations
@@ -18,11 +18,13 @@ __lazy_modules__ = (
     "nab_markersets.conversions",
     "nab_markersets.errors",
     "nab_markersets.markersets",
-    "nab_project._lockfile.builder",
-    "nab_project._lockfile.coverage",
-    "nab_project._lockfile.disjointness",
-    "nab_project._lockfile.groups",
     "nab_project.conflicts",
+    "nab_project.lockfile.builder",
+    "nab_project.lockfile.coverage",
+    "nab_project.lockfile.disjointness",
+    "nab_project.lockfile.errors",
+    "nab_project.lockfile.groups",
+    "nab_project.lockfile.model",
     "nab_project.toml_writer",
     "nab_provider.conflict_kind",
     "nab_provider.marker_holds",
@@ -79,12 +81,22 @@ from nab_provider.value import replace
 
 from .. import toml_writer
 from ..conflicts import conflict_exclusion_groups, conflict_member_groups
-from ..lock_validation import make_validation_record
 from ..paths import relative_lock_path
 from .builder import require_artifact_hashes, validate_artifact_hashes
 from .coverage import validate_marker_coverage
 from .disjointness import validate_marker_disjointness
+from .errors import LockValidationError
+from .evidence import make_validation_record
 from .groups import BASE_MEMBER
+from .model import (
+    LOCK_VERSION,
+    ArchivePin,
+    IndexPin,
+    LocalPin,
+    LockInput,
+    TargetLock,
+    VcsPin,
+)
 
 if TYPE_CHECKING:
     import os
@@ -97,15 +109,8 @@ if TYPE_CHECKING:
 
     from nab_provider.target import ResolveTarget
 
-    from ..lockfile import (
-        IndexPin,
-        LockInput,
-        PinShape,
-        SdistArtifact,
-        TargetLock,
-        WheelArtifact,
-    )
     from .disjointness import PackageIdentity
+    from .model import PinShape, SdistArtifact, WheelArtifact
 
     _PinGroup: TypeAlias = tuple[PinShape, list[str]]
 
@@ -163,7 +168,6 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DivergentBaseDependencyError",
-    "LockValidationError",
     "UnsoundSimplificationError",
     "build_pylock",
     "write_lock",
@@ -251,7 +255,7 @@ class _ForkAxes(Record):
     :func:`_project_fork` walks one set's members with the other sets
     held fixed.  ``markers`` is each fork's environment-free selection condition,
     which does not vary by package. The next mapping records each fork's
-    :attr:`~nab_project.lockfile.TargetLock.package_gates` as sets.
+    :attr:`~nab_project.lockfile.model.TargetLock.package_gates` as sets.
     ``env_rows`` is the values the declared environments pin, or ``None``
     when the factoring has no table to read (:func:`_emission_scope`).
     """
@@ -501,13 +505,6 @@ class DivergentBaseDependencyError(ValueError):
     """
 
 
-class LockValidationError(ValueError):
-    """The document a render would emit is not a valid PEP 751 lock.
-
-    Wraps refusals from nab's checks and packaging's lock validator.
-    """
-
-
 def write_lock(
     lock_input: LockInput,
     *,
@@ -577,8 +574,6 @@ def render_lock(lock_input: LockInput, *, lock_dir: Path | None = None) -> str:
 
 def _index_only(lock_input: LockInput) -> bool:
     """Inspect only native containers and records before choosing direct output."""
-    from ..lockfile import IndexPin, LockInput, TargetLock
-
     if type(lock_input) is not LockInput:
         return False
     targets = lock_input.targets
@@ -790,8 +785,6 @@ def _prepare_pylock(
     package_output: _PackageOutput[_CovariantLockedPackage],
 ) -> tuple[_RootFields, list[_CovariantLockedPackage]]:
     """Apply shared lock policy with the requested package output."""
-    from ..lockfile import LOCK_VERSION
-
     lock_input = _name_base_group(lock_input)
 
     base = (lock_dir if lock_dir is not None else Path.cwd()).resolve()
@@ -905,7 +898,7 @@ def _check_build_variants(targets: Mapping[str, TargetLock]) -> None:
 def _name_base_group(lock_input: LockInput) -> LockInput:
     """Name the base member or remove its membership conditions.
 
-    The builder records :data:`~nab_project.lockfile.BASE_MEMBER` on every
+    The builder records :data:`~nab_project.lockfile.groups.BASE_MEMBER` on every
     package the project's own dependencies reach.  With ``base-group``
     unset, those packages lose that condition and stay unconditional.
     """
@@ -1023,7 +1016,6 @@ def _pin_to_package(
     _labels: Sequence[str] = (),
     dependencies: list[dict[str, str]] | None = None,
 ) -> Package:
-    from ..lockfile import ArchivePin, IndexPin, LocalPin, VcsPin
 
     if isinstance(pin, IndexPin):
         fields = _index_fields(
@@ -1191,8 +1183,6 @@ def _pin_to_document(
     dependencies: list[dict[str, str]] | None = None,
 ) -> _DocumentPackage:
     """Build the admitted index output without allocating native artifact models."""
-    from ..lockfile import IndexPin
-
     if not isinstance(pin, IndexPin):
         msg = f"Index document output cannot represent {pin!r}"
         raise TypeError(msg)
@@ -1523,8 +1513,6 @@ def _group_pins(
     per_target: dict[str, PinShape], wheel_targets: _WheelTargets
 ) -> list[_PinGroup]:
     """Return one pin and its sorted target labels for each lock row."""
-    from ..lockfile import IndexPin
-
     labels_by_key: defaultdict[tuple[object, ...], list[str]] = defaultdict(list)
     index_pins: defaultdict[tuple[object, ...], dict[str, IndexPin]] = defaultdict(dict)
     for label in sorted(per_target):
@@ -1667,8 +1655,6 @@ def _context_wheels(
 
 def _pin_discriminator(pin: PinShape) -> tuple[object, ...]:
     """Return a hashable key that identifies the source + version of ``pin``."""
-    from ..lockfile import ArchivePin, IndexPin, LocalPin, VcsPin
-
     if isinstance(pin, IndexPin):
         return ("index", pin.version, pin.index)
     if isinstance(pin, LocalPin):
@@ -1701,8 +1687,6 @@ def _merge_index_pins(
     pins: Iterable[IndexPin], wheels: Iterable[WheelArtifact]
 ) -> IndexPin:
     """Build the index row and keep Requires-Python only when its targets agree."""
-    from ..lockfile import IndexPin
-
     remaining = iter(pins)
     head = next(remaining)
     sdist = head.sdist
@@ -1878,7 +1862,7 @@ def _build_marker(
     the same contribution, which is emitted once.
 
     A package carries selectors from every install context reaching it
-    (see :attr:`~nab_project.lockfile.TargetLock.package_gates`), joined
+    (see :attr:`~nab_project.lockfile.model.TargetLock.package_gates`), joined
     by ``and`` onto each contribution. No extra condition is needed when
     the fork marker already asserts a selector. An env collapses only
     when its forks agree on the rest. The collapsed entry carries their

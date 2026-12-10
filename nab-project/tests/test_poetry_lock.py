@@ -8,19 +8,19 @@ import pytest
 import tomli
 from packaging.markers import Marker
 
-from nab_project.lockfile import (
-    BASE_MEMBER,
+from nab_project.lockfile.errors import LockValidationError
+from nab_project.lockfile.groups import BASE_MEMBER
+from nab_project.lockfile.model import (
     ArchivePin,
     IndexPin,
     LocalPin,
     LockInput,
-    LockValidationError,
     SdistArtifact,
     TargetLock,
     VcsPin,
     WheelArtifact,
 )
-from nab_project.native_lock import write_poetry_lock
+from nab_project.lockfile.native.poetry import write_poetry_lock
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget, environment_declaration
 

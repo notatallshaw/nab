@@ -17,6 +17,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from nab_index.file_urls import is_local_file_authority, parse_file_url
+from nab_index.urls import strip_userinfo
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import (
@@ -41,11 +42,10 @@ from nab_provider.tags import PlatformSpec
 from nab_provider.value import replace
 from nab_provider.vcs_admission import VcsConfig, VcsPolicy
 
-from . import toml_io
-from ._lockfile.builder import strip_userinfo
-from .conflicts import ConflictKind, ConflictMember, ConflictPolicy, ConflictSet
-from .input_source import InputFormat, read_input_document
-from .pyproject_files import (
+from .. import toml_io
+from ..conflicts import ConflictKind, ConflictMember, ConflictPolicy, ConflictSet
+from ..input_source import InputFormat, read_input_document
+from ..pyproject_files import (
     build_system_requires,
     dependency_groups,
     expand_group_extras,
@@ -58,8 +58,8 @@ from .pyproject_files import (
 if TYPE_CHECKING:
     from nab_provider.target import ResolveTarget
 
-    from .inputs import ResolveInputs
-    from .prepared_input import PreparedProjectInput
+    from ..inputs import ResolveInputs
+    from ..prepared_input import PreparedProjectInput
 
 __all__ = [
     "VALIDATION_VERSION",

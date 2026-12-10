@@ -10,8 +10,9 @@ from types import FrameType
 import pytest
 from packaging.version import Version
 
-from nab_project._lockfile import builder
-from nab_project.lockfile import BASE_MEMBER, build_target_lock
+from nab_project.lockfile import builder
+from nab_project.lockfile.builder import build_target_lock
+from nab_project.lockfile.groups import BASE_MEMBER
 from nab_provider.provider import Provider
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget

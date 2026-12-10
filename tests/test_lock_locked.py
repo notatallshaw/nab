@@ -21,7 +21,7 @@ from packaging.version import Version
 from nab import _resolve
 from nab._lock import _join_command, _join_for_cmd, _quote_for_cmd
 from nab.cli import run
-from nab_project.lockfile import (
+from nab_project.lockfile.model import (
     IndexPin,
     SdistArtifact,
     TargetLock,

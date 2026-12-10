@@ -67,7 +67,7 @@ from nab_project.build_backend import extract_metadata
 from nab_project.download import DownloadError, DownloadResult, iter_artifacts
 from nab_project.fetch import FetchCoordinator
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import (
+from nab_project.lockfile.model import (
     IndexPin,
     LocalPin,
     LockInput,
@@ -2279,7 +2279,7 @@ class TestResolveAndDownload:
         Python would pick wheels for another ABI and evaluate the
         build requirements' markers against the wrong interpreter.
         """
-        from nab_project.lockfile import TargetLock
+        from nab_project.lockfile.model import TargetLock
         from nab_project.resolve import ResolveResult, TargetResult
         from nab_provider.target import ResolveTarget
 
@@ -2407,7 +2407,7 @@ class TestResolveAndDownload:
         BuildEnvError, so the outer resolve skips the unbuildable sdist
         instead of aborting on the raw DownloadError.
         """
-        from nab_project.lockfile import TargetLock
+        from nab_project.lockfile.model import TargetLock
         from nab_project.resolve import ResolveResult, TargetResult
         from nab_provider.target import ResolveTarget
 

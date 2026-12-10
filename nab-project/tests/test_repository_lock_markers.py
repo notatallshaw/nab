@@ -7,7 +7,7 @@ import tomli
 from packaging.markers import Marker
 
 from nab_markersets.markersets import MarkerSet
-from nab_project._lockfile.pylock import finalize_marker
+from nab_project.lockfile.pylock import finalize_marker
 
 _ROOT = Path(__file__).resolve().parents[2]
 

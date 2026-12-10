@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING, TypeVar
 from packaging.markers import Marker
 
 from nab_project import toml_io, toml_writer
-from nab_project._lockfile import pylock
-from nab_project.lockfile import IndexPin, LockInput, PinShape, TargetLock
+from nab_project.lockfile import pylock
+from nab_project.lockfile.model import IndexPin, LockInput, PinShape, TargetLock
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget, environment_declaration
 

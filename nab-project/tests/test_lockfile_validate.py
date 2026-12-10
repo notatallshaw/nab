@@ -17,13 +17,14 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from nab_project._lockfile import validate
-from nab_project._lockfile.validate import (
+from nab_project.lockfile import validate
+from nab_project.lockfile.validate import (
+    LockDisqualification,
+    RootRequirement,
     check_constraints,
     check_direct_requirements,
     check_envelope,
 )
-from nab_project.lockfile import LockDisqualification, RootRequirement
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 

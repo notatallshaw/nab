@@ -1,4 +1,4 @@
-"""Differential property tests for :mod:`nab_project._lockfile.coverage`.
+"""Differential property tests for :mod:`nab_project.lockfile.coverage`.
 
 `PEP 751`_ consumers refuse a lock unless one of its declared
 ``environments`` markers matches the installing interpreter, so a lock
@@ -23,7 +23,7 @@ from hypothesis import strategies as st
 from packaging.markers import Marker
 from packaging.version import Version
 
-from nab_project._lockfile.coverage import CoverageError, validate_marker_coverage
+from nab_project.lockfile.coverage import CoverageError, validate_marker_coverage
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import (
     ResolveTarget,

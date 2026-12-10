@@ -44,19 +44,6 @@ from packaging.version import Version
 
 from nab_markersets.errors import IntractableMarkerSet
 from nab_markersets.markersets import MarkerSet
-from nab_project._lockfile import pylock as projection_engine
-from nab_project._lockfile.builder import _common_requires_python
-from nab_project._lockfile.coverage import (
-    CoverageError,
-    validate_marker_coverage,
-)
-from nab_project._lockfile.disjointness import (
-    validate_marker_disjointness,
-)
-from nab_project._lockfile.pylock import (
-    _pin_discriminator,
-    _pin_to_package,
-)
 from nab_project.conflicts import (
     ConflictKind,
     ConflictMember,
@@ -66,33 +53,49 @@ from nab_project.conflicts import (
     conflict_member_groups,
 )
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import (
-    BASE_MEMBER,
-    LOCK_VERSION,
-    ArchivePin,
+from nab_project.lockfile import pylock as projection_engine
+from nab_project.lockfile.builder import (
     ArtifactMemo,
+    _common_requires_python,
+    build_target_lock,
+    read_lockfile_anchor,
+)
+from nab_project.lockfile.coverage import CoverageError, validate_marker_coverage
+from nab_project.lockfile.disjointness import (
     DisjointnessError,
-    DivergentBaseDependencyError,
-    IndexPin,
-    LocalPin,
-    LockInput,
+    validate_marker_disjointness,
+)
+from nab_project.lockfile.errors import (
     LockValidationError,
     MissingHashError,
     MissingSdistError,
     MissingVcsCommitError,
+)
+from nab_project.lockfile.groups import BASE_MEMBER
+from nab_project.lockfile.model import (
+    LOCK_VERSION,
+    ArchivePin,
+    IndexPin,
+    LocalPin,
+    LockInput,
     PinShape,
     Provenance,
     SdistArtifact,
     TargetLock,
     VcsPin,
     WheelArtifact,
-    build_pylock,
-    build_target_lock,
     drop_workspace_pins,
     package_metadata_override_records,
-    read_lockfile_anchor,
-    read_lockfile_packages,
+)
+from nab_project.lockfile.preferences import read_lockfile_packages
+from nab_project.lockfile.pylock import (
+    DivergentBaseDependencyError,
+    _pin_discriminator,
+    _pin_to_package,
+    build_pylock,
     write_lock,
+)
+from nab_project.lockfile.requirements import (
     write_requirements_with_hashes,
     write_requirements_without_hashes,
 )
@@ -6518,7 +6521,7 @@ class TestLockWheelPrunePredicate:
         assert pin.sdist.filename == "pkg-1.0.tar.gz"
 
 
-_BUILDER_LOGGER = "nab_project._lockfile.builder"
+_BUILDER_LOGGER = "nab_project.lockfile.builder"
 
 
 class TestLockPruneObservability:

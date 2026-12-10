@@ -13,7 +13,8 @@ from packaging.version import Version
 from nab_candidates.versions import is_pin
 from nab_project._resolve.engine import _warn_selected_yanks
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import IndexPin, LocalPin, LockValidationError, TargetLock
+from nab_project.lockfile.errors import LockValidationError
+from nab_project.lockfile.model import IndexPin, LocalPin, TargetLock
 from nab_project.resolve import resolve_with_coordinator
 from nab_provider.errors import YankAdmissionRequiredError
 from nab_provider.policy import DistPolicy, ExtrasMode, MetadataPolicy

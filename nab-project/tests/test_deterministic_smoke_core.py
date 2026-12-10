@@ -18,7 +18,7 @@ from packaging.requirements import Requirement
 from packaging.version import Version
 
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import IndexPin, TargetLock, WheelArtifact
+from nab_project.lockfile.model import IndexPin, TargetLock, WheelArtifact
 from nab_project.resolve import ResolveResult, TargetResult
 from nab_provider.value import replace
 

@@ -25,7 +25,7 @@ from nab_project._build.preparation import (
     plan_build_input_preparation,
 )
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import (
+from nab_project.lockfile.model import (
     IndexPin,
     LocalPin,
     LockInput,

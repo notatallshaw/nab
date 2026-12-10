@@ -48,10 +48,10 @@ from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_project.build_policy import enforce_build_policy_for_targets
 from nab_project.fetch import FetchCoordinator
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import (
-    LOCK_VERSION,
+from nab_project.lockfile.model import LOCK_VERSION
+from nab_project.lockfile.pylock import build_pylock
+from nab_project.lockfile.validate import (
     InvalidLockfileError,
-    build_pylock,
     resolve_dependency_references,
 )
 from nab_project.resolve import (

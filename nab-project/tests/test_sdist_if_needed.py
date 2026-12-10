@@ -11,7 +11,9 @@ from packaging.requirements import Requirement
 from packaging.version import Version
 
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import IndexPin, build_pylock, build_target_lock
+from nab_project.lockfile.builder import build_target_lock
+from nab_project.lockfile.model import IndexPin
+from nab_project.lockfile.pylock import build_pylock
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import DistPolicy, MetadataPolicy

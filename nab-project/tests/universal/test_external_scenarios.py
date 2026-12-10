@@ -8,7 +8,8 @@ from packaging.version import Version
 
 from nab_project.build_policy import enforce_build_policy_for_targets
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import build_pylock, resolve_dependency_references
+from nab_project.lockfile.pylock import build_pylock
+from nab_project.lockfile.validate import resolve_dependency_references
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
 from nab_provider.policy import BuildPolicy, ResolutionStrategy
 from nab_provider.records import WheelFile

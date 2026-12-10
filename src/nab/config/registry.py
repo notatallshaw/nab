@@ -21,7 +21,7 @@ from .._cli.definition.model import (
     Tokens,
     VType,
 )
-from nab_project.lock_policy import LockPolicy
+from nab_project.lockfile.policy import LockPolicy
 from nab_provider.policy import (
     BuildPolicy,
     DecisionOrder,
