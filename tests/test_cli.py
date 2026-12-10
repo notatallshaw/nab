@@ -54,7 +54,7 @@ from nab._resolve import (
 )
 from nab._run import ConfigLadder, default_cache_dir, read_config_ladder
 from nab.cli import _system_exit_status, main, run
-from nab.config.ladder import SourceRoots
+from nab.config.discovery import SourceRoots
 from nab.config.model import plan_targets, read_pyproject_config
 from nab.output import Printer, ProgressReporter, Verbosity
 from nab_index.atomic import atomic_write_text

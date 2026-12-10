@@ -20,7 +20,8 @@ from nab._cli.definition.model import COMMANDS, GLOBAL, UNSET, Kind, Opt, Scope,
 from nab._cli.definition.options import ALL, TABLES
 from nab._cli.definition.tables import rows
 from nab.config import hooks
-from nab.config.ladder import SourceKind, docs_url
+from nab.config.ladder import SourceKind
+from nab.config.report import docs_url
 from nab.config.values import scalars
 from nab_provider import policy
 

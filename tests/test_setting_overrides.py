@@ -8,20 +8,19 @@ import pytest
 
 from nab import _run
 from nab._cli import spec as cli_spec
-from nab._cli.definition.model import Kind, Opt, VType
+from nab._cli.definition.model import Kind, Opt, Scope, VType
 from nab._cli.parse import parse
 from nab.cli import run
 from nab.config.ladder import (
-    OPTIONS,
     Layer,
     Origin,
-    Scope,
     SourceKind,
     build_cli_layer,
     build_cli_overrides,
     resolve_config,
 )
 from nab.config.model import read_pyproject_config
+from nab.config.registry import OPTIONS
 from nab_project import toml_io
 from nab_project.project_input.document import InputFormat
 from nab_project.toml_writer import dumps_value

@@ -17,7 +17,9 @@ __lazy_modules__ = (
     "nab._cli.definition.model",
     "nab._cli.parse",
     "nab.config.assignments",
+    "nab.config.discovery",
     "nab.config.hooks",
+    "nab.config.report",
     "nab.config.subflags",
     "nab.output",
     "nab_markersets.python_versions",
@@ -47,27 +49,27 @@ from nab_provider.policy import ResolveMode
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from . import env
-from ._cli.definition.model import Kind
+from ._cli.definition.model import Kind, Scope
 from ._cli.parse import option_tokens
 from .config.assignments import CliSetting
+from .config.discovery import (
+    SourceRoots,
+    config_search_roots,
+    discover_layers,
+    read_env_layer,
+)
 from .config.errors import CliTableError, SourceConfigError
 from .config.hooks import inspector_anchor
 from .config.ladder import (
-    OPTIONS,
     EffectiveValue,
     RejectedLayer,
-    Scope,
     SourceKind,
-    SourceRoots,
     build_cli_layer,
     build_cli_overrides,
-    config_search_roots,
-    discover_layers,
-    project_cli_override_notice,
-    project_cli_override_records,
-    read_env_layer,
     resolve_config,
 )
+from .config.registry import OPTIONS
+from .config.report import project_cli_override_notice, project_cli_override_records
 from .config.subflags import CliTable
 from .output import printer
 

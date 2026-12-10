@@ -11,6 +11,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "datetime",
     "nab.config.assignments",
+    "nab.config.discovery",
     "nab.config.hooks",
     "nab.config.ladder",
     "nab.config.values.overrides",
@@ -88,18 +89,20 @@ from nab_provider.value import FACTORY, FactoryDefault, factory_value
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from .assignments import CliSetting
+from .discovery import (
+    SourceRoots,
+    discover_layers,
+    read_env_layer,
+    reject_user_keys_in_pyproject,
+)
 from .hooks import resolve_anchor
 from .ladder import (
     EffectiveValue,
     Origin,
     SourceKind,
-    SourceRoots,
     build_cli_layer,
-    discover_layers,
     project_key_path,
     pyproject_registry_keys,
-    read_env_layer,
-    reject_user_keys_in_pyproject,
     resolve_config,
 )
 from .values.overrides import check_package_override_overlap

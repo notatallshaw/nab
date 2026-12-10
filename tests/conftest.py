@@ -18,7 +18,8 @@ from unittest.mock import patch
 import pytest
 
 from nab import _run
-from nab.config.ladder import OPTIONS, SourceRoots
+from nab.config.discovery import SourceRoots
+from nab.config.registry import OPTIONS
 from nab.env import OUTPUT_OWNED
 from nab.output import reset_run
 

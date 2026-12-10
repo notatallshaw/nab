@@ -15,7 +15,7 @@ import pytest
 from nab import _run as nab_run
 from nab._commands.cache import cache_command
 from nab.cli import run
-from nab.config.ladder import SourceRoots
+from nab.config.discovery import SourceRoots
 from nab_index.cache import CachePolicy, OnDiskCache, dependency_inputs
 from nab_index.cache._parsed_listing import encode as _encode_parsed
 from nab_index.cache._store import (

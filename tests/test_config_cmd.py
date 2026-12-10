@@ -26,14 +26,15 @@ from packaging.version import Version
 
 import nab._commands.config as config_cmd
 from nab import _run as nab_run
-from nab._cli.definition.model import Kind
+from nab._cli.definition.model import Kind, Scope
 from nab._commands.config import config_command
 from nab._commands.download import download
 from nab._commands.lock import lock
 from nab._run import effective_config
 from nab.cli import run
 from nab.config.errors import SourceConfigError
-from nab.config.ladder import OPTIONS, Scope, docs_url
+from nab.config.registry import OPTIONS
+from nab.config.report import docs_url
 from nab.config.subflags import BY_PARENT
 from nab_project.download import DownloadResult
 from nab_project.inputs import ResolveInputs

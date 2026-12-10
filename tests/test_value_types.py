@@ -12,14 +12,8 @@ import pytest
 from packaging.requirements import Requirement
 
 from nab._cli.definition.model import Kind, Opt, Scope, VType
-from nab.config.ladder import (
-    EffectiveValue,
-    Layer,
-    Origin,
-    RejectedLayer,
-    SourceKind,
-    SourceRoots,
-)
+from nab.config.discovery import SourceRoots
+from nab.config.ladder import EffectiveValue, Layer, Origin, RejectedLayer, SourceKind
 from nab.config.model import EnvironmentConfig, NabProjectConfig
 from nab.config.registry import SUB_ROWS
 from nab.config.subflags import build_cli_tables
@@ -69,7 +63,7 @@ def _render(value: Any) -> str:
 
 
 def _option(name: str) -> Opt:
-    """A layered row, the kind :data:`nab.config.ladder.OPTIONS` holds."""
+    """A layered row, the kind :data:`nab.config.registry.OPTIONS` holds."""
     return Opt(
         name,
         scope=Scope.PROJECT,

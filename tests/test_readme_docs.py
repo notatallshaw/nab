@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 import tomli
 
-from nab.config.ladder import OPTIONS
 from nab.config.model import plan_targets, read_pyproject_config
+from nab.config.registry import OPTIONS
 from nab_provider.sources.vcs_admission import (
     UnsupportedVcsError,
     VcsConfig,

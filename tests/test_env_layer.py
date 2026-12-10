@@ -12,7 +12,9 @@ import pytest
 
 from nab import env
 from nab.cli import main
-from nab.config.ladder import OPTIONS, RejectedLayer, read_env_layer
+from nab.config.discovery import read_env_layer
+from nab.config.ladder import RejectedLayer
+from nab.config.registry import OPTIONS
 
 _PROJECT = '[project]\nname = "probe"\nversion = "0.1"\ndependencies = []\n'
 

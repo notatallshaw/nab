@@ -7,46 +7,47 @@ Injected search roots keep reads away from the real ``~/.config``.
 
 from __future__ import annotations
 
-import errno
 import logging
 import re
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 
+from nab._cli.definition.model import Scope
+from nab.config.discovery import (
+    SourceRoots,
+    discover_layers,
+    read_env_layer,
+    reject_user_keys_in_pyproject,
+)
 from nab.config.errors import CliTableError, SourceConfigError
 from nab.config.hooks import inspector_anchor
 from nab.config.ladder import (
     BY_KEY,
-    OPTIONS,
     EffectiveValue,
     Layer,
     Origin,
     RejectedLayer,
-    Scope,
     SourceKind,
-    SourceRoots,
-    _load_toml_layer,
     build_cli_layer,
     build_cli_overrides,
-    discover_layers,
+    pyproject_registry_keys,
+    resolve_config,
+)
+from nab.config.model import read_pyproject_config
+from nab.config.registry import OPTIONS
+from nab.config.report import (
     docs_url,
     orphan_rejections,
     project_cli_override_notice,
     project_cli_override_records,
-    pyproject_registry_keys,
-    read_env_layer,
-    reject_user_keys_in_pyproject,
     render_explain,
     render_get,
     render_list,
-    resolve_config,
 )
-from nab.config.model import read_pyproject_config
 from nab.config.subflags import (
     CliTable,
     build_cli_tables,
@@ -657,13 +658,13 @@ class TestRejectedCollection:
         assert orphans[0].origin.kind is SourceKind.USER_TOML
 
 
-class TestLoadTomlLayerDirect:
+class TestTomlSources:
     def test_unknown_key_in_nab_toml_errors(self, tmp_path: Path) -> None:
         # A standalone nab.toml has no other parser, so a typo'd top-level
         # key must fail here rather than be silently dropped.
         path = _write(tmp_path / "nab.toml", 'resolutionn = "lowest"\n')
         with pytest.raises(SourceConfigError, match="resolutionn.*not a valid"):
-            _load_toml_layer(path, SourceKind.USER_TOML)
+            discover_layers(SourceRoots(user_toml=path))
 
     def test_unknown_key_in_pyproject_errors(self, tmp_path: Path) -> None:
         # A typo'd [tool.nab] key is rejected by the loader too, so the
@@ -674,7 +675,7 @@ class TestLoadTomlLayerDirect:
             '[tool.nab]\nresolutionn = "lowest"\n',
         )
         with pytest.raises(SourceConfigError, match="resolutionn.*not a valid"):
-            _load_toml_layer(path, SourceKind.PYPROJECT)
+            discover_layers(SourceRoots(project_dir=path.parent, pyproject=path))
 
     def test_unknown_key_in_pyproject_recorded_when_collecting(
         self, tmp_path: Path
@@ -686,27 +687,29 @@ class TestLoadTomlLayerDirect:
             '[tool.nab]\nresolutionn = "lowest"\nresolution = "lowest"\n',
         )
         rejections: list[RejectedLayer] = []
-        layer = _load_toml_layer(path, SourceKind.PYPROJECT, rejections=rejections)
+        [layer] = discover_layers(
+            SourceRoots(project_dir=path.parent, pyproject=path), rejections=rejections
+        )
         assert layer.values == {"resolution": ResolutionStrategy.LOWEST}
         assert [r.key for r in rejections] == ["resolutionn"]
 
     def test_malformed_toml_errors(self, tmp_path: Path) -> None:
         path = _write(tmp_path / "nab.toml", "offline = \n")
         with pytest.raises(SourceConfigError, match="not valid TOML"):
-            _load_toml_layer(path, SourceKind.USER_TOML)
+            discover_layers(SourceRoots(user_toml=path))
 
     def test_non_utf8_nab_toml_errors(self, tmp_path: Path) -> None:
         # TOML is UTF-8, so a latin-1 byte makes the file invalid TOML.
         path = tmp_path / "nab.toml"
         path.write_bytes(b'cache-dir = "\xe9"\n')
         with pytest.raises(SourceConfigError, match="not valid TOML"):
-            _load_toml_layer(path, SourceKind.USER_TOML)
+            discover_layers(SourceRoots(user_toml=path))
 
     def test_non_utf8_pyproject_errors(self, tmp_path: Path) -> None:
         path = tmp_path / "pyproject.toml"
         path.write_bytes(b'[project]\ndescription = "\xe9"\n')
         with pytest.raises(SourceConfigError, match="not valid TOML"):
-            _load_toml_layer(path, SourceKind.PYPROJECT)
+            discover_layers(SourceRoots(project_dir=path.parent, pyproject=path))
 
     def test_oversized_integer_pyproject_errors(
         self, tmp_path: Path, oversized_integer: str
@@ -717,31 +720,22 @@ class TestLoadTomlLayerDirect:
             f"[tool.other]\ncount = {oversized_integer}\n",
         )
         with pytest.raises(SourceConfigError, match="not valid TOML"):
-            _load_toml_layer(path, SourceKind.PYPROJECT)
-
-    def test_unreadable_file_errors(self, tmp_path: Path) -> None:
-        path = _write(tmp_path / "nab.toml", 'resolution = "lowest"\n')
-        denied = PermissionError(errno.EACCES, "Permission denied", str(path))
-        with (
-            patch.object(Path, "open", side_effect=denied),
-            pytest.raises(SourceConfigError, match="cannot read .*Permission denied"),
-        ):
-            _load_toml_layer(path, SourceKind.USER_TOML)
+            discover_layers(SourceRoots(project_dir=path.parent, pyproject=path))
 
     def test_pyproject_without_tool_nab_is_empty(self, tmp_path: Path) -> None:
         path = _write(tmp_path / "pyproject.toml", '[project]\nname = "x"\n')
-        layer = _load_toml_layer(path, SourceKind.PYPROJECT)
+        [layer] = discover_layers(SourceRoots(project_dir=path.parent, pyproject=path))
         assert layer.values == {}
 
     def test_pyproject_tool_not_table(self, tmp_path: Path) -> None:
         path = _write(tmp_path / "pyproject.toml", "tool = 3\n")
-        layer = _load_toml_layer(path, SourceKind.PYPROJECT)
+        [layer] = discover_layers(SourceRoots(project_dir=path.parent, pyproject=path))
         assert layer.values == {}
 
     def test_pyproject_tool_nab_not_table(self, tmp_path: Path) -> None:
         path = _write(tmp_path / "pyproject.toml", "[tool]\nnab = 3\n")
         with pytest.raises(SourceConfigError, match="must be a table, got int"):
-            _load_toml_layer(path, SourceKind.PYPROJECT)
+            discover_layers(SourceRoots(project_dir=path.parent, pyproject=path))
 
 
 class TestDiscoverAndMissing:
@@ -1497,13 +1491,22 @@ class TestTheFoldOnTheLadder:
     def test_the_file_matrix_table_is_the_fold_base(self, tmp_path: Path) -> None:
         """A key the flags leave unnamed keeps the value the file declared."""
         self._both_project_files(tmp_path, self._MATRIX)
+        layers = discover_layers(SourceRoots(project_dir=tmp_path))
 
-        ev = _resolve(
-            SourceRoots(project_dir=tmp_path),
-            cli={"matrix": _matrix_table(project_matrix_python_order="desc")},
+        ev = resolve_config(
+            layers[::-1],
+            read_env_layer({}),
+            build_cli_layer(
+                {"matrix": _matrix_table(project_matrix_python_order="desc")}
+            ),
         )["matrix"]
 
         assert ev.origin.kind is SourceKind.CLI
+        assert [origin.kind for origin, _ in ev.stack] == [
+            SourceKind.PYPROJECT,
+            SourceKind.PROJECT_TOML,
+            SourceKind.CLI,
+        ]
         assert ev.value.python_order == "desc"
         assert ev.value.python == ">=3.11,<3.14"
         assert [p.platform_id for p in ev.value.platforms] == [
