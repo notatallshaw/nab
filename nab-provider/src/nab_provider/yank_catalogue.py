@@ -463,7 +463,7 @@ class ProviderCandidateCatalogue(
                 return cached.result
 
         for group in self._sorted_groups(package, available, cacheable=choices is None):
-            remaining = list(group)
+            remaining: Sequence[Candidate] = group
             while remaining:
                 accepted = list(
                     version_range.filter(
@@ -485,6 +485,9 @@ class ProviderCandidateCatalogue(
                 if preferred is not None and not lowest:
                     _prefer_version(accepted, preferred)
                 result.extend(accepted)
+                if len(accepted) == len(remaining):
+                    break
+
                 exhausted = {candidate.label for candidate in accepted}
                 remaining = [
                     candidate
