@@ -490,11 +490,16 @@ def build_lock_input(
         consulted[env_signature(tr.target)] |= tr.consulted
 
     declarations = _declared_environments(declaring, consulted)
+    requested_targets = result.requested_targets
+    if requested_targets is not None and not result.success:
+        requested_targets = tuple(declaring)
+
     return LockInput(
         workspace_version_overrides=inputs.local_workspace_versions,
         uv_packages=inputs.uv_packages,
         workspace_members=inputs.workspace_root_members,
         targets=targets,
+        requested_targets=requested_targets,
         env_base_names=dict(result.env_base_names),
         target_environments=declarations,
         environments=[Marker(text) for text in dict.fromkeys(declarations.values())],

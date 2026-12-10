@@ -257,14 +257,24 @@ class ResolveResult(Record):
     conflict forks ran: they record what a no-member resolve of each
     environment produced.  A failed base pass leaves ``env_base_names``
     incomplete, so it counts against :attr:`success`.
+
+    The requested targets record the input before splitting when the
+    caller supplied patch bounds.
     """
 
-    __match_args__ = ("targets", "target_results", "base_results", "env_base_names")
+    __match_args__ = (
+        "targets",
+        "target_results",
+        "base_results",
+        "env_base_names",
+        "requested_targets",
+    )
 
     targets: tuple[ResolveTarget, ...]
     target_results: list[TargetResult]
     base_results: list[TargetResult]
     env_base_names: dict[EnvSignature, frozenset[str]]
+    requested_targets: tuple[ResolveTarget, ...] | None
 
     def __init__(
         self,
@@ -272,11 +282,14 @@ class ResolveResult(Record):
         target_results: list[TargetResult] | FactoryDefault = FACTORY,
         base_results: list[TargetResult] | FactoryDefault = FACTORY,
         env_base_names: dict[EnvSignature, frozenset[str]] | FactoryDefault = FACTORY,
+        *,
+        requested_targets: tuple[ResolveTarget, ...] | None = None,
     ) -> None:
         self.targets = targets
         self.target_results = factory_value(target_results, list)
         self.base_results = factory_value(base_results, list)
         self.env_base_names = factory_value(env_base_names, dict)
+        self.requested_targets = requested_targets
 
     @property
     def success(self) -> bool:
@@ -377,6 +390,9 @@ def resolve_with_micro_narrowing(
         _reconcile_resolved_builds(
             combined, fork_list, constraints, settings, base_requirements
         )
+
+    if any(target.micro_clauses for target in targets):
+        combined.requested_targets = tuple(targets)
     return combined
 
 

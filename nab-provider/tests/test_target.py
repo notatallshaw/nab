@@ -1883,6 +1883,55 @@ class TestMicroBoundarySplitting:
             'python_full_version < "3.12.8"',
         )
 
+    def test_refining_a_slice_keeps_its_bounds_and_selection(self) -> None:
+        minor = self._target()
+        _, interval, _ = slices_from_points(
+            minor, [Version("3.12.4.dev0"), Version("3.12.8.dev0")]
+        )
+        selected = interval.with_selection((("extra", "docs"),))
+
+        lower, upper = slices_from_points(selected, [Version("3.12.6.dev0")])
+
+        assert lower.micro_clauses == (
+            'python_full_version >= "3.12.4.dev0"',
+            'python_full_version < "3.12.6"',
+        )
+        assert upper.micro_clauses == (
+            'python_full_version >= "3.12.6.dev0"',
+            'python_full_version < "3.12.8"',
+        )
+        assert upper.selection == selected.selection
+        assert upper.with_selection(()).label == "py312-linux_x86_64-pf3126"
+
+    def test_a_cut_outside_a_slice_preserves_the_target(self) -> None:
+        _, selected = slices_from_points(self._target(), [Version("3.12.4.dev0")])
+
+        assert slices_from_points(selected, [Version("3.12.2.dev0")]) == [selected]
+
+    def test_a_numeric_cut_keeps_an_exact_patch(self) -> None:
+        exact = ResolveTarget.for_declared(
+            python_version="3.12",
+            python_full_version="3.12.4",
+            spec=PlatformSpec("linux_x86_64"),
+        )
+
+        assert slices_from_points(exact, [Version("3.12.6.dev0")]) == [exact]
+
+    def test_refining_a_public_build_slice_keeps_local_builds_excluded(self) -> None:
+        selected, _ = micro_boundaries(
+            self._target(), [Marker('"+" in python_full_version')]
+        ).slices(self._target())
+        comparison = Marker('python_full_version >= "3.12.4"')
+
+        slices = micro_boundaries(selected, [comparison]).slices(selected)
+
+        assert len(slices) == 2
+        assert all(
+            '"+" not in python_full_version' in target.micro_clauses
+            for target in slices
+        )
+        assert all("+" not in target.python_full_version for target in slices)
+
     def test_slice_rows_are_disjoint_and_cover_the_minor(self) -> None:
         below, above = slices_from_points(self._target(), [Version("3.12.4.dev0")])
         consulted = [Marker('python_full_version >= "3.12.4"')]

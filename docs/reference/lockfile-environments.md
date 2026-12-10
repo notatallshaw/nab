@@ -38,6 +38,9 @@ The dependency above first applies on 3.13.4. It is absent on 3.13.4rc1. The low
 A dependency with `python_full_version < "3.13.4"` changes earlier. PEP 440 excludes prereleases of
 3.13.4 from that comparison, so its upper row starts at 3.13.4.dev0.
 
+When a library caller supplies an existing slice, any further splits preserve its patch and
+local-build bounds.
+
 ### CPython implementation versions
 
 On CPython, `implementation_version` matches `python_full_version` and can split the minor the same

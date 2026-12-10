@@ -949,6 +949,7 @@ class TestEmissionStore:
             targets: Sequence[ResolveTarget],
             *,
             environments: Sequence[Marker],
+            requested_targets: Sequence[ResolveTarget] | None = None,
             store: DecisionStore | None = None,
             environment_sets: Sequence[MarkerSet] | None = None,
             uses_implementation_version: bool | None = None,
@@ -957,6 +958,7 @@ class TestEmissionStore:
             real_coverage(
                 targets,
                 environments=environments,
+                requested_targets=requested_targets,
                 store=store,
                 environment_sets=environment_sets,
                 uses_implementation_version=uses_implementation_version,

@@ -154,6 +154,7 @@ def project_rows(
     validate_marker_coverage(
         [lock.target for lock in lock_input.targets.values()],
         environments=lock_input.environments,
+        requested_targets=lock_input.requested_targets,
         store=store,
         environment_sets=environment_rows,
         uses_implementation_version=uses_implementation_version,
