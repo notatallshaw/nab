@@ -22,7 +22,7 @@ from nab_provider.index.hashes import ACCEPTED_HASH_ALGORITHMS
 from nab_provider.value import FACTORY, FactoryDefault, factory_value, replace
 
 from ..value import ValueType
-from .errors import LockValidationError
+from .errors import LockValidationError, MissingHashError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -62,14 +62,16 @@ logger = logging.getLogger(__name__)
 LOCK_VERSION = "1.0"
 
 
-def _select_primary_digest(
-    hashes: tuple[tuple[str, str], ...],
-) -> tuple[str, str] | None:
+def _require_primary_digest(
+    hashes: tuple[tuple[str, str], ...], artifact: str
+) -> tuple[str, str]:
     by_algo = dict(hashes)
     for algo in ACCEPTED_HASH_ALGORITHMS:
         if algo in by_algo:
             return algo, by_algo[algo]
-    return None
+
+    msg = f"{artifact} has no acceptable hash"
+    raise MissingHashError(msg)
 
 
 class WheelArtifact(ValueType):
@@ -125,11 +127,7 @@ class WheelArtifact(ValueType):
     @property
     def primary_digest(self) -> tuple[str, str]:
         """Return ``(algo, digest)`` for the first acceptable algorithm present."""
-        chosen = _select_primary_digest(self.hashes)
-        if chosen is None:
-            msg = f"{self.filename} has no acceptable hash"
-            raise ValueError(msg)
-        return chosen
+        return _require_primary_digest(self.hashes, self.filename)
 
 
 class SdistArtifact(ValueType):
@@ -175,11 +173,7 @@ class SdistArtifact(ValueType):
     @property
     def primary_digest(self) -> tuple[str, str]:
         """Return ``(algo, digest)`` for the first acceptable algorithm present."""
-        chosen = _select_primary_digest(self.hashes)
-        if chosen is None:
-            msg = f"{self.filename} has no acceptable hash"
-            raise ValueError(msg)
-        return chosen
+        return _require_primary_digest(self.hashes, self.filename)
 
 
 class IndexPin(ValueType):
@@ -368,11 +362,7 @@ class ArchivePin(ValueType):
     @property
     def primary_digest(self) -> tuple[str, str]:
         """Return ``(algo, digest)`` for the first acceptable algorithm present."""
-        chosen = _select_primary_digest(self.hashes)
-        if chosen is None:
-            msg = f"{self.name} archive has no acceptable hash"
-            raise ValueError(msg)
-        return chosen
+        return _require_primary_digest(self.hashes, f"{self.name} archive")
 
 
 PinShape = IndexPin | LocalPin | VcsPin | ArchivePin

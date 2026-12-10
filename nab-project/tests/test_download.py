@@ -301,6 +301,53 @@ class TestDownloadLock:
         assert transport.close_calls == 1
 
     @pytest.mark.parametrize(
+        "pin",
+        [
+            IndexPin(
+                name="foo",
+                version="1.0",
+                index="https://example.com/simple/",
+                wheels=(
+                    WheelArtifact(
+                        filename="foo-1.0-py3-none-any.whl",
+                        url="https://example.com/foo-1.0-py3-none-any.whl",
+                        hashes=(),
+                    ),
+                ),
+            ),
+            IndexPin(
+                name="foo",
+                version="1.0",
+                index="https://example.com/simple/",
+                sdist=SdistArtifact(
+                    filename="foo-1.0.tar.gz",
+                    url="https://example.com/foo-1.0.tar.gz",
+                    hashes=(("blake2b", "a" * 128),),
+                ),
+            ),
+            ArchivePin(
+                name="foo",
+                version="1.0",
+                url="https://example.com/foo-1.0.tar.gz",
+                hashes=(),
+            ),
+        ],
+        ids=["wheel", "sdist-unsupported-algorithm", "archive"],
+    )
+    def test_missing_acceptable_digest_closes_transport(
+        self, tmp_path: Path, pin: PinShape
+    ) -> None:
+        transport = _FakeTransport({})
+        output = tmp_path / "wheels"
+
+        with pytest.raises(DownloadError, match="has no acceptable hash"):
+            download_lock(LockInput(targets=_one({"foo": pin})), transport, output)
+
+        assert transport.close_calls == 1
+        assert transport.requested == []
+        assert not output.exists()
+
+    @pytest.mark.parametrize(
         "second_filename",
         ["foo-1.0-py3-none-any.whl", "FOO-1.0-py3-none-any.whl"],
         ids=["exact", "casefold"],
