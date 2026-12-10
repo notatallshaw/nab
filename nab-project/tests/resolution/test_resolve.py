@@ -1865,77 +1865,42 @@ class TestResolveUniversalPyproject:
             ("extra", "docs"): ["shared", "sphinx"],
         }
 
-    def test_exactly_one_with_no_member_raises(self, tmp_path: Path) -> None:
-        """A universal exactly-one set with no active member raises."""
+    @respx.mock
+    @pytest.mark.parametrize(
+        ("policy", "message"),
+        [
+            pytest.param(ConflictPolicy.EXACTLY_ONE, "exactly one", id="exactly-one"),
+            pytest.param(
+                ConflictPolicy.AT_LEAST_ONE, "at least one", id="at-least-one"
+            ),
+        ],
+    )
+    def test_missing_required_conflict_member_refuses_before_fetching(
+        self, tmp_path: Path, policy: ConflictPolicy, message: str
+    ) -> None:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(
             '[project]\nname = "x"\ndependencies = ["base"]\n'
             "[project.optional-dependencies]\n"
             'cpu = ["torch==2.0+cpu"]\n'
-            'gpu = ["torch==2.0+gpu"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            'conflicts = [{ members = [{ extra = "cpu" },'
-            ' { extra = "gpu" }], policy = "exactly-one" }]\n'
-            "[tool.nab.matrix]\n"
-            'python = "==3.11"\n'
-            'platforms = ["linux_x86_64"]\n'
+            'gpu = ["torch==2.0+gpu"]\n',
+            encoding="utf-8",
         )
-        with (
-            patch("nab_project.resolve.resolve_with_coordinator") as mock_universal,
-            pytest.raises(ConflictSelectionError, match="exactly one"),
-        ):
-            _resolved(
-                pyproject,
-                inputs=ResolveInputs(
-                    build_policy=BuildPolicy.NEVER,
-                    conflicts=(
-                        _extras_conflict(
-                            "cpu", "gpu", policy=ConflictPolicy.EXACTLY_ONE
-                        ),
-                    ),
-                ),
-                targets=Matrix(
-                    python="==3.11", platforms=(PlatformSpec("linux_x86_64"),)
-                ).expand(),
-            )
-        mock_universal.assert_not_called()
 
-    def test_at_least_one_with_no_member_raises(self, tmp_path: Path) -> None:
-        """A universal at-least-one set with no active member raises."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\nname = "x"\ndependencies = ["base"]\n'
-            "[project.optional-dependencies]\n"
-            'cpu = ["torch==2.0+cpu"]\n'
-            'gpu = ["torch==2.0+gpu"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            'conflicts = [{ members = [{ extra = "cpu" },'
-            ' { extra = "gpu" }], policy = "at-least-one" }]\n'
-            "[tool.nab.matrix]\n"
-            'python = "==3.11"\n'
-            'platforms = ["linux_x86_64"]\n'
-        )
-        with (
-            patch("nab_project.resolve.resolve_with_coordinator") as mock_universal,
-            pytest.raises(ConflictSelectionError, match="at least one"),
-        ):
+        with pytest.raises(ConflictSelectionError, match=message):
             _resolved(
                 pyproject,
+                HttpxAsyncTransport(),
                 inputs=ResolveInputs(
                     build_policy=BuildPolicy.NEVER,
-                    conflicts=(
-                        _extras_conflict(
-                            "cpu", "gpu", policy=ConflictPolicy.AT_LEAST_ONE
-                        ),
-                    ),
+                    conflicts=(_extras_conflict("cpu", "gpu", policy=policy),),
                 ),
                 targets=Matrix(
                     python="==3.11", platforms=(PlatformSpec("linux_x86_64"),)
                 ).expand(),
             )
-        mock_universal.assert_not_called()
+
+        assert not respx.calls
 
     @patch("nab_project.resolve.resolve_with_coordinator")
     def test_at_most_one_empty_does_not_raise(
@@ -2093,7 +2058,6 @@ class TestResolveUniversalPyproject:
         )
         mock_engine.assert_called_once()
 
-    @patch("nab_project.resolve.resolve_with_coordinator")
     @patch(
         "nab_project.project_input.plan.check_group_disjointness",
         wraps=check_group_disjointness,
@@ -2101,7 +2065,6 @@ class TestResolveUniversalPyproject:
     def test_repeated_active_groups_check_once(
         self,
         mock_check: MagicMock,
-        mock_engine: MagicMock,
         tmp_path: Path,
     ) -> None:
         """Forks sharing the same multi-group active set check disjointness once."""
@@ -2113,15 +2076,11 @@ class TestResolveUniversalPyproject:
             'gpu = ["torch==2.0+gpu"]\n'
             "[dependency-groups]\n"
             'dev = ["pytest"]\n'
-            'lint = ["ruff"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            'conflicts = [[{ extra = "cpu" }, { extra = "gpu" }]]\n'
-            "[tool.nab.matrix]\n"
-            'python = "==3.11"\n'
-            'platforms = ["linux_x86_64"]\n'
+            'lint = ["ruff"]\n',
+            encoding="utf-8",
         )
-        _resolved(
+
+        plan_project_inputs(
             pyproject,
             extras=["cpu", "gpu"],
             groups=["dev", "lint"],
@@ -2135,7 +2094,6 @@ class TestResolveUniversalPyproject:
         )
         assert _scanned_groups(mock_check) == [("dev", "lint")]
 
-    @patch("nab_project.resolve.resolve_with_coordinator")
     @patch(
         "nab_project.project_input.plan.check_group_disjointness",
         wraps=check_group_disjointness,
@@ -2143,7 +2101,6 @@ class TestResolveUniversalPyproject:
     def test_distinct_active_groups_check_each(
         self,
         mock_check: MagicMock,
-        mock_engine: MagicMock,
         tmp_path: Path,
     ) -> None:
         """Group-conflict forks carry different group sets, so each is scanned."""
@@ -2153,15 +2110,11 @@ class TestResolveUniversalPyproject:
             "[dependency-groups]\n"
             'dev = ["pytest"]\n'
             'cpu = ["torch==2.0+cpu"]\n'
-            'gpu = ["torch==2.0+gpu"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            'conflicts = [[{ group = "cpu" }, { group = "gpu" }]]\n'
-            "[tool.nab.matrix]\n"
-            'python = "==3.11"\n'
-            'platforms = ["linux_x86_64"]\n'
+            'gpu = ["torch==2.0+gpu"]\n',
+            encoding="utf-8",
         )
-        _resolved(
+
+        plan_project_inputs(
             pyproject,
             groups=["dev", "cpu", "gpu"],
             inputs=ResolveInputs(
@@ -2174,6 +2127,7 @@ class TestResolveUniversalPyproject:
         )
         assert _scanned_groups(mock_check) == [("dev", "cpu"), ("dev", "gpu")]
 
+    @respx.mock
     def test_conflict_in_a_later_fork_raises(self, tmp_path: Path) -> None:
         """A pair that conflicts only in the second fork raises before the resolve."""
         pyproject = tmp_path / "pyproject.toml"
@@ -2182,20 +2136,14 @@ class TestResolveUniversalPyproject:
             "[dependency-groups]\n"
             'dev = ["pkg>=2"]\n'
             'cpu = ["other"]\n'
-            'gpu = ["pkg<1"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            'conflicts = [[{ group = "cpu" }, { group = "gpu" }]]\n'
-            "[tool.nab.matrix]\n"
-            'python = "==3.11"\n'
-            'platforms = ["linux_x86_64"]\n'
+            'gpu = ["pkg<1"]\n',
+            encoding="utf-8",
         )
-        with (
-            patch("nab_project.resolve.resolve_with_coordinator") as mock_universal,
-            pytest.raises(ResolutionError) as info,
-        ):
+
+        with pytest.raises(ResolutionError) as info:
             _resolved(
                 pyproject,
+                HttpxAsyncTransport(),
                 groups=["dev", "cpu", "gpu"],
                 inputs=ResolveInputs(
                     build_policy=BuildPolicy.NEVER,
@@ -2205,13 +2153,15 @@ class TestResolveUniversalPyproject:
                     python="==3.11", platforms=(PlatformSpec("linux_x86_64"),)
                 ).expand(),
             )
-        mock_universal.assert_not_called()
+
+        assert not respx.calls
 
         assert str(info.value) == (
             "Dependency groups 'dev' and 'gpu' conflict on 'pkg': "
             "group 'dev' requires pkg>=2 but group 'gpu' requires pkg<1."
         )
 
+    @respx.mock
     def test_conflict_in_the_last_of_four_forks_raises(self, tmp_path: Path) -> None:
         """Two conflict sets fork four ways, and the last fork's conflict raises."""
         pyproject = tmp_path / "pyproject.toml"
@@ -2221,23 +2171,14 @@ class TestResolveUniversalPyproject:
             'cpu = ["other"]\n'
             'gpu = ["pkg>=2"]\n'
             'test = ["thing"]\n'
-            'docs = ["pkg<1"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            "conflicts = [\n"
-            '    [{ group = "cpu" }, { group = "gpu" }],\n'
-            '    [{ group = "test" }, { group = "docs" }],\n'
-            "]\n"
-            "[tool.nab.matrix]\n"
-            'python = "==3.11"\n'
-            'platforms = ["linux_x86_64"]\n'
+            'docs = ["pkg<1"]\n',
+            encoding="utf-8",
         )
-        with (
-            patch("nab_project.resolve.resolve_with_coordinator") as mock_universal,
-            pytest.raises(ResolutionError) as info,
-        ):
+
+        with pytest.raises(ResolutionError) as info:
             _resolved(
                 pyproject,
+                HttpxAsyncTransport(),
                 groups=["cpu", "gpu", "test", "docs"],
                 inputs=ResolveInputs(
                     build_policy=BuildPolicy.NEVER,
@@ -2250,7 +2191,8 @@ class TestResolveUniversalPyproject:
                     python="==3.11", platforms=(PlatformSpec("linux_x86_64"),)
                 ).expand(),
             )
-        mock_universal.assert_not_called()
+
+        assert not respx.calls
 
         assert str(info.value) == (
             "Dependency groups 'docs' and 'gpu' conflict on 'pkg': "
