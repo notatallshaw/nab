@@ -69,11 +69,8 @@ def enforce_build_policy_for_targets(
     * A target declaring a ``platform`` or ``implementation`` defaults to
       ``never``. Explicit build policies require an ``assume-universal-deps``
       assertion; the provider checks its effective value for each candidate.
-    * A python-axis-only retarget on the host machine warns and permits:
-      the machine is still the host, so a build can run at all, and
-      refusing every one of them would take the default case with it.  A
-      deliberate deviation from pip.  Set ``build-policy = "never"`` to
-      forbid it.
+    * A Python-only target keeps the selected policy. Warn about host metadata
+      when the project or a scoped override permits a build.
 
     Pass ``None`` for the host default. A matrix declares a platform for
     every target, so its build policy can be checked before expansion.
@@ -119,16 +116,36 @@ def enforce_build_policy_for_targets(
             return build_policy
         return BuildPolicy.NEVER
 
-    if not all(target.host_faithful for target in targets):
+    retargeted = next((target for target in targets if not target.host_faithful), None)
+    if retargeted is None:
+        return build_policy
+
+    suggestions = []
+    if build_policy is not BuildPolicy.NEVER:
+        suggestions.append(Suggestion("set build-policy = 'never' at project level"))
+
+    scoped_builds = _explicit_host_builds(
+        build_policy_set=False,
+        build_policy=build_policy,
+        package_overrides=package_overrides,
+        index_overrides=index_overrides,
+    )
+    if scoped_builds:
+        suggestions.append(
+            Suggestion(
+                "set build-policy = 'never' in the overrides allowing builds "
+                f"({', '.join(scoped_builds)})"
+            )
+        )
+
+    if suggestions:
         _logger.warning(
             DiagnosticMessage(
                 (
-                    f"the resolve targets Python {targets[0].python_full_version} but "
+                    f"the resolve targets Python {retargeted.python_full_version} but "
                     "a build would run on the host interpreter and report its metadata"
                 ),
-                suggestions=(
-                    Suggestion("set build-policy = 'never' to forbid builds"),
-                ),
+                suggestions=tuple(suggestions),
             )
         )
 
