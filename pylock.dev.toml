@@ -2912,7 +2912,7 @@ sha256 = "b03380493a519fce58ea5af42e4a42317bf9bd425596f7a0835ffce80f1a42e5"
 [[packages]]
 name = "hypothesis"
 version = "6.168.5"
-marker = "\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups"
+marker = "(\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups) and python_version == \"3.10\""
 requires-python = ">=3.10"
 dependencies = [
     { name = "exceptiongroup" },
@@ -3019,275 +3019,339 @@ size = 684598
 [packages.wheels.hashes]
 sha256 = "3cacf8e84badb92e34336a6b6b95e2135ad248f870382daf56fe471d6c6e794a"
 
-[[packages.wheels]]
-name = "hypothesis-6.168.5-cp311-cp311-macosx_10_12_x86_64.whl"
-upload-time = 2026-10-05T23:25:12.323265+00:00
-url = "https://files.pythonhosted.org/packages/de/95/f1149d913d685809c016b2a3ae9d727741ae22f52376c6d0ed51eecb5ac8/hypothesis-6.168.5-cp311-cp311-macosx_10_12_x86_64.whl"
-size = 792108
+[[packages]]
+name = "hypothesis"
+version = "6.170.27"
+marker = "(\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups) and (python_version == \"3.11\" or python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")"
+requires-python = ">=3.11"
+dependencies = [
+    { name = "sortedcontainers" },
+]
+index = "https://pypi.org/simple/"
 
-[packages.wheels.hashes]
-sha256 = "8c35e5d4a85d0d6071cc267a6cbb8fd7ae23ca8a0f745ea5a52c0064d7c1c4b8"
+[packages.sdist]
+name = "hypothesis-6.170.27.tar.gz"
+upload-time = 2026-11-30T18:31:09.610819+00:00
+url = "https://files.pythonhosted.org/packages/a2/7f/c9c692513d414fe807a998cf02800046bf96cf3419a440c1c0f1dd002a32/hypothesis-6.170.27.tar.gz"
+size = 523708
 
-[[packages.wheels]]
-name = "hypothesis-6.168.5-cp311-cp311-macosx_11_0_arm64.whl"
-upload-time = 2026-10-05T23:26:26.557335+00:00
-url = "https://files.pythonhosted.org/packages/bc/98/7e5ffb6bbfc033c85746243dc4d1541876082e136ee44c02f843bb77427e/hypothesis-6.168.5-cp311-cp311-macosx_11_0_arm64.whl"
-size = 788035
-
-[packages.wheels.hashes]
-sha256 = "244a8d14c0a8a3be0345ad0b120deafb94517cc1d74a961d14b5b5eb041b4c0c"
-
-[[packages.wheels]]
-name = "hypothesis-6.168.5-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
-upload-time = 2026-10-05T23:24:52.639142+00:00
-url = "https://files.pythonhosted.org/packages/38/df/022129d3e16d19a84e7a5a35ebf7baca07d3482fb34f0faaab865b14fe66/hypothesis-6.168.5-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
-size = 1115438
-
-[packages.wheels.hashes]
-sha256 = "2e68e1d43b7c9c7a1aa659dfe1c0ecc2de79391b20db853c1e18ea7e3d2ce31f"
+[packages.sdist.hashes]
+sha256 = "7a54eb4759f936301a4e4024318e7c59b4f8ef33a1a9e7f4bfccc08bda77d06b"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
-upload-time = 2026-10-05T23:25:05.609405+00:00
-url = "https://files.pythonhosted.org/packages/da/09/b3e45b0386d8f643a304105883c5bfce79fd530b2dfe3a70564e1d7aa0bd/hypothesis-6.168.5-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
-size = 1157503
+name = "hypothesis-6.170.27-cp311-abi3-macosx_10_12_x86_64.whl"
+upload-time = 2026-11-30T18:30:05.398016+00:00
+url = "https://files.pythonhosted.org/packages/26/1a/ee02f07886a3d3ef2113c99280aec281cb7a822985c516cc790403d6a13c/hypothesis-6.170.27-cp311-abi3-macosx_10_12_x86_64.whl"
+size = 803610
 
 [packages.wheels.hashes]
-sha256 = "01a4d3773f285e75551eeef12df058e6316b666bcc3ec187c5eb52a893fbb015"
+sha256 = "75ea98b39dfe30a93eb27e12ad0bd808eb408a0500fd4c5236aee2c2e6ac1f14"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp311-cp311-win_amd64.whl"
-upload-time = 2026-10-05T23:26:18.231814+00:00
-url = "https://files.pythonhosted.org/packages/a5/4b/15a46ced6d999148d1b718c5488c243bd56dfcd687a61404fe371192dfd5/hypothesis-6.168.5-cp311-cp311-win_amd64.whl"
-size = 684414
+name = "hypothesis-6.170.27-cp311-abi3-macosx_11_0_arm64.whl"
+upload-time = 2026-11-30T18:30:38.420362+00:00
+url = "https://files.pythonhosted.org/packages/5f/05/20befeb143cb333913a0cbad112127f02867d5f54bac5e688ba31975c930/hypothesis-6.170.27-cp311-abi3-macosx_11_0_arm64.whl"
+size = 798919
 
 [packages.wheels.hashes]
-sha256 = "bd3ff6e53e29b86ec6078f123284e65e1c678fe7b30c2b52512244faf266502c"
+sha256 = "423801e724953e6a78919b852579ba0fda8a2295873cbea0d20037873ad8b0f9"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp312-cp312-macosx_10_12_x86_64.whl"
-upload-time = 2026-10-05T23:25:49.433952+00:00
-url = "https://files.pythonhosted.org/packages/90/43/a04a727578cbef9f75c11fa6fbad66d13aaffc354f4f979506219814c7d4/hypothesis-6.168.5-cp312-cp312-macosx_10_12_x86_64.whl"
-size = 793156
+name = "hypothesis-6.170.27-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
+upload-time = 2026-11-30T18:30:28.191584+00:00
+url = "https://files.pythonhosted.org/packages/60/0e/7807a9a30ac7116baa2dcf18c620d6e30d51b495ce0bcf155e55f0a575b7/hypothesis-6.170.27-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
+size = 1129023
 
 [packages.wheels.hashes]
-sha256 = "ddee1ef4bab47e315b705e42d2f4354e789973d11f9620d2df242aef4cfa42b2"
+sha256 = "dfe30db1d139f531844e50d2fba1d15183e2999572029abf18d3b30b4a8d767b"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp312-cp312-macosx_11_0_arm64.whl"
-upload-time = 2026-10-05T23:26:20.188859+00:00
-url = "https://files.pythonhosted.org/packages/f4/91/55de4e2a12fe98ebd5bc8f35e59870c897ab360cbfe5aa63862cdbef56ad/hypothesis-6.168.5-cp312-cp312-macosx_11_0_arm64.whl"
-size = 784788
+name = "hypothesis-6.170.27-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+upload-time = 2026-11-30T18:30:20.733768+00:00
+url = "https://files.pythonhosted.org/packages/bb/96/dcdda39b7518a23eaf2ed248abbf90a39a02f96c381ec9edec6c8ac4ec62/hypothesis-6.170.27-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+size = 1172019
 
 [packages.wheels.hashes]
-sha256 = "81ceb49b0dc3a4b6126cd0d3bf2b634af4e91513c8f1e2daee16041414ed8e3d"
+sha256 = "e82daadd165a9f14eae656356bf870fdc729a71c0e8e66e4498105f798440371"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
-upload-time = 2026-10-05T23:25:30.593994+00:00
-url = "https://files.pythonhosted.org/packages/f4/61/230abc6320540bdf73baf9a1c025fb0aa27cfd5a3791a2e0c95114239a70/hypothesis-6.168.5-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
-size = 1113853
+name = "hypothesis-6.170.27-cp311-abi3-win_amd64.whl"
+upload-time = 2026-11-30T18:30:06.398866+00:00
+url = "https://files.pythonhosted.org/packages/06/92/a7de8e181ceb76f02a7e8e5b4911eb83e57a1a19dd197f52bcb8f0508f24/hypothesis-6.170.27-cp311-abi3-win_amd64.whl"
+size = 696919
 
 [packages.wheels.hashes]
-sha256 = "0a09caa95d2d7e6546f727f703de606145835d9ca215fb3134a21353c69afaac"
+sha256 = "a3af139a59d224e7f96694234a5775218962b7fbe3ceb11939376cb891c6ecfa"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
-upload-time = 2026-10-05T23:24:28.607167+00:00
-url = "https://files.pythonhosted.org/packages/f7/4d/3bf0a7806b3fa12ed076f2daeb3db0e6f9738994e879432ffd8dbcffd634/hypothesis-6.168.5-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
-size = 1156695
+name = "hypothesis-6.170.27-cp311-cp311-macosx_10_12_x86_64.whl"
+upload-time = 2026-11-30T18:31:00.033385+00:00
+url = "https://files.pythonhosted.org/packages/2b/67/a29b44d2c8c05188139b0640855b0adf968f11250ced458901641b03ffeb/hypothesis-6.170.27-cp311-cp311-macosx_10_12_x86_64.whl"
+size = 804117
 
 [packages.wheels.hashes]
-sha256 = "97ac1d516a42a3b1f13b36a1aa6a5f842e43d67e69d4dc664a9645b28de411ef"
+sha256 = "cd1f7dc193d587f942886bf7c666820888dcb2888cd40680f05883bdb888fa13"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp312-cp312-win_amd64.whl"
-upload-time = 2026-10-05T23:25:41.860039+00:00
-url = "https://files.pythonhosted.org/packages/66/66/0377d7d13ff3e2c16efd141942649edcdb568caec4576f86ac779545dd85/hypothesis-6.168.5-cp312-cp312-win_amd64.whl"
-size = 681999
+name = "hypothesis-6.170.27-cp311-cp311-macosx_11_0_arm64.whl"
+upload-time = 2026-11-30T18:30:23.058646+00:00
+url = "https://files.pythonhosted.org/packages/0e/fc/41303424cf003498d6f286c2207aad909604dff1f84f0e7f6404462e42ee/hypothesis-6.170.27-cp311-cp311-macosx_11_0_arm64.whl"
+size = 800021
 
 [packages.wheels.hashes]
-sha256 = "2fcec23ff4eb526ee85d3510f564b938ca74f6011f1eec1050e4eb55280b0468"
+sha256 = "e72d7988a82a7439576b2810adf13b9cbfcf5ae373787d08e4fee53ff0d6bbd9"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp313-cp313-macosx_10_12_x86_64.whl"
-upload-time = 2026-10-05T23:25:15.905425+00:00
-url = "https://files.pythonhosted.org/packages/7b/b3/1f7f72cd28d02a5ca99c432fbffe4b750a375df2284af9d916943dd3aa4f/hypothesis-6.168.5-cp313-cp313-macosx_10_12_x86_64.whl"
-size = 793075
+name = "hypothesis-6.170.27-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
+upload-time = 2026-11-30T18:30:33.996636+00:00
+url = "https://files.pythonhosted.org/packages/e5/54/62e365dd997d238f409edb296b8ca14a7119256ed5fc7ca2c90a64f49d29/hypothesis-6.170.27-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
+size = 1129948
 
 [packages.wheels.hashes]
-sha256 = "714337b25ca9137bc359c570b868269462307e120999412ca1946f997f4b9db5"
+sha256 = "433b604462413c326b943b6779463ff3a38ac8af9a5a165a0ab6ce5f55193923"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp313-cp313-macosx_11_0_arm64.whl"
-upload-time = 2026-10-05T23:24:16.559117+00:00
-url = "https://files.pythonhosted.org/packages/8f/ba/5b0874828695c4d49e3858d0967254f783e563cd0e211a6db27d11d48a1f/hypothesis-6.168.5-cp313-cp313-macosx_11_0_arm64.whl"
-size = 784693
+name = "hypothesis-6.170.27-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+upload-time = 2026-11-30T18:29:52.795177+00:00
+url = "https://files.pythonhosted.org/packages/34/e8/4ef4cfdaad6aac19af691c2ef2cf010f3765e2943c5350768408be6acaa1/hypothesis-6.170.27-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+size = 1172323
 
 [packages.wheels.hashes]
-sha256 = "7f1c3617155fcf5b5259a1f2e4c775d3eec7bfa80b162b2f6f145b08f871ab08"
+sha256 = "cf8ef2e555198a0973bdfab9d4cc47b3aaf281b7006e380b61580ad94ab0da01"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
-upload-time = 2026-10-05T23:24:44.262247+00:00
-url = "https://files.pythonhosted.org/packages/c5/5f/ca777becba5251b0d778bb9d83d15524c559a07e4b5d4e6211473855bae2/hypothesis-6.168.5-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
-size = 1113693
+name = "hypothesis-6.170.27-cp311-cp311-win_amd64.whl"
+upload-time = 2026-11-30T18:30:12.101544+00:00
+url = "https://files.pythonhosted.org/packages/9c/fc/d4db7e4f05b2b5831eced549f239c1527d8f6d54f22abc5cdb3121149d13/hypothesis-6.170.27-cp311-cp311-win_amd64.whl"
+size = 697119
 
 [packages.wheels.hashes]
-sha256 = "ebee70b7a026210bb47c86c89e5bfb42effd5bd630080e76bc084f29c01c7f7a"
+sha256 = "5fc5d33d1750ab28baf7e87f96d6f9d99ae5dd2918a5bb14106209c110302e25"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
-upload-time = 2026-10-05T23:24:47.153904+00:00
-url = "https://files.pythonhosted.org/packages/a7/e7/5a74bf329e405db3edc5639a2595eccf33ad6f5aaa191019e9f824d630f4/hypothesis-6.168.5-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
-size = 1156530
+name = "hypothesis-6.170.27-cp312-cp312-macosx_10_12_x86_64.whl"
+upload-time = 2026-11-30T18:30:40.457962+00:00
+url = "https://files.pythonhosted.org/packages/1e/13/f4a2a35b80f9a091747f5a0a221562b1c7eb68e06e698f35b9fd3aa7c3cf/hypothesis-6.170.27-cp312-cp312-macosx_10_12_x86_64.whl"
+size = 805186
 
 [packages.wheels.hashes]
-sha256 = "8cfb06b31cca005345b8ad63f88986d21fd359a7dc3dba2965dd3515b720e5c9"
+sha256 = "73173aa04e57c38ae9544a9aa08655a17d7b733c3fc73899d2fd0e516a727d15"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp313-cp313-win_amd64.whl"
-upload-time = 2026-10-05T23:24:22.888157+00:00
-url = "https://files.pythonhosted.org/packages/af/fb/f07d8d09fb57eb14555cad64dfbe29bfdcecff3806f1e01268258088e741/hypothesis-6.168.5-cp313-cp313-win_amd64.whl"
-size = 682019
+name = "hypothesis-6.170.27-cp312-cp312-macosx_11_0_arm64.whl"
+upload-time = 2026-11-30T18:30:24.072262+00:00
+url = "https://files.pythonhosted.org/packages/6b/2c/1e15e427d5867cb81be16ea0b419020d5efdf164fd3ce84bc7a0ec35d4ca/hypothesis-6.170.27-cp312-cp312-macosx_11_0_arm64.whl"
+size = 797675
 
 [packages.wheels.hashes]
-sha256 = "c103f655644afa4ef6bf7efbf86e44b78ee475fd0691da2db86e2cfe72c07234"
+sha256 = "7a43a860ba34cb32776879b87d525ca7dd78b1ede1d97da2e494d18909913677"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp314-cp314-macosx_10_12_x86_64.whl"
-upload-time = 2026-10-05T23:26:14.331918+00:00
-url = "https://files.pythonhosted.org/packages/de/e9/7c3c2262b8cfa825c4c1764d62aa15e628bae257ccfd2ee4f3ffa4f81eaa/hypothesis-6.168.5-cp314-cp314-macosx_10_12_x86_64.whl"
-size = 793253
+name = "hypothesis-6.170.27-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
+upload-time = 2026-11-30T18:30:13.450661+00:00
+url = "https://files.pythonhosted.org/packages/60/4d/d48b1d047d0a7f20146d330c77367b63b8f0d12b3ad2052b8485fcaeeb75/hypothesis-6.170.27-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
+size = 1128370
 
 [packages.wheels.hashes]
-sha256 = "c4dc037d8001bc6eccb8636f4a38d16ea6b250d6bf0a89075aaa5e5069f751cc"
+sha256 = "40bb681023131c438f5470388d2913cbd0724b626e915a11508b4ec3cb4eecf4"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp314-cp314-macosx_11_0_arm64.whl"
-upload-time = 2026-10-05T23:25:24.728681+00:00
-url = "https://files.pythonhosted.org/packages/3a/a6/7909ed7d29302491e9b7bc0e7ac3287c20736c05a0cc35bae65024aeec3b/hypothesis-6.168.5-cp314-cp314-macosx_11_0_arm64.whl"
-size = 784837
+name = "hypothesis-6.170.27-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+upload-time = 2026-11-30T18:30:50.107182+00:00
+url = "https://files.pythonhosted.org/packages/ee/06/26a42d694f994cbb40955d5da50e59170f75fde460cc7e4cd73d7a66d7ce/hypothesis-6.170.27-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+size = 1171650
 
 [packages.wheels.hashes]
-sha256 = "c90743321f29b65491d146adfc2ece85869bacb71ce18b47674795e896c81ee3"
+sha256 = "8a4f850fa8471e75a30074e41f922a94868f03c9fdb190645eba7f11180118ab"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp314-cp314-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
-upload-time = 2026-10-05T23:24:27.350298+00:00
-url = "https://files.pythonhosted.org/packages/91/8c/57742c459349052e6a3e0c011855840f8cbbbadca91079d5b591f08b25ae/hypothesis-6.168.5-cp314-cp314-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
-size = 1114268
+name = "hypothesis-6.170.27-cp312-cp312-win_amd64.whl"
+upload-time = 2026-11-30T18:31:03.429661+00:00
+url = "https://files.pythonhosted.org/packages/22/5a/905979d80b6449dd635382f2ea8c2a586593490f8077dc8641bce4cac6cc/hypothesis-6.170.27-cp312-cp312-win_amd64.whl"
+size = 694414
 
 [packages.wheels.hashes]
-sha256 = "09debb7f7f0f229da5f7e2ad515a5be7a8dc607ec204074775f8ab6731a447f0"
+sha256 = "ebe1123430924e7530699130fd8e1e3aa85b66be5155e88726b318bf4755dc3e"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
-upload-time = 2026-10-05T23:24:35.211781+00:00
-url = "https://files.pythonhosted.org/packages/55/80/07bd2449f91f9426f705fb689429bab6e26d1365f8ac4ef7d7c1cec9055e/hypothesis-6.168.5-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
-size = 1156838
+name = "hypothesis-6.170.27-cp313-cp313-macosx_10_12_x86_64.whl"
+upload-time = 2026-11-30T18:30:21.847920+00:00
+url = "https://files.pythonhosted.org/packages/88/2c/ca6b3ecc819c09351e30723d3bc451a84db25984e4e330926d621d8438db/hypothesis-6.170.27-cp313-cp313-macosx_10_12_x86_64.whl"
+size = 805091
 
 [packages.wheels.hashes]
-sha256 = "d227f8ac497eca0bde4e8562d32dd4e82fc9566526020bbd567f76b833b923b0"
+sha256 = "9149963b2f11a466a601d55025d77a46970ea386b0774fd5da40229cb6e5876a"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp314-cp314-win_amd64.whl"
-upload-time = 2026-10-05T23:25:00.757743+00:00
-url = "https://files.pythonhosted.org/packages/97/6e/2ca0f68150be175b7cfa7bfb6692260638d86aeb9313478ba82e198186e6/hypothesis-6.168.5-cp314-cp314-win_amd64.whl"
-size = 681884
+name = "hypothesis-6.170.27-cp313-cp313-macosx_11_0_arm64.whl"
+upload-time = 2026-11-30T18:30:19.571334+00:00
+url = "https://files.pythonhosted.org/packages/c4/c4/226f7eb5ce400676b4f9a26543cb4c78c22d1d5c8106b0d983ea08347594/hypothesis-6.170.27-cp313-cp313-macosx_11_0_arm64.whl"
+size = 797652
 
 [packages.wheels.hashes]
-sha256 = "71ce0599e806ce3a68f9f118edf450bf091e11b134f6bcc5f8dd706b42c91ebc"
+sha256 = "d48121109d4835e14a428c5d0ce764d093f3fdc3d25531f0bdc749918dc36b5a"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp314-cp314t-macosx_10_12_x86_64.whl"
-upload-time = 2026-10-05T23:26:22.365654+00:00
-url = "https://files.pythonhosted.org/packages/bd/4b/4fc2b5970df0c27668ec08abc505f1d01314a69953f89dc0edc6528ff5a0/hypothesis-6.168.5-cp314-cp314t-macosx_10_12_x86_64.whl"
-size = 791636
+name = "hypothesis-6.170.27-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
+upload-time = 2026-11-30T18:30:09.807811+00:00
+url = "https://files.pythonhosted.org/packages/7d/55/c6a876ef8c615eeb5865aa45cd22d7cca013141ce1574496b6b4f7e53a82/hypothesis-6.170.27-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
+size = 1128249
 
 [packages.wheels.hashes]
-sha256 = "f66b02c9e95e916a2c58f725a92377ec988146ed7b5aeccd5e78ceecac1eae6f"
+sha256 = "dfa52f3657d69f162734e5d3105dc7f779ad932a5e79bf3aae13114ea4008b9f"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp314-cp314t-macosx_11_0_arm64.whl"
-upload-time = 2026-10-05T23:26:24.333803+00:00
-url = "https://files.pythonhosted.org/packages/04/b2/03cdf5f052dcb441e045be1fd0aa531e85cde1a1cbabab60968625c570a3/hypothesis-6.168.5-cp314-cp314t-macosx_11_0_arm64.whl"
-size = 783280
+name = "hypothesis-6.170.27-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+upload-time = 2026-11-30T18:30:15.963013+00:00
+url = "https://files.pythonhosted.org/packages/14/32/9f2add2b16ae2b34749c0cc8ef72e46db4e20d5410a943eb35cf5fce52e3/hypothesis-6.170.27-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+size = 1171559
 
 [packages.wheels.hashes]
-sha256 = "bab27926e1d1575fb43b70d4aeece05b74a5e477af0509b56cb6fd778070dd93"
+sha256 = "e6d28a3b2147cc08adaa458f7cdbb2ffc4b74561e626d0de08d314b01e8438ed"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp314-cp314t-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
-upload-time = 2026-10-05T23:24:13.526747+00:00
-url = "https://files.pythonhosted.org/packages/7d/d8/615557af244e2f3ce4763029c03a62ed82dcbbd646b72a8c479ef0408b33/hypothesis-6.168.5-cp314-cp314t-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
-size = 1112149
+name = "hypothesis-6.170.27-cp313-cp313-win_amd64.whl"
+upload-time = 2026-11-30T18:29:41.664383+00:00
+url = "https://files.pythonhosted.org/packages/d5/b4/d395948fa76fa018e46ab126b2277b7a60351e10c62e8efcacb35522b364/hypothesis-6.170.27-cp313-cp313-win_amd64.whl"
+size = 694350
 
 [packages.wheels.hashes]
-sha256 = "edeb42c3009b5652dc1c44907ec91bfe9284100ad5e57993dfebabb76f2961a1"
+sha256 = "97fd805ec3a9c42b2b79f1709644276082cfeb8f5e1ef2d62ad19690377cd708"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp314-cp314t-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
-upload-time = 2026-10-05T23:24:24.047198+00:00
-url = "https://files.pythonhosted.org/packages/9f/67/a6707fcd51dc5f2531bf88ac072e99f31ab9d8020488b01349a6d2981081/hypothesis-6.168.5-cp314-cp314t-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
-size = 1155637
+name = "hypothesis-6.170.27-cp314-cp314-macosx_10_12_x86_64.whl"
+upload-time = 2026-11-30T18:30:42.503371+00:00
+url = "https://files.pythonhosted.org/packages/ef/1e/70d353f5f43e4447b7db57401c1a65ef02e2da9421463f787ab5574315a6/hypothesis-6.170.27-cp314-cp314-macosx_10_12_x86_64.whl"
+size = 805299
 
 [packages.wheels.hashes]
-sha256 = "8977456328147c521a16a089325017b2c728fddc23351693a4fd924cc7fc7001"
+sha256 = "8ea79a126485ec7a7d6ce4bf8a8d27bcac4f9d174fccae0a8fe3110cc402e9f4"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp314-cp314t-win_amd64.whl"
-upload-time = 2026-10-05T23:24:37.827993+00:00
-url = "https://files.pythonhosted.org/packages/6d/2e/94138a73e0906b31cb5968d20be58688f582a09e5958f2c75d45a7049545/hypothesis-6.168.5-cp314-cp314t-win_amd64.whl"
-size = 681599
+name = "hypothesis-6.170.27-cp314-cp314-macosx_11_0_arm64.whl"
+upload-time = 2026-11-30T18:29:59.481906+00:00
+url = "https://files.pythonhosted.org/packages/fd/29/94268a3079dc1f9e53bedaeccf5f5591b11a454f5fc017a0d71bd3f90b40/hypothesis-6.170.27-cp314-cp314-macosx_11_0_arm64.whl"
+size = 797733
 
 [packages.wheels.hashes]
-sha256 = "2fcb87341d76ae0183e8219c9a14d55957c50d14973879db5fea3e81da45ba1a"
+sha256 = "6a3914888d19488970afade780ee5077932db8dccafeafb8ec51448d75be5f86"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp315-abi3.abi3t-macosx_10_12_x86_64.whl"
-upload-time = 2026-10-05T23:24:45.852919+00:00
-url = "https://files.pythonhosted.org/packages/92/13/92cb8092b680be2b6ec5ffe83b9f1a98dbf414117566f9e3ba4e8b569214/hypothesis-6.168.5-cp315-abi3.abi3t-macosx_10_12_x86_64.whl"
-size = 790950
+name = "hypothesis-6.170.27-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
+upload-time = 2026-11-30T18:30:55.694846+00:00
+url = "https://files.pythonhosted.org/packages/22/5b/679eb605dc471fa4498e12586d1cfecd735c9c2752003b0d0197fe0bad37/hypothesis-6.170.27-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
+size = 1128953
 
 [packages.wheels.hashes]
-sha256 = "453ab7d0a1fadbaa54ae8722d22463cc2046fa8ef25b9b88715d28279bf79fc1"
+sha256 = "b27f6b7a36970e7fb0c0027ef741cb1f5f899afd43a317b7f22bde2ed1fd57b9"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp315-abi3.abi3t-macosx_11_0_arm64.whl"
-upload-time = 2026-10-05T23:25:39.961213+00:00
-url = "https://files.pythonhosted.org/packages/e6/22/78aea12694e3d1177e2980d44798b6d93e191faf59155b18bf5ae315f6a2/hypothesis-6.168.5-cp315-abi3.abi3t-macosx_11_0_arm64.whl"
-size = 782939
+name = "hypothesis-6.170.27-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+upload-time = 2026-11-30T18:31:05.907166+00:00
+url = "https://files.pythonhosted.org/packages/75/7c/7c0da15989f71c4fd82360f3caac7e0c76db84147d67f742c73ca300b018/hypothesis-6.170.27-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+size = 1171879
 
 [packages.wheels.hashes]
-sha256 = "bbdbc43d1f9dad595b249b7bbe8ee5102bc94a4fcb0a79ff76d20e41fcfe342a"
+sha256 = "d916c6ae357f19c699998de7b76ae1cdfcca44f9f1d5947fe0ac79fcc912b017"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp315-abi3.abi3t-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
-upload-time = 2026-10-05T23:24:39.087396+00:00
-url = "https://files.pythonhosted.org/packages/bd/12/5ef9947b2d149f773428e555bdf66688405aa5167510bdbe97c8ec5c6090/hypothesis-6.168.5-cp315-abi3.abi3t-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
-size = 1111380
+name = "hypothesis-6.170.27-cp314-cp314-win_amd64.whl"
+upload-time = 2026-11-30T18:30:27.190399+00:00
+url = "https://files.pythonhosted.org/packages/7e/ce/5c3a2d53adeb044e3237b62ddad8aaf1f88d371f045719d6cd8c97540913/hypothesis-6.170.27-cp314-cp314-win_amd64.whl"
+size = 694252
 
 [packages.wheels.hashes]
-sha256 = "2bc36194d7b6083591060836c7872711a6820217b325bf432dd7e10b3d4af5cb"
+sha256 = "577b2f86f3f0dfbb79ea24863e105e99b7788e23b740b74ee0d3ba14e1f2f6fd"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp315-abi3.abi3t-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
-upload-time = 2026-10-05T23:25:10.814594+00:00
-url = "https://files.pythonhosted.org/packages/7d/a6/4d3e882f31c289e432dfec34dbb9029296038a8c69e8b28cebb0a5fb7ea8/hypothesis-6.168.5-cp315-abi3.abi3t-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
-size = 1154770
+name = "hypothesis-6.170.27-cp314-cp314t-macosx_10_12_x86_64.whl"
+upload-time = 2026-11-30T18:29:56.143764+00:00
+url = "https://files.pythonhosted.org/packages/31/31/dc520304419c5e234fba31a486524bf4820933c838376b0d5520eef87fc9/hypothesis-6.170.27-cp314-cp314t-macosx_10_12_x86_64.whl"
+size = 803621
 
 [packages.wheels.hashes]
-sha256 = "a27b758707bd37f5a1759cca6eef83fe1a212c38dc4ca0a203434004c5647d15"
+sha256 = "f564266e5355e56526bb8c0f99b08010943cdcffbdb65ca296a3bbdfe7f8f95c"
 
 [[packages.wheels]]
-name = "hypothesis-6.168.5-cp315-abi3.abi3t-win_amd64.whl"
-upload-time = 2026-10-05T23:26:08.897937+00:00
-url = "https://files.pythonhosted.org/packages/a3/90/153414f55eb0c85bd9d891bd7811d746978c7ad3de81ea79eeb4e62e088b/hypothesis-6.168.5-cp315-abi3.abi3t-win_amd64.whl"
-size = 681329
+name = "hypothesis-6.170.27-cp314-cp314t-macosx_11_0_arm64.whl"
+upload-time = 2026-11-30T18:30:53.559124+00:00
+url = "https://files.pythonhosted.org/packages/9b/0b/0f16a699f64f6edf4443bef7a5ce6b11bc3ef171b8fe944d66c2b9eac526/hypothesis-6.170.27-cp314-cp314t-macosx_11_0_arm64.whl"
+size = 795751
 
 [packages.wheels.hashes]
-sha256 = "38172199abab94a04bc017613e055faa796d7175fbc6221aac504d406c960b60"
+sha256 = "225461b4183c37792d37c16281cee41df6435cb5e34ff176e0941700fb6e3723"
+
+[[packages.wheels]]
+name = "hypothesis-6.170.27-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
+upload-time = 2026-11-30T18:29:51.592176+00:00
+url = "https://files.pythonhosted.org/packages/cc/7b/50b59e2041f1d63a4307d94dadefbe81ce16f017d44bbbe310e5e9941698/hypothesis-6.170.27-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
+size = 1127196
+
+[packages.wheels.hashes]
+sha256 = "07b82a302fe7a28a13b553b3cd973649b645a80ea6d4db780179630d4b95d69c"
+
+[[packages.wheels]]
+name = "hypothesis-6.170.27-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+upload-time = 2026-11-30T18:30:58.899791+00:00
+url = "https://files.pythonhosted.org/packages/d7/9b/57a416a434c6da16529868af4dcd0e88f2a1e4b9eb9b3fda25f3f51c278d/hypothesis-6.170.27-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+size = 1171000
+
+[packages.wheels.hashes]
+sha256 = "291e60de188fe10b5a60a0ea7df05b4a2b26f2ff8c2d56a654ac992594eb4706"
+
+[[packages.wheels]]
+name = "hypothesis-6.170.27-cp314-cp314t-win_amd64.whl"
+upload-time = 2026-11-30T18:30:56.752500+00:00
+url = "https://files.pythonhosted.org/packages/06/24/474320fc0d9d9bb4f7dd21ec3526c3e6a31f8e8d8e474b2ed02f3e41caa3/hypothesis-6.170.27-cp314-cp314t-win_amd64.whl"
+size = 694225
+
+[packages.wheels.hashes]
+sha256 = "7880946c0ae9ab30fd6286f6ef738380f3c21bfe69a8af44996e6fb4fab0778d"
+
+[[packages.wheels]]
+name = "hypothesis-6.170.27-cp315-abi3.abi3t-macosx_10_12_x86_64.whl"
+upload-time = 2026-11-30T18:30:26.111767+00:00
+url = "https://files.pythonhosted.org/packages/ae/b2/eb09e8d5952e33571784f493618688c95a77d9d5ea8dfda523724039d339/hypothesis-6.170.27-cp315-abi3.abi3t-macosx_10_12_x86_64.whl"
+size = 803182
+
+[packages.wheels.hashes]
+sha256 = "49c935da7276bf2400b7f90b0d7f2806061085e88c4566090136e5ecc4763061"
+
+[[packages.wheels]]
+name = "hypothesis-6.170.27-cp315-abi3.abi3t-macosx_11_0_arm64.whl"
+upload-time = 2026-11-30T18:30:47.992091+00:00
+url = "https://files.pythonhosted.org/packages/a2/64/61365f3bb2b78dfa6c346381825cc91800f538f7e96f5cb171eeed9173e9/hypothesis-6.170.27-cp315-abi3.abi3t-macosx_11_0_arm64.whl"
+size = 795587
+
+[packages.wheels.hashes]
+sha256 = "bba41a30a00f889d0b1b7b211d0218c8b87353bfd9bce47e46bbcc40001e7f4e"
+
+[[packages.wheels]]
+name = "hypothesis-6.170.27-cp315-abi3.abi3t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
+upload-time = 2026-11-30T18:29:49.286070+00:00
+url = "https://files.pythonhosted.org/packages/5c/33/e3c85070de96b7352fea1b42c57317fbdcfbe723db3931f03e63abb511a3/hypothesis-6.170.27-cp315-abi3.abi3t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
+size = 1126429
+
+[packages.wheels.hashes]
+sha256 = "53ac812675d705bbb0fef6c9476bf2d6f86b5c3d4e770e7c5110d802a2628306"
+
+[[packages.wheels]]
+name = "hypothesis-6.170.27-cp315-abi3.abi3t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+upload-time = 2026-11-30T18:29:48.154452+00:00
+url = "https://files.pythonhosted.org/packages/56/a9/e00e40270899135e90aa413861243caa5d02285ad1d326ab4459dd5a67ff/hypothesis-6.170.27-cp315-abi3.abi3t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+size = 1170414
+
+[packages.wheels.hashes]
+sha256 = "3023fd2794b5aad8a6514d2c0c8b6294971197b2cf8090d5c05a46ec4045c03f"
+
+[[packages.wheels]]
+name = "hypothesis-6.170.27-cp315-abi3.abi3t-win_amd64.whl"
+upload-time = 2026-11-30T18:31:07.014502+00:00
+url = "https://files.pythonhosted.org/packages/2e/23/cc9ec83ac270b4f9905bdd6d9d22e053f66c054e4e8d805f5829f7bd9101/hypothesis-6.170.27-cp315-abi3.abi3t-win_amd64.whl"
+size = 694067
+
+[packages.wheels.hashes]
+sha256 = "690243ba11c4a8c19849ae6d44337c5e57596de6fb84d01dac2b91c1fff18c1c"
 
 [[packages]]
 name = "hypothesis-crosshair"
@@ -3296,7 +3360,8 @@ marker = "\"crosshair\" in dependency_groups"
 requires-python = ">=3.10"
 dependencies = [
     { name = "crosshair-tool" },
-    { name = "hypothesis" },
+    { name = "hypothesis", version = "6.168.5" },
+    { name = "hypothesis", version = "6.170.27" },
 ]
 index = "https://pypi.org/simple/"
 
@@ -9128,6 +9193,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "cada8f8dbc5a06f0e385e0442cacc18c455f0d99f9bf8c1b14951da14fef4ffa"
-selection-inputs-sha256 = "b9317f4448ed5e2ea55f1ffaf91ccbb6ef2e36a71af34b7b526c8e816209b55d"
-contents-sha256 = "bde52a4bd3b7508e53e775803493a4b163519d07f695626e4a0b852a55b2c188"
+all-inputs-sha256 = "b59fba1a9aeeff2e61b2f4a65cb48282c310f8a00b78a2a5a3d8fbccb29194cf"
+selection-inputs-sha256 = "6f2eaa9432dc4822a902fd4f384767bf683e057cc038bc799859d8021b821b27"
+contents-sha256 = "27547c0f694d721780a252914521029cd5f0ddfa2b00bbec55d8d687a9fb01cd"
