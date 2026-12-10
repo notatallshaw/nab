@@ -7,9 +7,8 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "hashlib",
+    "nab_provider.index.snapshot",
     "nab_provider.metadata",
-    "nab_provider.records",
-    "nab_provider.tags",
     "packaging.utils",
 )
 
@@ -20,25 +19,19 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from packaging.utils import canonicalize_version
 
-from .metadata import metadata_header_block, metadata_without_description
-from .records import WheelFile
-from .tags import parse_wheel_tag_set
+from ..metadata import metadata_header_block, metadata_without_description
+from .listing import ListingDiagnostics
+from .snapshot import ListingSnapshot
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Mapping, Sequence
+    from collections.abc import Generator, Mapping, Sequence
 
-    from packaging.version import Version
-
-    from .metadata import WheelMetadata
-    from .records import RangeOutcome, SdistFile
-    from .tags import TagSet
+    from ..fetch_port import RangeOutcome
+    from ..metadata import WheelMetadata
+    from .files import SdistFile, WheelFile
 
 __all__ = [
-    "FileFilterCounts",
-    "FileFilterKey",
-    "FileFilterResult",
     "InMemoryIndex",
-    "ListingSnapshot",
     "WheelMetadataContext",
     "metadata_pending_key",
     "range_pending_key",
@@ -86,154 +79,13 @@ class WheelMetadataContext:
     __slots__ = ()
 
 
-class FileFilterCounts(NamedTuple):
-    """Work and rejections attributed to one distribution filter."""
-
-    distributions_seen: int
-    wheels_seen: int
-    sdists_seen: int
-    excluded_by_dist_policy: int
-    excluded_by_python: int
-    excluded_by_time: int
-    excluded_zip_sdists: int
-    excluded_by_wheel_tags: int
-    excluded_versions_no_compatible_wheel: int
-
-
-class FileFilterKey(NamedTuple):
-    """Inputs to the native file filter for a single raw index page."""
-
-    python_version: str
-    wheel_tags: str
-    dist_policy: str
-    metadata_policy: str
-    allow_zip: bool
-    release: str | None
-    uploaded_prior_to: str | None = None
-
-
-class FileFilterResult(NamedTuple):
-    """Ordered candidates and the counts the filter reported for them."""
-
-    files: tuple[tuple[Version, WheelFile | SdistFile], ...]
-    counters: FileFilterCounts
-    tag_exclusions: tuple[tuple[Version, int], ...]
-
-    def wheels_fit(self, tags: TagSet) -> bool:
-        """Check whether this target accepts every wheel in the view."""
-        for _, file in self.files:
-            if isinstance(file, WheelFile):
-                group = parse_wheel_tag_set(file.filename)
-                if group is None or not tags.accepts_tags(group):
-                    return False
-
-        return True
-
-
-class ListingSnapshot:
-    """One immutable page whose complete file records can be decoded on demand."""
-
-    def __init__(
-        self,
-        load: Callable[[], list[WheelFile | SdistFile]],
-        *,
-        withdrawn_versions: frozenset[str] = frozenset(),
-        filters: dict[FileFilterKey, FileFilterResult] | None = None,
-    ) -> None:
-        """Bind the decoder to this page's bytes before publishing it."""
-        self._source: (
-            Callable[[], list[WheelFile | SdistFile]] | list[WheelFile | SdistFile]
-        ) = load
-        self._lock = threading.Lock()
-        self.withdrawn_versions = withdrawn_versions
-        self._filters: dict[FileFilterKey, FileFilterResult] = (
-            {} if filters is None else filters
-        )
-        self._used: dict[FileFilterKey, FileFilterResult] = {}
-        self.changed = False
-
-    def remember(self, key: FileFilterKey, result: FileFilterResult) -> None:
-        """Keep the completed filter with the page it describes."""
-        with self._lock:
-            self._used[key] = self._filters[key] = result
-            self.changed = True
-
-    def lookup(
-        self, key: FileFilterKey, *, tags: TagSet | None = None
-    ) -> FileFilterResult | None:
-        """Find a saved view with the same file admission and diagnostic counts."""
-        with self._lock:
-            if tags is not None and key not in self._filters:
-                for other, view in self._filters.items():
-                    retargeted = other._replace(wheel_tags=tags.cache_key)
-                    if view.tag_exclusions or retargeted != key:
-                        continue
-
-                    # Every such view contains the same complete pre-tag candidates.
-                    if view.wheels_fit(tags):
-                        key = other
-                    break
-
-            saved = self._filters.get(key)
-            if saved is not None:
-                self._used[key] = saved
-            return saved
-
-    def used_filters(self) -> dict[FileFilterKey, FileFilterResult]:
-        """Return the filters this operation used."""
-        with self._lock:
-            return self._used.copy()
-
-    def filters_for_storage(self) -> dict[FileFilterKey, FileFilterResult]:
-        """Keep the active filters and a bounded history for other targets."""
-        with self._lock:
-            if not isinstance(self._source, list):
-                return self._used.copy()
-
-            # Allow one source page's worth of extra rows. Each saved view
-            # has a header, its admitted files and its per-version rejections.
-            remaining = len(self._source)
-            policies = {
-                key._replace(python_version="", wheel_tags="") for key in self._used
-            }
-            older = {}
-            for key, view in reversed(self._filters.items()):
-                cost = 1 + len(view.files) + len(view.tag_exclusions)
-                if key in self._used or cost > remaining:
-                    continue
-                if key._replace(python_version="", wheel_tags="") in policies:
-                    older[key] = view
-                    remaining -= cost
-
-            # Write older scopes first so the next replacement prefers recent ones.
-            return dict(reversed(older.items())) | self._used
-
-    def complete(self) -> list[WheelFile | SdistFile]:
-        """Return one shared complete listing, including rejected artifacts."""
-        with self._lock:
-            source = self._source
-            if isinstance(source, list):
-                return source
-
-            files = source()
-            self._source = files
-            return files
-
-    def owns(self, files: Sequence[WheelFile | SdistFile] | ListingSnapshot) -> bool:
-        """Recognize the snapshot or its decoded file list without forcing a read."""
-        return files is self or files is self._source
-
-
 class _ListingResult(NamedTuple):
     """Files or a fetch error, with the diagnostics from that same lookup."""
 
     files: list[WheelFile | SdistFile] | ListingSnapshot | None = None
     error: BaseException | None = None
     offline_miss: bool = False
-    unreadable_only: bool = False
-    unreachable_only: bool = False
-    no_usable_file: bool = False
-    all_yanked: bool = False
+    diagnostics: ListingDiagnostics = ListingDiagnostics()
 
 
 _NO_LISTING = _ListingResult()
@@ -242,7 +94,7 @@ _NO_LISTING = _ListingResult()
 class InMemoryIndex:
     """Thread-safe slots for fetched data, plus the events readers wait on.
 
-    The async fetcher writes; the sync provider reads.
+    The asynchronous fetcher and synchronous provider share the store.
 
     A read of a single dict or set runs without the lock: the keys hash and
     compare in C, so one lookup cannot interleave with a write.  Writers put the
@@ -338,22 +190,15 @@ class InMemoryIndex:
         data: Sequence[WheelFile | SdistFile] | ListingSnapshot,
         *,
         offline_miss: bool = False,
-        unreadable_only: bool = False,
-        unreachable_only: bool = False,
-        no_usable_file: bool = False,
-        all_yanked: bool = False,
+        diagnostics: ListingDiagnostics = _NO_LISTING.diagnostics,
         has_yanked_files: bool | None = None,
     ) -> None:
         """Cache the listing for ``package`` and unblock any waiter.
 
         A snapshot supplies the original files and withdrawal records on demand.
 
-        ``offline_miss`` marks an empty listing as an index skipped offline
-        rather than one that served no files; ``unreadable_only`` marks it as
-        a page of formats nab does not read; ``unreachable_only`` marks it as
-        a page whose every link nab cannot reach; ``no_usable_file`` marks it
-        as a page that named files nab kept none of; ``all_yanked`` marks it
-        as a page whose every file is yanked.
+        ``offline_miss`` identifies a skipped lookup in offline mode.
+        ``diagnostics`` carries the availability reported by the index readers.
 
         ``has_yanked_files`` may be False when a parser has already proved
         the listing has no withdrawals. Otherwise leave it unset to derive
@@ -370,16 +215,13 @@ class InMemoryIndex:
                 has_yanked_files = bool(yanked)
             if has_yanked_files or yanked:
                 # Ordinary listings do not need the withdrawal record classes.
-                from .yanking import YankedListing  # noqa: PLC0415
+                from ..yanked.files import YankedListing  # noqa: PLC0415
 
                 materialised = YankedListing(materialised, withdrawn_versions=yanked)
         result = _ListingResult(
             files=materialised,
             offline_miss=offline_miss,
-            unreadable_only=unreadable_only,
-            unreachable_only=unreachable_only,
-            no_usable_file=no_usable_file,
-            all_yanked=all_yanked,
+            diagnostics=diagnostics,
         )
         self._publish_listing(package, result)
 
@@ -393,21 +235,9 @@ class InMemoryIndex:
         """Whether ``package``'s empty listing is an offline cold-cache miss."""
         return self._listings.get(package, _NO_LISTING).offline_miss
 
-    def is_unreadable_only_listing(self, package: str) -> bool:
-        """Whether ``package``'s empty listing held only unreadable formats."""
-        return self._listings.get(package, _NO_LISTING).unreadable_only
-
-    def is_unreachable_only_listing(self, package: str) -> bool:
-        """Whether ``package``'s empty listing held only links nab cannot reach."""
-        return self._listings.get(package, _NO_LISTING).unreachable_only
-
-    def is_no_usable_file_listing(self, package: str) -> bool:
-        """Whether ``package``'s empty listing named files nab kept none of."""
-        return self._listings.get(package, _NO_LISTING).no_usable_file
-
-    def is_all_yanked_listing(self, package: str) -> bool:
-        """Whether ``package``'s empty listing held files and yanked every one."""
-        return self._listings.get(package, _NO_LISTING).all_yanked
+    def listing_diagnostics(self, package: str) -> ListingDiagnostics:
+        """Return the availability reported with the published listing."""
+        return self._listings.get(package, _NO_LISTING).diagnostics
 
     def store_listing_error(self, package: str, error: BaseException) -> None:
         """Record a failed listing fetch and unblock any waiter.

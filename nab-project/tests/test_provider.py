@@ -42,6 +42,10 @@ from nab_provider.errors import (
     SdistHashMismatchError,
     YankAdmissionRequiredError,
 )
+from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
+from nab_provider.index.config import IndexConfig
+from nab_provider.index.files import SdistFile, WheelFile, rehydrated_wheel
+from nab_provider.index.store import sdist_artifact_key
 from nab_provider.marker_holds import UnevaluableMarkerError, dependency_marker_holds
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride
@@ -58,16 +62,7 @@ from nab_provider.provider import (
     UnsupportedSdistError,
     VcsConfig,
 )
-from nab_provider.records import (
-    IndexConfig,
-    RangeMetadataResult,
-    RangeOutcome,
-    SdistFile,
-    WheelFile,
-    rehydrated_wheel,
-)
 from nab_provider.resolver_inputs import build_resolver_inputs
-from nab_provider.store import sdist_artifact_key
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import (
@@ -611,7 +606,7 @@ class TestNoVersionsReasons:
         ) as coordinator:
             provider = Provider(coordinator)
             assert provider.choose_version("foo", SpecifierSet("").to_range()) is None
-            assert coordinator.index.is_all_yanked_listing("foo")
+            assert coordinator.index.listing_diagnostics("foo").all_yanked
         assert "yanked" in str(short_reason(provider, "foo"))
 
     def test_all_yanked_listing_keeps_candidates_for_admission(

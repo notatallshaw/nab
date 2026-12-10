@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from packaging.utils import canonicalize_name
 
+from nab_provider.index.config import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexConfig
 from nab_provider.policy import (
     BuildPolicy,
     DecisionOrder,
@@ -16,7 +17,6 @@ from nab_provider.policy import (
     MetadataPolicy,
     ResolutionStrategy,
 )
-from nab_provider.records import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexConfig
 from nab_provider.value import FACTORY, FactoryDefault, factory_value
 from nab_provider.vcs_admission import VcsConfig
 

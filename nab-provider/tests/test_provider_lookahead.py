@@ -10,8 +10,8 @@ from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 from nab_provider._provider.lookahead import DepRangeUnion
+from nab_provider.index.files import WheelFile
 from nab_provider.provider import Provider
-from nab_provider.records import WheelFile
 from nab_provider.testing import make_coordinator, make_metadata, make_sdist, make_wheel
 from nab_resolver.errors import ResolutionError
 from nab_resolver.resolver import Resolver

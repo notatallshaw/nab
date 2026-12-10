@@ -9,15 +9,15 @@ from packaging.requirements import Requirement
 
 from nab_project.diagnostics import ResolutionMessage
 from nab_project.resolve import resolve_with_coordinator
+from nab_provider.index.files import SdistFile
 from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.policy import DistPolicy, MetadataPolicy
 from nab_provider.provider import Provider
-from nab_provider.records import SdistFile
 from nab_provider.resolver_inputs import build_resolver_inputs
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_sdist
 from nab_provider.vcs_admission import VcsConfig
-from nab_provider.yanked_resolution import YankSearchProvider
+from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver.errors import ResolutionError
 from nab_resolver.types import RootRequirement
 
@@ -113,7 +113,7 @@ def test_failure_ignores_rejections_outside_its_proof() -> None:
         marker_holds=dependency_marker_holds,
     )
     factory = partial(Provider, port, defer_yanked=True)
-    search = YankSearchProvider(
+    search = YankSearchProvider.from_requirements(
         factory(), factory, inputs.roots, declarations, {}, preferences={}
     )
     discarded = search.catalogue.choices("discarded")[0]
@@ -173,7 +173,7 @@ def test_root_failure_with_a_nonempty_listing_reports_the_original_domain(
         marker_holds=dependency_marker_holds,
     )
     factory = partial(Provider, port, defer_yanked=True)
-    search = YankSearchProvider(
+    search = YankSearchProvider.from_requirements(
         factory(), factory, inputs.roots, declarations, {}, preferences={}
     )
 
@@ -206,7 +206,7 @@ def test_an_earlier_broad_failure_does_not_supply_a_zip_remedy_for_a_narrow_root
         provider.choose_version("leaf", Requirement("leaf").specifier.to_range())
         is None
     )
-    search = YankSearchProvider(
+    search = YankSearchProvider.from_requirements(
         provider, factory, inputs.roots, declarations, {}, preferences={}
     )
 
@@ -233,7 +233,7 @@ def test_install_artifact_identity_failure_does_not_invent_a_listing_refusal() -
         dist_policy=DistPolicy.SDIST_ONLY,
         metadata_policy=MetadataPolicy.PREFER_WHEEL,
     )
-    search = YankSearchProvider(
+    search = YankSearchProvider.from_requirements(
         factory(),
         factory,
         [RootRequirement("leaf", allowed)],

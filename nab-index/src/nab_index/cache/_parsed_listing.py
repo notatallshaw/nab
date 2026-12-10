@@ -21,7 +21,7 @@ __lazy_modules__ = (
     "json",
     "nab_index._json_decode",
     "nab_index.cache._policy",
-    "nab_provider.records",
+    "nab_provider.index.files",
     "sys",
 )
 
@@ -29,15 +29,15 @@ import json
 import sys
 from typing import TYPE_CHECKING
 
-from nab_provider.records import (
+from nab_provider.index.files import (
     SdistFile,
     WheelFile,
     rehydrated_sdist,
     rehydrated_wheel,
 )
+from nab_provider.index.listing import ListingDiagnostics, ListingResult
 
 from .._json_decode import decode_json
-from ..simple.listing import ListingDiagnostics, ListingResult
 from ._policy import parse_body_digest
 
 if TYPE_CHECKING:
@@ -244,10 +244,8 @@ def _restore_yanks(
         raise _InvalidRecordError
     if not value:
         return files
-    from nab_provider.yanking import (  # noqa: PLC0415 - load yank-only records on demand
-        YankedListing,
-        mark_yanked,
-    )
+
+    from nab_provider.yanked.files import YankedListing, mark_yanked  # noqa: PLC0415 - load yank-only records on demand
 
     for key, reason in value.items():
         if not key.isascii() or not key.isdigit():

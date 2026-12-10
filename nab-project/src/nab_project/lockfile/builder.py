@@ -23,10 +23,12 @@ __lazy_modules__ = (
     "nab_provider.digest",
     "nab_provider.errors",
     "nab_provider.extra_keys",
+    "nab_provider.index.config",
+    "nab_provider.index.files",
+    "nab_provider.index.hashes",
     "nab_provider.iso8601",
     "nab_provider.metadata",
     "nab_provider.policy",
-    "nab_provider.records",
     "nab_provider.vcs_request",
     "nab_resolver.diagnostics",
     "packaging.specifiers",
@@ -54,15 +56,12 @@ from nab_provider.archive import ArchiveRequest
 from nab_provider.digest import is_hex_digest
 from nab_provider.errors import IndexAccessError
 from nab_provider.extra_keys import split_extra
+from nab_provider.index.config import DEFAULT_INDEX_URL
+from nab_provider.index.files import SdistFile, WheelFile
+from nab_provider.index.hashes import ACCEPTED_HASH_ALGORITHMS
 from nab_provider.iso8601 import parse_iso_datetime
 from nab_provider.metadata import parse_metadata, validate_specifier_versions
 from nab_provider.policy import DistPolicy
-from nab_provider.records import (
-    ACCEPTED_HASH_ALGORITHMS,
-    DEFAULT_INDEX_URL,
-    SdistFile,
-    WheelFile,
-)
 from nab_provider.value import replace
 from nab_provider.vcs_request import VcsRequest
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
@@ -93,8 +92,8 @@ if TYPE_CHECKING:
     from packaging.version import Version
 
     from nab_provider.declarations import DependencyDeclaration
+    from nab_provider.index.config import IndexConfig
     from nab_provider.policy import ArchiveSource, LocalSource, VcsSource
-    from nab_provider.records import IndexConfig
     from nab_provider.target import ResolveTarget
 
     from .model import LockInput, PinShape

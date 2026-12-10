@@ -22,7 +22,7 @@ from nab_index.cache._parsed_listing import (
     decode_listing,
     encode,
 )
-from nab_provider.records import (
+from nab_provider.index.files import (
     SdistFile,
     WheelFile,
     defer_hashes,
@@ -525,7 +525,7 @@ def test_a_row_is_the_same_whether_or_not_the_record_was_read() -> None:
 def test_withdrawal_roundtrip_keeps_reason_and_deferred_integrity(
     reason: bool | str,
 ) -> None:
-    from nab_provider.yanking import YankedListing, mark_yanked
+    from nab_provider.yanked.files import YankedListing, mark_yanked
 
     wheel = _deferred_wheel({"sha256": DIGEST}, sidecar={"sha256": DIGEST})
     files = [mark_yanked(wheel, reason=reason), mark_yanked(SDIST_BARE, reason=reason)]

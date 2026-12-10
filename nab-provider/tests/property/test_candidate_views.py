@@ -5,8 +5,8 @@ from hypothesis import given
 from hypothesis import strategies as st
 from packaging.specifiers import SpecifierSet
 
+from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.provider import ListingFilterCache, Provider
-from nab_provider.records import SdistFile, WheelFile
 from nab_provider.testing import make_coordinator, make_sdist, make_wheel
 
 from ..declared_target import target

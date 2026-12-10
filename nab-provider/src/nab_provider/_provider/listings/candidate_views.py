@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "nab_provider._provider.record_counts",
-    "nab_provider.records",
+    "nab_provider._provider.listings.record_counts",
+    "nab_provider.index.files",
     "nab_provider.tags",
 )
 
@@ -12,8 +12,8 @@ import sys
 from itertools import compress
 from typing import TYPE_CHECKING
 
-from ..records import WheelFile
-from ..tags import parse_wheel_tag_set
+from ...index.files import WheelFile
+from ...tags import parse_wheel_tag_set
 from .record_counts import RecordCounter
 
 if TYPE_CHECKING:
@@ -23,8 +23,8 @@ if TYPE_CHECKING:
     from packaging.tags import Tag
     from packaging.version import Version
 
-    from ..records import DistFile
-    from ..tags import TagSet
+    from ...index.files import DistFile
+    from ...tags import TagSet
 
 
 _GROUP_CODEPOINT_MAX = sys.maxunicode

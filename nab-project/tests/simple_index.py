@@ -9,7 +9,7 @@ import respx
 
 from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.simple.client import AsyncSimpleClient
-from nab_provider.records import SdistFile, WheelFile
+from nab_provider.index.files import SdistFile, WheelFile
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

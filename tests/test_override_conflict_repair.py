@@ -10,7 +10,7 @@ import pytest
 
 from nab.cli import run
 from nab.config.model import read_pyproject_config
-from nab_provider.records import IndexConfig
+from nab_provider.index.config import IndexConfig
 from nab_provider.testing import make_coordinator, make_metadata, make_wheel
 
 

@@ -16,11 +16,12 @@ from nab_provider.errors import (
     OverrideConflictError,
     UnsupportedSdistError,
 )
+from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
+from nab_provider.index.files import SdistFile, WheelFile
+from nab_provider.index.store import sdist_artifact_key
 from nab_provider.metadata import parse_metadata
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.provider import BuildPolicy, DistPolicy, Provider
-from nab_provider.records import RangeMetadataResult, RangeOutcome, SdistFile, WheelFile
-from nab_provider.store import sdist_artifact_key
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import (
@@ -31,7 +32,7 @@ from nab_provider.testing import (
     make_wheel,
     pkg_override,
 )
-from nab_provider.yanking import mark_yanked
+from nab_provider.yanked.files import mark_yanked
 from nab_resolver.diagnostics import error_message
 
 _VERSION = Version("1.0")

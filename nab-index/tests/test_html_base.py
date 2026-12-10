@@ -18,8 +18,8 @@ from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.simple._pep503 import read_page
 from nab_index.simple.cached import CachedAsyncSimpleClient
 from nab_index.simple.client import AsyncSimpleClient
+from nab_provider.index.files import WheelFile
 from nab_provider.provider import Provider
-from nab_provider.records import WheelFile
 from nab_provider.testing import make_coordinator
 
 _INDEX = "https://index.example/simple/"

@@ -103,6 +103,9 @@ TYPED_TEST_FILES = [
     "nab-project/tests/data/backends/project_backend.py",
     "nab-project/tests/data/backends/sdist_backend.py",
     "nab-project/tests/data/backends/wheels.py",
+    "nab-project/tests/test_project_fetch_port.py",
+    "nab-provider/tests/test_provider_imports.py",
+    "nab-provider/tests/priority_conflict_case.py",
 ]
 CHECKED = [*TYPED_TREES, *TYPED_TEST_FILES]
 

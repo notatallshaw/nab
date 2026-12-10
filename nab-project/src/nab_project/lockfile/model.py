@@ -5,7 +5,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "datetime",
     "nab_project.lockfile.errors",
-    "nab_provider.records",
+    "nab_provider.index.hashes",
     "packaging.utils",
     "packaging.version",
 )
@@ -18,7 +18,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from nab_candidates.records import HashableRecord, Record
-from nab_provider.records import ACCEPTED_HASH_ALGORITHMS
+from nab_provider.index.hashes import ACCEPTED_HASH_ALGORITHMS
 from nab_provider.value import FACTORY, FactoryDefault, factory_value, replace
 
 from ..value import ValueType

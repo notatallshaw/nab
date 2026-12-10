@@ -53,6 +53,7 @@ from nab_project.project_input.document import InputFormat
 from nab_project.project_input.script import ScriptMetadata
 from nab_project.project_input.workspace import WorkspaceConfig
 from nab_project.value import ValueType
+from nab_provider.index.config import IndexConfig
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.policy import (
     ArchiveSource,
@@ -65,7 +66,6 @@ from nab_provider.policy import (
     ResolveMode,
     VcsSource,
 )
-from nab_provider.records import IndexConfig
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ImplementationOverride, MatrixInclude
 from nab_provider.vcs_admission import VcsConfig, VcsPolicy

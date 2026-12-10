@@ -72,10 +72,11 @@ nab-project    ->  nab-candidates, nab-markersets, nab-provider, nab-index, nab-
 nab            ->  nab-candidates, nab-markersets, nab-provider, nab-index, nab-project, nab-resolver
 ```
 
-`nab-index` uses the provider's file records, index configuration and fetch errors. The index reads
-response headers to choose a decoder, and the provider explains how to fix a serialization pin that
-disagrees with the response. Candidate and file records share comparison helpers from
-`nab_candidates.records`.
+Index configuration, file records, and listing reports live in `nab_provider.index`. The index
+client fills these records from remote and cached listings, and the provider uses the listing report
+in its diagnostics. The index reads response headers to choose a decoder, and the provider explains
+how to fix a serialization pin that disagrees with the response. Candidate and file records share
+comparison helpers from `nab_candidates.records`.
 
 ## Finding compatible files
 
@@ -84,6 +85,9 @@ disagrees with the response. Candidate and file records share comparison helpers
 | `nab-provider`   | Supplies compatible files and active dependencies for the target Python, platform and extras. Applies native ordering and metadata rules. |
 | `nab-candidates` | Checks release and file choices. Tracks the exact pin that can permit a yanked file.                                                      |
 | `nab-resolver`   | Applies the ranges and learns which earlier choices must change when they conflict.                                                       |
+
+The provider's listing filter supplies the evidence behind rejected-file diagnostics. During
+look-ahead, the provider requests the next metadata batch before waiting for the current one.
 
 The native provider and `PythonFileResolution` share the release scan. If the next source file needs
 a build, a conflict from prepared metadata can let the solver revisit an earlier choice first. The

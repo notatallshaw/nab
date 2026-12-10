@@ -86,10 +86,10 @@ if TYPE_CHECKING:
     from nab_resolver.resolver import ResolverStats
     from nab_resolver.types import Incompatibility, RangeProtocol
 
-    from ..fetch import FetchCoordinator
     from ..inputs import ResolveInputs
     from ..lockfile.model import TargetLock
     from ..lockfile.preferences import SavedPreferences
+    from .port import ProjectFetchPort
 
 
 _logger = logging.getLogger(__name__)
@@ -655,7 +655,7 @@ class _EngineSettings(Record):
         "lock_preferences",
     )
 
-    coordinator: FetchCoordinator
+    coordinator: ProjectFetchPort
     inputs: ResolveInputs
 
     # Where a declared VCS clone or archive extraction lands, ``None`` when
@@ -692,7 +692,7 @@ class _EngineSettings(Record):
     def __init__(  # noqa: PLR0913 - One argument per record field.
         self,
         *,
-        coordinator: FetchCoordinator,
+        coordinator: ProjectFetchPort,
         inputs: ResolveInputs,
         source_root: Path | None,
         align: bool,
@@ -1389,11 +1389,11 @@ def _resolve_yanked_target(
 ) -> tuple[dict[str, Version], Provider]:
     """Preserve the caller's active declarations when restarting with admission."""
     # Load the exact-file proof engine only for resolves that need admission.
-    from nab_provider.yanked_resolution import YankSearchProvider  # noqa: PLC0415
+    from nab_provider.yanked.search import YankSearchProvider  # noqa: PLC0415
 
     active = {root.origin for root in (*roots, *constraint_roots)}
     declarations = [req for req in requirements if str(req) in active]
-    search = YankSearchProvider(
+    search = YankSearchProvider.from_requirements(
         provider,
         factory,
         roots,

@@ -10,13 +10,13 @@ from packaging.version import Version
 
 from nab_provider._provider import metadata_resolver
 from nab_provider.errors import SiblingMetadataDivergenceError
+from nab_provider.index.files import WheelFile
 from nab_provider.marker_holds import UnevaluableMarkerError
 from nab_provider.provider import Provider
-from nab_provider.records import WheelFile
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_coordinator, make_sdist, make_wheel, pkg_override
-from nab_provider.yanking import mark_yanked
+from nab_provider.yanked.files import mark_yanked
 
 from .integer_limits import OVER_DIGIT_LIMIT, requires_int_limit
 

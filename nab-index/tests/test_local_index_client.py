@@ -30,7 +30,7 @@ from nab_index.simple.local import (
 )
 from nab_index.wheel.metadata import read_wheel_metadata
 from nab_provider.errors import HttpError, IndexAccessError, UnsupportedWheelError
-from nab_provider.records import SdistFile, WheelFile
+from nab_provider.index.files import SdistFile, WheelFile
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

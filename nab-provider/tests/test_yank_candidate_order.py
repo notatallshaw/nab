@@ -13,7 +13,7 @@ from packaging.version import Version
 
 from nab_provider.provider import Provider, ResolutionStrategy
 from nab_provider.testing import make_coordinator
-from nab_provider.yank_catalogue import Candidate, ProviderCandidateCatalogue
+from nab_provider.yanked.catalogue import Candidate, ProviderCandidateCatalogue
 
 
 @pytest.mark.parametrize(

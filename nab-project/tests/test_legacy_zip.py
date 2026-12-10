@@ -20,9 +20,9 @@ from nab_project.lockfile.model import IndexPin
 from nab_project.lockfile.pylock import build_pylock, write_lock
 from nab_project.resolve import build_lock_input, resolve_for_targets
 from nab_project.toml_io import loads
+from nab_provider.index.config import IndexConfig
 from nab_provider.metadata import WheelMetadata
 from nab_provider.policy import BuildPolicy
-from nab_provider.records import IndexConfig
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import pkg_override
 

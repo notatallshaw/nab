@@ -106,6 +106,8 @@ from nab_project.resolve import (
     build_lock_input,
     resolve_with_coordinator,
 )
+from nab_provider.index.config import IndexConfig
+from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.overrides import IndexOverride
 from nab_provider.provider import (
     ArchiveSource,
@@ -117,7 +119,6 @@ from nab_provider.provider import (
     VcsPolicy,
     VcsSource,
 )
-from nab_provider.records import IndexConfig, SdistFile, WheelFile
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import (
     ResolveTarget,

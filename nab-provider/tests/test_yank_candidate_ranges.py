@@ -14,9 +14,9 @@ from nab_candidates.file_search import FileMetadataKey
 from nab_provider.policy import ResolutionStrategy
 from nab_provider.provider import Provider
 from nab_provider.testing import make_coordinator, make_wheel
-from nab_provider.yank_catalogue import Candidate, CandidateMetadata
-from nab_provider.yanked_resolution import YankSearchProvider
-from nab_provider.yanking import mark_yanked
+from nab_provider.yanked.catalogue import Candidate, CandidateMetadata
+from nab_provider.yanked.files import mark_yanked
+from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver.ranges import Range
 from nab_resolver.types import RootRequirement
 
@@ -38,15 +38,16 @@ def test_encoding_keeps_sparse_candidate_identities(
     specifier: str, live_only: bool, expected: set[int]
 ) -> None:
     provider = Provider(make_coordinator())
-    search = YankSearchProvider(
+    search = YankSearchProvider.from_requirements(
         provider,
         lambda: provider,
         [],
         [],
         {"dep": Requirement("dep!=2").specifier.to_range()},
         preferences={},
-        scope=AdmissionScope(live=frozenset({"dep"}) if live_only else frozenset()),
     )
+    scope = AdmissionScope(live=frozenset({"dep"}) if live_only else frozenset())
+    search = search.new_query(scope)
     candidates = (
         Candidate("dep", Version("3"), yanked=False),
         Candidate("dep", Version("2"), yanked=False),
@@ -72,7 +73,7 @@ def test_extra_candidates_respect_the_base_version(root_pin: bool) -> None:
     provider = Provider(make_coordinator(versions, package="dep"))
     requirement = Requirement("dep==3")
     pinned = requirement.specifier.to_range()
-    search = YankSearchProvider(
+    search = YankSearchProvider.from_requirements(
         provider,
         lambda: provider,
         [RootRequirement("dep", pinned)] if root_pin else [],
@@ -105,7 +106,7 @@ def test_root_requirement_orders_prereleases_with_final_candidates(
     provider = Provider(port, resolution_strategy=strategy)
     requirement = Requirement("dep>=0.1rc1")
     allowed = requirement.specifier.to_range()
-    search = YankSearchProvider(
+    search = YankSearchProvider.from_requirements(
         provider,
         lambda: provider,
         [RootRequirement("dep", allowed)],
@@ -122,7 +123,9 @@ def test_root_requirement_orders_prereleases_with_final_candidates(
 
 def test_backtracking_restores_the_order_for_the_selected_parent() -> None:
     provider = Provider(make_coordinator())
-    search = YankSearchProvider(provider, lambda: provider, [], [], {}, preferences={})
+    search = YankSearchProvider.from_requirements(
+        provider, lambda: provider, [], [], {}, preferences={}
+    )
     stable = Candidate("dep", Version("1"), yanked=False)
     preview = Candidate("dep", Version("2rc1"), yanked=False)
     older_dep = Candidate("dep", Version("0.5"), yanked=False)
@@ -154,16 +157,23 @@ def test_backtracking_restores_the_order_for_the_selected_parent() -> None:
     assert search.choose_version("dep", domain) == search.identify(stable)
 
 
-def test_completed_search_releases_membership_owners() -> None:
+def test_queries_share_tokens_and_release_membership_owners() -> None:
     provider = Provider(make_coordinator())
-    search = YankSearchProvider(provider, lambda: provider, [], [], {}, preferences={})
+    search = YankSearchProvider.from_requirements(
+        provider, lambda: provider, [], [], {}, preferences={}
+    )
     candidate = Candidate("dep", Version("1"), yanked=False)
     search.catalogue.candidates["dep"] = (candidate,)
+    search.identify(Candidate("other", Version("1"), yanked=False))
+
     bound = _TrackedFloat(0.5)
-    allowed: Range[float] = Range.between(bound, 1.5)
+    allowed: Range[float] = Range.between(bound, 2.5)
     reference = weakref.ref(bound)
     query = search.new_query(AdmissionScope())
-    assert query.choose_version("dep", allowed) == search.identify(candidate)
+
+    token = query.choose_version("dep", allowed)
+
+    assert token == search.identify(candidate)
 
     del query, bound, allowed
     gc.collect()

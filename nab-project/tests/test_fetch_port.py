@@ -22,21 +22,17 @@ from nab_provider.fetch_port import (
     RequiredWheelPrefetch,
     Waitable,
 )
-from nab_provider.store import sdist_artifact_key
+from nab_provider.index.store import sdist_artifact_key
 from nab_provider.testing import FakeFetchPort
 from nab_test_support.coordinator import make_coordinator
 
 PROJECT_SRC = Path(inspect.getfile(FetchCoordinator)).parent
 PROVIDER_SRC = Path(inspect.getfile(FetchPort)).parent
 
-PROVIDER_SOURCES = (
-    PROVIDER_SRC / "provider.py",
-    *sorted((PROVIDER_SRC / "_provider").glob("*.py")),
+PROVIDER_SOURCES = sorted(
+    path for path in PROVIDER_SRC.rglob("*.py") if path != PROVIDER_SRC / "testing.py"
 )
-"""The modules the census reads for the ``coordinator`` handle.
-
-A module outside this list can read the handle unseen, so the list is part of
-what the census asserts."""
+"""Shipped provider code that can read the port, including nested modules."""
 
 HOST_SOURCES = (PROJECT_SRC / "_build" / "remote.py", PROJECT_SRC / "_sources.py")
 """The host-side halves of source materialisation and the remote build.

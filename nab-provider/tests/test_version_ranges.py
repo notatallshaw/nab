@@ -7,7 +7,7 @@ from packaging.ranges import VersionRange
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from nab_provider._provider.record_counts import RecordCounter
+from nab_provider._provider.listings.record_counts import RecordCounter
 
 V = Version
 

@@ -7,14 +7,15 @@ from pathlib import Path
 
 from nab.cli import run
 from nab_project import toml_io
-from nab_provider.records import DistFile, IndexConfig
+from nab_provider.index.config import IndexConfig
+from nab_provider.index.files import DistFile
 from nab_provider.testing import (
     FakeFetchPort,
     make_coordinator,
     make_metadata,
     make_wheel,
 )
-from nab_provider.yanking import append_yanked_file
+from nab_provider.yanked.files import append_yanked_file
 
 
 class Registry:

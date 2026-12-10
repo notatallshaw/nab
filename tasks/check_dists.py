@@ -84,6 +84,9 @@ def _install_each_sdist(dist_root: Path, scratch: Path) -> None:
         if package == "nab-resolver":
             test = build_dists.REPO_ROOT / "nab-resolver/tests/test_import_footprint.py"
             _run([str(python), "-I", str(test), "--stdlib-only"])
+        if package == "nab-provider":
+            test = build_dists.REPO_ROOT / "nab-provider/tests/test_provider_imports.py"
+            _run([str(python), "-I", str(test)])
 
 
 def _check_wheel_license(wheel: Path) -> None:

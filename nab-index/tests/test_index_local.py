@@ -255,7 +255,7 @@ def test_get_sdist_archive_returns_file_bytes(tmp_path: Path) -> None:
 def test_get_range_metadata_returns_no_source_result(tmp_path: Path) -> None:
     from packaging.utils import canonicalize_name
 
-    from nab_provider.records import RangeOutcome
+    from nab_provider.fetch_port import RangeOutcome
 
     client = LocalIndexClient(tmp_path.as_uri())
     result = run(

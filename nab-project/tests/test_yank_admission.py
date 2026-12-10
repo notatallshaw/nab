@@ -19,8 +19,8 @@ from nab_candidates.admission import (
 from nab_candidates.versions import is_pin
 from nab_provider.policy import ExtrasMode
 from nab_provider.provider import Provider
-from nab_provider.yank_admission import TargetYankAdmission
-from nab_provider.yank_catalogue import Candidate, ProviderCandidateCatalogue
+from nab_provider.yanked.admission import TargetYankAdmission
+from nab_provider.yanked.catalogue import Candidate, ProviderCandidateCatalogue
 from nab_resolver.errors import (
     ResolutionError,
     ResolutionInvariantError,

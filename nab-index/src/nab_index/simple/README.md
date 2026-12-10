@@ -13,4 +13,4 @@ This package reads project pages and routes artifact requests to the selected in
 The response reader validates the served format and converts HTML project pages to the same JSON
 shape used by the remote parser and raw cache. The local reader uses the same HTML tokenizer and
 filename rules, and resolves local links against the page's filesystem URL. Distribution records and
-index settings belong to `nab_provider.records`.
+index settings belong to `nab_provider.index.files`.

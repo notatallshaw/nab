@@ -9,7 +9,7 @@ from packaging import tags as upstream_tags
 from packaging import utils as upstream_utils
 from packaging.utils import BuildTag
 
-from nab_provider.records import WheelFile
+from nab_provider.index.files import WheelFile
 from nab_provider.tags import (
     _MACOS_TAG_FLOOR,
     _PLATFORM_ARCH,

@@ -9,7 +9,7 @@ to warn, report an error or try another release.
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "nab_provider._provider.listing_diagnosis",
+    "nab_provider._provider.listings.diagnostics",
     "nab_provider._provider.lookahead",
     "nab_provider._provider.metadata_resolver",
     "nab_provider.errors",
@@ -28,7 +28,7 @@ from packaging.utils import canonicalize_name
 from ..errors import MetadataError, MissingExtraError
 from ..extra_keys import join_extra
 from ..policy import ExtrasMode
-from .listing_diagnosis import MetadataBlock, ReasonKind
+from .listings.diagnostics import MetadataBlock, ReasonKind
 from .lookahead import flush_pending_blocks
 from .metadata_resolver import refuse_url_dep
 

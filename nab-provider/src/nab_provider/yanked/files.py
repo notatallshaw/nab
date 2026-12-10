@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from pathlib import Path
 
-from .records import SdistFile, WheelFile, defer_hashes, defer_sidecar_hash
+from ..index.files import SdistFile, WheelFile, defer_hashes, defer_sidecar_hash
 
 
 # Explicit slots avoid Python 3.10 duplicating inherited record fields.

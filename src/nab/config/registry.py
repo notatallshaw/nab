@@ -22,6 +22,7 @@ from .._cli.definition.model import (
     VType,
 )
 from nab_project.lockfile.policy import LockPolicy
+from nab_provider.index.config import IndexConfig
 from nab_provider.policy import (
     BuildPolicy,
     DecisionOrder,
@@ -30,7 +31,6 @@ from nab_provider.policy import (
     ResolutionStrategy,
     ResolveMode,
 )
-from nab_provider.records import IndexConfig
 from nab_provider.vcs_admission import VcsConfig
 from types import MappingProxyType
 

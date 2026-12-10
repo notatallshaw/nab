@@ -13,12 +13,12 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab_provider.digest",
-    "nab_provider.records",
+    "nab_provider.index.hashes",
     "nab_provider.subdir",
 )
 
 from .digest import is_hex_digest
-from .records import ACCEPTED_HASH_ALGORITHMS
+from .index.hashes import ACCEPTED_HASH_ALGORITHMS
 from .subdir import decode_subdirectory
 from .value import SlottedValue
 

@@ -12,14 +12,18 @@ from packaging.version import Version
 from nab_index.cache import CachePolicy, OnDiskCache
 from nab_index.cache._parsed_listing import encode
 from nab_index.cache.prepared_listing import PreparedListingCache, corruption_reason
-from nab_provider.store import FileFilterCounts, FileFilterKey, FileFilterResult
+from nab_provider.index.snapshot import (
+    FileFilterCounts,
+    FileFilterKey,
+    FileFilterResult,
+)
 from nab_provider.testing import make_wheel
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
-    from nab_provider.records import DistFile
+    from nab_provider.index.files import DistFile
 
 URL = "https://example.com/simple/pkg/"
 KEY = FileFilterKey(

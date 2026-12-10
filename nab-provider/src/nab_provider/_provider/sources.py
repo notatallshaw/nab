@@ -12,7 +12,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "nab_provider.archive",
     "nab_provider.errors",
-    "nab_provider.records",
+    "nab_provider.index.files",
     "nab_provider.vcs_admission",
     "nab_resolver.diagnostics",
     "packaging.utils",
@@ -26,7 +26,7 @@ from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from ..archive import ArchiveRequest
 from ..errors import SourceNameMismatchError
-from ..records import SdistFile
+from ..index.files import SdistFile
 from ..vcs_admission import VcsPolicy, admit_vcs_url
 
 if TYPE_CHECKING:

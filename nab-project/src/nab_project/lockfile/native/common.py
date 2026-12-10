@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from nab_markersets.markersets import MarkerSet
-from nab_provider.records import select_artifact_hash
+from nab_provider.index.hashes import select_artifact_hash
 
 from ..errors import LockValidationError
 

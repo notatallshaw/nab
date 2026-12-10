@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
-    from nab_provider.records import SdistFile, WheelFile
+    from .files import DistFile
 
 __all__ = ["ListingDiagnostics", "ListingResult"]
 
@@ -34,5 +34,5 @@ _EMPTY_DIAGNOSTICS = ListingDiagnostics()
 class ListingResult(NamedTuple):
     """The records and diagnostics from one index listing."""
 
-    files: list[WheelFile | SdistFile]
+    files: list[DistFile]
     diagnostics: ListingDiagnostics = _EMPTY_DIAGNOSTICS

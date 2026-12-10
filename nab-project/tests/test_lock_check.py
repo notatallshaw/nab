@@ -42,11 +42,11 @@ from nab_project.resolve import (
     plan_project_inputs,
     resolve_with_coordinator,
 )
+from nab_provider.index.config import IndexConfig
 from nab_provider.metadata import parse_metadata
 from nab_provider.overrides import PackageOverride
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import ArchiveSource, DecisionOrder, LocalSource, VcsSource
-from nab_provider.records import IndexConfig
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import Matrix, MatrixInclude, ResolveTarget
 from nab_provider.testing import make_metadata, make_wheel, pkg_override

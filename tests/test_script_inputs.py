@@ -20,10 +20,10 @@ from nab._run import effective_config
 from nab.cli import run
 from nab.config.ladder import SourceKind
 from nab.config.model import plan_targets, read_pyproject_config
-from nab_index.simple.listing import ListingResult
 from nab_index.simple.local import LocalIndexClient
 from nab_project.project_input.document import InputFormat
 from nab_provider.errors import ConfigError
+from nab_provider.index.listing import ListingResult
 from nab_provider.testing import make_metadata
 
 from ._local_artifacts import make_wheel_archive, publish_artifacts

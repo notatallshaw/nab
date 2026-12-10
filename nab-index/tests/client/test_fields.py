@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from nab_index.simple._records import parse_files
-from nab_provider.records import WheelFile
+from nab_provider.index.files import WheelFile
 
 
 @pytest.mark.parametrize(

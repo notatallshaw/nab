@@ -1,116 +1,37 @@
-"""The value records a resolve is expressed in.
-
-None of them fetches anything or is typed against a version or requirement
-class, so the fetching side and the resolving side can both name them.
-"""
+"""File records shared by the index reader and resolver."""
 
 # ruff: noqa: SLF001 - Construction and deferred parsing share this module's slots.
 
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "nab_provider.digest",
+    "nab_provider.index.hashes",
     "sys",
     "urllib.parse",
 )
 
-import enum
 import sys
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
-from nab_candidates.records import HashableRecord, Record
+from nab_candidates.records import HashableRecord
 
-from ._compat import override
-from .digest import is_hex_digest
-from .serialization import SimpleSerialization
+from .._compat import override
+from .hashes import parse_hash_table, sidecar_hash
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 __all__ = [
-    "ACCEPTED_HASH_ALGORITHMS",
-    "DEFAULT_INDEX_NAME",
-    "DEFAULT_INDEX_URL",
     "DistFile",
-    "IndexConfig",
-    "RangeMetadataResult",
-    "RangeOutcome",
     "SdistFile",
     "WheelFile",
     "defer_hashes",
     "defer_sidecar_hash",
-    "parse_hash_table",
     "rehydrated_sdist",
     "rehydrated_wheel",
     "release_wheel_payload",
-    "select_artifact_hash",
-    "sidecar_hash",
 ]
-
-# Verification order; sha256 is pip's hash-checking baseline.
-ACCEPTED_HASH_ALGORITHMS: tuple[str, ...] = ("sha256", "sha384", "sha512")
-
-
-def parse_hash_table(value: object) -> tuple[tuple[str, str], ...]:
-    """Return a PEP 691 ``hashes`` table as ``(algorithm, hex_digest)`` pairs.
-
-    PEP 503/691 mandate no case for either half, so both are lowercased here
-    and no later comparison has to.  A digest that is not hex can never match a
-    file's bytes, so it is dropped.  Algorithm names are interned: they come
-    from a tiny fixed vocabulary and repeat once per file.
-    """
-    if not isinstance(value, dict):
-        return ()
-
-    # The common case is a single hash; skip the list build.
-    if len(value) == 1:
-        ((algo, digest),) = value.items()
-        if isinstance(algo, str) and isinstance(digest, str) and is_hex_digest(digest):
-            return ((sys.intern(algo.lower()), digest.lower()),)
-        return ()
-
-    out: list[tuple[str, str]] = []
-    for algo, digest in value.items():
-        if isinstance(algo, str) and isinstance(digest, str) and is_hex_digest(digest):
-            out.append((sys.intern(algo.lower()), digest.lower()))
-
-    return tuple(out)
-
-
-def select_artifact_hash(
-    hashes: tuple[tuple[str, str], ...],
-) -> tuple[str, str] | None:
-    """Pick the preferred ``(algo, hex)`` to verify, or ``None`` if none qualify.
-
-    Walks :data:`ACCEPTED_HASH_ALGORITHMS` in order, so sha256 is preferred,
-    then sha384, then sha512. An empty set, an empty digest, or only unaccepted
-    algorithms (md5) yields ``None``.
-    """
-    by_algo = {algo.lower(): digest.lower() for algo, digest in hashes}
-    for algo in ACCEPTED_HASH_ALGORITHMS:
-        digest = by_algo.get(algo)
-        if digest:
-            return (algo, digest)
-    return None
-
-
-def sidecar_hash(value: object) -> tuple[str, str] | None:
-    """Return the ``(algo, hex)`` to verify a PEP 714 metadata value against.
-
-    ``value`` is the entry's ``core-metadata`` / ``dist-info-metadata`` field.
-    A bare ``true`` (sidecar exists, no hash), a digest that is not hex, or a
-    table with no accepted algorithm yields ``None``.
-    """
-    if not isinstance(value, dict):
-        return None
-
-    published = tuple(
-        (algo, digest)
-        for algo, digest in value.items()
-        if isinstance(algo, str) and isinstance(digest, str) and is_hex_digest(digest)
-    )
-    return select_artifact_hash(published)
 
 
 def _compact_table(table: dict[object, object]) -> object:
@@ -542,59 +463,3 @@ def rehydrated_sdist(
 
 # Either distribution shape a listing can offer for one version.
 DistFile = WheelFile | SdistFile
-
-
-class IndexConfig(HashableRecord):
-    """Declares one index in the ordered list of indexes.
-
-    ``name`` is the index identifier used by overrides and lockfile
-    output.  ``url`` is the Simple API root (HTTPS or ``file://``).
-    Order is significant: callers walk the list left-to-right and
-    presence-based first-index applies.  ``serialization`` pins which
-    Simple-API serialization this index is asked for and read as.
-    """
-
-    __slots__ = __match_args__ = ("name", "url", "serialization")
-
-    name: Final[str]
-    url: Final[str]
-    serialization: Final[SimpleSerialization]
-
-    def __init__(
-        self,
-        name: str,
-        url: str,
-        serialization: SimpleSerialization = SimpleSerialization.NEGOTIATE,
-    ) -> None:
-        """Name an index and select its Simple API representation."""
-        self.name = name
-        self.url = url
-        self.serialization = serialization
-
-
-# The index a run uses when nothing declares one.
-DEFAULT_INDEX_NAME = "pypi"
-DEFAULT_INDEX_URL = "https://pypi.org/simple/"
-
-
-class RangeOutcome(enum.Enum):
-    """How rung 4 obtained (or failed to obtain) a wheel's METADATA."""
-
-    PARTIAL = "partial"
-    FULL_BODY = "full-body"
-    UNSUPPORTED = "unsupported"
-    MISSING = "missing"
-
-
-class RangeMetadataResult(Record):
-    """The recovered METADATA text and the outcome that produced it."""
-
-    __slots__ = __match_args__ = ("text", "outcome")
-
-    text: str | None
-    outcome: RangeOutcome
-
-    def __init__(self, text: str | None, outcome: RangeOutcome) -> None:
-        """Pair recovered metadata with its acquisition outcome."""
-        self.text = text
-        self.outcome = outcome

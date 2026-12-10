@@ -15,6 +15,7 @@ import pytest
 from nab_project._build.env import _inner_resolve_inputs, _without_build_permission
 from nab_project.conflicts import ConflictKind, ConflictMember, ConflictSet
 from nab_project.inputs import ResolveInputs
+from nab_provider.index.config import IndexConfig
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import (
     ArchiveSource,
@@ -26,7 +27,6 @@ from nab_provider.policy import (
     ResolutionStrategy,
     VcsSource,
 )
-from nab_provider.records import IndexConfig
 from nab_provider.testing import pkg_override
 from nab_provider.vcs_admission import VcsConfig, VcsPolicy
 

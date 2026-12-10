@@ -17,9 +17,9 @@ from packaging.utils import canonicalize_name
 from nab_index.file_urls import is_file_url, parse_file_url
 from nab_provider.conflict_kind import EMPTY_MEMBERSHIP_SETS
 from nab_provider.environment import classify_dependency, marker_environment
+from nab_provider.index.hashes import select_artifact_hash
 from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.pep508 import parse_requirement
-from nab_provider.records import select_artifact_hash
 from nab_provider.target import micro_boundaries
 
 from .. import toml_io

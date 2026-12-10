@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 from packaging.utils import canonicalize_name
 
 from nab_provider.errors import MalformedSimpleResponseError
-from nab_provider.serialization import SimpleSerialization
+from nab_provider.index.config import SimpleSerialization
 
 from .._json_decode import decode_json
 from ..urls import url_for_diagnostic

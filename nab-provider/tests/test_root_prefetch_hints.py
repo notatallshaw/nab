@@ -11,9 +11,9 @@ from packaging.ranges import VersionRange
 from packaging.specifiers import SpecifierSet
 
 from nab_provider._provider.metadata_resolver import pick_metadata_wheel
+from nab_provider.index.files import WheelFile
+from nab_provider.index.store import InMemoryIndex
 from nab_provider.provider import Provider
-from nab_provider.records import WheelFile
-from nab_provider.store import InMemoryIndex
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import FakeFetchPort, make_coordinator, make_wheel

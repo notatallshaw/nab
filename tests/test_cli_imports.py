@@ -213,4 +213,4 @@ def test_cache_verify_does_not_load_file_selection(tmp_path: Path) -> None:
     )
 
     assert "nab_index.cache._store" in imports
-    assert "nab_provider.store" not in imports
+    assert "nab_provider.index.store" not in imports

@@ -12,17 +12,17 @@ __lazy_modules__ = (
     "collections",
     "itertools",
     "nab_candidates.admission",
-    "nab_provider._provider.candidate_views",
-    "nab_provider._provider.record_counts",
+    "nab_provider._provider.listings.candidate_views",
+    "nab_provider._provider.listings.record_counts",
     "nab_provider.conflict_kind",
     "nab_provider.declarations",
     "nab_provider.environment",
     "nab_provider.errors",
     "nab_provider.extra_keys",
     "nab_provider.fetch_port",
+    "nab_provider.index.files",
     "nab_provider.metadata",
     "nab_provider.ranges",
-    "nab_provider.records",
     "nab_provider.vcs_admission",
     "nab_resolver.diagnostics",
     "packaging.markers",
@@ -33,7 +33,7 @@ __lazy_modules__ = (
 import bisect
 import logging
 import operator
-from collections import defaultdict, deque
+from collections import defaultdict
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from enum import Enum
@@ -60,14 +60,15 @@ from nab_resolver.root import ROOT
 from nab_resolver.types import IncompatibilityCause
 
 from ._provider import extras as _extras
-from ._provider import listing as _listing
-from ._provider import listing_diagnosis as _diagnosis
 from ._provider import lookahead as _lookahead
 from ._provider import metadata_resolver as _metadata_resolver
 from ._provider import priority as _priority
 from ._provider import sources as _sources
-from ._provider.candidate_views import CandidatePreparation, CandidateView
-from ._provider.record_counts import RecordCounter
+from ._provider.listings import diagnostics as _diagnosis
+from ._provider.listings import filtering as _listing
+from ._provider.listings import prefetch as _prefetch
+from ._provider.listings.candidate_views import CandidatePreparation, CandidateView
+from ._provider.listings.record_counts import RecordCounter
 from .conflict_kind import EMPTY_MEMBERSHIP_SETS
 from .declarations import DependencyDeclaration
 from .environment import host_environment
@@ -97,6 +98,13 @@ from .fetch_port import (
     MetadataPrefetchDeferral,
     MetadataPrefetchHints,
 )
+from .index.files import DistFile, SdistFile, WheelFile
+from .index.snapshot import (
+    FileFilterCounts,
+    FileFilterKey,
+    FileFilterResult,
+    ListingSnapshot,
+)
 from .metadata import WheelMetadata
 from .policy import (
     ArchiveSource,
@@ -111,8 +119,6 @@ from .policy import (
     VcsSource,
 )
 from .ranges import VersionRange, narrow_over_listing, require_version_range
-from .records import DistFile, SdistFile, WheelFile
-from .store import FileFilterCounts, FileFilterKey, FileFilterResult, ListingSnapshot
 from .value import field_names
 from .vcs_admission import (
     UnsupportedVcsError,
@@ -142,10 +148,10 @@ if TYPE_CHECKING:
 
     from .diagnostics import Diagnostic
     from .fetch_port import FetchPort, Waitable
+    from .index.store import WheelMetadataContext
     from .overrides import IndexOverride, PackageOverride
     from .policy import ArchiveMaterializations
     from .ranges import DisplayNarrowing
-    from .store import WheelMetadataContext
     from .tags import TagSet
     from .target import ResolveTarget
 
@@ -409,7 +415,7 @@ class ListingFilterCache:
     """Base listing-filter results shared across the targets of one resolve.
 
     The pre-tag half of the listing filter (see
-    :func:`nab_provider._provider.listing.base_distributions`) reads the
+    :func:`nab_provider._provider.listings.filtering.base_distributions`) reads the
     listing's files, the policy config, and the target Python, and has no
     platform axis, so targets that differ only by platform recompute an
     identical list. Memoising it per (package, Python) shares that preparation.
@@ -793,19 +799,14 @@ class Provider:
 
     ``release_refused_wheels`` lets the wheel-tag filter drop the payload
     of the wheels it refuses
-    (:func:`nab_provider.records.release_wheel_payload`).  Only the caller
+    (:func:`nab_provider.index.files.release_wheel_payload`).  Only the caller
     that builds the providers knows whether that is safe: pass it when no
     other reader of this coordinator's listings needs the URL, hashes or
     sidecar of a wheel these tags refuse.
     """
 
-    # Declared in ``_provider.listing``; the scan reads it off the instance.
-    PREFETCH_BATCH: int = _listing.PREFETCH_BATCH
-
-    # Batches kept fetching during the previous batch's await in
-    # ``choose_version``.  Depth>=2 reordered listing arrivals and
-    # destabilised hard scenarios.
-    PREFETCH_DEPTH: int = 1
+    # Declared in ``_provider.listings.prefetch``; the scan reads it off the instance.
+    PREFETCH_BATCH: int = _prefetch.PREFETCH_BATCH
 
     # Versions front-loaded at the top of the pipelined scan, so a walk
     # that runs past the first ``PREFETCH_BATCH`` hits cache instead of one
@@ -909,7 +910,7 @@ class Provider:
 
         self._lookahead_versions = lookahead_versions
         self.root_metadata_versions = (
-            _listing.PREFETCH_BATCH
+            _prefetch.PREFETCH_BATCH
             if root_metadata_versions is None
             else root_metadata_versions
         )
@@ -1232,7 +1233,7 @@ class Provider:
         if isinstance(self.coordinator, MetadataPrefetchDeferral):
             # Custom provider hooks keep their existing speculative behavior.
             defer = (
-                _listing.defer_metadata_prerelease if type(self) is Provider else None
+                _prefetch.defer_metadata_prerelease if type(self) is Provider else None
             )
             self.automatic_prefetch_admission = (
                 self.coordinator.set_metadata_prefetch_deferral(defer)
@@ -1337,7 +1338,7 @@ class Provider:
         self._extra_deps[cache_key] = None
 
     def fetch_versions(self, package: str) -> list[tuple[Version, DistFile]]:
-        """See :func:`nab_provider._provider.listing.fetch_versions`."""
+        """See :func:`nab_provider._provider.listings.filtering.fetch_versions`."""
         return _listing.fetch_versions(self, package)
 
     def serving_index(self, canonical_name: str) -> str | None:
@@ -1844,7 +1845,7 @@ class Provider:
         normalized: str,
         version_list: list[tuple[Version, DistFile]],
     ) -> list[Version]:
-        """See :func:`nab_provider._provider.listing.versions_only`."""
+        """See :func:`nab_provider._provider.listings.filtering.versions_only`."""
         return _listing.versions_only(self, normalized, version_list)
 
     def count_matching_records(
@@ -1882,8 +1883,8 @@ class Provider:
         normalized: str,
         versions: list[tuple[Version, DistFile]],
     ) -> None:
-        """See :func:`nab_provider._provider.listing.speculative_prefetch`."""
-        _listing.speculative_prefetch(self, normalized, versions)
+        """See :func:`nab_provider._provider.listings.prefetch.speculative_prefetch`."""
+        _prefetch.speculative_prefetch(self, normalized, versions)
 
     def prefetch_in_range(
         self,
@@ -1893,7 +1894,7 @@ class Provider:
     ) -> None:
         """Use known positive constraints for deferred metadata guesses."""
         if self.automatic_prefetch_admission:
-            _listing.speculative_prefetch(
+            _prefetch.speculative_prefetch(
                 self, normalized, versions, version_range=version_range
             )
         else:
@@ -1939,8 +1940,8 @@ class Provider:
     def _prefetch_walk_ahead(
         self, normalized: str, version_range: RangeProtocol[Version]
     ) -> None:
-        """See :func:`nab_provider._provider.listing.prefetch_walk_ahead`."""
-        _listing.prefetch_walk_ahead(
+        """See :func:`nab_provider._provider.listings.prefetch.prefetch_walk_ahead`."""
+        _prefetch.prefetch_walk_ahead(
             self,
             normalized,
             version_range,
@@ -2119,7 +2120,7 @@ class Provider:
     def filter_distributions(
         self, normalized: str, files: Sequence[WheelFile | SdistFile]
     ) -> list[tuple[Version, DistFile]]:
-        """See :func:`nab_provider._provider.listing.filter_distributions`."""
+        """Apply the provider's target filters to the files in one listing."""
         return self._filter_distributions(normalized, files)
 
     def _filter_distributions(
@@ -2163,7 +2164,7 @@ class Provider:
         normalized: str,
         versions: list[tuple[Version, DistFile]],
     ) -> tuple[Version, DistFile] | None:
-        """See :func:`nab_provider._provider.listing.pick_best_candidate`."""
+        """See :func:`nab_provider._provider.listings.filtering.pick_best_candidate`."""
         return _listing.pick_best_candidate(self, normalized, versions)
 
     def choose_version(
@@ -2580,7 +2581,7 @@ class Provider:
         *,
         first_candidate: Version | None = None,
     ) -> Version | None:
-        """Scan ``remaining`` with ``PREFETCH_DEPTH`` batches in flight.
+        """Scan the remaining versions while fetching the next batch of metadata.
 
         Returns the first ``_look_ahead_ok`` version, or ``first_candidate``
         if the scan trips the monolithic-rejection abort, or ``None`` when
@@ -2600,32 +2601,27 @@ class Provider:
         # Front-load deep metadata so a walk past the first batch hits cache.
         self._prefetch_walk_ahead(normalized, version_range)
 
-        in_flight: deque[
-            tuple[list[Version], list[tuple[Version, str, str, Waitable]]]
-        ] = deque()
-        for _ in range(self.PREFETCH_DEPTH):
-            batch = list(islice(remaining, self.PREFETCH_BATCH))
-            if not batch:
-                break
-
-            submitted = self._prefetch_batch(normalized, batch, wheel_by_version)
-            in_flight.append((batch, submitted))
-
-        while in_flight:
-            batch, submitted = in_flight.popleft()
+        batch = list(islice(remaining, self.PREFETCH_BATCH))
+        submitted = (
+            self._prefetch_batch(normalized, batch, wheel_by_version) if batch else []
+        )
+        while batch:
             # Refill before awaiting so the next fetch overlaps the wait.
             next_batch = list(islice(remaining, self.PREFETCH_BATCH))
-            if next_batch:
-                next_submitted = self._prefetch_batch(
-                    normalized, next_batch, wheel_by_version
-                )
-                in_flight.append((next_batch, next_submitted))
+            next_submitted = (
+                self._prefetch_batch(normalized, next_batch, wheel_by_version)
+                if next_batch
+                else []
+            )
             self._await_metadata_batch(normalized, submitted)
             outcome, broad_rejections = self._scan_batch(
                 normalized, batch, broad_rejections, first_candidate
             )
             if outcome is not None:
                 return outcome
+
+            batch, submitted = next_batch, next_submitted
+
         return None
 
     def _scan_batch(
@@ -2881,14 +2877,14 @@ class Provider:
         the bare fact that it named files last.  ``None`` when no index
         marked a page for ``normalized``.
         """
-        index = self.coordinator.index
-        if index.is_unreadable_only_listing(normalized):
+        diagnostics = self.coordinator.index.listing_diagnostics(normalized)
+        if diagnostics.unreadable_only:
             return _diagnosis.UNREADABLE_ONLY
-        if index.is_unreachable_only_listing(normalized):
+        if diagnostics.unreachable_only:
             return _diagnosis.UNREACHABLE_ONLY
-        if index.is_all_yanked_listing(normalized):
+        if diagnostics.all_yanked:
             return _diagnosis.YANKED_ONLY
-        if index.is_no_usable_file_listing(normalized):
+        if diagnostics.no_usable_file:
             return _diagnosis.NONE_USABLE
         return None
 
@@ -3375,16 +3371,16 @@ class Provider:
         versions: list[Version],
         wheel_by_version: Mapping[Version, DistFile],
     ) -> list[tuple[Version, str, str, Waitable]]:
-        """See :func:`nab_provider._provider.listing.prefetch_batch`."""
-        return _listing.prefetch_batch(self, package, versions, wheel_by_version)
+        """See :func:`nab_provider._provider.listings.prefetch.prefetch_batch`."""
+        return _prefetch.prefetch_batch(self, package, versions, wheel_by_version)
 
     def _await_metadata_batch(
         self,
         package: str,
         submitted: list[tuple[Version, str, str, Waitable]],
     ) -> None:
-        """See :func:`nab_provider._provider.listing.await_metadata_batch`."""
-        _listing.await_metadata_batch(self, package, submitted)
+        """See :func:`nab_provider._provider.listings.prefetch.await_metadata_batch`."""
+        _prefetch.await_metadata_batch(self, package, submitted)
 
     def receive_partial_solution_hint(
         self,
@@ -3707,7 +3703,7 @@ class Provider:
             return self.deps_cache[cache_key]
 
         # A queued sidecar and a direct read must pass the same sibling check.
-        _listing.parse_prefetched_metadata(self, cache_key)
+        _prefetch.parse_prefetched_metadata(self, cache_key)
         if cache_key in self.deps_cache:
             return self._checked_index_dependencies(cache_key, versions)
 
@@ -3809,8 +3805,8 @@ class Provider:
             raise MetadataError(msg) from exc
 
     def prefetch_new_deps(self, deps: dict[str, VersionRange]) -> None:
-        """See :func:`nab_provider._provider.listing.prefetch_new_deps`."""
-        _listing.prefetch_new_deps(self, deps)
+        """See :func:`nab_provider._provider.listings.prefetch.prefetch_new_deps`."""
+        _prefetch.prefetch_new_deps(self, deps)
 
     def parse_and_cache_metadata(
         self,

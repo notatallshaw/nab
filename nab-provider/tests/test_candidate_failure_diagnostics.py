@@ -8,7 +8,7 @@ import pytest
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from nab_provider._provider import listing_diagnosis as diagnosis_mod
+from nab_provider._provider.listings import diagnostics as diagnosis_mod
 from nab_provider.errors import MetadataError
 from nab_provider.provider import Provider
 from nab_provider.testing import make_coordinator, make_sdist, make_wheel

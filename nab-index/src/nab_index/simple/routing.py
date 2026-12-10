@@ -33,9 +33,10 @@ from typing import TYPE_CHECKING, Protocol, overload
 
 from packaging.utils import canonicalize_name as _normalise_name
 
+from nab_provider.index.listing import ListingDiagnostics, ListingResult
+
 from ..cache import OfflineError
 from .cached import CachedAsyncSimpleClient
-from .listing import ListingDiagnostics, ListingResult
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -43,7 +44,7 @@ if TYPE_CHECKING:
     from packaging.utils import NormalizedName
     from typing_extensions import Self
 
-    from nab_provider.records import RangeMetadataResult
+    from nab_provider.fetch_port import RangeMetadataResult
 
     from ..cache.prepared_listing import PreparedListing, PreparedListingCache
 

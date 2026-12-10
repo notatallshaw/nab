@@ -8,11 +8,12 @@ import pytest
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from nab_provider._provider.listing import prefetch_root_batch
+from nab_provider._provider.listings.prefetch import prefetch_root_batch
+from nab_provider.fetch_port import RangeOutcome
+from nab_provider.index.files import DistFile
+from nab_provider.index.store import InMemoryIndex
 from nab_provider.policy import ResolutionStrategy
 from nab_provider.provider import Provider
-from nab_provider.records import DistFile, RangeOutcome
-from nab_provider.store import InMemoryIndex
 from nab_provider.testing import (
     FakeFetchPort,
     make_coordinator,

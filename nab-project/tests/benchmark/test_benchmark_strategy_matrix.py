@@ -20,9 +20,9 @@ from packaging.tags import Tag
 from packaging.version import Version
 
 from nab_project.fetch import IndexRoute
+from nab_provider.index.config import IndexConfig, SimpleSerialization
+from nab_provider.index.files import WheelFile
 from nab_provider.provider import Provider, ProviderStats
-from nab_provider.records import IndexConfig, WheelFile
-from nab_provider.serialization import SimpleSerialization
 from nab_provider.target import ResolveTarget
 from nab_resolver.resolver import ResolverStats
 from nab_test_support.coordinator import make_coordinator

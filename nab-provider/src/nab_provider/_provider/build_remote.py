@@ -19,7 +19,7 @@ __lazy_modules__ = (
     "nab_candidates.admission",
     "nab_provider._provider.metadata_resolver",
     "nab_provider.errors",
-    "nab_provider.store",
+    "nab_provider.index.store",
     "packaging.specifiers",
     "packaging.utils",
 )
@@ -32,7 +32,7 @@ from packaging.utils import canonicalize_name
 from nab_candidates.admission import UnavailableMetadataError
 
 from ..errors import UnsupportedSdistError
-from ..store import sdist_artifact_key
+from ..index.store import sdist_artifact_key
 from .metadata_resolver import find_sdist
 
 if TYPE_CHECKING:

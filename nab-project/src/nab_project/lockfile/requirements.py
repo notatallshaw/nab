@@ -12,7 +12,7 @@ __lazy_modules__ = (
     "nab_project.lockfile.builder",
     "nab_project.lockfile.errors",
     "nab_project.lockfile.model",
-    "nab_provider.records",
+    "nab_provider.index.hashes",
     "pathlib",
     "urllib.parse",
 )
@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 from nab_index.atomic import atomic_write_text
-from nab_provider.records import ACCEPTED_HASH_ALGORITHMS
+from nab_provider.index.hashes import ACCEPTED_HASH_ALGORITHMS
 
 from .builder import validate_artifact_hashes
 from .errors import MissingHashError

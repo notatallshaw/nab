@@ -25,7 +25,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from nab_provider.serialization import SimpleSerialization
+from nab_provider.index.config import SimpleSerialization
 from nab_provider.value import replace
 
 from .._json_decode import decode_json

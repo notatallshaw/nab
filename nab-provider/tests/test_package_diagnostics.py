@@ -5,12 +5,15 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_provider._provider.listing_diagnosis import MetadataBlock, metadata_diagnostic
+from nab_provider._provider.listings.diagnostics import (
+    MetadataBlock,
+    metadata_diagnostic,
+)
 from nab_provider.diagnostics import Diagnostic, ResolutionMessage
 from nab_provider.errors import MetadataError, MissingExtraError, UnsupportedSdistError
 from nab_provider.provider import Provider
 from nab_provider.testing import make_coordinator, make_metadata, make_wheel
-from nab_provider.yanking import mark_yanked
+from nab_provider.yanked.files import mark_yanked
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion, error_message
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 

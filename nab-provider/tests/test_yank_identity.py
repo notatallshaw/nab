@@ -11,7 +11,7 @@ from packaging.version import Version
 from nab_candidates.file_search import FileMetadataKey, YankAdmissionKey
 from nab_candidates.records import HashableRecord
 from nab_provider.value import replace
-from nab_provider.yank_catalogue import Candidate
+from nab_provider.yanked.catalogue import Candidate
 
 if TYPE_CHECKING:
     from collections.abc import Callable

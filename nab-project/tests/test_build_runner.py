@@ -80,6 +80,8 @@ from nab_project.lockfile.model import (
 )
 from nab_project.resolve import ResolveResult, TargetResult, resolve_for_targets
 from nab_provider.fetch_port import PrefetchSettings
+from nab_provider.index.config import IndexConfig
+from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.policy import MetadataPolicy
@@ -90,7 +92,6 @@ from nab_provider.provider import (
     LocalSource,
     MissingExtraError,
 )
-from nab_provider.records import IndexConfig, SdistFile, WheelFile
 from nab_provider.tags import PlatformSpec, TagSet
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import FakeFetchPort, make_metadata, make_wheel, pkg_override

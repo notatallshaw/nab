@@ -41,9 +41,9 @@ from nab_index.cache._store import CACHE_VERSION_SIMPLE, CACHE_VERSION_SIMPLE_PA
 from nab_index.http.urllib3 import _Urllib3Response
 from nab_index.simple._records import parse_files
 from nab_index.simple.cached import CachedAsyncSimpleClient, ParsedCacheStats
-from nab_index.simple.listing import ListingResult
 from nab_provider.errors import IndexAccessError
-from nab_provider.records import SdistFile, WheelFile
+from nab_provider.index.files import SdistFile, WheelFile
+from nab_provider.index.listing import ListingResult
 
 # Derived so a bucket-version bump does not need every path updated.
 _SIMPLE_BUCKET = f"simple-{CACHE_VERSION_SIMPLE}"

@@ -12,6 +12,7 @@ from packaging.version import Version
 
 from nab_provider._provider.metadata_resolver import cache_deps_from_metadata
 from nab_provider.errors import OverrideConflictError
+from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.policy import MetadataPolicy
@@ -27,7 +28,6 @@ from nab_provider.provider import (
     Provider,
     UnsupportedSdistError,
 )
-from nab_provider.records import SdistFile, WheelFile
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import (
     FakeFetchPort,

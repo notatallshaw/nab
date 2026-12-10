@@ -13,17 +13,17 @@ from packaging.ranges import VersionRange
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from nab_provider._provider import candidate_views
-from nab_provider._provider.candidate_views import CandidatePreparation
-from nab_provider._provider.record_counts import RecordCounter
+from nab_provider._provider.listings import candidate_views
+from nab_provider._provider.listings.candidate_views import CandidatePreparation
+from nab_provider._provider.listings.record_counts import RecordCounter
 from nab_provider.errors import (
     MetadataHashMismatchError,
     SiblingMetadataDivergenceError,
 )
+from nab_provider.index.files import DistFile, SdistFile, WheelFile
+from nab_provider.index.snapshot import ListingSnapshot
 from nab_provider.policy import DistPolicy
 from nab_provider.provider import ListingFilterCache, Provider, ProviderStats
-from nab_provider.records import DistFile, SdistFile, WheelFile
-from nab_provider.store import ListingSnapshot
 from nab_provider.tags import PlatformSpec, TagSet, wheel_tag_set
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import (
@@ -532,7 +532,7 @@ def test_saved_linux_filter_for_windows(
     original = ListingSnapshot(lambda: files)
     linux.filter_listing_source("pkg", original)
 
-    snapshot = ListingSnapshot(lambda: files, filters=original.used_filters())
+    snapshot = ListingSnapshot(lambda: files, filters=original.filters_for_storage())
     windows = target(python, "windows_amd64")
     cached = Provider(
         port, windows, defer_yanked=True, listing_filter_cache=ListingFilterCache()
@@ -582,9 +582,8 @@ def test_saved_platform_filters_fit_the_source_page(
         )
         choices = provider.filter_listing_source("pkg", snapshot)
         assert len(choices) == 1
-        (key,) = snapshot.used_filters()
-        keys.append(key)
         saved = snapshot.filters_for_storage()
+        keys.append(next(reversed(saved)))
 
     # Each target admits one wheel and records rejections for one version.
     assert list(saved) == keys[-retained:]

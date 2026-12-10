@@ -8,8 +8,10 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from nab_provider.errors import SdistHashMismatchError
-from nab_provider.records import SdistFile, WheelFile
-from nab_provider.store import InMemoryIndex, ListingSnapshot, sdist_artifact_key
+from nab_provider.index.files import SdistFile, WheelFile
+from nab_provider.index.listing import ListingDiagnostics
+from nab_provider.index.snapshot import ListingSnapshot
+from nab_provider.index.store import InMemoryIndex, sdist_artifact_key
 from nab_provider.testing import make_wheel
 
 
@@ -71,22 +73,30 @@ def test_old_listing_read_cannot_replace_a_newer_publication() -> None:
 def test_replacing_a_listing_replaces_its_diagnostics() -> None:
     index = InMemoryIndex()
     index.store_listing("pkg", [], offline_miss=True)
-    index.store_listing("pkg", [], unreadable_only=True, no_usable_file=True)
+    index.store_listing(
+        "pkg",
+        [],
+        diagnostics=ListingDiagnostics(unreadable_only=True, no_usable_file=True),
+    )
     assert not index.is_offline_listing_miss("pkg")
-    assert index.is_unreadable_only_listing("pkg")
-    assert index.is_no_usable_file_listing("pkg")
+    assert index.listing_diagnostics("pkg").unreadable_only
+    assert index.listing_diagnostics("pkg").no_usable_file
 
-    index.store_listing("pkg", [], unreachable_only=True, all_yanked=True)
-    assert not index.is_unreadable_only_listing("pkg")
-    assert not index.is_no_usable_file_listing("pkg")
-    assert index.is_unreachable_only_listing("pkg")
-    assert index.is_all_yanked_listing("pkg")
+    index.store_listing(
+        "pkg",
+        [],
+        diagnostics=ListingDiagnostics(unreachable_only=True, all_yanked=True),
+    )
+    assert not index.listing_diagnostics("pkg").unreadable_only
+    assert not index.listing_diagnostics("pkg").no_usable_file
+    assert index.listing_diagnostics("pkg").unreachable_only
+    assert index.listing_diagnostics("pkg").all_yanked
 
     wheel = make_wheel()
     index.store_listing("pkg", [wheel])
     assert index.get_listing("pkg") == [wheel]
-    assert not index.is_unreachable_only_listing("pkg")
-    assert not index.is_all_yanked_listing("pkg")
+    assert not index.listing_diagnostics("pkg").unreachable_only
+    assert not index.listing_diagnostics("pkg").all_yanked
 
 
 def test_replacing_a_listing_with_an_error_and_recovering() -> None:
@@ -191,14 +201,14 @@ class TestListingsAndRequests:
                 super().__setitem__(key, value)
                 assert idx.get_listing(key) == []
                 readback.append(
-                    "yanked" if idx.is_all_yanked_listing(key) else "absent"
+                    "yanked" if idx.listing_diagnostics(key).all_yanked else "absent"
                 )
 
         monkeypatch.setattr(idx, "_listings", _ReadOnPublish())
-        idx.store_listing("foo", [], all_yanked=True)
+        idx.store_listing("foo", [], diagnostics=ListingDiagnostics(all_yanked=True))
 
         assert readback == ["yanked"]
-        assert idx.is_all_yanked_listing("foo")
+        assert idx.listing_diagnostics("foo").all_yanked
 
     def test_pending_event_set_on_listing(self) -> None:
         idx = InMemoryIndex()

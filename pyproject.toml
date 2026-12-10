@@ -626,6 +626,9 @@ include = [
     "nab-project/tests/data/backends/project_backend.py",
     "nab-project/tests/data/backends/sdist_backend.py",
     "nab-project/tests/data/backends/wheels.py",
+    "nab-project/tests/test_project_fetch_port.py",
+    "nab-provider/tests/test_provider_imports.py",
+    "nab-provider/tests/priority_conflict_case.py",
 ]
 # Editable installs hide the workspace packages from pyright's auto-detection;
 # point it at the source trees directly so cross-package imports resolve.
@@ -689,9 +692,9 @@ matches = "nab-markersets/src/nab_markersets/markersets.py"
 uninitialized-instance-variable = "ignore"
 
 [[tool.pyrefly.sub-config]]
-matches = "nab-provider/src/nab_provider/records.py"
+matches = "nab-provider/src/nab_provider/index/files.py"
 [tool.pyrefly.sub-config.errors]
-# Frozen records use slot setters; raw integrity slots are populated on demand.
+# Optional integrity and sidecar cache slots are populated only when needed.
 uninitialized-instance-variable = "ignore"
 
 [[tool.pyrefly.sub-config]]

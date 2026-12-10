@@ -5,62 +5,18 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from packaging.ranges import VersionRange
 
 from nab_provider.errors import OverrideConflictError
+from nab_provider.index.config import DEFAULT_INDEX_NAME
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import DecisionOrder, DistPolicy
 from nab_provider.provider import Provider
-from nab_provider.records import DEFAULT_INDEX_NAME
 from nab_provider.testing import make_coordinator, make_wheel, pkg_override
 from nab_resolver.resolver import Resolver
-
-_PROBE = """
-import sys
-
-from packaging.ranges import VersionRange
-from nab_provider.errors import OverrideConflictError
-from nab_provider.overrides import IndexOverride
-from nab_provider.policy import DecisionOrder, DistPolicy
-from nab_provider.provider import Provider
-from nab_provider.records import DEFAULT_INDEX_NAME, WheelFile
-from nab_provider.testing import make_coordinator, pkg_override
-from nab_resolver.resolver import Resolver
-
-names = sys.argv[1:]
-requirements = {name: VersionRange.full() for name in names}
-listings = {
-    name: [WheelFile(
-        filename=f"{name}-1.0-py3-none-any.whl",
-        version="1.0",
-        url=f"https://example.com/{name}-1.0-py3-none-any.whl",
-        requires_python=None,
-        has_metadata=True,
-        upload_time=None,
-    )]
-    for name in names
-}
-provider = Provider(
-    make_coordinator(listings=listings, auto_metadata=True),
-    root_requirements=requirements,
-    decision_order=DecisionOrder.STABLE,
-    package_overrides=tuple(
-        pkg_override(name, dist_policy=DistPolicy.WHEEL_ONLY) for name in names
-    ),
-    index_overrides={
-        DEFAULT_INDEX_NAME: IndexOverride(dist_policy=DistPolicy.WHEEL_ONLY)
-    },
-)
-resolver = Resolver(provider, range_type=VersionRange, root_version="0")
-try:
-    resolver.resolve(requirements)
-except OverrideConflictError as exc:
-    print(f"{type(exc).__name__}: {exc}")
-else:
-    raise AssertionError("conflicting overrides were accepted")
-"""
 
 
 def _provider(decision_order: DecisionOrder) -> Provider:
@@ -79,12 +35,16 @@ def _provider(decision_order: DecisionOrder) -> Provider:
 def test_stable_override_error_ignores_hash_seed(names: tuple[str, str]) -> None:
     errors = []
     for seed in (0, 4):
-        result = subprocess.run(  # noqa: S603 - fixed interpreter and inline probe
-            [sys.executable, "-B", "-c", _PROBE, *names],
+        result = subprocess.run(  # noqa: S603 - run this checked file with a fresh hash seed
+            [
+                sys.executable,
+                "-B",
+                str(Path(__file__).with_name("priority_conflict_case.py")),
+                *names,
+            ],
             env=dict(
                 os.environ,
                 PYTHONHASHSEED=str(seed),
-                PYTHONPATH=os.pathsep.join(sys.path),
             ),
             capture_output=True,
             check=True,

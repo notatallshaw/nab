@@ -21,10 +21,11 @@ from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.preferences import LockPreferences, read_lock_preferences
 from nab_project.resolve import resolve_with_coordinator
 from nab_provider.environment import marker_environment
+from nab_provider.index.config import IndexConfig
+from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.metadata import parse_metadata
 from nab_provider.policy import BuildPolicy, DecisionOrder
 from nab_provider.provider import Provider
-from nab_provider.records import IndexConfig, SdistFile, WheelFile
 from nab_provider.tags import PlatformSpec, TagSet
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import (
@@ -35,7 +36,7 @@ from nab_provider.testing import (
     make_wheel,
 )
 from nab_provider.vcs_admission import UnsupportedVcsError
-from nab_provider.yanking import append_yanked_file
+from nab_provider.yanked.files import append_yanked_file
 from nab_resolver.errors import ResolutionTerminatedError
 
 from .yanked_releases import make_release_coordinator

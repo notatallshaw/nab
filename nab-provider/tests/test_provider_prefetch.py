@@ -12,8 +12,9 @@ from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from nab_provider._provider import listing as listing_mod
+from nab_provider._provider.listings.prefetch import parse_prefetched_metadata
 from nab_provider.errors import MetadataHashMismatchError
+from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.marker_holds import UnevaluableMarkerError
 from nab_provider.provider import (
     BuildPolicy,
@@ -26,10 +27,10 @@ from nab_provider.provider import (
     VcsConfig,
     VcsPolicy,
 )
-from nab_provider.records import SdistFile, WheelFile
 from nab_provider.testing import (
     FakeFetchPort,
     make_coordinator,
+    make_metadata,
     make_sdist,
     make_wheel,
     pkg_override,
@@ -938,6 +939,55 @@ class TestSpeculativePrefetchSkipsNonWheelDists:
 
 
 class TestChooseVersionBatchLoop:
+    def test_submits_next_batch_before_waiting_for_current_batch(self) -> None:
+        newest = 1 + 2 * Provider.PREFETCH_BATCH
+        versions = [str(version) for version in range(newest, 0, -1)]
+        coordinator = make_coordinator(
+            [make_wheel(version) for version in versions],
+            package="foo",
+            metadata_by_version={
+                version: make_metadata(
+                    "foo", version, "bar>=2" if version == str(newest) else "bar<2"
+                )
+                for version in versions
+            },
+        )
+        operations: list[str] = []
+
+        class ObservedWaiter:
+            def __init__(self, event: threading.Event) -> None:
+                self.event = event
+
+            def wait(self) -> bool:
+                operations.append("wait")
+                return self.event.wait()
+
+        def submit(
+            items: list[tuple[str, str, str, tuple[str, str] | None]],
+        ) -> list[tuple[str, str, ObservedWaiter]]:
+            operations.append("submit")
+            return [
+                (
+                    package,
+                    version,
+                    ObservedWaiter(
+                        coordinator.request_metadata(package, version, url, digest)
+                    ),
+                )
+                for package, version, url, digest in items
+            ]
+
+        coordinator.override("request_metadata_batch", submit)
+        provider = Provider(
+            coordinator,
+            target=_PY312,
+            root_requirements={"bar": SpecifierSet("<2").to_range()},
+            lookahead_versions=0,
+        )
+
+        assert provider.choose_version("foo", VersionRange.full()) == V(str(newest - 1))
+        assert operations[:3] == ["submit", "submit", "wait"]
+
     def test_batch_loop_iterates_multiple_chunks(self) -> None:
         """choose_version processes multiple batch chunks."""
         # Create enough versions to need more than one PREFETCH_BATCH
@@ -1217,24 +1267,17 @@ class TestSkipFetch:
         assert not coordinator.calls_to("request_metadata")
         assert not coordinator.calls_to("request_metadata_batch")
 
-    def test_prefetch_transitive_best_skips_pick_for_cached_deps(self) -> None:
-        # The deps_cache guard runs before the artifact pick, so a candidate
-        # with cached deps never reaches pick_dist_for_metadata.
+    def test_prefetch_skips_candidate_with_cached_dependencies(self) -> None:
         coordinator = make_coordinator(
             [make_wheel("2.0"), make_wheel("1.0")], package="pkg"
         )
         provider = Provider(coordinator, target=_PY312)
         provider.deps_cache[("pkg", V("2.0"))] = {}
 
-        with patch.object(
-            listing_mod,
-            "pick_dist_for_metadata",
-            wraps=listing_mod.pick_dist_for_metadata,
-        ) as pick:
-            provider.fetch_versions("pkg")
+        provider.fetch_versions("pkg")
 
-        assert not pick.called
         assert not coordinator.calls_to("request_metadata")
+        assert not coordinator.calls_to("request_metadata_batch")
 
     def test_prefetch_walk_ahead_skips_complete_override(self) -> None:
         # The walk-ahead batch excludes a version whose complete override
@@ -1379,7 +1422,7 @@ class TestAwaitMetadataBatchEdgeCases:
             "foo",
             [(V("1.0"), "1.0", _SIDECAR_URL, _done_event())],
         )
-        listing_mod.parse_prefetched_metadata(provider, ("foo", V("1.0")))
+        parse_prefetched_metadata(provider, ("foo", V("1.0")))
 
         assert ("foo", V("1.0")) not in provider.deps_cache
         with pytest.raises(MetadataHashMismatchError):
@@ -1436,7 +1479,7 @@ class TestAwaitMetadataBatchEdgeCases:
         wheel_map = provider._wheel_by_version("pkg", version_list)
         submitted = provider._prefetch_batch("pkg", [V("1.0")], wheel_map)
         provider._await_metadata_batch("pkg", submitted)
-        listing_mod.parse_prefetched_metadata(provider, ("pkg", V("1.0")))
+        parse_prefetched_metadata(provider, ("pkg", V("1.0")))
 
         assert ("pkg", V("1.0")) not in provider.deps_cache
         with pytest.raises(UnsupportedSdistError):
@@ -1464,6 +1507,6 @@ class TestAwaitMetadataBatchEdgeCases:
         wheel_map = provider._wheel_by_version("pkg", version_list)
         submitted = provider._prefetch_batch("pkg", [V("1.0")], wheel_map)
         provider._await_metadata_batch("pkg", submitted)
-        listing_mod.parse_prefetched_metadata(provider, ("pkg", V("1.0")))
+        parse_prefetched_metadata(provider, ("pkg", V("1.0")))
 
         assert ("pkg", V("1.0")) not in provider.deps_cache

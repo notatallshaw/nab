@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from nab_provider.records import (
+from nab_provider.index.hashes import (
     parse_hash_table,
     select_artifact_hash,
     sidecar_hash,

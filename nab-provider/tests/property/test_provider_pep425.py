@@ -20,8 +20,8 @@ from hypothesis import given
 from hypothesis import strategies as st
 from packaging.version import Version
 
+from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.provider import BuildPolicy, DistPolicy, Provider
-from nab_provider.records import SdistFile, WheelFile
 from nab_provider.tags import PlatformSpec, TagSet
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import FakeFetchPort, make_coordinator
