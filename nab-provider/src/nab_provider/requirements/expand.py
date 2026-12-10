@@ -10,6 +10,7 @@ __lazy_modules__ = (
     "nab_provider.requirements.project",
     "nab_provider.targets.markers",
     "packaging.errors",
+    "packaging.specifiers",
     "packaging.utils",
 )
 
@@ -19,6 +20,7 @@ from typing import TYPE_CHECKING
 
 from packaging.dependency_groups import DependencyGroupResolver
 from packaging.errors import ExceptionGroup
+from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
 from nab_markersets.markersets import (
@@ -34,6 +36,7 @@ from ..targets.markers import (
 from .pep508 import NESTED_MARKER_MESSAGE, parse_requirement
 from .project import (
     InvalidProjectRequirementError,
+    parse_project_requirement,
     parse_requirements,
     require_string_list,
 )
@@ -415,6 +418,32 @@ def _too_deep_error(exc: RecursionError) -> InvalidProjectRequirementError:
     return InvalidProjectRequirementError(msg)
 
 
+def _independent_group_inputs(
+    resolver: DependencyGroupResolver, selected: Sequence[str]
+) -> list[tuple[str, list[Requirement | str]]]:
+    """Keep each parsed requirement once and snapshot repeats for later parsing."""
+    seen: set[int] = set()
+    resolved: list[tuple[str, list[Requirement | str]]] = []
+    for name in selected:
+        requirements: list[Requirement | str] = []
+        for requirement in resolver.resolve(name):
+            identity = id(requirement)
+            if identity in seen:
+                # Includes share objects. Snapshot each repeat before yielding
+                # any requirement to a caller that may change it.
+                requirements.append(str(requirement))
+                continue
+
+            seen.add(identity)
+            if len(requirement.specifier) > 1:
+                # Preserve the clause order and deduplication of a round trip.
+                requirement.specifier = SpecifierSet(str(requirement.specifier))
+            requirements.append(requirement)
+        resolved.append((name, requirements))
+
+    return resolved
+
+
 def iter_group_requirements(
     groups: Mapping[str, object],
     selected: Sequence[str],
@@ -428,9 +457,7 @@ def iter_group_requirements(
         resolver = DependencyGroupResolver(
             groups,  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
         )
-        resolved = [
-            (name, [str(req) for req in resolver.resolve(name)]) for name in selected
-        ]
+        resolved = _independent_group_inputs(resolver, selected)
     except RecursionError as exc:
         raise _too_deep_error(exc) from exc
     except ExceptionGroup as group:
@@ -444,9 +471,14 @@ def iter_group_requirements(
         msg = f"invalid requirement in [dependency-groups]: {exc}"
         raise InvalidProjectRequirementError(msg) from exc
 
-    # Parse fresh requirements for each group using Nab's version checks.
     for name, requirements in resolved:
-        yield name, parse_requirements(requirements, "[dependency-groups]")
+        yield (
+            name,
+            [
+                parse_project_requirement(requirement, "[dependency-groups]")
+                for requirement in requirements
+            ],
+        )
 
 
 def resolve_groups_to_requirements(

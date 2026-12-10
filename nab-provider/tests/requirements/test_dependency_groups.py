@@ -76,6 +76,38 @@ class TestResolveGroupsToRequirements:
             ("all", ["pytest", "ruff"]),
         ]
 
+    def test_included_requirements_can_be_changed_independently(self) -> None:
+        requirement = 'pytest[testing]>=7; os_name == "posix"'
+        groups = {
+            "unit": [requirement],
+            "all": [{"include-group": "unit"}, {"include-group": "unit"}],
+        }
+        selected = iter_group_requirements(groups, ("all", "unit"))
+
+        _, (first, second) = next(selected)
+        first.extras.clear()
+        first.marker = None
+        first.specifier.prereleases = True
+        _, (third,) = next(selected)
+
+        assert str(second) == requirement
+        assert str(third) == requirement
+        versions = ["8.0a1", "8.0"]
+        assert list(first.specifier.filter(versions)) == versions
+        assert list(second.specifier.filter(versions)) == ["8.0"]
+        assert list(third.specifier.filter(versions)) == ["8.0"]
+
+    def test_compound_group_specifier_keeps_canonical_clauses(self) -> None:
+        groups = {"dev": ["foo>=1,!=3,==2.0,==2"]}
+
+        (requirement,) = resolve_groups_to_requirements(groups, ("dev",))
+
+        assert [str(clause) for clause in requirement.specifier] == [
+            "!=3",
+            "==2",
+            ">=1",
+        ]
+
     def test_unknown_group_raises(self) -> None:
         with pytest.raises(LookupError, match="nope"):
             resolve_groups_to_requirements({"dev": ["pytest"]}, ("nope",))

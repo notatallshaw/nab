@@ -64,12 +64,13 @@ def add_extra_marker(dep_str: str, extra_name: str) -> str:
 
 
 def parse_project_requirement(
-    dep_str: str, source: str, *, extra: str | None = None
+    dep_str: str | Requirement, source: str, *, extra: str | None = None
 ) -> Requirement:
-    """Parse a dependency and its optional extra marker, rejecting invalid versions."""
+    """Read a dependency or validate one that has already been parsed."""
     try:
-        text = add_extra_marker(dep_str, extra) if extra is not None else dep_str
-        req = parse_requirement(text)
+        if extra is not None:
+            dep_str = add_extra_marker(str(dep_str), extra)
+        req = parse_requirement(dep_str) if isinstance(dep_str, str) else dep_str
         validate_specifier_versions(req.specifier)
     except ValueError as exc:
         msg = f"invalid requirement in {source}: {exc}"
