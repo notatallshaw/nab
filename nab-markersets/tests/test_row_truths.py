@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 from packaging.markers import UndefinedComparison
 
+from nab_markersets._algebra import environment as marker_env
 from nab_markersets._algebra import formula, partitions
 from nab_markersets._algebra import operations as engine
 
@@ -151,7 +152,7 @@ def test_row_restriction_matches_generic_domains(text: str, environment: dict) -
     leaf = formula.parse(text)
     assert isinstance(leaf, formula.AtomLeaf)
     store = engine.Memo()
-    expected = engine.restrict_tree(leaf, environment)
+    expected = marker_env.restrict_tree(leaf, environment)
     assert engine._restrict_row_tree(leaf, environment, store).key() == expected.key()
     assert (
         engine._restrict_cover_atom(leaf.atom, environment, store).key()
@@ -246,7 +247,7 @@ def test_row_tree_preserves_negation_and_compounds() -> None:
     ):
         assert (
             engine._restrict_row_tree(node, pins, engine.Memo()).key()
-            == engine.restrict_tree(node, pins).key()
+            == marker_env.restrict_tree(node, pins).key()
         )
 
 

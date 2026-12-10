@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from nab_markersets._algebra import environment as marker_env
 from nab_markersets._algebra import formula, rendering
 from nab_markersets._algebra import operations as engine
 from nab_markersets.markersets import DecisionStore, MarkerSet
@@ -18,13 +19,13 @@ if TYPE_CHECKING:
 def _observed_patterns(atoms: Sequence[formula.Atom], row: engine._Row) -> set[int]:
     """Enumerate actual cells and evaluate each source predicate as a Boolean."""
     restricted = [
-        engine.restrict_tree(formula.AtomLeaf(atom), row.pins) for atom in atoms
+        marker_env.restrict_tree(formula.AtomLeaf(atom), row.pins) for atom in atoms
     ]
     predicates = list(
         dict.fromkeys(
             (
-                *engine.collect_atoms(row.bound),
-                *(atom for node in restricted for atom in engine.collect_atoms(node)),
+                *formula.collect_atoms(row.bound),
+                *(atom for node in restricted for atom in formula.collect_atoms(node)),
             )
         )
     )

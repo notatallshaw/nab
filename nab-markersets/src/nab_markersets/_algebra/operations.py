@@ -10,6 +10,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "itertools",
     "math",
+    "nab_markersets._algebra.environment",
     "nab_markersets._algebra.formula",
     "nab_markersets._algebra.partitions",
     "nab_markersets._algebra.rendering",
@@ -22,18 +23,15 @@ import threading
 from enum import Enum, auto
 from itertools import islice, product
 from math import prod
-from typing import TYPE_CHECKING, Final, Literal, NamedTuple, cast
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 from packaging._parser import Value, Variable
-from packaging.markers import (
-    UndefinedEnvironmentName,
-)
-from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion
 
 from .._compat import get_int_max_str_digits
 from ..errors import IntractableMarkerSet, UnserializableMarkerSet
 from ..python_versions import validate_python_environment
+from . import environment as marker_env
 from . import partitions as domain_partitions
 from . import rendering
 from .formula import (
@@ -52,21 +50,22 @@ from .formula import (
     BoolConst,
     NotNode,
     OrNode,
+    collect_atoms,
     comparison_domain,
     convert_syntax,
-    guard_version_literals,
     major_minor,
     make_and,
     make_not,
     make_or,
+    map_leaves,
     parse,
     parse_syntax,
+    substitute_values,
     syntax_comparisons,
 )
 
 if TYPE_CHECKING:
     from collections.abc import (
-        Callable,
         Iterable,
         Iterator,
         Mapping,
@@ -77,11 +76,9 @@ if TYPE_CHECKING:
 
     from packaging.version import Version
 
+    from .environment import MarkerEnvironment
     from .formula import Formula, MarkerNode, NodeKey
     from .partitions import Axis, Cell
-
-    MarkerValue: TypeAlias = "str | AbstractSet[str]"
-    MarkerEnvironment: TypeAlias = "Mapping[str, MarkerValue]"
 
     PartitionKey: TypeAlias = "tuple[Axis, tuple[Atom, ...], int]"
     AtomKey: TypeAlias = "tuple[str, str, str, bool, bool, str, str, bool]"
@@ -105,14 +102,6 @@ _MASK_CACHE_BITS_PER_UNIT = 64
 # Key/table tuple fields and dictionary entries receive a fixed reference allowance.
 _MASK_CACHE_FIXED_UNITS = 14
 
-
-class _Missing(Enum):
-    """A marker variable that the caller left unspecified."""
-
-    VALUE = auto()
-
-
-_MISSING: Final = _Missing.VALUE
 
 _ROW_TRUTH_INSERTION_MAX_ENTRIES = 1024
 _ROW_TRUTH_INSERTION_MAX_COMBINED_CHARS = 256
@@ -233,91 +222,6 @@ def _guarded_product_size(sizes: Iterable[int], max_cells: int) -> int:
             msg = f"cell product exceeds max_cells={max_cells}"
             raise IntractableMarkerSet(msg)
     return total
-
-
-# ------------------------------------------------------------------- evaluation
-
-
-def prepare_environment(env: MarkerEnvironment) -> MarkerEnvironment:
-    """Repair legacy CPython full versions for evaluation and restriction."""
-    full = env.get("python_full_version")
-    if full is None or full == "":
-        return env
-    if isinstance(full, str) and full.endswith("+"):
-        return {**env, "python_full_version": f"{full}local"}
-    return env
-
-
-def _as_name_set(value: str | Iterable[str]) -> frozenset[str]:
-    """Normalise a set-variable value: a non-empty str is one PEP 685 name."""
-    if isinstance(value, str):
-        return frozenset({canonicalize_name(value)}) if value else frozenset()
-    return frozenset(canonicalize_name(name) for name in value)
-
-
-def _require(env: MarkerEnvironment, key: str) -> MarkerValue:
-    """Look a referenced variable up, matching packaging's missing-key contract."""
-    try:
-        return env[key]
-    except KeyError:
-        raise UndefinedEnvironmentName(key) from None
-
-
-def _evaluate_atom(atom: Atom, env: MarkerEnvironment) -> bool:
-    """Evaluate one atom against a full environment (extras are sets)."""
-    if atom.kind == AXIS_VALUE:
-        if atom.derive_mm and "python_full_version" not in env:
-            # A1 lowers onto python_full_version; fall back to the written key.
-            return atom.holds(_require(env, "python_version"))
-        return atom.holds(_require(env, atom.variable))
-    if atom.kind == AXIS_SET:
-        return atom.holds(_as_name_set(_require(env, atom.origin)))
-    names = _require(env, atom.variable)
-    return atom.holds(atom.literal in names)
-
-
-# --------------------------------------------------------------------- walking
-
-
-def _walk(node: Formula, out: list[Atom]) -> None:
-    if isinstance(node, AtomLeaf):
-        out.append(node.atom)
-    elif isinstance(node, NotNode):
-        _walk(node.child, out)
-    elif isinstance(node, (AndNode, OrNode)):
-        for child in node.children:
-            _walk(child, out)
-
-
-def collect_atoms(node: Formula) -> list[Atom]:
-    """Every atom mentioned by a tree, in encounter order."""
-    if isinstance(node, AtomLeaf):
-        return [node.atom]
-    if isinstance(node, BoolConst):
-        return []
-
-    out: list[Atom] = []
-    _walk(node, out)
-    return out
-
-
-def reject_oversized_literals(node: Formula, env: MarkerEnvironment) -> None:
-    """Raise the bounded guard for an oversized literal or env value in a tree."""
-    for atom in collect_atoms(node):
-        if atom.kind == AXIS_SET:
-            continue
-        value = _atom_env_value(atom, env)
-        if value is not _MISSING:
-            guard_version_literals(atom.variable, (atom.literal, str(value)))
-
-
-def membership_literals_of(node: Formula) -> frozenset[tuple[str, str]]:
-    """Return the ``(variable, canonical name)`` set-memberships a tree tests."""
-    return frozenset(
-        (atom.origin, atom.literal)
-        for atom in collect_atoms(node)
-        if atom.kind == AXIS_SET
-    )
 
 
 def _atoms_by_axis(atoms: list[Atom]) -> dict[tuple[str, ...], list[Atom]]:
@@ -620,7 +524,7 @@ def witness(
             validate_python_environment(env)
         except InvalidVersion:
             continue
-        if evaluate_tree(node, env):
+        if marker_env.evaluate_tree(node, env):
             return env
     return None
 
@@ -652,31 +556,6 @@ def _materialize(
 # --------------------------------------------------------------------- restrict
 
 
-def _atom_env_value(
-    atom: Atom, env: MarkerEnvironment
-) -> MarkerValue | Literal[_Missing.VALUE]:
-    """Return the env value the atom reads, or ``_MISSING`` when unprovided."""
-    if atom.derive_mm:
-        for key in ("python_full_version", "python_version"):
-            if key in env:
-                return env[key]
-        return _MISSING
-    key = atom.origin if atom.kind == AXIS_SET else atom.variable
-    return env.get(key, _MISSING)
-
-
-def _restrict_value(atom: Atom, env: MarkerEnvironment) -> bool | None:
-    """Return the atom's truth under ``env``, or ``None`` when unprovided."""
-    value = _atom_env_value(atom, env)
-    if value is _MISSING:
-        return None
-    if atom.kind == AXIS_SET:
-        return atom.holds(_as_name_set(value))
-    if atom.kind == AXIS_CONTAINS:
-        return atom.holds(atom.literal in value)
-    return atom.holds(value)
-
-
 def _restrict_row_value(atom: Atom, env: MarkerEnvironment, store: Memo) -> bool | None:
     """Read a row predicate through cached truths for string pins."""
     if (
@@ -684,8 +563,8 @@ def _restrict_row_value(atom: Atom, env: MarkerEnvironment, store: Memo) -> bool
         and not atom.derive_mm
         and DOMAIN_REGISTRY[atom.variable] == DOMAIN_STRING
     ):
-        value = env.get(atom.variable, _MISSING)
-        if value is _MISSING:
+        value = env.get(atom.variable, marker_env.MISSING)
+        if value is marker_env.MISSING:
             return None
         if type(value) is str:
             key = (atom, value)
@@ -699,7 +578,7 @@ def _restrict_row_value(atom: Atom, env: MarkerEnvironment, store: Memo) -> bool
                 ):
                     store.truths[key] = resolved
             return resolved
-    return _restrict_value(atom, env)
+    return marker_env.restrict_value(atom, env)
 
 
 def _restrict_cover_atom(atom: Atom, env: MarkerEnvironment, store: Memo) -> Formula:
@@ -710,79 +589,9 @@ def _restrict_cover_atom(atom: Atom, env: MarkerEnvironment, store: Memo) -> For
     return TRUE if resolved else FALSE
 
 
-def _map_leaves(node: Formula, replace: Callable[[AtomLeaf], Formula]) -> Formula:
-    """Substitute predicates and fold the resulting boolean tree."""
-    if isinstance(node, BoolConst):
-        return node
-    if isinstance(node, AtomLeaf):
-        return replace(node)
-    if isinstance(node, NotNode):
-        return make_not(_map_leaves(node.child, replace))
-    if isinstance(node, AndNode):
-        return make_and(_map_leaves(child, replace) for child in node.children)
-    return make_or(_map_leaves(child, replace) for child in node.children)
-
-
-def _cpython_version_leaf(leaf: AtomLeaf) -> Formula:
-    """Bind an implementation version predicate to CPython's version axis."""
-    atom = leaf.atom
-    if atom.variable != "implementation_version":
-        return leaf
-
-    return AtomLeaf(
-        Atom(
-            atom.kind,
-            "python_full_version",
-            "python_full_version",
-            atom.op,
-            atom.literal,
-            swapped=atom.swapped,
-            positive=atom.positive,
-        )
-    )
-
-
-def with_cpython_implementation_version(node: Formula) -> Formula:
-    """Evaluate implementation-version predicates on the full Python version."""
-    return _map_leaves(node, _cpython_version_leaf)
-
-
-def _substitute_values(node: Formula, lookup: Callable[[Atom], bool | None]) -> Formula:
-    """Keep predicates whose truth is unknown and substitute the rest."""
-
-    def replace(leaf: AtomLeaf) -> Formula:
-        value = lookup(leaf.atom)
-        if value is None:
-            return leaf
-        return TRUE if value else FALSE
-
-    return _map_leaves(node, replace)
-
-
-def restrict_tree(node: Formula, env: MarkerEnvironment) -> Formula:
-    """Substitute the variables ``env`` provides, leaving the rest."""
-    return _substitute_values(node, lambda atom: _restrict_value(atom, env))
-
-
 def _restrict_row_tree(node: Formula, env: MarkerEnvironment, store: Memo) -> Formula:
     """Restrict a row tree through its operation-owned string truths."""
-    return _substitute_values(node, lambda atom: _restrict_row_value(atom, env, store))
-
-
-# ------------------------------------------------------------------- evaluate
-
-
-def evaluate_tree(node: Formula, env: MarkerEnvironment) -> bool:
-    """Evaluate a tree against a full environment (extras are sets)."""
-    if isinstance(node, BoolConst):
-        return node.value
-    if isinstance(node, AtomLeaf):
-        return _evaluate_atom(node.atom, env)
-    if isinstance(node, NotNode):
-        return not evaluate_tree(node.child, env)
-    if isinstance(node, AndNode):
-        return all(evaluate_tree(child, env) for child in node.children)
-    return any(evaluate_tree(child, env) for child in node.children)
+    return substitute_values(node, lambda atom: _restrict_row_value(atom, env, store))
 
 
 # ------------------------------------------------------------------- simplify
@@ -1216,7 +1025,7 @@ def _prepare_cover(node: Formula) -> _CoverInput:
         if canonical is not atom:
             replacements[atom] = canonical
     if replacements:
-        node = _map_leaves(
+        node = map_leaves(
             node, lambda leaf: AtomLeaf(replacements.get(leaf.atom, leaf.atom))
         )
         unique = {replacements.get(atom, atom) for atom in unique}
@@ -2042,7 +1851,7 @@ def _common_membership_cofactor(
 def _substitute_pattern(node: Formula, atoms: Sequence[Atom], pattern: int) -> Formula:
     """Read each predicate's truth from its bit in the observation pattern."""
     values = {atom: bool(pattern & (1 << index)) for index, atom in enumerate(atoms)}
-    return _substitute_values(node, values.get)
+    return substitute_values(node, values.get)
 
 
 def _independent_cover(

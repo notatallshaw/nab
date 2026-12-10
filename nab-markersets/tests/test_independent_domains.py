@@ -359,7 +359,7 @@ def test_bound_only_columns_are_reserved_before_truth_compilation(
     )
     store = engine.Memo()
     rows = engine._decompose_rows(bound, store)
-    axis = engine._free_set_axis(engine.collect_atoms(source), rows)
+    axis = engine._free_set_axis(formula.collect_atoms(source), rows)
     assert axis is not None
     calls: list[int] = []
     original = engine._compile_cell_truth_masks
@@ -371,7 +371,7 @@ def test_bound_only_columns_are_reserved_before_truth_compilation(
         return original(space, size)
 
     # No source scalar columns exist; every scalar partition column belongs to the bound.
-    predicates = engine.collect_atoms(rows[0].bound)
+    predicates = formula.collect_atoms(rows[0].bound)
     space = engine._cell_space(
         formula.make_and(formula.AtomLeaf(atom) for atom in predicates), 100_000, store
     )
@@ -439,7 +439,7 @@ def test_membership_columns_match_each_subset(variable: str) -> None:
     predicates = [
         f'"{name}" {op} {variable}' for name in names for op in ("in", "not in")
     ]
-    atoms = engine.collect_atoms(formula.parse(" and ".join(predicates)))
+    atoms = formula.collect_atoms(formula.parse(" and ".join(predicates)))
     table = engine._membership_columns(atoms, 1 << len(names))
 
     assert table.size == 1 << len(names)
@@ -470,7 +470,7 @@ def test_scalar_projection_work_prices_every_column_width(
     universe = formula.parse('python_version >= "3.10" and python_version < "3.12"')
     store = engine.Memo()
     rows = engine._decompose_rows(universe, store)
-    axis = engine._free_set_axis(engine.collect_atoms(source), rows)
+    axis = engine._free_set_axis(formula.collect_atoms(source), rows)
     assert axis is not None
     columns = engine._row_pattern_columns(axis.others, rows[0], 100_000, store)
     membership = engine._row_pattern_columns(

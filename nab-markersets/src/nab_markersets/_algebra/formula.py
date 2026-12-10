@@ -27,7 +27,7 @@ from ..marker_syntax import NATIVE_MARKER_STR, marker_terms
 from .samples import substrings, version_neighbors
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Sequence
     from collections.abc import Set as AbstractSet
     from typing import TypeAlias
 
@@ -84,7 +84,7 @@ def comparison_domain(variable: str) -> str:
 
 def compares_versions(variable: str) -> bool:
     """Whether a variable dispatches as a version, twins included."""
-    return comparison_domain(variable) == DOMAIN_VERSION
+    return DOMAIN_REGISTRY[variable] in (DOMAIN_VERSION, DOMAIN_TWIN)
 
 
 def requires_versions(variable: str) -> bool:
@@ -151,18 +151,6 @@ def major_minor(full: str) -> str:
 
 
 _DIGIT_RUN = re.compile(r"\d+")
-
-
-def _oversized_numeric(text: str) -> bool:
-    """Whether a numeric run in ``text`` overflows int-from-string parsing.
-
-    Such a run makes packaging's ``Version`` raise a bare ``ValueError``. A zero
-    limit disables the check, so nothing overflows.
-    """
-    limit = get_int_max_str_digits()
-    if not limit:
-        return False
-    return any(len(run.group()) > limit for run in _DIGIT_RUN.finditer(text))
 
 
 # ---------------------------------------------------------------------------- atoms
@@ -648,18 +636,20 @@ def _make_set_atom(variable: str, op: str, literal: str, *, swapped: bool) -> Fo
 
 
 def guard_version_literals(variable: str, literals: Sequence[str]) -> None:
-    """Raise before an oversized numeric component reaches packaging.
+    """Check numeric limits on variables that use version comparisons."""
+    if compares_versions(variable):
+        guard_version_digits(literals)
 
-    Past ``sys.get_int_max_str_digits()`` digits, packaging's ``Version`` raises
-    a bare ValueError.
-    """
-    if compares_versions(variable) and any(
-        _oversized_numeric(literal) for literal in literals
+
+def guard_version_digits(literals: Sequence[str]) -> None:
+    """Refuse numeric components that exceed the interpreter's parsing limit."""
+    limit = get_int_max_str_digits()
+    if limit and any(
+        len(run.group()) > limit
+        for literal in literals
+        for run in _DIGIT_RUN.finditer(literal)
     ):
-        msg = (
-            "version literal numeric component exceeds the "
-            f"{get_int_max_str_digits()}-digit parse limit"
-        )
+        msg = f"version literal numeric component exceeds the {limit}-digit parse limit"
         raise IntractableMarkerSet(msg)
 
 
@@ -699,3 +689,83 @@ def _reject_undefined_operator(
     except UndefinedComparison as exc:
         msg = f"{op!r} is undefined on {variable!r} with literal {literal!r}"
         raise UndefinedComparison(msg) from exc
+
+
+def _walk(node: Formula, out: list[Atom]) -> None:
+    if isinstance(node, AtomLeaf):
+        out.append(node.atom)
+    elif isinstance(node, NotNode):
+        _walk(node.child, out)
+    elif isinstance(node, (AndNode, OrNode)):
+        for child in node.children:
+            _walk(child, out)
+
+
+def collect_atoms(node: Formula) -> list[Atom]:
+    """Every atom mentioned by a tree, in encounter order."""
+    if isinstance(node, AtomLeaf):
+        return [node.atom]
+    if isinstance(node, BoolConst):
+        return []
+
+    out: list[Atom] = []
+    _walk(node, out)
+    return out
+
+
+def membership_literals_of(node: Formula) -> frozenset[tuple[str, str]]:
+    """Return the ``(variable, canonical name)`` set-memberships a tree tests."""
+    return frozenset(
+        (atom.origin, atom.literal)
+        for atom in collect_atoms(node)
+        if atom.kind == AXIS_SET
+    )
+
+
+def map_leaves(node: Formula, replace: Callable[[AtomLeaf], Formula]) -> Formula:
+    """Substitute predicates and fold the resulting boolean tree."""
+    if isinstance(node, BoolConst):
+        return node
+    if isinstance(node, AtomLeaf):
+        return replace(node)
+    if isinstance(node, NotNode):
+        return make_not(map_leaves(node.child, replace))
+    if isinstance(node, AndNode):
+        return make_and(map_leaves(child, replace) for child in node.children)
+    return make_or(map_leaves(child, replace) for child in node.children)
+
+
+def _cpython_version_leaf(leaf: AtomLeaf) -> Formula:
+    """Bind an implementation version predicate to CPython's version axis."""
+    atom = leaf.atom
+    if atom.variable != "implementation_version":
+        return leaf
+
+    return AtomLeaf(
+        Atom(
+            atom.kind,
+            "python_full_version",
+            "python_full_version",
+            atom.op,
+            atom.literal,
+            swapped=atom.swapped,
+            positive=atom.positive,
+        )
+    )
+
+
+def with_cpython_implementation_version(node: Formula) -> Formula:
+    """Evaluate implementation-version predicates on the full Python version."""
+    return map_leaves(node, _cpython_version_leaf)
+
+
+def substitute_values(node: Formula, lookup: Callable[[Atom], bool | None]) -> Formula:
+    """Keep predicates whose truth is unknown and substitute the rest."""
+
+    def replace(leaf: AtomLeaf) -> Formula:
+        value = lookup(leaf.atom)
+        if value is None:
+            return leaf
+        return TRUE if value else FALSE
+
+    return map_leaves(node, replace)

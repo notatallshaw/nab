@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from nab_markersets._algebra import environment as marker_env
 from nab_markersets._algebra import formula
 from nab_markersets._algebra import operations as engine
 from nab_markersets.markersets import DecisionStore, MarkerSet
@@ -50,7 +51,7 @@ def test_cover_predicates_keep_generic_restriction_semantics(
     leaf = formula.parse(text)
     assert isinstance(leaf, formula.AtomLeaf)
     actual = engine._restrict_cover_atom(leaf.atom, environment, engine.Memo())
-    expected = engine.restrict_tree(leaf, environment)
+    expected = marker_env.restrict_tree(leaf, environment)
     assert actual.key() == expected.key()
 
 
@@ -58,10 +59,10 @@ def test_cover_predicates_keep_generic_restriction_semantics(
 def test_row_predicates_avoid_generic_tree_dispatch(
     monkeypatch: pytest.MonkeyPatch, *, varying: bool
 ) -> None:
-    atom = engine.collect_atoms(formula.parse('sys_platform == "linux"'))[0]
+    atom = formula.collect_atoms(formula.parse('sys_platform == "linux"'))[0]
     row = engine._Row({"sys_platform": "linux"}, formula.TRUE)
     calls: list[formula.Formula] = []
-    original = engine.restrict_tree
+    original = marker_env.restrict_tree
 
     def restrict(node: formula.Formula, env: Mapping[str, object]) -> formula.Formula:
         calls.append(node)
@@ -74,7 +75,7 @@ def test_row_predicates_avoid_generic_tree_dispatch(
         constructed.append(predicate)
         original_init(leaf, predicate)
 
-    monkeypatch.setattr(engine, "restrict_tree", restrict)
+    monkeypatch.setattr(marker_env, "restrict_tree", restrict)
     monkeypatch.setattr(formula.AtomLeaf, "__init__", initialize)
     monkeypatch.setattr(engine._work_meter, "remaining", 100_000, raising=False)
     if varying:

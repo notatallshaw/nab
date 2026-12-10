@@ -76,7 +76,7 @@ def test_work_parity_includes_large_cached_and_uncached_tables(
     monkeypatch.setattr(engine, "_MASK_CACHE_MAX_UNITS", mask_budget)
     store = engine.Memo()
     universe = " or ".join(f'"{name}" in extras' for name in "bcdefg")
-    atoms = (engine.collect_atoms(formula.parse('"a" in extras'))[0],)
+    atoms = (formula.collect_atoms(formula.parse('"a" in extras'))[0],)
     row = engine._Row({}, formula.parse(universe))
     prepared = engine._fixed_row_pattern(atoms, row, 100_000, store)
     assert isinstance(prepared, engine._PreparedRow)

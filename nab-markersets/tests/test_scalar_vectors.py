@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 def _version_atoms() -> list[formula.Atom]:
     """Use two ordered value predicates on the implementation-version axis."""
-    return engine.collect_atoms(
+    return formula.collect_atoms(
         formula.parse('implementation_version >= "1" and implementation_version < "3"')
     )
 
@@ -164,12 +164,16 @@ def test_only_multiple_value_predicates_use_scalar_assembly(
     partitions.partition_value_axis("implementation_version", atoms[:1], 1000, store)
     assert calls == []
 
-    mixed = engine.collect_atoms(formula.parse('os_name == "posix" and "x" in os_name'))
+    mixed = formula.collect_atoms(
+        formula.parse('os_name == "posix" and "x" in os_name')
+    )
     assert {atom.kind for atom in mixed} == {formula.AXIS_VALUE, formula.AXIS_CONTAINS}
     partitions.partition_value_axis("os_name", mixed, 1000, store)
-    members = engine.collect_atoms(formula.parse('"a" in extras and "b" not in extras'))
+    members = formula.collect_atoms(
+        formula.parse('"a" in extras and "b" not in extras')
+    )
     partitions.build_partition((formula.AXIS_SET, "extras"), members, 1000, store)
-    contains = engine.collect_atoms(formula.parse('"x" in platform_release'))
+    contains = formula.collect_atoms(formula.parse('"x" in platform_release'))
     partitions.partition_boolean_axis(contains, 1000, store)
     assert calls == []
     assert generic_calls
@@ -178,7 +182,7 @@ def test_only_multiple_value_predicates_use_scalar_assembly(
 def test_scalar_reduction_stops_after_all_truth_vectors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    atoms = engine.collect_atoms(
+    atoms = formula.collect_atoms(
         formula.parse('sys_platform in "ab" and sys_platform in "ac"')
     )
     points = ["x", "b", "c", "a", "trailing"]
