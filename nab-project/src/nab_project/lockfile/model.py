@@ -28,8 +28,10 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from datetime import datetime
     from pathlib import Path
+    from typing import TypedDict
 
     from packaging.markers import Marker
+    from typing_extensions import NotRequired
 
     from nab_provider.declarations import DependencyDeclaration
     from nab_provider.overrides import PackageOverride
@@ -37,6 +39,20 @@ if TYPE_CHECKING:
 
     from ..conflicts import ConflictSet
 
+    _ProvenanceBlock = TypedDict(
+        "_ProvenanceBlock",
+        {
+            "nab-version": str,
+            "created-at": datetime,
+            "command-line": list[str],
+            "input-path": str,
+            "mode": str,
+            "python-specifier": NotRequired[str],
+            "platforms": NotRequired[list[str]],
+            "cli-project-overrides": NotRequired[list[str]],
+            "package-metadata-overrides": NotRequired[list[str]],
+        },
+    )
 
 __all__ = [
     "LOCK_VERSION",
@@ -433,7 +449,7 @@ class Provenance(ValueType):
         self.cli_project_overrides = cli_project_overrides
         self.package_metadata_overrides = package_metadata_overrides
 
-    def to_block(self) -> dict[str, Any]:
+    def to_block(self) -> _ProvenanceBlock:
         """Render to the dict the TOML writer drops under ``[tool.nab]``.
 
         ``created-at`` is emitted in UTC because TOML offset date-times are
@@ -450,7 +466,7 @@ class Provenance(ValueType):
             msg = "the lock's created-at timestamp cannot be represented in UTC"
             raise LockValidationError(msg) from exc
 
-        block: dict[str, Any] = {
+        block: _ProvenanceBlock = {
             "nab-version": self.nab_version,
             "created-at": created_at,
             "command-line": list(self.command_line),

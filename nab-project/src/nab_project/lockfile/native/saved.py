@@ -261,7 +261,9 @@ def write_native_document(
         return ""
 
     if lock.provenance is not None or lock.validation_inputs is not None:
-        producer = lock.provenance.to_block() if lock.provenance is not None else {}
+        producer: dict[str, object] = {}
+        if lock.provenance is not None:
+            producer.update(lock.provenance.to_block())
 
         if lock.validation_inputs is not None:
             base = output_path.parent if output_path is not None else Path.cwd()

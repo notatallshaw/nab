@@ -151,12 +151,22 @@ def test_registry_result_tracks_changes_to_candidate_selection(
 
 @pytest.mark.parametrize(
     "change",
-    ["header", "selection", "provenance", "inputs", "solver", "evidence", "timestamp"],
+    [
+        "header",
+        "selection",
+        "provenance",
+        "provenance-table",
+        "inputs",
+        "solver",
+        "evidence",
+        "timestamp",
+    ],
 )
 def test_reuse_resolves_again_when_the_saved_result_cannot_be_verified(
     warm_registry: WarmRegistry, change: str
 ) -> None:
     target, result, args = warm_registry
+    packages = toml_io.load_path(target)["packages"]
     cached = result.read()
     assert cached is not None
     header, raw = cached.split(b"\n", 1)
@@ -165,11 +175,18 @@ def test_reuse_resolves_again_when_the_saved_result_cannot_be_verified(
         data[1] = ["different selection"]
     elif change == "provenance":
         lock = toml_io.loads(raw.decode())
-        lock["tool"]["nab"]["input-path"] = "other.toml"
+        provenance = toml_io.require_table(toml_io.tool_nab_section(lock), "provenance")
+        provenance["input-path"] = "other.toml"
+        raw = toml_writer.dumps(lock).encode()
+    elif change == "provenance-table":
+        lock = toml_io.loads(raw.decode())
+        lock["tool"] = {"nab": "not a table"}
         raw = toml_writer.dumps(lock).encode()
     elif change == "inputs":
         lock = toml_io.loads(raw.decode())
-        lock["tool"]["nab"]["validation"]["all-inputs-sha256"] = "stale"
+        provenance = toml_io.require_table(toml_io.tool_nab_section(lock), "provenance")
+        validation = toml_io.require_table(provenance["validation"], "validation")
+        validation["all-inputs-sha256"] = "stale"
         raw = toml_writer.dumps(lock).encode()
     elif change == "solver":
         data[0] = "different solver"
@@ -178,14 +195,16 @@ def test_reuse_resolves_again_when_the_saved_result_cannot_be_verified(
     elif change == "timestamp":
         raw = raw.replace(b"\ncreated-at =", b'\n"created-at" =')
     header = b"not valid JSON" if change == "header" else json.dumps(data).encode()
-    result.write(header + b"\n" + raw)
+    invalid = header + b"\n" + raw
+    result.write(invalid)
     target.unlink()
 
-    with patch.object(
-        _lock, "_resolved_lock_input", wraps=_lock._resolved_lock_input
-    ) as solve:
-        assert run(args) == 0
-        solve.assert_called_once()
+    assert run(args) == 0
+
+    refreshed = result.read()
+    assert refreshed is not None
+    assert refreshed != invalid
+    assert toml_io.load_path(target)["packages"] == packages
 
 
 def test_reuse_checks_freshness_after_staging(
