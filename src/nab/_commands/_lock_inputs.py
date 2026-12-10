@@ -8,8 +8,9 @@ from typing import TYPE_CHECKING, Any
 
 from nab_index.urls import strip_userinfo
 from nab_project.lockfile.evidence import validation_digest
+from nab_project.project_input.plan import complete_project_requirements
 from nab_project.project_input.prepared import LocalInputSnapshot, PreparedProjectInput
-from nab_project.resolve import ResolveBatch, complete_project_requirements
+from nab_project.resolve import ResolveBatch
 from nab_project.toml_io import require_table
 
 from ..config.model import plan_targets, read_pyproject_config

@@ -13,7 +13,8 @@ from nab_project._resolve.engine import (
     _workspace_version_suggestions,
 )
 from nab_project.inputs import ResolveInputs
-from nab_project.resolve import plan_project_inputs, resolve_with_coordinator
+from nab_project.project_input.plan import plan_project_inputs
+from nab_project.resolve import resolve_with_coordinator
 from nab_provider.overrides import PackageOverride
 from nab_provider.provider import Provider
 from nab_provider.sources.model import LocalSource
@@ -132,9 +133,13 @@ def test_build_group_bound_cannot_be_fixed_by_the_workspace_flag(
         build_group="build",
     )
     targets = [ResolveTarget.for_host()]
-    forks, base = plan_project_inputs(root, inputs, targets)
+    plan = plan_project_inputs(root, inputs, targets)
     result = resolve_with_coordinator(
-        make_coordinator(), targets, inputs=inputs, forks=forks, base_requirements=base
+        make_coordinator(),
+        targets,
+        inputs=plan.inputs,
+        forks=plan.forks,
+        base_requirements=plan.base_requirements,
     )
 
     error = result.target_results[0].error

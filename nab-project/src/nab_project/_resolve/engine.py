@@ -1,10 +1,10 @@
 """The resolve engine: targets and forked requirements in, per-target pins out.
 
 :func:`nab_project.resolve.resolve_with_coordinator` builds the
-:class:`_EngineSettings` one run shares and calls in here; nothing here
+:class:`EngineSettings` one run shares and calls in here; nothing here
 imports it back, so a host can vendor the engine without it.
 ``tasks/check_engine_markersets.py`` walks from
-:func:`_resolve_with_micro_narrowing` and keeps ``nab_markersets`` off
+:func:`resolve_with_micro_narrowing` and keeps ``nab_markersets`` off
 that path.
 """
 
@@ -89,6 +89,7 @@ if TYPE_CHECKING:
     from ..inputs import ResolveInputs
     from ..lockfile.model import TargetLock
     from ..lockfile.preferences import SavedPreferences
+    from ..project_input.plan import InstallContexts, ResolveFork
     from .port import ProjectFetchPort
 
 
@@ -156,70 +157,6 @@ class _TrialDecisions(ResolverObserver[str, "Version"]):
         """Deliver only the decisions of an accepted unchanged model."""
         for package, version, level in self._decisions:
             self._observer.on_decision(package, version, level)
-
-
-class InstallContexts(Record):
-    """A fork's requirements, split back into the contexts PEP 751 installs.
-
-    ``project`` is the project's own dependencies, empty in a fork a
-    declared conflict excluded them from.  ``selectors`` holds one
-    requirement list per active extra and group, keyed by its
-    ``(kind, name)`` member, the fork's own ``selection`` included.
-
-    ``name_project`` is set when ``[tool.nab].base-group`` names the
-    project's own dependencies.  The name has to mean the same thing in
-    every lock it appears in, so the roots are walked even with nothing
-    selected.
-    """
-
-    __slots__ = __match_args__ = ("project", "selectors", "name_project")
-
-    project: tuple[Requirement, ...]
-    selectors: Mapping[tuple[str, str], tuple[Requirement, ...]]
-    name_project: bool
-
-    def __init__(
-        self,
-        *,
-        project: tuple[Requirement, ...] = (),
-        selectors: Mapping[tuple[str, str], tuple[Requirement, ...]]
-        | FactoryDefault = FACTORY,
-        name_project: bool = False,
-    ) -> None:
-        self.project = project
-        self.selectors = factory_value(selectors, dict)
-        self.name_project = name_project
-
-
-class ResolveFork(Record):
-    """A conflict fork's resolver input: a selection and its requirements.
-
-    ``selection`` is the conflicting members active in this fork, empty
-    for an unforked resolve; ``requirements`` are the configured contexts
-    this fork carries plus the groups and extras the selection activates.
-    Each fork runs against every target with its ``selection`` stamped on,
-    so the pins land under a distinct label.
-
-    ``contexts`` is that same requirement list split into the install
-    contexts the lock has to distinguish, ``None`` for a caller resolving
-    a bare requirement list with no project to split.
-    """
-
-    __slots__ = __match_args__ = ("selection", "requirements", "contexts")
-
-    selection: tuple[tuple[str, str], ...]
-    requirements: tuple[Requirement, ...]
-    contexts: InstallContexts | None
-
-    def __init__(
-        self,
-        selection: tuple[tuple[str, str], ...],
-        requirements: tuple[Requirement, ...],
-        contexts: InstallContexts | None = None,
-    ) -> None:
-        self.selection = selection
-        self.requirements = requirements
-        self.contexts = contexts
 
 
 class TargetResult(Record):
@@ -383,11 +320,11 @@ _MAX_MICRO_SPLIT_PASSES = 10
 _BINARY_CLAUSE_TERMS = 2
 
 
-def _resolve_with_micro_narrowing(
+def resolve_with_micro_narrowing(
     targets: Sequence[ResolveTarget],
     fork_list: Sequence[ResolveFork],
     constraints: Sequence[Requirement],
-    settings: _EngineSettings,
+    settings: EngineSettings,
     preferences: Mapping[str, Version] | None,
     base_requirements: Sequence[Requirement] | None,
 ) -> ResolveResult:
@@ -447,7 +384,7 @@ def _resolve_slices(
     sliced: Sequence[Sequence[ResolveTarget]],
     fork_list: Sequence[ResolveFork],
     constraints: Sequence[Requirement],
-    settings: _EngineSettings,
+    settings: EngineSettings,
     preferences: Mapping[str, Version] | None,
     base_requirements: Sequence[Requirement] | None,
     first_pass: ResolveResult,
@@ -551,7 +488,7 @@ def _resolve_passes(
     targets: Sequence[ResolveTarget],
     fork_list: Sequence[ResolveFork],
     constraints: Sequence[Requirement],
-    settings: _EngineSettings,
+    settings: EngineSettings,
     preferences: Mapping[str, Version] | None,
     base_requirements: Sequence[Requirement] | None,
 ) -> ResolveResult:
@@ -593,7 +530,7 @@ def _base_pass(
     targets: Sequence[ResolveTarget],
     base_requirements: Sequence[Requirement] | None,
     constraints: Sequence[Requirement],
-    settings: _EngineSettings,
+    settings: EngineSettings,
     preferences: Mapping[str, Version],
 ) -> list[TargetResult]:
     """Resolve the no-member requirements per target, if there are any.
@@ -632,7 +569,7 @@ def env_signature(target: ResolveTarget) -> EnvSignature:
     return tuple(sorted(target.marker_env.items()))
 
 
-class _EngineSettings(Record):
+class EngineSettings(Record):
     """What every per-target resolve in one run shares."""
 
     __slots__ = __match_args__ = (
@@ -750,7 +687,7 @@ def _run_pass(
     targets: Sequence[ResolveTarget],
     requirements: Sequence[Requirement],
     constraints: Sequence[Requirement],
-    settings: _EngineSettings,
+    settings: EngineSettings,
     preferences: Mapping[str, Version],
     contexts: InstallContexts | None = None,
     *,
@@ -787,7 +724,7 @@ def _reconcile_resolved_builds(
     result: ResolveResult,
     forks: Sequence[ResolveFork],
     constraints: Sequence[Requirement],
-    settings: _EngineSettings,
+    settings: EngineSettings,
     base_requirements: Sequence[Requirement] | None,
 ) -> None:
     """Repair each install context after resolution and after patch refinement."""
@@ -865,7 +802,7 @@ def _reconcile_build_results(
     results: list[TargetResult],
     requirements: Sequence[Requirement],
     constraints: Sequence[Requirement],
-    settings: _EngineSettings,
+    settings: EngineSettings,
     contexts: InstallContexts | None,
 ) -> None:
     """Retry differing selections only where standard markers cannot separate builds."""
@@ -939,7 +876,7 @@ def _retry_build_group(
     group: list[TargetResult],
     requirements: Sequence[Requirement],
     constraints: Sequence[Requirement],
-    settings: _EngineSettings,
+    settings: EngineSettings,
     contexts: InstallContexts | None,
 ) -> list[TargetResult]:
     """Try observed version choices while retaining only compatible selections."""
@@ -980,7 +917,7 @@ def _retry_build_group(
 
 
 def _make_target_provider(
-    settings: _EngineSettings,
+    settings: EngineSettings,
     target: ResolveTarget,
     resolver_requirements: dict[str, VersionRange],
     resolver_constraints: Mapping[str, VersionRange],
@@ -1045,7 +982,7 @@ def _new_target_resolver(
 
 
 def _preferred_hint(
-    settings: _EngineSettings,
+    settings: EngineSettings,
     preferences: Mapping[str, Version],
     requirements: Sequence[Requirement],
     constraints: Sequence[Requirement],
@@ -1154,7 +1091,7 @@ class _TargetAttempt:
 
 
 def _target_preferences(
-    settings: _EngineSettings,
+    settings: EngineSettings,
     target: ResolveTarget,
     contexts: InstallContexts | None,
     preferences: Mapping[str, Version],
@@ -1193,7 +1130,7 @@ def _resolve_one_target(
     target: ResolveTarget,
     requirements: Sequence[Requirement],
     constraints: Sequence[Requirement],
-    settings: _EngineSettings,
+    settings: EngineSettings,
     preferences: Mapping[str, Version],
     contexts: InstallContexts | None = None,
 ) -> TargetResult:

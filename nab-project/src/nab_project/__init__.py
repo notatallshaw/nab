@@ -33,11 +33,13 @@ Supported imports:
     nab_project.fetch.coordinator  FetchCoordinator
     nab_project.inputs  ResolveInputs
     nab_project.resolve  ProjectFetchPort, ResolveBatch, ResolveResult, TargetResult,
-        resolve_for_targets, resolve_with_coordinator, plan_project_inputs,
-        complete_project_requirements
+        resolve_for_targets, resolve_with_coordinator
     nab_project.project_input.dependencies  dependency_input_requirements
     nab_project.project_input.document  InputFormat, read_input_document
     nab_project.project_input.errors  InputChangedError, ScriptMetadataError
+    nab_project.project_input.plan  InstallContexts, ProjectPlan, ResolveFork,
+        active_group_names, complete_project_requirements,
+        inputs_for_build_requirements, plan_project_inputs
     nab_project.project_input.prepared  LocalInputSnapshot, PreparedProjectInput
     nab_project.project_input.pyproject  MissingProjectTableError,
         build_system_requires, dependency_groups, project_dependencies,

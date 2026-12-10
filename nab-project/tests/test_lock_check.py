@@ -16,7 +16,6 @@ from packaging.ranges import VersionRange
 from packaging.version import Version
 
 from nab_project import toml_io, toml_writer
-from nab_project._resolve.engine import InstallContexts
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.check import (
     _check_fixed_solution,
@@ -36,11 +35,14 @@ from nab_project.lockfile.evidence import (
 from nab_project.lockfile.model import ArchivePin, LockInput, TargetLock
 from nab_project.lockfile.policy import LockPolicy
 from nab_project.lockfile.pylock import render_lock
-from nab_project.resolve import (
+from nab_project.project_input.plan import (
+    InstallContexts,
     ResolveFork,
-    build_lock_input,
     inputs_for_build_requirements,
     plan_project_inputs,
+)
+from nab_project.resolve import (
+    build_lock_input,
     resolve_with_coordinator,
 )
 from nab_provider.index.config import IndexConfig
@@ -73,7 +75,7 @@ def _saved(
         platforms=(PlatformSpec("linux_x86_64"),),
         include=(MatrixInclude(free_threaded=True),),
     ).expand()
-    forks, base = plan_project_inputs(
+    plan = plan_project_inputs(
         path, inputs, targets, build_requirements=build_requirements
     )
     wheel = make_wheel("1", package="demo", hashes=(("sha256", "a" * 64),))
@@ -84,8 +86,8 @@ def _saved(
         port,
         targets,
         inputs=inputs,
-        forks=forks,
-        base_requirements=base,
+        forks=plan.forks,
+        base_requirements=plan.base_requirements,
         include_dependency_requirements=True,
     )
     assert result.success

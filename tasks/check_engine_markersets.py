@@ -58,7 +58,7 @@ MARKER_SET_MODULES = frozenset(
 # The engine entry point: what the walk reaches from here is what a host takes
 # with it.
 ENGINE_MODULE = "nab_project._resolve.engine"
-ENGINE_ENTRY = "_resolve_with_micro_narrowing"
+ENGINE_ENTRY = "resolve_with_micro_narrowing"
 
 # Empty: every definition in the engine module is walked.
 ENGINE_GROUP = frozenset()

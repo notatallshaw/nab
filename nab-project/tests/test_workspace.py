@@ -16,6 +16,10 @@ from packaging.requirements import Requirement
 
 from nab_project import toml_io
 from nab_project.inputs import ResolveInputs
+from nab_project.project_input.plan import (
+    complete_project_requirements,
+    plan_project_inputs,
+)
 from nab_project.project_input.workspace import (
     WorkspaceConfig,
     WorkspaceDiscoveryError,
@@ -26,7 +30,6 @@ from nab_project.project_input.workspace import (
     workspace_document,
     workspace_local_sources,
 )
-from nab_project.resolve import complete_project_requirements, plan_project_inputs
 from nab_provider.sources.model import LocalSource
 from nab_provider.target import ResolveTarget
 from nab_provider.value import replace
@@ -721,10 +724,10 @@ build-backend="unused"
     )
     targets = [ResolveTarget.for_host()]
 
-    forks, _ = plan_project_inputs(
+    plan = plan_project_inputs(
         project, inputs, targets, groups=("dev",), extras=("integration",)
     )
-    assert {str(r) for r in forks[0].requirements} == {
+    assert {str(r) for r in plan.forks[0].requirements} == {
         'google; python_version >= "3"',
         "plain",
         "google",

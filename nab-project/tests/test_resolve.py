@@ -39,6 +39,20 @@ from nab_project.fetch.coordinator import DEFAULT_MAX_CONCURRENCY
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.model import LocalPin, LockInput, PinShape
 from nab_project.lockfile.pylock import build_pylock
+from nab_project.project_input.group_conflicts import (
+    _find_group_conflicts,
+    check_group_disjointness,
+)
+from nab_project.project_input.plan import (
+    ProjectPlan,
+    ResolveFork,
+    _extra_requirements,
+    _group_requirements,
+    _group_requirements_by_group,
+    _ProjectTables,
+    inputs_for_build_requirements,
+    plan_project_inputs,
+)
 from nab_project.project_input.pyproject import (
     dependency_groups,
     project_name,
@@ -46,17 +60,8 @@ from nab_project.project_input.pyproject import (
 )
 from nab_project.resolve import (
     ResolveBatch,
-    ResolveFork,
     ResolveResult,
-    _check_group_disjointness,
-    _extra_requirements,
-    _find_group_conflicts,
-    _group_requirements,
-    _group_requirements_by_group,
-    _ProjectTables,
     build_lock_input,
-    inputs_for_build_requirements,
-    plan_project_inputs,
     resolve_for_targets,
     resolve_with_coordinator,
 )
@@ -221,7 +226,7 @@ def _root_ranges(mock_resolver: MagicMock) -> dict[str, VersionRange]:
 
 
 def _scanned_groups(mock_check: MagicMock) -> list[tuple[str, ...]]:
-    """The groups each ``_check_group_disjointness`` call scanned, in call order."""
+    """The groups each ``check_group_disjointness`` call scanned, in call order."""
     return [tuple(call.args[0]) for call in mock_check.call_args_list]
 
 
@@ -693,7 +698,7 @@ class TestSpecificModeConflictValidation:
                 plan_project_inputs(path, inputs, targets, groups=("test",))
             return
 
-        (fork,), _ = plan_project_inputs(path, inputs, targets, groups=("test",))
+        (fork,) = plan_project_inputs(path, inputs, targets, groups=("test",)).forks
 
         assert {requirement.name for requirement in fork.requirements} == {
             "cpu-tools",
@@ -2087,8 +2092,8 @@ class TestResolveUniversalPyproject:
 
     @patch("nab_project.resolve.resolve_with_coordinator")
     @patch(
-        "nab_project.resolve._check_group_disjointness",
-        wraps=_check_group_disjointness,
+        "nab_project.project_input.plan.check_group_disjointness",
+        wraps=check_group_disjointness,
     )
     def test_repeated_active_groups_check_once(
         self,
@@ -2129,8 +2134,8 @@ class TestResolveUniversalPyproject:
 
     @patch("nab_project.resolve.resolve_with_coordinator")
     @patch(
-        "nab_project.resolve._check_group_disjointness",
-        wraps=_check_group_disjointness,
+        "nab_project.project_input.plan.check_group_disjointness",
+        wraps=check_group_disjointness,
     )
     def test_distinct_active_groups_check_each(
         self,
@@ -3748,7 +3753,7 @@ class TestLoadGroupRequirementsByGroup:
 
 
 class TestCheckGroupDisjointness:
-    """``_check_group_disjointness`` names the two conflicting groups."""
+    """``check_group_disjointness`` names the two conflicting groups."""
 
     def test_direct_conflict_names_both_groups(self) -> None:
         per_group = {
@@ -3756,7 +3761,7 @@ class TestCheckGroupDisjointness:
             "test": [Requirement("sphinx>=7")],
         }
         with pytest.raises(ResolutionError) as info:
-            _check_group_disjointness(per_group, [_target({})])
+            check_group_disjointness(per_group, [_target({})])
         message = str(info.value)
         assert "'docs'" in message
         assert "'test'" in message
@@ -3771,7 +3776,7 @@ class TestCheckGroupDisjointness:
             "docs": [Requirement("sphinx<7")],
         }
         with pytest.raises(ResolutionError) as info:
-            _check_group_disjointness(per_group, [_target({})])
+            check_group_disjointness(per_group, [_target({})])
         message = str(info.value)
         assert message.index("'docs'") < message.index("'test'")
 
@@ -3780,7 +3785,7 @@ class TestCheckGroupDisjointness:
             "docs": [Requirement("sphinx>=6,<8")],
             "test": [Requirement("sphinx>=7")],
         }
-        _check_group_disjointness(per_group, [_target({})])
+        check_group_disjointness(per_group, [_target({})])
 
     def test_disjoint_packages_do_not_conflict(self) -> None:
         """Groups touching different packages never conflict."""
@@ -3788,24 +3793,24 @@ class TestCheckGroupDisjointness:
             "docs": [Requirement("sphinx<7")],
             "test": [Requirement("pytest>=8")],
         }
-        _check_group_disjointness(per_group, [_target({})])
+        check_group_disjointness(per_group, [_target({})])
 
     def test_single_group_pairs_with_nobody(self) -> None:
         per_group = {"docs": [Requirement("sphinx<7")]}
-        _check_group_disjointness(per_group, [_target({})])
+        check_group_disjointness(per_group, [_target({})])
 
     def test_single_group_that_cannot_hold_is_named(self) -> None:
         """One group contradicting itself is reported without a partner."""
         per_group = {"docs": [Requirement("sphinx<7"), Requirement("sphinx>=7")]}
         with pytest.raises(ResolutionError) as info:
-            _check_group_disjointness(per_group, [_target({})])
+            check_group_disjointness(per_group, [_target({})])
         assert str(info.value) == (
             "Dependency group 'docs' has conflicting requirements on 'sphinx':"
             " sphinx<7, sphinx>=7."
         )
 
     def test_empty_mapping_is_noop(self) -> None:
-        _check_group_disjointness({}, [_target({})])
+        check_group_disjointness({}, [_target({})])
 
     def test_marker_filtered_requirement_is_skipped(self) -> None:
         """A requirement whose marker is False under the env is ignored."""
@@ -3813,7 +3818,7 @@ class TestCheckGroupDisjointness:
             "docs": [Requirement("sphinx<7")],
             "test": [Requirement("sphinx>=7 ; python_version < '3'")],
         }
-        _check_group_disjointness(per_group, [_target({"python_version": "3.12"})])
+        check_group_disjointness(per_group, [_target({"python_version": "3.12"})])
 
     def test_within_group_intersection_before_pairwise(self) -> None:
         """A group's own two ranges fold before the cross-group check.
@@ -3826,7 +3831,7 @@ class TestCheckGroupDisjointness:
             "test": [Requirement("sphinx>=7")],
         }
         with pytest.raises(ResolutionError) as info:
-            _check_group_disjointness(per_group, [_target({})])
+            check_group_disjointness(per_group, [_target({})])
         assert "sphinx" in str(info.value)
 
     def test_three_groups_names_the_conflicting_pair(self) -> None:
@@ -3837,7 +3842,7 @@ class TestCheckGroupDisjointness:
             "test": [Requirement("sphinx>=7")],
         }
         with pytest.raises(ResolutionError) as info:
-            _check_group_disjointness(per_group, [_target({})])
+            check_group_disjointness(per_group, [_target({})])
         message = str(info.value)
         assert "'docs'" in message
         assert "'test'" in message
@@ -3849,7 +3854,7 @@ class TestCheckGroupDisjointness:
             "docs": [Requirement("sphinx @ https://example.com/sphinx.whl")],
             "test": [Requirement("sphinx>=7")],
         }
-        _check_group_disjointness(per_group, [_target({})])
+        check_group_disjointness(per_group, [_target({})])
 
     def test_extras_only_requirement_does_not_conflict(self) -> None:
         """An extras-only requirement carries a full range, so no conflict."""
@@ -3857,7 +3862,7 @@ class TestCheckGroupDisjointness:
             "docs": [Requirement("sphinx[docs]")],
             "test": [Requirement("sphinx>=7")],
         }
-        _check_group_disjointness(per_group, [_target({})])
+        check_group_disjointness(per_group, [_target({})])
 
     def test_self_empty_group_does_not_blame_an_unversioned_group(self) -> None:
         """Name only the group whose requirements conflict."""
@@ -3866,7 +3871,7 @@ class TestCheckGroupDisjointness:
             "beta": [Requirement("sphinx")],
         }
         with pytest.raises(ResolutionError) as info:
-            _check_group_disjointness(per_group, [_target({})])
+            check_group_disjointness(per_group, [_target({})])
         assert str(info.value) == (
             "Dependency group 'alpha' has conflicting requirements on 'sphinx':"
             " sphinx>=7, sphinx<6."
@@ -3880,7 +3885,7 @@ class TestCheckGroupDisjointness:
             "gamma": [Requirement("sphinx>=2")],
         }
         with pytest.raises(ResolutionError) as info:
-            _check_group_disjointness(per_group, [_target({})])
+            check_group_disjointness(per_group, [_target({})])
         message = str(info.value)
         assert "'alpha'" in message
         assert "'beta'" not in message
@@ -3893,7 +3898,7 @@ class TestCheckGroupDisjointness:
             "b": [Requirement("y>=4")],
         }
         with pytest.raises(ResolutionError) as info:
-            _check_group_disjointness(per_group, [_target({})])
+            check_group_disjointness(per_group, [_target({})])
         assert str(info.value) == (
             "Dependency group 'a' has conflicting requirements on 'x':"
             " x>=2, x<1.;"
@@ -3912,7 +3917,7 @@ class TestCheckGroupDisjointness:
             "test": [Requirement("sphinx<6")],
         }
         with pytest.raises(ResolutionError) as info:
-            _check_group_disjointness(per_group, [_target({})])
+            check_group_disjointness(per_group, [_target({})])
         assert str(info.value) == (
             "Dependency group 'dev' has conflicting requirements on 'sphinx':"
             " sphinx<6, sphinx>=7.;"
@@ -3936,7 +3941,7 @@ class TestCheckGroupDisjointness:
             dependency_groups(load_path(path)), ["dev", "lint", "test"], path
         )
         with pytest.raises(ResolutionError) as info:
-            _check_group_disjointness(per_group, [_target({})])
+            check_group_disjointness(per_group, [_target({})])
         assert str(info.value) == (
             "Dependency group 'dev' has conflicting requirements on 'sphinx':"
             " sphinx>=7, sphinx<6.;"
@@ -5289,7 +5294,7 @@ def _tuple_for_python(python_version: str) -> ResolveTarget:
 
 
 class TestCheckGroupDisjointnessAcrossTuples:
-    """``_check_group_disjointness_across_tuples`` runs the per-group
+    """``check_group_disjointness_across_tuples`` runs the per-group
     range check under each tuple's marker environment and raises early
     when any tuple shows an empty intersection."""
 
@@ -5306,7 +5311,7 @@ class TestCheckGroupDisjointnessAcrossTuples:
         }
         tuples = [_tuple_for_python("3.10"), _tuple_for_python("3.12")]
         with pytest.raises(ResolutionError) as info:
-            _check_group_disjointness(per_group, tuples)
+            check_group_disjointness(per_group, tuples)
         message = str(info.value)
         assert "'a'" in message
         assert "'b'" in message
@@ -5322,7 +5327,7 @@ class TestCheckGroupDisjointnessAcrossTuples:
         }
         tuples = [_tuple_for_python("3.10"), _tuple_for_python("3.12")]
         with pytest.raises(ResolutionError) as info:
-            _check_group_disjointness(per_group, tuples)
+            check_group_disjointness(per_group, tuples)
         message = str(info.value)
         assert "py310-linux_x86_64" in message
         assert "py312-linux_x86_64" in message
@@ -5334,14 +5339,14 @@ class TestCheckGroupDisjointnessAcrossTuples:
             "b": [Requirement("foo<5")],
         }
         tuples = [_tuple_for_python("3.10"), _tuple_for_python("3.12")]
-        _check_group_disjointness(per_group, tuples)
+        check_group_disjointness(per_group, tuples)
 
     def test_single_group_that_cannot_hold_names_its_tuples(self) -> None:
         """A self-contradictory group is named per tuple, like a pair."""
         per_group = {"a": [Requirement("foo<2"), Requirement("foo>=2")]}
         tuples = [_tuple_for_python("3.10"), _tuple_for_python("3.12")]
         with pytest.raises(ResolutionError) as info:
-            _check_group_disjointness(per_group, tuples)
+            check_group_disjointness(per_group, tuples)
         assert str(info.value) == (
             "Dependency group 'a' has conflicting requirements on 'foo'"
             " for tuple(s) py310-linux_x86_64, py312-linux_x86_64:"
@@ -5350,7 +5355,7 @@ class TestCheckGroupDisjointnessAcrossTuples:
 
     def test_empty_mapping_is_noop(self) -> None:
         tuples = [_tuple_for_python("3.12")]
-        _check_group_disjointness({}, tuples)
+        check_group_disjointness({}, tuples)
 
     def test_three_groups_names_only_conflicting_pair(self) -> None:
         """With three groups, the message names the conflicting pair only."""
@@ -5361,7 +5366,7 @@ class TestCheckGroupDisjointnessAcrossTuples:
         }
         tuples = [_tuple_for_python("3.12")]
         with pytest.raises(ResolutionError) as info:
-            _check_group_disjointness(per_group, tuples)
+            check_group_disjointness(per_group, tuples)
         message = str(info.value)
         assert "'a'" in message
         assert "'b'" in message
@@ -5375,7 +5380,7 @@ class TestCheckGroupDisjointnessAcrossTuples:
         }
         tuples = [_tuple_for_python("3.12")]
         with pytest.raises(ResolutionError) as info:
-            _check_group_disjointness(per_group, tuples)
+            check_group_disjointness(per_group, tuples)
         message = str(info.value)
         assert message.index("'a'") < message.index("'b'")
 
@@ -5392,7 +5397,7 @@ class TestCheckGroupDisjointnessAcrossTuples:
         }
         tuples = [_tuple_for_python("3.12"), _tuple_for_python("3.10")]
         with pytest.raises(ResolutionError) as info:
-            _check_group_disjointness(per_group, tuples)
+            check_group_disjointness(per_group, tuples)
         message = str(info.value)
         assert message.index("py310-linux_x86_64") < message.index("py312-linux_x86_64")
 
@@ -7596,23 +7601,17 @@ class TestConfiguredGroupConflicts:
 
     @staticmethod
     def _planned(
-        pyproject: Path, *, inputs: ResolveInputs = _INPUTS, **kwargs: object
-    ) -> MagicMock:
-        """Resolve far enough to capture the fork plan, without an index."""
-        with (
-            patch("nab_project.resolve.resolve_with_coordinator") as mock_engine,
-            patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls,
-        ):
-            mock_coord_cls.return_value.__enter__ = lambda coordinator: coordinator
-            mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-            resolve_for_targets(
-                pyproject,
-                _FAKE_TRANSPORT,
-                targets=(ResolveTarget.for_host_python("3.12.0"),),
-                inputs=inputs,
-                **kwargs,
-            )
-        return mock_engine
+        pyproject: Path,
+        *,
+        inputs: ResolveInputs = _INPUTS,
+        groups: tuple[str, ...] = (),
+    ) -> ProjectPlan:
+        return plan_project_inputs(
+            pyproject,
+            inputs,
+            (ResolveTarget.for_host_python("3.12.0"),),
+            groups=groups,
+        )
 
     def _forks(
         self,
@@ -7620,14 +7619,14 @@ class TestConfiguredGroupConflicts:
         tool: str,
         *,
         conflicts: tuple[ConflictSet, ...] = (),
-        **kwargs: object,
+        groups: tuple[str, ...] = (),
     ) -> list[ResolveFork]:
         """The forks the root project plans under ``conflicts``."""
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(self._ROOT + tool)
         return self._planned(
-            pyproject, inputs=self._INPUTS.replace(conflicts=conflicts), **kwargs
-        ).call_args.kwargs["forks"]
+            pyproject, inputs=self._INPUTS.replace(conflicts=conflicts), groups=groups
+        ).forks
 
     def test_the_two_sides_resolve_separately(self, tmp_path: Path) -> None:
         """Each fork carries one context, so neither constrains the other."""
@@ -7669,12 +7668,12 @@ class TestConfiguredGroupConflicts:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(self._ROOT + self._CONFLICT)
 
-        engine = self._planned(
+        plan = self._planned(
             pyproject,
             inputs=self._INPUTS.replace(conflicts=(_groups_conflict("main", "build"),)),
         )
 
-        assert engine.call_args.kwargs["base_requirements"] == []
+        assert plan.base_requirements == []
 
     def test_without_the_conflict_both_sides_share_one_resolve(
         self, tmp_path: Path
@@ -7762,7 +7761,7 @@ class TestConfiguredGroupConflicts:
                     ),
                 )
             ),
-        ).call_args.kwargs["forks"]
+        ).forks
 
         assert [f.selection for f in forks] == [
             (("group", "main"),),

@@ -25,7 +25,7 @@ from nab_provider.target import micro_boundaries
 from .. import toml_io
 from ..build_backend import project_metadata
 from ..project_input.document import InputFormat, read_input_document
-from ..resolve import plan_project_inputs
+from ..project_input.plan import plan_project_inputs
 from .evidence import (
     LockConsistencyError,
     content_digest,
@@ -51,8 +51,8 @@ if TYPE_CHECKING:
     from nab_provider.target import ResolveTarget
 
     from ..inputs import ResolveInputs
+    from ..project_input.plan import ResolveFork
     from ..project_input.prepared import PreparedProjectInput
-    from ..resolve import ResolveFork
     from .native.saved import NativeSolution
 
 __all__ = [
@@ -332,7 +332,7 @@ def _check_saved_inputs(  # noqa: PLR0913 - explicit saved-lock input and select
         return
 
     local = _current_local_metadata(current, inputs)
-    forks, _ = plan_project_inputs(
+    plan = plan_project_inputs(
         path,
         inputs,
         targets,
@@ -348,9 +348,10 @@ def _check_saved_inputs(  # noqa: PLR0913 - explicit saved-lock input and select
         for metadata in local.values()
         for requirement in metadata.requires_dist
     ]
-    base_group = None if build_requirements else inputs.base_group
-    for fork in forks:
-        selected_extras, selected_groups = _fork_selections(fork, base_group)
+    for fork in plan.forks:
+        selected_extras, selected_groups = _fork_selections(
+            fork, plan.inputs.base_group
+        )
         for target in targets:
             for sliced in _check_target_slices(
                 lock, target, [*fork.requirements, *constraints, *local_requirements]

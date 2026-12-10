@@ -30,7 +30,7 @@ from nab_index.cache import ARCHIVE_BUCKET, VCS_BUCKET
 from nab_markersets.markersets import MarkerSet
 from nab_project import resolve as resolve_mod
 from nab_project._resolve import engine as engine_mod
-from nab_project._resolve.engine import _EngineSettings, _resolve_one_target, _run_pass
+from nab_project._resolve.engine import EngineSettings, _resolve_one_target, _run_pass
 from nab_project.conflicts import (
     ConflictKind,
     ConflictMember,
@@ -47,14 +47,16 @@ from nab_project.lockfile.requirements import (
     write_requirements_with_hashes,
     write_requirements_without_hashes,
 )
+from nab_project.project_input.plan import (
+    InstallContexts,
+    ResolveFork,
+)
 from nab_project.project_input.pyproject import (
     project_dependencies,
     project_name,
     project_optional_dependencies,
 )
 from nab_project.resolve import (
-    InstallContexts,
-    ResolveFork,
     ResolveResult,
     TargetResult,
     build_lock_input,
@@ -133,10 +135,10 @@ def _settings(
     *,
     align: bool = True,
     source_root: Path | None = None,
-) -> _EngineSettings:
+) -> EngineSettings:
     """The settings one bare ``_resolve_one_target`` or ``_run_pass`` needs."""
     effective = inputs if inputs is not None else ResolveInputs()
-    return _EngineSettings(
+    return EngineSettings(
         coordinator=coordinator,
         inputs=effective,
         source_root=source_root,
