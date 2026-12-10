@@ -15,11 +15,11 @@ __lazy_modules__ = ("nab_resolver.types",)
 
 from typing import TYPE_CHECKING, Any
 
-from .types import Incompatibility, IncompatibilityCause, Term
+from ..types import Incompatibility, IncompatibilityCause, Term
 
 if TYPE_CHECKING:
-    from .resolver import Resolver
-    from .types import PackageType, RangeProtocol, VersionType
+    from ..resolver import Resolver
+    from ..types import PackageType, RangeProtocol, VersionType
 
 
 __all__ = ["add_incompatibility", "append_incompatibility"]

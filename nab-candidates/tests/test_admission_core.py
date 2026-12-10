@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Mapping
-from typing import TypeVar
+from collections.abc import Mapping
 
 import pytest
 
@@ -29,16 +28,14 @@ from nab_resolver.errors import (
     ResolutionLimitError,
 )
 from nab_resolver.ranges import Range
-from nab_resolver.resolver import Resolver, ResolverProvider, ResolverStats
+from nab_resolver.resolver import Resolver, ResolverProvider
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 
 from .catalogue_fixtures import Catalogue, Choice, Data, Pin
 
-PackageType = TypeVar("PackageType", bound=Hashable)
-
 
 class Search(YankAdmissionSearch[Choice, Range[int], Pin]):
-    """Keep the shared proof scheduler's actual solver-work count."""
+    """Check yank admission using an integer-version catalogue."""
 
     def __init__(
         self,
@@ -55,16 +52,11 @@ class Search(YankAdmissionSearch[Choice, Range[int], Pin]):
             max_steps=max_steps,
         )
         self._catalogue = catalogue
-        self.rounds = 0
 
     @property
     @override
     def catalogue(self) -> Catalogue:
         return self._catalogue
-
-    @override
-    def record_solver_stats(self, stats: ResolverStats[PackageType]) -> None:
-        self.rounds += stats.rounds
 
 
 def test_proxy_projects_original_dependency_choices_and_skips_permission_facts() -> (
@@ -326,7 +318,7 @@ def test_known_facts_refute_a_yanked_selection(metadata: Data | None) -> None:
     assert search.run(attempt) == selected
     assert statuses == [AdmissionStatus.IMPOSSIBLE]
     if metadata is not None:
-        assert search.rounds > 0
+        assert search.stats.rounds > 0
 
 
 def test_known_facts_preserve_restrictions_rejections_and_extra_identity() -> None:
@@ -469,7 +461,7 @@ def test_an_extra_keeps_its_exact_base_identity_in_a_known_fact_proof(
         AdmissionStatus.ALLOWED if base_version == 1 else AdmissionStatus.IMPOSSIBLE
     )
     assert statuses == [expected]
-    assert search.rounds > 0
+    assert search.stats.rounds > 0
 
 
 def test_shared_provider_does_not_prepare_a_self_authorizing_yank() -> None:

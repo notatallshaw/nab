@@ -5,16 +5,16 @@ from __future__ import annotations
 
 import pickle
 import sys
-from collections import UserDict, defaultdict
-from collections.abc import ItemsView, Mapping
+from collections import defaultdict
+from collections.abc import Hashable, Mapping
 from copy import deepcopy
-from typing import Any, ClassVar
+from typing import Any
 
 import pytest
 
-from nab_resolver import incompat_index, propagate
 from nab_resolver._compat import override
-from nab_resolver.conflict import (
+from nab_resolver._search import propagate
+from nab_resolver._search.conflict import (
     _prior_cause,
     apply_targeted_backtrack,
     conflict_resolution,
@@ -25,24 +25,24 @@ from nab_resolver.conflict import (
     try_force_resolution_step,
     update_culprit_counts,
 )
+from nab_resolver._search.incompat_index import add_incompatibility
+from nab_resolver._search.partial_solution import Assignment, PartialSolution
+from nab_resolver._search.propagate import classify_relation, term_relation
+from nab_resolver._search.report import (
+    explain_incompatibility,
+    format_error,
+    format_term,
+)
 from nab_resolver.errors import (
+    ResolutionError,
     ResolutionInvariantError,
     ResolutionLimitError,
     ResolutionStalledError,
     ResolutionTerminatedError,
 )
-from nab_resolver.incompat_index import add_incompatibility
-from nab_resolver.partial_solution import Assignment, PartialSolution
-from nab_resolver.propagate import classify_relation, term_relation
 from nab_resolver.ranges import Range
-from nab_resolver.report import (
-    explain_incompatibility,
-    format_error,
-    format_term,
-)
 from nab_resolver.resolver import (
     DEFAULT_MAX_ITERATIONS,
-    ResolutionError,
     Resolver,
     ResolverObserver,
     ResolverStats,
@@ -59,7 +59,13 @@ from nab_resolver.types import (
     Term,
 )
 
-from .solver_fixtures import DictProvider, is_proven_conflict
+from .solver_fixtures import (
+    CallLogProvider,
+    DecisionLogObserver,
+    DictProvider,
+    LogEntry,
+    is_proven_conflict,
+)
 
 
 class PromotingProvider(DictProvider):
@@ -572,45 +578,6 @@ class TestNoExtraPackages:
         result = Resolver(provider).resolve({"root": Range.singleton(1)})
         assert "pkg2" not in result
         assert result["pkg1"] == 1
-
-
-LogEntry = tuple[str, Any, Any]
-
-
-class CallLogProvider(DictProvider):
-    """DictProvider that appends the questions it is asked to a shared log."""
-
-    def __init__(
-        self,
-        packages: dict[str, dict[int, dict[str, Range]]],
-        log: list[LogEntry],
-    ) -> None:
-        super().__init__(packages)
-        self._log = log
-
-    @override
-    def choose_version(
-        self, package: str, version_range: RangeProtocol[int]
-    ) -> int | None:
-        chosen = super().choose_version(package, version_range)
-        self._log.append(("choose_version", package, chosen))
-        return chosen
-
-    @override
-    def get_dependencies(self, package: str, version: int) -> dict[str, Range]:
-        self._log.append(("get_dependencies", package, version))
-        return super().get_dependencies(package, version)
-
-
-class DecisionLogObserver(ResolverObserver[str, int]):
-    """Writes decisions into the provider's log so the two interleave."""
-
-    def __init__(self, log: list[LogEntry]) -> None:
-        self._log = log
-
-    @override
-    def on_decision(self, package: str, version: int, level: int) -> None:
-        self._log.append(("decide", package, version))
 
 
 def record_resolve(
@@ -1805,7 +1772,7 @@ class TestForceBacktrack:
         provider = DictProvider({"root": {1: {}}})
         resolver = Resolver(provider)
         resolver._reset(None)
-        from nab_resolver.conflict import force_targeted_backtrack
+        from nab_resolver._search.conflict import force_targeted_backtrack
 
         assert force_targeted_backtrack(resolver, []) is None
 
@@ -1815,7 +1782,7 @@ class TestForceBacktrack:
         resolver._reset(None)
         resolver.solution.decide(ROOT, resolver.root_version)
         resolver.solution.decide("a", 1)
-        from nab_resolver.conflict import force_targeted_backtrack
+        from nab_resolver._search.conflict import force_targeted_backtrack
 
         force_targeted_backtrack(resolver, ["a"])
         assert resolver.stats.package_culprit_counts["a"] >= resolver.CULPRIT_THRESHOLD
@@ -1865,7 +1832,7 @@ class TestForceBacktrack:
         resolver.solution.decide(ROOT, resolver.root_version)
         resolver.solution.decide("b", 1)
         resolver.solution.decide("a", 1)
-        from nab_resolver.conflict import force_targeted_backtrack
+        from nab_resolver._search.conflict import force_targeted_backtrack
 
         triggering = force_targeted_backtrack(resolver, ["a"])
         assert triggering == "a"
@@ -1878,7 +1845,7 @@ class TestForceBacktrack:
         resolver.solution.decide(ROOT, resolver.root_version)
         resolver.solution.decide("a", 1)
         resolver.stats.package_culprit_counts["a"] = resolver.CULPRIT_THRESHOLD + 7
-        from nab_resolver.conflict import force_targeted_backtrack
+        from nab_resolver._search.conflict import force_targeted_backtrack
 
         force_targeted_backtrack(resolver, ["a"])
         assert (
@@ -1894,7 +1861,7 @@ class TestForceBacktrack:
         # then calls apply_targeted_backtrack which clears the queue.
         # No decisions exist for "a" so apply returns None.
         resolver.pending_targeted_backtrack.append("a")
-        from nab_resolver.conflict import force_targeted_backtrack
+        from nab_resolver._search.conflict import force_targeted_backtrack
 
         result = force_targeted_backtrack(resolver, ["a"])
         # Still no triggering package, but the bump still happened.
@@ -3264,8 +3231,8 @@ def climbing_packages(count: int) -> dict[str, dict[int, dict[str, Range]]]:
 
 
 def stamp_stands(
-    solution: PartialSolution[str, int],
-    stamp: tuple[Assignment[str, int], int, int] | None,
+    solution: PartialSolution[object, Hashable],
+    stamp: tuple[Assignment[object, Hashable], int, int] | None,
 ) -> bool:
     """Whether a clause's stamp still lets unit propagation skip it."""
     if stamp is None:
@@ -3323,7 +3290,7 @@ class TestSettledClauseSkip:
     ) -> None:
         """A contradicted term settles a clause until its trail entry goes."""
         evaluate = propagate._evaluate
-        settled: dict[int, tuple[Assignment[str, int], int, int]] = {}
+        settled: dict[int, tuple[Assignment[object, Hashable], int, int]] = {}
         repeats: list[Incompatibility[str, int]] = []
 
         def record(
@@ -3569,6 +3536,54 @@ class TestResolverStats:
             case _:
                 pytest.fail("ResolverStats did not match positionally")
 
+    def test_accumulation_adds_work_from_multiple_package_key_types(self) -> None:
+        total: ResolverStats[Hashable] = ResolverStats(
+            package_conflict_counts=defaultdict(int, {"shared": 2}),
+            package_culprit_counts=defaultdict(int, {"shared": 3}),
+        )
+        first: ResolverStats[str] = ResolverStats(
+            rounds=1,
+            decisions=2,
+            conflicts=3,
+            derivations=4,
+            backjumps=5,
+            restarts=6,
+            targeted_backtracks=7,
+            incompatibilities_learned=8,
+            package_conflict_counts=defaultdict(int, {"shared": 11}),
+            package_culprit_counts=defaultdict(int, {"shared": 13}),
+        )
+        second: ResolverStats[int] = ResolverStats(
+            rounds=10,
+            decisions=20,
+            conflicts=30,
+            derivations=40,
+            backjumps=50,
+            restarts=60,
+            targeted_backtracks=70,
+            incompatibilities_learned=80,
+            package_conflict_counts=defaultdict(int, {5: 17}),
+            package_culprit_counts=defaultdict(int, {5: 19}),
+        )
+
+        first.accumulate_into(total)
+        second.accumulate_into(total)
+
+        assert total == ResolverStats(
+            rounds=11,
+            decisions=22,
+            conflicts=33,
+            derivations=44,
+            backjumps=55,
+            restarts=66,
+            targeted_backtracks=77,
+            incompatibilities_learned=88,
+            package_conflict_counts=defaultdict(int, {"shared": 13, 5: 17}),
+            package_culprit_counts=defaultdict(int, {"shared": 16, 5: 19}),
+        )
+        assert first.package_conflict_counts == {"shared": 11}
+        assert second.package_culprit_counts == {5: 19}
+
     def test_equality_covers_every_counter_and_declines_other_types(self) -> None:
         """Vary one counter at a time, so none can drop out of __eq__."""
         counters: dict[str, Any] = {
@@ -3613,193 +3628,6 @@ class TestResolverStats:
             " package_conflict_counts=defaultdict(<class 'int'>, {}),"
             " package_culprit_counts=defaultdict(<class 'int'>, {}))"
         )
-
-
-class TestRecordedDependencies:
-    """A version decided again after a backjump does not re-add its clauses."""
-
-    # ``b`` and ``d`` tie on candidate count, so ``b`` is decided first, then
-    # ``d``, then ``c``, whose every version wants ``b == 1``.  The conflict
-    # backjumps past ``d``, which is then decided at 4 a second time.
-    PACKAGES: ClassVar[dict[str, dict[int, dict[str, Range]]]] = {
-        "a": {1: {}, 2: {}, 3: {}},
-        "b": {1: {}, 2: {}, 3: {}, 4: {}},
-        "d": {v: {"e": Range.full()} for v in (1, 2, 3, 4)},
-        "c": {v: {"b": Range.singleton(1)} for v in (1, 2, 3, 4, 5)},
-        "e": {1: {}},
-    }
-    REQUIREMENTS: ClassVar[dict[str, Range]] = {
-        name: Range.full() for name in ("a", "b", "c", "d")
-    }
-
-    @staticmethod
-    def _count_adds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
-        """Log the package term of each dependency clause added."""
-        added: list[tuple[str, Any]] = []
-        real_add = incompat_index.add_incompatibility
-
-        def logging_add(resolver: Any, incompatibility: Any) -> None:
-            if incompatibility.cause is IncompatibilityCause.DEPENDENCY:
-                term = incompatibility.terms[0]
-                added.append((term.package, term.constraint))
-            real_add(resolver, incompatibility)
-
-        monkeypatch.setattr(incompat_index, "add_incompatibility", logging_add)
-        return added
-
-    def test_a_repeated_decision_records_its_clauses_once(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        added = self._count_adds(monkeypatch)
-        log: list[LogEntry] = []
-        provider = CallLogProvider(self.PACKAGES, log)
-        resolver = Resolver(provider, observer=DecisionLogObserver(log))
-        solution = resolver.solve(self.REQUIREMENTS)
-
-        assert solution.pins == {"a": 3, "b": 1, "c": 5, "d": 4, "e": 1}
-        assert resolver.stats.backjumps >= 1
-        decisions = [entry[1:] for entry in log if entry[0] == "decide"]
-        assert decisions.count(("d", 4)) == 2
-        assert added.count(("d", Range.singleton(4))) == 1
-        assert ("d", 4) in resolver.recorded_dependencies
-
-    def test_a_new_resolution_records_again(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        added = self._count_adds(monkeypatch)
-        resolver = Resolver(DictProvider(self.PACKAGES))
-        resolver.solve(self.REQUIREMENTS)
-        first = list(added)
-        resolver.solve(self.REQUIREMENTS)
-        assert added == first + first
-
-    def test_a_repeat_with_wider_inputs_still_records(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A parent range that widened between decisions merges as before."""
-
-        class WidensLater(DictProvider):
-            def __init__(
-                self, packages: dict[str, dict[int, dict[str, Range]]]
-            ) -> None:
-                super().__init__(packages)
-                self.asked: dict[tuple[str, int], int] = {}
-
-            @override
-            def widen_decision(
-                self, package: str, version: int
-            ) -> RangeProtocol[int] | None:
-                seen = self.asked.get((package, version), 0)
-                self.asked[(package, version)] = seen + 1
-                if package == "d" and seen:
-                    return Range.between(version - 1, version + 1)
-                return None
-
-        added = self._count_adds(monkeypatch)
-        resolver = Resolver(WidensLater(self.PACKAGES))
-        solution = resolver.solve(self.REQUIREMENTS)
-        assert solution.pins["d"] == 4
-        assert [c for p, c in added if p == "d"] == [
-            Range.singleton(4),
-            Range.between(3, 5),
-        ]
-
-    @staticmethod
-    def _count_clauses(monkeypatch: pytest.MonkeyPatch) -> list[Incompatibility]:
-        """Collect real dependency clauses as their constructors finish."""
-        clauses: list[Incompatibility] = []
-        original = Incompatibility.__init__
-
-        def count(clause: Incompatibility, *args: Any, **kwargs: Any) -> None:
-            original(clause, *args, **kwargs)
-            if clause.cause is IncompatibilityCause.DEPENDENCY:
-                clauses.append(clause)
-
-        monkeypatch.setattr(Incompatibility, "__init__", count)
-        return clauses
-
-    def test_equal_fresh_inputs_reuse_clause_objects(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Copying a provider mapping does not require another clause allocation."""
-
-        class FreshDependencies(DictProvider):
-            @override
-            def get_dependencies(self, package: str, version: int) -> dict[str, Range]:
-                return dict(super().get_dependencies(package, version))
-
-        clauses = self._count_clauses(monkeypatch)
-        log: list[LogEntry] = []
-        resolver = Resolver(
-            FreshDependencies(self.PACKAGES), observer=DecisionLogObserver(log)
-        )
-        solution = resolver.solve(self.REQUIREMENTS)
-
-        assert solution.pins["d"] == 4
-        assert [entry[1:] for entry in log if entry[0] == "decide"].count(("d", 4)) == 2
-        assert sum(clause.terms[0].package == "d" for clause in clauses) == 1
-
-    def test_repeated_self_dependency_does_not_allocate(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        clauses = self._count_clauses(monkeypatch)
-        resolver = Resolver(DictProvider({}))
-        dependency = {"d": Range.singleton(3)}
-        for _ in range(2):
-            resolver._record_dependency_clauses("d", 4, Range.singleton(4), dependency)
-
-        assert len(clauses) == 1
-        assert len(resolver.incompatibilities) == 1
-        assert clauses[0].dependency_range == Range.singleton(3)
-
-    def test_restart_reuses_recorded_clauses(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        clauses = self._count_clauses(monkeypatch)
-        resolver = Resolver(DictProvider(self.PACKAGES))
-        monkeypatch.setattr(resolver, "_RESTART_THRESHOLD", 0)
-        monkeypatch.setattr(resolver, "_MAX_RESTARTS", 1)
-        solution = resolver.solve(self.REQUIREMENTS)
-
-        assert solution.pins == {"a": 3, "b": 1, "c": 5, "d": 4, "e": 1}
-        assert resolver.stats.restarts == 1
-        assert sum(clause.terms[0].package == "d" for clause in clauses) == 1
-
-    def test_repeat_does_not_read_the_dependency_mapping(self) -> None:
-        """Stable dependency contents need one traversal per recorded parent range."""
-
-        class CountingDependencies(UserDict[str, Range]):
-            def __init__(self) -> None:
-                super().__init__({"e": Range.full()})
-                self.reads = 0
-
-            @override
-            def items(self) -> ItemsView[str, Range]:
-                self.reads += 1
-                return super().items()
-
-        first = CountingDependencies()
-        repeated = CountingDependencies()
-        resolver = Resolver(DictProvider({}))
-        resolver._record_dependency_clauses("d", 4, Range.singleton(4), first)
-        resolver._record_dependency_clauses("d", 4, Range.singleton(4), repeated)
-
-        assert first.reads == 1
-        assert repeated.reads == 0
-        assert len(resolver.incompatibilities) == 1
-
-    def test_new_resolution_can_use_different_dependencies(self) -> None:
-        """Dependency stability ends when a solve has finished building its result."""
-        dependencies = {"e": Range.singleton(1)}
-        provider = DictProvider({"d": {1: dependencies}, "e": {1: {}, 2: {}}})
-        resolver = Resolver(provider)
-        first = resolver.solve({"d": Range.full()})
-
-        dependencies["e"] = Range.singleton(2)
-        second = resolver.solve({"d": Range.full()})
-
-        assert first.pins == {"d": 1, "e": 1}
-        assert second.pins == {"d": 1, "e": 2}
 
 
 def test_unsatisfiable_graph_is_not_classified_as_solver_termination() -> None:

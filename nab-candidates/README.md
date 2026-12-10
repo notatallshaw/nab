@@ -20,3 +20,7 @@ how to supply a catalogue and choose between files that share a version.
 `admission` checks which pins permit yanked files. These modules work with the catalogue's own
 version and range types. `versions` and `release_search` provide the PEP 440 implementation for
 Python packages.
+
+`CandidateIdentity` describes what the file search reads from a candidate. A hashable class with
+`package`, `base`, `label` and `yanked` attributes satisfies that protocol. Use `VersionCandidate`
+as a starting point for PEP 440 versions.

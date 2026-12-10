@@ -1,4 +1,4 @@
-"""Unit tests for :mod:`nab_resolver.decide`.
+"""Unit tests for :mod:`nab_resolver._search.decide`.
 
 ``absorb_redundant_requirement`` re-derives a requirement that is redundant on
 a package's version set yet still changes its range. Packaging's pre-release
@@ -23,9 +23,9 @@ from typing import Any, cast
 
 import pytest
 
-from nab_resolver import decide
 from nab_resolver._compat import override
-from nab_resolver.partial_solution import PartialSolution
+from nab_resolver._search import decide
+from nab_resolver._search.partial_solution import PartialSolution
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import (
     BaseProvider,

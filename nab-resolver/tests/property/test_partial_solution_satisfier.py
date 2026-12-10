@@ -23,14 +23,14 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from nab_resolver.partial_solution import PartialSolution
+from nab_resolver._search.partial_solution import PartialSolution
 from nab_resolver.ranges import Range
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 
 from .strategies import PROPERTY_SETTINGS, terms, version_ranges
 
 if TYPE_CHECKING:
-    from nab_resolver.partial_solution import Assignment
+    from nab_resolver._search.partial_solution import Assignment
     from nab_resolver.types import RangeProtocol
 
 pytestmark = pytest.mark.property

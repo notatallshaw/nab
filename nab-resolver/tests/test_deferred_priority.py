@@ -3,7 +3,7 @@
 from collections import Counter
 from collections.abc import Mapping
 
-from nab_resolver import decide
+from nab_resolver._search import decide
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import BaseProvider, Resolver
 from nab_resolver.types import (

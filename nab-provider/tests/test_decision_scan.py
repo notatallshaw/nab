@@ -34,7 +34,7 @@ from nab_provider.index.files import WheelFile
 from nab_provider.index.store import InMemoryIndex
 from nab_provider.provider import DecisionOrder, Provider
 from nab_provider.testing import FakeFetchPort, make_coordinator, make_wheel
-from nab_resolver import decide
+from nab_resolver._search import decide
 from nab_resolver.priority import (
     CONFLICT_THRESHOLD,
     CULPRIT_DEMOTE_THRESHOLD,

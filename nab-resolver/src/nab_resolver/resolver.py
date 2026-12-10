@@ -5,13 +5,10 @@ non-chronological backjumping.  PubGrub was designed by Natalie Weizenbaum
 for Dart's pub, adapting CDCL (conflict-driven clause learning) from SAT
 solving to version resolution.
 
-The phase functions live in :mod:`nab_resolver.propagate`,
-:mod:`nab_resolver.conflict`, :mod:`nab_resolver.decide`, and
-:mod:`nab_resolver.incompat_index`.  ``Resolver`` is a thin coordinator that
-holds shared state and delegates to those modules.  State attributes are
-named without leading underscores so the phase modules can read and mutate
-them directly; the supported public API is ``__init__``, ``resolve``,
-``solve``, ``try_resolve_preferred``, ``iter_rounds``, and ``stats``.
+The :mod:`nab_resolver._search` package owns the search phases. ``Resolver``
+holds their shared state and coordinates each round. Integrations use
+``resolve``, ``solve``, ``try_resolve_preferred``, and ``stats``.
+Subclasses can provide their own round budget through ``iter_rounds``.
 
 Specification: https://github.com/dart-lang/pub/blob/master/doc/solver.md
 Original blog post: https://nex3.medium.com/pubgrub-2fb6470504f
@@ -23,24 +20,24 @@ from __future__ import annotations
 __lazy_modules__ = (
     "collections",
     "collections.abc",
-    "nab_resolver",
-    "nab_resolver.decision_queue",
+    "nab_resolver._search",
+    "nab_resolver._search.decision_queue",
+    "nab_resolver._search.partial_solution",
     "nab_resolver.errors",
-    "nab_resolver.partial_solution",
     "nab_resolver.result",
     "nab_resolver.root",
 )
 
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import Any, Final, Generic, Protocol
+from typing import TYPE_CHECKING, Any, Final, Generic, Protocol, TypeVar
 
-from . import conflict, decide, incompat_index, propagate
 from ._compat import override
-from .decision_queue import DecisionQueue
-from .deferred import DeferredChoices
-from .errors import ResolutionError, ResolutionLimitError
-from .partial_solution import PartialSolution
+from ._search import conflict, decide, incompat_index, propagate
+from ._search.decision_queue import DecisionQueue
+from ._search.deferred import DeferredChoices
+from ._search.partial_solution import PartialSolution
+from .errors import ResolutionLimitError
 from .ranges import Range
 from .result import build_solution_data
 from .root import ROOT
@@ -58,21 +55,19 @@ from .types import (
     VersionType,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Hashable
+
+    from ._search.partial_solution import Assignment
+
 __all__ = [
     "DEFAULT_MAX_ITERATIONS",
     "BaseProvider",
-    "Incompatibility",
-    "IncompatibilityCause",
-    "IncompatibilityState",
-    "ResolutionError",
     "Resolver",
     "ResolverObserver",
     "ResolverProvider",
     "ResolverStats",
-    "RootRequirement",
-    "SetRelation",
     "Solution",
-    "Term",
 ]
 
 DEFAULT_MAX_ITERATIONS = 200_000
@@ -433,6 +428,7 @@ _STAT_FIELDS: Final = (
     "package_conflict_counts",
     "package_culprit_counts",
 )
+_StatsKey = TypeVar("_StatsKey", bound="Hashable")
 
 
 class ResolverStats(Generic[PackageType]):
@@ -498,6 +494,24 @@ class ResolverStats(Generic[PackageType]):
             package_culprit_counts = defaultdict(int)
         self.package_conflict_counts = package_conflict_counts
         self.package_culprit_counts = package_culprit_counts
+
+    def accumulate_into(
+        self: ResolverStats[_StatsKey], total: ResolverStats[Hashable]
+    ) -> None:
+        """Add this resolve's counters to a total that can mix package key types."""
+        total.rounds += self.rounds
+        total.decisions += self.decisions
+        total.conflicts += self.conflicts
+        total.derivations += self.derivations
+        total.backjumps += self.backjumps
+        total.restarts += self.restarts
+        total.targeted_backtracks += self.targeted_backtracks
+        total.incompatibilities_learned += self.incompatibilities_learned
+
+        for package, count in self.package_conflict_counts.items():
+            total.package_conflict_counts[package] += count
+        for package, count in self.package_culprit_counts.items():
+            total.package_culprit_counts[package] += count
 
     @override
     def __eq__(self, other: object) -> bool:
@@ -699,16 +713,16 @@ class Resolver(Generic[PackageType, VersionType]):
         # The widest value the type expresses is the identity a caller folds
         # with, but a term needs a top its own difference agrees with, since
         # conflict resolution relies on ``x.is_subset((x - y) | y)``.
-        self.fold_identity: RangeProtocol[Any] = range_type.full()
-        self.term_top: RangeProtocol[Any] = ~range_type.empty()
+        self.fold_identity: RangeProtocol[VersionType] = range_type.full()
+        self.term_top: RangeProtocol[VersionType] = ~range_type.empty()
         self._term_top_differs = self.fold_identity != self.term_top
 
         # as_term_range's answer per supplied range object, keyed by id() with
         # term_range_keepalive holding the keys alive. Uncapped, unlike
         # propagate's token memo: the keys are clause and decision ranges rather
         # than every propagation probe.
-        self.term_range_by_id: dict[int, RangeProtocol[Any]] = {}
-        self.term_range_keepalive: list[RangeProtocol[Any]] = []
+        self.term_range_by_id: dict[int, RangeProtocol[VersionType]] = {}
+        self.term_range_keepalive: list[RangeProtocol[VersionType]] = []
 
         # Root clauses include the virtual package and its own version type.
         self.incompatibilities: list[Incompatibility[Any, Any]] = []
@@ -719,7 +733,9 @@ class Resolver(Generic[PackageType, VersionType]):
         # Per clause, the trail entry whose package contradicted one of its
         # terms, that entry's trail index, and the contradiction epoch it was
         # read in.  Unit propagation skips the clause while the entry stands.
-        self.clause_contradicted_by: list[Any] = []
+        self.clause_contradicted_by: list[
+            tuple[Assignment[object, Hashable], int, int] | None
+        ] = []
         self.unchecked_provider_clauses: deque[int] = deque()
 
         # Keyed by (package, dep_package, dep_constraint, dep_positive); used
@@ -729,7 +745,7 @@ class Resolver(Generic[PackageType, VersionType]):
         ] = {}
 
         # Dependency clauses survive backtracking and restarts.
-        self.recorded_dependencies: dict[
+        self._recorded_dependencies: dict[
             tuple[PackageType, VersionType],
             _RecordedDependencies[PackageType, VersionType],
         ] = {}
@@ -768,16 +784,18 @@ class Resolver(Generic[PackageType, VersionType]):
         # rather than bound structures. The counter never rewinds, so clearing
         # this table alone only strands relation_cache entries; it can never
         # point a live one at a different range.
-        self.range_tokens: dict[RangeProtocol[Any], int] = {}
+        self.range_tokens: dict[RangeProtocol[VersionType], int] = {}
         self.next_range_token = 0
 
         # range_token_by_id is keyed by id(), and interned_ranges keeps those
         # objects alive so an address is never reused under a live entry, which
         # is why the two are wiped together.
         self.range_token_by_id: dict[int, int] = {}
-        self.interned_ranges: list[RangeProtocol[Any]] = []
+        self.interned_ranges: list[RangeProtocol[VersionType]] = []
 
-    def as_term_range(self, range_: RangeProtocol[Any]) -> RangeProtocol[VersionType]:
+    def as_term_range(
+        self, range_: RangeProtocol[VersionType]
+    ) -> RangeProtocol[VersionType]:
         """Return the term constraint to record for a supplied range.
 
         Ranges admitting all of ``full()`` are narrowed to the term top while
@@ -851,7 +869,7 @@ class Resolver(Generic[PackageType, VersionType]):
         restart_threshold = self._RESTART_THRESHOLD
         restarts_remaining = self._MAX_RESTARTS
 
-        changed_package: Any = ROOT
+        changed_package: object = ROOT
 
         for _ in self.iter_rounds():
             self.stats.rounds += 1
@@ -1117,7 +1135,7 @@ class Resolver(Generic[PackageType, VersionType]):
         conflicting_incompatibility: Incompatibility[Any, Any],
         restart_threshold: int,
         restarts_remaining: int,
-    ) -> tuple[Any, int, int]:
+    ) -> tuple[object, int, int]:
         """Run conflict resolution, targeted backtrack, and restart phases."""
         if self.deferred is not None:
             self.deferred.clear()
@@ -1125,7 +1143,7 @@ class Resolver(Generic[PackageType, VersionType]):
         self.observer.on_conflict(conflicting_incompatibility)
         learned = conflict.conflict_resolution(self, conflicting_incompatibility)
         # Re-propagate from the learned clause's first package.
-        changed_package: Any = learned.terms[0].package
+        changed_package: object = learned.terms[0].package
 
         triggering = conflict.maybe_targeted_backtrack(self)
         if triggering is not None:
@@ -1190,7 +1208,7 @@ class Resolver(Generic[PackageType, VersionType]):
         widened = self.provider.widen_decision(package, version)
         parent_range = exact_range if widened is None else self.as_term_range(widened)
         record_key = (package, version)
-        prior = self.recorded_dependencies.get(record_key)
+        prior = self._recorded_dependencies.get(record_key)
         if prior is not None and (
             prior.parent_range is parent_range or prior.parent_range == parent_range
         ):
@@ -1234,7 +1252,7 @@ class Resolver(Generic[PackageType, VersionType]):
             decide.absorb_redundant_requirement(
                 self, dependency_package, dependency_range, incompatibility
             )
-        self.recorded_dependencies[record_key] = record
+        self._recorded_dependencies[record_key] = record
 
     def _build_result(self) -> Solution[PackageType, VersionType]:
         """Build the final result, including only reachable packages.
@@ -1262,7 +1280,7 @@ class Resolver(Generic[PackageType, VersionType]):
         self.clause_contradicted_by.clear()
         self.unchecked_provider_clauses.clear()
         self.dependency_index.clear()
-        self.recorded_dependencies.clear()
+        self._recorded_dependencies.clear()
         self.solution = PartialSolution(range_type=self.range_type)
         self.stats = ResolverStats()
 

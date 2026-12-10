@@ -1,12 +1,12 @@
 """Failure attribution preserves original requests and guarded absence domains."""
 
+from nab_resolver._search.report import format_error
 from nab_resolver.proofs import (
     dependency_terms,
     external_clauses,
     select_dependency_causes,
 )
 from nab_resolver.ranges import Range
-from nab_resolver.report import format_error
 from nab_resolver.root import ROOT
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 

@@ -26,9 +26,9 @@ def _first_use(dependency: str) -> Generator[None, None, None]:
 
 
 def _resolver_decision() -> None:
-    from nab_resolver import decide
+    from nab_resolver._search import decide
 
-    with _first_use("nab_resolver.incompat_index"):
+    with _first_use("nab_resolver._search.incompat_index"):
         from packaging.ranges import VersionRange
         from packaging.version import Version
 

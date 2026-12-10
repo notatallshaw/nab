@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Generic
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-from .types import PackageType
+from ..types import PackageType
 
 
 class DeferredChoices(Generic[PackageType]):

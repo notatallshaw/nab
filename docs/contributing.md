@@ -250,7 +250,4 @@ When code is unreachable from the default suite, prefer:
 - `raise RuntimeError("Bug: unreachable")` style guards: `coverage` excludes those automatically via
   the `raise RuntimeError.*unreachable` pattern in `[tool.coverage.report].exclude_also`.
 
-Code under `_build/env.py` and the CLI typically mocks subprocesses, network calls, and venv
-creation rather than lowering coverage.
-
 [hatch]: https://hatch.pypa.io/

@@ -26,7 +26,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from nab_resolver.incompat_index import add_incompatibility
+from nab_resolver._search.incompat_index import add_incompatibility
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 
