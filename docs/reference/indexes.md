@@ -45,6 +45,9 @@ from disk with no `Accept` negotiation, so the key is rejected. When a local HTM
 local files and HTTP links, nab lists the local files first to break ties between otherwise equally
 ranked artifacts.
 
+For a selected local file with no published hash, nab records its SHA-256 digest. A flat local
+wheelhouse can supply files for locks, downloads, and build requirements.
+
 Nab reads Simple API version 1 pages. An unversioned page is treated as version 1.0. A newer minor
 version produces a warning. A higher major version stops the lock, even if another configured index
 has the package.

@@ -4911,6 +4911,30 @@ class TestBuildEnvHeaderScheme:
         assert (site / "greenlet" / "__init__.py").is_file()
 
 
+def test_build_env_reports_missing_wheel_with_available_metadata(
+    tmp_path: Path,
+) -> None:
+    package = tmp_path / "greenlet"
+    package.mkdir()
+    filename = "greenlet-3.2.4-py3-none-any.whl"
+    (package / "index.html").write_text(
+        f'<a data-core-metadata="true" href="{filename}">{filename}</a>\n',
+        encoding="utf-8",
+    )
+    (package / f"{filename}.metadata").write_text(
+        make_metadata("greenlet", "3.2.4"), encoding="utf-8"
+    )
+    config = ResolveInputs(indexes=(IndexConfig("local", tmp_path.as_uri()),))
+
+    with (
+        pytest.raises(
+            BuildEnvError, match=r"build env resolve failed: cannot hash local artifact"
+        ),
+        NabBuildEnv(["greenlet==3.2.4"], config=config),
+    ):
+        pytest.fail("the wheel was absent")
+
+
 class TestBuildEnvFollowUpInstall:
     """A follow-up ``install`` leaves the venv holding what its resolve pinned.
 

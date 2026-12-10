@@ -12,11 +12,13 @@ from __future__ import annotations
 __lazy_modules__ = (
     "collections",
     "datetime",
+    "hashlib",
     "nab_index.urls",
     "nab_project",
     "nab_project._lockfile.groups",
     "nab_project.paths",
     "nab_provider.digest",
+    "nab_provider.errors",
     "nab_provider.extra_keys",
     "nab_provider.iso8601",
     "nab_provider.metadata",
@@ -30,6 +32,7 @@ __lazy_modules__ = (
     "urllib.parse",
 )
 
+import hashlib
 import logging
 import sys
 from collections import defaultdict
@@ -44,6 +47,7 @@ from packaging.utils import canonicalize_name
 
 from nab_index.urls import strip_userinfo
 from nab_provider.digest import is_hex_digest
+from nab_provider.errors import IndexAccessError
 from nab_provider.extra_keys import split_extra
 from nab_provider.iso8601 import parse_iso_datetime
 from nab_provider.metadata import parse_metadata, validate_specifier_versions
@@ -751,15 +755,34 @@ def _build_artifact(
     artifact = memo.get(key)
     if artifact is None:
         filename, url, hashes, size, upload_time, local_path = key
+        lock_hashes = _filter_acceptable_hashes(hashes)
+        if not hashes and local_path is not None:
+            # Flat wheelhouses supply no hashes. Read only the selected files,
+            # then reuse the digest across targets.
+            lock_hashes = (("sha256", _hash_local_artifact(local_path)),)
+
         artifact = memo[key] = cls(
             filename=filename,
             url=strip_userinfo(url),
-            hashes=_filter_acceptable_hashes(hashes),
+            hashes=lock_hashes,
             size=size,
             upload_time=_parse_upload_time(upload_time),
             local_path=local_path,
         )
     return artifact
+
+
+def _hash_local_artifact(path: Path) -> str:
+    """Compute a digest without loading the entire distribution into memory."""
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as stream:
+            while block := stream.read(128 * 1024):
+                digest.update(block)
+    except OSError as exc:
+        msg = f"cannot hash local artifact {path}: {exc}"
+        raise IndexAccessError(msg) from exc
+    return digest.hexdigest()
 
 
 def _parse_upload_time(raw: str | None) -> datetime | None:
