@@ -31,7 +31,7 @@ from nab_project.project_input.workspace import (
     workspace_local_sources,
 )
 from nab_provider.sources.model import LocalSource
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
 from nab_provider.value import replace
 
 

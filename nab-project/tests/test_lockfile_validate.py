@@ -25,8 +25,8 @@ from nab_project.lockfile.validate import (
     check_direct_requirements,
     check_envelope,
 )
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 
 if TYPE_CHECKING:
     from collections.abc import Iterable

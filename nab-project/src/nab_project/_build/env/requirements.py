@@ -18,14 +18,15 @@ __lazy_modules__ = (
     "nab_project.toml_writer",
     "nab_provider.errors",
     "nab_provider.fetch_port",
-    "nab_provider.marker_holds",
     "nab_provider.metadata",
     "nab_provider.pep508",
     "nab_provider.policy",
     "nab_provider.requirements_file",
     "nab_provider.sources.vcs_admission",
-    "nab_provider.tags",
-    "nab_provider.target",
+    "nab_provider.targets.environment",
+    "nab_provider.targets.markers",
+    "nab_provider.targets.model",
+    "nab_provider.targets.tags",
     "nab_resolver.diagnostics",
     "packaging.specifiers",
     "packaging.utils",
@@ -58,19 +59,24 @@ from nab_provider.errors import (
     UnsupportedWheelError,
 )
 from nab_provider.fetch_port import PrefetchSettings
-from nab_provider.marker_holds import (
-    IntractableMarkerError,
-    UnevaluableMarkerError,
-    dependency_marker_holds,
-)
 from nab_provider.metadata import validate_specifier_versions
 from nab_provider.overrides import PackageOverride
 from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import BuildPolicy, DistPolicy
 from nab_provider.requirements_file import InvalidProjectRequirementError
 from nab_provider.sources.vcs_admission import UnsupportedVcsError
-from nab_provider.tags import TagSet
-from nab_provider.target import ResolveTarget, host_environment
+from nab_provider.targets.environment import (
+    UnevaluableMarkerError,
+    host_environment,
+)
+from nab_provider.targets.markers import (
+    IntractableMarkerError,
+    dependency_marker_holds,
+)
+from nab_provider.targets.model import (
+    ResolveTarget,
+)
+from nab_provider.targets.tags import TagSet
 from nab_provider.value import replace
 from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError

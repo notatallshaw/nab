@@ -76,7 +76,7 @@ from nab_provider.provider import (
 )
 from nab_provider.sources.model import ArchiveSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
-from nab_provider.tags import PlatformSpec
+from nab_provider.targets.tags import PlatformSpec
 
 
 def _write(path: Path, body: str) -> Path:

@@ -26,8 +26,9 @@ __lazy_modules__ = (
     "nab_provider.sources.archive",
     "nab_provider.sources.subdirectory",
     "nab_provider.sources.vcs_admission",
-    "nab_provider.tags",
-    "nab_provider.target",
+    "nab_provider.targets.matrix",
+    "nab_provider.targets.model",
+    "nab_provider.targets.tags",
     "nab_resolver.diagnostics",
     "packaging.specifiers",
     "packaging.utils",
@@ -81,18 +82,14 @@ from nab_provider.sources.archive import ArchiveRequest, ArchiveRequestError
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.subdirectory import subdirectory_escapes
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy, known_vcs_schemes
-from nab_provider.tags import (
+from nab_provider.targets.matrix import ImplementationOverride, Matrix, MatrixInclude
+from nab_provider.targets.model import PLATFORM_MARKERS
+from nab_provider.targets.tags import (
     DEFAULT_LIBC,
     LIBC_MAJOR,
     Libc,
     PlatformSpec,
     platform_kind,
-)
-from nab_provider.target import (
-    PLATFORM_MARKERS,
-    ImplementationOverride,
-    Matrix,
-    MatrixInclude,
 )
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 

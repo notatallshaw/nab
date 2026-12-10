@@ -23,7 +23,7 @@ from nab_project.toml_io import loads
 from nab_provider.index.config import IndexConfig
 from nab_provider.metadata import WheelMetadata
 from nab_provider.policy import BuildPolicy
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
 from nab_provider.testing import pkg_override
 
 if TYPE_CHECKING:

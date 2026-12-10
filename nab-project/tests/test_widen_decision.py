@@ -23,7 +23,7 @@ from packaging.version import Version
 
 from nab_provider.provider import BuildPolicy, Provider, ResolutionStrategy
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
 from nab_provider.testing import make_metadata, make_wheel
 from nab_resolver.errors import ResolutionError
 from nab_resolver.resolver import Resolver

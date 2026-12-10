@@ -10,12 +10,12 @@ from packaging.requirements import Requirement
 from nab_project.resolve import resolve_with_coordinator
 from nab_provider.diagnostics import ResolutionMessage
 from nab_provider.index.files import SdistFile
-from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.policy import DistPolicy, MetadataPolicy
 from nab_provider.provider import Provider
 from nab_provider.resolver_inputs import build_resolver_inputs
 from nab_provider.sources.vcs_admission import VcsConfig
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.markers import dependency_marker_holds
+from nab_provider.targets.model import ResolveTarget
 from nab_provider.testing import make_sdist
 from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver.diagnostics import error_message

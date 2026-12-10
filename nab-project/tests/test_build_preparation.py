@@ -40,7 +40,7 @@ from nab_provider.index.config import IndexConfig
 from nab_provider.overrides import PackageOverride
 from nab_provider.policy import BuildPolicy
 from nab_provider.sources.model import LocalSource
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
 from nab_provider.testing import pkg_override
 
 from .lock_artifacts import make_sdist_artifact, make_wheel_artifact

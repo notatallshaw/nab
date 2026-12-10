@@ -12,8 +12,13 @@ from nab_project.build_policy import enforce_build_policy_for_targets
 from nab_provider.errors import ConfigError
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import BuildPolicy
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import Matrix, ResolveTarget
+from nab_provider.targets.matrix import (
+    Matrix,
+)
+from nab_provider.targets.model import (
+    ResolveTarget,
+)
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import pkg_override
 
 MATRIX = Matrix(python="==3.12", platforms=(PlatformSpec("linux_x86_64"),))

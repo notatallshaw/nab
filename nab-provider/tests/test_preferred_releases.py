@@ -18,7 +18,7 @@ from nab_provider.index.files import DistFile
 from nab_provider.overrides import PackageOverride
 from nab_provider.policy import DistPolicy
 from nab_provider.provider import ListingFilterCache, Provider
-from nab_provider.tags import TagSet
+from nab_provider.targets.tags import TagSet
 from nab_provider.testing import make_coordinator, make_metadata, make_sdist, make_wheel
 from nab_provider.yanked.files import append_yanked_file
 

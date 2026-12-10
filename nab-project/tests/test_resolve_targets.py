@@ -68,7 +68,6 @@ from nab_project.toml_io import load_path
 from nab_provider.errors import ConfigError
 from nab_provider.index.config import DEFAULT_INDEX_URL, IndexConfig
 from nab_provider.index.files import SdistFile, WheelFile
-from nab_provider.marker_holds import DependencyMarkerEvaluator, dependency_marker_holds
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.policy import MetadataPolicy
@@ -87,8 +86,17 @@ from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import UnsupportedVcsError, VcsConfig, VcsPolicy
 from nab_provider.sources.vcs_request import VcsRequest
 from nab_provider.stats import ProviderStats
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import Matrix, ResolveTarget
+from nab_provider.targets.markers import (
+    DependencyMarkerEvaluator,
+    dependency_marker_holds,
+)
+from nab_provider.targets.matrix import (
+    Matrix,
+)
+from nab_provider.targets.model import (
+    ResolveTarget,
+)
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import FakeFetchPort, make_metadata, make_sdist, make_wheel
 from nab_provider.value import replace
 from nab_resolver.diagnostics import error_message

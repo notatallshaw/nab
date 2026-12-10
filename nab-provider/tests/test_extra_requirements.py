@@ -7,12 +7,17 @@ from packaging.requirements import Requirement
 from packaging.utils import InvalidName
 
 from nab_provider._provider.metadata_resolver import extend_with_extras
-from nab_provider.marker_holds import IntractableMarkerError, UnevaluableMarkerError
 from nab_provider.project_requirements import add_extra_marker
 from nab_provider.requirements_file import (
     InvalidProjectRequirementError,
     expand_extra_requirements,
     parse_project_requirement,
+)
+from nab_provider.targets.environment import (
+    UnevaluableMarkerError,
+)
+from nab_provider.targets.markers import (
+    IntractableMarkerError,
 )
 
 from .integer_limits import AT_DIGIT_LIMIT, OVER_DIGIT_LIMIT, requires_int_limit

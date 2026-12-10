@@ -20,10 +20,13 @@ _CONTEXT_MODULES = {
     "nab_markersets.conversions",
     "nab_markersets.markersets",
     "nab_project",
-    "nab_provider.marker_holds",
+    "nab_provider.targets.markers",
+    "nab_provider.targets.boundaries",
+    "nab_provider.targets.matrix",
+    "nab_provider.targets.selectors",
     "nab_provider.requirements_file",
     "nab_provider.resolver_inputs",
-    "nab_provider.target",
+    "nab_provider.targets.model",
 }
 
 

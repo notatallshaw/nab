@@ -11,8 +11,8 @@ from packaging.tags import Tag
 
 from nab.cli import run
 from nab_project.toml_io import loads
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_metadata
 
 from ._local_artifacts import make_wheel_archive

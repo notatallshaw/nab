@@ -12,7 +12,7 @@ __lazy_modules__ = (
     "nab_markersets.errors",
     "nab_markersets.markersets",
     "nab_provider.conflict_kind",
-    "nab_provider.environment",
+    "nab_provider.targets.environment",
     "packaging.markers",
 )
 
@@ -26,12 +26,10 @@ from packaging.markers import (
 
 from nab_markersets.conversions import MarkerSetCache
 from nab_markersets.errors import IntractableMarkerSet
-from nab_markersets.markersets import MarkerSet, intersect_markers, variable_names
+from nab_markersets.markersets import MarkerSet, variable_names
 
-from .conflict_kind import EMPTY_MEMBERSHIP_SETS
+from ..conflict_kind import EMPTY_MEMBERSHIP_SETS
 from .environment import (
-    UnevaluableMarkerError,
-    evaluate_prepared,
     marker_evaluation_error,
 )
 
@@ -42,10 +40,7 @@ if TYPE_CHECKING:
 __all__ = [
     "DependencyMarkerEvaluator",
     "IntractableMarkerError",
-    "UnevaluableMarkerError",
     "dependency_marker_holds",
-    "evaluate_prepared",
-    "intersect_markers",
     "intractable_as_error",
     "marker_set",
     "marker_uses_extra",

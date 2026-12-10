@@ -6,9 +6,9 @@ __lazy_modules__ = (
     "copy",
     "nab_project.conflicts",
     "nab_project.project_input.workspace",
-    "nab_provider.marker_holds",
     "nab_provider.pep508",
     "nab_provider.requirements_file",
+    "nab_provider.targets.markers",
     "packaging.utils",
 )
 
@@ -19,7 +19,6 @@ from packaging.utils import canonicalize_name
 
 from nab_candidates.records import Record
 from nab_provider.errors import ConfigError
-from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.pep508 import parse_requirement
 from nab_provider.requirements_file import (
     InvalidProjectRequirementError,
@@ -29,6 +28,7 @@ from nab_provider.requirements_file import (
     iter_group_requirements,
     self_extra_markers,
 )
+from nab_provider.targets.markers import dependency_marker_holds
 from nab_provider.value import FACTORY, FactoryDefault, factory_value
 
 from ..conflicts import (
@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 
     from packaging.requirements import Requirement
 
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
     from ..conflicts import ConflictSet
     from ..inputs import ResolveInputs

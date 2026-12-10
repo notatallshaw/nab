@@ -34,10 +34,12 @@ from __future__ import annotations
 __lazy_modules__ = (
     "nab_project",
     "nab_project.toml_writer",
-    "nab_provider.marker_holds",
     "nab_provider.metadata",
     "nab_provider.pep508",
-    "nab_provider.target",
+    "nab_provider.targets.boundaries",
+    "nab_provider.targets.environment",
+    "nab_provider.targets.markers",
+    "nab_provider.targets.model",
     "packaging.markers",
     "packaging.pylock",
     "packaging.specifiers",
@@ -54,14 +56,16 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
 from nab_candidates.records import HashableRecord
-from nab_provider.marker_holds import (
-    IntractableMarkerError,
-    UnevaluableMarkerError,
-    dependency_marker_holds,
-)
 from nab_provider.metadata import validate_specifier_versions
 from nab_provider.pep508 import parse_requirement
-from nab_provider.target import NonIntervalMarkerError, micro_boundaries
+from nab_provider.targets.boundaries import NonIntervalMarkerError, micro_boundaries
+from nab_provider.targets.environment import (
+    UnevaluableMarkerError,
+)
+from nab_provider.targets.markers import (
+    IntractableMarkerError,
+    dependency_marker_holds,
+)
 
 from .. import toml_io, toml_writer
 
@@ -77,7 +81,7 @@ if TYPE_CHECKING:
     from packaging.version import Version
     from typing_extensions import NotRequired
 
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
     class _ReferenceRow(TypedDict):
         """Package fields used to resolve references by name, version or marker."""

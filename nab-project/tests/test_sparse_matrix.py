@@ -12,8 +12,14 @@ from nab_project.lockfile.pylock import build_pylock
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
 from nab_provider.index.files import WheelFile
 from nab_provider.provider import BuildPolicy
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import Matrix, MatrixInclude, ResolveTarget
+from nab_provider.targets.matrix import (
+    Matrix,
+    MatrixInclude,
+)
+from nab_provider.targets.model import (
+    ResolveTarget,
+)
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import FakeFetchPort, make_metadata, make_wheel
 from nab_test_support.coordinator import make_coordinator
 

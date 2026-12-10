@@ -1,8 +1,7 @@
 """Check that the resolve engine does not reach nab's marker sets.
 
-The marker algebra is its own distribution, ``nab-markersets``. Keeping the
-engine from calling into it, and holding the modules that do import it to a
-named list, is what lets the resolve path be read as one piece.
+The marker algebra is its own distribution, ``nab-markersets``. Hosts can
+use the resolve engine without importing that algebra.
 
 Two rules, both computed statically over the shipped ``src`` trees.
 
@@ -13,9 +12,8 @@ Two rules, both computed statically over the shipped ``src`` trees.
 ``import``
     Importing a module runs its module-level imports, so a module in the
     engine's import closure that imports marker sets makes a host vendoring
-    the engine take nab-markersets with it, even when nothing calls it. Every
-    such module must be on ``EXEMPT``, and an exemption that no longer fires is
-    an error too.
+    the engine take nab-markersets with it, even when nothing calls it.
+    Reject such eager imports.
 
 The walk follows name loads and explicit imports inside reached definitions.
 
@@ -34,7 +32,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterator
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -62,21 +60,6 @@ ENGINE_ENTRY = "resolve_with_micro_narrowing"
 
 # Empty: every definition in the engine module is walked.
 ENGINE_GROUP = frozenset()
-
-# Modules in the engine's import closure that import marker sets, each with
-# why it is on the path. No other module may.
-EXEMPT = {
-    "nab_provider.target": (
-        "variable_names serves marker_variables, which only the lock writer "
-        "calls. The engine imports target for the micro-boundary helpers, so "
-        "the module stays on the path either way."
-    ),
-    "nab_provider.marker_holds": (
-        "Where the marker-set dependency lives so the engine does not import "
-        "it. Reached here through target, requirements_file, "
-        "and _provider.metadata_resolver."
-    ),
-}
 
 
 def _is_type_checking(test: ast.expr) -> bool:
@@ -257,12 +240,11 @@ class Walk:
 
 def check_engine(
     modules: dict[str, Module],
-    exemptions: Mapping[str, str],
     *,
     entry: str = ENGINE_ENTRY,
     verbose: bool = False,
 ) -> int:
-    """Check the engine's reachable definitions and module import exemptions."""
+    """Check the engine's reachable imports and definitions."""
     walk = Walk(modules, ENGINE_GROUP)
     walk.run(ENGINE_MODULE, entry)
 
@@ -288,27 +270,15 @@ def check_engine(
         failures.append("the engine uses marker-set definitions:")
         failures += [f"  {entry}" for entry in used]
 
-    unexpected = sorted(set(importers) - set(exemptions))
-    if unexpected:
-        failures.append("marker sets imported by a module with no exemption:")
-        failures += [f"  {name}:{importers[name]}" for name in unexpected]
-
-    stale = sorted(set(exemptions) - set(importers))
-    if stale:
-        failures.append("EXEMPT names a module that no longer imports marker sets:")
-        failures += [f"  {name}" for name in stale]
+    if importers:
+        failures.append("marker sets imported by an engine dependency:")
+        failures += [f"  {name}:{line}" for name, line in importers.items()]
 
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
 
-    print(
-        f"engine at {ENGINE_MODULE}.{entry} uses no marker-set definition; "
-        f"{len(importers)} exempt modules import them, all accounted for."
-    )
-    if verbose:
-        for name in sorted(importers):
-            print(f"  {name}:{importers[name]}  {exemptions[name]}")
+    print(f"engine at {ENGINE_MODULE}.{entry} neither imports nor uses marker sets.")
     return 0
 
 
@@ -317,7 +287,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
-    return check_engine(load_modules(), EXEMPT, verbose=args.verbose)
+    return check_engine(load_modules(), verbose=args.verbose)
 
 
 if __name__ == "__main__":

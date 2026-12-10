@@ -98,8 +98,16 @@ from nab_provider.provider import (
 )
 from nab_provider.requirements_file import InvalidProjectRequirementError
 from nab_provider.sources.vcs_admission import UnsupportedVcsError
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import IntractableMarkerError, ResolveTarget, host_environment
+from nab_provider.targets.environment import (
+    host_environment,
+)
+from nab_provider.targets.markers import (
+    IntractableMarkerError,
+)
+from nab_provider.targets.model import (
+    ResolveTarget,
+)
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import FakeFetchPort, make_metadata, make_wheel
 from nab_resolver.errors import ResolutionError
 from nab_test_support import get_int_max_str_digits
@@ -416,7 +424,9 @@ def test_source_build_python_lock(
         return host_environment(lambda: marker_environment)
 
     monkeypatch.setattr("nab.config.model.host_environment", source_host_environment)
-    monkeypatch.setattr("nab_provider.target.host_environment", source_host_environment)
+    monkeypatch.setattr(
+        "nab_provider.targets.model.host_environment", source_host_environment
+    )
 
     for name, dependencies in (
         ("first", ['second; python_full_version >= "3.9"']),

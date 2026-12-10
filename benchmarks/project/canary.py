@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
     from nab_project.inputs import ResolveInputs
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
 if sys.version_info >= (3, 11):
     import tomllib

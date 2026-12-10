@@ -16,8 +16,8 @@ from nab_provider.index.listing import ListingDiagnostics
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import DistPolicy
 from nab_provider.provider import ListingFilterCache, Provider
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import (
     make_coordinator,
     make_metadata,

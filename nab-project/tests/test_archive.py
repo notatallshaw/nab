@@ -54,7 +54,7 @@ from nab_provider.provider import (
 )
 from nab_provider.sources.archive import ArchiveRequest
 from nab_provider.sources.model import ArchiveSource
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
 from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator
 

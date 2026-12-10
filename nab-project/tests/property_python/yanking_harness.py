@@ -13,13 +13,13 @@ from packaging.version import Version
 from nab_candidates.file_search import FileMetadataKey, YankAdmissionKey
 from nab_provider.errors import YankAdmissionRequiredError
 from nab_provider.index.files import WheelFile
-from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.policy import ExtrasMode
 from nab_provider.provider import Provider
 from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
 from nab_provider.sources.vcs_admission import VcsConfig
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.markers import dependency_marker_holds
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.yanked.catalogue import Candidate
 from nab_provider.yanked.files import mark_yanked
 from nab_provider.yanked.search import YankSearchProvider

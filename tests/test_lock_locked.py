@@ -29,7 +29,7 @@ from nab_project.lockfile.model import (
 )
 from nab_project.resolve import ResolveResult, TargetResult
 from nab_provider.index.files import WheelFile
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
 from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator
 

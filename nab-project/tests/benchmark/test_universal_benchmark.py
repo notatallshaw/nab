@@ -15,8 +15,8 @@ from benchmarks.project import universal_scenarios, universal_summary
 from nab_project._resolve import engine
 from nab_project.lockfile.model import IndexPin, LockInput, TargetLock, WheelArtifact
 from nab_project.resolve import ResolveResult, TargetResult
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import FakeFetchPort, make_metadata, make_sdist, make_wheel
 from nab_test_support.coordinator import make_coordinator
 

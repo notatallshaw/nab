@@ -10,11 +10,11 @@ from packaging.markers import (
 )
 from packaging.version import Version
 
-from nab_provider.environment import UnevaluableMarkerError, classify_dependency
 from nab_provider.metadata import parse_metadata
 from nab_provider.provider import Provider
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import Matrix
+from nab_provider.targets.environment import UnevaluableMarkerError, classify_dependency
+from nab_provider.targets.matrix import Matrix
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_coordinator, make_metadata, make_wheel
 
 

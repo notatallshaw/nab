@@ -12,7 +12,7 @@ from packaging.version import Version
 
 from benchmarks.project import canary, scenarios
 from nab_provider.index.files import WheelFile
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
 from nab_provider.yanked.files import mark_yanked
 from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver.errors import (

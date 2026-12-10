@@ -44,7 +44,9 @@ __lazy_modules__ = (
     "nab_project.project_input.sources",
     "nab_project.resolve",
     "nab_provider.requirements_file",
-    "nab_provider.target",
+    "nab_provider.targets.environment",
+    "nab_provider.targets.markers",
+    "nab_provider.targets.model",
     "nab_resolver.diagnostics",
     "os",
     "packaging.pylock",
@@ -135,7 +137,12 @@ from nab_provider.requirements_file import (
     expand_extra_requirements,
     iter_group_requirements,
 )
-from nab_provider.target import IntractableMarkerError, UnevaluableMarkerError
+from nab_provider.targets.environment import (
+    UnevaluableMarkerError,
+)
+from nab_provider.targets.markers import (
+    IntractableMarkerError,
+)
 from nab_provider.value import replace
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
@@ -192,7 +199,7 @@ if TYPE_CHECKING:
     from nab_project.inputs import ResolveInputs
     from nab_project.lockfile.preferences import SavedPreferences
     from nab_project.project_input.prepared import PreparedProjectInput
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
     from .._run import RunSettings
     from ..config.ladder import EffectiveValue, Layer

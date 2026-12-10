@@ -28,7 +28,7 @@ from nab_provider.provider import (
     UnsupportedSdistError,
 )
 from nab_provider.sources.model import LocalSource
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
 from nab_provider.testing import (
     FakeFetchPort,
     make_coordinator,

@@ -5,10 +5,11 @@ from __future__ import annotations
 __lazy_modules__ = (
     "collections",
     "collections.abc",
-    "nab_provider.marker_holds",
+    "nab_markersets.markersets",
     "nab_provider.pep508",
     "nab_provider.project_requirements",
     "nab_provider.resolver_inputs",
+    "nab_provider.targets.markers",
     "packaging.errors",
     "packaging.utils",
 )
@@ -21,13 +22,10 @@ from packaging.dependency_groups import DependencyGroupResolver
 from packaging.errors import ExceptionGroup
 from packaging.utils import canonicalize_name
 
-from .marker_holds import (
-    dependency_marker_holds,
+from nab_markersets.markersets import (
     intersect_markers,
-    intractable_as_error,
-    marker_set,
-    marker_uses_extra,
 )
+
 from .pep508 import NESTED_MARKER_MESSAGE, parse_requirement
 from .project_requirements import (
     InvalidProjectRequirementError,
@@ -37,6 +35,12 @@ from .project_requirements import (
 )
 from .resolver_inputs import (
     raise_for_unsatisfiable,
+)
+from .targets.markers import (
+    dependency_marker_holds,
+    intractable_as_error,
+    marker_set,
+    marker_uses_extra,
 )
 
 if TYPE_CHECKING:

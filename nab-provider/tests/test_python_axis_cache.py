@@ -4,7 +4,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from nab_provider import tags
+from nab_provider.targets import tags
 
 
 @pytest.fixture(autouse=True)
@@ -14,23 +14,16 @@ def clean_axis_cache() -> Iterator[None]:
     tags._python_axis_accepts_tags.cache_clear()
 
 
-def test_distinct_packages_and_releases_share_compatibility_work(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls = 0
-    original = tags._python_axis_tags
-
-    def counted(version: str, implementation: str) -> frozenset[tuple[str, str]]:
-        nonlocal calls
-        calls += 1
-        return original(version, implementation)
-
-    monkeypatch.setattr(tags, "_python_axis_tags", counted)
-    for i in range(512):
+def test_distinct_packages_and_releases_share_compatibility_work() -> None:
+    wheel_count = 512
+    for i in range(wheel_count):
         assert tags.python_axis_accepts(
             "3.11", "cpython", f"package{i}-{i}.0-cp311-cp311-manylinux_2_17_x86_64.whl"
         )
-    assert calls == 1
+
+    cache = tags._python_axis_accepts_tags.cache_info()
+    assert cache.misses == 1
+    assert cache.hits == wheel_count - 1
 
 
 def test_target_changes_do_not_reuse_another_axes_answer() -> None:

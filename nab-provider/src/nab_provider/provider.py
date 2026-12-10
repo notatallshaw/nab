@@ -17,7 +17,6 @@ __lazy_modules__ = (
     "nab_provider._provider.listings.record_counts",
     "nab_provider.conflict_kind",
     "nab_provider.declarations",
-    "nab_provider.environment",
     "nab_provider.errors",
     "nab_provider.extra_keys",
     "nab_provider.fetch_port",
@@ -26,6 +25,7 @@ __lazy_modules__ = (
     "nab_provider.ranges",
     "nab_provider.sources.vcs_admission",
     "nab_provider.stats",
+    "nab_provider.targets.environment",
     "nab_resolver.diagnostics",
     "packaging.markers",
     "packaging.specifiers",
@@ -70,7 +70,6 @@ from ._provider.listings.candidate_views import CandidateView
 from ._provider.listings.record_counts import RecordCounter
 from .conflict_kind import EMPTY_MEMBERSHIP_SETS
 from .declarations import DependencyDeclaration
-from .environment import host_environment
 from .errors import (
     ForeignMetadataError,
     IncompatiblePythonError,
@@ -119,6 +118,7 @@ from .sources.vcs_admission import (
     VcsConfig,
 )
 from .stats import ProviderStats
+from .targets.environment import host_environment
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -146,8 +146,8 @@ if TYPE_CHECKING:
     from .overrides import IndexOverride, PackageOverride
     from .ranges import DisplayNarrowing
     from .sources.model import ArchiveMaterializations
-    from .tags import TagSet
-    from .target import ResolveTarget
+    from .targets.model import ResolveTarget
+    from .targets.tags import TagSet
 
 __all__ = [
     "BuildPolicy",

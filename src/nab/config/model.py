@@ -69,13 +69,19 @@ from nab_provider.policy import (
     ResolveMode,
 )
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
-from nab_provider.target import (
+from nab_provider.targets.environment import (
+    host_environment,
+)
+from nab_provider.targets.model import (
     PLATFORM_MARKERS,
     ResolveTarget,
-    check_free_threaded,
-    host_environment,
+)
+from nab_provider.targets.python import (
     names_a_micro,
     python_axis_environment,
+)
+from nab_provider.targets.tags import (
+    check_free_threaded,
 )
 from nab_provider.value import FACTORY, FactoryDefault, factory_value
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
@@ -112,8 +118,8 @@ if TYPE_CHECKING:
     from nab_project.project_input.prepared import PreparedProjectInput
     from nab_provider.overrides import IndexOverride, PackageOverride
     from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
-    from nab_provider.tags import PlatformSpec
-    from nab_provider.target import Matrix
+    from nab_provider.targets.matrix import Matrix
+    from nab_provider.targets.tags import PlatformSpec
 
     from .ladder import Layer
 
@@ -1044,7 +1050,7 @@ def _check_requires_python_admits_target(
     rejects, so it fails loud and names the knob that moves the target.
 
     The declaration goes through
-    :meth:`~nab_provider.target.ResolveTarget.admits_requires_python`, the
+    :meth:`~nab_provider.targets.model.ResolveTarget.admits_requires_python`, the
     comparison every candidate's ``Requires-Python`` takes, so it is read at
     the language minor and a micro floor like ``>= "3.11.4"`` admits a 3.11
     target. The error names the shared Python setting or the implementation

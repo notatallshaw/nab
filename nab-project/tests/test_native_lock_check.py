@@ -29,8 +29,8 @@ from nab_project.lockfile.native.poetry import write_poetry_lock
 from nab_project.lockfile.native.saved import NativeSolution, decode_native_solution
 from nab_project.lockfile.native.uv import write_uv_lock
 from nab_project.lockfile.preferences import read_lock_preferences
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 
 _HASH = (("sha256", "ab" * 32),)
 

@@ -10,7 +10,7 @@ from packaging import utils as upstream_utils
 from packaging.utils import BuildTag
 
 from nab_provider.index.files import WheelFile
-from nab_provider.tags import (
+from nab_provider.targets.tags import (
     _MACOS_TAG_FLOOR,
     _PLATFORM_ARCH,
     PlatformSpec,

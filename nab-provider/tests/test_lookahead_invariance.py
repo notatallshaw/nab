@@ -35,7 +35,7 @@ from packaging.version import Version
 
 from nab_provider.index.files import WheelFile
 from nab_provider.provider import Provider
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
 from nab_provider.testing import make_coordinator, make_metadata
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility

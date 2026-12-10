@@ -65,8 +65,8 @@ from nab_provider.policy import (
 )
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ImplementationOverride, MatrixInclude
+from nab_provider.targets.matrix import ImplementationOverride, MatrixInclude
+from nab_provider.targets.tags import PlatformSpec
 
 
 def _parse(value: Any, where: str) -> Any:

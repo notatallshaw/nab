@@ -36,7 +36,7 @@ from nab_provider.requirements_file import (
 )
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
-from nab_provider.tags import PlatformSpec
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.value import replace
 
 from .. import toml_io
@@ -53,7 +53,7 @@ from ..project_input.pyproject import (
 )
 
 if TYPE_CHECKING:
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
     from ..inputs import ResolveInputs
     from ..project_input.prepared import PreparedProjectInput

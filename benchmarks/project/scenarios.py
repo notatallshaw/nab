@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
     from nab_project.inputs import ResolveInputs
     from nab_provider.index.config import IndexConfig
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
 if sys.version_info >= (3, 11):
     import tomllib

@@ -17,8 +17,8 @@ from nab_project.fetch.coordinator import FetchCoordinator
 from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.index.files import WheelFile
 from nab_provider.provider import Provider
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_metadata, make_sdist, make_wheel
 from nab_resolver.resolver import Resolver
 

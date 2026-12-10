@@ -17,9 +17,9 @@ from typing import Any, ClassVar
 
 import pytest
 
-from nab_provider.environment import marker_environment
 from nab_provider.errors import IndexAccessError
 from nab_provider.policy import MetadataPolicy
+from nab_provider.targets.environment import marker_environment
 from nab_provider.value import replace
 from nab_test_support import get_int_max_str_digits
 
@@ -110,13 +110,17 @@ from nab_provider.overrides import IndexOverride
 from nab_provider.provider import BuildPolicy, DistPolicy, Provider
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import (
-    ResolveTarget,
-    environment_declaration,
+from nab_provider.targets.boundaries import (
     micro_boundary_points,
     slices_from_points,
 )
+from nab_provider.targets.model import (
+    ResolveTarget,
+)
+from nab_provider.targets.selectors import (
+    environment_declaration,
+)
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_metadata, make_sdist, make_wheel, pkg_override
 from nab_test_support.coordinator import make_coordinator
 

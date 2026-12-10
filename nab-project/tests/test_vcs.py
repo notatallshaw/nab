@@ -26,7 +26,7 @@ from nab_provider.provider import (
 from nab_provider.sources.model import LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
 from nab_provider.sources.vcs_request import VcsClone, VcsCloneError, VcsRequest
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
 from nab_provider.testing import FakeFetchPort
 from nab_test_support.coordinator import make_coordinator
 
