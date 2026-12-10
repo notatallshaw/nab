@@ -14,6 +14,7 @@ from nab_provider.archive import ArchiveRequest
 
 from .dependency_inputs import dependency_input_requirements
 from .input_source import InputChangedError
+from .prepared_input import LocalInputSnapshot
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -58,7 +59,12 @@ class DependencySourceReader:
         )
         self.fetch = fetch
         self.offline = offline
-        self.local_inputs: dict[Path, str] = {}
+        self._local_inputs: dict[Path, LocalInputSnapshot] = {}
+
+    @property
+    def local_inputs(self) -> tuple[LocalInputSnapshot, ...]:
+        """Expose the local declaration files this reader has checked."""
+        return tuple(self._local_inputs.values())
 
     def requirements(
         self,
@@ -84,11 +90,8 @@ class DependencySourceReader:
                 msg = "dependency input path cannot be combined with URL/hash"
                 raise ValueError(msg)
 
-            return partial(
-                _read_local_input,
-                (self.root / local).resolve(),
-                self.local_inputs,
-            )
+            root = (self.root / local).absolute()
+            return partial(_read_local_input, root, root.resolve(), self._local_inputs)
 
         request, digest = _archive_input(declaration)
         return self._archive_reader(request, digest)
@@ -125,15 +128,23 @@ class DependencySourceReader:
         return read_archive
 
 
-def _read_local_input(root: Path, inputs: dict[Path, str], relative: str) -> str:
-    """Read a file inside the source tree and check it against any earlier read."""
-    file = (root / source_relative_path(relative)).resolve()
-    if not file.is_relative_to(root):
-        msg = f"dependency input file escapes {root}"
+def _read_local_input(
+    root: Path,
+    resolved_root: Path,
+    inputs: dict[Path, LocalInputSnapshot],
+    relative: str,
+) -> str:
+    """Read a declaration within its source tree and remember how it was addressed."""
+    path = root / source_relative_path(relative)
+    resolved = path.resolve()
+    if not resolved.is_relative_to(resolved_root):
+        msg = f"dependency input file escapes {resolved_root}"
         raise ValueError(msg)
 
-    text = file.read_text(encoding="utf-8")
-    if inputs.setdefault(file, text) != text:
-        msg = f"project inputs changed while locking: {file}"
+    text = resolved.read_text(encoding="utf-8")
+    snapshot = LocalInputSnapshot(path, resolved, text)
+    if inputs.setdefault(path, snapshot) != snapshot:
+        msg = f"project inputs changed while locking: {path}"
         raise InputChangedError(msg)
+
     return text

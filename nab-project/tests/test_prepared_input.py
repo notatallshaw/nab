@@ -5,8 +5,9 @@ from pathlib import Path
 import pytest
 
 from nab_project import toml_io
+from nab_project.dependency_sources import DependencySourceReader
 from nab_project.input_source import InputChangedError, InputFormat, read_input_document
-from nab_project.prepared_input import PreparedProjectInput
+from nab_project.prepared_input import LocalInputSnapshot, PreparedProjectInput
 
 
 def test_views_are_independent_and_do_not_change_normal_source_reads(
@@ -17,7 +18,7 @@ def test_views_are_independent_and_do_not_change_normal_source_reads(
     original = toml_io.load_path(path)
     document = {"project": {"name": "derived", "dependencies": ["dep"]}}
     prepared = PreparedProjectInput(
-        path, original, document, identity={"lock": "test"}, local_inputs={}
+        path, original, document, identity={"lock": "test"}, local_inputs=()
     )
     document["project"]["dependencies"].append("later")
     first = read_input_document(path, project_input=prepared)
@@ -40,7 +41,7 @@ def test_deeply_nested_values_are_checked_for_changes(tmp_path: Path) -> None:
     path.write_text(f"{key} = [1]\n")
     original = toml_io.load_path(path)
     prepared = PreparedProjectInput(
-        path, original, original, identity={}, local_inputs={}
+        path, original, original, identity={}, local_inputs=()
     )
 
     path.write_text(f"{key} = [1] # comment\n")
@@ -56,7 +57,7 @@ def test_semantic_root_changes_are_refused_but_comments_are_not(tmp_path: Path) 
     path.write_text('[project]\nname="original"\n')
     original = toml_io.load_path(path)
     prepared = PreparedProjectInput(
-        path, original, original, identity={}, local_inputs={}
+        path, original, original, identity={}, local_inputs=()
     )
     with path.open("a") as file:
         file.write("# annotation\n")
@@ -71,7 +72,7 @@ def test_unchanged_nan_survives_comments_and_table_reordering(tmp_path: Path) ->
     path.write_text('[project]\nname="root"\n[tool.example]\nvalues=[{limit=nan}]\n')
     original = toml_io.load_path(path)
     prepared = PreparedProjectInput(
-        path, original, original, identity={}, local_inputs={}
+        path, original, original, identity={}, local_inputs=()
     )
 
     assert prepared.read(path)["project"] == {"name": "root"}
@@ -98,7 +99,7 @@ def test_changed_toml_values_are_refused(
     path.write_text(f"[tool.example]\nvalues=[{{limit={before}}}]\n")
     original = toml_io.load_path(path)
     prepared = PreparedProjectInput(
-        path, original, original, identity={}, local_inputs={}
+        path, original, original, identity={}, local_inputs=()
     )
 
     path.write_text(f"[tool.example]\nvalues=[{{limit={after}}}]\n")
@@ -115,10 +116,13 @@ def test_watched_local_files_and_configuration_presence_are_checked(
     local = tmp_path / "local.toml"
     if change != "create":
         local.write_text("original")
-    expected = None if change == "create" else "original"
     original = toml_io.load_path(path)
     prepared = PreparedProjectInput(
-        path, original, original, identity={}, local_inputs={local: expected}
+        path,
+        original,
+        original,
+        identity={},
+        local_inputs=(LocalInputSnapshot.capture(local),),
     )
     assert prepared.read(path) == original
     if change == "delete":
@@ -144,7 +148,7 @@ def test_prepared_identity_and_roots_are_part_of_saved_validation(
         original,
         {"project": {"dependencies": ["dep"]}},
         identity={"lock": "dev"},
-        local_inputs={},
+        local_inputs=(),
     )
     snapshot = snapshot_inputs(
         path, ResolveInputs(), [ResolveTarget.for_host()], project_input=prepared
@@ -229,7 +233,11 @@ def test_second_identity_keeps_the_same_checked_files(tmp_path: Path) -> None:
     local.write_text("foo")
     document = toml_io.load_path(path)
     first = PreparedProjectInput(
-        path, document, document, identity={"plan": "a"}, local_inputs={local: "foo"}
+        path,
+        document,
+        document,
+        identity={"plan": "a"},
+        local_inputs=(LocalInputSnapshot.capture(local),),
     )
     second = first.with_identity({"plan": "b"})
 
@@ -238,3 +246,46 @@ def test_second_identity_keeps_the_same_checked_files(tmp_path: Path) -> None:
     local.write_text("bar")
     with pytest.raises(InputChangedError):
         second.read(path)
+
+
+@pytest.mark.parametrize(
+    "retarget_directory", [False, True], ids=["file", "source-root"]
+)
+def test_local_input_symlink_must_keep_its_target(
+    tmp_path: Path, *, retarget_directory: bool
+) -> None:
+    project = tmp_path / "pyproject.toml"
+    project.write_text('[project]\nname = "app"\n', encoding="utf-8")
+    original = toml_io.load_path(project)
+
+    before = tmp_path / "before" / "requirements.txt"
+    after = tmp_path / "after" / "requirements.txt"
+    for path, name in ((before, "first"), (after, "second")):
+        path.parent.mkdir()
+        path.write_text(f"{name}==1\n", encoding="utf-8")
+
+    if retarget_directory:
+        link = tmp_path / "source"
+        source = {"path": "source"}
+        first, second = before.parent, after.parent
+    else:
+        link = tmp_path / "requirements.txt"
+        source = {"path": "."}
+        first, second = before, after
+    link.symlink_to(first, target_is_directory=retarget_directory)
+
+    reader = DependencySourceReader(tmp_path, None, lambda url: b"", offline=True)
+    selection = {"requirements-files": ["requirements.txt"]}
+    assert reader.requirements(source, selection) == ["first==1"]
+    prepared = PreparedProjectInput(
+        project, original, original, identity={}, local_inputs=reader.local_inputs
+    )
+    assert prepared.read(project) == original
+
+    link.unlink()
+    link.symlink_to(second, target_is_directory=retarget_directory)
+
+    with pytest.raises(InputChangedError, match="project inputs changed"):
+        prepared.read(project)
+    with pytest.raises(InputChangedError, match="project inputs changed"):
+        reader.requirements(source, selection)

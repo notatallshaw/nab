@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from nab_index.urls import strip_userinfo
 from nab_project.dependency_inputs import input_table
 from nab_project.lockfile.evidence import validation_digest
-from nab_project.prepared_input import PreparedProjectInput
+from nab_project.prepared_input import LocalInputSnapshot, PreparedProjectInput
 from nab_project.resolve import ResolveBatch, complete_project_requirements
 
 from .config.model import plan_targets, read_pyproject_config
@@ -131,12 +131,8 @@ def prepare_lock_input(
             source["url"] = strip_userinfo(url)
         identities[name] = source
 
-    local_inputs: dict[Path, str | None] = dict(reader.local_inputs)
-    configuration = path.parent / "nab.toml"
-    try:
-        local_inputs[configuration] = configuration.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        local_inputs[configuration] = None
+    configuration = LocalInputSnapshot.capture(path.parent / "nab.toml")
+    local_inputs = (*reader.local_inputs, configuration)
     view = dict(document)
     project = dict(input_table(view.get("project", {}), "project"))
     view["project"] = project
