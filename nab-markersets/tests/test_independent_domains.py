@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from nab_markersets._algebra import formula, rendering
+from nab_markersets._algebra import formula, rendering, work
 from nab_markersets._algebra import operations as engine
+from nab_markersets._algebra import rows as row_operations
 from nab_markersets.markersets import MarkerSet
 
 if TYPE_CHECKING:
@@ -17,10 +18,13 @@ if TYPE_CHECKING:
 
 def _cover(text: str, within: str, max_cells: int = 100_000) -> formula.Formula | None:
     """Attempt the independent cover directly so a fallback cannot hide a defect."""
-    source = engine._prepare_cover(rendering.to_nnf(formula.parse(text)))
+    source = row_operations._prepare_cover(rendering.to_nnf(formula.parse(text)))
     store = engine.Memo()
-    return engine._independent_cover(
-        source, engine._decompose_rows(formula.parse(within), store), max_cells, store
+    return row_operations._independent_cover(
+        source,
+        row_operations._decompose_rows(formula.parse(within), store),
+        max_cells,
+        store,
     )
 
 
@@ -156,13 +160,15 @@ def test_nonseparable_equivalence_uses_original_formulas(equal: bool) -> None:
     )
     universe = formula.parse('python_version >= "3.10" and python_version < "3.12"')
     store = engine.Memo()
-    rows = engine._decompose_rows(universe, store)
+    rows = row_operations._decompose_rows(universe, store)
     assert (
-        engine._independent_rows_equivalent(left, right, rows, 6, 100_000, store)
+        row_operations._independent_rows_equivalent(
+            left, right, rows, 6, 100_000, store
+        )
         is equal
     )
     assert (
-        engine.equivalent_within_rows(
+        row_operations.equivalent_within_rows(
             left, right, universe, 100_000, max_work=1_000_000
         )
         is equal
@@ -173,55 +179,55 @@ def test_nonseparable_equivalence_uses_original_formulas(equal: bool) -> None:
 def test_owned_comparison_budget_restores_unset_meter(
     monkeypatch: pytest.MonkeyPatch, budget: int
 ) -> None:
-    monkeypatch.setattr(engine._work_meter, "remaining", None, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", None, raising=False)
     with pytest.raises(engine.IntractableMarkerSet, match="max_work"):
-        engine.equivalent_within_rows(
+        row_operations.equivalent_within_rows(
             formula.TRUE, formula.TRUE, formula.FALSE, 100_000, max_work=budget
         )
-    assert engine._work_meter.remaining is None
+    assert work.meter.remaining is None
 
 
 def test_comparison_borrows_and_consumes_outer_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(engine._work_meter, "remaining", 10_000, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", 10_000, raising=False)
     source = formula.parse('"a" in extras')
-    assert engine.equivalent_within_rows(
+    assert row_operations.equivalent_within_rows(
         source, source, formula.TRUE, 100_000, max_work=0
     )
-    assert 0 < engine._work_meter.remaining < 10_000
-    monkeypatch.setattr(engine._work_meter, "remaining", -1)
+    assert 0 < work.meter.remaining < 10_000
+    monkeypatch.setattr(work.meter, "remaining", -1)
     with pytest.raises(engine.IntractableMarkerSet, match="max_work"):
-        engine.equivalent_within_rows(
+        row_operations.equivalent_within_rows(
             source, source, formula.FALSE, 100_000, max_work=10_000
         )
-    assert engine._work_meter.remaining < -1
+    assert work.meter.remaining < -1
 
 
 def test_partial_attempt_does_not_reset_fallback_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original = engine._rows_equivalent
+    original = row_operations._rows_equivalent
     remaining: list[int] = []
 
     def fallback(
         left: formula.Formula,
-        rows: Sequence[engine._Row],
+        rows: Sequence[row_operations.Row],
         right: Sequence[formula.Formula],
         max_cells: int,
         store: engine.Memo,
     ) -> bool:
-        remaining.append(engine._work_meter.remaining)
+        remaining.append(work.meter.remaining)
         return original(left, rows, right, max_cells, store)
 
-    monkeypatch.setattr(engine, "_rows_equivalent", fallback)
-    monkeypatch.setattr(engine._work_meter, "remaining", 10_000, raising=False)
+    monkeypatch.setattr(row_operations, "_rows_equivalent", fallback)
+    monkeypatch.setattr(work.meter, "remaining", 10_000, raising=False)
     source = formula.parse('"a" in extras')
-    assert engine.equivalent_within_rows(
+    assert row_operations.equivalent_within_rows(
         source, source, formula.TRUE, 16, max_work=10_000
     )
     assert len(remaining) == 1
-    assert 0 < engine._work_meter.remaining <= remaining[0] < 10_000
+    assert 0 < work.meter.remaining <= remaining[0] < 10_000
 
 
 def test_repeated_source_leaves_are_charged_before_comparison(
@@ -230,12 +236,12 @@ def test_repeated_source_leaves_are_charged_before_comparison(
     source = formula.parse('"a" in extras')
     # Deliberately retain repeated executable leaves instead of parser normalization.
     repeated = formula.AndNode((source,) * 100)
-    monkeypatch.setattr(engine._work_meter, "remaining", None, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", None, raising=False)
     with pytest.raises(engine.IntractableMarkerSet, match="max_work"):
-        engine.equivalent_within_rows(
+        row_operations.equivalent_within_rows(
             repeated, repeated, formula.TRUE, 100_000, max_work=1_000
         )
-    assert engine._work_meter.remaining is None
+    assert work.meter.remaining is None
 
 
 def _forbid_column_builds(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -245,7 +251,7 @@ def _forbid_column_builds(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.fail("comparison built truth columns before admission")
 
     monkeypatch.setattr(engine, "_compile_cell_truth_masks", unexpected)
-    monkeypatch.setattr(engine, "_membership_columns", unexpected)
+    monkeypatch.setattr(row_operations, "_membership_columns", unexpected)
 
 
 def test_empty_rows_do_not_allocate_a_membership_powerset(
@@ -253,7 +259,7 @@ def test_empty_rows_do_not_allocate_a_membership_powerset(
 ) -> None:
     _forbid_column_builds(monkeypatch)
     source = formula.parse('"a" in extras')
-    assert engine.equivalent_within_rows(
+    assert row_operations.equivalent_within_rows(
         source, formula.FALSE, formula.FALSE, 100_000, max_work=100_000
     )
 
@@ -265,7 +271,7 @@ def test_first_row_difference_precedes_later_intractable_row() -> None:
         + " and ".join(f'"e{index}" in dependency_groups' for index in range(16))
         + ")"
     )
-    assert not engine.equivalent_within_rows(
+    assert not row_operations.equivalent_within_rows(
         left, formula.FALSE, universe, 100_000, max_work=100_000
     )
 
@@ -274,10 +280,10 @@ def test_first_row_difference_precedes_later_intractable_row() -> None:
 def test_membership_admission_precedes_positioned_integer_construction(
     monkeypatch: pytest.MonkeyPatch, max_cells: int
 ) -> None:
-    atoms = engine._prepare_cover(
+    atoms = row_operations._prepare_cover(
         formula.parse(" and ".join(f'"n{index}" in extras' for index in range(6)))
     ).atoms
-    axis = engine._FreeSetAxis(atoms, ())
+    axis = row_operations._FreeSetAxis(atoms, ())
     reads: list[formula.Atom] = []
     original = formula.Atom.__getattribute__
 
@@ -287,7 +293,7 @@ def test_membership_admission_precedes_positioned_integer_construction(
         return original(atom, name)
 
     monkeypatch.setattr(formula.Atom, "__getattribute__", observed)
-    assert engine._membership_patterns(axis, 1, max_cells) is None
+    assert row_operations._membership_patterns(axis, 1, max_cells) is None
     assert reads == []
 
 
@@ -297,8 +303,8 @@ def test_combined_table_allowance_declines_before_mask_construction(
     _forbid_column_builds(monkeypatch)
     source = formula.parse('"a" in extras')
     assert (
-        engine._independent_rows_equivalent(
-            source, source, [engine._Row({}, formula.TRUE)], 2, 75, engine.Memo()
+        row_operations._independent_rows_equivalent(
+            source, source, [row_operations.Row({}, formula.TRUE)], 2, 75, engine.Memo()
         )
         is None
     )
@@ -310,7 +316,7 @@ def test_combined_table_allowance_declines_before_mask_construction(
 def test_payload_accounts_for_full_mask_construction_carry(
     bits: int, units: int
 ) -> None:
-    assert engine._integer_payload_units(bits) == units
+    assert row_operations._integer_payload_units(bits) == units
 
 
 def test_original_complements_are_compared_without_a_cover_normal_form() -> None:
@@ -326,11 +332,11 @@ def test_cap_declined_factor_becomes_admissible_after_general_atom_shrink(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     attempts: list[tuple[int, bool]] = []
-    original = engine._independent_cover
+    original = row_operations._independent_cover
 
     def cover(
-        source: engine._CoverInput,
-        rows: Sequence[engine._Row],
+        source: row_operations._CoverInput,
+        rows: Sequence[row_operations.Row],
         max_cells: int,
         store: engine.Memo,
     ) -> formula.Formula | None:
@@ -338,15 +344,18 @@ def test_cap_declined_factor_becomes_admissible_after_general_atom_shrink(
         attempts.append((len(source.atoms), result is None))
         return result
 
-    monkeypatch.setattr(engine, "_independent_cover", cover)
+    monkeypatch.setattr(row_operations, "_independent_cover", cover)
     text = '"a" in extras and os_name == "posix"'
     universe = formula.parse('os_name == "posix"')
-    result = engine.simplify_within(formula.parse(text), universe, 100, 1_000_000)
+    result = row_operations.simplify_within(
+        formula.parse(text), universe, 100, 1_000_000
+    )
     assert MarkerSet._wrap(result).to_marker_string() == '"a" in extras'
     assert attempts[0] == (2, True)
     assert attempts[-1] == (1, False)
     assert (
-        engine.simplify_within(result, universe, 100, 1_000_000).key() == result.key()
+        row_operations.simplify_within(result, universe, 100, 1_000_000).key()
+        == result.key()
     )
 
 
@@ -358,21 +367,21 @@ def test_bound_only_columns_are_reserved_before_truth_compilation(
         'python_version >= "3.10" and python_version < "3.12" and "x" in platform_release'
     )
     store = engine.Memo()
-    rows = engine._decompose_rows(bound, store)
-    axis = engine._free_set_axis(formula.collect_atoms(source), rows)
+    rows = row_operations._decompose_rows(bound, store)
+    axis = row_operations._free_set_axis(formula.collect_atoms(source), rows)
     assert axis is not None
     calls: list[int] = []
     original = engine._compile_cell_truth_masks
 
     def compile_columns(
-        space: engine._CellSpace, size: int
+        space: engine.CellSpace, size: int
     ) -> tuple[dict[formula.Atom, int], int]:
         calls.append(size)
         return original(space, size)
 
     # No source scalar columns exist; every scalar partition column belongs to the bound.
     predicates = formula.collect_atoms(rows[0].bound)
-    space = engine._cell_space(
+    space = engine.cell_space(
         formula.make_and(formula.AtomLeaf(atom) for atom in predicates), 100_000, store
     )
     size = 1
@@ -380,17 +389,17 @@ def test_bound_only_columns_are_reserved_before_truth_compilation(
         size *= len(partition)
     required = 2 * len(predicates) + (
         len(predicates) + 3
-    ) * engine._integer_payload_units(size)
+    ) * row_operations._integer_payload_units(size)
     monkeypatch.setattr(engine, "_compile_cell_truth_masks", compile_columns)
     assert (
-        engine._row_pattern_columns(
+        row_operations._row_pattern_columns(
             (), rows[0], 100_000, store, max_buffer_units=required - 1
         )
         is None
     )
     assert calls == []
     assert (
-        engine._row_pattern_columns(
+        row_operations._row_pattern_columns(
             (), rows[0], 100_000, store, max_buffer_units=required
         )
         is not None
@@ -406,15 +415,15 @@ def test_original_node_work_prices_repeated_complements(
     for _ in range(40):
         nested = formula.NotNode(nested)
     charges: list[int] = []
-    original = engine.charge_work
+    original = work.charge_work
 
     def charge(units: int) -> None:
         charges.append(units)
         original(units)
 
-    monkeypatch.setattr(engine, "charge_work", charge)
-    monkeypatch.setattr(engine._work_meter, "remaining", None, raising=False)
-    assert engine.equivalent_within_rows(
+    monkeypatch.setattr(work, "charge_work", charge)
+    monkeypatch.setattr(work.meter, "remaining", None, raising=False)
+    assert row_operations.equivalent_within_rows(
         nested, source, formula.TRUE, 100_000, max_work=100_000
     )
     # The per-cell comparison prices41 source nodes,1 right node and its loop work.
@@ -426,11 +435,13 @@ def test_equivalence_skips_false_and_semantically_empty_rows() -> None:
     store = engine.Memo()
     empty = formula.parse('python_version == "3.10" and python_full_version >= "3.11"')
     rows = [
-        engine._Row({}, formula.FALSE),
-        engine._Row({}, empty),
-        engine._Row({}, formula.TRUE),
+        row_operations.Row({}, formula.FALSE),
+        row_operations.Row({}, empty),
+        row_operations.Row({}, formula.TRUE),
     ]
-    assert engine._independent_rows_equivalent(source, source, rows, 2, 100_000, store)
+    assert row_operations._independent_rows_equivalent(
+        source, source, rows, 2, 100_000, store
+    )
 
 
 @pytest.mark.parametrize("variable", ["extras", "dependency_groups"])
@@ -440,7 +451,7 @@ def test_membership_columns_match_each_subset(variable: str) -> None:
         f'"{name}" {op} {variable}' for name in names for op in ("in", "not in")
     ]
     atoms = formula.collect_atoms(formula.parse(" and ".join(predicates)))
-    table = engine._membership_columns(atoms, 1 << len(names))
+    table = row_operations._membership_columns(atoms, 1 << len(names))
 
     assert table.size == 1 << len(names)
     assert table.within == (1 << table.size) - 1
@@ -454,8 +465,13 @@ def test_membership_columns_match_each_subset(variable: str) -> None:
 def test_unadmitted_membership_domain_declines_without_preparing_columns() -> None:
     source = formula.parse(" and ".join(f'"n{index}" in extras' for index in range(16)))
     assert (
-        engine._independent_rows_equivalent(
-            source, source, [engine._Row({}, formula.TRUE)], 32, 100_000, engine.Memo()
+        row_operations._independent_rows_equivalent(
+            source,
+            source,
+            [row_operations.Row({}, formula.TRUE)],
+            32,
+            100_000,
+            engine.Memo(),
         )
         is None
     )
@@ -469,24 +485,26 @@ def test_scalar_projection_work_prices_every_column_width(
     )
     universe = formula.parse('python_version >= "3.10" and python_version < "3.12"')
     store = engine.Memo()
-    rows = engine._decompose_rows(universe, store)
-    axis = engine._free_set_axis(formula.collect_atoms(source), rows)
+    rows = row_operations._decompose_rows(universe, store)
+    axis = row_operations._free_set_axis(formula.collect_atoms(source), rows)
     assert axis is not None
-    columns = engine._row_pattern_columns(axis.others, rows[0], 100_000, store)
-    membership = engine._row_pattern_columns(
-        axis.members, engine._Row({}, formula.TRUE), 100_000, store
+    columns = row_operations._row_pattern_columns(axis.others, rows[0], 100_000, store)
+    membership = row_operations._row_pattern_columns(
+        axis.members, row_operations.Row({}, formula.TRUE), 100_000, store
     )
     assert columns is not None
     assert membership is not None
     charges: list[int] = []
-    original = engine.charge_work
+    original = work.charge_work
 
     def charge(units: int) -> None:
         charges.append(units)
         original(units)
 
-    monkeypatch.setattr(engine, "charge_work", charge)
-    assert engine._compare_independent_row(source, source, axis, membership, columns, 8)
+    monkeypatch.setattr(work, "charge_work", charge)
+    assert row_operations._compare_independent_row(
+        source, source, axis, membership, columns, 8
+    )
     expected = membership.size * (8 + len(axis.others) + 1) + columns.size * (
         len(axis.others) + 1
     )

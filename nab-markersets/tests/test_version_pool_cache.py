@@ -6,7 +6,7 @@ import pytest
 from packaging.version import Version
 
 from nab_markersets._algebra import operations as engine
-from nab_markersets._algebra import partitions
+from nab_markersets._algebra import partitions, work
 from nab_markersets.markersets import DecisionStore, MarkerSet
 
 
@@ -191,13 +191,13 @@ def test_public_pool_reuse_preserves_witnesses_and_cell_work(
     monkeypatch.setattr(partitions, "VERSION_POOL_MAX_UNITS", 0)
     expected = [marker.witness(store=DecisionStore()) for marker in markers]
     requests.clear()
-    monkeypatch.setattr(engine._work_meter, "remaining", 1_000_000, raising=False)
+    monkeypatch.setattr(work.meter, "remaining", 1_000_000, raising=False)
     uncached = DecisionStore()
     assert [marker.witness(store=uncached) for marker in markers] == expected
     baseline = len(requests)
-    remaining = engine._work_meter.remaining
+    remaining = work.meter.remaining
     requests.clear()
-    engine._work_meter.remaining = 1_000_000
+    work.meter.remaining = 1_000_000
     monkeypatch.setattr(partitions, "VERSION_POOL_MAX_UNITS", 4096)
     cached = DecisionStore()
     actual = [marker.witness(store=cached) for marker in markers]
@@ -205,7 +205,7 @@ def test_public_pool_reuse_preserves_witnesses_and_cell_work(
     assert 0 < len(requests) < baseline
     assert cached.pools
     assert cached.gaps is None
-    assert engine._work_meter.remaining == remaining
+    assert work.meter.remaining == remaining
     for marker, witness in zip(markers, actual, strict=True):
         assert witness is not None
         assert marker.evaluate(witness)
