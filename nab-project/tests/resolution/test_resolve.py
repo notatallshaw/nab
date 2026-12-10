@@ -5457,162 +5457,101 @@ class TestCheckGroupDisjointnessAcrossTuples:
 
 
 class TestResolveUniversalPyprojectGroupConflict:
-    """``resolve_universal_pyproject`` raises early for a direct group
-    conflict instead of returning per-tuple ``TupleResult.error``
-    strings."""
-
-    def test_marker_gated_conflict_raises_early(self, tmp_path: Path) -> None:
-        """A conflict live on only one matrix tuple raises before resolve.
-
-        ``resolve_universal`` is patched so a regression that lets the
-        pre-pass slip through would call it (and the assertion that it
-        was never called fails) rather than reaching PyPI.
-        """
+    @respx.mock
+    @pytest.mark.parametrize(
+        ("requirement", "conflicting_targets"),
+        [
+            pytest.param(
+                "foo<2 ; python_version < '3.12'",
+                ("py311-linux_x86_64",),
+                id="one-target",
+            ),
+            pytest.param(
+                "foo<2",
+                ("py311-linux_x86_64", "py312-linux_x86_64"),
+                id="both-targets",
+            ),
+        ],
+    )
+    def test_conflict_raises_before_index_requests(
+        self,
+        tmp_path: Path,
+        requirement: str,
+        conflicting_targets: tuple[str, ...],
+    ) -> None:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(
             '[project]\nname = "x"\ndependencies = ["base"]\n'
             "[dependency-groups]\n"
-            "a = [\"foo<2 ; python_version < '3.12'\"]\n"
-            'b = ["foo>=2"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            "[tool.nab.matrix]\n"
-            'python = ">=3.11,<3.13"\n'
-            'platforms = ["linux_x86_64"]\n'
+            f'a = ["{requirement}"]\n'
+            'b = ["foo>=2"]\n',
+            encoding="utf-8",
         )
-        with (
-            patch("nab_project.resolve.resolve_with_coordinator") as mock_universal,
-            pytest.raises(ResolutionError) as info,
-        ):
-            _resolved(
-                pyproject,
-                groups=["a", "b"],
-                inputs=ResolveInputs(build_policy=BuildPolicy.NEVER),
-                targets=Matrix(
-                    python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
-                ).expand(),
+        targets = Matrix(
+            python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
+        ).expand()
+
+        with pytest.raises(ResolutionError) as info:
+            resolve_for_targets(
+                pyproject, HttpxAsyncTransport(), groups=["a", "b"], targets=targets
             )
-        mock_universal.assert_not_called()
+
         message = str(info.value)
         assert "Dependency groups" in message
         assert "'a'" in message
         assert "'b'" in message
         assert "foo" in message
-        assert "py311-linux_x86_64" in message
-        assert "py312-linux_x86_64" not in message
-
-    def test_conflict_on_all_tuples_raises_early(self, tmp_path: Path) -> None:
-        """An unconditional conflict raises naming every tuple."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\nname = "x"\ndependencies = ["base"]\n'
-            "[dependency-groups]\n"
-            'a = ["foo<2"]\n'
-            'b = ["foo>=2"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            "[tool.nab.matrix]\n"
-            'python = ">=3.11,<3.13"\n'
-            'platforms = ["linux_x86_64"]\n'
+        assert (
+            tuple(t.label for t in targets if t.label in message) == conflicting_targets
         )
-        with (
-            patch("nab_project.resolve.resolve_with_coordinator") as mock_universal,
-            pytest.raises(ResolutionError) as info,
-        ):
-            _resolved(
-                pyproject,
-                groups=["a", "b"],
-                inputs=ResolveInputs(build_policy=BuildPolicy.NEVER),
-                targets=Matrix(
-                    python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
-                ).expand(),
-            )
-        mock_universal.assert_not_called()
-        message = str(info.value)
-        assert "py311-linux_x86_64" in message
-        assert "py312-linux_x86_64" in message
+        assert not respx.calls
 
-    @patch("nab_project.resolve.resolve_with_coordinator")
-    def test_no_conflict_proceeds_to_resolve(
-        self, mock_universal: MagicMock, tmp_path: Path
+    @pytest.mark.parametrize(
+        ("groups", "expected_pins"),
+        [
+            pytest.param(("a", "b"), {"base": V("1"), "foo": V("2")}, id="two-groups"),
+            pytest.param(("a",), {"base": V("1"), "foo": V("3")}, id="one-group"),
+            pytest.param((), {"base": V("1")}, id="no-groups"),
+        ],
+    )
+    def test_compatible_selection_resolves_on_every_target(
+        self, tmp_path: Path, groups: tuple[str, ...], expected_pins: dict[str, Version]
     ) -> None:
-        """Two compatible groups skip the pre-pass and reach resolution."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
+        project = tmp_path / "pyproject.toml"
+        project.write_text(
             '[project]\nname = "x"\ndependencies = ["base"]\n'
             "[dependency-groups]\n"
             'a = ["foo>=1"]\n'
-            'b = ["foo<5"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            "[tool.nab.matrix]\n"
-            'python = ">=3.11,<3.13"\n'
-            'platforms = ["linux_x86_64"]\n'
+            'b = ["foo<3"]\n',
+            encoding="utf-8",
         )
-        sentinel = MagicMock()
-        mock_universal.return_value = sentinel
-        result = _resolved(
-            pyproject,
-            groups=["a", "b"],
-            inputs=ResolveInputs(build_policy=BuildPolicy.NEVER),
-            targets=Matrix(
-                python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
-            ).expand(),
-        )
-        assert result is sentinel
+        index = tmp_path / "wheels"
+        index.mkdir()
+        for name, version in (("base", "1"), ("foo", "1"), ("foo", "2"), ("foo", "3")):
+            make_installable_wheel(
+                index / f"{name}-{version}-py3-none-any.whl", name, version
+            )
+        targets = Matrix(
+            python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
+        ).expand()
 
-    @patch("nab_project.resolve.resolve_with_coordinator")
-    def test_single_group_skips_prepass(
-        self, mock_universal: MagicMock, tmp_path: Path
-    ) -> None:
-        """One group means no pair to check; resolution proceeds."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\nname = "x"\ndependencies = ["base"]\n'
-            "[dependency-groups]\n"
-            'a = ["foo<2"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            "[tool.nab.matrix]\n"
-            'python = ">=3.11,<3.13"\n'
-            'platforms = ["linux_x86_64"]\n'
+        result = resolve_for_targets(
+            project,
+            HttpxAsyncTransport(),
+            groups=groups,
+            targets=targets,
+            inputs=ResolveInputs(indexes=(IndexConfig("wheels", index.as_uri()),)),
+            offline=True,
         )
-        sentinel = MagicMock()
-        mock_universal.return_value = sentinel
-        result = _resolved(
-            pyproject,
-            groups=["a"],
-            inputs=ResolveInputs(build_policy=BuildPolicy.NEVER),
-            targets=Matrix(
-                python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
-            ).expand(),
-        )
-        assert result is sentinel
 
-    @patch("nab_project.resolve.resolve_with_coordinator")
-    def test_no_groups_skips_prepass(
-        self, mock_universal: MagicMock, tmp_path: Path
-    ) -> None:
-        """Zero groups means the pre-pass is a no-op; resolution proceeds."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\nname = "x"\ndependencies = ["base"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            "[tool.nab.matrix]\n"
-            'python = ">=3.11,<3.13"\n'
-            'platforms = ["linux_x86_64"]\n'
+        assert [
+            target_result.target.label for target_result in result.target_results
+        ] == [target.label for target in targets]
+        result.raise_for_failure()
+        assert all(
+            target_result.pins == expected_pins
+            for target_result in result.target_results
         )
-        sentinel = MagicMock()
-        mock_universal.return_value = sentinel
-        result = _resolved(
-            pyproject,
-            inputs=ResolveInputs(build_policy=BuildPolicy.NEVER),
-            targets=Matrix(
-                python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
-            ).expand(),
-        )
-        assert result is sentinel
 
 
 class TestLocalVcsRequiresPython:
