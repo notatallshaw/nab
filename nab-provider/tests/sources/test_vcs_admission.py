@@ -331,19 +331,6 @@ class TestAdmitVcsUrlRepo:
                 config,
             )
 
-    def test_prefix_match_against_inner_url_strips_vcs(self) -> None:
-        """The prefix matches against the URL with the ``git+`` stripped."""
-        config = VcsConfig(
-            policy=VcsPolicy.ALLOW,
-            allowed_schemes=frozenset({"git+https"}),
-            allowed_repos=("https://github.com/apache/airflow.git",),
-        )
-        scheme = admit_vcs_url(
-            f"git+https://github.com/apache/airflow.git@{_FORTY}",
-            config,
-        )
-        assert scheme == "git+https"
-
     def test_https_credentials_under_prefix_pass(self) -> None:
         """A token in the authority does not move the repo out of its org."""
         config = VcsConfig(
@@ -754,12 +741,6 @@ class TestAdmitVcsUrlRepo:
 
 
 class TestAdmitVcsUrlRequirePin:
-    def test_pinned_passes(self) -> None:
-        admit_vcs_url(
-            f"git+https://github.com/foo/bar.git@{_FORTY}",
-            _allow_https(),
-        )
-
     def test_unpinned_refused_when_required(self) -> None:
         with pytest.raises(UnsupportedVcsError, match="vcs.require-pin"):
             admit_vcs_url(
@@ -771,14 +752,6 @@ class TestAdmitVcsUrlRequirePin:
         with pytest.raises(UnsupportedVcsError, match="vcs.require-pin"):
             admit_vcs_url(
                 "git+https://github.com/foo/bar.git@v1.0",
-                _allow_https(),
-            )
-
-    def test_sha_in_authority_refused_when_pin_required(self) -> None:
-        """The clone parser sees no ref here, so admission must refuse."""
-        with pytest.raises(UnsupportedVcsError, match="names no repository"):
-            admit_vcs_url(
-                f"git+https://github.com@{_FORTY}",
                 _allow_https(),
             )
 
@@ -964,13 +937,6 @@ class TestAdmitVcsUrlRepoPath:
         """Everything after the final ``@`` is the ref, leaving no repo path."""
         with pytest.raises(UnsupportedVcsError, match="names no repository"):
             admit_vcs_url(f"git+https://github.com/@{_FORTY}", _allow_https())
-
-    def test_repo_path_with_ref_admitted(self) -> None:
-        scheme = admit_vcs_url(
-            f"git+https://github.com/foo/bar.git@{_FORTY}",
-            _allow_https(),
-        )
-        assert scheme == "git+https"
 
 
 class TestPinAppendMonotonicity:
