@@ -20,7 +20,7 @@ import sysconfig
 import tarfile
 import tempfile
 import zipfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timezone
 from functools import partial
@@ -36,7 +36,7 @@ import respx
 import tomli
 from installer.utils import SCHEME_NAMES
 from packaging.requirements import InvalidRequirement, Requirement
-from packaging.utils import canonicalize_name
+from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 
 if TYPE_CHECKING:
@@ -91,7 +91,6 @@ from nab_project.resolve import ResolveResult, TargetResult, resolve_for_targets
 from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.index.config import IndexConfig
 from nab_provider.index.files import SdistFile, WheelFile
-from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.policy import MetadataPolicy
 from nab_provider.provider import (
@@ -402,18 +401,23 @@ def _write_fake_backend_project(
     requires: tuple[str, ...] = (),
     settings: BackendSettings | None = None,
     backend: str = "project_backend.py",
+    module_name: str = "nab_test_backend",
 ) -> Path:
     """Copy a checked backend into a temporary PEP 517 project."""
-    shutil.copyfile(_BACKENDS / backend, tmp_path / "nab_test_backend.py")
+    module = tmp_path.joinpath(*module_name.split(".")).with_suffix(".py")
+    if module.parent != tmp_path:
+        module.parent.mkdir(parents=True, exist_ok=True)
+        (module.parent / "__init__.py").touch()
+    shutil.copyfile(_BACKENDS / backend, module)
     if settings:
-        (tmp_path / "backend-settings.json").write_text(
+        module.with_name("backend-settings.json").write_text(
             json.dumps(settings), encoding="utf-8"
         )
     pyproject = tmp_path / "pyproject.toml"
     pyproject.write_text(
         "[build-system]\n"
         f"requires = {json.dumps(requires)}\n"
-        'build-backend = "nab_test_backend"\n'
+        f'build-backend = "{module_name}"\n'
         'backend-path = ["."]\n' + extra_pyproject,
         encoding="utf-8",
     )
@@ -425,6 +429,22 @@ def _write_metadata_backend_project(path: Path, body: bytes | None) -> None:
     _write_fake_backend_project(path, backend="metadata_backend.py")
     if body is not None:
         (path / "metadata-payload").write_bytes(body)
+
+
+def _write_wheel_backend_project(path: Path, *, name: str, skip_prepare: bool) -> None:
+    """Use Hatchling's backend name and dynamic dependencies to skip prepare."""
+    module_name = "hatchling.build" if skip_prepare else "nab_test_backend"
+    project = (
+        f'[project]\nname = "{name}"\nversion = "1.0"\ndynamic = ["dependencies"]\n'
+        if skip_prepare
+        else ""
+    )
+    _write_fake_backend_project(
+        path,
+        backend="wheel_backend.py",
+        module_name=module_name,
+        extra_pyproject=project,
+    )
 
 
 def _inspect_installation(
@@ -476,15 +496,6 @@ def _stub_build_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         env_mod, "venv_scheme_paths", lambda _python: {"purelib": str(tmp_path)}
     )
-
-
-def _prepare_legacy_metadata(out_dir: str, *, _allow_fallback: bool) -> str:
-    target = Path(out_dir) / "legacy_pkg-0.1.dist-info"
-    target.mkdir()
-    (target / "METADATA").write_text(
-        "Metadata-Version: 2.1\nName: legacy-pkg\nVersion: 0.1\n", encoding="utf-8"
-    )
-    return target.name
 
 
 class TestRunBuildBackend:
@@ -542,15 +553,8 @@ class TestRunBuildBackend:
         # setup.py is here so a fall-through would take the legacy branch.
         (tmp_path / "setup.py").touch()
 
-        env = MagicMock()
-        env.__enter__ = MagicMock(return_value=env)
-        env.__exit__ = MagicMock(return_value=None)
-
-        with (
-            patch("nab_project._build.runner.NabBuildEnv", return_value=env),
-            pytest.raises(BuildBackendError, match="not a regular file"),
-        ):
-            run_build_backend(tmp_path, config=config)
+        with pytest.raises(BuildBackendError, match="not a regular file"):
+            run_build_backend(tmp_path, config=config, offline=True)
 
     def test_unsearchable_setup_py_takes_the_legacy_branch(
         self,
@@ -563,42 +567,36 @@ class TestRunBuildBackend:
         (tmp_path / "setup.py").touch()
         with (
             deny_access(tmp_path / "setup.py"),
-            patch(
-                "nab_project._build.runner.NabBuildEnv",
-                side_effect=BuildEnvError("no venv"),
-            ),
-            pytest.raises(BuildBackendError, match="build env setup"),
-        ):
-            run_build_backend(tmp_path, config=config)
-
-    def test_legacy_setup_py_returns_parsed_metadata(
-        self, tmp_path: Path, config: ResolveInputs
-    ) -> None:
-        """A tree with only ``setup.py`` builds through to parsed metadata.
-
-        The environment and hook caller are stubbed to keep the test offline.
-        """
-        (tmp_path / "setup.py").touch()
-
-        env = MagicMock()
-        env.__enter__ = MagicMock(return_value=env)
-        env.__exit__ = MagicMock(return_value=None)
-        project = MagicMock()
-        project.get_requires_for_build_wheel.return_value = []
-        project.prepare_metadata_for_build_wheel.side_effect = _prepare_legacy_metadata
-
-        with (
-            patch("nab_project._build.runner.NabBuildEnv", return_value=env),
-            patch(
-                "nab_project._build.runner.pyproject_hooks.BuildBackendHookCaller",
-                return_value=project,
+            pytest.raises(
+                BuildBackendError,
+                match="build requirements unavailable in offline mode: setuptools",
             ),
         ):
-            metadata = run_build_backend(tmp_path, config=config)
+            run_build_backend(tmp_path, config=config, offline=True)
 
-        assert isinstance(metadata, WheelMetadata)
-        assert metadata.name == "legacy-pkg"
-        assert str(metadata.version) == "0.1"
+    def test_legacy_setup_py_returns_parsed_metadata(self, tmp_path: Path) -> None:
+        source = tmp_path / "project"
+        source.mkdir()
+        (source / "setup.py").touch()
+
+        # The local wheel exposes the legacy backend through its usual entry point.
+        index = tmp_path / "wheels"
+        index.mkdir()
+        make_installable_wheel(
+            index / "setuptools-50.0-py3-none-any.whl",
+            "setuptools",
+            "50.0",
+            package_files={
+                "build_meta.py": (_BACKENDS / "legacy_backend.py").read_bytes(),
+                "project_backend.py": (_BACKENDS / "project_backend.py").read_bytes(),
+            },
+        )
+        config = ResolveInputs(indexes=(IndexConfig("wheels", index.as_uri()),))
+
+        metadata = run_build_backend(source, config=config)
+
+        assert metadata.name == "fake-pkg"
+        assert metadata.version == Version("1.2.3")
 
     def test_malformed_pyproject(self, tmp_path: Path, config: ResolveInputs) -> None:
         (tmp_path / "pyproject.toml").write_text(
@@ -712,76 +710,51 @@ class TestRunBuildBackend:
             f"[Errno 13] Permission denied: {str(path)!r}"
         )
 
-    def test_hatchling_with_dynamic_deps_skips_prepare(
+    @pytest.mark.parametrize(
+        ("dynamic_field", "expected_name", "expected_version"),
+        [
+            ("dependencies", "fake-dyn", "9.9.9"),
+            ("optional-dependencies", "fake-dyn", "9.9.9"),
+            ("version", "fake-pkg", "1.2.3"),
+        ],
+    )
+    def test_hatchling_metadata_hook_selection(
         self,
         tmp_path: Path,
         config: ResolveInputs,
-        monkeypatch: pytest.MonkeyPatch,
+        dynamic_field: str,
+        expected_name: str,
+        expected_version: str,
     ) -> None:
-        """When a hatchling-based project has ``dynamic =
-        ["dependencies"]``, the runner skips
-        ``prepare_metadata_for_build_wheel`` and goes straight to
-        ``build_wheel``, mirroring uv's documented quirk.
-
-        The build_wheel hook returns a wheel with name "fake-dyn";
-        if prepare had been used we would get "fake-pkg". The skip
-        condition is a runtime predicate, monkeypatched here to fire
-        unconditionally so the fake backend does not need to live
-        under the literal ``hatchling.`` namespace.
-        """
-        from nab_project._build import runner as runner_mod
-
+        # The fixture reports different metadata from each hook. Its module
+        # name lets the runner apply the same rule as for installed Hatchling.
         _write_fake_backend_project(
             tmp_path,
-            extra_pyproject=(
-                "\n[project]\n"
-                'name = "fake-dyn"\n'
-                'version = "9.9.9"\n'
-                'dynamic = ["dependencies"]\n'
-            ),
+            module_name="hatchling.build",
+            extra_pyproject=f'[project]\nname = "example"\ndynamic = ["{dynamic_field}"]\n',
         )
-        monkeypatch.setattr(runner_mod, "_should_skip_prepare", lambda *_a: True)
-        metadata = run_build_backend(tmp_path, config=config)
-        assert metadata.name == "fake-dyn"
-        assert str(metadata.version) == "9.9.9"
 
-    def test_build_env_setup_error_wrapped(
-        self, tmp_path: Path, config: ResolveInputs
+        metadata = run_build_backend(tmp_path, config=config, offline=True)
+
+        assert metadata.name == expected_name
+        assert metadata.version == Version(expected_version)
+
+    def test_unsatisfiable_build_requirement_reports_backend_setup(
+        self, tmp_path: Path
     ) -> None:
-        """BuildEnvError during env setup is wrapped as BuildBackendError."""
-        (tmp_path / "pyproject.toml").write_text(
-            '[build-system]\nrequires = ["setuptools"]\n'
-            'build-backend = "setuptools.build_meta"\n',
-            encoding="utf-8",
-        )
-        env = MagicMock()
-        env.__enter__ = MagicMock(side_effect=BuildEnvError("sdist-only build dep"))
-        env.__exit__ = MagicMock(return_value=None)
-        with (
-            patch("nab_project._build.runner.NabBuildEnv", return_value=env),
-            pytest.raises(BuildBackendError, match="build env setup"),
-        ):
+        _write_fake_backend_project(tmp_path, requires=("builder>=2",))
+        index = tmp_path / "wheels"
+        index.mkdir()
+        make_installable_wheel(index / "builder-1-py3-none-any.whl", "builder", "1")
+        config = ResolveInputs(indexes=(IndexConfig("wheels", index.as_uri()),))
+
+        with pytest.raises(
+            BuildBackendError, match="build env setup for 'nab_test_backend' failed"
+        ) as caught:
             run_build_backend(tmp_path, config=config)
 
-    def test_build_env_resolution_error_wrapped(
-        self, tmp_path: Path, config: ResolveInputs
-    ) -> None:
-        """ResolutionError from build deps is wrapped as BuildBackendError."""
-        (tmp_path / "pyproject.toml").write_text(
-            '[build-system]\nrequires = ["does-not-exist"]\n'
-            'build-backend = "setuptools.build_meta"\n',
-            encoding="utf-8",
-        )
-        env = MagicMock()
-        env.__enter__ = MagicMock(
-            side_effect=ResolutionError("no solution for build deps")
-        )
-        env.__exit__ = MagicMock(return_value=None)
-        with (
-            patch("nab_project._build.runner.NabBuildEnv", return_value=env),
-            pytest.raises(BuildBackendError, match="build env setup"),
-        ):
-            run_build_backend(tmp_path, config=config)
+        assert "builder" in str(caught.value)
+        assert isinstance(caught.value.__cause__, ResolutionError)
 
     def test_build_system_table_rejected_wrapped(
         self, tmp_path: Path, config: ResolveInputs
@@ -1417,126 +1390,65 @@ def _unreadable_metadata_wheel(kind: str) -> bytes:
     return _relabel_compression(_wheel_zip(zipfile.ZIP_STORED), 9)
 
 
-def _run_corrupt_wheel_hook(
-    cmd: Sequence[str],
-    _cwd: str | None = None,
-    _extra_environ: Mapping[str, str] | None = None,
-    *,
-    wheel_name: str,
-    data: bytes,
-) -> None:
-    """Answer hook subprocesses for a wheel-only backend emitting the supplied bytes."""
-    hook, control_dir = cmd[-2:]
-    control = Path(control_dir)
-    response: dict[str, object]
-    if hook == "get_requires_for_build_wheel":
-        response = {"return_val": []}
-    elif hook == "build_wheel":
-        arguments = json.loads((control / "input.json").read_text(encoding="utf-8"))
-        output_dir = Path(arguments["kwargs"]["wheel_directory"])
-        (output_dir / wheel_name).write_bytes(data)
-        response = {"return_val": wheel_name}
-    elif hook in {"prepare_metadata_for_build_wheel", "build_sdist"}:
-        response = {"hook_missing": True}
-    else:
-        msg = f"unexpected build hook: {hook}"
-        raise AssertionError(msg)
-
-    (control / "output.json").write_text(json.dumps(response), encoding="utf-8")
-
-
-@pytest.mark.usefixtures("_stub_build_env")
+@pytest.mark.parametrize("skip_prepare", [False, True], ids=["fallback", "hatchling"])
 class TestRunBuildBackendCorruptBuiltWheel:
     """Corrupt built wheels raise ``BuildBackendError`` on both metadata routes."""
-
-    def _pyproject(self, tmp_path: Path) -> None:
-        (tmp_path / "pyproject.toml").write_text(
-            "[build-system]\n"
-            "requires = []\n"
-            'build-backend = "nab_test_backend"\n'
-            'backend-path = ["."]\n',
-            encoding="utf-8",
-        )
 
     def _run(
         self,
         tmp_path: Path,
         config: ResolveInputs,
         wheel_name: str,
-        data: bytes = b"not a zip",
+        data: bytes,
+        *,
+        skip_prepare: bool,
+        message: str = "unreadable wheel",
     ) -> None:
-        """Assert that the backend's wheel is reported as unreadable."""
-        with (
-            patch.object(
-                pyproject_hooks,
-                "quiet_subprocess_runner",
-                partial(_run_corrupt_wheel_hook, wheel_name=wheel_name, data=data),
-            ),
-            pytest.raises(BuildBackendError, match="unreadable wheel"),
-        ):
-            run_build_backend(tmp_path, config=config)
+        _write_wheel_backend_project(tmp_path, name="foo", skip_prepare=skip_prepare)
+        (tmp_path / wheel_name).write_bytes(data)
 
-    def test_default_path_corrupt_wheel_wrapped(
-        self, tmp_path: Path, config: ResolveInputs
+        with pytest.raises(BuildBackendError, match=message):
+            run_build_backend(tmp_path, config=config, offline=True)
+
+    def test_corrupt_wheel_wrapped(
+        self, tmp_path: Path, config: ResolveInputs, skip_prepare: bool
     ) -> None:
-        """An absent prepare hook falls back to building and reading a wheel."""
-        self._pyproject(tmp_path)
-        self._run(tmp_path, config, "foo-1.0-py3-none-any.whl")
+        self._run(
+            tmp_path,
+            config,
+            "foo-1.0-py3-none-any.whl",
+            b"not a zip",
+            skip_prepare=skip_prepare,
+        )
 
     def test_wheel_without_metadata_reports_the_missing_member(
-        self, tmp_path: Path, config: ResolveInputs
+        self, tmp_path: Path, config: ResolveInputs, skip_prepare: bool
     ) -> None:
-        self._pyproject(tmp_path)
         data = io.BytesIO()
         with zipfile.ZipFile(data, "w") as wheel:
             wheel.writestr("foo.py", "")
-        with (
-            patch.object(
-                pyproject_hooks,
-                "quiet_subprocess_runner",
-                partial(
-                    _run_corrupt_wheel_hook,
-                    wheel_name="foo-1.0-py3-none-any.whl",
-                    data=data.getvalue(),
-                ),
-            ),
-            pytest.raises(BuildBackendError, match="no .dist-info/METADATA"),
-        ):
-            run_build_backend(tmp_path, config=config)
+
+        self._run(
+            tmp_path,
+            config,
+            "foo-1.0-py3-none-any.whl",
+            data.getvalue(),
+            skip_prepare=skip_prepare,
+            message=r"no \.dist-info/METADATA",
+        )
 
     def test_invalid_wheel_name_wrapped(
-        self, tmp_path: Path, config: ResolveInputs
-    ) -> None:
-        self._pyproject(tmp_path)
-        self._run(tmp_path, config, "garbage.whl")
-
-    def test_skip_prepare_corrupt_wheel_wrapped(
-        self,
-        tmp_path: Path,
-        config: ResolveInputs,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        self._pyproject(tmp_path)
-        monkeypatch.setattr(runner_mod, "_should_skip_prepare", lambda *_a: True)
-        self._run(tmp_path, config, "foo-1.0-py3-none-any.whl")
-
-    def test_skip_prepare_invalid_wheel_name_wrapped(
-        self,
-        tmp_path: Path,
-        config: ResolveInputs,
-        monkeypatch: pytest.MonkeyPatch,
+        self, tmp_path: Path, config: ResolveInputs, skip_prepare: bool
     ) -> None:
         """A readable archive still needs a valid wheel filename."""
-        self._pyproject(tmp_path)
-        monkeypatch.setattr(runner_mod, "_should_skip_prepare", lambda *_a: True)
         self._run(
             tmp_path,
             config,
             "garbage.whl",
             _wheel_zip(zipfile.ZIP_DEFLATED),
+            skip_prepare=skip_prepare,
         )
 
-    @pytest.mark.parametrize("skip_prepare", [False, True])
     @pytest.mark.parametrize(
         "kind", ["corrupt-deflate", "corrupt-lzma", "unsupported-method"]
     )
@@ -1544,7 +1456,6 @@ class TestRunBuildBackendCorruptBuiltWheel:
         self,
         tmp_path: Path,
         config: ResolveInputs,
-        monkeypatch: pytest.MonkeyPatch,
         kind: str,
         skip_prepare: bool,
     ) -> None:
@@ -1554,15 +1465,12 @@ class TestRunBuildBackendCorruptBuiltWheel:
         ``lzma.LZMAError`` for a corrupt LZMA one, and
         ``NotImplementedError`` for a method zipfile cannot decompress.
         """
-        self._pyproject(tmp_path)
-        monkeypatch.setattr(
-            runner_mod, "_should_skip_prepare", lambda *_a: skip_prepare
-        )
         self._run(
             tmp_path,
             config,
             "foo-1.0-py3-none-any.whl",
             _unreadable_metadata_wheel(kind),
+            skip_prepare=skip_prepare,
         )
 
 
@@ -1571,55 +1479,6 @@ class TestRunBuildBackendBuildTaggedWheel:
     dist-info directory name.  Both metadata routes read METADATA out of the
     built wheel, so neither may derive the dist-info name from the filename.
     """
-
-    _METADATA = (
-        "Metadata-Version: 2.1\nName: probepkg\nVersion: 1.0\nRequires-Dist: attrs>=1\n"
-    )
-
-    def _pyproject(self, tmp_path: Path) -> None:
-        (tmp_path / "pyproject.toml").write_text(
-            "[build-system]\n"
-            "requires = []\n"
-            'build-backend = "nab_test_backend"\n'
-            'backend-path = ["."]\n',
-            encoding="utf-8",
-        )
-
-    def _stub_hooks(self, monkeypatch: pytest.MonkeyPatch, wheel_name: str) -> None:
-        """Answer the wheel hooks in-process; no backend subprocess runs.
-
-        The backend implements ``build_wheel`` but not
-        ``prepare_metadata_for_build_wheel``.
-        """
-
-        def _prepare(*_a: object, **_k: object) -> object:
-            raise pyproject_hooks.HookMissing("prepare_metadata_for_build_wheel")
-
-        def _build_wheel(
-            _self: object,
-            wheel_directory: str,
-            config_settings: object = None,
-            metadata_directory: object = None,
-        ) -> str:
-            with zipfile.ZipFile(Path(wheel_directory) / wheel_name, "w") as zf:
-                zf.writestr("probepkg/__init__.py", "")
-                zf.writestr("probepkg-1.0.dist-info/METADATA", self._METADATA)
-                zf.writestr("probepkg-1.0.dist-info/WHEEL", "Wheel-Version: 1.0\n")
-            return wheel_name
-
-        monkeypatch.setattr(
-            pyproject_hooks.BuildBackendHookCaller,
-            "get_requires_for_build_wheel",
-            lambda *_a, **_k: [],
-        )
-        monkeypatch.setattr(
-            pyproject_hooks.BuildBackendHookCaller,
-            "prepare_metadata_for_build_wheel",
-            _prepare,
-        )
-        monkeypatch.setattr(
-            pyproject_hooks.BuildBackendHookCaller, "build_wheel", _build_wheel
-        )
 
     @pytest.mark.parametrize("skip_prepare", [False, True])
     @pytest.mark.parametrize(
@@ -1634,22 +1493,22 @@ class TestRunBuildBackendBuildTaggedWheel:
         self,
         tmp_path: Path,
         config: ResolveInputs,
-        monkeypatch: pytest.MonkeyPatch,
         wheel_name: str,
         skip_prepare: bool,
     ) -> None:
-        self._pyproject(tmp_path)
-        self._stub_hooks(monkeypatch, wheel_name)
-        monkeypatch.setattr(
-            runner_mod, "_should_skip_prepare", lambda *_a: skip_prepare
+        _write_wheel_backend_project(
+            tmp_path, name="probepkg", skip_prepare=skip_prepare
+        )
+        _, _, _, tags = parse_wheel_filename(wheel_name)
+        make_installable_wheel(
+            tmp_path / wheel_name,
+            "probepkg",
+            "1.0",
+            requires_dist=("attrs>=1",),
+            tags=tuple(sorted(map(str, tags))),
         )
 
-        env = MagicMock()
-        env.__enter__ = MagicMock(return_value=env)
-        env.__exit__ = MagicMock(return_value=None)
-
-        with patch("nab_project._build.runner.NabBuildEnv", return_value=env):
-            metadata = run_build_backend(tmp_path, config=config)
+        metadata = run_build_backend(tmp_path, config=config, offline=True)
 
         assert metadata.name == "probepkg"
         assert str(metadata.version) == "1.0"
@@ -2228,18 +2087,16 @@ class TestBuildEnvOffline:
             env.resolve_and_download(wheel_dir)
 
     def test_backend_with_build_requirements_is_refused(self, tmp_path: Path) -> None:
-        source = _write_fake_backend_project(tmp_path)
-        (source / "pyproject.toml").write_text(
-            "[build-system]\n"
-            'requires = ["hatchling"]\n'
-            'build-backend = "nab_test_backend"\n'
-            'backend-path = ["."]\n',
-            encoding="utf-8",
-        )
+        source = _write_fake_backend_project(tmp_path, requires=("hatchling",))
+
         with pytest.raises(
-            BuildBackendError, match=r"unavailable in offline mode: hatchling"
-        ):
+            BuildBackendError,
+            match="build env setup for 'nab_test_backend' failed: "
+            "build requirements unavailable in offline mode: hatchling",
+        ) as caught:
             run_build_backend(source, config=ResolveInputs(), offline=True)
+
+        assert isinstance(caught.value.__cause__, BuildEnvError)
 
     def test_mistyped_build_system_warns_before_legacy_setup(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture

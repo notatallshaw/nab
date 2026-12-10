@@ -248,8 +248,11 @@ def test_worker_entrypoint(
     subprocess.run(  # noqa: S603 - the same interpreter and module as the build worker
         [sys.executable, "-m", "nab_project._build.preparation", str(command)],
         cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
         check=True,
-        timeout=30,
+        # Allow for listing and sidecar retries as well as interpreter startup.
+        timeout=90,
     )
 
     url = f"{build_index_url}builder/builder-1-py3-none-any.whl.metadata"
