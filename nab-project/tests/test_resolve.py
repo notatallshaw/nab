@@ -84,6 +84,7 @@ from nab_provider.sources.vcs_admission import UnsupportedVcsError, VcsConfig, V
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import Matrix, ResolveTarget
 from nab_provider.testing import FakeFetchPort, make_metadata, make_wheel
+from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import (
     ResolutionError,
     ResolutionInvariantError,
@@ -4155,8 +4156,7 @@ class TestResolvePyprojectGroupConflict:
 
 def _diagnostics(error: ResolutionError, *, detailed: bool = True) -> str:
     """Return the ``Diagnostics:`` section, at ``-v`` depth unless told otherwise."""
-    text = error.verbose_message if detailed else str(error)
-    assert text is not None
+    text = error_message(error).render(verbose=detailed)
     return text.split("Diagnostics:")[1]
 
 
@@ -4294,7 +4294,7 @@ class TestAugmentResolutionError:
 
         _augment_resolution_error(error, provider)
 
-        assert "2 requires >=3.13" in (error.verbose_message or "")
+        assert "2 requires >=3.13" in error_message(error).render(verbose=True)
 
     def test_grouped_clause_hint_respects_failed_range(self) -> None:
         """A recorded mismatch applies only when the failure range excludes 1.0."""
@@ -4573,9 +4573,7 @@ class TestAugmentResolutionError:
         failed = self._self_dependency_result().target_results[0]
         assert not failed.success
         assert failed.error is not None
-        report = str(failed.error)
-        if detailed:
-            report = failed.error.verbose_message or report
+        report = error_message(failed.error).render(verbose=detailed)
         assert "leaf ==3 depends on leaf >=4" in report
         assert "leaf: no version in range supports Python 3.12" in report
         if detailed:
@@ -4598,7 +4596,7 @@ class TestAugmentResolutionError:
         failed = self._self_dependency_result(minimum="3").target_results[0]
         assert not failed.success
         assert failed.error is not None
-        reports = (str(failed.error), failed.error.verbose_message or str(failed.error))
+        reports = (str(failed.error), error_message(failed.error).render(verbose=True))
         for report in reports:
             assert "leaf ==3 depends on leaf >=4" in report
             assert "supports Python" not in report
@@ -5000,9 +4998,9 @@ class TestAugmentResolutionError:
             in str(info.value)
         )
         assert 'try: set packages."foo".uploaded-prior-to = false' in str(info.value)
-        assert info.value.verbose_message is not None
-        assert "needs bar in ==2.0" in info.value.verbose_message
-        assert "the uploaded-prior-to cutoff" in info.value.verbose_message
+        verbose = error_message(info.value).render(verbose=True)
+        assert "needs bar in ==2.0" in verbose
+        assert "the uploaded-prior-to cutoff" in verbose
 
         assert _pins(resolve(None, readable_sdist=True))["foo"] == Version("1.0")
 
@@ -5010,8 +5008,9 @@ class TestAugmentResolutionError:
             resolve(None, readable_sdist=False)
         assert "rejected on its metadata" in str(unreadable.value)
         assert "uploaded-prior-to" not in str(unreadable.value)
-        assert unreadable.value.verbose_message is not None
-        assert "no readable PKG-INFO" in unreadable.value.verbose_message
+        assert "no readable PKG-INFO" in error_message(unreadable.value).render(
+            verbose=True
+        )
 
     def test_filtered_zip_sdist_suggests_admission(self, tmp_path: Path) -> None:
         """A wheel without metadata can use its ZIP sibling after admission."""
@@ -5721,8 +5720,9 @@ class TestLocalVcsRequiresPython:
                     ),
                 )
 
-        assert info.value.verbose_message is not None
-        assert "foo 1.0 requires Python" in info.value.verbose_message
+        assert "foo 1.0 requires Python" in error_message(info.value).render(
+            verbose=True
+        )
 
     def test_resolve_pyproject_declared_target_satisfies_local(
         self, tmp_path: Path
@@ -5848,8 +5848,7 @@ class TestLocalVcsRequiresPython:
         # The line names the metadata; which version and which Python is the
         # raiser's own sentence, one depth down.
         assert "rejected on its metadata" in str(info.value)
-        assert info.value.verbose_message is not None
-        assert "requires Python" in info.value.verbose_message
+        assert "requires Python" in error_message(info.value).render(verbose=True)
 
 
 def _index_wheels(name: str, *versions: str) -> list[WheelFile]:
@@ -8230,8 +8229,7 @@ class TestTrustUnverifiedSdistDeps:
         with pytest.raises(ResolutionError) as info:
             self._resolve(tmp_path, trust=False)
 
-        detail = info.value.verbose_message
-        assert detail is not None
+        detail = error_message(info.value).render(verbose=True)
         assert (
             "foo==1.0 sdist has dynamic dependencies and no static"
             " pyproject.toml fallback" in detail
@@ -8351,4 +8349,4 @@ def test_terminal_solver_graphs_do_not_acquire_no_versions_diagnostics(
     _augment_resolution_error(error, provider)
 
     assert str(error) == "solver stopped"
-    assert error.verbose_message is None
+    assert error_message(error).render(verbose=True) == "solver stopped"

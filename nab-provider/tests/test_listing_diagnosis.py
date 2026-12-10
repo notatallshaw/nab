@@ -152,7 +152,8 @@ def remedy_for(
     files: Sequence[WheelFile | SdistFile], *, spec: str = "", **kwargs: object
 ) -> str | None:
     """Ask ``pkg`` for ``spec`` and return what its ``try:`` line instructs."""
-    return diagnostic_for(files, spec=spec, **kwargs).remedy
+    suggestions = diagnostic_for(files, spec=spec, **kwargs).suggestions
+    return suggestions[0].action if suggestions else None
 
 
 def empty_entry(files: Sequence[WheelFile | SdistFile], **kwargs: object) -> Diagnostic:
@@ -1277,7 +1278,9 @@ class TestTheTryLine:
 
         diagnostic = provider.get_no_versions_reason("pkg")
         assert diagnostic is not None
-        assert diagnostic.remedy == f"set index.{key}.uploaded-prior-to = false"
+        assert diagnostic.suggestions[0].action == (
+            f"set index.{key}.uploaded-prior-to = false"
+        )
 
     def test_scoped_cutoff_exception_disables_the_cutoff(self) -> None:
         assert remedy_for(
@@ -1428,7 +1431,7 @@ class TestTheTryLine:
 
         diagnostic = provider.get_no_versions_reason("pkg")
         assert diagnostic is not None
-        assert diagnostic.remedy == (
+        assert diagnostic.suggestions[0].action == (
             'set index."corp mirror".dist-policy = "wheel-or-sdist"'
         )
 
@@ -1737,7 +1740,9 @@ class TestTheInRangeLead:
             "these files."
         )
 
-        assert diagnostic.remedy == 'set packages."pkg".uploaded-prior-to = false'
+        assert diagnostic.suggestions[0].action == (
+            'set packages."pkg".uploaded-prior-to = false'
+        )
 
     def test_a_recorded_range_of_none_stays_a_no_match(self) -> None:
         """A scan that rejected every candidate without a range says no match.
@@ -1916,7 +1921,9 @@ class TestBlockerLines:
         assert "bar" in diagnostic.short
         assert "uploaded-prior-to" in diagnostic.short
         assert "the uploaded-prior-to cutoff" in "\n".join(diagnostic.detail)
-        assert diagnostic.remedy == 'set packages."pkg".uploaded-prior-to = false'
+        assert diagnostic.suggestions[0].action == (
+            'set packages."pkg".uploaded-prior-to = false'
+        )
 
     def test_metadata_alone_reads_as_the_metadata_line(self) -> None:
         """One unreadable version reads like several: a line, then the error."""
@@ -2212,10 +2219,10 @@ class TestTheTwoDepths:
     def test_the_primary_action_survives_verbose_rendering(self, name: str) -> None:
         """Asking for more must never give less than the default line gave."""
         entry = every_shape()[name]
-        if entry.remedy is None:
+        if not entry.suggestions:
             return
 
-        assert f"try: {entry.remedy}" in entry.lines(verbose=True)
+        assert f"try: {entry.suggestions[0].action}" in entry.lines(verbose=True)
 
     @pytest.mark.parametrize("name", list(every_shape()))
     def test_no_detail_line_repeats_the_line_it_deepens(self, name: str) -> None:

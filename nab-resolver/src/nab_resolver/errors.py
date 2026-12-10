@@ -39,10 +39,9 @@ class ResolutionError(Exception):
     The ``unavailable_ranges`` mapping holds additional listing gaps stated when
     the provider narrows the displayed proof onto known releases.
 
-    ``verbose_message`` is the same report at more depth, set by whatever
-    augments the error with what the resolve knows beyond the derivation.
-    With no augmentation, it is None. ``str(error)`` returns the base
-    report.
+    A host can attach structured details to the report. Use
+    :func:`~nab_resolver.diagnostics.error_message` to render them at the
+    requested verbosity.
 
     Reference: https://github.com/dart-lang/pub/blob/master/doc/solver.md#error-reporting
     """
@@ -60,7 +59,6 @@ class ResolutionError(Exception):
         self.unavailable_ranges = (
             {} if unavailable_ranges is None else unavailable_ranges
         )
-        self.verbose_message: str | None = None
 
 
 class ResolutionTerminatedError(ResolutionError):

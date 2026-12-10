@@ -3189,9 +3189,9 @@ def test_index_sdist_failure_preserves_build_requirement_diagnostics(
         error = result.target_results[0].error
         assert error is not None
         assert ">=99" not in str(error)
-        assert error.verbose_message is not None
-        assert "badleaf:" in error.verbose_message
-        assert "requires Python >=99" in error.verbose_message
+        verbose = error_message(error).render(verbose=True)
+        assert "badleaf:" in verbose
+        assert "requires Python >=99" in verbose
     else:
         result.raise_for_failure()
         assert result.target_results[0].pins == {"app": Version("1.0")}

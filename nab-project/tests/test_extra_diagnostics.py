@@ -14,6 +14,7 @@ from nab_provider.index.files import SdistFile
 from nab_provider.provider import Provider
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_metadata, make_wheel
+from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 from nab_test_support.coordinator import make_coordinator
@@ -55,9 +56,7 @@ def test_empty_extra_listing_scopes_zip_advice_to_the_requirement(
         assert not result.success
         error = result.error
         assert error is not None
-        assert error.verbose_message is not None
-
-        for report in (str(error), error.verbose_message):
+        for report in (str(error), error_message(error).render(verbose=True)):
             if minimum == "1":
                 assert 'try: set packages."leaf".allow-zip-sdists = true' in report
             else:
@@ -90,9 +89,7 @@ def test_extra_failure_combines_bounds_from_every_parent_release_in_the_proof() 
     assert not result.success
     error = result.error
     assert error is not None
-    assert error.verbose_message is not None
-
-    for report in (str(error), error.verbose_message):
+    for report in (str(error), error_message(error).render(verbose=True)):
         assert 'try: set packages."leaf".allow-zip-sdists = true' in report
 
 
@@ -114,9 +111,7 @@ def test_unbounded_extra_failure_keeps_its_label_and_zip_advice() -> None:
     assert not result.success
     error = result.error
     assert error is not None
-    assert error.verbose_message is not None
-
-    for report in (str(error), error.verbose_message):
+    for report in (str(error), error_message(error).render(verbose=True)):
         assert "leaf[x]:" in report
         assert 'try: set packages."leaf".allow-zip-sdists = true' in report
 
@@ -145,9 +140,7 @@ def test_extra_failure_without_declaration_uses_the_failed_clause(minimum: str) 
 
     _augment_resolution_error(error, provider)
 
-    assert error.verbose_message is not None
-
-    for report in (str(error), error.verbose_message):
+    for report in (str(error), error_message(error).render(verbose=True)):
         assert "leaf[x]:" in report
         if minimum == "1":
             assert 'try: set packages."leaf".allow-zip-sdists = true' in report

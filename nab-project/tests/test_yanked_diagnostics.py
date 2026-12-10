@@ -7,8 +7,8 @@ from functools import partial
 import pytest
 from packaging.requirements import Requirement
 
-from nab_project.diagnostics import ResolutionMessage
 from nab_project.resolve import resolve_with_coordinator
+from nab_provider.diagnostics import ResolutionMessage
 from nab_provider.index.files import SdistFile
 from nab_provider.marker_holds import dependency_marker_holds
 from nab_provider.policy import DistPolicy, MetadataPolicy
@@ -18,6 +18,7 @@ from nab_provider.sources.vcs_admission import VcsConfig
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_sdist
 from nab_provider.yanked.search import YankSearchProvider
+from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError
 from nab_resolver.types import RootRequirement
 
@@ -57,10 +58,10 @@ def test_admission_failure_reports_transitive_listing_refusal(
     error = result.target_results[0].error
 
     assert error is not None
-    assert isinstance(error.args[0], ResolutionMessage)
+    message = error_message(error)
+    assert isinstance(message, ResolutionMessage)
     compact = str(error)
-    verbose = error.verbose_message
-    assert verbose is not None
+    verbose = message.render(verbose=True)
     assert "FileMetadataKey" not in compact
     assert "YankAdmissionKey" not in compact
     assert "grounded yanked-file admission" not in compact
@@ -95,8 +96,7 @@ def test_failure_uses_the_dependency_range_before_suggesting_zip_permission() ->
     assert error is not None
     assert "leaf:" in str(error)
     assert "allow-zip-sdists = true" not in str(error)
-    assert error.verbose_message is not None
-    assert "allow-zip-sdists = true" not in error.verbose_message
+    assert "allow-zip-sdists = true" not in error_message(error).render(verbose=True)
 
 
 def test_failure_ignores_rejections_outside_its_proof() -> None:
@@ -152,9 +152,9 @@ def test_failure_reports_each_relevant_metadata_rejection() -> None:
     assert isinstance(error.args[0], ResolutionMessage)
     assert "broken:" in str(error)
     assert str(error).count("broken:") == 1
-    assert error.verbose_message is not None
-    assert "broken==1" in error.verbose_message
-    assert "broken==2" in error.verbose_message
+    verbose = error_message(error).render(verbose=True)
+    assert "broken==1" in verbose
+    assert "broken==2" in verbose
     assert "Last metadata rejection" not in str(error)
 
 
@@ -215,8 +215,8 @@ def test_an_earlier_broad_failure_does_not_supply_a_zip_remedy_for_a_narrow_root
 
     assert "leaf:" in str(caught.value)
     assert "allow-zip-sdists = true" not in str(caught.value)
-    assert caught.value.verbose_message is not None
-    assert "allow-zip-sdists = true" not in caught.value.verbose_message
+    verbose = error_message(caught.value).render(verbose=True)
+    assert "allow-zip-sdists = true" not in verbose
 
 
 def test_install_artifact_identity_failure_does_not_invent_a_listing_refusal() -> None:

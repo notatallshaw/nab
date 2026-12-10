@@ -312,7 +312,9 @@ class TestCandidateFailureDiagnostics:
                 " pkg-1.0.tar.gz, uploaded at 2026-01-20T00:00:00Z"
             ),
         )
-        assert diagnostic.remedy == 'set packages."pkg".uploaded-prior-to = false'
+        assert diagnostic.suggestions[0].action == (
+            'set packages."pkg".uploaded-prior-to = false'
+        )
 
         assert diagnostic.suggestions[0].action == (
             'set packages."pkg".uploaded-prior-to = false'

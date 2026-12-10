@@ -1,4 +1,4 @@
-"""Package diagnostic adapters preserve metadata failures and legacy hosts."""
+"""Package diagnostics preserve and combine metadata failures."""
 
 import pytest
 from packaging.ranges import VersionRange
@@ -132,19 +132,6 @@ def test_metadata_failure_snapshots_preserve_actions_and_filter_attribution() ->
     assert error_message(first).suggestions == message.suggestions
     assert str(first) == str(second) == str(error)
     assert first.__traceback__ is None
-
-
-def test_legacy_diagnostic_hosts_can_still_read_the_primary_remedy() -> None:
-    diagnostic = Diagnostic(
-        "refused", ("evidence",), "old action", suggestions=(Suggestion("new action"),)
-    )
-
-    assert diagnostic.remedy == "old action"
-    assert [suggestion.action for suggestion in diagnostic.suggestions] == [
-        "old action",
-        "new action",
-    ]
-    assert Diagnostic("nothing to change").remedy is None
 
 
 @pytest.mark.parametrize("state", ["unfetched", "matching", "outside-range", "absent"])

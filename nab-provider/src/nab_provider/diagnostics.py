@@ -12,8 +12,7 @@ __all__ = ["Diagnostic", "ResolutionMessage"]
 class Diagnostic:
     """One package's summary, evidence and actionable corrections.
 
-    Hosts choose verbosity and own any cross-message emission state. The
-    ``remedy`` constructor argument and property preserve the earlier interface.
+    Hosts choose verbosity and own any cross-message emission state.
     """
 
     __slots__ = ("detail", "short", "suggestions")
@@ -22,21 +21,13 @@ class Diagnostic:
         self,
         short: str,
         detail: tuple[str, ...] = (),
-        remedy: str | None = None,
         *,
         suggestions: tuple[Suggestion, ...] = (),
     ) -> None:
-        """Record ``short`` as the line, with the depth and remedy behind it."""
+        """Record the summary, its supporting evidence and ordered suggestions."""
         self.short = short
         self.detail = detail
-        self.suggestions = (
-            (Suggestion(remedy), *suggestions) if remedy is not None else suggestions
-        )
-
-    @property
-    def remedy(self) -> str | None:
-        """Return the primary action for hosts using the earlier interface."""
-        return self.suggestions[0].action if self.suggestions else None
+        self.suggestions = suggestions
 
     @property
     def has_detail(self) -> bool:

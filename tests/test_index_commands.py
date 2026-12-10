@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from functools import partial
 from hashlib import sha256
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, NamedTuple
 
 import pytest
@@ -13,7 +11,7 @@ from nab.cli import run
 from nab_project import toml_io
 from nab_provider.testing import make_metadata
 
-from ._http_server import serving
+from ._http_server import serve_directory
 from ._local_artifacts import make_wheel_archive
 
 if TYPE_CHECKING:
@@ -45,13 +43,12 @@ def index_project(hermetic_roots: Path, tmp_path: Path) -> Iterator[_IndexProjec
         encoding="utf-8",
     )
 
-    handler = partial(SimpleHTTPRequestHandler, directory=str(root))
-    with serving(ThreadingHTTPServer(("127.0.0.1", 0), handler)) as port:
+    with serve_directory(root) as url:
         project = hermetic_roots / "pyproject.toml"
         project.write_text(
             '[project]\nname = "example"\nversion = "1"\ndependencies = ["demo"]\n'
             '[[tool.nab.indexes]]\nname = "fixture"\nserialization = "html"\n'
-            f'url = "http://127.0.0.1:{port}/simple/"\n',
+            f'url = "{url}/simple/"\n',
             encoding="utf-8",
         )
         yield _IndexProject(project, wheel, listing)

@@ -39,6 +39,7 @@ from nab_provider.testing import FakeFetchPort, make_sdist, pkg_override
 from nab_provider.yanked.files import mark_yanked
 from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver._search import decide
+from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import (
     ResolutionError,
     ResolutionInvariantError,
@@ -1242,8 +1243,7 @@ def test_missing_extra_rejects_a_candidate_without_enabling_its_pin() -> None:
     assert not any(candidate.yanked for candidate in search.catalogue.facts)
     with pytest.raises(ResolutionError) as caught:
         search.resolve()
-    assert caught.value.verbose_message is not None
-    assert "does not provide extra" in caught.value.verbose_message
+    assert "does not provide extra" in error_message(caught.value).render(verbose=True)
 
 
 def test_proxy_conflicts_stop_independent_choice_permutations() -> None:

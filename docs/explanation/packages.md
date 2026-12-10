@@ -117,7 +117,9 @@ rendering. Policy decisions stay with their owning packages. Candidate rejection
 for terminal-error reporting.
 
 If several failures suggest the same fix, the CLI prints the suggestion once per command and reports
-each cause. A library can track which suggestions it has shown or format the errors itself.
+each cause. A library can call `nab_resolver.diagnostics.error_message(error).render(verbose=True)`
+to include detailed evidence. Pass a shared `seen` set to `render` to show each suggestion once
+across several errors.
 
 For prefetch controls, saved-version preferences and an offline provider example, see
 [using the provider and fetch coordinator](provider-integration.md).

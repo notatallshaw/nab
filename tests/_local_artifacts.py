@@ -6,6 +6,7 @@ import csv
 import hashlib
 import io
 import zipfile
+from html import escape
 from typing import TYPE_CHECKING
 
 from installer.utils import copyfileobj_with_hashing
@@ -45,13 +46,22 @@ def make_wheel_archive(name: str, version: str, metadata: str, tag: str) -> byte
     return content.getvalue()
 
 
-def publish_artifacts(index: Path, name: str, artifacts: Mapping[str, bytes]) -> None:
+def publish_artifacts(
+    index: Path,
+    name: str,
+    artifacts: Mapping[str, bytes],
+    *,
+    upload_time: str | None = None,
+) -> None:
     """Write a hashed Simple API page and the artifacts it names."""
     directory = index / name
     directory.mkdir(parents=True, exist_ok=True)
+    timestamp = f' data-upload-time="{escape(upload_time)}"' if upload_time else ""
     links = []
     for filename, payload in artifacts.items():
         (directory / filename).write_bytes(payload)
         digest = hashlib.sha256(payload).hexdigest()
-        links.append(f'<a href="{filename}#sha256={digest}">{filename}</a>\n')
+        links.append(
+            f'<a href="{filename}#sha256={digest}"{timestamp}>{filename}</a>\n'
+        )
     (directory / "index.html").write_text("".join(links), encoding="utf-8")

@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from nab_project.diagnostics import ResolutionMessage
-from nab_provider.diagnostics import Diagnostic
+from nab_provider.diagnostics import Diagnostic, ResolutionMessage
 from nab_resolver.diagnostics import Suggestion, error_message
 from nab_resolver.errors import ResolutionError
 
@@ -106,9 +105,10 @@ def test_secondary_corrections_are_advertised_as_verbose_detail() -> None:
 
 
 def test_exception_context_preserves_attribution_and_rendering() -> None:
-    original = ResolutionMessage(
-        "no solution", (("pkg", Diagnostic("missing", remedy="choose another index")),)
+    diagnostic = Diagnostic(
+        "missing", suggestions=(Suggestion("choose another index"),)
     )
+    original = ResolutionMessage("no solution", (("pkg", diagnostic),))
     contextual = error_message(ResolutionError(original)).prefixed(
         "build requirement: "
     )
@@ -121,9 +121,10 @@ def test_exception_context_preserves_attribution_and_rendering() -> None:
 
 
 def test_shared_state_suppresses_advice_across_targets_without_hiding_causes() -> None:
-    message = ResolutionMessage(
-        "no solution", (("pkg", Diagnostic("missing", remedy="choose another index")),)
+    diagnostic = Diagnostic(
+        "missing", suggestions=(Suggestion("choose another index"),)
     )
+    message = ResolutionMessage("no solution", (("pkg", diagnostic),))
     seen: set[str] = set()
 
     assert "try:" in message.render(seen=seen)
