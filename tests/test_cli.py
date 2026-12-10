@@ -2659,24 +2659,56 @@ class TestPythonFlag:
             for name in ("foo", "leaf")
         }
 
-    def test_narrows_the_deprecated_marker_overlay(self, tmp_path: Path) -> None:
-        """The overlay translates, and the flag moves only its python axis."""
-        pyproject = _make_pyproject(
-            tmp_path,
-            '[project]\ndependencies = ["foo"]\n'
-            "[tool.nab.marker-environment]\n"
-            'sys_platform = "darwin"\n'
-            'platform_machine = "arm64"\n',
+    def test_python_flag_keeps_the_declared_machine(self, hermetic_roots: Path) -> None:
+        wheels = hermetic_roots / "wheels"
+        archive = make_wheel_archive(
+            "foo", "1", make_metadata("foo", "1"), "py3-none-any"
         )
-        out = tmp_path / "pylock.toml"
-        with patch(
-            "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-        ) as mock_resolve:
-            lock(pyproject, output=out, python="3.11")
+        publish_artifacts(wheels, "foo", {"foo-1-py3-none-any.whl": archive})
+        pyproject = _make_pyproject(
+            hermetic_roots,
+            '[project]\nname = "app"\nversion = "1"\n'
+            """dependencies = ['foo; sys_platform == "darwin" and platform_machine == "arm64" """
+            """and platform_release == "23.1.0" and python_version == "3.11"']\n"""
+            "[tool.nab.environment]\n"
+            'python = "3.12"\n'
+            'platform = { id = "macos_arm64", platform-release = "23.1.0" }\n'
+            f'[[tool.nab.indexes]]\nname = "wheels"\nurl = "{wheels.as_uri()}"\n',
+        )
+        out = hermetic_roots / "pylock.toml"
 
-        (target,) = mock_resolve.call_args.kwargs["targets"]
-        assert target.python_version == "3.11"
-        assert target.platform_id == "macos_arm64"
+        _lock_cli(
+            str(pyproject),
+            "--output",
+            str(out),
+            "--python",
+            "3.11",
+            "--offline",
+            "--no-cache",
+        )
+
+        pylock = Pylock.from_dict(tomli.loads(out.read_text(encoding="utf-8")))
+        assert {package.name: str(package.version) for package in pylock.packages} == {
+            "foo": "1"
+        }
+
+    @pytest.mark.parametrize("file", ["pyproject.toml", "nab.toml"])
+    def test_retired_marker_environment_is_rejected(
+        self, hermetic_roots: Path, capsys: pytest.CaptureFixture[str], file: str
+    ) -> None:
+        project = '[project]\nname = "app"\nversion = "1"\ndependencies = []\n'
+        pyproject = _make_pyproject(hermetic_roots, project)
+        overlay = 'marker-environment]\npython_version = "3.12"\n'
+        if file == "pyproject.toml":
+            pyproject.write_text(project + "[tool.nab." + overlay, encoding="utf-8")
+        else:
+            (hermetic_roots / file).write_text("[" + overlay, encoding="utf-8")
+
+        output = hermetic_roots / "pylock.toml"
+        _lock_cli(str(pyproject), "--output", str(output), "--offline", status=1)
+
+        assert not output.exists()
+        assert "'marker-environment'" in capsys.readouterr().err
 
     def test_invalid_value_is_a_flag_error(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

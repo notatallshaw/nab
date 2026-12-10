@@ -1586,7 +1586,6 @@ class TestParserFoldHelpers:
                 "build-policy",
                 "build-requires-depth",
                 "environment",
-                "marker-environment",
                 "vcs",
                 "workspace",
                 "uv-packages",
@@ -1942,7 +1941,7 @@ class TestScalarProjectOptions:
 
 
 class TestTableProjectOptions:
-    """The PROJECT table options: marker-environment, vcs, workspace.
+    """The PROJECT table options for VCS and workspaces.
 
     Each is a file-only PROJECT row (no CLI flag): settable from
     pyproject [tool.nab] or a project-dir nab.toml, gated out of
@@ -1951,107 +1950,6 @@ class TestTableProjectOptions:
     parser so the parsed value and every validation message match the
     pyproject path.
     """
-
-    def test_marker_environment_from_pyproject(self, tmp_path: Path) -> None:
-        _project(
-            tmp_path,
-            '[tool.nab.marker-environment]\nplatform_system = "Linux"\n',
-        )
-        eff = _resolve(SourceRoots(project_dir=tmp_path))
-        assert eff["marker-environment"].value == {"platform_system": "Linux"}
-        assert eff["marker-environment"].origin.kind is SourceKind.PYPROJECT
-
-    def test_marker_environment_from_project_nab_toml(self, tmp_path: Path) -> None:
-        _project(tmp_path)
-        _write(
-            tmp_path / "nab.toml",
-            '[marker-environment]\nplatform_system = "Darwin"\n',
-        )
-        eff = _resolve(SourceRoots(project_dir=tmp_path))
-        assert eff["marker-environment"].value == {"platform_system": "Darwin"}
-        assert eff["marker-environment"].origin.kind is SourceKind.PROJECT_TOML
-
-    def test_marker_environment_in_user_nab_toml_errors(self, tmp_path: Path) -> None:
-        _project(tmp_path)
-        user = _write(
-            tmp_path / "usr" / "nab.toml",
-            '[marker-environment]\nplatform_system = "Linux"\n',
-        )
-        roots = SourceRoots(user_toml=user, project_dir=tmp_path)
-        with pytest.raises(SourceConfigError, match="project-scope option"):
-            _resolve(roots)
-
-    def test_nab_marker_environment_env_warns(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        _project(tmp_path)
-        with caplog.at_level(logging.WARNING, logger="nab_project"):
-            _resolve(
-                SourceRoots(project_dir=tmp_path),
-                environ={"NAB_MARKER_ENVIRONMENT": "x"},
-            )
-        assert "NAB_MARKER_ENVIRONMENT" in caplog.text
-        assert "not env-settable" in caplog.text
-
-    def test_marker_environment_bad_value_keeps_message(self, tmp_path: Path) -> None:
-        _project(
-            tmp_path,
-            '[tool.nab.marker-environment]\nnonsense_var = "x"\n',
-        )
-        with pytest.raises(
-            SourceConfigError, match="marker-environment has unknown variable"
-        ):
-            _resolve(SourceRoots(project_dir=tmp_path))
-
-    def test_marker_environment_cross_file_conflict(self, tmp_path: Path) -> None:
-        _project(
-            tmp_path,
-            '[tool.nab.marker-environment]\nplatform_system = "Linux"\n',
-        )
-        _write(
-            tmp_path / "nab.toml",
-            '[marker-environment]\nplatform_system = "Darwin"\n',
-        )
-        with pytest.raises(SourceConfigError, match="conflicting values"):
-            _resolve(SourceRoots(project_dir=tmp_path))
-
-    def test_marker_environment_identical_across_files_ok(self, tmp_path: Path) -> None:
-        _project(
-            tmp_path,
-            '[tool.nab.marker-environment]\nplatform_system = "Linux"\n',
-        )
-        _write(
-            tmp_path / "nab.toml",
-            '[marker-environment]\nplatform_system = "Linux"\n',
-        )
-        eff = _resolve(SourceRoots(project_dir=tmp_path))
-        assert eff["marker-environment"].value == {"platform_system": "Linux"}
-        assert eff["marker-environment"].origin.kind is SourceKind.PROJECT_TOML
-
-    def test_marker_environment_disjoint_vars_conflict(self, tmp_path: Path) -> None:
-        # The table is compared whole, so two project files setting
-        # different marker vars conflict rather than folding into one
-        # environment neither file declares.
-        _project(
-            tmp_path,
-            '[tool.nab.marker-environment]\nplatform_system = "Linux"\n',
-        )
-        _write(
-            tmp_path / "nab.toml",
-            '[marker-environment]\nsys_platform = "linux"\n',
-        )
-        with pytest.raises(SourceConfigError, match="conflicting values"):
-            _resolve(SourceRoots(project_dir=tmp_path))
-
-    def test_marker_environment_default_render(self, tmp_path: Path) -> None:
-        _project(tmp_path)
-        eff = _resolve(SourceRoots(project_dir=tmp_path))
-        assert eff["marker-environment"].spec.render({}) == "<none>"
-
-    def test_marker_environment_render_sorted(self) -> None:
-        spec = next(s for s in OPTIONS if s.key == "marker-environment")
-        rendered = spec.render({"sys_platform": "linux", "platform_system": "Linux"})
-        assert rendered == "platform_system=Linux, sys_platform=linux"
 
     def test_vcs_from_pyproject(self, tmp_path: Path) -> None:
         _project(
@@ -2197,7 +2095,6 @@ class TestTableProjectOptions:
     def test_table_keys_visible_in_config(self, tmp_path: Path) -> None:
         _project(
             tmp_path,
-            '[tool.nab.marker-environment]\nplatform_system = "Linux"\n'
             "[tool.nab.vcs]\n"
             'policy = "allow"\n'
             "[tool.nab.workspace]\n"
@@ -2205,14 +2102,14 @@ class TestTableProjectOptions:
         )
         eff = _resolve(SourceRoots(project_dir=tmp_path))
         out = render_list(eff)
-        for key in ("marker-environment", "vcs", "workspace"):
+        for key in ("vcs", "workspace"):
             assert key in out
         assert render_get(eff, "vcs").strip().startswith("policy=allow")
         explained = render_explain(eff, "workspace")
         assert "members=['pkgs/a']" in explained
 
     def test_table_rows_are_file_only(self) -> None:
-        for key in ("marker-environment", "vcs", "workspace"):
+        for key in ("vcs", "workspace"):
             spec = next(s for s in OPTIONS if s.key == key)
             assert spec.cli_flag is None
             assert spec.cli_param is None

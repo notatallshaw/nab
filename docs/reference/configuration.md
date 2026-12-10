@@ -42,7 +42,6 @@ environment fields, see [target overrides](cli.md#project-overrides).
 | ----------------------------------------------------------------------------------------- | ----------------------------------------------------- |
 | [`mode`](target-matrix.md#choose-a-mode)<br>`--project-mode`                              | `specific`, `universal`                               |
 | [`environment`](target-environment.md)                                                    | Table of Python, platform and implementation          |
-| [`marker-environment`](target-environment.md)                                             | Marker names mapped to strings (deprecated)           |
 | [`matrix`](target-matrix.md)                                                              | Table of target groups and overrides                  |
 | [`requires-python`](resolution-settings.md#python-support)<br>`--project-requires-python` | Python version specifier                              |
 | [`plans`](lock-plans.md)                                                                  | Plan names mapped to selections and settings          |

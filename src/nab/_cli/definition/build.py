@@ -63,7 +63,6 @@ def build_option(row: Row) -> Opt:
         "commands": row.on,
         "default": _default(row, read),
         "required": row.required,
-        "deprecated": row.deprecated,
         "short": row.short,
         "help": row.help,
         "docs": row.docs,

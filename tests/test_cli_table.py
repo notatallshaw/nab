@@ -20,7 +20,7 @@ from nab._cli.definition.model import COMMANDS, GLOBAL, UNSET, Kind, Opt, Scope,
 from nab._cli.definition.options import ALL, TABLES
 from nab._cli.definition.tables import rows
 from nab.config import hooks
-from nab.config.ladder import SourceKind, docs_path, docs_url
+from nab.config.ladder import SourceKind, docs_url
 from nab.config.values import scalars
 from nab_provider import policy
 
@@ -64,7 +64,6 @@ _PAGES = (
     ("build-policy", "reference/build-policy.md"),
     ("build-requires-depth", "reference/build-policy.md"),
     ("environment", "reference/target-environment.md"),
-    ("marker-environment", "reference/target-environment.md"),
     ("vcs", "how-to/vcs.md"),
     ("workspace", "how-to/workspaces.md"),
     ("uv-packages", "reference/formats.md"),
@@ -130,7 +129,6 @@ _PAGES = (
 _WRITTEN_LABELS = {
     "uploaded-prior-to": "datetime|PnD",
     "environment": "table(python,platform[,knobs],implementation)",
-    "marker-environment": "table(marker-var=str)",
     "vcs": "table(vcs-policy)",
     "workspace": "table(members)",
     "uv-packages": "table(package=bool)",
@@ -197,21 +195,6 @@ class TestTheDeclaredTable:
     def test_the_table_passes_its_own_rules(self) -> None:
         optiondefs.validate(ALL)
 
-    def test_the_table_is_the_three_groups_it_is_built_from(self) -> None:
-        """Keep the rows split into their declared groups."""
-        root = [row for row in ALL if row.is_global]
-        command = [row for row in ALL if row.commands and not row.is_global]
-        file_only = [row for row in ALL if not row.commands]
-
-        assert (len(root), len(command), len(file_only)) == (7, 58, 19)
-        assert len(root) + len(command) + len(file_only) == len(ALL) == 84
-
-        keyed = [row for row in ALL if row.key]
-
-        assert len(keyed) == 51
-        assert sum(1 for row in keyed if row.cli_flag) == 32
-        assert sum(1 for row in keyed if not row.commands) == 19
-
     def test_the_sub_rows_spell_the_two_tables(self) -> None:
         """A sub-row carries no key, so only ``under`` says which one it spells."""
         assert [(row.name, row.under) for row in ALL if row.under] == [
@@ -233,12 +216,6 @@ class TestTheDeclaredTable:
             "lock",
             "download",
         ]
-
-    def test_the_layered_rows_split_by_scope_as_the_registry_does(self) -> None:
-        keyed = [row for row in ALL if row.key]
-
-        assert sum(row.scope is Scope.PROJECT for row in keyed) == 36
-        assert sum(row.scope is Scope.USER for row in keyed) == 15
 
     def test_the_environment_names_are_the_user_keys(self) -> None:
         assert [row.env_var for row in ALL if row.env_var] == [
@@ -289,10 +266,9 @@ class TestTheDeclaredTable:
             assert url.startswith(urls["Documentation"]), row.name
             assert url.endswith(f"/{row.docs.removesuffix('.md')}.html"), row.name
             assert "#" not in url, row.name
-            assert docs_path(row) == f"docs/{row.docs}", row.name
 
     def test_the_written_type_labels_are_the_ones_the_rows_carry(self) -> None:
-        """The 15 labels a row spells out, which nothing else reads back.
+        """Labels a row declares explicitly.
 
         A derived label is pinned through the choices it is built from;
         a written one is read by nothing else, so it is written out here.

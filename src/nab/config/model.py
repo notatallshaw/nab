@@ -30,7 +30,6 @@ __lazy_modules__ = (
     "tomli",
 )
 
-import logging
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -106,9 +105,7 @@ from .ladder import (
 from .values.overrides import check_package_override_overlap
 from .values.scalars import parse_requires_python
 from .values.targets import (
-    ENVIRONMENT_KEYS,
     parse_platform,
-    validate_environment_values,
 )
 
 if TYPE_CHECKING:
@@ -122,6 +119,7 @@ if TYPE_CHECKING:
     from nab_provider.targets.tags import PlatformSpec
 
     from .ladder import Layer
+    from .values.targets import EnvironmentAxes
 
 
 __all__ = [
@@ -544,11 +542,10 @@ def _config_from_effective(
     index_overrides: Mapping[str, IndexOverride] = effective["index"].value
     _validate_index_overrides_declared(index_overrides, declared_index_names)
 
-    environment = _environment_from_effective(effective)
+    environment_value = effective["environment"]
+    environment = _declared_environment(environment_value)
     if matrix is not None and environment is not None:
-        raise ConfigError(
-            _matrix_environment_message(matrix_value, _environment_source(effective))
-        )
+        raise ConfigError(_matrix_environment_message(matrix_value, environment_value))
 
     targets: Matrix | tuple[ResolveTarget, ...] | None = None
     if matrix is not None:
@@ -797,9 +794,6 @@ def _validate_index_overrides_declared(
                 f" declared indexes are {valid!r}"
             )
             raise ConfigError(msg)
-
-
-_logger = logging.getLogger(__name__)
 
 
 def _apply_workspace_discovery(
@@ -1243,180 +1237,9 @@ def _read_project_requires_python(document: Mapping[str, Any]) -> str | None:
     return parse_requires_python(project["requires-python"], _PROJECT_REQUIRES_PYTHON)
 
 
-# The deprecated marker-environment keys, per environment axis, in the
-# order they are read: the more precise key wins.
-_MARKER_PYTHON_KEYS = ("python_full_version", "python_version")
-_MARKER_IMPLEMENTATION_KEYS = ("implementation_name", "platform_python_implementation")
-_MARKER_PLATFORM_KEYS = ("sys_platform", "platform_machine")
-# The platform id names these too, so an overlay may repeat them as long as it
-# agrees with the machine the pair identifies.
-_MARKER_PLATFORM_IMPLIED_KEYS = ("platform_system", "os_name")
-# The kernel markers, which are knobs of the platform the pair names.
-_MARKER_PLATFORM_KNOBS = {
-    "platform_release": "platform-release",
-    "platform_version": "platform-version",
-}
-
-# The platform id each (sys_platform, platform_machine) pair names.
-_PLATFORM_ID_BY_MARKERS: dict[tuple[str, str], str] = {
-    (markers["sys_platform"], markers["platform_machine"]): platform_id
-    for platform_id, markers in PLATFORM_MARKERS.items()
-}
-
-
-def _environment_from_marker_environment(
-    marker_environment: Mapping[str, str],
-) -> dict[str, Any]:
-    """Translate the deprecated ``[tool.nab.marker-environment]`` overlay.
-
-    The overlay set PEP 508 marker variables one by one, which let a
-    partial declaration (``sys_platform`` alone) leave the rest of the
-    environment on the host and resolve for a machine that does not exist.
-    The replacement declares whole axes, so every overlay key must name one:
-    an unmappable ``(sys_platform, platform_machine)`` pair, or a key no
-    axis can carry, is an error rather than a silently-wrong resolve.  The
-    kernel markers name no axis of their own; they are knobs of the platform
-    the pair names, and translate into its table.
-    """
-    _logger.warning(
-        "[tool.nab.marker-environment] is deprecated and will be removed;"
-        " declare [tool.nab.environment] with python/platform/implementation"
-        " instead.  Translating the overlay for this run."
-    )
-
-    translatable = {
-        *_MARKER_PYTHON_KEYS,
-        *_MARKER_IMPLEMENTATION_KEYS,
-        *_MARKER_PLATFORM_KEYS,
-        *_MARKER_PLATFORM_IMPLIED_KEYS,
-        *_MARKER_PLATFORM_KNOBS,
-    }
-    untranslatable = sorted(set(marker_environment) - translatable)
-    if untranslatable:
-        msg = (
-            f"[tool.nab.marker-environment] variable(s) {untranslatable!r} cannot"
-            " be translated to [tool.nab.environment], whose axes are"
-            f" {sorted(ENVIRONMENT_KEYS)!r}.  The platform id carries the"
-            " OS and machine markers; declare it as environment.platform."
-        )
-        raise ConfigError(msg)
-
-    environment: dict[str, Any] = {}
-    for key in _MARKER_PYTHON_KEYS:
-        if key in marker_environment:
-            environment["python"] = marker_environment[key]
-            break
-    for key in _MARKER_IMPLEMENTATION_KEYS:
-        if key in marker_environment:
-            # platform_python_implementation is title-cased ("CPython").
-            environment["implementation"] = marker_environment[key].lower()
-            break
-
-    needs_platform = [
-        k
-        for k in (*_MARKER_PLATFORM_IMPLIED_KEYS, *_MARKER_PLATFORM_KNOBS)
-        if k in marker_environment
-    ]
-    if needs_platform and not any(
-        k in marker_environment for k in _MARKER_PLATFORM_KEYS
-    ):
-        msg = (
-            f"[tool.nab.marker-environment] sets {needs_platform!r} without"
-            " (sys_platform, platform_machine), which is the pair that names"
-            " the machine.  Declare [tool.nab.environment] platform instead:"
-            " half a machine would keep the other half of the host's."
-        )
-        raise ConfigError(msg)
-
-    if any(key in marker_environment for key in _MARKER_PLATFORM_KEYS):
-        pair = (
-            marker_environment.get("sys_platform", ""),
-            marker_environment.get("platform_machine", ""),
-        )
-        platform_id = _PLATFORM_ID_BY_MARKERS.get(pair)
-        if platform_id is None:
-            valid = sorted(PLATFORM_MARKERS)
-            msg = (
-                "[tool.nab.marker-environment] sets (sys_platform,"
-                f" platform_machine) = {pair!r}, which names no platform nab"
-                f" models.  Declare [tool.nab.environment] platform = one of"
-                f" {valid!r}; both markers must name one machine, because half"
-                " a machine would keep the other half of the host's."
-            )
-            raise ConfigError(msg)
-        _check_implied_platform_markers(marker_environment, platform_id)
-        environment["platform"] = {
-            "id": platform_id,
-            **{
-                knob: marker_environment[key]
-                for key, knob in _MARKER_PLATFORM_KNOBS.items()
-                if key in marker_environment
-            },
-        }
-    validate_environment_values(environment)
-    return environment
-
-
-def _check_implied_platform_markers(
-    marker_environment: Mapping[str, str], platform_id: str
-) -> None:
-    """Reject an overlay whose implied markers contradict the platform it names.
-
-    The platform id carries ``platform_system`` and ``os_name``, so an overlay
-    that repeats them is translatable; one that disagrees with them names two
-    machines at once.
-    """
-    declared = PLATFORM_MARKERS[platform_id]
-    conflicting = {
-        key: marker_environment[key]
-        for key in _MARKER_PLATFORM_IMPLIED_KEYS
-        if key in marker_environment and marker_environment[key] != declared[key]
-    }
-    if conflicting:
-        expected = {key: declared[key] for key in conflicting}
-        msg = (
-            f"[tool.nab.marker-environment] sets {conflicting!r}, which"
-            f" contradicts platform {platform_id!r}, where they are"
-            f" {expected!r}.  One overlay names one machine."
-        )
-        raise ConfigError(msg)
-
-
-def _environment_from_effective(
-    effective: Mapping[str, EffectiveValue],
-) -> EnvironmentConfig | None:
-    """Fold the environment surfaces into the one declared environment.
-
-    ``[tool.nab.environment]`` is the surface;
-    ``[tool.nab.marker-environment]`` is its deprecated predecessor and is
-    translated into it.  Declaring both in a file is an error: the two would
-    have to agree, and a silent precedence between them is exactly the
-    ambiguity the replacement removes.  The command line writes keys of the
-    one environment rather than a second table, so its keys lay over the
-    translation the way they lay over a declared table.  Returns ``None``
-    when neither is declared, which is the host.
-    """
-    entry = effective["environment"]
-    declared: Mapping[str, Any] = entry.value
-    marker_environment: Mapping[str, str] = effective["marker-environment"].value
-    if marker_environment:
-        file_origin = _environment_file_origin(entry)
-        if file_origin is not None:
-            environment_table = project_key_path("environment", file_origin.kind)
-            marker_table = _declared_table(effective["marker-environment"])
-            report = DiagnosticMessage(
-                (
-                    f"[{environment_table}] and the deprecated [{marker_table}] are "
-                    "both set"
-                ),
-                suggestions=(Suggestion("drop the marker-environment table"),),
-            )
-            raise ConfigError(report)
-        declared = {
-            **_environment_from_marker_environment(marker_environment),
-            **declared,
-        }
-
+def _declared_environment(entry: EffectiveValue) -> EnvironmentConfig | None:
+    """Build the target from the selected environment or leave it to the host."""
+    declared: EnvironmentAxes = entry.value
     if not declared:
         return None
 
@@ -1430,11 +1253,7 @@ def _environment_from_effective(
     )
 
     if environment.implementation is not None and environment.platform is None:
-        # The message asks for environment.platform, so name that table even
-        # when the deprecated overlay is what declared it.
-        origin = _environment_file_origin(entry)
-        if origin is None:
-            origin = _environment_source(effective).origin
+        origin = _environment_file_origin(entry) or entry.origin
         table = project_key_path("environment", origin.kind)
 
         valid = sorted(PLATFORM_MARKERS)
@@ -1467,10 +1286,8 @@ def _environment_from_effective(
 def _environment_file_origin(entry: EffectiveValue) -> Origin | None:
     """Return the file layer that declared ``[tool.nab.environment]``, if any.
 
-    Read off the stack rather than the effective value: the command line
-    folds its keys into the same key, and a flag narrowing the deprecated
-    overlay is not a second declaration of the table.  The origin rather than
-    a bare yes, so a message can name the table the way that file writes it.
+    CLI flags can narrow a file table and become the effective origin. The
+    repair still needs the file's table name.
     """
     stack: Sequence[tuple[Origin, object]] = entry.stack
     for origin, value in reversed(stack):
@@ -1508,14 +1325,6 @@ def _reject_duplicate_source_names(
             )
             raise ConfigError(msg)
         seen[canonical] = source.name
-
-
-def _environment_source(
-    effective: Mapping[str, EffectiveValue],
-) -> EffectiveValue:
-    """Return the surface the environment came from, table or deprecated overlay."""
-    environment = effective["environment"]
-    return environment if environment.value else effective["marker-environment"]
 
 
 def _declared_table(value: EffectiveValue) -> str:

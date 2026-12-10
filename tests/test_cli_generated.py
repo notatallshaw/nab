@@ -18,6 +18,8 @@ from __future__ import annotations
 import ast
 import importlib.util
 import inspect
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -42,6 +44,7 @@ if TYPE_CHECKING:
 _ROOT = Path(__file__).resolve().parents[1]
 _GENERATOR = _ROOT / "tasks" / "gen_cli.py"
 _SPEC = _ROOT / "src" / "nab" / "_cli" / "spec.py"
+_REGISTRY = _ROOT / "src" / "nab" / "config" / "registry.py"
 _REFERENCE = _ROOT / "docs" / "reference" / "cli.md"
 
 # The kinds that store a constant rather than reading a value, restated
@@ -91,6 +94,52 @@ def test_the_generated_files_are_current() -> None:
     )
 
 
+@pytest.fixture
+def generator_checkout(tmp_path: Path) -> Path:
+    """Copy the source needed to generate the CLI files."""
+    shutil.copytree(
+        _ROOT / "src" / "nab",
+        tmp_path / "src" / "nab",
+        ignore=shutil.ignore_patterns("__pycache__", "spec.py", "registry.py"),
+    )
+    files = {_GENERATOR, _REFERENCE} | {_ROOT / "docs" / row.docs for row in ALL}
+    for original in files:
+        destination = tmp_path / original.relative_to(_ROOT)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(original, destination)
+
+    return tmp_path
+
+
+def _write_generated_files(checkout: Path) -> subprocess.CompletedProcess[str]:
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            filter(None, (str(checkout / "src"), os.environ.get("PYTHONPATH")))
+        ),
+    }
+    return subprocess.run(  # noqa: S603 - run the checked generator against a source-only copy
+        [sys.executable, str(checkout / _GENERATOR.relative_to(_ROOT)), "--write"],
+        cwd=checkout,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+
+
+def test_generator_rebuilds_missing_outputs(generator_checkout: Path) -> None:
+    finished = _write_generated_files(generator_checkout)
+
+    assert finished.returncode == 0, finished.stderr
+    for generated in (_SPEC, _REGISTRY, _REFERENCE):
+        rebuilt = generator_checkout / generated.relative_to(_ROOT)
+        assert rebuilt.read_text(encoding="utf-8") == generated.read_text(
+            encoding="utf-8"
+        )
+
+
 def test_the_generated_module_is_literals_alone() -> None:
     """No def, no if, no comprehension, no import, so importing it covers it."""
     tree = ast.parse(_SPEC.read_text(encoding="utf-8"))
@@ -122,17 +171,16 @@ def test_the_reference_page_lists_every_global_flag() -> None:
 
 
 def test_the_generator_refuses_a_page_that_lost_its_markers(
-    generator: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    generator_checkout: Path,
 ) -> None:
-    """A page edited past its markers is a refusal, not a silent no-op."""
-    page = tmp_path / "cli.md"
+    page = generator_checkout / _REFERENCE.relative_to(_ROOT)
     page.write_text("# CLI\n", encoding="utf-8")
-    monkeypatch.setattr(generator, "_REFERENCE", page)
 
-    with pytest.raises(SystemExit) as caught:
-        generator._reference_text()
+    finished = _write_generated_files(generator_checkout)
 
-    assert "markers" in str(caught.value)
+    assert finished.returncode != 0
+    assert "markers" in finished.stderr
+    assert page.read_text(encoding="utf-8") == "# CLI\n"
 
 
 def test_the_generator_refuses_to_run_with_neither_flag() -> None:
@@ -309,17 +357,15 @@ def test_every_path_a_command_takes_is_listed_for_coercion() -> None:
 
 
 def test_the_generator_refuses_a_row_that_names_no_page(
-    generator: ModuleType, monkeypatch: pytest.MonkeyPatch
+    generator_checkout: Path,
 ) -> None:
-    """The page check, which no run of --check on a current tree can reach."""
-    monkeypatch.setattr(generator, "ALL", (_probe(docs="reference/nope.md"),))
+    page = "docs/reference/target-environment.md"
+    (generator_checkout / page).unlink()
 
-    with pytest.raises(SystemExit) as caught:
-        generator._check_pages()
+    finished = _write_generated_files(generator_checkout)
 
-    assert str(caught.value) == (
-        "probe names docs/reference/nope.md, which is not a documentation page"
-    )
+    assert finished.returncode != 0
+    assert page in finished.stderr
 
 
 def test_the_generator_refuses_a_rung_zero_it_cannot_render(

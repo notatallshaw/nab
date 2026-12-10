@@ -300,25 +300,13 @@ class ProjectKeys(
     )
 
     environment = Key(
-        Layer[Mapping[str, Any]](
+        Layer[Mapping[str, object]](
             rdefault=_EMPTY_MAPPING,
             parse=targets.parse_environment,
             render=hooks.render_environment,
             label="table(python,platform[,knobs],implementation)",
         ),
         help="the target whose markers and wheel tags the resolve uses",
-        docs="reference/target-environment.md",
-    )
-
-    marker_environment = Key(
-        Layer[Mapping[str, str]](
-            rdefault=_EMPTY_MAPPING,
-            parse=targets.parse_marker_environment,
-            render=hooks.render_marker_environment,
-            label="table(marker-var=str)",
-        ),
-        deprecated=True,
-        help="PEP 508 marker variables, set one at a time",
         docs="reference/target-environment.md",
     )
 

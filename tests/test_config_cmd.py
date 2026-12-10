@@ -418,22 +418,6 @@ class TestConfigExplain:
         assert len(gutters) == 1
         assert "winner" in gutters[0]
 
-    def test_explain_marks_a_deprecated_key(self, hermetic_roots: Path) -> None:
-        """The header appends the row's own ``deprecated`` field."""
-        _project(hermetic_roots)
-        out = _run_config(
-            [
-                "explain",
-                "marker-environment",
-                "--path",
-                str(hermetic_roots / "pyproject.toml"),
-            ]
-        )
-
-        assert out.splitlines()[0] == (
-            "marker-environment (project, table(marker-var=str) [deprecated]) = <none>"
-        )
-
     def test_the_explain_header_carries_the_effective_value(
         self, hermetic_roots: Path
     ) -> None:
@@ -637,7 +621,6 @@ _PROJECT_SETTINGS_WITHOUT_FLAGS = frozenset(
         "index",
         "indexes",
         "local-sources",
-        "marker-environment",
         "matrix",
         "package-rules",
         "packages",
