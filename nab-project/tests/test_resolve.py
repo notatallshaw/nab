@@ -73,11 +73,9 @@ from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.provider import BuildPolicy, DistPolicy, Provider, ResolutionStrategy
-from nab_provider.requirements_file import (
-    InvalidProjectRequirementError,
-    expand_extra_requirements,
-)
-from nab_provider.resolver_inputs import build_resolver_inputs
+from nab_provider.requirements.expand import expand_extra_requirements
+from nab_provider.requirements.inputs import build_resolver_inputs
+from nab_provider.requirements.project import InvalidProjectRequirementError
 from nab_provider.sources.model import LocalSource
 from nab_provider.sources.vcs_admission import UnsupportedVcsError, VcsConfig, VcsPolicy
 from nab_provider.targets.markers import dependency_marker_holds
@@ -3355,7 +3353,7 @@ class TestBuildResolverInputs:
     ) -> None:
         """Warn about a dropped root requirement with the extra on either side."""
         reqs = [Requirement(f"foo; {marker}")]
-        with caplog.at_level("WARNING", logger="nab_provider.resolver_inputs"):
+        with caplog.at_level("WARNING", logger="nab_provider.requirements.inputs"):
             resolver_requirements = build_resolver_inputs(
                 reqs,
                 VcsConfig(),
@@ -3370,7 +3368,7 @@ class TestBuildResolverInputs:
     ) -> None:
         """A root ``"x" in extras`` marker is dropped with a warning, not a crash."""
         reqs = [Requirement('foo ; "x" in extras')]
-        with caplog.at_level("WARNING", logger="nab_provider.resolver_inputs"):
+        with caplog.at_level("WARNING", logger="nab_provider.requirements.inputs"):
             resolver_requirements = build_resolver_inputs(
                 reqs,
                 VcsConfig(),
@@ -3385,7 +3383,7 @@ class TestBuildResolverInputs:
     ) -> None:
         """A root ``in dependency_groups`` marker is dropped with a warning."""
         reqs = [Requirement('foo ; "dev" in dependency_groups')]
-        with caplog.at_level("WARNING", logger="nab_provider.resolver_inputs"):
+        with caplog.at_level("WARNING", logger="nab_provider.requirements.inputs"):
             resolver_requirements = build_resolver_inputs(
                 reqs,
                 VcsConfig(),
@@ -3400,7 +3398,7 @@ class TestBuildResolverInputs:
     ) -> None:
         """packaging normalises the marker before the scan."""
         reqs = [Requirement('foo ; extra=="test"')]
-        with caplog.at_level("WARNING", logger="nab_provider.resolver_inputs"):
+        with caplog.at_level("WARNING", logger="nab_provider.requirements.inputs"):
             build_resolver_inputs(
                 reqs,
                 VcsConfig(),
@@ -3414,7 +3412,7 @@ class TestBuildResolverInputs:
     ) -> None:
         """``pkg[redis]`` is the syntax the warning points at; it must not warn."""
         reqs = [Requirement("foo[redis]")]
-        with caplog.at_level("WARNING", logger="nab_provider.resolver_inputs"):
+        with caplog.at_level("WARNING", logger="nab_provider.requirements.inputs"):
             resolver_requirements = build_resolver_inputs(
                 reqs,
                 VcsConfig(),
@@ -3444,7 +3442,7 @@ class TestBuildResolverInputs:
             "python_full_version": "3.11.2",
             "sys_platform": "linux",
         }
-        with caplog.at_level("WARNING", logger="nab_provider.resolver_inputs"):
+        with caplog.at_level("WARNING", logger="nab_provider.requirements.inputs"):
             resolver_requirements = build_resolver_inputs(
                 reqs,
                 VcsConfig(),
@@ -3458,7 +3456,7 @@ class TestBuildResolverInputs:
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """The requirement pass names a root requirement and points at pkg[extra]."""
-        with caplog.at_level("WARNING", logger="nab_provider.resolver_inputs"):
+        with caplog.at_level("WARNING", logger="nab_provider.requirements.inputs"):
             build_resolver_inputs(
                 [Requirement('foo<2.0 ; extra == "fast"')],
                 VcsConfig(),
@@ -3479,7 +3477,7 @@ class TestBuildResolverInputs:
         selected = expand_extra_requirements(
             {"fast": ["bar"]}, "proj", ["fast"], bind_extra_markers=True
         )
-        with caplog.at_level("WARNING", logger="nab_provider.resolver_inputs"):
+        with caplog.at_level("WARNING", logger="nab_provider.requirements.inputs"):
             result = build_resolver_inputs(
                 [Requirement('foo<2.0; extra == "fast"'), *selected],
                 VcsConfig(),
@@ -3499,7 +3497,7 @@ class TestBuildResolverInputs:
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """``kind`` is a free string, so one with no subject warns, not raises."""
-        with caplog.at_level("WARNING", logger="nab_provider.resolver_inputs"):
+        with caplog.at_level("WARNING", logger="nab_provider.requirements.inputs"):
             build_resolver_inputs(
                 [Requirement('foo<2.0 ; extra == "fast"')],
                 VcsConfig(),
@@ -3522,7 +3520,7 @@ class TestBuildResolverInputs:
         """
         reqs = [Requirement('foo<2.0 ; extra == "fast"')]
         warned: set[tuple[str, str]] = set()
-        with caplog.at_level("WARNING", logger="nab_provider.resolver_inputs"):
+        with caplog.at_level("WARNING", logger="nab_provider.requirements.inputs"):
             for kind in ("requirement", "requirement", "constraint"):
                 build_resolver_inputs(
                     reqs,
@@ -3630,7 +3628,7 @@ class TestBuildConstraints:
         environment: dict[str, str] | None = None,
     ) -> str:
         """The one warning a membership-gated constraint logs when dropped."""
-        with caplog.at_level("WARNING", logger="nab_provider.resolver_inputs"):
+        with caplog.at_level("WARNING", logger="nab_provider.requirements.inputs"):
             out = _build_constraints(
                 ResolveInputs(constraints=(constraint,)),
                 environment={} if environment is None else environment,

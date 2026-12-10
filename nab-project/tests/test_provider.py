@@ -55,7 +55,7 @@ from nab_provider.provider import (
     SourceNameMismatchError,
     UnsupportedSdistError,
 )
-from nab_provider.resolver_inputs import build_resolver_inputs
+from nab_provider.requirements.inputs import build_resolver_inputs
 from nab_provider.sources.model import LocalSource
 from nab_provider.sources.vcs_admission import VcsConfig
 from nab_provider.targets.environment import (

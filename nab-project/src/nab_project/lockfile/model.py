@@ -32,8 +32,8 @@ if TYPE_CHECKING:
     from packaging.markers import Marker
     from typing_extensions import NotRequired
 
-    from nab_provider.declarations import DependencyDeclaration
     from nab_provider.overrides import PackageOverride
+    from nab_provider.requirements.declarations import DependencyDeclaration
     from nab_provider.targets.model import ResolveTarget
 
     from ..conflicts import ConflictSet

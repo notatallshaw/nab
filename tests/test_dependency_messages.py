@@ -15,7 +15,7 @@ from nab.cli import main
 from nab.output import Printer, Verbosity
 from nab_project.lockfile.model import TargetLock
 from nab_project.resolve import ResolveResult, TargetResult
-from nab_provider.declarations import DependencyDeclaration
+from nab_provider.requirements.declarations import DependencyDeclaration
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_metadata

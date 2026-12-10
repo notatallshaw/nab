@@ -47,7 +47,7 @@ _RESOLUTION_IMPORTS = {
     "nab_project.lockfile.pylock",
     "nab_project.resolve",
     "nab_provider.provider",
-    "nab_provider.requirements_file",
+    "nab_provider.requirements.expand",
     "tomli_w",
     "zipfile",
 }

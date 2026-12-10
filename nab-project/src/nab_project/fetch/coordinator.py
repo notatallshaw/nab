@@ -29,7 +29,7 @@ __lazy_modules__ = (
     "nab_provider.fetch_port",
     "nab_provider.index.store",
     "nab_provider.metadata",
-    "nab_provider.project_requirements",
+    "nab_provider.requirements.project",
     "nab_provider.yanked.files",
     "packaging.utils",
     "threading",
@@ -73,7 +73,7 @@ from nab_provider.errors import IndexAccessError
 from nab_provider.fetch_port import RangeOutcome
 from nab_provider.index.store import InMemoryIndex, sdist_artifact_key
 from nab_provider.metadata import static_project_from_table
-from nab_provider.project_requirements import project_with_static_requires_python
+from nab_provider.requirements.project import project_with_static_requires_python
 from nab_provider.yanked.files import YankedListing
 
 from .._build.remote import build_remote_sdist

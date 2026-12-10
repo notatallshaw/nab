@@ -12,7 +12,7 @@ from nab_provider.diagnostics import ResolutionMessage
 from nab_provider.index.files import SdistFile
 from nab_provider.policy import DistPolicy, MetadataPolicy
 from nab_provider.provider import Provider
-from nab_provider.resolver_inputs import build_resolver_inputs
+from nab_provider.requirements.inputs import build_resolver_inputs
 from nab_provider.sources.vcs_admission import VcsConfig
 from nab_provider.targets.markers import dependency_marker_holds
 from nab_provider.targets.model import ResolveTarget

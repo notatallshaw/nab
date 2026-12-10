@@ -11,12 +11,11 @@ from urllib.parse import urlsplit
 from packaging.utils import canonicalize_name
 
 from nab_index.archive.files import source_relative_path
-from nab_provider.requirements_file import (
+from nab_provider.requirements.expand import (
     expand_project_requirements,
-    parse_requirements,
-    require_string_list,
     resolve_groups_to_requirements,
 )
+from nab_provider.requirements.project import parse_requirements, require_string_list
 
 from .. import toml_io
 from .pyproject import (

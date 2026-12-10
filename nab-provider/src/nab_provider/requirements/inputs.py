@@ -29,12 +29,12 @@ from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 from nab_resolver.errors import ResolutionError
 from nab_resolver.types import RootRequirement
 
-from ._compat import override
-from .conflict_kind import EMPTY_MEMBERSHIP_SETS, KIND_EXTRA, MARKER_VARIABLE_FOR_KIND
-from .errors import ConfigError
-from .extra_keys import join_extra, split_extra
+from .._compat import override
+from ..conflict_kind import EMPTY_MEMBERSHIP_SETS, KIND_EXTRA, MARKER_VARIABLE_FOR_KIND
+from ..errors import ConfigError
+from ..extra_keys import join_extra, split_extra
+from ..sources.vcs_admission import admit_vcs_url
 from .pep508 import MARKER_COMPARISON
-from .sources.vcs_admission import admit_vcs_url
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 
     from nab_resolver.types import RangeProtocol
 
-    from .sources.vcs_admission import VcsConfig
+    from ..sources.vcs_admission import VcsConfig
 
     # Whether a dependency marker holds for one environment.
     MarkerHolds = Callable[[Marker, Mapping[str, str]], bool]
@@ -186,14 +186,12 @@ def build_resolver_inputs(
     :func:`admit_vcs_url` and then raises ``NotImplementedError``.
 
     Each surviving requirement becomes its own
-    :class:`~nab_resolver.types.RootRequirement`, tagged with the string the
-    user wrote, so a failure names the requirements rather than their
-    intersection.  ``ranges`` folds the same requirements per package.
+    :class:`~nab_resolver.types.RootRequirement` with its original text for
+    failure messages. ``ranges`` intersects the requirements per package.
 
     A ``"constraint"`` ``kind`` may not carry extras, and returns an empty
-    extras set.  Constraints do not become root clauses, so an empty
-    constraint intersection is caught here by :func:`raise_for_unsatisfiable`
-    rather than by the solver.
+    extras set. The caller receives constraints as ranges.
+    :func:`raise_for_unsatisfiable` reports an empty intersection here.
 
     ``warned`` collects the entries already reported, keyed by ``kind``:
     callers sharing one set warn once between them, a caller that omits it

@@ -27,7 +27,7 @@ __lazy_modules__ = (
     "nab_provider.index.hashes",
     "nab_provider.metadata",
     "nab_provider.policy",
-    "nab_provider.project_requirements",
+    "nab_provider.requirements.project",
     "nab_provider.sources.archive",
     "nab_provider.sources.vcs_request",
     "nab_resolver.diagnostics",
@@ -62,7 +62,7 @@ from nab_provider.errors import SourceBuildPolicyError, UnsupportedSdistError
 from nab_provider.index.hashes import ACCEPTED_HASH_ALGORITHMS
 from nab_provider.metadata import metadata_deps_are_static, parse_metadata
 from nab_provider.policy import BuildPolicy
-from nab_provider.project_requirements import (
+from nab_provider.requirements.project import (
     parse_project_requires_python,
     project_with_static_requires_python,
     require_string_list,

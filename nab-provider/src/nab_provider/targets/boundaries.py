@@ -14,7 +14,7 @@ from packaging.markers import Marker
 from packaging.specifiers import InvalidSpecifier, Specifier
 from packaging.version import InvalidVersion, Version
 
-from ..pep508 import MARKER_COMPARISON
+from ..requirements.pep508 import MARKER_COMPARISON
 from .python import PYTHON_FULL_VERSION_PARTS, PYTHON_VERSION_PARTS
 
 if TYPE_CHECKING:

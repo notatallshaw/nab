@@ -95,7 +95,7 @@ from nab_provider.provider import (
     ResolutionStrategy,
     SiblingMetadataDivergenceError,
 )
-from nab_provider.requirements_file import InvalidProjectRequirementError
+from nab_provider.requirements.project import InvalidProjectRequirementError
 from nab_provider.sources.vcs_admission import UnsupportedVcsError
 from nab_provider.targets.environment import (
     host_environment,

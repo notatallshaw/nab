@@ -19,7 +19,7 @@ records each requested path, its resolved destination, and its contents. The pre
 rechecks those inputs before passing the derived declarations to a consumer.
 
 Generic TOML parsing and comparison live in `nab_project.toml_io`. Requirement expansion is shared
-with other resolver clients through `nab_provider.requirements_file`.
+with other resolver clients through `nab_provider.requirements.expand`.
 
 Resolution and saved-lock checks use the same plan. A build-requirements plan keeps build settings
 and omits the project's runtime selectors. Plans for ordinary dependencies share the prepared

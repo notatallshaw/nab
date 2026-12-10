@@ -91,8 +91,8 @@ if TYPE_CHECKING:
     from packaging.utils import NormalizedName
     from packaging.version import Version
 
-    from nab_provider.declarations import DependencyDeclaration
     from nab_provider.index.config import IndexConfig
+    from nab_provider.requirements.declarations import DependencyDeclaration
     from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
     from nab_provider.targets.model import ResolveTarget
 

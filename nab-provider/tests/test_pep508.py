@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 from packaging.requirements import InvalidRequirement
 
-from nab_provider.pep508 import parse_requirement
+from nab_provider.requirements.pep508 import parse_requirement
 
 
 class TestParseRequirement:
@@ -29,7 +29,7 @@ class TestParseRequirement:
     def test_parser_recursion_error_is_an_invalid_requirement(self) -> None:
         failure = RecursionError()
         with (
-            patch("nab_provider.pep508.Requirement", side_effect=failure),
+            patch("nab_provider.requirements.pep508.Requirement", side_effect=failure),
             pytest.raises(InvalidRequirement, match="nested too deeply") as caught,
         ):
             parse_requirement("foo>=1")

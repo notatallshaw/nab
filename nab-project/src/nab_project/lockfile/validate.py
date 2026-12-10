@@ -35,7 +35,7 @@ __lazy_modules__ = (
     "nab_project",
     "nab_project.toml_writer",
     "nab_provider.metadata",
-    "nab_provider.pep508",
+    "nab_provider.requirements.pep508",
     "nab_provider.targets.boundaries",
     "nab_provider.targets.environment",
     "nab_provider.targets.markers",
@@ -57,7 +57,7 @@ from packaging.utils import canonicalize_name
 
 from nab_candidates.records import HashableRecord
 from nab_provider.metadata import validate_specifier_versions
-from nab_provider.pep508 import parse_requirement
+from nab_provider.requirements.pep508 import parse_requirement
 from nab_provider.targets.boundaries import NonIntervalMarkerError, micro_boundaries
 from nab_provider.targets.environment import (
     UnevaluableMarkerError,

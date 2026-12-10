@@ -22,8 +22,8 @@ from __future__ import annotations
 __lazy_modules__ = (
     "nab_project",
     "nab_project.paths",
-    "nab_provider.pep508",
     "nab_provider.policy",
+    "nab_provider.requirements.pep508",
     "nab_resolver.diagnostics",
     "packaging.requirements",
     "packaging.utils",
@@ -38,7 +38,7 @@ from packaging.requirements import InvalidRequirement
 from packaging.utils import InvalidName, canonicalize_name
 
 from nab_candidates.records import HashableRecord
-from nab_provider.pep508 import parse_requirement
+from nab_provider.requirements.pep508 import parse_requirement
 from nab_provider.sources.model import LocalSource, workspace_requirement
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 

@@ -6,7 +6,7 @@ __lazy_modules__ = (
     "nab.config.values.scalars",
     "nab_project",
     "nab_project.project_input.workspace",
-    "nab_provider.pep508",
+    "nab_provider.requirements.pep508",
     "packaging.utils",
 )
 
@@ -23,7 +23,7 @@ from nab_project.conflicts import (
     ConflictSet,
 )
 from nab_project.project_input.workspace import WorkspaceConfig, WorkspaceDiscoveryError
-from nab_provider.pep508 import parse_requirement
+from nab_provider.requirements.pep508 import parse_requirement
 
 from ..errors import SourceConfigError
 from .scalars import parse_enum, parse_string_list, require_string

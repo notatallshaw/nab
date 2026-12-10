@@ -7,7 +7,7 @@ __lazy_modules__ = (
     "nab_project._build.errors",
     "nab_project.paths",
     "nab_provider.metadata",
-    "nab_provider.project_requirements",
+    "nab_provider.requirements.project",
     "os",
     "packaging.utils",
     "packaging.version",
@@ -27,7 +27,7 @@ from nab_provider.metadata import (
     WheelMetadata,
     static_project_from_table,
 )
-from nab_provider.project_requirements import (
+from nab_provider.requirements.project import (
     InvalidProjectRequirementError,
     normalize_project_extra,
     parse_project_requirement,

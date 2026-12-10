@@ -24,8 +24,8 @@ _CONTEXT_MODULES = {
     "nab_provider.targets.boundaries",
     "nab_provider.targets.matrix",
     "nab_provider.targets.selectors",
-    "nab_provider.requirements_file",
-    "nab_provider.resolver_inputs",
+    "nab_provider.requirements.expand",
+    "nab_provider.requirements.inputs",
     "nab_provider.targets.model",
 }
 

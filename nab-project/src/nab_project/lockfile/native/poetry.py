@@ -13,7 +13,7 @@ from packaging.markers import Marker
 from nab_candidates.records import replace_record
 from nab_index.file_urls import is_file_url, parse_file_url
 from nab_markersets.markersets import MarkerSet, intersect_markers, union_markers
-from nab_provider.requirements_file import expand_extra_requirements
+from nab_provider.requirements.expand import expand_extra_requirements
 from nab_provider.targets.markers import intractable_as_error
 
 from ...paths import relative_lock_path

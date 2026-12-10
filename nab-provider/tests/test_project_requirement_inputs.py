@@ -2,11 +2,11 @@
 
 import pytest
 
-from nab_provider.pep508 import parse_requirement
-from nab_provider.requirements_file import (
+from nab_provider.requirements.expand import (
     expand_extra_requirements,
     expand_project_requirements,
 )
+from nab_provider.requirements.pep508 import parse_requirement
 
 
 def test_cross_project_extras_keep_marker_gates_and_terminate_cycles() -> None:

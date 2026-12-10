@@ -40,9 +40,9 @@ Supported imports:
         active_group_names, complete_project_requirements,
         inputs_for_build_requirements, plan_project_inputs
     nab_project.project_input.prepared  LocalInputSnapshot, PreparedProjectInput
-    nab_project.project_input.pyproject  MissingProjectTableError,
-        build_system_requires, dependency_groups, project_dependencies,
-        project_name, project_optional_dependencies
+    nab_project.project_input.pyproject  InvalidProjectTableError,
+        MissingProjectTableError, build_system_requires, dependency_groups,
+        project_dependencies, project_name, project_optional_dependencies
     nab_project.project_input.script  ScriptMetadata, read_script_metadata
     nab_project.project_input.sources  DependencySourceReader
     nab_project.project_input.workspace  WorkspaceConfig, WorkspaceDiscoveryError,

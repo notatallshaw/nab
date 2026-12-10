@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NamedTuple
 
 from nab_project.toml_io import require_table
-from nab_provider.requirements_file import require_string_list
+from nab_provider.requirements.project import require_string_list
 
 from .ladder import Layer, SourceKind, plan_settings_layer
 from .values.project import parse_input_tables

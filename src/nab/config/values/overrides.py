@@ -8,8 +8,8 @@ __lazy_modules__ = (
     "nab.config.values.project",
     "nab.config.values.scalars",
     "nab_provider.overrides",
-    "nab_provider.pep508",
     "nab_provider.policy",
+    "nab_provider.requirements.pep508",
     "nab_resolver.diagnostics",
     "packaging.utils",
 )
@@ -21,12 +21,12 @@ from typing import TYPE_CHECKING
 from packaging.utils import canonicalize_name
 
 from nab_provider.overrides import IndexOverride, PackageOverride
-from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import (
     BuildPolicy,
     DistPolicy,
     MetadataPolicy,
 )
+from nab_provider.requirements.pep508 import parse_requirement
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from ...policy_migrations import DIST_POLICY_REPLACEMENTS

@@ -43,7 +43,8 @@ __lazy_modules__ = (
     "nab_project.project_input.pyproject",
     "nab_project.project_input.sources",
     "nab_project.resolve",
-    "nab_provider.requirements_file",
+    "nab_provider.requirements.expand",
+    "nab_provider.requirements.project",
     "nab_provider.targets.environment",
     "nab_provider.targets.markers",
     "nab_provider.targets.model",
@@ -120,6 +121,7 @@ from nab_project.project_input.plan import (
     inputs_for_build_requirements,
 )
 from nab_project.project_input.pyproject import (
+    InvalidProjectTableError,
     build_system_requires,
     project_dependencies,
     project_optional_dependencies,
@@ -131,12 +133,11 @@ from nab_project.project_input.pyproject import project_name as input_project_na
 from nab_project.resolve import build_lock_input
 from nab_provider.errors import IndexAccessError, SdistHashMismatchError
 from nab_provider.policy import ResolutionStrategy
-from nab_provider.requirements_file import (
-    InvalidProjectRequirementError,
-    InvalidProjectTableError,
+from nab_provider.requirements.expand import (
     expand_extra_requirements,
     iter_group_requirements,
 )
+from nab_provider.requirements.project import InvalidProjectRequirementError
 from nab_provider.targets.environment import (
     UnevaluableMarkerError,
 )

@@ -69,7 +69,9 @@ class FakeWorkspace:
 
         (source / "__init__.py").write_text(f'"""{docstring}"""\n', encoding="utf-8")
         for module, body in modules.items():
-            (source / f"{module}.py").write_text(body, encoding="utf-8")
+            path = source / f"{module.replace('.', '/')}.py"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
 
         self.release(name)
 
@@ -138,7 +140,7 @@ def test_only_the_provider_parser_constructs_requirements(
         "other = RootRequirement('d')\n"
         "annotation: Requirement\n"
     )
-    workspace.add("nab-provider", pep508=source)
+    workspace.add("nab-provider", **{"requirements.pep508": source})
     workspace.add("pkg-a", pep508=source)
 
     assert check_boundaries.main() == 1
@@ -148,7 +150,7 @@ def test_only_the_provider_parser_constructs_requirements(
     ]
     path = Path("pkg-a/src/pkg_a/pep508.py")
     assert lines == [
-        f"{path}:{line}: parse requirements through nab_provider.pep508.parse_requirement"
+        f"{path}:{line}: parse requirements through nab_provider.requirements.pep508.parse_requirement"
         for line in (5, 6, 7)
     ]
 

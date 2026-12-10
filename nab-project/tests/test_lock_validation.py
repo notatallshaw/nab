@@ -29,10 +29,10 @@ from nab_project.lockfile.evidence import (
 )
 from nab_project.lockfile.pylock import build_pylock, render_lock
 from nab_project.project_input.document import InputFormat
+from nab_project.project_input.pyproject import InvalidProjectTableError
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
 from nab_provider.index.config import IndexConfig
 from nab_provider.overrides import IndexOverride, PackageOverride
-from nab_provider.pep508 import parse_requirement
 from nab_provider.policy import (
     BuildPolicy,
     DecisionOrder,
@@ -40,7 +40,7 @@ from nab_provider.policy import (
     MetadataPolicy,
     ResolutionStrategy,
 )
-from nab_provider.requirements_file import InvalidProjectTableError
+from nab_provider.requirements.pep508 import parse_requirement
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
 from nab_provider.targets.matrix import (

@@ -14,9 +14,9 @@ from nab_index.http.transport import HttpResponse
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.model import LockInput, drop_workspace_pins
 from nab_project.resolve import TargetResult, resolve_for_targets
-from nab_provider.declarations import DependencyDeclaration
 from nab_provider.index.config import IndexConfig
-from nab_provider.pep508 import parse_requirement
+from nab_provider.requirements.declarations import DependencyDeclaration
+from nab_provider.requirements.pep508 import parse_requirement
 from nab_provider.sources.model import LocalSource
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
