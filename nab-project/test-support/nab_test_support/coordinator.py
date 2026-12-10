@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from nab_index.simple.local import LocalIndexClient
 from nab_project._build.remote import build_remote_sdist
-from nab_project._sources import materialize_source
+from nab_project._sources.materialize import materialize_source
 from nab_project.toml_io import loads_if_valid
 from nab_provider.testing import make_coordinator as _make_coordinator
 

@@ -13,22 +13,19 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "functools",
-    "hashlib",
     "nab_index",
-    "nab_index.archive.extract",
-    "nab_index.archive.sdist",
-    "nab_index.atomic",
     "nab_index.cache",
     "nab_project._build.cache",
+    "nab_project._build.errors",
+    "nab_project._build.pyproject",
     "nab_project._build.source_tree",
     "nab_project._resolve.cache",
+    "nab_project._sources.archive",
     "nab_project.paths",
     "nab_provider.errors",
-    "nab_provider.index.hashes",
     "nab_provider.metadata",
     "nab_provider.policy",
     "nab_provider.requirements.project",
-    "nab_provider.sources.archive",
     "nab_provider.sources.vcs_request",
     "nab_resolver.diagnostics",
     "os",
@@ -40,12 +37,11 @@ __lazy_modules__ = (
     "urllib.parse",
 )
 
-import hashlib
 import os
 import shutil
 import stat
 import tempfile
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, Protocol
@@ -54,12 +50,8 @@ from urllib.parse import unquote, urlsplit
 from packaging.utils import canonicalize_name, parse_sdist_filename
 
 from nab_index import vcs
-from nab_index.archive.extract import extract_sdist_archive
-from nab_index.archive.sdist import verify_sdist_hash
-from nab_index.atomic import atomic_write_text
 from nab_index.cache import OnDiskCache
 from nab_provider.errors import SourceBuildPolicyError, UnsupportedSdistError
-from nab_provider.index.hashes import ACCEPTED_HASH_ALGORITHMS
 from nab_provider.metadata import metadata_deps_are_static, parse_metadata
 from nab_provider.policy import BuildPolicy
 from nab_provider.requirements.project import (
@@ -67,15 +59,17 @@ from nab_provider.requirements.project import (
     project_with_static_requires_python,
     require_string_list,
 )
-from nab_provider.sources.archive import ArchiveRequest
 from nab_provider.sources.model import LocalSource, SourceMaterialization, VcsSource
 from nab_provider.sources.vcs_request import FULL_GIT_SHA_RE, VcsCloneError, VcsRequest
 from nab_resolver.diagnostics import error_message
 
-from ._build.cache import BuildMetadataEntry
-from ._build.source_tree import source_tree_digest
-from ._resolve.cache import current_cache
-from .paths import PathState, path_state, realpath
+from .._build.cache import BuildMetadataEntry
+from .._build.errors import BuildBackendError
+from .._build.pyproject import read_source_pyproject, static_metadata_from_document
+from .._build.source_tree import source_tree_digest
+from .._resolve.cache import current_cache
+from ..paths import path_state, realpath
+from .archive import prepare_archive_tree
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Mapping
@@ -83,18 +77,12 @@ if TYPE_CHECKING:
     from nab_index.http.transport import AsyncHttpTransport
     from nab_provider.fetch_port import FetchPort
     from nab_provider.metadata import WheelMetadata
+    from nab_provider.sources.archive import ArchiveRequest
     from nab_provider.sources.model import ArchiveSource, SourceRequest
     from nab_provider.sources.vcs_request import VcsClone
 
-    from ._resolve.cache import ResolveCache
-    from .inputs import ResolveInputs
-
-# The archive names everything under _TREE_DIR, so the cache's own bookkeeping
-# sits beside that directory rather than inside it.
-_TREE_DIR = "tree"
-_COMPLETE_MARKER = ".nab-complete"
-_HASHES_MARKER = ".nab-hashes"
-_ROOT_MARKER = ".nab-root"
+    from .._resolve.cache import ResolveCache
+    from ..inputs import ResolveInputs
 
 
 class _BackendReader(Protocol):
@@ -109,7 +97,7 @@ class _BackendReader(Protocol):
     ) -> WheelMetadata: ...
 
 
-class _SourceCopyError(Exception):
+class SourceCopyError(Exception):
     """Raised when a cached source cannot be copied for a backend build."""
 
 
@@ -152,7 +140,7 @@ def _source_for_build(
         )
     except OSError as exc:
         msg = f"could not create a temporary build tree for {persistent_root}: {exc}"
-        raise _SourceCopyError(msg) from exc
+        raise SourceCopyError(msg) from exc
 
     with temporary as temporary_path:
         try:
@@ -170,7 +158,7 @@ def _source_for_build(
                 else str(exc)
             )
             msg = f"could not copy cached source tree at {persistent_root}: {detail}"
-            raise _SourceCopyError(msg) from exc
+            raise SourceCopyError(msg) from exc
         yield build_root / relative_path
 
 
@@ -445,13 +433,6 @@ def extract_source_metadata(
     ``pyproject.toml`` nor a ``setup.py`` is refused the same way: no policy
     level gives the backend anything to invoke.
     """
-    # Imported in-function so tests can patch the module attribute, and to keep
-    # the hook runner and wheel installer off the import
-    # path of a resolve that never invokes a backend.
-    from . import build_backend
-    from ._build.pyproject import read_source_pyproject, static_metadata_from_document
-    from .build_backend import BuildBackendError
-
     try:
         document = read_source_pyproject(path)
     except BuildBackendError as exc:
@@ -478,6 +459,8 @@ def extract_source_metadata(
         )
         raise SourceBuildPolicyError(msg)
 
+    from .. import build_backend  # noqa: PLC0415 - loaded for dynamic metadata
+
     try:
         extract = partial(
             build_backend.extract_metadata,
@@ -499,7 +482,7 @@ def extract_source_metadata(
             path, remote.root if remote is not None else None
         ) as build_path:
             return extract(build_path)
-    except (BuildBackendError, _SourceCopyError) as exc:
+    except (BuildBackendError, SourceCopyError) as exc:
         report = error_message(exc).prefixed(f"{descriptor}: ")
         raise UnsupportedSdistError(report) from exc
 
@@ -571,154 +554,6 @@ def _cached_local_build(
     return extract(path, on_metadata=store)
 
 
-def _fetch_archive_bytes(
-    package: str,
-    source: ArchiveSource,
-    request: ArchiveRequest,
-    *,
-    port: FetchPort,
-) -> bytes:
-    """Return the hash-verified bytes of ``source``'s archive.
-
-    Raises before returning if the fetch recorded a failure, produced no
-    bytes, or the bytes fail their hash.  The port reads the declared URL
-    without verifying it, so every declared hash is checked here.
-    """
-    digest = request.hashes[0][1]
-    index = port.index
-
-    event = port.request_direct_archive(package, digest, request.url)
-    event.wait()
-
-    failure = index.get_sdist_archive_error(package, digest)
-    if failure is not None:
-        msg = f"archive source {source.name!r}: {failure}"
-        raise UnsupportedSdistError(msg) from failure
-
-    data = index.get_sdist_archive(package, digest)
-    if data is None:
-        msg = f"archive source {source.name!r}: download from {request.url} failed"
-        raise UnsupportedSdistError(msg)
-
-    for pinned_hash in request.hashes:
-        verify_sdist_hash(data, pinned_hash)
-
-    return data
-
-
-def _prepare_archive_tree(
-    request: SourceRequest,
-    source: ArchiveSource,
-    *,
-    port: FetchPort,
-) -> tuple[Path, ArchiveRequest]:
-    """Return the extracted tree's root and the parsed request for ``source``.
-
-    The cached tree is reused with no download, offline runs included, only
-    when the record left at extraction covers every hash this resolve
-    declares.  Otherwise the archive is downloaded and checked against the
-    whole declaration, so adding a hash re-verifies.
-    """
-    cache_dir = request.archive_cache_dir
-    if cache_dir is None:
-        msg = (
-            f"archive source {source.name!r} declared but no"
-            f" archive_cache_dir was supplied to Provider"
-        )
-        raise UnsupportedSdistError(msg)
-
-    parsed = ArchiveRequest.parse(source.url)
-
-    # The version is unknown until the tree is extracted, so key the cache by
-    # the first declared digest: unique and known up-front.  The fragment
-    # only carries accepted algorithms, so every pair is verifiable.
-    digest = parsed.hashes[0][1]
-    target = cache_dir / digest
-
-    declared = set(parsed.hashes)
-    if _is_published(target) and declared <= _verified_hashes(target):
-        return _extracted_root(target), parsed
-
-    data = _fetch_archive_bytes(request.package, source, parsed, port=port)
-    root = _extract_archive(cache_dir, digest, data, parsed.hashes)
-    if not declared <= _verified_hashes(target):
-        # A previous extraction or a concurrent publisher recorded fewer hashes.
-        _complete_archive_hash_record(target, data, parsed.hashes)
-
-    return root, parsed
-
-
-def _complete_archive_hash_record(
-    target: Path, data: bytes, verified: tuple[tuple[str, str], ...]
-) -> None:
-    """Record every supported digest so concurrent updates agree."""
-    hashes = dict(verified)
-    for algorithm in ACCEPTED_HASH_ALGORITHMS:
-        if algorithm not in hashes:
-            hashes[algorithm] = hashlib.new(algorithm, data).hexdigest()
-
-    record = "\n".join(f"{algo}={hashes[algo]}" for algo in ACCEPTED_HASH_ALGORITHMS)
-    # A read-only cache can still serve the archive verified by this call.
-    with suppress(OSError):
-        atomic_write_text(target / _HASHES_MARKER, record)
-
-
-def _is_published(target: Path) -> bool:
-    """Whether ``target`` holds a completed, usable extraction.
-
-    An unreadable marker or missing recorded root makes the entry a cache miss.
-    """
-    return (
-        path_state(target / _COMPLETE_MARKER) is PathState.FILE
-        and _cached_archive_root(target) is not None
-    )
-
-
-def _cached_archive_root(target: Path) -> Path | None:
-    """Return the recorded archive root, or ``None`` for an unusable entry."""
-    try:
-        encoded_name = (target / _ROOT_MARKER).read_text(encoding="ascii")
-        root_name = os.fsdecode(bytes.fromhex(encoded_name))
-    except (OSError, UnicodeDecodeError, ValueError):
-        return None
-
-    if root_name in {".", ".."} or Path(root_name).name != root_name:
-        return None
-
-    root = target / _TREE_DIR
-    if root_name:
-        root /= root_name
-    if path_state(root) is not PathState.DIRECTORY:
-        return None
-    return root.resolve()
-
-
-def _verified_hashes(target: Path) -> set[tuple[str, str]]:
-    """Return the hashes the tree at ``target`` was verified against.
-
-    The record is written with the completion marker, so a tree whose record is
-    missing or unreadable covers nothing and is refetched rather than trusted.
-    """
-    record = target / _HASHES_MARKER
-    try:
-        lines = record.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return set()
-
-    return {
-        (algorithm, hex_digest)
-        for algorithm, _, hex_digest in (line.partition("=") for line in lines)
-    }
-
-
-# Extraction (this function and _extract_archive) is excluded from coverage: a
-# cold archive needs the PEP 706 tar data filter (Python 3.10.12+), and
-# setup-python has no such build for macOS-arm64 or Windows, where it installs
-# 3.10.11 (python.org shipped no 3.10 installer past it).  The extraction tests
-# skip there.  The cache-hit test and the download-and-verify guards sit in
-# _prepare_archive_tree and _fetch_archive_bytes above, gated on every runner.
-# Remove the pragmas when that 3.10 cell is dropped or 3.10 reaches EOL
-# (2026-10).
 def _materialize_archive(
     request: SourceRequest,
     source: ArchiveSource,
@@ -730,11 +565,11 @@ def _materialize_archive(
     """Materialise ``source`` from its extracted tree, downloading if needed.
 
     Every hash ``source`` declares is checked: against the downloaded bytes in
-    :func:`_fetch_archive_bytes`, or against the record the extraction left when
+    :func:`.archive.fetch_archive_bytes`, or against the record the extraction left when
     the cached tree is reused.  The extracted tree then takes the same path as a
     LocalSource.
     """
-    root, parsed = _prepare_archive_tree(request, source, port=port)
+    root, parsed = prepare_archive_tree(request, source, port=port)
 
     path = root / parsed.subdirectory if parsed.subdirectory else root
     metadata = extract_source_metadata(
@@ -748,103 +583,3 @@ def _materialize_archive(
         tree=_CachedSourceTree(root, _declared_build_entry(source), archive=parsed),
     )
     return SourceMaterialization(path=path, metadata=metadata, commit_sha=None)
-
-
-def _extract_archive(
-    cache_dir: Path,
-    digest: str,
-    data: bytes,
-    verified: tuple[tuple[str, str], ...],
-) -> Path:  # pragma: no cover (tar data filter; see _materialize_archive)
-    """Extract ``data`` under ``cache_dir`` keyed by ``digest``; return the root.
-
-    The archive's payload is published at ``_TREE_DIR`` inside the entry, with
-    a wrapping root retained below it. No archive-chosen name reaches the
-    entry's top level.
-
-    ``verified`` names the hashes the caller checked ``data`` against, recorded
-    beside the completion marker so a later resolve reuses the tree only for a
-    declaration those hashes cover.
-
-    Idempotent: a tree another run published between the caller's cache check
-    and this call is reused.  A fresh extraction lands in a temporary sibling
-    and is renamed into place once its completion marker is written, so the
-    cache path never holds a partial tree.
-    """
-    target = cache_dir / digest
-
-    if not _is_published(target):
-        try:
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            tmp = Path(
-                tempfile.mkdtemp(dir=cache_dir, prefix=f"{digest}.", suffix=".tmp")
-            )
-        except OSError as exc:
-            raise _cache_write_error(exc) from exc
-
-        try:
-            unpacked = tmp / "unpacked"
-            unpacked.mkdir()
-
-            try:
-                root = extract_sdist_archive(data, unpacked, allow_zip=False)
-            except ValueError as exc:
-                msg = f"archive could not be extracted: {exc}"
-                raise UnsupportedSdistError(msg) from exc
-
-            # Keep the archive's basename below a fixed payload directory so
-            # it cannot collide with the cache's bookkeeping.
-            root_name = "" if root == unpacked.resolve() else root.name
-            tree = tmp / _TREE_DIR
-            if root_name:
-                tree.mkdir()
-                root.replace(tree / root_name)
-            else:
-                root.replace(tree)
-            with suppress(FileNotFoundError):
-                unpacked.rmdir()
-
-            record = "\n".join(
-                f"{algorithm}={hex_digest}" for algorithm, hex_digest in verified
-            )
-            (tmp / _HASHES_MARKER).write_text(record, encoding="utf-8")
-            (tmp / _ROOT_MARKER).write_text(
-                os.fsencode(root_name).hex(), encoding="ascii"
-            )
-            (tmp / _COMPLETE_MARKER).touch()
-
-            try:
-                tmp.rename(target)
-            except OSError as exc:
-                # The cache path is taken.  A marker there means another run
-                # got there first; without one it is a partial left by an
-                # interrupted run.
-                if not _is_published(target):
-                    shutil.rmtree(target, ignore_errors=True)
-                    with suppress(OSError):
-                        tmp.rename(target)
-                if not _is_published(target):
-                    msg = f"extracted archive could not be moved into place: {exc}"
-                    raise UnsupportedSdistError(msg) from exc
-        except OSError as exc:
-            raise _cache_write_error(exc) from exc
-        finally:
-            # A successful rename leaves nothing here; any other exit, an
-            # interrupt included, would leak the temp tree.
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    return _extracted_root(target)
-
-
-def _cache_write_error(exc: OSError) -> UnsupportedSdistError:
-    """Return the error for an archive-cache write that failed with ``exc``."""
-    return UnsupportedSdistError(f"archive cache entry could not be written: {exc}")
-
-
-def _extracted_root(target: Path) -> Path:
-    """Return the source root inside the extracted tree at ``target``."""
-    root = _cached_archive_root(target)
-    if root is None:
-        msg = "extracted archive cache entry is incomplete"
-        raise UnsupportedSdistError(msg)
-    return root

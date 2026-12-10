@@ -21,7 +21,7 @@ __lazy_modules__ = (
     "nab_index.simple.routing",
     "nab_index.wheel.range",
     "nab_project._build.remote",
-    "nab_project._sources",
+    "nab_project._sources.materialize",
     "nab_project.build_policy",
     "nab_project.fetch._prefetch",
     "nab_project.fetch.indexes",
@@ -78,7 +78,7 @@ from nab_provider.yanked.files import YankedListing
 
 from .._build.remote import build_remote_sdist
 from .._concurrency import validate_max_concurrency
-from .._sources import materialize_source
+from .._sources.materialize import materialize_source
 from ..build_policy import builds_remote_sdists
 from ..toml_io import loads_if_valid
 from . import _requests as fetch_requests

@@ -481,9 +481,8 @@ exclude = [
 "nab-project/src/nab_project/_build/*.py" = ["PLC0415"]
 "nab-project/src/nab_project/_lockfile/*.py" = ["PLC0415"]
 
-# The two host-side build paths reach build_backend, which reaches back through
-# build requirement resolution into resolve and fetch, so the import has to be deferred.
-"nab-project/src/nab_project/_sources.py" = ["PLC0415"]
+# The remote build path defers imports that reach back through build requirement
+# resolution into resolve and fetch.
 "nab-project/src/nab_project/_build/remote.py" = ["PLC0415"]
 
 # https://docs.astral.sh/ruff/settings/#lint
