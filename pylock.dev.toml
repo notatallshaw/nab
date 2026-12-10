@@ -8190,6 +8190,7 @@ sha256 = "04982c298c9e133977f0a9ec3e66d4ec424a09ec7d4fad63f814eb69dfbbc7fc"
 [[packages]]
 name = "typing-extensions"
 version = "4.16.0"
+marker = "((python_version == \"3.13\" or python_version == \"3.14\") and (\"crosshair\" in dependency_groups or \"docs\" in dependency_groups or \"docs-live\" in dependency_groups or \"hatch-test\" in dependency_groups or \"http-backends\" in dependency_groups or \"mypy\" in dependency_groups or \"pyrefly\" in dependency_groups or \"pyright\" in dependency_groups or \"release\" in dependency_groups or \"tests\" in dependency_groups or \"ty\" in dependency_groups or \"type-common\" in dependency_groups or \"types\" in dependency_groups or \"zuban\" in dependency_groups)) or (python_version == \"3.10\" and (\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"http-backends\" in dependency_groups or \"mypy\" in dependency_groups or \"nox\" in dependency_groups or \"pre-commit\" in dependency_groups or \"pyrefly\" in dependency_groups or \"pyright\" in dependency_groups or \"release\" in dependency_groups or \"tests\" in dependency_groups or \"ty\" in dependency_groups or \"type-common\" in dependency_groups or \"types\" in dependency_groups or \"zuban\" in dependency_groups)) or (python_version == \"3.11\" and (\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"http-backends\" in dependency_groups or \"mypy\" in dependency_groups or \"pyrefly\" in dependency_groups or \"pyright\" in dependency_groups or \"release\" in dependency_groups or \"tests\" in dependency_groups or \"ty\" in dependency_groups or \"type-common\" in dependency_groups or \"types\" in dependency_groups or \"zuban\" in dependency_groups)) or (python_version == \"3.12\" and (\"crosshair\" in dependency_groups or \"docs\" in dependency_groups or \"docs-live\" in dependency_groups or \"hatch-test\" in dependency_groups or \"http-backends\" in dependency_groups or \"mypy\" in dependency_groups or \"pyrefly\" in dependency_groups or \"pyright\" in dependency_groups or \"release\" in dependency_groups or \"tests\" in dependency_groups or \"ty\" in dependency_groups or \"type-common\" in dependency_groups or \"types\" in dependency_groups or \"zuban\" in dependency_groups)) or (python_version == \"3.15\" and (\"crosshair\" in dependency_groups or \"docs\" in dependency_groups or \"docs-live\" in dependency_groups or \"mypy\" in dependency_groups or \"pyrefly\" in dependency_groups or \"pyright\" in dependency_groups or \"release\" in dependency_groups or \"ty\" in dependency_groups or \"type-common\" in dependency_groups or \"types\" in dependency_groups or \"zuban\" in dependency_groups))"
 requires-python = ">=3.9"
 index = "https://pypi.org/simple/"
 
@@ -9154,6 +9155,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "2e7ef2c12a03e529c716df60c82fe3da270e15289ff939a2651177f9dd114737"
-selection-inputs-sha256 = "2db4cdfabe8a2c7f741bde69827da1ee5203d68afd01e94314724bf8a1d5550b"
-contents-sha256 = "b819aa1a3dc1c41dca8b85ed8ab3dd2382c0baa8b9bed9029a00c49a8e26de7b"
+all-inputs-sha256 = "d52ff550c5266544b242862d01fbf9667679302edaf460d748b452c71c45b6f4"
+selection-inputs-sha256 = "fd2f17d40d597ce744f29a5dd0e64083da9f1b30e5a0fd33058bac3516259629"
+contents-sha256 = "0ab1966be016361931df6404820c09a6fd65f503bf75d7c56e25f03b3637bc6f"

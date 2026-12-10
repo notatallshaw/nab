@@ -31,7 +31,6 @@ dependencies = [
     "tomli>=2.2",
     "installer>=1.1",
     "pyproject_hooks>=1.2",
-    "typing_extensions>=4.6",
 ]
 
 [project.urls]
