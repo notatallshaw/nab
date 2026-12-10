@@ -1490,24 +1490,24 @@ def test_guard_set_axis_work(
 ) -> None:
     monkeypatch.setattr(markersets, "_MAX_CELLS", max_cells)
     marker = ms('extra == "a" and extra != "a"')
-    monkeypatch.setattr(work.meter, "remaining", 123, raising=False)
-    subsets: list[frozenset[str]] = []
+    with work.budget(123):
+        subsets: list[frozenset[str]] = []
 
-    def observed_subset(elements: Iterable[str]) -> frozenset[str]:
-        subset = frozenset(elements)
-        subsets.append(subset)
-        return subset
+        def observed_subset(elements: Iterable[str]) -> frozenset[str]:
+            subset = frozenset(elements)
+            subsets.append(subset)
+            return subset
 
-    monkeypatch.setattr(partitions, "frozenset", observed_subset, raising=False)
-    if error is None:
-        assert marker.is_empty()
-        assert subsets == [frozenset(), frozenset({"a"})]
-        assert work.meter.remaining == 119
-    else:
-        with pytest.raises(IntractableMarkerSet, match=error):
-            marker.is_empty()
-        assert subsets == []
-        assert work.meter.remaining == 123
+        monkeypatch.setattr(partitions, "frozenset", observed_subset, raising=False)
+        if error is None:
+            assert marker.is_empty()
+            assert subsets == [frozenset(), frozenset({"a"})]
+            assert work.meter.remaining == 119
+        else:
+            with pytest.raises(IntractableMarkerSet, match=error):
+                marker.is_empty()
+            assert subsets == []
+            assert work.meter.remaining == 123
 
 
 def test_axis_work_materializes_points_before_refusing() -> None:

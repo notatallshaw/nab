@@ -317,17 +317,17 @@ def test_repeated_leaves_charge_the_current_decision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sizes = _compilations(monkeypatch)
-    monkeypatch.setattr(work.meter, "remaining", 10_000, raising=False)
-    original = _shared_layout_nodes()[0]
-    repeated = formula.parse(
-        '"a" in extras and "b" in extras and "c" in extras and "d" in extras and "e" in extras and "f" in extras and "a" in extras'
-    )
-    store = engine.Memo()
-    assert not engine.is_empty(original, 100_000, store)
-    assert not engine.is_empty(repeated, 100_000, store)
-    assert not engine.is_empty(repeated, 100_000, store)
-    assert sizes == [64]
-    assert work.meter.remaining == 10_000 - 384 - 448 - 448
+    with work.budget(10_000):
+        original = _shared_layout_nodes()[0]
+        repeated = formula.parse(
+            '"a" in extras and "b" in extras and "c" in extras and "d" in extras and "e" in extras and "f" in extras and "a" in extras'
+        )
+        store = engine.Memo()
+        assert not engine.is_empty(original, 100_000, store)
+        assert not engine.is_empty(repeated, 100_000, store)
+        assert not engine.is_empty(repeated, 100_000, store)
+        assert sizes == [64]
+        assert work.meter.remaining == 10_000 - 384 - 448 - 448
 
 
 @pytest.mark.parametrize(
@@ -389,12 +389,12 @@ def test_cached_masks_preserve_cell_work_charges(
     monkeypatch: pytest.MonkeyPatch, budget: int
 ) -> None:
     monkeypatch.setattr(engine, "_MASK_CACHE_MAX_UNITS", budget)
-    monkeypatch.setattr(work.meter, "remaining", 10_000, raising=False)
-    store = engine.Memo()
-    nodes = _shared_layout_nodes()
-    for node in (*nodes, nodes[0]):
-        assert not engine.is_empty(node, 100_000, store)
-    assert work.meter.remaining == 10_000 - 4 * 384
+    with work.budget(10_000):
+        store = engine.Memo()
+        nodes = _shared_layout_nodes()
+        for node in (*nodes, nodes[0]):
+            assert not engine.is_empty(node, 100_000, store)
+        assert work.meter.remaining == 10_000 - 4 * 384
 
 
 @pytest.mark.parametrize("names", [("a", "b", "c"), ("a", "b", "c", "d", "e")])

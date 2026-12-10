@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import gc
 import weakref
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from functools import partial
 
 import pytest
@@ -16,9 +16,10 @@ from nab_markersets.markersets import MarkerSet
 
 
 @pytest.fixture(autouse=True)
-def _meter(monkeypatch: pytest.MonkeyPatch) -> None:
+def _meter() -> Iterator[None]:
     """Give private row-preparation calls an owned work meter."""
-    monkeypatch.setattr(work.meter, "remaining", 1_000_000, raising=False)
+    with work.budget(1_000_000, fresh=True):
+        yield
 
 
 def _prepare(
@@ -62,12 +63,12 @@ def test_prepared_columns_match_full_preparation_and_work(
 ) -> None:
     store = engine.Memo()
     atoms, row, prepared = _prepare(source, universe, 100_000, store)
-    work.meter.remaining = 1_000_000
-    expected = row_operations._row_pattern_columns(atoms, row, 100_000, store)
-    remaining = work.meter.remaining
-    work.meter.remaining = 1_000_000
-    assert row_operations._prepared_row_columns(prepared, 100_000) == expected
-    assert work.meter.remaining == remaining
+    with work.budget(1_000_000, fresh=True):
+        expected = row_operations._row_pattern_columns(atoms, row, 100_000, store)
+        remaining = work.meter.remaining
+    with work.budget(1_000_000, fresh=True):
+        assert row_operations._prepared_row_columns(prepared, 100_000) == expected
+        assert work.meter.remaining == remaining
 
 
 @pytest.mark.parametrize("mask_budget", [0, 16_384])
@@ -83,12 +84,12 @@ def test_work_parity_includes_large_cached_and_uncached_tables(
     assert isinstance(prepared, row_operations._PreparedRow)
     assert prepared.size >= engine._MASK_CACHE_MIN_CELLS
     assert bool(store.masks) is bool(mask_budget)
-    work.meter.remaining = 1_000_000
-    expected = row_operations._row_pattern_columns(atoms, row, 100_000, store)
-    remaining = work.meter.remaining
-    work.meter.remaining = 1_000_000
-    assert row_operations._prepared_row_columns(prepared, 100_000) == expected
-    assert work.meter.remaining == remaining
+    with work.budget(1_000_000, fresh=True):
+        expected = row_operations._row_pattern_columns(atoms, row, 100_000, store)
+        remaining = work.meter.remaining
+    with work.budget(1_000_000, fresh=True):
+        assert row_operations._prepared_row_columns(prepared, 100_000) == expected
+        assert work.meter.remaining == remaining
 
 
 def test_prepared_columns_avoid_recompiling_the_lookup(
@@ -119,22 +120,25 @@ def test_prepared_work_has_the_same_exhaustion_boundary() -> None:
     atoms, row, prepared = _prepare(
         'python_full_version >= "3.11.2"', 'python_version == "3.11"', 100_000, store
     )
-    work.meter.remaining = 1_000_000
-    expected = row_operations._row_pattern_columns(atoms, row, 100_000, store)
-    units = 1_000_000 - work.meter.remaining
+    with work.budget(1_000_000, fresh=True):
+        expected = row_operations._row_pattern_columns(atoms, row, 100_000, store)
+        units = 1_000_000 - work.meter.remaining
+
     operations = (
         partial(row_operations._prepared_row_columns, prepared, 100_000),
         partial(row_operations._row_pattern_columns, atoms, row, 100_000, store),
     )
     for budget in (0, prepared.setup_units - 1, prepared.setup_units, units - 1, units):
         for operation in operations:
-            work.meter.remaining = budget
-            if budget < units:
-                with pytest.raises(engine.IntractableMarkerSet, match="work exceeds"):
-                    operation()
-            else:
-                assert operation() == expected
-                assert work.meter.remaining == 0
+            with work.budget(budget, fresh=True):
+                if budget < units:
+                    with pytest.raises(
+                        engine.IntractableMarkerSet, match="work exceeds"
+                    ):
+                        operation()
+                else:
+                    assert operation() == expected
+                    assert work.meter.remaining == 0
 
 
 def test_column_evaluation_follows_its_full_work_charge(
@@ -154,10 +158,10 @@ def test_column_evaluation_follows_its_full_work_charge(
         return original(node, truth, full)
 
     monkeypatch.setattr(engine, "eval_mask", evaluate)
-    work.meter.remaining = prepared.setup_units + prepared.evaluation_units - 1
-    with pytest.raises(engine.IntractableMarkerSet, match="work exceeds"):
-        row_operations._prepared_row_columns(prepared, 100_000)
-    assert calls == []
+    with work.budget(prepared.setup_units + prepared.evaluation_units - 1, fresh=True):
+        with pytest.raises(engine.IntractableMarkerSet, match="work exceeds"):
+            row_operations._prepared_row_columns(prepared, 100_000)
+        assert calls == []
 
 
 @pytest.mark.parametrize("max_cells", [8, 35, 36, 100_000])
@@ -179,20 +183,20 @@ def test_source_column_cap_still_follows_setup_charges(max_cells: int) -> None:
         max_cells,
         store,
     )
-    work.meter.remaining = 1_000_000
-    expected = row_operations._row_pattern_columns(atoms, row, max_cells, store)
-    remaining = work.meter.remaining
-    work.meter.remaining = 1_000_000
-    assert row_operations._prepared_row_columns(prepared, max_cells) == expected
-    assert work.meter.remaining == remaining
-    assert (expected is not None) is (max_cells >= 36)
+    with work.budget(1_000_000, fresh=True):
+        expected = row_operations._row_pattern_columns(atoms, row, max_cells, store)
+        remaining = work.meter.remaining
+    with work.budget(1_000_000, fresh=True):
+        assert row_operations._prepared_row_columns(prepared, max_cells) == expected
+        assert work.meter.remaining == remaining
+        assert (expected is not None) is (max_cells >= 36)
 
-    work.meter.remaining = 1_000_000
-    source = row_operations._prepare_cover(
-        rendering.to_nnf(formula.parse(f'{fixed} and "a" in extras'))
-    )
-    result = row_operations._row_cover(source, [row], max_cells, engine.Memo())
-    assert (result is not None) is (max_cells == 100_000)
+    with work.budget(1_000_000, fresh=True):
+        source = row_operations._prepare_cover(
+            rendering.to_nnf(formula.parse(f'{fixed} and "a" in extras'))
+        )
+        result = row_operations._row_cover(source, [row], max_cells, engine.Memo())
+        assert (result is not None) is (max_cells == 100_000)
 
 
 def test_aggregate_pattern_cap_can_refuse_an_admitted_table() -> None:
@@ -412,8 +416,8 @@ def test_work_refusal_in_prepared_setup_restores_the_outer_meter(
     assert len(calls) == 1
     remaining, setup = calls[0]
     limit = 1_000_000 - remaining + setup - 1
-    work.meter.remaining = 123
-    with pytest.raises(engine.IntractableMarkerSet, match="work exceeds"):
-        row_operations.simplify_within(source, universe, 100_000, limit)
-    assert len(calls) == 2
-    assert work.meter.remaining == 123
+    with work.budget(123, fresh=True):
+        with pytest.raises(engine.IntractableMarkerSet, match="work exceeds"):
+            row_operations.simplify_within(source, universe, 100_000, limit)
+        assert len(calls) == 2
+        assert work.meter.remaining == 123

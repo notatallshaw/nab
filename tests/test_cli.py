@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import stat
+import subprocess
 import sys
 import sysconfig
 import tarfile
@@ -36,8 +37,6 @@ from nab import _version as nab_version
 from nab import output as nab_output
 from nab._commands.download import download
 from nab._commands.lock import (
-    _BUILD_DEFAULT_OUTPUT,
-    _DEFAULT_OUTPUT,
     _determine_lock_anchor,
     _emit,
     _emit_or_exit,
@@ -490,11 +489,55 @@ def _make_archive_source_project(
     return pyproject, source_url
 
 
-# A well-formed project for tests that stub the resolve; neither list is read.
 _BUILD_SYSTEM_PROJECT = (
     '[project]\nname = "proj"\ndependencies = ["runtime-only"]\n'
     '[build-system]\nrequires = ["foo"]\n'
 )
+
+
+def _publish_lock_wheels(project: Path, body: str) -> Path:
+    """Write a project that can resolve runtime and build wheels offline."""
+    index = project / "simple"
+    for name in ("foo", "builder"):
+        version = "1.0"
+        wheel = make_wheel_archive(
+            name, version, make_metadata(name, version), "py3-none-any"
+        )
+        publish_artifacts(
+            index,
+            name,
+            {f"{name}-{version}-py3-none-any.whl": wheel},
+            upload_time="2023-01-01T00:00:00Z",
+        )
+
+    return _make_pyproject(
+        project,
+        body + f'\n[[tool.nab.indexes]]\nname = "wheels"\nurl = "{index.as_uri()}"\n',
+    )
+
+
+def _lock_in_directory(directory: Path, project: Path, *flags: str) -> None:
+    """Run the installed command with a working directory chosen by the test."""
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("NAB_")
+    }
+    environment["XDG_CONFIG_HOME"] = str(directory / "config")
+    subprocess.run(  # noqa: S603 - run the checked CLI module with test arguments
+        [
+            sys.executable,
+            "-m",
+            "nab",
+            "lock",
+            str(project),
+            "--offline",
+            "--no-cache",
+            *flags,
+        ],
+        cwd=directory,
+        env=environment,
+        timeout=30,
+        check=True,
+    )
 
 
 def _make_pylock_with_groups(tmp_path: Path) -> Path:
@@ -805,94 +848,90 @@ class TestLockCommandSpecific:
 
     def test_pylock_default(self, tmp_path: Path) -> None:
         """Default format writes a real pylock.toml at the requested path."""
-        pyproject = _make_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        with patch(
-            "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-        ):
-            lock(pyproject, output=out)
-        text = out.read_text()
-        assert 'lock-version = "1.0"' in text
-        assert 'name = "foo"' in text
+        pyproject = _publish_lock_wheels(
+            tmp_path, '[project]\ndependencies = ["foo"]\n'
+        )
+        output = tmp_path / "pylock.requested.toml"
+        _lock_cli(str(pyproject), "--output", str(output), "--offline", "--no-cache")
 
-    def test_pylock_default_filename(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """No --output: pylock format defaults to pylock.toml."""
-        monkeypatch.chdir(tmp_path)
-        pyproject = _make_pyproject(tmp_path)
-        with patch(
-            "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-        ):
-            lock(pyproject)
-        assert (tmp_path / "pylock.toml").exists()
+        resolved = Pylock.from_dict(tomli.loads(output.read_text(encoding="utf-8")))
+        assert [(item.name, str(item.version)) for item in resolved.packages] == [
+            ("foo", "1.0")
+        ]
 
-    def test_requirements_default_filename(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """No --output: requirements format defaults to requirements.txt."""
-        monkeypatch.chdir(tmp_path)
-        pyproject = _make_pyproject(tmp_path)
-        with patch(
-            "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-        ):
-            lock(pyproject, format="requirements")
-        text = (tmp_path / "requirements.txt").read_text()
-        assert "foo==1.0" in text
-        assert "--hash=sha256:" in text
-
-    def test_requirements_without_hashes_default_filename(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """requirements-without-hashes defaults to requirements.txt."""
-        monkeypatch.chdir(tmp_path)
-        pyproject = _make_pyproject(tmp_path)
-        with patch(
-            "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-        ):
-            lock(pyproject, format="requirements-without-hashes")
-        text = (tmp_path / "requirements.txt").read_text()
-        assert "foo==1.0" in text
-        assert "--hash" not in text
-
-    def test_build_requirements_pylock_default_filename(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A build lock defaults clear of the runtime lock's name."""
-        monkeypatch.chdir(tmp_path)
-        pyproject = _make_pyproject(tmp_path, _BUILD_SYSTEM_PROJECT)
-        with patch(
-            "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-        ):
-            lock(pyproject, build_requirements=True)
-        assert (tmp_path / "pylock.build.toml").exists()
-        assert not (tmp_path / "pylock.toml").exists()
-
+    @pytest.mark.parametrize("build", [False, True], ids=["runtime", "build"])
     @pytest.mark.parametrize(
-        "lock_format", ["requirements", "requirements-without-hashes"]
+        ("lock_format", "runtime_name", "build_name"),
+        [
+            pytest.param(None, "pylock.toml", "pylock.build.toml", id="pylock"),
+            pytest.param("uv", "uv.lock", "build.uv.lock", id="uv"),
+            pytest.param("pdm", "pdm.lock", "build.pdm.lock", id="pdm"),
+            pytest.param("poetry", "poetry.lock", "build.poetry.lock", id="poetry"),
+            pytest.param(
+                "requirements",
+                "requirements.txt",
+                "build-requirements.txt",
+                id="requirements",
+            ),
+            pytest.param(
+                "requirements-without-hashes",
+                "requirements.txt",
+                "build-requirements.txt",
+                id="plain-requirements",
+            ),
+        ],
     )
-    def test_build_requirements_requirements_default_filename(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lock_format: str
+    def test_default_lock_output(
+        self,
+        tmp_path: Path,
+        lock_format: str | None,
+        runtime_name: str,
+        build_name: str,
+        *,
+        build: bool,
     ) -> None:
-        """Both requirements formats get their own default name."""
-        monkeypatch.chdir(tmp_path)
-        pyproject = _make_pyproject(tmp_path, _BUILD_SYSTEM_PROJECT)
-        with patch(
-            "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-        ):
-            lock(pyproject, format=lock_format, build_requirements=True)
-        assert (tmp_path / "build-requirements.txt").exists()
-        assert not (tmp_path / "requirements.txt").exists()
+        """Default names in the working directory preserve runtime and build pins."""
+        pyproject = _publish_lock_wheels(
+            tmp_path / "project",
+            '[project]\nname = "project"\nversion = "1"\ndependencies = ["foo"]\n'
+            '[build-system]\nrequires = ["builder"]\n',
+        )
+        format_flags = ("--format", lock_format) if lock_format is not None else ()
+        build_flags = ("--build-requirements",) if build else ()
+        _lock_in_directory(tmp_path, pyproject, *format_flags, *build_flags)
 
-    def test_every_format_has_a_build_default(self) -> None:
-        """A format added to one map alone would be a KeyError, not an error."""
-        assert _BUILD_DEFAULT_OUTPUT.keys() == _DEFAULT_OUTPUT.keys()
+        filename = build_name if build else runtime_name
+        other = runtime_name if build else build_name
+        resolved = "builder" if build else "foo"
+        text = (tmp_path / filename).read_text(encoding="utf-8")
+        assert not (tmp_path / other).exists()
+        assert not (pyproject.parent / filename).exists()
+        if lock_format in ("requirements", "requirements-without-hashes"):
+            pin, *hashes = (part.strip() for part in text.strip().split("\\\n"))
+            assert str(Requirement(pin)) == f"{resolved}==1.0"
+            if lock_format == "requirements":
+                wheel = (
+                    pyproject.parent
+                    / "simple"
+                    / resolved
+                    / f"{resolved}-1.0-py3-none-any.whl"
+                )
+                digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+                assert hashes == [f"--hash=sha256:{digest}"]
+            else:
+                assert hashes == []
+        else:
+            packages = tomli.loads(text)[
+                "packages" if lock_format is None else "package"
+            ]
+            assert {
+                (package["name"], package["version"])
+                for package in packages
+                if package["name"] != "project"
+            } == {(resolved, "1.0")}
 
-    def test_build_lock_reuses_its_own_prior_anchor(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_build_lock_reuses_its_own_prior_anchor(self, tmp_path: Path) -> None:
         """The build lock's cutoff comes from the build lock, not pylock.toml."""
-        monkeypatch.chdir(tmp_path)
         recorded = datetime(2024, 1, 1, tzinfo=timezone.utc)
         (tmp_path / "pylock.build.toml").write_text(
             f"[tool.nab]\ncreated-at = {recorded.isoformat()}\n"
@@ -900,17 +939,15 @@ class TestLockCommandSpecific:
         (tmp_path / "pylock.toml").write_text(
             "[tool.nab]\ncreated-at = 2020-01-01T00:00:00+00:00\n"
         )
-        pyproject = _make_pyproject(tmp_path, _BUILD_SYSTEM_PROJECT)
-        with patch(
-            "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-        ):
-            lock(pyproject, build_requirements=True)
+        pyproject = _publish_lock_wheels(tmp_path, _BUILD_SYSTEM_PROJECT)
+        _lock_in_directory(tmp_path, pyproject, "--build-requirements")
+
         written = tomli.loads((tmp_path / "pylock.build.toml").read_text())
         assert written["tool"]["nab"]["created-at"] == recorded
 
     def test_build_lock_records_no_group_selection(self, tmp_path: Path) -> None:
         """The project's group settings describe a selection it does not have."""
-        pyproject = _make_pyproject(
+        pyproject = _publish_lock_wheels(
             tmp_path,
             '[project]\nname = "proj"\ndependencies = ["runtime-only"]\n'
             '[build-system]\nrequires = ["foo"]\n'
@@ -918,31 +955,38 @@ class TestLockCommandSpecific:
             '[tool.nab]\ndefault-groups = ["dev"]\nbase-group = "default"\n',
         )
         out = tmp_path / "pylock.build.toml"
-        with patch(
-            "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-        ):
-            lock(pyproject, output=out, build_requirements=True)
+        _lock_cli(
+            str(pyproject),
+            "--output",
+            str(out),
+            "--build-requirements",
+            "--offline",
+            "--no-cache",
+        )
+
         written = tomli.loads(out.read_text())
         assert "default-groups" not in written
         assert "dependency-groups" not in written
+        assert [package["name"] for package in written["packages"]] == ["foo"]
 
     def test_build_group_reaches_the_lock(self, tmp_path: Path) -> None:
         """The writer offers and selects on the configured name."""
-        pyproject = _make_pyproject(
+        pyproject = _publish_lock_wheels(
             tmp_path,
             '[project]\nname = "proj"\ndependencies = ["foo"]\n'
-            '[build-system]\nrequires = ["foo"]\n'
+            '[build-system]\nrequires = ["builder"]\n'
             '[tool.nab]\nbase-group = "main"\nbuild-group = "build"\n',
         )
         out = tmp_path / "pylock.toml"
-        with patch(
-            "nab._resolve.resolve_for_targets",
-            return_value=_stub_resolve_result(pins={"foo": V("1.0")}),
-        ):
-            lock(pyproject, output=out)
+        _lock_cli(str(pyproject), "--output", str(out), "--offline", "--no-cache")
+
         written = tomli.loads(out.read_text())
         assert written["dependency-groups"] == ["build", "main"]
         assert written["default-groups"] == ["main"]
+        assert {package["name"] for package in written["packages"]} == {
+            "builder",
+            "foo",
+        }
 
     def test_build_group_naming_a_declared_group_exits(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -979,10 +1023,15 @@ class TestLockCommandSpecific:
                 f'[project]\nname = "{name}"\nversion = "1.0"\n'
             )
         out = tmp_path / "pylock.build.toml"
-        with patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls:
-            mock_coord_cls.return_value.__enter__ = lambda _self: make_coordinator([])
-            mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-            lock(pyproject, output=out, build_requirements=True, cache=False)
+        _lock_cli(
+            str(pyproject),
+            "--output",
+            str(out),
+            "--build-requirements",
+            "--offline",
+            "--no-cache",
+        )
+
         written = tomli.loads(out.read_text())
         assert [pkg["name"] for pkg in written["packages"]] == ["builder"]
 

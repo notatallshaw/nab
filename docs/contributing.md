@@ -174,9 +174,24 @@ results from commands that end through `os._exit`.
 
 ### Run generated tests
 
-```bash
-.venv/bin/python -m pytest -m property    # Hypothesis-only suites
-```
+| Suite      | Command                                                      | What it checks                                               |
+| ---------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
+| Hypothesis | `.venv/bin/python -m pytest -m property`                     | Generated inputs and sequences of operations against a model |
+| CrossHair  | `.venv/bin/python -m pytest -m crosshair nab-resolver/tests` | Symbolic inputs for bounded solver and range properties      |
+
+Install the `crosshair` group from `pylock.dev.toml` in a Python 3.12 development environment to use
+the same backend as the dedicated CI job. Hypothesis tests in CI use `HYPOTHESIS_PROFILE=ci` for
+repeatable inputs. Pass `--hypothesis-profile=deep` to pytest or set `HYPOTHESIS_PROFILE=deep` for a
+longer search. Add `--hypothesis-show-statistics` to see each test's example count. Both profiles
+print a `@reproduce_failure` decorator when a failing case can be replayed. Keep a reduced failing
+input as a regular case or a Hypothesis `@example` when it belongs in the regression suite.
+
+Use a plain calculation or a small model to check a property independently of the implementation.
+Use a state machine when the result depends on a sequence, such as replacing or removing a cache
+entry. Keep a separate example for a known boundary or failure that needs an explicit expected
+result.
+
+### Run static checks
 
 Lint and format with ruff, out of the `lint` environment:
 

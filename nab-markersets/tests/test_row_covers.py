@@ -294,12 +294,14 @@ def test_exhausted_partition_work_does_not_start_the_greedy_fallback(
 
     monkeypatch.setattr(engine, "cell_space", exhaust_space)
     monkeypatch.setattr(row_operations, "_simplify_greedy", record_fallback)
-    monkeypatch.setattr(work.meter, "remaining", 777, raising=False)
-    with pytest.raises(IntractableMarkerSet, match="work exceeds"):
-        row_operations.simplify_within(source._tree, within._tree, 100_000, 1_000_000)
+    with work.budget(777):
+        with pytest.raises(IntractableMarkerSet, match="work exceeds"):
+            row_operations.simplify_within(
+                source._tree, within._tree, 100_000, 1_000_000
+            )
 
-    assert not fallbacks
-    assert work.meter.remaining == 777
+        assert not fallbacks
+        assert work.meter.remaining == 777
 
 
 def test_python_micro_version_variation_keeps_its_comparison() -> None:
@@ -385,15 +387,15 @@ def test_aggregate_pattern_cap_falls_back_with_remaining_work(
 
     monkeypatch.setattr(row_operations, "_simplify_greedy", record_fallback)
     monkeypatch.setattr(work, "charge_work", record_charge)
-    monkeypatch.setattr(work.meter, "remaining", 777, raising=False)
-    result = row_operations.simplify_within(
-        source._tree, within._tree, 4, 1_000_000, store
-    )
+    with work.budget(777):
+        result = row_operations.simplify_within(
+            source._tree, within._tree, 4, 1_000_000, store
+        )
 
-    assert rendering.serialize(result) == 'os_name == "posix"'
-    assert len(remaining) == 1
-    assert 0 < remaining[0] < 1_000_000
-    assert work.meter.remaining == 777
+        assert rendering.serialize(result) == 'os_name == "posix"'
+        assert len(remaining) == 1
+        assert 0 < remaining[0] < 1_000_000
+        assert work.meter.remaining == 777
 
 
 def test_work_limit_precedes_normalization_and_large_child_stack(
@@ -429,11 +431,11 @@ def test_work_limit_precedes_normalization_and_large_child_stack(
 
     monkeypatch.setattr(rendering, "to_nnf", record_normalization)
     monkeypatch.setattr(work, "charge_work", record_charge)
-    monkeypatch.setattr(work.meter, "remaining", 777, raising=False)
-    with pytest.raises(IntractableMarkerSet, match="work exceeds"):
-        row_operations.simplify_within(source._tree, within._tree, 100_000, 50)
+    with work.budget(777):
+        with pytest.raises(IntractableMarkerSet, match="work exceeds"):
+            row_operations.simplify_within(source._tree, within._tree, 100_000, 50)
 
-    assert not normalized
-    assert charges == [1, 26, 1, 1000]
-    assert not iterated
-    assert work.meter.remaining == 777
+        assert not normalized
+        assert charges == [1, 26, 1, 1000]
+        assert not iterated
+        assert work.meter.remaining == 777
