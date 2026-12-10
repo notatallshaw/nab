@@ -679,11 +679,16 @@ DEFAULTS = [
 
 @BY_ID
 def test_the_field_names_are_declared_once_in_order(case: Case) -> None:
-    """``__slots__`` and ``__match_args__`` are the one field tuple."""
+    """The slots across the hierarchy agree with positional matching."""
     names = tuple(case.fields)
+    slots = tuple(
+        name
+        for cls in reversed(case.cls.__mro__)
+        for name in cls.__dict__.get("__slots__", ())
+    )
 
     assert case.cls.__match_args__ == names
-    assert case.cls.__slots__ == names
+    assert slots == names
 
 
 @BY_ID
