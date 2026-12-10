@@ -29,9 +29,9 @@ from nab_project.download import DownloadError, download_lock
 from nab_project.resolve import build_lock_input
 
 from .._resolve import (
-    check_targets_or_exit,
     load_config_or_exit,
     make_transport,
+    plan_targets_or_exit,
     resolve_extra_selection,
     resolve_group_selection,
     resolve_or_exit,
@@ -198,12 +198,14 @@ def download(  # noqa: PLR0913 - one keyword per flag is the public surface
     )
 
     effective_cache_dir = resolve_cache_dir(settings.cache_dir, cache=settings.cache)
-    check_targets_or_exit(config)
+    targets = plan_targets_or_exit(config)
+    inputs = config.resolve_inputs()
 
     transport = make_transport(settings.http_backend)
     result = resolve_or_exit(
         path,
-        config=config,
+        inputs=inputs,
+        targets=targets,
         cache_dir=effective_cache_dir,
         offline=settings.offline,
         transport=transport,
@@ -218,7 +220,7 @@ def download(  # noqa: PLR0913 - one keyword per flag is the public surface
 
     lock_input = build_lock_input(
         result,
-        inputs=config.resolve_inputs(),
+        inputs=inputs,
         extras=selected_extras,
         dependency_groups=selected_groups,
     )

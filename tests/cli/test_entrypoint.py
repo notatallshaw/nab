@@ -25,16 +25,17 @@ from nab._resolve import (
     resolve_or_exit,
 )
 from nab.cli import _system_exit_status, main, run
-from nab.config.model import read_pyproject_config
 from nab.output import Printer, ProgressReporter, Verbosity
 from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.http.httpx2 import Httpx2AsyncTransport
 from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_project.download import DownloadResult
 from nab_project.fetch.coordinator import DEFAULT_MAX_CONCURRENCY
+from nab_project.inputs import ResolveInputs
 from nab_project.resolve import (
     ResolveResult,
 )
+from nab_provider.targets.model import ResolveTarget
 from nab_resolver.errors import ResolutionError
 
 from .support import lock_cli, make_pyproject, run_cli, stub_resolve_result
@@ -429,14 +430,14 @@ class TestMain:
     def test_resolve_without_progress_reporter(self, tmp_path: Path) -> None:
         """Resolving without a progress reporter skips the clear step."""
         pyproject = make_pyproject(tmp_path)
-        config = read_pyproject_config(pyproject)
         with patch(
             "nab._resolve.resolve_for_targets",
             return_value=stub_resolve_result(pins={}),
         ):
             result = resolve_or_exit(
                 pyproject,
-                config=config,
+                inputs=ResolveInputs(),
+                targets=(ResolveTarget.for_host(),),
                 cache_dir=None,
                 offline=False,
                 transport=MagicMock(),
@@ -472,7 +473,6 @@ class TestMain:
     def test_resolve_pauses_the_collector(self, tmp_path: Path) -> None:
         """The cyclic collector is off while the resolver runs, back on after."""
         pyproject = make_pyproject(tmp_path)
-        config = read_pyproject_config(pyproject)
         enabled_during: list[bool] = []
 
         def record_gc_state(*args: object, **kwargs: object) -> ResolveResult:
@@ -482,7 +482,8 @@ class TestMain:
         with patch("nab._resolve.resolve_for_targets", side_effect=record_gc_state):
             resolve_or_exit(
                 pyproject,
-                config=config,
+                inputs=ResolveInputs(),
+                targets=(ResolveTarget.for_host(),),
                 cache_dir=None,
                 offline=False,
                 transport=MagicMock(),
@@ -500,7 +501,6 @@ class TestMain:
     def test_resolve_promotes_what_it_allocated(self, tmp_path: Path) -> None:
         """Objects the resolve allocated end in generation 2, not generation 0."""
         pyproject = make_pyproject(tmp_path)
-        config = read_pyproject_config(pyproject)
         allocated: list[object] = []
 
         def allocate_tracked(*args: object, **kwargs: object) -> ResolveResult:
@@ -516,7 +516,8 @@ class TestMain:
         with patch("nab._resolve.resolve_for_targets", side_effect=allocate_tracked):
             resolve_or_exit(
                 pyproject,
-                config=config,
+                inputs=ResolveInputs(),
+                targets=(ResolveTarget.for_host(),),
                 cache_dir=None,
                 offline=False,
                 transport=MagicMock(),
@@ -545,7 +546,6 @@ class TestMain:
         """
         monkeypatch.delattr(gc, "freeze")
         pyproject = make_pyproject(tmp_path)
-        config = read_pyproject_config(pyproject)
         with (
             patch(
                 "nab._resolve.resolve_for_targets",
@@ -555,7 +555,8 @@ class TestMain:
         ):
             resolve_or_exit(
                 pyproject,
-                config=config,
+                inputs=ResolveInputs(),
+                targets=(ResolveTarget.for_host(),),
                 cache_dir=None,
                 offline=False,
                 transport=MagicMock(),
@@ -568,7 +569,6 @@ class TestMain:
     def test_resolve_reenables_the_collector_on_failure(self, tmp_path: Path) -> None:
         """A resolve that exits on an error still leaves the collector enabled."""
         pyproject = make_pyproject(tmp_path)
-        config = read_pyproject_config(pyproject)
         with (
             patch(
                 "nab._resolve.resolve_for_targets",
@@ -578,7 +578,8 @@ class TestMain:
         ):
             resolve_or_exit(
                 pyproject,
-                config=config,
+                inputs=ResolveInputs(),
+                targets=(ResolveTarget.for_host(),),
                 cache_dir=None,
                 offline=False,
                 transport=MagicMock(),

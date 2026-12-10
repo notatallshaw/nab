@@ -148,9 +148,9 @@ from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from .._cli.parse import is_option, option_tokens
 from .._resolve import (
-    check_targets_or_exit,
     load_config_or_exit,
     make_resolve_transport,
+    plan_targets_or_exit,
     resolve_extra_selection,
     resolve_group_selection,
     resolve_or_exit,
@@ -175,7 +175,7 @@ from .._run import (
 from .._version import __version__
 from ..config.errors import SourceConfigError
 from ..config.hooks import resolve_anchor
-from ..config.model import NabProjectConfig, ResolveMode, plan_targets
+from ..config.model import NabProjectConfig, ResolveMode
 from ..flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runtime
     BuildPolicyFlag,
     DecisionOrderFlag,
@@ -712,7 +712,7 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
     if settings.build_requirements:
         inputs = inputs_for_build_requirements(inputs)
 
-    check_targets_or_exit(config)
+    targets = plan_targets_or_exit(config)
     selected_groups = resolve_group_selection(
         path,
         groups=settings.groups,
@@ -759,23 +759,27 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
     _validate_lock_strategy(run, inputs.resolution)
 
     if actions.locked:
-        _check_saved(run, config=config, inputs=inputs, exclude=workspace_to_drop)
+        _check_saved(run, targets=targets, inputs=inputs, exclude=workspace_to_drop)
         return
 
     if actions.reproduce and run.native_format is None:
+        # The shortcut checks active roots against a single environment.
         _fast_fail_reproduction(
-            run, config=config, inputs=inputs, workspace_to_drop=workspace_to_drop
+            run,
+            resolve_target=targets[0] if config.mode is ResolveMode.SPECIFIC else None,
+            inputs=inputs,
+            workspace_to_drop=workspace_to_drop,
         )
 
     validation = (
-        _lock_snapshot(run, config, inputs, workspace_to_drop)
+        _lock_snapshot(run, targets, inputs, workspace_to_drop)
         if peers is not None
         or (settings.format in _PROJECT_LOCK_FORMATS and not actions.reproduce)
         else None
     )
 
     # Try saved reuse before opening any index transport.
-    if _reuse_consistent_lock(run, inputs, validation, document_cache):
+    if _reuse_consistent_lock(run, inputs, targets, validation, document_cache):
         return
 
     provenance = _build_provenance(
@@ -795,13 +799,11 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
             (
                 inputs.resolution.value,
                 inputs.decision_order.value,
-                *(t.label for t in validation[1]),
+                *(t.label for t in targets),
             ),
         )
     if replay is not None and validation is not None:
-        summary = _emit_or_exit(
-            partial(replay.replay, inputs, validation[0], provenance)
-        )
+        summary = _emit_or_exit(partial(replay.replay, inputs, validation, provenance))
         if summary is not None:
             printer().done(f"Wrote {replay.target} ({summary})")
             return
@@ -809,22 +811,18 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
     # A stale lock can be large. Drop the parse before starting a fresh resolve.
     del document_cache
 
-    validation_inputs = None if validation is None else validation[0]
-    # A live resolve plans its own targets; retain only the input evidence.
-    del validation
-
     previous_lock = _existing_lock_preferences(run)
     capture = replay.capture() if replay is not None else contextlib.nullcontext()
     with capture as evidence:
         lock_input = _resolved_lock_input(
             run,
-            config,
             settings,
             inputs,
+            targets,
             previous_lock=previous_lock,
             batch=batch,
             peers=peers,
-            validation=validation_inputs,
+            validation=validation,
         )
 
     # uv follows dependency edges, so its writer needs the omitted members' edges.
@@ -833,9 +831,9 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
     lock_input = replace_record(lock_input, provenance=provenance)
     _attach_validation_inputs(
         lock_input,
-        validation_inputs,
+        validation,
         run=run,
-        config=config,
+        targets=targets,
         inputs=inputs,
         exclude=workspace_to_drop,
     )
@@ -889,9 +887,9 @@ def _registry_replay(
 
 def _resolved_lock_input(
     run: _LockRun,
-    config: NabProjectConfig,
     settings: RunSettings,
     inputs: ResolveInputs,
+    targets: tuple[ResolveTarget, ...],
     *,
     previous_lock: SavedPreferences | None,
     batch: LockPlanBatch | None,
@@ -909,7 +907,8 @@ def _resolved_lock_input(
         )
         result = resolve_or_exit(
             run.path,
-            config=config,
+            inputs=inputs,
+            targets=targets,
             cache_dir=resolve_cache_dir(settings.cache_dir, cache=settings.cache),
             offline=settings.offline,
             transport=transport,
@@ -1364,7 +1363,8 @@ def _validate_lock_strategy(run: _LockRun, strategy: ResolutionStrategy) -> None
 def _reuse_consistent_lock(
     run: _LockRun,
     inputs: ResolveInputs,
-    snapshot: tuple[InputSnapshot, tuple[ResolveTarget, ...]] | None,
+    targets: tuple[ResolveTarget, ...],
+    snapshot: InputSnapshot | None,
     document_cache: toml_io.ReadCache | None = None,
 ) -> bool:
     """Report a supported saved hit before constructing a resolver transport."""
@@ -1372,12 +1372,11 @@ def _reuse_consistent_lock(
     if run.lock_policy is not LockPolicy.REUSE or snapshot is None or run.upgrade:
         return False
 
-    current, targets = snapshot
     target = _check_target_path(run)
     if not can_reuse_saved_lock(
         target,
         run.path,
-        current,
+        snapshot,
         inputs,
         targets,
         groups=run.groups,
@@ -1417,14 +1416,13 @@ def _check_target_path(run: _LockRun) -> Path:
 def _check_saved(
     run: _LockRun,
     *,
-    config: NabProjectConfig,
+    targets: tuple[ResolveTarget, ...],
     inputs: ResolveInputs,
     exclude: frozenset[str],
 ) -> None:
     """Check the saved solution before creating any resolver transport."""
     target = _check_target_path(run)
     try:
-        targets = plan_targets(config)
         current = snapshot_inputs(
             run.path,
             inputs,
@@ -1473,7 +1471,7 @@ def _check_saved(
 def _fast_fail_reproduction(
     run: _LockRun,
     *,
-    config: NabProjectConfig,
+    resolve_target: ResolveTarget | None,
     inputs: ResolveInputs,
     workspace_to_drop: frozenset[str],
 ) -> None:
@@ -1524,11 +1522,6 @@ def _fast_fail_reproduction(
             )
         )
         sys.exit(1)
-
-    # The validity shortcut does not select pins by environment marker.
-    resolve_target = (
-        plan_targets(config)[0] if config.mode is ResolveMode.SPECIFIC else None
-    )
 
     try:
         disqualification = check_locked(
@@ -1584,14 +1577,13 @@ def _fast_fail_reproduction(
 
 def _lock_snapshot(
     run: _LockRun,
-    config: NabProjectConfig,
+    targets: tuple[ResolveTarget, ...],
     inputs: ResolveInputs,
     exclude: frozenset[str],
-) -> tuple[InputSnapshot, tuple[ResolveTarget, ...]] | None:
-    """Read inputs and targets, leaving invalid declarations to resolution."""
+) -> InputSnapshot | None:
+    """Read inputs while leaving invalid declarations to resolution."""
     try:
-        targets = plan_targets(config)
-        current = snapshot_inputs(
+        return snapshot_inputs(
             run.path,
             inputs,
             targets,
@@ -1616,7 +1608,6 @@ def _lock_snapshot(
         TypeError,
     ):
         return None
-    return current, targets
 
 
 def _attach_validation_inputs(
@@ -1624,7 +1615,7 @@ def _attach_validation_inputs(
     snapshot: InputSnapshot | None,
     *,
     run: _LockRun,
-    config: NabProjectConfig,
+    targets: tuple[ResolveTarget, ...],
     inputs: ResolveInputs,
     exclude: frozenset[str],
 ) -> None:
@@ -1637,7 +1628,8 @@ def _attach_validation_inputs(
                 printer().error(exc)
                 raise SystemExit(1) from None
         return
-    current, _ = _lock_snapshot(run, config, inputs, exclude) or (None, ())
+
+    current = _lock_snapshot(run, targets, inputs, exclude)
     if current != snapshot:
         kind = "script" if run.input_format is InputFormat.SCRIPT else "project"
         printer().error(f"{kind} inputs changed while locking; re-run nab lock")
