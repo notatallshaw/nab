@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import pytest
 
 from nab.cli import run
+from nab_project import toml_io
 from nab_provider.testing import make_metadata
 
 from ._http_server import serving
@@ -54,6 +55,154 @@ def index_project(hermetic_roots: Path, tmp_path: Path) -> Iterator[_IndexProjec
             encoding="utf-8",
         )
         yield _IndexProject(project, wheel, listing)
+
+
+@pytest.mark.parametrize("command", ["lock", "download"])
+@pytest.mark.parametrize(
+    ("argv", "offline_env", "expected"),
+    [
+        (("--offline",), "0", 1),
+        (("--offline", "True"), "0", 1),
+        (("--offline", "False"), "1", 0),
+        (("--no-offline",), "1", 0),
+        (("--offline", "None"), "1", 1),
+        ((), "0", 0),
+        ((), "1", 1),
+    ],
+)
+def test_offline_flag_and_environment_control_index_access(
+    index_project: _IndexProject,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    argv: tuple[str, ...],
+    offline_env: str,
+    expected: int,
+) -> None:
+    monkeypatch.setenv("NAB_OFFLINE", offline_env)
+    output = tmp_path / ("pylock.toml" if command == "lock" else "wheels")
+
+    assert (
+        run(
+            (
+                command,
+                str(index_project.project),
+                "--no-cache",
+                "--output",
+                str(output),
+                *argv,
+            )
+        )
+        == expected
+    )
+
+    if expected:
+        assert "offline mode" in capsys.readouterr().err
+        assert not output.exists()
+    elif command == "download":
+        assert (
+            output / index_project.wheel.name
+        ).read_bytes() == index_project.wheel.read_bytes()
+    else:
+        (package,) = toml_io.load_path(output)["packages"]
+        assert package["name"] == "demo"
+        assert package["version"] == "1.0"
+
+
+@pytest.mark.parametrize("command", ["lock", "download"])
+@pytest.mark.parametrize(
+    "cache_setting", ["default", "environment", "flag", "disabled"]
+)
+def test_cache_settings_control_offline_replay(
+    index_project: _IndexProject,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    cache_setting: str,
+) -> None:
+    defaults = tmp_path / "xdg"
+    configured = tmp_path / "configured"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(defaults))
+    output = tmp_path / ("pylock.toml" if command == "lock" else "wheels")
+    args = (command, str(index_project.project), "--output", str(output))
+    if cache_setting == "environment":
+        monkeypatch.setenv("NAB_CACHE_DIR", str(configured))
+        settings = ()
+    elif cache_setting == "flag":
+        monkeypatch.setenv("NAB_CACHE_DIR", str(tmp_path / "ignored"))
+        settings = ("--cache-dir", str(configured))
+    elif cache_setting == "disabled":
+        settings = ("--cache-dir", str(configured), "--no-cache")
+    else:
+        settings = ()
+
+    assert run((*args, *settings)) == 0
+    index_project.listing.unlink()
+    if cache_setting == "disabled":
+        assert not configured.exists()
+        assert run((*args, "--offline", "--cache-dir", str(configured))) == 1
+        assert (
+            "offline mode skipped an index with no cached listing"
+            in capsys.readouterr().err
+        )
+    else:
+        cache = defaults / "nab" if cache_setting == "default" else configured
+        assert run((*args, "--offline", "--cache-dir", str(cache))) == 0
+    if cache_setting != "default":
+        assert not defaults.exists()
+
+
+def test_download_reuses_verified_files_but_refuses_uncached_artifacts_offline(
+    index_project: _IndexProject, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    output = tmp_path / "wheels"
+    saved = output / index_project.wheel.name
+    args = (
+        "download",
+        str(index_project.project),
+        "--cache-dir",
+        str(tmp_path / "cache"),
+        "--output",
+        str(output),
+    )
+
+    assert run(args) == 0
+    assert saved.read_bytes() == index_project.wheel.read_bytes()
+    assert "Downloaded 1 files, 0 already present" in capsys.readouterr().err
+
+    index_project.wheel.unlink()
+    assert run((*args, "--offline")) == 0
+    assert "Downloaded 0 files, 1 already present" in capsys.readouterr().err
+
+    saved.unlink()
+    assert run((*args, "--offline")) == 1
+    assert "artefact fetch unavailable in offline mode" in capsys.readouterr().err
+    assert not saved.exists()
+
+
+def test_download_reports_a_hash_mismatch_without_writing_the_wheel(
+    index_project: _IndexProject, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    index_project.wheel.write_bytes(b"changed wheel")
+    output = tmp_path / "wheels"
+
+    assert (
+        run(
+            (
+                "download",
+                str(index_project.project),
+                "--no-cache",
+                "--output",
+                str(output),
+            )
+        )
+        == 1
+    )
+
+    assert f"sha256 mismatch for {index_project.wheel.name}" in capsys.readouterr().err
+    assert not (output / index_project.wheel.name).exists()
 
 
 def test_download_reports_a_wheel_without_an_index_hash(

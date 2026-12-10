@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import base64
-import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING
 
 import pytest
 
 from nab.cli import run
+
+from ._http_server import serving
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -43,14 +44,8 @@ class _IndexHandler(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def index_port() -> Iterator[int]:
-    with ThreadingHTTPServer(("127.0.0.1", 0), _IndexHandler) as server:
-        thread = threading.Thread(target=server.serve_forever, args=(0.01,))
-        thread.start()
-        try:
-            yield server.server_port
-        finally:
-            server.shutdown()
-            thread.join()
+    with serving(ThreadingHTTPServer(("127.0.0.1", 0), _IndexHandler)) as port:
+        yield port
 
 
 @pytest.mark.parametrize(
@@ -80,7 +75,7 @@ def test_index_error_hides_credentials_but_shows_the_endpoint(
         encoding="utf-8",
     )
 
-    status = run(["lock", str(project), "--http-backend", backend, "--no-cache"])
+    status = run(("lock", str(project), "--http-backend", backend, "--no-cache"))
     captured = capsys.readouterr()
 
     assert status == 1

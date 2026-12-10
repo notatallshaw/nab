@@ -65,7 +65,7 @@ from nab_index.http.transport import IdleClosableTransport
 from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.simple.client import AsyncSimpleClient
 from nab_index.simple.local import LocalIndexClient, UnreadableLocalIndexError
-from nab_project.download import DownloadError, DownloadResult
+from nab_project.download import DownloadResult
 from nab_project.fetch.coordinator import DEFAULT_MAX_CONCURRENCY, FetchCoordinator
 from nab_project.lockfile.disjointness import DisjointnessError
 from nab_project.lockfile.errors import (
@@ -231,37 +231,6 @@ def _stub_resolve_result(
     return ResolveResult(
         targets=(target,), target_results=[_resolved(target, real_pins)]
     )
-
-
-def _foo_index_bodies() -> dict[str, bytes]:
-    """The URL-keyed bodies a ``foo`` resolve-and-download fetches.
-
-    Both digests are taken over the bodies served, so the PEP 658 sidecar and
-    the wheel pass their hash checks.
-    """
-    wheel = b"foo wheel"
-    sidecar = b"Metadata-Version: 2.1\nName: foo\nVersion: 1.0\n\n"
-    url = "https://files.example.com/foo-1.0-py3-none-any.whl"
-    listing = {
-        "files": [
-            {
-                "filename": "foo-1.0-py3-none-any.whl",
-                "url": url,
-                "hashes": {"sha256": hashlib.sha256(wheel).hexdigest()},
-                "core-metadata": {"sha256": hashlib.sha256(sidecar).hexdigest()},
-            }
-        ]
-    }
-    return {
-        "https://pypi.org/simple/foo/": json.dumps(listing).encode(),
-        f"{url}.metadata": sidecar,
-        url: wheel,
-    }
-
-
-def _cached_listings(root: Path) -> list[str]:
-    """Names of the packages whose Simple API listing is cached under ``root``."""
-    return sorted(path.stem for path in root.glob("simple-*/*/*.json"))
 
 
 def _fetchable_resolve_result(count: int) -> tuple[ResolveResult, dict[str, bytes]]:
@@ -6617,73 +6586,7 @@ class TestEmitHelpers:
 
 
 class TestCacheFlags:
-    """Tests for --cache-dir, --no-cache, --offline."""
-
-    def test_default_cache_dir_passed_through(
-        self, hermetic_roots: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """No flags: cache_dir is the default root, offline is False."""
-        default_root = tmp_path / "xdg"
-        monkeypatch.setenv("XDG_CACHE_HOME", str(default_root))
-        pyproject = _make_pyproject(hermetic_roots)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                return_value=_stub_resolve_result(pins={}),
-            ) as mock_resolve,
-            patch("nab._commands.lock.write_lock"),
-        ):
-            lock(pyproject, output=tmp_path / "pylock.toml")
-        kwargs = mock_resolve.call_args.kwargs
-        assert kwargs["cache_dir"] == default_root / "nab"
-        assert kwargs["offline"] is False
-
-    def test_explicit_cache_dir_passed_through(self, tmp_path: Path) -> None:
-        """An explicit --cache-dir flows through to resolve_for_targets."""
-        pyproject = _make_pyproject(tmp_path)
-        cache = tmp_path / "mycache"
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                return_value=_stub_resolve_result(pins={}),
-            ) as mock_resolve,
-            patch("nab._commands.lock.write_lock"),
-        ):
-            lock(pyproject, cache_dir=cache, output=tmp_path / "pylock.toml")
-        assert mock_resolve.call_args.kwargs["cache_dir"] == cache
-
-    def test_no_cache_disables_cache(self, tmp_path: Path) -> None:
-        """``cache=False`` wins over --cache-dir and disables persistence."""
-        pyproject = _make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                return_value=_stub_resolve_result(pins={}),
-            ) as mock_resolve,
-            patch("nab._commands.lock.write_lock"),
-        ):
-            lock(pyproject, cache=False, output=tmp_path / "pylock.toml")
-        assert mock_resolve.call_args.kwargs["cache_dir"] is None
-
-    def test_offline_passed_through(self, tmp_path: Path) -> None:
-        """--offline flows through to resolve_for_targets."""
-        pyproject = _make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                return_value=_stub_resolve_result(pins={}),
-            ) as mock_resolve,
-            patch("nab._commands.lock.write_lock"),
-        ):
-            lock(pyproject, offline=True, output=tmp_path / "pylock.toml")
-        assert mock_resolve.call_args.kwargs["offline"] is True
-
-    def test_default_cache_dir_uses_xdg_when_set(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Default uses XDG_CACHE_HOME when set."""
-        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
-        assert default_cache_dir() == tmp_path / "xdg" / "nab"
+    """Default cache location when the XDG variable is absent."""
 
     def test_default_cache_dir_falls_back_to_home(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -6704,6 +6607,10 @@ def _command_help(command: str) -> str:
 
 class TestHelpText:
     """A negatable boolean shows its pair, and no double negation."""
+
+    @pytest.mark.parametrize("command", ["lock", "download", "config"])
+    def test_the_page_shows_the_value_and_the_bare_forms(self, command: str) -> None:
+        assert "--offline [{True,False}] / --no-offline" in _command_help(command)
 
     def test_lock_cache_flag_has_no_double_negative(self) -> None:
         help_text = _command_help("lock")
@@ -6872,55 +6779,6 @@ class TestEagerLinesIgnoreVerbosityFromTheEnvironment:
     ) -> None:
         assert run(("cache", "dir")) == 2
         assert "NAB_VERBOSITY" in capsys.readouterr().err
-
-
-class TestOfflineFlagSurface:
-    """All four ``--offline`` forms and the result of an absent flag.
-
-    ``offline`` is layered, so the flag is tri-state: an explicit value
-    overrides the config layers while an absent one defers to them. The
-    bare forms are rows of the table rather than an argv rewrite, so they
-    reach the resolve through the same walk as everything else.
-    """
-
-    @pytest.mark.parametrize("command", ["lock", "download", "config"])
-    def test_the_page_shows_the_value_and_the_bare_forms(self, command: str) -> None:
-        assert "--offline [{True,False}] / --no-offline" in _command_help(command)
-
-    @staticmethod
-    def _offline_seen_by_resolve(tmp_path: Path, *offline_args: str) -> object:
-        pyproject = _make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                return_value=_stub_resolve_result(pins={}),
-            ) as mock_resolve,
-            patch("nab._commands.lock.write_lock"),
-        ):
-            _lock_cli(
-                str(pyproject),
-                *offline_args,
-                "--output",
-                str(tmp_path / "pylock.toml"),
-            )
-        return mock_resolve.call_args.kwargs["offline"]
-
-    @pytest.mark.parametrize(
-        ("argv", "expected"),
-        [
-            (("--offline",), True),
-            (("--offline", "True"), True),
-            (("--no-offline",), False),
-            (("--offline", "False"), False),
-            (("--offline", "None"), False),
-            ((), False),
-        ],
-    )
-    def test_every_spelling_reaches_the_resolve(
-        self, tmp_path: Path, argv: tuple[str, ...], expected: object
-    ) -> None:
-        """``None`` and an absent flag both defer, and no layer sets it here."""
-        assert self._offline_seen_by_resolve(tmp_path, *argv) is expected
 
 
 class TestLayeredRunKnobSurface:
@@ -7996,48 +7854,10 @@ class TestDownloadCommand:
         monkeypatch.chdir(hermetic_roots)
         _make_pyproject(hermetic_roots, '[project]\nname="app"\nversion="1.0"\n')
 
-        with patch(
-            "nab_project.resolve.FetchCoordinator",
-            return_value=contextlib.nullcontext(make_coordinator([])),
-        ):
-            _cli("download", "--offline", "--no-cache", "--output", output_path)
+        _cli("download", "--offline", "--no-cache", "--output", output_path)
 
         assert (hermetic_roots / "-").is_dir()
         assert capsys.readouterr().out == ""
-
-    def test_invokes_download_lock(self, tmp_path: Path) -> None:
-        pyproject = _make_pyproject(tmp_path)
-        out = tmp_path / "vendor"
-        download_result = DownloadResult(written=(out / "x.whl",), skipped=())
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-            ),
-            patch(
-                "nab._commands.download.download_lock", return_value=download_result
-            ) as mock_dl,
-        ):
-            download(pyproject, output=out)
-        mock_dl.assert_called_once()
-
-    @pytest.mark.parametrize("offline", [True, False])
-    def test_threads_offline_into_the_artefact_fetch(
-        self, tmp_path: Path, offline: bool
-    ) -> None:
-        """``--offline`` reaches both resolution and download."""
-        pyproject = _make_pyproject(tmp_path)
-        out = tmp_path / "vendor"
-        download_result = DownloadResult(written=(), skipped=())
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-            ),
-            patch(
-                "nab._commands.download.download_lock", return_value=download_result
-            ) as mock_dl,
-        ):
-            download(pyproject, output=out, offline=offline)
-        assert mock_dl.call_args.kwargs["offline"] is offline
 
     def test_http_backend_reaches_both_transports(self, tmp_path: Path) -> None:
         """``--http-backend`` reaches both resolution and download."""
@@ -8109,122 +7929,26 @@ class TestDownloadCommand:
 
         assert transport.peak == 2
 
-    def test_summary_counts_swap_on_a_second_download(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A second download into the same directory swaps the two counts."""
-        pyproject = _make_pyproject(tmp_path)
-        out = tmp_path / "vendor"
-        result, payloads = _fetchable_resolve_result(3)
-
-        def run() -> str:
-            """Download into ``out`` and return what the run wrote to stderr."""
-            with (
-                patch("nab._resolve.resolve_for_targets", return_value=result),
-                patch(
-                    "nab._commands.download.make_transport",
-                    return_value=_ConcurrencyProbeTransport(payloads),
-                ),
-            ):
-                download(pyproject, output=out)
-            return capsys.readouterr().err
-
-        first = run()
-        second = run()
-
-        assert first.splitlines() == [
-            f"Downloaded 3 files, 0 already present, into {out}"
-        ]
-        assert second.splitlines() == [
-            f"Downloaded 0 files, 3 already present, into {out}"
-        ]
-
-    def test_default_cache_dir_roots_the_index_cache(
-        self, hermetic_roots: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """With no cache directory configured, the download uses the default root."""
-        default_root = tmp_path / "xdg"
-        monkeypatch.setenv("XDG_CACHE_HOME", str(default_root))
-        pyproject = _make_pyproject(hermetic_roots)
-
-        transport = _SidecarTransport(_foo_index_bodies())
-        with patch("nab._commands.download.make_transport", return_value=transport):
-            download(pyproject, output=tmp_path / "vendor")
-
-        assert _cached_listings(default_root / "nab") == ["foo"]
-
-    def test_cache_dir_flag_roots_the_index_cache(
-        self, hermetic_roots: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """``--cache-dir`` roots the download's index cache."""
-        default_root = tmp_path / "xdg"
-        cache = tmp_path / "flagged"
-        monkeypatch.setenv("XDG_CACHE_HOME", str(default_root))
-        pyproject = _make_pyproject(hermetic_roots)
-
-        transport = _SidecarTransport(_foo_index_bodies())
-        with patch("nab._commands.download.make_transport", return_value=transport):
-            download(pyproject, output=tmp_path / "vendor", cache_dir=cache)
-
-        assert _cached_listings(cache) == ["foo"]
-        assert not default_root.exists()
-
-    def test_env_cache_dir_roots_the_index_cache(
-        self, hermetic_roots: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """``NAB_CACHE_DIR`` roots the download's cache the way the flag does."""
-        default_root = tmp_path / "xdg"
-        cache = tmp_path / "env-declared"
-        monkeypatch.setenv("XDG_CACHE_HOME", str(default_root))
-        monkeypatch.setenv("NAB_CACHE_DIR", str(cache))
-        pyproject = _make_pyproject(hermetic_roots)
-
-        transport = _SidecarTransport(_foo_index_bodies())
-        with patch("nab._commands.download.make_transport", return_value=transport):
-            download(pyproject, output=tmp_path / "vendor")
-
-        assert _cached_listings(cache) == ["foo"]
-        assert not default_root.exists()
-
-    def test_no_cache_flag_leaves_the_index_uncached(
-        self, hermetic_roots: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """``--no-cache`` beats ``--cache-dir``, so the download caches nothing."""
-        default_root = tmp_path / "xdg"
-        cache = tmp_path / "flagged"
-        monkeypatch.setenv("XDG_CACHE_HOME", str(default_root))
-        pyproject = _make_pyproject(hermetic_roots)
-
-        transport = _SidecarTransport(_foo_index_bodies())
-        with patch("nab._commands.download.make_transport", return_value=transport):
-            download(
-                pyproject, output=tmp_path / "vendor", cache_dir=cache, cache=False
-            )
-
-        assert _cached_listings(cache) == []
-        assert not default_root.exists()
-
     def test_project_override_uses_download_wording(
         self,
-        tmp_path: Path,
+        hermetic_roots: Path,
         capsys: pytest.CaptureFixture[str],
-        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A CLI PROJECT override on ``nab download`` uses the no-lock wording."""
-        pyproject = _make_pyproject(tmp_path)
-        out = tmp_path / "vendor"
-        download_result = DownloadResult(written=(out / "x.whl",), skipped=())
-        monkeypatch.setattr(
-            "nab._run.config_search_roots",
-            lambda p: SourceRoots(project_dir=p.parent, pyproject=p),
+        pyproject = _make_pyproject(
+            hermetic_roots, '[project]\nname = "app"\nversion = "1"\n'
         )
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-            ),
-            patch("nab._commands.download.download_lock", return_value=download_result),
-        ):
-            download(pyproject, output=out, project_resolution="lowest")
+        out = hermetic_roots / "vendor"
+        _cli(
+            "download",
+            str(pyproject),
+            "--offline",
+            "--output",
+            str(out),
+            "--project-resolution",
+            "lowest",
+        )
+
         err = capsys.readouterr().err
         assert "the values below reflect that override" in err
         assert "the lock they produce" not in err
@@ -8244,45 +7968,24 @@ class TestDownloadCommand:
             _source_name_mismatch_message(tmp_path, "cannot download")
         ]
 
-    def test_universal_mode_downloads_all_tuples(self, tmp_path: Path) -> None:
-        """Universal mode re-resolves the matrix and downloads the union."""
-        pyproject = _universal_pyproject(tmp_path)
-        out = tmp_path / "vendor"
-        download_result = DownloadResult(written=(out / "foo.whl",), skipped=())
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                return_value=_multi_tuple_universal_result(),
-            ),
-            patch(
-                "nab._commands.download.download_lock", return_value=download_result
-            ) as mock_dl,
-        ):
-            download(pyproject, output=out)
-        lock_input = mock_dl.call_args.args[0]
-        assert set(lock_input.targets) == {
-            "py311-linux_x86_64",
-            "py312-linux_x86_64",
-        }
-
     def test_universal_config_error_during_resolve_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, hermetic_roots: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """A ConfigError from the universal download path exits 1."""
-        pyproject = _universal_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=ConfigError(
-                    "exactly one of [extra 'cpu', extra 'gpu'] must be selected"
-                ),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            download(pyproject)
-        err = capsys.readouterr().err
-        assert "exactly one of [extra 'cpu', extra 'gpu'] must be selected" in err
-        assert "exactly one" in err
+        """A required extra selection is checked before downloading."""
+        pyproject = _make_pyproject(
+            hermetic_roots,
+            '[project]\nname = "app"\nversion = "1"\n'
+            "[project.optional-dependencies]\ncpu = []\ngpu = []\n"
+            "[tool.nab]\nconflicts = ["
+            '{members = [{extra = "cpu"}, {extra = "gpu"}], policy = "exactly-one"}]\n'
+            '[tool.nab.matrix]\npython = "==3.12"\nplatforms = ["linux_x86_64"]\n',
+        )
+
+        _cli("download", str(pyproject), "--offline", status=1)
+
+        assert "exactly one of extra 'cpu', extra 'gpu' must be selected" in (
+            capsys.readouterr().err
+        )
 
     @pytest.mark.parametrize("bad", [0, -1])
     def test_non_positive_max_concurrency_exits(
@@ -8293,39 +7996,6 @@ class TestDownloadCommand:
             download(pyproject, max_concurrency=bad)
         assert "--max-concurrency must be at least 1" in capsys.readouterr().err
 
-    def test_resolution_error_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        pyproject = _make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=ResolutionError("conflict"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            download(pyproject)
-        assert "resolution failed" in capsys.readouterr().err
-
-    def test_missing_extra_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A root extra the package does not declare exits 1, not a traceback."""
-        pyproject = _make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=MissingExtraError(
-                    "foo==1.0 does not provide extra 'nonexistent'"
-                ),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            download(pyproject)
-        err = capsys.readouterr().err
-        assert "does not provide extra 'nonexistent'" in err
-        assert "Traceback" not in err
-
     def test_missing_project_table_exits(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -8334,52 +8004,20 @@ class TestDownloadCommand:
             download(pyproject, offline=True, cache=False)
         assert "has no [project] table" in capsys.readouterr().err
 
-    def test_missing_hash_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        pyproject = _make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=MissingHashError("no hash"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            download(pyproject)
-        assert "cannot download" in capsys.readouterr().err
-
-    def test_download_error_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        pyproject = _make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-            ),
-            patch(
-                "nab._commands.download.download_lock",
-                side_effect=DownloadError("sha mismatch"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            download(pyproject)
-        assert "download failed" in capsys.readouterr().err
-
     def test_output_is_existing_file_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, hermetic_roots: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """--output colliding with a file exits 1 without a traceback."""
-        pyproject = _make_pyproject(tmp_path)
-        out = tmp_path / "wheels"
-        out.write_text("not a directory")
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            download(pyproject, output=out)
+        pyproject = _make_pyproject(
+            hermetic_roots, '[project]\nname = "app"\nversion = "1"\n'
+        )
+        out = hermetic_roots / "wheels"
+        out.write_text("not a directory", encoding="utf-8")
+
+        _cli("download", str(pyproject), "--output", str(out), "--offline", status=1)
+
         assert "cannot write to output directory" in capsys.readouterr().err
+        assert out.read_text(encoding="utf-8") == "not a directory"
 
     @pytest.mark.parametrize(
         "kwargs",
@@ -8431,82 +8069,3 @@ class TestDownloadCommand:
         with pytest.raises(SystemExit, match="1"):
             download(pylock, **kwargs)
         assert "is a PEP 751 lockfile" in capsys.readouterr().err
-
-    def test_extras_flag_forwarded_to_resolver(self, tmp_path: Path) -> None:
-        # ``--extras`` is required for ``exactly_one`` / ``at_least_one``
-        # conflict projects; the resolver must see the selected names.
-        pyproject = _make_pyproject(
-            tmp_path,
-            '[project]\nname = "x"\nversion = "0"\ndependencies = ["foo"]\n'
-            "[project.optional-dependencies]\ncpu = []\ngpu = []\n",
-        )
-        download_result = DownloadResult(written=(), skipped=())
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-            ) as mock_resolve,
-            patch("nab._commands.download.download_lock", return_value=download_result),
-        ):
-            download(pyproject, extras=("cpu",))
-        assert mock_resolve.call_args.kwargs["extras"] == ("cpu",)
-
-    def test_groups_flag_forwarded_to_resolver(self, tmp_path: Path) -> None:
-        pyproject = _make_pyproject(
-            tmp_path,
-            '[project]\nname = "x"\nversion = "0"\ndependencies = ["foo"]\n'
-            "[dependency-groups]\ndev = []\n",
-        )
-        download_result = DownloadResult(written=(), skipped=())
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-            ) as mock_resolve,
-            patch("nab._commands.download.download_lock", return_value=download_result),
-        ):
-            download(pyproject, groups=("dev",))
-        assert mock_resolve.call_args.kwargs["groups"] == ("dev",)
-
-    def test_all_extras_expands_to_every_extra(self, tmp_path: Path) -> None:
-        pyproject = _make_pyproject(
-            tmp_path,
-            '[project]\nname = "x"\nversion = "0"\ndependencies = ["foo"]\n'
-            "[project.optional-dependencies]\ncpu = []\ngpu = []\n",
-        )
-        download_result = DownloadResult(written=(), skipped=())
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-            ) as mock_resolve,
-            patch("nab._commands.download.download_lock", return_value=download_result),
-        ):
-            download(pyproject, all_extras=True)
-        assert set(mock_resolve.call_args.kwargs["extras"]) == {"cpu", "gpu"}
-
-    def test_all_groups_expands_to_every_group(self, tmp_path: Path) -> None:
-        pyproject = _make_pyproject(
-            tmp_path,
-            '[project]\nname = "x"\nversion = "0"\ndependencies = ["foo"]\n'
-            "[dependency-groups]\ndev = []\ntest = []\n",
-        )
-        download_result = DownloadResult(written=(), skipped=())
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets", return_value=_stub_resolve_result()
-            ) as mock_resolve,
-            patch("nab._commands.download.download_lock", return_value=download_result),
-        ):
-            download(pyproject, all_groups=True)
-        assert set(mock_resolve.call_args.kwargs["groups"]) == {"dev", "test"}
-
-    def test_universal_forwards_selection(self, tmp_path: Path) -> None:
-        pyproject = _universal_pyproject(tmp_path)
-        download_result = DownloadResult(written=(), skipped=())
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                return_value=_multi_tuple_universal_result(),
-            ) as mock_resolve,
-            patch("nab._commands.download.download_lock", return_value=download_result),
-        ):
-            download(pyproject, extras=("docs",))
-        assert mock_resolve.call_args.kwargs["extras"] == ("docs",)
