@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import sys
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -83,12 +82,9 @@ def _lock_path(script: Path) -> Path:
     return script.with_name(f"pylock.{script.stem}.toml")
 
 
-def test_native_script_lock_and_saved_solution_check(
-    script_source: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_native_script_lock_and_saved_solution_check(script_source: Path) -> None:
     original = script_source.read_bytes()
     arguments = ("lock", "--script", str(script_source), "--no-cache")
-    monkeypatch.setattr(sys, "argv", ["nab", *arguments])
     assert run(arguments) == 0
     path = _lock_path(script_source)
     data = tomli.loads(path.read_text())

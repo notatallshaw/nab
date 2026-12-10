@@ -732,14 +732,6 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
         native_format=settings.format if settings.format in _NATIVE_FORMATS else None,
     )
 
-    provenance = _build_provenance(
-        path,
-        config=config,
-        anchor=anchor,
-        cli_project_overrides=settings.cli_project_overrides,
-        command_line=run.refresh_arguments() if project_input is not None else None,
-    )
-
     strategy = inputs.resolution if settings.resolution is None else settings.resolution
     _validate_lock_strategy(run, strategy)
 
@@ -762,6 +754,14 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
     # Try saved reuse before opening any index transport.
     if _reuse_consistent_lock(run, inputs, validation, document_cache):
         return
+
+    provenance = _build_provenance(
+        path,
+        config=config,
+        anchor=anchor,
+        command_line=run.refresh_arguments(),
+        cli_project_overrides=settings.cli_project_overrides,
+    )
 
     replay = None
     if validation is not None and run.lock_policy is LockPolicy.REUSE:
@@ -2190,8 +2190,8 @@ def _build_provenance(
     *,
     config: NabProjectConfig,
     anchor: datetime,
+    command_line: tuple[str, ...],
     cli_project_overrides: tuple[tuple[str, str], ...] = (),
-    command_line: tuple[str, ...] | None = None,
 ) -> Provenance:
     """Capture the inputs that produced this run for the lockfile.
 
@@ -2215,8 +2215,7 @@ def _build_provenance(
     return Provenance(
         nab_version=__version__,
         created_at=anchor,
-        # argv[0] is a path into the checkout or venv, not the program name.
-        command_line=("nab", *sys.argv[1:]) if command_line is None else command_line,
+        command_line=command_line,
         input_path=str(path),
         mode=config.mode.value,
         python_specifier=python_specifier,

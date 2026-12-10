@@ -37,6 +37,13 @@ A relative `P<n>D` cutoff is measured from `created-at`. Re-locking reuses the e
 timestamp; `--upgrade` moves the window. A first lock, stdout, requirements output, or a pylock
 without `created-at` anchors to the run time.
 
+## Replaying the command
+
+A pylock's `[tool.nab].command-line` lists the arguments for regenerating that lock. Each named plan
+records its own `--plan` selection. Replay the arguments from the directory where you first ran the
+command so relative paths resolve in the same place. The new run also reads the current
+configuration and environment.
+
 ## Checking the lock in CI
 
 `nab lock --locked` checks current project inputs against the saved selections. New index releases

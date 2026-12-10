@@ -562,7 +562,7 @@ def _override_tokens(spec: Opt, value: object) -> list[str]:
     if flag is None or value is None:
         return []
 
-    if spec.kind is Kind.FLAG:
+    if spec.kind in {Kind.FLAG, Kind.TRI}:
         return _toggle_tokens(spec, flag, value)
     if spec.kind is Kind.STAR and isinstance(value, tuple):
         return option_tokens(flag, tuple(str(item) for item in value))

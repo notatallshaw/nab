@@ -1300,12 +1300,13 @@ class TestNoOpLock:
     def test_lock_output_byte_identical_at_defaults(
         self, tmp_path: Path, hermetic_roots: Path
     ) -> None:
-        # A fixed cutoff gives both locks the same creation time.
+        # Keep the cutoff and output argument stable in the recorded command.
         proj = _project(hermetic_roots, 'uploaded-prior-to = "2024-01-01T00:00:00Z"\n')
-        first = self._lock_bytes(proj, tmp_path / "pylock.first.toml")
+        out = tmp_path / "pylock.toml"
+        first = self._lock_bytes(proj, out)
 
         _write(tmp_path / "usr" / "nab.toml", 'format = "pylock"\noffline = false\n')
-        second = self._lock_bytes(proj, tmp_path / "pylock.second.toml")
+        second = self._lock_bytes(proj, out)
 
         assert first == second
         (package,) = tomli.loads(first.decode("utf-8"))["packages"]
