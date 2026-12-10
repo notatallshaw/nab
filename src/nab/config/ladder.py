@@ -9,6 +9,7 @@ CLI table-key flags replace only the keys they name.
 from __future__ import annotations
 
 __lazy_modules__ = (
+    "collections.abc",
     "nab.config.assignments",
     "nab.config.errors",
     "nab.config.hooks",
@@ -20,6 +21,7 @@ __lazy_modules__ = (
 )
 
 import enum
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -41,11 +43,13 @@ from .subflags import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
     from nab_provider.targets.matrix import Matrix
 
     from .._cli.definition.model import Opt
+
+    _RawBinding = Mapping[str, object] | CliTable | CliSetting
 
 __all__ = [
     "BY_KEY",
@@ -132,7 +136,11 @@ def plan_settings_layer(
     return Layer(
         Origin(SourceKind.LOCK_PLAN, label),
         values,
-        {key: value for key, value in settings.items() if key in BY_PARENT},
+        {
+            key: value
+            for key, value in settings.items()
+            if key in BY_PARENT and isinstance(value, Mapping)
+        },
     )
 
 
@@ -174,26 +182,26 @@ def scope_label(kind: SourceKind) -> str:
 
 
 # A source that declared no table a sub-flag spells.
-_NO_RAW: Mapping[str, Any] = {}
+_NO_RAW: Mapping[str, _RawBinding] = {}
 
 
 class Layer(HashableRecord):
     """Bindings discovered from one configuration source.
 
-    ``raw`` retains tables that must be folded before parsing.
+    ``raw`` retains file tables and CLI overrides for merging before parsing.
     """
 
     __slots__ = __match_args__ = ("origin", "values", "raw")
 
     origin: Origin
     values: Mapping[str, object]
-    raw: Mapping[str, Any]
+    raw: Mapping[str, _RawBinding]
 
     def __init__(
         self,
         origin: Origin,
         values: Mapping[str, object],
-        raw: Mapping[str, Any] = _NO_RAW,
+        raw: Mapping[str, _RawBinding] = _NO_RAW,
     ) -> None:
         """Record the bindings ``origin`` supplied."""
         self.origin = origin
@@ -315,8 +323,10 @@ def resolve_config(
     for spec in OPTIONS:
         stack = bindings.get(spec.name, [])
         _check_project_file_conflict(spec, stack)
-        cli_table = cli_layer.raw.get(spec.name)
-        if cli_table is not None:
+        cli_table: CliTable | CliSetting | None = None
+        raw = cli_layer.raw.get(spec.name)
+        if raw is not None and isinstance(raw, (CliTable, CliSetting)):
+            cli_table = raw
             stack.append(_folded(spec, cli_table, all_layers))
 
         if stack:
@@ -378,11 +388,15 @@ def _folded(
     return Origin(SourceKind.CLI, "cli"), value
 
 
-def _file_raw(spec: Opt, all_layers: Sequence[Layer]) -> Any:
+def _file_raw(spec: Opt, all_layers: Sequence[Layer]) -> Mapping[str, object] | None:
     """Return the last unparsed file table from the precedence-sorted layers."""
     for layer in reversed(all_layers):
-        if layer.origin.kind is not SourceKind.CLI and spec.name in layer.raw:
-            return layer.raw[spec.name]
+        if layer.origin.kind is SourceKind.CLI:
+            continue
+
+        raw = layer.raw.get(spec.name)
+        if isinstance(raw, Mapping):
+            return raw
     return None
 
 

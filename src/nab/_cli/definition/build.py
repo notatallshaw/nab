@@ -13,14 +13,13 @@ __lazy_modules__ = (
 
 import enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .model import UNSET, Kind, Opt, Tokens, VType
 
 if TYPE_CHECKING:
     from collections.abc import Set as AbstractSet
 from .rows import (
-    OMITTED,
     Item,
     Items,
     Many,
@@ -52,37 +51,43 @@ def build_option(row: Row) -> Opt:
     _check_mirror(row, read)
     _check_rung_zero(row, read)
 
-    fields: dict[str, Any] = {
-        "scope": row.scope,
-        "kind": Kind(row.kind) if row.kind else None,
-        "vtype": VType(read.vtype) if read.vtype else None,
-        "choices": read.choices,
-        "nullable": read.nullable,
-        "negatable": row.negatable,
-        "env": row.env,
-        "commands": row.on,
-        "default": _default(row, read),
-        "required": row.required,
-        "short": row.short,
-        "help": row.help,
-        "docs": row.docs,
-        "under": row.under,
-        "needed": row.needed,
-        "tokens": _tokens(row),
-        "opened_by": row.opened_by,
-    }
-
     layer = row.key
-    if layer is not None:
-        fields.update(
-            rdefault=layer.rdefault,
-            parse=layer.parse,
-            render=layer.render,
-            sample=layer.sample,
-            type_label=layer.label or _label(row, read),
-        )
+    if layer is None:
+        rdefault = UNSET
+        parse = render = None
+        sample = type_label = ""
+    else:
+        rdefault = layer.rdefault
+        parse = layer.parse
+        render = layer.render
+        sample = layer.sample
+        type_label = layer.label or _label(row, read)
 
-    return Opt(row.name, **fields)
+    return Opt(
+        row.name,
+        scope=row.scope,
+        kind=Kind(row.kind) if row.kind else None,
+        vtype=VType(read.vtype) if read.vtype else None,
+        choices=read.choices,
+        nullable=read.nullable,
+        negatable=row.negatable,
+        env=row.env,
+        commands=row.on,
+        default=_default(row, read),
+        required=row.required,
+        short=row.short,
+        help=row.help,
+        docs=row.docs,
+        under=row.under,
+        needed=row.needed,
+        tokens=_tokens(row),
+        opened_by=row.opened_by,
+        rdefault=rdefault,
+        parse=parse,
+        render=render,
+        sample=sample,
+        type_label=type_label,
+    )
 
 
 def _tokens(row: Row) -> Tokens | None:
@@ -223,29 +228,22 @@ def _check_rung_zero(row: Row, read: Shape) -> None:
         raise ValueError(msg)
 
 
-def _default(row: Row, read: Shape) -> Any:
+def _default(row: Row, read: Shape) -> object:
     """Choose the default for a row that declares none.
 
     A row with no command line has no default at all, and a flag the parser
     can leave absent hands its command ``None``.
     """
-    if row.default is not OMITTED:
-        return _token(row.default, read)
-    return UNSET if row.required or not row.on else None
+    default = row.default
+    if default is UNSET:
+        return UNSET if row.required or not row.on else None
+
+    # A path row declares a Path, while the parser stores the original word.
+    if read.vtype == "path" and isinstance(default, Path):
+        default = str(default)
+    return default
 
 
 def _label(row: Row, read: Shape) -> str:
     """Return the printed type label, which a repeatable row wraps in a list."""
     return f"list({read.label})" if isinstance(row, Many) else read.label
-
-
-def _token(default: Any, read: Shape) -> Any:
-    """Convert a declared default to the token the parser stores.
-
-    A path row declares ``Path("pyproject.toml")``, which is what the
-    command parameter takes, while the parser holds the word it was written
-    as.
-    """
-    if read.vtype == "path" and isinstance(default, Path):
-        return str(default)
-    return default

@@ -25,6 +25,7 @@ __all__ = [
     "Opt",
     "Scope",
     "Tokens",
+    "Unset",
     "VType",
     "validate",
 ]
@@ -75,7 +76,7 @@ class Scope(enum.Enum):
     USER = "user"
 
 
-class _Unset:
+class Unset:
     """The marker for a field a row does not declare."""
 
     __slots__ = ()
@@ -85,7 +86,7 @@ class _Unset:
         return "<unset>"
 
 
-UNSET = _Unset()
+UNSET = Unset()
 
 
 def _no_hook(*_arguments: object) -> NoReturn:
