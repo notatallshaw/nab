@@ -482,7 +482,7 @@ exclude = [
 "nab-project/src/nab_project/_lockfile/*.py" = ["PLC0415"]
 
 # The two host-side build paths reach build_backend, which reaches back through
-# _build.env into resolve and fetch, so the import has to be deferred.
+# build requirement resolution into resolve and fetch, so the import has to be deferred.
 "nab-project/src/nab_project/_sources.py" = ["PLC0415"]
 "nab-project/src/nab_project/_build/remote.py" = ["PLC0415"]
 

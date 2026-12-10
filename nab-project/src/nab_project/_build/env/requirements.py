@@ -1,19 +1,4 @@
-"""Isolated build env that uses nab itself plus the PyPA ``installer``.
-
-* ``venv.EnvBuilder`` (stdlib) creates an empty interpreter at a temp
-  path, ``with_pip=False``; nab does not need pip in there.
-* nab's own resolver picks versions for ``[build-system].requires``
-  using the same indexes / ``uploaded-prior-to`` window as the outer
-  resolve.
-* ``download_lock`` from :mod:`nab_project.download` fetches the
-  resolved wheels into a temp directory.
-* :func:`installer.install` writes each wheel into the venv via
-  ``installer.SchemeDictionaryDestination``, configured from the
-  venv's own scheme paths.
-
-The env is a context manager.  Entering it builds the venv and
-installs the requirements; exiting removes the temp tree.
-"""
+"""Resolve and acquire the wheels for an isolated source build."""
 
 from __future__ import annotations
 
@@ -21,18 +6,12 @@ __lazy_modules__ = (
     "asyncio",
     "concurrent.futures",
     "email",
-    "glob",
-    "installer",
-    "installer.sources",
-    "installer.utils",
-    "json",
     "nab_index.archive.extract",
     "nab_index.cache",
     "nab_index.http.urllib3",
     "nab_index.wheel.metadata",
     "nab_markersets.markersets",
-    "nab_project._build.errors",
-    "nab_project._build.wheel_image",
+    "nab_project._build.env.workdir",
     "nab_project._resolve.cache",
     "nab_project.download",
     "nab_project.lockfile",
@@ -48,49 +27,27 @@ __lazy_modules__ = (
     "nab_provider.tags",
     "nab_provider.target",
     "nab_resolver.diagnostics",
-    "os",
     "packaging.specifiers",
     "packaging.utils",
     "packaging.version",
     "pathlib",
-    "subprocess",
-    "sys",
-    "tempfile",
-    "venv",
-    "zipfile",
 )
 
 import asyncio
-import glob
-import json
 import logging
-import os
-import subprocess
-import sys
-import tempfile
-import venv
-import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
 from email import message_from_string
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from installer import install as installer_install
-from installer.destinations import SchemeDictionaryDestination
-from installer.sources import WheelFile
-from installer.utils import get_launcher_kind
 from packaging.ranges import VersionRange
 from packaging.specifiers import SpecifierSet
-from packaging.utils import (
-    canonicalize_name,
-    parse_wheel_filename,
-)
+from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 
 from nab_candidates.records import Record
 from nab_index.archive.extract import extract_sdist_archive
-from nab_index.cache import BuildWheelCache, OnDiskCache, invalidate_cache_reads
+from nab_index.cache import BuildWheelCache, OnDiskCache
 from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.urls import strip_userinfo
 from nab_index.wheel.metadata import read_wheel_metadata
@@ -118,28 +75,24 @@ from nab_provider.value import replace
 from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 
-from .. import toml_writer
-from .._compat import override
-from .._resolve.cache import current_cache
-from ..download import DownloadError, download_lock, iter_artifacts
-from ..inputs import ResolveInputs
-from ..lockfile.model import IndexPin
-from .errors import BuildBackendError
-from .wheel_image import install_library_wheel
+from ... import toml_writer
+from ..._resolve.cache import current_cache
+from ...download import DownloadError, download_lock, iter_artifacts
+from ...inputs import ResolveInputs
+from ...lockfile.model import IndexPin
+from ..errors import BuildBackendError, BuildEnvError
+from .workdir import build_tempdir
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable, Mapping
+    from collections.abc import Callable, Mapping
     from typing import overload
 
-    from installer.records import RecordEntry
-    from installer.scripts import LauncherKind
-    from installer.utils import Scheme
     from typing_extensions import Self
 
     from nab_index.http.transport import AsyncHttpTransport, HttpResponse
     from nab_provider.overrides import IndexOverride
 
-    from ..lockfile.model import (
+    from ...lockfile.model import (
         LockInput,
         PinShape,
         SdistArtifact,
@@ -147,73 +100,7 @@ if TYPE_CHECKING:
         WheelArtifact,
     )
 
-__all__ = [
-    "NabBuildEnv",
-]
-
-
-class _RecordingDestination(SchemeDictionaryDestination):
-    """Track each installed file so a later build can remove it."""
-
-    written: list[tuple[Path, Path]]
-
-    def __init__(
-        self,
-        scheme_dict: dict[str, str],
-        interpreter: str,
-        script_kind: LauncherKind,
-    ) -> None:
-        super().__init__(
-            scheme_dict,
-            interpreter,
-            script_kind,
-            overwrite_existing=True,
-        )
-        self.written: list[tuple[Path, Path]] = []
-
-    @override
-    def finalize_installation(
-        self,
-        scheme: Scheme,
-        record_file_path: str,
-        records: Iterable[tuple[Scheme, RecordEntry]],
-    ) -> None:
-        # ``records`` is consumed once, so materialize it before passing it on.
-        entries = list(records)
-        self.written = [
-            (Path(self.scheme_dict[entry_scheme]), Path(entry.path))
-            for entry_scheme, entry in entries
-        ]
-
-        super().finalize_installation(scheme, record_file_path, entries)
-
-
 logger = logging.getLogger(__name__)
-
-
-def _detect_launcher_kind() -> LauncherKind:
-    """Name the script-launcher stub this interpreter needs.
-
-    ``get_launcher_kind`` reads the architecture out of ``sys.version``, which
-    carries none on a Windows build MSVC did not compile.  It answers
-    ``win-ia32`` whenever it cannot tell, so fall back to the word size there.
-    """
-    kind = get_launcher_kind()
-    if kind == "win-ia32" and sys.maxsize > 2**32:
-        return "win-amd64"
-    return kind
-
-
-_LAUNCHER_KIND = _detect_launcher_kind()
-
-
-class BuildEnvError(Exception):
-    """The build env could not be set up.
-
-    Covers the temp tree the env lives in, venv creation, the
-    interpreter scheme probe, and the inner resolve, download, and
-    install of ``[build-system].requires``.
-    """
 
 
 class _OwnedBuildTransport:
@@ -247,29 +134,6 @@ class _OwnedBuildTransport:
         if not self._closed:
             self._closed = True
             await self._transport.aclose()
-
-
-@contextmanager
-def _as_build_env_error(action: str) -> Generator[None, None, None]:
-    """Re-raise an ``OSError`` from the block as :class:`BuildEnvError`.
-
-    ``action`` opens the message, so it names the entry point rather
-    than the individual write that failed.
-    """
-    try:
-        yield
-    except OSError as exc:
-        msg = f"{action}: {exc}"
-        raise BuildEnvError(msg) from exc
-
-
-def _build_tempdir(prefix: str) -> tempfile.TemporaryDirectory[str]:
-    """Return a temp directory for the build, or raise :class:`BuildEnvError`."""
-    try:
-        return tempfile.TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True)
-    except OSError as exc:
-        msg = f"could not create a temporary build directory: {exc}"
-        raise BuildEnvError(msg) from exc
 
 
 BuildChain = tuple[str, ...]
@@ -331,33 +195,8 @@ class _BuiltRequiresPythonError(_WheelRequiresPythonError):
         )
 
 
-class NabBuildEnv:
-    """An isolated PEP 518 build environment driven by nab.
-
-    ``requires`` is the PEP 508 string list from
-    ``[build-system].requires``.  ``config`` is the outer resolve's
-    settings unchanged; :func:`_inner_resolve_inputs` narrows them for
-    the build-requires resolve.
-
-    ``offline`` refuses to populate the env when a build requirement
-    would have to come off the network.  A ``requires`` that is empty,
-    or whose entries are all excluded by their markers on the host,
-    needs nothing fetched and is still served.
-
-    ``chain`` is the :data:`BuildChain` of builds this env is already
-    nested inside.  It is empty for the build a resolve asked for, and
-    every build requirement this env has to build itself passes on a
-    longer one, which is what bounds the recursion against
-    ``[tool.nab].build-requires-depth`` and detects a cycle.
-
-    The venv is created from the host interpreter and the PEP 517
-    hooks run in it, so the build requirements resolve for the host
-    and not for any ``--python`` retarget: a wheel for another
-    Python's ABI would not import, and a build requirement the host
-    needs would be dropped by its marker.
-
-    Construction is cheap; the work happens in ``__enter__``.
-    """
+class BuildRequirements:
+    """Acquire build dependencies for the host interpreter."""
 
     def __init__(
         self,
@@ -368,11 +207,12 @@ class NabBuildEnv:
         source_dir: Path | None = None,
         transport_factory: Callable[[], AsyncHttpTransport] | None = None,
         chain: BuildChain = (),
+        cache_dir: Path | None = None,
     ) -> None:
-        """Capture inputs; the venv and inner resolve happen in __enter__."""
         scope = current_cache.get()
-        self._cache_dir = scope.directory if scope is not None else None
-
+        self.cache_dir = (
+            scope.directory if cache_dir is None and scope is not None else cache_dir
+        )
         self._requires = list(requires)
         self._config = config
         self._offline = offline
@@ -382,168 +222,12 @@ class NabBuildEnv:
         )
         self._chain = tuple(chain)
 
-        self._tmpdir: tempfile.TemporaryDirectory[str] | None = None
-        self._venv_path: Path | None = None
-        self._python_executable: Path | None = None
-        self._scripts_dir: Path | None = None
-        self._installed_files: list[tuple[Path, Path]] = []
-
-    def __enter__(self) -> Self:
-        """Build the venv, run the inner resolve, install build requirements."""
-        if self._tmpdir is not None:
-            msg = "NabBuildEnv is already active"
-            raise BuildEnvError(msg)
-
-        invalidate_cache_reads()
-        self._tmpdir = _build_tempdir("nab-build-env-")
-        try:
-            with _as_build_env_error("could not populate the build env"):
-                self._provision(Path(self._tmpdir.name))
-        except BaseException:
-            self._cleanup()
-            raise
-        return self
-
-    def _provision(self, root: Path) -> None:
-        """Lay out the venv, install build requirements, populate paths."""
-        self._venv_path = root / "venv"
-        wheel_dir = root / "wheels"
-
-        logger.debug("creating build venv at %s", self._venv_path)
-        builder = venv.EnvBuilder(
-            with_pip=False, symlinks=_supports_symlinks(), clear=False
-        )
-
-        # From 3.11, venv refuses an env path containing os.pathsep with a ValueError.
-        try:
-            wheel_dir.mkdir()
-            builder.create(self._venv_path)
-        except (OSError, ValueError) as exc:
-            msg = f"could not create build venv at {self._venv_path}: {exc}"
-            raise BuildEnvError(msg) from exc
-
-        self._python_executable = _venv_python(self._venv_path)
-        self._scripts_dir = self._python_executable.parent
-
-        if not needs_build_install(self._requires):
-            return
-
-        scheme_paths = _venv_scheme_paths(self._python_executable)
-        self._install_wheels(self._resolve_and_download(wheel_dir), scheme_paths)
-
-    def _install_wheels(
-        self, wheel_paths: list[Path], scheme_paths: dict[str, str]
-    ) -> None:
-        """Remove what this env installed before, then install ``wheel_paths``.
-
-        Each resolve produces a whole environment, so the previous
-        install comes out rather than being written over: two
-        ``.dist-info`` directories for one distribution leave the
-        version ``importlib.metadata`` reports up to listing order.
-        The removals all run before the first write, since two
-        distributions can ship the same path within a scheme.
-
-        A downloaded build dependency can be corrupt or malformed, so
-        opening or installing it surfaces as :class:`BuildEnvError`
-        rather than a raw zip or installer error.
-        """
-        _remove_files(self._installed_files)
-        self._installed_files = []
-
-        for wheel_path in wheel_paths:
-            logger.debug("installing %s", wheel_path.name)
-            try:
-                with zipfile.ZipFile(wheel_path) as archive:
-                    source = WheelFile(archive)
-                    destination = _RecordingDestination(
-                        scheme_dict=_dist_scheme_paths(
-                            scheme_paths, source.distribution
-                        ),
-                        interpreter=str(self._python_executable),
-                        script_kind=_LAUNCHER_KIND,
-                    )
-                    if not install_library_wheel(
-                        wheel_path, archive, source, destination, self._cache_dir
-                    ):
-                        installer_install(
-                            source=source,
-                            destination=destination,
-                            additional_metadata={"INSTALLER": b"nab\n"},
-                        )
-                    self._installed_files.extend(destination.written)
-            except Exception as exc:
-                msg = f"could not install build dependency {wheel_path.name}: {exc}"
-                raise BuildEnvError(msg) from exc
-
-    def __exit__(self, *args: object) -> None:
-        """Clean up the temp tree that holds the venv and downloaded wheels."""
-        self._cleanup()
-
-    def _cleanup(self) -> None:
-        """Retire the paths and file records belonging to this environment."""
-        self._venv_path = None
-        self._python_executable = None
-        self._scripts_dir = None
-        self._installed_files.clear()
-
-        if self._tmpdir is not None:
-            self._tmpdir.cleanup()
-            self._tmpdir = None
-
     @property
-    def python_executable(self) -> str:
-        """Path to the interpreter that runs backend hooks."""
-        if self._python_executable is None:
-            msg = "NabBuildEnv used outside its context-manager scope"
-            raise BuildEnvError(msg)
-        return str(self._python_executable)
+    def needs_install(self) -> bool:
+        """Whether bootstrap requirements need the inner resolver."""
+        return needs_build_install(self._requires)
 
-    def make_extra_environ(self) -> Mapping[str, str]:
-        """Return environment overrides for build subprocesses.
-
-        Prepends build entry points to ``PATH`` and clears ``PYTHONPATH``.
-        """
-        if self._scripts_dir is None:
-            msg = "NabBuildEnv used outside its context-manager scope"
-            raise BuildEnvError(msg)
-
-        host_path = os.environ.get("PATH")
-        new_path = (
-            f"{self._scripts_dir}{os.pathsep}{host_path}"
-            if host_path
-            else str(self._scripts_dir)
-        )
-
-        # Keep dependency bytecode beside sources for replacement cleanup.
-        return {"PATH": new_path, "PYTHONPATH": "", "PYTHONPYCACHEPREFIX": ""}
-
-    def install(self, requirements: list[str]) -> None:
-        """Install additional requirements into the live env.
-
-        Used for ``get_requires_for_build_wheel`` follow-up requests
-        after the environment is ready. The inner resolve combines
-        ``requires`` and ``requirements``. Its result replaces the
-        resolved build dependencies, so it can pin a different version
-        of an installed dependency or drop it.
-        """
-        if self._venv_path is None or self._python_executable is None:
-            msg = "NabBuildEnv used outside its context-manager scope"
-            raise BuildEnvError(msg)
-        if not requirements:
-            return
-
-        with _as_build_env_error("could not install extra build requirements"):
-            wheel_dir = self._venv_path.parent / "wheels"
-            # Append a fresh subdir so a re-install does not re-download
-            # the same wheel into the same path under a different version.
-            sub = wheel_dir / f"_extra_{len(list(wheel_dir.iterdir()))}"
-            sub.mkdir(parents=True, exist_ok=True)
-
-            wheel_paths = self._resolve_and_download(sub, extra=requirements)
-            scheme_paths = _venv_scheme_paths(self._python_executable)
-            self._install_wheels(wheel_paths, scheme_paths)
-
-    def _resolve_and_download(
+    def resolve_and_download(
         self,
         wheel_dir: Path,
         *,
@@ -641,7 +325,7 @@ class NabBuildEnv:
     ) -> LockInput:
         """Resolve build requirements with the Python restrictions learned so far."""
         # Late import: project resolution can itself open a build environment.
-        from ..resolve import build_lock_input, resolve_for_targets
+        from ...resolve import build_lock_input, resolve_for_targets
 
         transport = _OwnedBuildTransport(self._transport_factory())
         try:
@@ -651,7 +335,7 @@ class NabBuildEnv:
                     transport,
                     targets=(ResolveTarget.for_host(),),
                     inputs=inputs,
-                    cache_dir=self._cache_dir,
+                    cache_dir=self.cache_dir,
                     prefetch_settings=prefetch,
                     prepared_metadata=prepared_metadata,
                 )
@@ -677,15 +361,17 @@ class NabBuildEnv:
         transport_factory: Callable[[], AsyncHttpTransport],
     ) -> WheelArtifact | None:
         """Prepare sidecars and return a sole compatible wheel if one was selected."""
-        environment = cls(
-            [requirement], config=inputs, transport_factory=transport_factory
+        requirements = cls(
+            [requirement],
+            config=inputs,
+            transport_factory=transport_factory,
+            cache_dir=directory / "cache",
         )
-        environment._cache_dir = directory / "cache"
         synthetic = directory / "pyproject.toml"
         synthetic.write_text(
             _render_synthetic_pyproject([requirement]), encoding="utf-8"
         )
-        lock = environment._resolve_requirements(
+        lock = requirements._resolve_requirements(
             synthetic,
             _inner_resolve_inputs(inputs).replace(dist_policy=DistPolicy.WHEEL_ONLY),
             prefetch=PrefetchSettings(
@@ -709,7 +395,7 @@ class NabBuildEnv:
         lock_input, to_build = self._plan_install(lock_input)
 
         wheel_cache = (
-            BuildWheelCache(self._cache_dir) if self._cache_dir is not None else None
+            BuildWheelCache(self.cache_dir) if self.cache_dir is not None else None
         )
         try:
             if prepared is not None and wheel_cache is not None:
@@ -746,22 +432,11 @@ class NabBuildEnv:
     def _plan_install(
         self, lock_input: LockInput
     ) -> tuple[LockInput, list[_PendingBuild]]:
-        """Decide how each pin reaches the env, and narrow it to that artifact.
+        """Select one artifact per pin and identify source builds.
 
-        A pin with a wheel the host accepts is narrowed to that one
-        wheel: a lock records every wheel of the pinned version the
-        target admits, which can be several (the tiered manylinux
-        aliases, or a ``py3-none-any`` beside a platform wheel), and
-        the env installs one.  Narrowing is for the download and the
-        install; a written lock keeps every wheel, so one lock stays
-        portable across targets.
-
-        A pin with no such wheel has to be built, and comes back in the
-        second element with its wheels dropped so only its sdist is
-        fetched.  Refusing that build is this method's other job: it
-        raises rather than leaving a requirement quietly uninstalled,
-        because the backend would then fail on an import error that
-        names nothing useful.
+        A written lock can carry several compatible wheels. This copy supplies
+        the one wheel to install on the host, or the sdist when this build can
+        turn it into a wheel. Report any pin that cannot supply either artifact.
         """
         planned: dict[str, TargetLock] = {}
         to_build: list[_PendingBuild] = []
@@ -776,18 +451,10 @@ class NabBuildEnv:
     def _planned_pin(
         self, pin: PinShape, tags: TagSet, to_build: list[_PendingBuild]
     ) -> PinShape:
-        """Return ``pin`` narrowed to the artifact the env will install.
+        """Choose the highest-ranked installable wheel or queue its source build.
 
-        Appends to ``to_build`` when the answer is the sdist, so the
-        caller knows which pins still owe it a build.
-
-        The wheel is chosen by the target's tags rather than by the
-        provider's ``pick_dist``.  That one answers whose METADATA the
-        pin has to satisfy, so between wheels the tags rank equally it
-        takes the one carrying a :pep:`658` sidecar, and it may answer
-        with an sdist or with a wheel this host cannot install.  An
-        install has none of those outs: it must be the wheel
-        :pep:`425` ranks highest.
+        The host's tags govern installation. The provider's metadata selection
+        can favor a wheel with a :pep:`658` sidecar among otherwise equal wheels.
         """
         if not isinstance(pin, IndexPin):
             return pin
@@ -833,7 +500,7 @@ class NabBuildEnv:
         The wheel stays beside the downloaded artifacts for the env's lifetime.
         """
         # Late import: ``runner`` imports this module at module load.
-        from .runner import build_wheel_for_install
+        from ..runner import build_wheel_for_install
 
         label = pending.label
         archive = wheel_dir / pending.sdist.filename
@@ -845,7 +512,7 @@ class NabBuildEnv:
             msg = f"build requirement {label} could not be read at {archive}: {exc}"
             raise BuildEnvError(msg) from exc
 
-        with _build_tempdir("nab-build-req-") as td:
+        with build_tempdir("nab-build-req-") as td:
             try:
                 source_dir = extract_sdist_archive(data, Path(td))
             except ValueError as exc:
@@ -1022,6 +689,7 @@ def _no_wheel_clause(inputs: ResolveInputs, pin: IndexPin, label: str) -> str:
     barred_by = _wheel_barring_dist_policy(inputs, pin)
     if barred_by is None:
         return f"{label} has no admissible wheel for this build host"
+
     return (
         f"{label} has dist-policy '{barred_by.value}',"
         " which admits no wheel into the build env"
@@ -1094,106 +762,6 @@ def _inner_resolve_inputs(inputs: ResolveInputs) -> ResolveInputs:
         metadata_policy=inputs.metadata_policy,
         build_policy=BuildPolicy.NEVER,
     )
-
-
-def _remove_files(entries: list[tuple[Path, Path]]) -> None:
-    """Delete installed files and their bytecode, and directories left empty.
-
-    ``entries`` are ``(scheme root, path within it)`` pairs.  The
-    scheme roots stay, as does any directory still holding something
-    the install did not write.
-
-    Cached bytecode goes with its source file: the backend has already
-    run in this venv, so a removed package has usually been imported,
-    and the ``__pycache__`` that import wrote would keep its directory
-    importable as a namespace package.
-
-    A wheel member's name can hold glob syntax, so the stem is escaped
-    before the cache is searched for it.
-    """
-    directories: set[Path] = set()
-    roots: set[Path] = set()
-
-    for root, relative in entries:
-        target = root / relative
-        target.unlink(missing_ok=True)
-
-        if target.suffix == ".py":
-            cache = target.parent / "__pycache__"
-            for compiled in cache.glob(f"{glob.escape(target.stem)}.*.pyc"):
-                compiled.unlink()
-            directories.add(cache)
-
-        roots.add(root)
-        directories.update(root / parent for parent in relative.parents)
-
-    # Deepest first, so a parent is tried after the children that emptied it.
-    for directory in sorted(
-        directories - roots, key=lambda path: len(path.parts), reverse=True
-    ):
-        with suppress(OSError):
-            directory.rmdir()
-
-
-def _venv_python(venv_path: Path) -> Path:
-    r"""Return the venv interpreter path (``Scripts\python.exe`` on Windows)."""
-    if sys.platform == "win32":
-        return venv_path / "Scripts" / "python.exe"  # pragma: no cover
-    return venv_path / "bin" / "python"  # pragma: no cover
-
-
-def _venv_scheme_paths(python_executable: Path) -> dict[str, str]:
-    """Ask the venv's interpreter for the scheme paths ``installer`` writes to.
-
-    Subprocessing the venv guarantees the returned paths reflect the
-    venv's layout (``site-packages`` under the venv root, scripts in
-    its ``bin``/``Scripts`` dir, etc.) regardless of how nab itself
-    was installed.
-
-    ``sysconfig`` has no ``headers`` scheme, and its ``include`` names
-    the base interpreter rather than the venv, so the header root comes
-    from the venv's own prefix instead.
-
-    The helper uses only the standard library. Isolated mode ignores inherited
-    import paths and lets the build interpreter run without nab installed.
-    """
-    scheme_script = Path(__file__).with_name("_scheme.py")
-    try:
-        result = subprocess.run(  # noqa: S603 - controlled command, no shell
-            [str(python_executable), "-I", str(scheme_script)],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-    except (OSError, subprocess.CalledProcessError) as exc:
-        msg = f"build venv interpreter probe failed: {exc}"
-        raise BuildEnvError(msg) from exc
-
-    try:
-        probe = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        msg = f"build venv interpreter probe returned non-JSON output: {exc}"
-        raise BuildEnvError(msg) from exc
-
-    paths: dict[str, str] = dict(probe["paths"])
-    paths["headers"] = str(
-        Path(probe["prefix"], "include", "site", f"python{probe['py_version']}")
-    )
-    return paths
-
-
-def _dist_scheme_paths(
-    scheme_paths: dict[str, str], distribution: str
-) -> dict[str, str]:
-    """Scheme paths for one wheel; its headers go in a directory of its own."""
-    paths = dict(scheme_paths)
-    paths["headers"] = str(Path(paths["headers"], distribution))
-    return paths
-
-
-def _supports_symlinks() -> bool:
-    """``venv.EnvBuilder(symlinks=...)`` heuristic; avoids Windows traps."""
-    return sys.platform != "win32"
 
 
 def needs_build_install(requires: list[str]) -> bool:

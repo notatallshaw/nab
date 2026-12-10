@@ -4,7 +4,7 @@ Hand a source directory to :func:`extract_metadata` and get back a
 :class:`WheelMetadata`. The static pyproject.toml reader runs first;
 a directory :func:`extract_static_metadata` returns ``None`` for falls
 through to a PEP 517 backend invocation inside
-:class:`~nab_project._build.env.NabBuildEnv`. The dynamic path needs the
+:class:`~nab_project._build.env.environment.NabBuildEnv`. The dynamic path needs the
 settings a resolve runs under.
 """
 
@@ -60,7 +60,7 @@ def extract_metadata(
     requirements.
 
     The build env owns its own HTTP transport (see
-    :class:`~nab_project._build.env.NabBuildEnv` for why); callers
+    :class:`~nab_project._build.env.environment.NabBuildEnv` for why); callers
     may supply ``transport_factory`` to create its clients.
     """
     static = extract_static_metadata(source_dir)

@@ -9,9 +9,7 @@ import sys
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import SimpleNamespace
 from typing import TYPE_CHECKING
-from unittest.mock import Mock
 
 import pytest
 from installer import install
@@ -20,7 +18,8 @@ from installer.sources import WheelFile
 from installer.utils import get_launcher_kind
 
 from nab_index.cache import UNPACKED_WHEEL_BUCKET, OnDiskCache
-from nab_project._build.wheel_image import install_library_wheel
+from nab_project._build.env import wheel_image
+from nab_project._build.env.wheel_image import install_library_wheel
 
 from .data.backends.wheels import make_installable_wheel
 
@@ -262,32 +261,39 @@ def test_executable_file_keeps_its_mode(wheel: Path, tmp_path: Path) -> None:
         ).stat().st_mode
 
 
-def _copy_file_descriptors(output: int, _request: int, source: int) -> None:
-    while block := os.read(source, 8192):
-        os.write(output, block)
-
-
 @pytest.mark.parametrize(
-    "available", ["no-module", "no-request", "unsupported", "supported"]
+    "supported",
+    [
+        pytest.param(False, id="filesystem-refuses-clone"),
+        pytest.param(True, id="filesystem-clones-files"),
+    ],
 )
-def test_clone_uses_one_filesystem_probe(
-    wheel: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, available: str
+def test_warm_install_falls_back_when_the_filesystem_refuses_cloning(
+    wheel: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    supported: bool,
 ) -> None:
     cache = tmp_path / "cache"
     assert _install(wheel, tmp_path / "first", cache)
+    (image,) = (cache / UNPACKED_WHEEL_BUCKET).iterdir()
 
-    ioctl = Mock(side_effect=_copy_file_descriptors)
-    if available == "unsupported":
-        ioctl.side_effect = OSError(errno.ENOTSUP, "no filesystem clone")
+    attempts = 0
 
-    module = None if available == "no-module" else SimpleNamespace(ioctl=ioctl)
-    if available in {"unsupported", "supported"}:
-        module.FICLONE = 1
-    monkeypatch.setitem(sys.modules, "fcntl", module)
+    def clone(output: int, source: int) -> None:
+        nonlocal attempts
+        attempts += 1
+        if not supported:
+            raise OSError(errno.ENOTSUP, "no filesystem clone")
 
+        # Work with the descriptors opened by the installation itself.
+        while block := os.read(source, 8192):
+            os.write(output, block)
+
+    monkeypatch.setattr(wheel_image, "file_clone", lambda: clone)
     assert _install(wheel, tmp_path / "second", cache)
+
     assert _contents(tmp_path / "first") == _contents(tmp_path / "second")
-    if available == "supported":
-        assert ioctl.call_count > 1
-    else:
-        assert ioctl.call_count == int(available == "unsupported")
+    expected_attempts = len(list(image.iterdir())) if supported else 1
+    assert attempts == expected_attempts
