@@ -218,10 +218,10 @@ command-line = [
     "lock",
     "--output",
     ".github/requirements/pylock.build.toml",
+    "--lock-policy",
+    "prefer-existing",
     "--build-requirements",
     "--no-emit-workspace",
-    "--upgrade-package",
-    "hypothesis",
 ]
 input-path = "pyproject.toml"
 mode = "universal"

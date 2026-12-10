@@ -112,7 +112,7 @@ class TestRequiresPython:
         )
         config = read_pyproject_config(path)
         with pytest.raises(
-            ConfigError, match="excludes the resolve target Python 3.11"
+            ConfigError, match="excludes the resolve target Python 3.12"
         ):
             plan_targets(config)
 

@@ -114,19 +114,21 @@ Declare overrides and includes in `pyproject.toml` or the project-directory `nab
 
 ## Order targets and pin patch releases
 
-Resolve newer Python minors first, and resolve 3.11 as exactly 3.11.4:
+Nab resolves newer Python minors first by default. For example, this matrix resolves 3.13, 3.12, and
+then 3.11 as exactly 3.11.4:
 
 ```toml
 [tool.nab.matrix]
 python = ">=3.11,<3.14"
 platforms = ["linux_x86_64"]
-python-order = "desc"
 python-patches = { "3.11" = "3.11.4" }
 ```
 
 A target pinned to Python 3.11.4 on Linux x86-64 has the label `py311-patch3.11.4-linux_x86_64`.
 
-Successful pins become preferences for later targets. Order and patch pins apply to all entries.
+Successful pins become preferences for later targets. Resolving newer Python versions first lets
+those versions select newer releases before older targets narrow the choice. Set
+`python-order = "asc"` to resolve older minors first. Order and patch pins apply to all entries.
 Within a minor, base targets precede includes in declaration order. Groups retain platform and
 implementation order; overrides retain shared platform-ID order before adding new IDs. Without a
 patch pin, Nab can [split a minor at dependency-marker boundaries](../explanation/universal.md).
@@ -175,7 +177,7 @@ targets at the same precedence; a higher-precedence CLI flag suppresses the file
 | `free-threaded`   | `false`, `true`, or a list containing either or both. Inherits the platform settings when omitted. |
 | `include`         | List of additional target groups. Defaults to an empty list.                                       |
 | `overrides`       | Optional [settings for one implementation](#specialize-selected-implementations-with-overrides).   |
-| `python-order`    | `"asc"` (default) resolves older minors first. `"desc"` resolves newer minors first.               |
+| `python-order`    | `"desc"` (default) resolves newer minors first. `"asc"` resolves older minors first.               |
 | `python-patches`  | Optional map from a minor to one full Python version.                                              |
 
 Ranges select language minors: use `==3.11`, not `==3.11.4`. Put patch pins in `python-patches`.

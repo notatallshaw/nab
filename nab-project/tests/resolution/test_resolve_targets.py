@@ -1238,10 +1238,10 @@ class TestMatrixMetadataReadGranularity:
             platforms=(PlatformSpec("linux_x86_64"), PlatformSpec("windows_amd64")),
         ).expand()
         assert [t.label for t in targets] == [
-            "py311-linux_x86_64",
-            "py311-windows_amd64",
             "py312-linux_x86_64",
             "py312-windows_amd64",
+            "py311-linux_x86_64",
+            "py311-windows_amd64",
         ]
 
         with patch.object(
@@ -2809,7 +2809,7 @@ class TestLocalVcsRequiresPython:
         )
 
         assert result.success
-        older, newer = result.target_results
+        newer, older = result.target_results
         assert older.pins == {"alpha": Version("1.0")}
         assert newer.pins == {"alpha": Version("2.0"), "foo": Version("1.0")}
 
@@ -3926,13 +3926,11 @@ class TestMicroSliceAlignmentDirection:
             "py311-windows_amd64-pf3114": "1.0",
         }
 
-    def test_a_desc_matrix_keeps_the_newest_python_pin_on_its_slices(self) -> None:
-        """``python_order = "desc"`` resolves 3.12 first, so 3.11's narrower
-        answer must not propagate back onto the 3.12 slices."""
+    def test_the_default_order_keeps_the_newest_python_pin_on_its_slices(self) -> None:
+        """Python 3.12 resolves first and keeps its pin across its own slices."""
         targets = Matrix(
             python=">=3.11,<3.13",
             platforms=(PlatformSpec("linux_x86_64"),),
-            python_order="desc",
         ).expand()
 
         result = resolve_with_coordinator(
@@ -3956,7 +3954,9 @@ class TestMicroSliceAlignmentDirection:
         """3.10 does not split and caps ``bar`` at 1.0.  It resolves first, so
         the 3.11 slices still align onto it rather than jumping to 2.0."""
         targets = Matrix(
-            python=">=3.10,<3.12", platforms=(PlatformSpec("linux_x86_64"),)
+            python=">=3.10,<3.12",
+            platforms=(PlatformSpec("linux_x86_64"),),
+            python_order="asc",
         ).expand()
 
         result = resolve_with_coordinator(
@@ -3978,7 +3978,9 @@ class TestMicroSliceAlignmentDirection:
         slices walk the matrix under its own answers, so they keep 2.0
         throughout."""
         targets = Matrix(
-            python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
+            python=">=3.11,<3.13",
+            platforms=(PlatformSpec("linux_x86_64"),),
+            python_order="asc",
         ).expand()
         forks = [
             ResolveFork((("group", "a"),), tuple(_reqs("foo", "bar"))),

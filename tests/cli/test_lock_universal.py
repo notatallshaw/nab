@@ -13,6 +13,7 @@ from unittest.mock import patch
 import pytest
 import tomli
 from packaging.pylock import Pylock
+from packaging.version import Version
 
 from nab._commands.lock import (
     _RenderedFile,
@@ -275,6 +276,48 @@ class TestScopedDiagnosticRemedies:
         )
         run_cli(*arguments)
         assert capsys.readouterr().out == "foo==2.0\n"
+
+
+@pytest.mark.parametrize(
+    ("python_order", "newer_pin"),
+    [("", V("2.0")), ('python-order = "asc"\n', V("1.0"))],
+    ids=["default", "ascending"],
+)
+def test_matrix_python_order_controls_version_preferences(
+    hermetic_roots: Path, python_order: str, newer_pin: Version
+) -> None:
+    index = hermetic_roots / "simple"
+    wheels = {}
+    for version, requires_python in (("1.0", ">=3.11"), ("2.0", ">=3.12")):
+        metadata = make_metadata("foo", version, requires_python=requires_python)
+        wheels[f"foo-{version}-py3-none-any.whl"] = make_wheel_archive(
+            "foo", version, metadata, "py3-none-any"
+        )
+    publish_artifacts(index, "foo", wheels)
+
+    project = make_pyproject(
+        hermetic_roots,
+        '[project]\nname = "app"\nversion = "1"\ndependencies = ["foo"]\n'
+        '[tool.nab]\nmode = "universal"\n'
+        f'[[tool.nab.indexes]]\nname = "fixture"\nurl = "{index.as_uri()}"\n'
+        '[tool.nab.matrix]\npython = ">=3.11,<3.13"\nplatforms = ["linux_x86_64"]\n'
+        + python_order,
+    )
+    output = hermetic_roots / "pylock.toml"
+
+    lock_cli(str(project), "--offline", "--no-cache", "--output", str(output))
+
+    packages = Pylock.from_dict(tomli.loads(output.read_text())).packages
+    for minor, expected in (("3.11", V("1.0")), ("3.12", newer_pin)):
+        target = ResolveTarget.for_declared(
+            python_version=minor, spec=PlatformSpec("linux_x86_64")
+        )
+        assert [
+            package.version
+            for package in packages
+            if package.name == "foo"
+            and (package.marker is None or package.marker.evaluate(target.marker_env))
+        ] == [expected]
 
 
 class TestLockCommandUniversal:

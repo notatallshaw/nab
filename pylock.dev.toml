@@ -9155,6 +9155,8 @@ command-line = [
     "lock",
     "--output",
     "pylock.dev.toml",
+    "--lock-policy",
+    "prefer-existing",
     "--groups",
     "editable-build",
     "http-backends",
@@ -9176,8 +9178,6 @@ command-line = [
     "release",
     "dists",
     "--no-emit-workspace",
-    "--upgrade-package",
-    "hypothesis",
 ]
 input-path = "pyproject.toml"
 mode = "universal"

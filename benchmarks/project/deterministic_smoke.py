@@ -1346,9 +1346,11 @@ def prepare_scenario(scenario: Scenario, index_root: Path) -> PreparedScenario:
     Everything a timed interval would otherwise pay for happens here: marker
     parsing, matrix expansion, and policy resolution all land outside the clock.
     """
+    # Keep the benchmark comparable across changes to the resolver default.
     targets = Matrix(
         python=scenario.python,
         platforms=tuple(PlatformSpec(platform) for platform in scenario.platforms),
+        python_order="asc",
     ).expand()
 
     index = IndexConfig("smoke", index_root.resolve().as_uri())

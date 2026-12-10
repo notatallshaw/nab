@@ -650,10 +650,10 @@ command-line = [
     "lock",
     "--output",
     ".github/requirements/native-locks/pylock.pdm.toml",
+    "--lock-policy",
+    "prefer-existing",
     "--plan",
     "pdm",
-    "--upgrade-package",
-    "hypothesis",
 ]
 input-path = "pyproject.toml"
 mode = "specific"

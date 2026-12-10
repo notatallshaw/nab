@@ -592,7 +592,7 @@ DEFAULTS = [
         Matrix,
         {"python": "3.12", "platforms": ()},
         {
-            "python_order": "asc",
+            "python_order": "desc",
             "python_patches": None,
             "implementations": ("cpython",),
             "free_threaded": None,
@@ -809,7 +809,7 @@ def test_a_conflict_member_deduplicates_by_canonical_identity() -> None:
 
 
 def test_matrix_accepts_positional_shared_axes() -> None:
-    matrix = Matrix("3.12", (PlatformSpec("linux_x86_64"),), "asc", None, ("cpython",))
+    matrix = Matrix("3.12", (PlatformSpec("linux_x86_64"),), "desc", None, ("cpython",))
     assert matrix == MATRIX
     assert matrix.free_threaded is None
     assert matrix.include == ()

@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from .tags import PlatformSpec
 
 __all__ = [
+    "DEFAULT_PYTHON_ORDER",
     "KNOWN_PYTHON_MINORS",
     "ImplementationOverride",
     "Matrix",
@@ -46,6 +47,9 @@ KNOWN_PYTHON_MINORS: tuple[str, ...] = (
     "3.14",
     "3.15",
 )
+
+
+DEFAULT_PYTHON_ORDER = "desc"
 
 
 class ImplementationOverride(Record):
@@ -156,7 +160,7 @@ class Matrix(HashableRecord):
         self,
         python: str,
         platforms: tuple[PlatformSpec, ...],
-        python_order: str = "asc",
+        python_order: str = DEFAULT_PYTHON_ORDER,
         python_patches: Mapping[str, str] | None = None,
         implementations: tuple[str, ...] = ("cpython",),
         implementation_overrides: Mapping[str, ImplementationOverride] | None = None,

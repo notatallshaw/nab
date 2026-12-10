@@ -479,14 +479,14 @@ class TestMatrix:
             "pypy": ImplementationOverride(python="==3.10")
         }
         assert [target.label for target in plan_targets(config)] == [
-            "pp310-linux_x86_64",
-            "pp310-macos_arm64",
-            "py311-linux_x86_64",
-            "py311-macos_arm64",
-            "py312-linux_x86_64",
-            "py312-macos_arm64",
             "py313-linux_x86_64",
             "py313-macos_arm64",
+            "py312-linux_x86_64",
+            "py312-macos_arm64",
+            "py311-linux_x86_64",
+            "py311-macos_arm64",
+            "pp310-linux_x86_64",
+            "pp310-macos_arm64",
         ]
 
     @pytest.mark.parametrize(
@@ -562,14 +562,14 @@ class TestMatrix:
             MatrixInclude(python="==3.10", implementations=("pypy",)),
         )
         assert [target.label for target in plan_targets(config)] == [
-            "pp310-linux_x86_64",
-            "pp310-macos_arm64",
-            "py311-linux_x86_64",
-            "py311-macos_arm64",
-            "py312-linux_x86_64",
-            "py312-macos_arm64",
             "py313-linux_x86_64",
             "py313-macos_arm64",
+            "py312-linux_x86_64",
+            "py312-macos_arm64",
+            "py311-linux_x86_64",
+            "py311-macos_arm64",
+            "pp310-linux_x86_64",
+            "pp310-macos_arm64",
         ]
 
     @pytest.mark.parametrize("include", ["[]", "[{}]", '[{python = ">=3.11,<3.14"}]'])

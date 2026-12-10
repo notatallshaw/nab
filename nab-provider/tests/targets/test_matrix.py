@@ -26,7 +26,7 @@ class TestMatrixExpand:
             python=">=3.11, <3.13", platforms=(PlatformSpec("linux_x86_64"),)
         )
         tuples = matrix.expand()
-        assert [t.python_version for t in tuples] == ["3.11", "3.12"]
+        assert [t.python_version for t in tuples] == ["3.12", "3.11"]
         assert all(t.platform_id == "linux_x86_64" for t in tuples)
 
     def test_range_expands_to_python_315(self) -> None:
@@ -35,7 +35,7 @@ class TestMatrixExpand:
             python=">=3.14, <3.16", platforms=(PlatformSpec("linux_x86_64"),)
         )
         tuples = matrix.expand()
-        assert [t.python_version for t in tuples] == ["3.14", "3.15"]
+        assert [t.python_version for t in tuples] == ["3.15", "3.14"]
 
     def test_cross_product_pythons_and_platforms(self) -> None:
         """All (python, platform) pairs are present in the cross-product."""
@@ -109,14 +109,14 @@ class TestMatrixExpand:
         with pytest.raises(ValueError, match="No known Python"):
             matrix.expand()
 
-    def test_python_order_desc_reverses_iteration(self) -> None:
-        """``python_order='desc'`` yields tuples in reversed Python order."""
-        asc = Matrix(python=">=3.10, <3.13", platforms=(PlatformSpec("linux_x86_64"),))
-        desc = Matrix(
+    def test_python_order_defaults_to_descending(self) -> None:
+        desc = Matrix(python=">=3.10, <3.13", platforms=(PlatformSpec("linux_x86_64"),))
+        asc = Matrix(
             python=">=3.10, <3.13",
             platforms=(PlatformSpec("linux_x86_64"),),
-            python_order="desc",
+            python_order="asc",
         )
+
         assert [t.python_version for t in asc.expand()] == ["3.10", "3.11", "3.12"]
         assert [t.python_version for t in desc.expand()] == ["3.12", "3.11", "3.10"]
 
@@ -373,9 +373,9 @@ class TestImplementationOverrides:
             },
         )
         assert [target.python_version for target in matrix.expand()] == [
-            "3.9",
-            "3.10",
             "3.11",
+            "3.10",
+            "3.9",
         ]
 
     def test_explicit_empty_mapping_preserves_default_targets(self) -> None:
@@ -465,7 +465,7 @@ class TestImplementationOverrides:
                 "cpython": ImplementationOverride(python=">=3.13,<3.15")
             },
         )
-        assert [target.python_version for target in matrix.expand()] == ["3.13", "3.14"]
+        assert [target.python_version for target in matrix.expand()] == ["3.14", "3.13"]
 
     def test_free_threaded_range_still_rejects_old_selected_minor(self) -> None:
         matrix = Matrix(
@@ -586,8 +586,8 @@ class TestImplementationOverrides:
             implementation_overrides={"cpython": ImplementationOverride()},
         )
         assert [target.label for target in matrix.expand()] == [
-            "py311-linux_x86_64",
             "py312-linux_x86_64",
+            "py311-linux_x86_64",
         ]
 
     @pytest.mark.parametrize("implementation", ["cpython", "pypy"])
@@ -710,7 +710,7 @@ class TestImplementationOverrides:
                 "pypy": ImplementationOverride(python="==3.11", platforms=(ordinary,))
             },
         )
-        pypy, cpython = matrix.expand()
+        cpython, pypy = matrix.expand()
         assert pypy.python_version == "3.11"
         assert pypy.platform_spec is ordinary
         assert cpython.python_version == "3.13"
@@ -738,7 +738,7 @@ class TestFeatureSelections:
         ).expand()
         expected = [
             f"py{minor}-{platform}" + ("-ft" if threaded else "")
-            for minor in ("314", "315")
+            for minor in ("315", "314")
             for platform in ("linux_x86_64", "windows_amd64")
             for threaded in choices
         ]
@@ -841,8 +841,8 @@ class TestMatrixIncludes:
             include=(MatrixInclude(implementations=("pypy",)),),
         ).expand()
         assert [target.label for target in targets] == [
-            "pp311-windows_amd64",
             "py315-linux_x86_64",
+            "pp311-windows_amd64",
         ]
 
     def test_include_explicit_axes_replace_implementation_defaults(self) -> None:
@@ -865,9 +865,9 @@ class TestMatrixIncludes:
             ),
         ).expand()
         assert [target.label for target in targets] == [
-            "pp311-windows_amd64",
-            "pp312-macos_arm64",
             "py315-linux_x86_64",
+            "pp312-macos_arm64",
+            "pp311-windows_amd64",
         ]
 
     def test_include_false_overrides_an_implementation_feature(self) -> None:
@@ -960,14 +960,14 @@ class TestMatrixIncludes:
             ),
         ).expand()
         assert [target.label for target in targets] == [
-            "pp311-linux_x86_64-musl1.2",
             "py312-windows_amd64",
+            "pp311-linux_x86_64-musl1.2",
         ]
-        assert targets[0].platform_spec is replacement
-        assert targets[0].tags.accepts(
+        assert targets[1].platform_spec is replacement
+        assert targets[1].tags.accepts(
             "example-1-pp311-pypy311_pp73-musllinux_1_2_x86_64.whl"
         )
-        assert not targets[0].tags.accepts(
+        assert not targets[1].tags.accepts(
             "example-1-pp311-pypy311_pp73-manylinux_2_17_x86_64.whl"
         )
 
@@ -984,12 +984,12 @@ class TestMatrixIncludes:
             ),
         ).expand()
         assert [target.label for target in targets] == [
+            "py312-linux_x86_64",
             "py311-linux_x86_64",
             "py311-linux_x86_64-glibc2.34",
-            "py312-linux_x86_64",
         ]
-        assert targets[0].platform_spec is original
-        assert targets[1].platform_spec is newer
+        assert targets[1].platform_spec is original
+        assert targets[2].platform_spec is newer
 
     def test_false_feature_flag_replaces_an_inherited_true(self) -> None:
         targets = Matrix(

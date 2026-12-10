@@ -1648,10 +1648,10 @@ class TestResolveUniversalPyproject:
         assert result is mock_engine.return_value
         targets = mock_engine.call_args.args[1]
         assert [t.label for t in targets] == [
-            "py311-linux_x86_64",
-            "py311-macos_arm64",
             "py312-linux_x86_64",
             "py312-macos_arm64",
+            "py311-linux_x86_64",
+            "py311-macos_arm64",
         ]
         # No conflicts: a single unforked fork carrying the base deps.
         (fork,) = mock_engine.call_args.kwargs["forks"]
@@ -1685,7 +1685,7 @@ class TestResolveUniversalPyproject:
             ).expand(),
         )
         targets = mock_engine.call_args.args[1]
-        assert [t.python_full_version for t in targets] == ["3.11.4", "3.12.0"]
+        assert [t.python_full_version for t in targets] == ["3.12.0", "3.11.4"]
 
     @patch("nab_project.resolve.resolve_with_coordinator")
     def test_explicit_targets_reach_the_engine(
@@ -1697,7 +1697,9 @@ class TestResolveUniversalPyproject:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text('[project]\ndependencies = ["foo"]\n')
         declared = Matrix(
-            python=">=3.12,<3.14", platforms=(PlatformSpec("linux_x86_64"),)
+            python=">=3.12,<3.14",
+            platforms=(PlatformSpec("linux_x86_64"),),
+            python_order="asc",
         ).expand()
 
         _resolved(pyproject, targets=declared, inputs=ResolveInputs())
@@ -5295,7 +5297,7 @@ class TestResolveUniversalPyprojectGroupConflict:
             ),
             pytest.param(
                 "foo<2",
-                ("py311-linux_x86_64", "py312-linux_x86_64"),
+                ("py312-linux_x86_64", "py311-linux_x86_64"),
                 id="both-targets",
             ),
         ],

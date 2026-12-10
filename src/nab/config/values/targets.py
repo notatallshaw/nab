@@ -20,6 +20,7 @@ from packaging.version import Version
 
 from nab_markersets.python_versions import validate_python_version
 from nab_provider.targets.matrix import (
+    DEFAULT_PYTHON_ORDER,
     ImplementationOverride,
     Matrix,
     MatrixInclude,
@@ -422,7 +423,7 @@ def parse_matrix(
     _validate_matrix_python(python, where, table)
     platforms = _parse_matrix_platform_axis(platforms_raw, where)
     python_order = require_string(
-        f"{where}.python-order", value.get("python-order", "asc")
+        f"{where}.python-order", value.get("python-order", DEFAULT_PYTHON_ORDER)
     )
     if python_order not in PYTHON_ORDERS:
         msg = f"{where}.python-order must be 'asc' or 'desc', got {python_order!r}"

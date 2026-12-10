@@ -28,10 +28,10 @@ command-line = [
     "lock",
     "--output",
     ".github/requirements/native-locks/pylock.uv.toml",
+    "--lock-policy",
+    "prefer-existing",
     "--plan",
     "uv",
-    "--upgrade-package",
-    "hypothesis",
 ]
 input-path = "pyproject.toml"
 mode = "specific"

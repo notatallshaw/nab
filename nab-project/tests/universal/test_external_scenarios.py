@@ -78,6 +78,7 @@ def test_overlapping_root_markers_cover_each_python_partition(
     targets = Matrix(
         python=python,
         platforms=(PlatformSpec("linux_x86_64"),),
+        python_order="asc",
     ).expand()
     requirements = [
         Requirement("a>=1.0.0; python_version < '3.13'"),

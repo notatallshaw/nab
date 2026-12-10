@@ -151,7 +151,7 @@ class TestCliOverridesFold:
         )
 
         assert config.matrix is not None
-        assert config.matrix.python_order == "asc"
+        assert config.matrix.python_order == "desc"
         assert config.matrix.implementations == ("cpython",)
         assert not config.matrix.python_patches
 
