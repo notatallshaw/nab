@@ -63,7 +63,6 @@ from .config.hooks import inspector_anchor
 from .config.ladder import (
     EffectiveValue,
     RejectedLayer,
-    SourceKind,
     build_cli_layer,
     build_cli_overrides,
     resolve_config,
@@ -77,7 +76,6 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from nab_project.project_input.prepared import PreparedProjectInput
-    from nab_provider.provider import ResolutionStrategy
 
     from ._cli.definition.model import Opt
     from .config.ladder import Layer
@@ -288,7 +286,6 @@ class RunSettings(Record):
     """The run knobs a subcommand reads from the layered config for one run."""
 
     __slots__ = __match_args__ = (
-        "resolution",
         "offline",
         "cache_dir",
         "http_backend",
@@ -307,7 +304,6 @@ class RunSettings(Record):
         "no_emit_workspace",
     )
 
-    resolution: ResolutionStrategy | None
     offline: bool
     cache_dir: Path | None
     http_backend: str
@@ -329,7 +325,6 @@ class RunSettings(Record):
     def __init__(  # noqa: PLR0913 - one keyword per validated run setting
         self,
         *,
-        resolution: ResolutionStrategy | None,
         offline: bool,
         cache_dir: Path | None,
         http_backend: str,
@@ -347,7 +342,6 @@ class RunSettings(Record):
         build_requirements: bool = False,
         no_emit_workspace: bool = False,
     ) -> None:
-        self.resolution = resolution
         self.offline = offline
         self.cache_dir = cache_dir
         self.http_backend = http_backend
@@ -526,19 +520,8 @@ def reject_python_flag_in_universal(ladder: ConfigLadder, python: str | None) ->
 def project_config_overrides(
     cli_overrides: Mapping[str, object],
 ) -> dict[str, object]:
-    """Return the PROJECT-scope CLI overrides that belong in the config.
-
-    ``resolution`` is excluded: it keeps its own ``resolution_strategy``
-    path into the resolver, so it must not also enter the merged config.
-    USER options are excluded too (they configure the run, not the project).
-    The rest are the ``--project-*`` overrides the resolve folds in through
-    :func:`read_pyproject_config`.
-    """
-    project_keys = {
-        spec.name
-        for spec in OPTIONS
-        if spec.scope is Scope.PROJECT and spec.name != "resolution"
-    }
+    """Select CLI overrides that belong in the merged project configuration."""
+    project_keys = {spec.name for spec in OPTIONS if spec.scope is Scope.PROJECT}
     return {key: value for key, value in cli_overrides.items() if key in project_keys}
 
 
@@ -589,16 +572,8 @@ def _toggle_tokens(spec: Opt, flag: str, value: object) -> list[str]:
 
 
 def layered_run_settings(effective: Mapping[str, EffectiveValue]) -> RunSettings:
-    """Build command settings from the effective configuration.
-
-    ``resolution`` stays ``None`` (config wins downstream) when no source
-    above the default set it, preserving the contract that the resolver
-    falls back to ``config.resolution``.
-    """
-    res_ev = effective["resolution"]
-    resolution = res_ev.value if res_ev.origin.kind is not SourceKind.DEFAULT else None
+    """Build command settings from the effective configuration."""
     return RunSettings(
-        resolution=resolution,
         offline=effective["offline"].value,
         cache_dir=effective["cache-dir"].value,
         http_backend=effective["http-backend"].value,
