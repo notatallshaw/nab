@@ -490,7 +490,7 @@ def test_suite_propagates_provider_errors(failure: Exception) -> None:
 
 
 class RootHintProvider(ScenarioProvider[str, int]):
-    """Require the same root context that the real resolver supplies."""
+    """Check the requested packages and ranges in each observed hint."""
 
     @override
     def receive_partial_solution_hint(
@@ -498,13 +498,14 @@ class RootHintProvider(ScenarioProvider[str, int]):
         positive_ranges: Mapping[str, RangeProtocol[int]],
         decisions: Mapping[str, int],
     ) -> None:
-        assert ROOT in positive_ranges
+        assert ROOT not in positive_ranges
+        assert ROOT not in decisions
         assert self.scenario.requirements.keys() <= positive_ranges.keys()
         for package, original in self.scenario.requirements.items():
             assert positive_ranges[package].is_subset(original)
 
 
-def test_observations_preserve_real_root_and_virtual_root_context() -> None:
+def test_observations_preserve_requested_package_context() -> None:
     scenario = ProviderScenario[str, int](
         "root context",
         {"first": Range.singleton(1)},

@@ -18,6 +18,7 @@ __lazy_modules__ = (
     "collections",
     "itertools",
     "nab_resolver.errors",
+    "nab_resolver.root",
     "operator",
     "weakref",
 )
@@ -33,6 +34,7 @@ from weakref import ref
 from .._compat import override
 from ..errors import ResolutionInvariantError
 from ..ranges import Range
+from ..root import ROOT
 from ..types import PackageType, RangeFactory, RangeProtocol, VersionType
 
 if TYPE_CHECKING:
@@ -80,7 +82,7 @@ class _Snapshot(Mapping[PackageType, _ValueType]):
     which records the value this view has to keep.
     """
 
-    __slots__ = ("__weakref__", "_live", "_shadow", "_size")
+    __slots__ = ("__weakref__", "_live", "_shadow", "_size", "_start")
 
     def __init__(self, live: dict[PackageType, _ValueType]) -> None:
         self._live: dict[PackageType, _ValueType] = live
@@ -88,6 +90,15 @@ class _Snapshot(Mapping[PackageType, _ValueType]):
         self._shadow: dict[
             PackageType, _ValueType | Literal[_SnapshotState.ABSENT]
         ] = {}
+        self._start = 0
+
+        # The initial root decision leads both maps for the life of the solve.
+        # Exclude that entry from iteration and keep lookups on the shadow path.
+        if live:
+            first = next(iter(live))
+            if first is ROOT:
+                self._start = 1
+                self._shadow[first] = _ABSENT
 
     def freeze(self, package: PackageType) -> None:
         """Keep the package's current value before the live map moves on."""
@@ -102,6 +113,8 @@ class _Snapshot(Mapping[PackageType, _ValueType]):
         """
         self._live = self._frozen_map()
         self._shadow = {}
+        self._size -= self._start
+        self._start = 0
 
     def _frozen_map(self) -> dict[PackageType, _ValueType]:
         """Copy the original entries in insertion order."""
@@ -158,7 +171,7 @@ class _Snapshot(Mapping[PackageType, _ValueType]):
         """Iterate over the keys present when the snapshot was taken."""
         # New keys are appended until backtracking detaches the map. Copy its
         # original prefix so the iterator can outlive the next assignment.
-        return iter(tuple(islice(self._live, self._size)))
+        return iter(tuple(islice(self._live, self._start, self._size)))
 
     @override
     def items(self) -> ItemsView[PackageType, _ValueType]:
@@ -167,7 +180,7 @@ class _Snapshot(Mapping[PackageType, _ValueType]):
 
     @override
     def __len__(self) -> int:
-        return self._size
+        return self._size - self._start
 
 
 def _take_snapshot(
@@ -654,7 +667,7 @@ class PartialSolution(Generic[PackageType, VersionType]):
             self._undecided.discard(package)
 
     def decisions(self) -> Mapping[PackageType, VersionType]:
-        """Return the decision map ``{package: version}``.
+        """Return the provider's selected packages and their versions.
 
         Read-only, and pinned: later decisions and backtracking do not reach it.
         """
@@ -699,7 +712,7 @@ class PartialSolution(Generic[PackageType, VersionType]):
         return package in self._positive_ranges or package in self._decided_versions
 
     def positive_ranges(self) -> Mapping[PackageType, RangeProtocol[VersionType]]:
-        """Return each package's positive range.
+        """Return each provider package's positive range.
 
         Read-only, and pinned: later derivations and backtracking do not reach it.
         """

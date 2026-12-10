@@ -17,11 +17,11 @@ __lazy_modules__ = (
 from typing import TYPE_CHECKING, cast
 
 from ..ranges import Range
-from ..root import ROOT
 from ..types import Incompatibility, IncompatibilityCause, RangeProtocol, Term
 from .incompat_index import add_incompatibility
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from collections.abc import Set as AbstractSet
 
     from ..resolver import Resolver, ResolverProvider
@@ -35,7 +35,6 @@ __all__ = [
     "choose_version",
     "record_contextual_no_versions",
     "record_no_versions",
-    "refresh_provider_hint",
 ]
 
 
@@ -137,24 +136,8 @@ def choose_version(
 
     provider = resolver.provider
     if provider is not hinted_provider:
-        refresh_provider_hint(resolver)
+        resolver.refresh_provider_hint()
     return provider.choose_version(package, current_range)
-
-
-def refresh_provider_hint(
-    resolver: Resolver[PackageType, VersionType],
-) -> ResolverProvider[PackageType, VersionType]:
-    """Return the current provider, delivering snapshots unless its hint is a no-op."""
-    provider = resolver.provider
-
-    # The inherited no-op cannot read either snapshot.
-    if provider is not resolver._hint_ignoring_provider:  # noqa: SLF001
-        provider.receive_partial_solution_hint(
-            resolver.solution.positive_ranges(),
-            resolver.solution.decisions(),
-        )
-
-    return provider
 
 
 def _normalize_terms(
@@ -289,15 +272,16 @@ def record_contextual_no_versions(
     resolver: Resolver[PackageType, VersionType], package: PackageType
 ) -> None:
     """Guard an exhausted availability query by its supporting decisions."""
-    snapshot = resolver.solution.decisions()
+    decisions = resolver.solution.decisions()
     support = resolver.availability_support
-    decisions = {
-        name: version for name, version in snapshot.items() if name is not ROOT
-    }
-    packages = decisions if support is None else support(package, decisions)
+    supporting: Iterable[tuple[PackageType, VersionType]] = (
+        decisions.items()
+        if support is None
+        else ((name, decisions[name]) for name in support(package, decisions))
+    )
     guards = [
-        Term(name, resolver.range_type.singleton(decisions[name]), positive=True)
-        for name in packages
+        Term(name, resolver.range_type.singleton(version), positive=True)
+        for name, version in supporting
     ]
     if not guards:
         record_no_versions(resolver, package, had_pending=False, deferrable=False)

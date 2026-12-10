@@ -703,7 +703,7 @@ class TestThePartialSolutionHint:
         first = _HintRecordingProvider()
         replacement = _HintRecordingProvider()
         resolver, solution = _counting_resolver(first)
-        hinted_provider = decide.refresh_provider_hint(resolver)
+        hinted_provider = resolver.refresh_provider_hint()
         resolver.provider = replacement
 
         assert (

@@ -146,6 +146,11 @@ The callback returns an integer that increases when the provider discovers new c
 retries a missing candidate after other packages make progress. Once all queries are exhausted, the
 provider must be able to rule out that candidate whenever the same decisions and requirements hold.
 
+If eligibility depends on earlier choices, implement `receive_partial_solution_hint` to read the
+current positive ranges and selected versions. An optional `receive_decision_scan_hint` gets the
+same kind of snapshot before the readiness checks. Both snapshots contain your provider's package
+keys and stay fixed if you retain them across later decisions or backtracking.
+
 ## Reading a failure
 
 The requirements below pin `http` to 2 and rule out the only `json` it can use. `ResolutionError`
