@@ -36,7 +36,7 @@ import respx
 import tomli
 from installer.utils import SCHEME_NAMES
 from packaging.requirements import InvalidRequirement, Requirement
-from packaging.utils import canonicalize_name
+from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 
 if TYPE_CHECKING:
@@ -401,18 +401,23 @@ def _write_fake_backend_project(
     requires: tuple[str, ...] = (),
     settings: BackendSettings | None = None,
     backend: str = "project_backend.py",
+    module_name: str = "nab_test_backend",
 ) -> Path:
     """Copy a checked backend into a temporary PEP 517 project."""
-    shutil.copyfile(_BACKENDS / backend, tmp_path / "nab_test_backend.py")
+    module = tmp_path.joinpath(*module_name.split(".")).with_suffix(".py")
+    if module.parent != tmp_path:
+        module.parent.mkdir(parents=True, exist_ok=True)
+        (module.parent / "__init__.py").touch()
+    shutil.copyfile(_BACKENDS / backend, module)
     if settings:
-        (tmp_path / "backend-settings.json").write_text(
+        module.with_name("backend-settings.json").write_text(
             json.dumps(settings), encoding="utf-8"
         )
     pyproject = tmp_path / "pyproject.toml"
     pyproject.write_text(
         "[build-system]\n"
         f"requires = {json.dumps(requires)}\n"
-        'build-backend = "nab_test_backend"\n'
+        f'build-backend = "{module_name}"\n'
         'backend-path = ["."]\n' + extra_pyproject,
         encoding="utf-8",
     )
@@ -707,15 +712,10 @@ class TestRunBuildBackend:
     ) -> None:
         # The fixture reports different metadata from each hook. Its module
         # name lets the runner apply the same rule as for installed Hatchling.
-        backend = tmp_path / "hatchling"
-        backend.mkdir()
-        (backend / "__init__.py").touch()
-        shutil.copyfile(_BACKENDS / "project_backend.py", backend / "build.py")
-        (tmp_path / "pyproject.toml").write_text(
-            "[build-system]\nrequires = []\n"
-            'build-backend = "hatchling.build"\nbackend-path = ["."]\n'
-            f'[project]\nname = "example"\ndynamic = ["{dynamic_field}"]\n',
-            encoding="utf-8",
+        _write_fake_backend_project(
+            tmp_path,
+            module_name="hatchling.build",
+            extra_pyproject=f'[project]\nname = "example"\ndynamic = ["{dynamic_field}"]\n',
         )
 
         metadata = run_build_backend(tmp_path, config=config, offline=True)
@@ -1529,55 +1529,6 @@ class TestRunBuildBackendBuildTaggedWheel:
     built wheel, so neither may derive the dist-info name from the filename.
     """
 
-    _METADATA = (
-        "Metadata-Version: 2.1\nName: probepkg\nVersion: 1.0\nRequires-Dist: attrs>=1\n"
-    )
-
-    def _pyproject(self, tmp_path: Path) -> None:
-        (tmp_path / "pyproject.toml").write_text(
-            "[build-system]\n"
-            "requires = []\n"
-            'build-backend = "nab_test_backend"\n'
-            'backend-path = ["."]\n',
-            encoding="utf-8",
-        )
-
-    def _stub_hooks(self, monkeypatch: pytest.MonkeyPatch, wheel_name: str) -> None:
-        """Answer the wheel hooks in-process; no backend subprocess runs.
-
-        The backend implements ``build_wheel`` but not
-        ``prepare_metadata_for_build_wheel``.
-        """
-
-        def _prepare(*_a: object, **_k: object) -> object:
-            raise pyproject_hooks.HookMissing("prepare_metadata_for_build_wheel")
-
-        def _build_wheel(
-            _self: object,
-            wheel_directory: str,
-            config_settings: object = None,
-            metadata_directory: object = None,
-        ) -> str:
-            with zipfile.ZipFile(Path(wheel_directory) / wheel_name, "w") as zf:
-                zf.writestr("probepkg/__init__.py", "")
-                zf.writestr("probepkg-1.0.dist-info/METADATA", self._METADATA)
-                zf.writestr("probepkg-1.0.dist-info/WHEEL", "Wheel-Version: 1.0\n")
-            return wheel_name
-
-        monkeypatch.setattr(
-            pyproject_hooks.BuildBackendHookCaller,
-            "get_requires_for_build_wheel",
-            lambda *_a, **_k: [],
-        )
-        monkeypatch.setattr(
-            pyproject_hooks.BuildBackendHookCaller,
-            "prepare_metadata_for_build_wheel",
-            _prepare,
-        )
-        monkeypatch.setattr(
-            pyproject_hooks.BuildBackendHookCaller, "build_wheel", _build_wheel
-        )
-
     @pytest.mark.parametrize("skip_prepare", [False, True])
     @pytest.mark.parametrize(
         "wheel_name",
@@ -1591,22 +1542,31 @@ class TestRunBuildBackendBuildTaggedWheel:
         self,
         tmp_path: Path,
         config: ResolveInputs,
-        monkeypatch: pytest.MonkeyPatch,
         wheel_name: str,
         skip_prepare: bool,
     ) -> None:
-        self._pyproject(tmp_path)
-        self._stub_hooks(monkeypatch, wheel_name)
-        monkeypatch.setattr(
-            runner_mod, "_should_skip_prepare", lambda *_a: skip_prepare
+        module_name = "hatchling.build" if skip_prepare else "nab_test_backend"
+        project = (
+            '[project]\nname = "probepkg"\nversion = "1.0"\ndynamic = ["dependencies"]\n'
+            if skip_prepare
+            else ""
+        )
+        _write_fake_backend_project(
+            tmp_path,
+            backend="wheel_backend.py",
+            module_name=module_name,
+            extra_pyproject=project,
+        )
+        _, _, _, tags = parse_wheel_filename(wheel_name)
+        make_installable_wheel(
+            tmp_path / wheel_name,
+            "probepkg",
+            "1.0",
+            requires_dist=("attrs>=1",),
+            tags=tuple(sorted(map(str, tags))),
         )
 
-        env = MagicMock()
-        env.__enter__ = MagicMock(return_value=env)
-        env.__exit__ = MagicMock(return_value=None)
-
-        with patch("nab_project._build.runner.NabBuildEnv", return_value=env):
-            metadata = run_build_backend(tmp_path, config=config)
+        metadata = run_build_backend(tmp_path, config=config, offline=True)
 
         assert metadata.name == "probepkg"
         assert str(metadata.version) == "1.0"
