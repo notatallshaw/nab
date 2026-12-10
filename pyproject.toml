@@ -104,9 +104,7 @@ tests = [
     "pytest-timeout>=2.4.0",
     "pytest-xdist>=3.8.0",
     "coverage>=7.16.2",
-    # Hypothesis 6.169 dropped Python 3.10 support.
-    "hypothesis>=6.168.5; python_version < '3.11'",
-    "hypothesis>=6.169; python_version >= '3.11'",
+    "hypothesis>=6.168.5",
     "respx>=0.23.1",
     "tomlkit>=0.15.2",
 ]
@@ -224,6 +222,7 @@ uploaded-prior-to = "P7D"
 
 [tool.nab.matrix]
 python = ">=3.10,<3.16"
+python-order = "desc"
 # Platform IDs from nab_provider.targets.model.PLATFORM_MARKERS.
 platforms = [
     "linux_x86_64",
