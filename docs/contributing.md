@@ -161,6 +161,10 @@ single workspace, or all of them, with:
 
 `standalone` checks the marker algebra with only its own dependencies installed.
 
+The `All tests pass` check reports each job in the Test workflow. A skipped job satisfies the check
+only when test selection allows that skip. A cancelled or abandoned job leaves the check
+unsuccessful.
+
 Use `.venv/bin/nox -s dists` to test built wheels and source distributions. This session imports the
 resolver in a standalone install and checks the CLI's missing HTTP backend messages in a default nab
 install. Keep subprocess test programs in Python files so the normal tools can check them. For

@@ -48,7 +48,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: python tasks/select_tests.py --base "$BASE_SHA" --head "$HEAD_SHA" --output "$GITHUB_OUTPUT"
+        run: python tasks/ci/select_tests.py --base "$BASE_SHA" --head "$HEAD_SHA" --output "$GITHUB_OUTPUT"
 
   test:
     needs: select
@@ -304,8 +304,15 @@ jobs:
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
-      - name: Decide whether the needed jobs succeeded or failed
-        uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35  # v1.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          allowed-skips: ${{ needs.select.outputs.allowed-skips }}
-          jobs: ${{ toJSON(needs) }}
+          persist-credentials: false
+
+      - name: Check required test results
+        env:
+          TEST_JOB_RESULTS: ${{ toJSON(needs) }}
+          ALLOWED_TEST_SKIPS: ${{ needs.select.outputs.allowed-skips }}
+        run: >-
+          python3 tasks/ci/check_test_results.py
+          "$TEST_JOB_RESULTS" "$ALLOWED_TEST_SKIPS"
+          --summary "$GITHUB_STEP_SUMMARY"

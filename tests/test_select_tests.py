@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from tasks import select_tests
+from tasks.ci import select_tests
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKSPACES = select_tests.workspace_inputs(REPO_ROOT / "noxfile.py")
@@ -53,7 +53,7 @@ assert GIT is not None
         ("noxfile.py", list(WORKSPACES)),
         ("pylock.dev.toml", list(WORKSPACES)),
         (".github/workflows/test.yml", list(WORKSPACES)),
-        ("tasks/select_tests.py", list(WORKSPACES)),
+        ("tasks/ci/select_tests.py", list(WORKSPACES)),
         ("new-package/src/new_package/__init__.py", list(WORKSPACES)),
         ("nab-resolver-other/file.py", list(WORKSPACES)),
     ],
