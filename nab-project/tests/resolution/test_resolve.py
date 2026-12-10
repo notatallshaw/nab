@@ -6671,39 +6671,51 @@ class TestBuildRequirementsResolve:
         assert _pins(result) == {"runtime-only": V("2.0")}
 
     def test_default_groups_do_not_reach_a_build_lock(self, tmp_path: Path) -> None:
-        """A project's default group describes its runtime, not its build."""
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(
             '[project]\nname = "proj"\ndependencies = []\n'
             '[build-system]\nrequires = ["hatchling"]\n'
             "[dependency-groups]\n"
-            'dev = ["pytest"]\n'
-            "[tool.nab]\n"
-            'default-groups = ["dev"]\n'
+            'dev = ["pytest"]\n',
+            encoding="utf-8",
         )
+        inputs = ResolveInputs(default_groups=("dev",))
+        targets = (ResolveTarget.for_host(),)
 
-        result = self._mocked_resolve(pyproject, build_requirements=True)
+        runtime = plan_project_inputs(pyproject, inputs, targets)
+        build = plan_project_inputs(pyproject, inputs, targets, build_requirements=True)
 
-        assert _pins(result) == {"hatchling": V("2.0")}
+        (runtime_fork,) = runtime.forks
+        (build_fork,) = build.forks
+        assert runtime_fork.requirements == (Requirement("pytest"),)
+        assert build_fork.requirements == (Requirement("hatchling"),)
+        assert build.inputs.default_groups == ()
 
-    def test_conflicts_over_absent_groups_do_not_refuse_the_run(
-        self, tmp_path: Path
-    ) -> None:
-        """Conflicts are declared over a selection a build lock does not have."""
+    def test_a_build_lock_ignores_runtime_conflict_policy(self, tmp_path: Path) -> None:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(
             '[project]\nname = "proj"\ndependencies = []\n'
             '[build-system]\nrequires = ["hatchling"]\n'
             "[dependency-groups]\n"
             'cpu = ["torch-cpu"]\n'
-            'gpu = ["torch-gpu"]\n'
-            "[tool.nab]\n"
-            'conflicts = [[{ group = "cpu" }, { group = "gpu" }]]\n'
+            'gpu = ["torch-gpu"]\n',
+            encoding="utf-8",
         )
+        inputs = ResolveInputs(
+            conflicts=(
+                _groups_conflict("cpu", "gpu", policy=ConflictPolicy.EXACTLY_ONE),
+            )
+        )
+        targets = (ResolveTarget.for_host(),)
 
-        result = self._mocked_resolve(pyproject, build_requirements=True)
+        with pytest.raises(ConflictSelectionError, match="exactly one"):
+            plan_project_inputs(pyproject, inputs, targets)
 
-        assert _pins(result) == {"hatchling": V("2.0")}
+        build = plan_project_inputs(pyproject, inputs, targets, build_requirements=True)
+
+        (fork,) = build.forks
+        assert fork.requirements == (Requirement("hatchling"),)
+        assert build.inputs.conflicts == ()
 
     @patch("nab_project.resolve.resolve_with_coordinator")
     def test_every_target_gets_the_build_requires(
