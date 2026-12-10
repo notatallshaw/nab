@@ -7,31 +7,32 @@ created-by = "nab"
 
 [[packages]]
 name = "uv"
-version = "0.13.10"
+version = "0.13.12"
 requires-python = ">=3.8"
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "uv-0.13.10-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
-upload-time = 2026-11-24T21:00:48.965054+00:00
-url = "https://files.pythonhosted.org/packages/8b/99/fad906311e48fce22e4db71ee4c3df29bdb17b29eb36878f52b8dcd79237/uv-0.13.10-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
-size = 17653768
+name = "uv-0.13.12-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+upload-time = 2026-12-01T22:11:34.750782+00:00
+url = "https://files.pythonhosted.org/packages/a7/96/b45e5b4fe983d24d331b0466184ac7047d2498e666731606322408f5cf09/uv-0.13.12-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+size = 17871043
 
 [packages.wheels.hashes]
-sha256 = "7cc9c41b43d583e34c781fd3446405b06e9c5fa2db468ce2a534d353db6429e5"
+sha256 = "b474962e22ab0a1ee00921698763df427e944c166e27b0699c7f87db4dc80f7a"
 
 [tool.nab]
 nab-version = "0.0.33.dev0"
-created-at = 2026-12-07T17:21:17.792797+00:00
+created-at = 2026-12-10T17:20:35.668170+00:00
 command-line = [
     "nab",
     "lock",
     "--output",
     ".github/requirements/native-locks/pylock.uv.toml",
     "--lock-policy",
-    "prefer-existing",
+    "resolve",
     "--plan",
     "uv",
+    "--upgrade",
 ]
 input-path = "pyproject.toml"
 mode = "specific"
@@ -42,6 +43,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "5d7703c9752caa2959b74aff9a6f92a64e8f13f50929f50ccd1a4a4bc39c84f7"
-selection-inputs-sha256 = "ce2af17fe48e121b554a76dd804e657425e4b065c563cf18f5a48b0f20b9b842"
-contents-sha256 = "33a09bf60d8d35b7db94483e3baf3a6ec9baf3c295f617a0cc1adf62a4bd31fb"
+all-inputs-sha256 = "c34445437cc3cc8f060a595979a986595ca1395af22ca4f89c421461c7b74c99"
+selection-inputs-sha256 = "056e9888a148bd4a96e8fe70bad475274f74e0d716076915ffb1b3b1a4d65e82"
+contents-sha256 = "157d73d26e92314f70d91484c277db50b0f0d4fd10ab147100e9bbd6ea9e4eb8"
