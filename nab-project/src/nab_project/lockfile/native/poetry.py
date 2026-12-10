@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
 from packaging.markers import Marker
@@ -20,7 +20,13 @@ from ...paths import relative_lock_path
 from ...project_input.pyproject import project_name, project_optional_dependencies
 from ..errors import LockValidationError
 from ..pylock import finalize_marker, project_packages
-from .common import distribution_files, file_digest, install_contexts
+from .common import (
+    configuration_table,
+    distribution_files,
+    file_digest,
+    install_contexts,
+    tool_configuration,
+)
 from .saved import write_native_document
 
 if TYPE_CHECKING:
@@ -32,10 +38,14 @@ if TYPE_CHECKING:
     from ..model import LockInput
     from ..pylock import ProjectedPackage
 
+    _PoetrySource = dict[str, bool | Mapping[str, str | None] | list[dict[str, str]]]
 
-def poetry_content_hash(document: Mapping[str, Any]) -> str:
+
+def poetry_content_hash(
+    document: Mapping[str, object], *, import_tool_settings: bool = False
+) -> str:
     """Compute Poetry's freshness hash, including legacy Poetry declarations."""
-    project = document.get("project", {})
+    project = configuration_table(document.get("project", {}), "[project]")
     relevant = {
         key: project[key]
         for key in ("requires-python", "dependencies", "optional-dependencies")
@@ -43,13 +53,13 @@ def poetry_content_hash(document: Mapping[str, Any]) -> str:
     }
     groups = document.get("dependency-groups", {})
 
-    poetry = document.get("tool", {}).get("poetry", {})
+    poetry = tool_configuration(document, "poetry") if import_tool_settings else {}
     legacy = ("dependencies", "source", "extras", "dev-dependencies")
     settings = {key: poetry[key] for key in (*legacy, "group") if key in poetry}
 
     # Poetry hashes legacy-only dependencies without a containing tool.poetry table.
     if relevant or groups:
-        content: dict[str, Any] = {"tool": {"poetry": settings}}
+        content: dict[str, object] = {"tool": {"poetry": settings}}
         if relevant:
             content["project"] = relevant
         if groups:
@@ -62,12 +72,12 @@ def poetry_content_hash(document: Mapping[str, Any]) -> str:
 
 def _source(
     package: Package, repositories: Mapping[str, str], lock_dir: Path
-) -> dict[str, Any]:
+) -> _PoetrySource:
     """Select the source that Poetry's installer will open for this release."""
     if package.directory is not None:
         directory = package.directory
         source = {"type": "directory", "url": directory.path}
-        fields: dict[str, Any] = {"develop": bool(directory.editable), "files": []}
+        fields: _PoetrySource = {"develop": bool(directory.editable), "files": []}
         subdirectory = directory.subdirectory
     elif package.vcs is not None:
         vcs = package.vcs
@@ -126,10 +136,10 @@ def _source(
 
 def _registry_source(
     package: Package, repositories: Mapping[str, str]
-) -> dict[str, Any]:
+) -> _PoetrySource:
     """Select the configured Poetry repository or the only available artifact."""
     artifacts = list(distribution_files(package))
-    result: dict[str, Any] = {
+    result: _PoetrySource = {
         "files": [
             {
                 "file": artifact.filename,
@@ -148,7 +158,10 @@ def _registry_source(
         }
     elif index != "https://pypi.org/simple":
         if len(artifacts) != 1:
-            msg = f"declare {index!r} in tool.poetry.source for {package.name}"
+            msg = (
+                f"declare {index!r} in tool.poetry.source for {package.name} "
+                "and enable import-poetry-settings"
+            )
             raise LockValidationError(msg)
 
         # A single artifact can be installed without a named Poetry repository.
@@ -166,7 +179,7 @@ def _selection(
     groups: tuple[str, ...],
     extras: tuple[str, ...],
     coverage: Marker | None,
-) -> dict[str, Any]:
+) -> dict[str, bool | list[str] | dict[str, str]]:
     """Translate the package's reachability into one marker per Poetry group."""
     markers: dict[str, list[Marker | None]] = {}
     optional = True
@@ -192,29 +205,53 @@ def _selection(
         if marker is not None:
             conditions[group] = str(marker)
 
-    result: dict[str, Any] = {"optional": optional, "groups": sorted(markers)}
+    result: dict[str, bool | list[str] | dict[str, str]] = {
+        "optional": optional,
+        "groups": sorted(markers),
+    }
     if conditions:
         result["markers"] = conditions
     return result
 
 
+def _repositories(document: Mapping[str, object]) -> dict[str, str]:
+    """Read named repositories that supply an explicit index URL."""
+    sources = tool_configuration(document, "poetry").get("source", [])
+    if not isinstance(sources, list):
+        msg = "tool.poetry.source must be an array"
+        raise LockValidationError(msg)
+
+    repositories: dict[str, str] = {}
+    for number, value in enumerate(sources, start=1):
+        where = f"tool.poetry.source[{number}]"
+        source = configuration_table(value, where)
+        if "url" not in source:
+            continue
+
+        url, name = source["url"], source.get("name")
+        if not isinstance(url, str) or not isinstance(name, str):
+            msg = f"{where} needs a string name and URL"
+            raise LockValidationError(msg)
+
+        repositories[url.rstrip("/")] = name
+
+    return repositories
+
+
 def write_poetry_lock(
     lock_input: LockInput,
-    document: Mapping[str, Any],
+    document: Mapping[str, object],
     *,
     project_dir: Path,
     output_path: Path | None = None,
     reproduce: bool = False,
+    import_tool_settings: bool = False,
 ) -> str:
     """Write Poetry 2.1 installation groups, source references and input hash."""
     base = lock_input.base_group or "main"
     groups = tuple(dict.fromkeys((base, *lock_input.active_groups)))
 
-    repositories = {
-        source["url"].rstrip("/"): source["name"]
-        for source in document.get("tool", {}).get("poetry", {}).get("source", ())
-        if "url" in source
-    }
+    repositories = _repositories(document) if import_tool_settings else {}
 
     directory = output_path.parent if output_path else project_dir
     packages = project_packages(replace(lock_input, base_group=base), directory)
@@ -243,12 +280,15 @@ def write_poetry_lock(
                 }
             rows.append(row)
 
-    data: dict[str, Any] = {
+    content_hash = poetry_content_hash(
+        document, import_tool_settings=import_tool_settings
+    )
+    data: dict[str, object] = {
         "package": rows,
         "metadata": {
             "lock-version": "2.1",
             "python-versions": lock_input.requires_python or "*",
-            "content-hash": poetry_content_hash(document),
+            "content-hash": content_hash,
         },
     }
 
@@ -268,7 +308,7 @@ def write_poetry_lock(
         data,
         lock_input,
         format_name="poetry",
-        project_identity=data["metadata"]["content-hash"],
+        project_identity=content_hash,
         output_path=output_path,
         reproduce=reproduce,
     )

@@ -383,6 +383,8 @@ def _read_native(
     path: Path,
     input_format: InputFormat,
     project_input: PreparedProjectInput | None,
+    *,
+    import_tool_settings: bool,
 ) -> NativeSolution:
     """Check the native consumer's project identity before considering saved pins."""
     from .native.identity import native_project_identity  # noqa: PLC0415 - native files only
@@ -394,7 +396,9 @@ def _read_native(
         input_format=input_format,
         project_input=project_input if format_name == "uv" else None,
     )
-    if lock.project_identity != native_project_identity(format_name, project):
+    if lock.project_identity != native_project_identity(
+        format_name, project, import_tool_settings=import_tool_settings
+    ):
         msg = "the project inputs recorded in the native lock changed; update the lock"
         raise LockConsistencyError(msg)
 
@@ -414,6 +418,7 @@ def check_saved_lock(  # noqa: PLR0913 - public keyword API for independent lock
     input_format: InputFormat = InputFormat.PROJECT,
     project_input: PreparedProjectInput | None = None,
     native_format: str | None = None,
+    import_tool_settings: bool = False,
 ) -> None:
     """Validate saved pins without version discovery or a resolver transport."""
     if not lockfile.exists():
@@ -428,7 +433,12 @@ def check_saved_lock(  # noqa: PLR0913 - public keyword API for independent lock
             _check_local_artifacts(lock, lockfile.resolve().parent)
         else:
             lock = _read_native(
-                document, native_format, path, input_format, project_input
+                document,
+                native_format,
+                path,
+                input_format,
+                project_input,
+                import_tool_settings=import_tool_settings,
             )
             record = lock.validation
             lock.verify_files(lockfile.resolve().parent)
@@ -526,6 +536,7 @@ def can_reuse_saved_lock(  # noqa: PLR0913 - mirror the saved checker inputs and
     input_format: InputFormat = InputFormat.PROJECT,
     project_input: PreparedProjectInput | None = None,
     native_format: str | None = None,
+    import_tool_settings: bool = False,
     document_cache: toml_io.ReadCache | None = None,
 ) -> bool:
     """Check a saved solution without remote discovery or changing its file."""
@@ -542,7 +553,12 @@ def can_reuse_saved_lock(  # noqa: PLR0913 - mirror the saved checker inputs and
                 return False
         else:
             saved = _read_native(
-                document, native_format, path, input_format, project_input
+                document,
+                native_format,
+                path,
+                input_format,
+                project_input,
+                import_tool_settings=import_tool_settings,
             )
             record = saved.validation
             if not saved.reusable:

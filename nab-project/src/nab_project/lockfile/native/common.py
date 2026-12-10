@@ -1,4 +1,4 @@
-"""Installation contexts shared by native project lock formats."""
+"""Configuration and installation helpers shared by native lock formats."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from nab_markersets.markersets import MarkerSet
 from nab_provider.index.hashes import select_artifact_hash
 
+from ... import toml_io
 from ..errors import LockValidationError
 
 if TYPE_CHECKING:
@@ -14,6 +15,20 @@ if TYPE_CHECKING:
 
     from packaging.markers import Marker
     from packaging.pylock import Package, PackageSdist, PackageWheel
+
+
+def configuration_table(value: object, where: str) -> dict[str, object]:
+    """Report an invalid writer configuration table as a lock error."""
+    try:
+        return toml_io.require_table(value, where)
+    except ValueError as exc:
+        raise LockValidationError(str(exc)) from exc
+
+
+def tool_configuration(document: Mapping[str, object], name: str) -> dict[str, object]:
+    """Read the requested tool's settings, defaulting to an empty table."""
+    tool = configuration_table(document.get("tool", {}), "[tool]")
+    return configuration_table(tool.get(name, {}), f"[tool.{name}]")
 
 
 def distribution_files(package: Package) -> Iterator[PackageWheel | PackageSdist]:

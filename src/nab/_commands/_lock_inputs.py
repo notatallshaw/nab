@@ -78,6 +78,7 @@ class LockPlanBatch:
         self.fetch = stack.enter_context(ResolveBatch(transport))
         self.progress = progress
         self.now = datetime.now(timezone.utc)
+        self.warned_legacy_formats: set[str] = set()
         groups: dict[str, list[LockPlan]] = defaultdict(list)
         for plan in plans:
             selection = plan._replace(name="", format=None, output=None)

@@ -15,9 +15,9 @@ represents its targets. See the [CLI](cli.md) for the command and
 | `requirements`                | `requirements.txt` for one target. Index pins include hashes. Local, VCS and archive pins use URLs. |
 | `requirements-without-hashes` | The same pins, sorted by name, without separate hash lines. Archive URLs keep their digest.         |
 
-For native locks, select the groups and extras your installer needs. Configure custom indexes in
-both nab and Poetry when Poetry must choose between files. Poetry builds archives from their root.
-For a package in an archive subdirectory, use PDM or give uv an HTTP or HTTPS archive URL.
+For native locks, select the groups and extras your installer needs. Poetry builds archives from
+their root. For a package in an archive subdirectory, use PDM or give uv an HTTP or HTTPS archive
+URL.
 
 <a name="output"></a>
 
@@ -100,18 +100,28 @@ To reuse uv's package choices in a Nab-generated uv lock, set `import-uv-package
 `[tool.nab]` or at the top level of `nab.toml`. For a single run, pass
 `--setting project.import-uv-packages=true`.
 
-Nab reads `[tool.uv].package` from the root project and the local projects it already knows about
-from its workspace and local-source settings. It uses the usual source defaults where no choice is
-declared.
+This imports `[tool.uv].package` from the root `pyproject.toml` and the `pyproject.toml` files for
+local sources and workspace members. Nab uses its source defaults where a project leaves that field
+unset.
 
 Choose the import or the manual `uv-packages` table. An enabled import and a manual table cannot be
 used together.
 
-## Check and update a native lock
+## Import PDM or Poetry settings
 
-For uv, Poetry and PDM output, nab warns when requirements in the tool's legacy `dev-dependencies`
-declaration are missing from the corresponding `[dependency-groups]` group. Move them to that group
-as PEP 508 requirements and select it when locking.
+Enable `import-pdm-settings` or `import-poetry-settings` in `[tool.nab]` or at the top level of
+`nab.toml`. For one run, pass `--setting project.import-pdm-settings=true` or
+`--setting project.import-poetry-settings=true`. Each setting applies to its own lock format.
+
+An enabled import adds that tool's settings to the lock's freshness hash. Poetry output also uses
+the repository names from `[[tool.poetry.source]]` for custom indexes. Configure the indexes used
+for resolution in nab. Entries with an explicit Poetry repository URL need a string `name` and
+`url`.
+
+When an import is enabled, nab warns about legacy `dev-dependencies` without matching entries in
+`[dependency-groups]`. Declare them there as PEP 508 requirements and select the group when locking.
+
+## Check and update a native lock
 
 Locks written by nab retain the target and input information needed by `--locked`, `--reproduce`,
 `--lock-policy` and `--upgrade-package`. For example:

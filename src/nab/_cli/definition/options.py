@@ -362,6 +362,18 @@ class ProjectKeys(
         docs="reference/formats.md",
     )
 
+    import_pdm_settings = Key(
+        Layer[bool](rdefault=False, parse=values.parse_bool, render=hooks.render_bool),
+        help="read PDM settings when writing and checking a PDM lock",
+        docs="reference/formats.md",
+    )
+
+    import_poetry_settings = Key(
+        Layer[bool](rdefault=False, parse=values.parse_bool, render=hooks.render_bool),
+        help="read Poetry settings when writing and checking a Poetry lock",
+        docs="reference/formats.md",
+    )
+
     plans = Key(
         Layer[Mapping[str, Mapping[str, object]]](
             rdefault=_EMPTY_MAPPING,

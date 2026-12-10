@@ -32,6 +32,33 @@ if TYPE_CHECKING:
 _DIGEST = (("sha256", "ab" * 32),)
 
 
+@pytest.mark.parametrize(
+    ("document", "field"),
+    [
+        pytest.param({"tool": {"pdm": []}}, "tool.pdm", id="tool-table"),
+        pytest.param(
+            {"dependency-groups": {"dev": "ruff"}},
+            "dependency-groups.dev",
+            id="modern-group",
+        ),
+        pytest.param(
+            {"tool": {"pdm": {"dev-dependencies": {"dev": "ruff"}}}},
+            "tool.pdm.dev-dependencies.dev",
+            id="legacy-group",
+        ),
+    ],
+)
+def test_pdm_refuses_invalid_configuration(
+    document: dict[str, object], field: str, tmp_path: Path
+) -> None:
+    with pytest.raises(LockValidationError) as error:
+        write_pdm_lock(
+            LockInput(), document, project_dir=tmp_path, import_tool_settings=True
+        )
+
+    assert field in str(error.value)
+
+
 def test_source_files_and_groups(tmp_path: Path) -> None:
     target = ResolveTarget.for_declared(
         python_version="3.12", spec=PlatformSpec("windows_amd64")
@@ -102,6 +129,7 @@ def test_source_files_and_groups(tmp_path: Path) -> None:
         },
         project_dir=tmp_path,
         output_path=destination,
+        import_tool_settings=True,
     )
 
     text = destination.read_text()

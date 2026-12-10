@@ -643,6 +643,8 @@ _PROJECT_SETTINGS_WITHOUT_FLAGS = frozenset(
         "packages",
         "uv-packages",
         "import-uv-packages",
+        "import-pdm-settings",
+        "import-poetry-settings",
         "vcs",
         "vcs-sources",
         "workspace",

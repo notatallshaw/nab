@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sysconfig
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from packaging.tags import sys_tags
 from packaging.utils import canonicalize_name
@@ -15,11 +15,17 @@ from nab_provider.value import replace
 
 from ..errors import LockValidationError
 from ..pylock import project_packages
-from .common import distribution_files, file_digest, install_contexts
+from .common import (
+    configuration_table,
+    distribution_files,
+    file_digest,
+    install_contexts,
+    tool_configuration,
+)
 from .saved import write_native_document
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator, Mapping, Sequence
     from pathlib import Path
 
     from packaging.pylock import Package
@@ -29,19 +35,37 @@ if TYPE_CHECKING:
     from ..model import LockInput
     from ..pylock import ProjectedPackage
 
+    _PdmSource = dict[str, str | bool | list[dict[str, str]] | None]
 
-def pdm_content_hash(document: Mapping[str, Any]) -> str:
+
+def _group_values(value: object, where: str) -> Iterator[tuple[str, Sequence[object]]]:
+    """Yield raw group lists with the names PDM uses for hashing."""
+    for name, values in configuration_table(value, where).items():
+        if not isinstance(values, list):
+            msg = f"{where}.{name} must be an array"
+            raise LockValidationError(msg)
+
+        yield canonicalize_name(name), values
+
+
+def pdm_content_hash(
+    document: Mapping[str, object], *, import_tool_settings: bool = False
+) -> str:
     """Match the project inputs that PDM hashes for its native lock format."""
-    project = document.get("project", {})
-    settings = document.get("tool", {}).get("pdm", {})
+    project = configuration_table(document.get("project", {}), "[project]")
+    settings = tool_configuration(document, "pdm") if import_tool_settings else {}
 
     # PDM combines PEP 735 groups and its legacy dev-dependencies before hashing.
     groups = {
-        canonicalize_name(key): list(values)
-        for key, values in document.get("dependency-groups", {}).items()
+        name: list(values)
+        for name, values in _group_values(
+            document.get("dependency-groups", {}), "dependency-groups"
+        )
     }
-    for key, values in settings.get("dev-dependencies", {}).items():
-        groups.setdefault(canonicalize_name(key), []).extend(values)
+    for name, values in _group_values(
+        settings.get("dev-dependencies", {}), "tool.pdm.dev-dependencies"
+    ):
+        groups.setdefault(name, []).extend(values)
 
     inputs = {
         "sources": settings.get("source", []),
@@ -56,11 +80,12 @@ def pdm_content_hash(document: Mapping[str, Any]) -> str:
     return f"sha256:{digest}"
 
 
-def _source(package: Package, project_dir: Path) -> dict[str, Any]:
+def _source(package: Package, project_dir: Path) -> _PdmSource:
     """Record the download files or the direct source chosen by nab."""
+    result: _PdmSource
     if package.directory is not None:
         source = package.directory
-        result: dict[str, Any] = {
+        result = {
             "path": source.path,
             "editable": bool(source.editable),
         }
@@ -117,7 +142,7 @@ def _source(package: Package, project_dir: Path) -> dict[str, Any]:
 
 def _membership(
     package: ProjectedPackage, groups: tuple[str, ...], extras: tuple[str, ...]
-) -> dict[str, Any]:
+) -> dict[str, str | list[str]]:
     """Bind nab's group and extra markers to PDM's single group dimension."""
     contexts = list(
         install_contexts(package.marker, base=groups[0], groups=groups, extras=extras)
@@ -131,7 +156,7 @@ def _membership(
         raise LockValidationError(msg)
 
     marker = markers.pop()
-    result: dict[str, Any] = {"groups": sorted(membership)}
+    result: dict[str, str | list[str]] = {"groups": sorted(membership)}
     if marker is not None:
         result["marker"] = marker
     return result
@@ -189,11 +214,12 @@ def _pdm_target(target: ResolveTarget) -> dict[str, str | bool]:
 
 def write_pdm_lock(
     lock_input: LockInput,
-    document: Mapping[str, Any],
+    document: Mapping[str, object],
     *,
     project_dir: Path,
     output_path: Path | None = None,
     reproduce: bool = False,
+    import_tool_settings: bool = False,
 ) -> str:
     """Render a PDM lock from resolved pins and the consuming pyproject."""
     # Keep runtime dependencies addressable by PDM's default group.
@@ -225,7 +251,7 @@ def write_pdm_lock(
         target = _pdm_target(lock.target)
         targets[tuple(target.items())] = target
 
-    content_hash = pdm_content_hash(document)
+    content_hash = pdm_content_hash(document, import_tool_settings=import_tool_settings)
     metadata = {
         "groups": sorted({"default", *groups, *lock_input.extras}),
         "strategy": ["inherit_metadata", "static_urls"],

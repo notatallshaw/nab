@@ -390,9 +390,6 @@ def lock(  # noqa: PLR0913 - one keyword per flag is the public surface
         raise SystemExit(1)
 
     plans = _selected_plans(path, ladder, selected_plan, all_plans=all_plans)
-    if input_format is InputFormat.PROJECT:
-        _warn_legacy_groups(path, plans, ladder["format"])
-
     actions = _LockActions(python, upgrade, locked, reproduce, upgrade_package)
     with contextlib.ExitStack() as stack:
         batch = None
@@ -421,16 +418,20 @@ def lock(  # noqa: PLR0913 - one keyword per flag is the public surface
 
 
 def _warn_legacy_groups(
-    path: Path, plans: tuple[LockPlan, ...], format_setting: EffectiveValue
+    path: Path,
+    format_name: str,
+    batch: LockPlanBatch | None,
+    *,
+    enabled: bool,
 ) -> None:
-    """Warn once per effective native format, including in a mixed batch."""
-    formats = (
-        {plan.effective_format(format_setting) for plan in plans}
-        if plans
-        else {str(format_setting.value)}
-    )
-    if not (native := formats & _NATIVE_FORMATS):
+    """Warn once for each tool whose settings the user chose to import."""
+    if not enabled:
         return
+
+    if batch is not None:
+        if format_name in batch.warned_legacy_formats:
+            return
+        batch.warned_legacy_formats.add(format_name)
 
     try:
         document = read_input_document(path)
@@ -438,7 +439,7 @@ def _warn_legacy_groups(
         # Leave any project read failure to the regular input path.
         return
 
-    for warning in legacy_group_warnings(document, sorted(native)):
+    for warning in legacy_group_warnings(document, format_name):
         printer().warning(warning)
 
 
@@ -685,6 +686,16 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
         plan_settings=source.anchored_settings(path, anchor),
     )
     inputs = _lock_inputs_for_format(path, config, settings.format, input_format)
+    import_tool_settings = {
+        "pdm": config.import_pdm_settings,
+        "poetry": config.import_poetry_settings,
+    }.get(settings.format, False)
+    _warn_legacy_groups(
+        path,
+        settings.format,
+        batch,
+        enabled=import_tool_settings and input_format is InputFormat.PROJECT,
+    )
 
     if settings.build_requirements:
         inputs = inputs_for_build_requirements(inputs)
@@ -730,6 +741,7 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
         plan_name=plan.name if plan is not None else None,
         upgrade_packages=actions.upgrade_packages,
         native_format=settings.format if settings.format in _NATIVE_FORMATS else None,
+        import_tool_settings=import_tool_settings,
     )
 
     strategy = inputs.resolution if settings.resolution is None else settings.resolution
@@ -1181,6 +1193,7 @@ class _LockRun(Record):
         "plan_name",
         "upgrade_packages",
         "native_format",
+        "import_tool_settings",
     )
 
     path: Path
@@ -1201,6 +1214,7 @@ class _LockRun(Record):
     plan_name: str | None
     upgrade_packages: tuple[str, ...]
     native_format: str | None
+    import_tool_settings: bool
 
     def __init__(  # noqa: PLR0913 - One argument per record field.
         self,
@@ -1223,6 +1237,7 @@ class _LockRun(Record):
         plan_name: str | None = None,
         upgrade_packages: tuple[str, ...] = (),
         native_format: str | None = None,
+        import_tool_settings: bool = False,
     ) -> None:
         self.path = path
         self.output = output
@@ -1242,6 +1257,7 @@ class _LockRun(Record):
         self.plan_name = plan_name
         self.upgrade_packages = upgrade_packages
         self.native_format = native_format
+        self.import_tool_settings = import_tool_settings
 
     def refresh_command(self) -> str:
         """Render this run without ``--locked``, ready to paste into a shell."""
@@ -1360,6 +1376,7 @@ def _reuse_consistent_lock(
         input_format=run.input_format,
         project_input=run.project_input,
         native_format=run.native_format,
+        import_tool_settings=run.import_tool_settings,
         document_cache=document_cache,
     ):
         return False
@@ -1421,6 +1438,7 @@ def _check_saved(
             input_format=run.input_format,
             project_input=run.project_input,
             native_format=run.native_format,
+            import_tool_settings=run.import_tool_settings,
         )
     except (
         OSError,
@@ -1766,6 +1784,7 @@ def _emit_project_lock(
                 project_dir=path.parent,
                 output_path=destination,
                 reproduce=reproduce,
+                import_tool_settings=run.import_tool_settings,
             )
         )
     if reproduce:

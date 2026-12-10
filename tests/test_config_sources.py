@@ -751,6 +751,29 @@ class TestLoadTomlLayerDirect:
 
 
 class TestDiscoverAndMissing:
+    def test_discovery_ignores_other_tools_settings(self, tmp_path: Path) -> None:
+        pyproject = _write(
+            tmp_path / "pyproject.toml",
+            '[project]\nname = "demo"\nversion = "1"\n'
+            '\n[[tool.uv.index]]\nurl = "https://uv.example/simple/"\n'
+            '\n[[tool.poetry.source]]\nname = "example"\n'
+            'url = "https://poetry.example/simple/"\n',
+        )
+        _write(tmp_path / "uv.toml", "offline = true\n")
+        pip_config = _write(tmp_path / "pip.conf", "[global]\nno-index = true\n")
+
+        effective = _resolve(
+            SourceRoots(project_dir=tmp_path, pyproject=pyproject),
+            environ={
+                "PIP_CONFIG_FILE": str(pip_config),
+                "PIP_INDEX_URL": "https://pip.example/simple/",
+                "UV_OFFLINE": "true",
+            },
+        )
+
+        assert effective["indexes"].origin.kind is SourceKind.DEFAULT
+        assert effective["offline"].value is False
+
     def test_missing_files_skipped(self, tmp_path: Path) -> None:
         roots = SourceRoots(
             system_toml=tmp_path / "nope-sys.toml",
@@ -1574,6 +1597,8 @@ class TestParserFoldHelpers:
                 "workspace",
                 "uv-packages",
                 "import-uv-packages",
+                "import-pdm-settings",
+                "import-poetry-settings",
                 "indexes",
                 "local-sources",
                 "vcs-sources",

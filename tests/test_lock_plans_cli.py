@@ -1094,8 +1094,8 @@ def test_same_selection_respects_each_outputs_upload_cutoff(named: Registry) -> 
     [
         ("uv", "", "", False),
         ("uv", "[tool.uv]\ndev-dependencies=[]\n", "", False),
-        ("uv", '[tool.uv]\ndev-dependencies=["pytest"]\n', "", True),
-        ("uv", '[tool.uv]\ndev-dependencies=["pytest"]\n', 'dev=["ruff"]\n', True),
+        ("uv", '[tool.uv]\ndev-dependencies=["pytest"]\n', "", False),
+        ("uv", '[tool.uv]\ndev-dependencies=["pytest"]\n', 'dev=["ruff"]\n', False),
         (
             "uv",
             '[tool.uv]\ndev-dependencies=["b", "A >= 1"]\n',
@@ -1197,7 +1197,16 @@ def test_native_lock_warns_about_unmatched_legacy_groups(
         stream.write(legacy)
     original = registry.project.read_bytes()
 
-    assert command(registry, "--format", format_name, "--output", "-") == 0
+    arguments = ("--format", format_name, "--output", "-")
+    assert command(registry, *arguments) == 0
+    assert "requirements without a match" not in capsys.readouterr().err
+
+    opt_in = {
+        "uv": ("--setting", "project.import-uv-packages=true"),
+        "pdm": ("--setting", "project.import-pdm-settings=true"),
+        "poetry": ("--setting", "project.import-poetry-settings=true"),
+    }.get(format_name, ())
+    assert command(registry, *arguments, *opt_in) == 0
 
     captured = capsys.readouterr()
     if warning:
@@ -1215,7 +1224,9 @@ def test_legacy_group_warning_follows_effective_plan_formats(
 ) -> None:
     with named.project.open("a", encoding="utf-8") as stream:
         stream.write(
-            'format="pdm"\n[tool.nab.plans.pdm]\nformat="pdm"\n'
+            'format="pdm"\n[tool.nab.plans.build.settings]\nimport-pdm-settings=true\n'
+            '[tool.nab.plans.pdm]\nformat="pdm"\n[tool.nab.plans.pdm.settings]\n'
+            "import-pdm-settings=true\nimport-poetry-settings=true\n"
             '[tool.pdm.dev-dependencies]\nDev_Tools=["pytest"]\n'
             '[tool.poetry.dev-dependencies]\npytest="*"\n'
         )
@@ -1253,7 +1264,132 @@ def test_advisory_project_read_failure_does_not_abort_a_lock(
         "nab._commands.lock.read_input_document",
         side_effect=[OSError("unreadable"), document],
     ):
-        assert command(registry, "--format", "pdm", "--output", "-") == 0
+        assert (
+            command(
+                registry,
+                "--format",
+                "pdm",
+                "--output",
+                "-",
+                "--setting",
+                "project.import-pdm-settings=true",
+            )
+            == 0
+        )
+
+
+@pytest.mark.parametrize(
+    ("format_name", "configuration", "field"),
+    [
+        pytest.param("pdm", "[tool]\npdm=[]\n", "[tool.pdm]", id="pdm-table"),
+        pytest.param(
+            "poetry", "[tool]\npoetry=[]\n", "[tool.poetry]", id="poetry-table"
+        ),
+        pytest.param(
+            "poetry",
+            '[[tool.poetry.source]]\nname="primary"\nurl=42\n',
+            "tool.poetry.source[1]",
+            id="poetry-url",
+        ),
+    ],
+)
+def test_malformed_native_settings_preserve_the_previous_lock(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    format_name: str,
+    configuration: str,
+    field: str,
+) -> None:
+    project = tmp_path / "pyproject.toml"
+    lock = tmp_path / f"{format_name}.lock"
+    declaration = '[project]\nname = "app"\nversion = "1"\ndependencies = []\n'
+    arguments = (
+        "lock",
+        str(project),
+        "--offline",
+        "--no-cache",
+        "--format",
+        format_name,
+        "--output",
+        str(lock),
+    )
+    project.write_text(declaration, encoding="utf-8")
+    assert run(arguments) == 0
+    original = lock.read_bytes()
+    capsys.readouterr()
+
+    project.write_text(declaration + configuration, encoding="utf-8")
+
+    assert run((*arguments, "--locked")) == 0
+    assert run((*arguments, "--reproduce")) == 0
+    assert field not in capsys.readouterr().err
+
+    opt_in = ("--setting", f"project.import-{format_name}-settings=true")
+    assert (
+        run(
+            (
+                "lock",
+                str(project),
+                "--offline",
+                "--no-cache",
+                "--format",
+                "pylock",
+                "--output",
+                str(tmp_path / "pylock.toml"),
+                *opt_in,
+            )
+        )
+        == 0
+    )
+
+    assert run((*arguments, *opt_in)) == 1
+    assert field in capsys.readouterr().err
+    assert lock.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("format_name", "settings"),
+    [
+        ("pdm", "[tool.pdm.resolution]\nrespect-source-order = true\n"),
+        ("poetry", '[tool.poetry.dependencies]\npython = "*"\n'),
+    ],
+)
+def test_native_lock_freshness_uses_only_opted_in_settings(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], format_name: str, settings: str
+) -> None:
+    project = tmp_path / "pyproject.toml"
+    lock = tmp_path / f"{format_name}.lock"
+    declaration = '[project]\nname = "app"\nversion = "1"\ndependencies = []\n'
+    arguments = (
+        "lock",
+        str(project),
+        "--offline",
+        "--no-cache",
+        "--format",
+        format_name,
+        "--output",
+        str(lock),
+    )
+    project.write_text(declaration, encoding="utf-8")
+    assert run(arguments) == 0
+
+    project.write_text(declaration + settings, encoding="utf-8")
+    assert run((*arguments, "--locked")) == 0
+
+    opt_in = tmp_path / "nab.toml"
+    opt_in.write_text(f"import-{format_name}-settings = true\n", encoding="utf-8")
+    assert run((*arguments, "--locked")) == 1
+    assert run(arguments) == 0
+    assert run((*arguments, "--locked")) == 0
+    assert run((*arguments, "--reproduce")) == 0
+    assert run((*arguments, "--lock-policy", "reuse")) == 0
+    assert "Reused consistent lockfile" in capsys.readouterr().err
+
+    project.write_text(declaration, encoding="utf-8")
+
+    assert run((*arguments, "--locked")) == 1
+    assert run((*arguments, "--lock-policy", "reuse")) == 0
+    assert "Reused consistent lockfile" not in capsys.readouterr().err
 
 
 def test_uv_package_type_and_freshness_use_nab_settings(registry: Registry) -> None:

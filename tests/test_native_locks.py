@@ -53,11 +53,33 @@ def native_project(tmp_path: Path, format_name: str) -> Path:
     return project
 
 
-@pytest.mark.parametrize("format_name", ["pdm", "poetry", "uv"])
+@pytest.mark.parametrize(
+    ("format_name", "tool_settings"),
+    [
+        pytest.param("pdm", "", id="pdm"),
+        pytest.param("poetry", "", id="poetry"),
+        pytest.param("uv", "", id="uv"),
+        pytest.param(
+            "pdm",
+            '[tool.pdm.dev-dependencies]\ntools = ["nativeroot"]\n',
+            id="pdm-import",
+        ),
+        pytest.param(
+            "poetry",
+            '[tool.poetry.dependencies]\npython = ">=3.10"\n',
+            id="poetry-import",
+        ),
+    ],
+)
 def test_native_tool_installs_plan_and_transitive_dependency(
-    native_project: Path, tmp_path: Path, format_name: str
+    native_project: Path, tmp_path: Path, format_name: str, tool_settings: str
 ) -> None:
     executable = _consumer(format_name)
+
+    if tool_settings:
+        with native_project.open("a", encoding="utf-8") as project:
+            project.write(f"\n[tool.nab]\nimport-{format_name}-settings = true\n")
+            project.write(tool_settings)
 
     assert run(("lock", str(native_project), "--plan", "install", "--no-cache")) == 0
     output = tmp_path / f"{format_name}.lock"
