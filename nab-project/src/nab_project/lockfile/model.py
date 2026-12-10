@@ -90,7 +90,49 @@ def _require_primary_digest(
     raise MissingHashError(msg)
 
 
-class WheelArtifact(HashableRecord):
+class _FileArtifact(HashableRecord):
+    """A wheel or source distribution file selected for a lock."""
+
+    __slots__ = __match_args__ = (
+        "filename",
+        "url",
+        "hashes",
+        "size",
+        "upload_time",
+        "local_path",
+    )
+
+    filename: str
+    url: str
+    hashes: tuple[tuple[str, str], ...]
+    size: int | None
+    upload_time: datetime | None
+    local_path: Path | None
+
+    def __init__(
+        self,
+        filename: str,
+        url: str,
+        hashes: tuple[tuple[str, str], ...],
+        size: int | None = None,
+        upload_time: datetime | None = None,
+        local_path: Path | None = None,
+    ) -> None:
+        """Record the file and where its bytes come from."""
+        self.filename = filename
+        self.url = url
+        self.hashes = hashes
+        self.size = size
+        self.upload_time = upload_time
+        self.local_path = local_path
+
+    @property
+    def primary_digest(self) -> tuple[str, str]:
+        """Return ``(algo, digest)`` for the first acceptable algorithm present."""
+        return _require_primary_digest(self.hashes, self.filename)
+
+
+class WheelArtifact(_FileArtifact):
     """A single wheel file to record in the lockfile.
 
     ``hashes`` contains the recorded (algorithm, digest) pairs.
@@ -106,89 +148,17 @@ class WheelArtifact(HashableRecord):
     for a wheel fetched from a remote index.
     """
 
-    __slots__ = __match_args__ = (
-        "filename",
-        "url",
-        "hashes",
-        "size",
-        "upload_time",
-        "local_path",
-    )
-
-    filename: str
-    url: str
-    hashes: tuple[tuple[str, str], ...]
-    size: int | None
-    upload_time: datetime | None
-    local_path: Path | None
-
-    def __init__(
-        self,
-        filename: str,
-        url: str,
-        hashes: tuple[tuple[str, str], ...],
-        size: int | None = None,
-        upload_time: datetime | None = None,
-        local_path: Path | None = None,
-    ) -> None:
-        """Record the wheel ``filename`` and where its bytes come from."""
-        self.filename = filename
-        self.url = url
-        self.hashes = hashes
-        self.size = size
-        self.upload_time = upload_time
-        self.local_path = local_path
-
-    @property
-    def primary_digest(self) -> tuple[str, str]:
-        """Return ``(algo, digest)`` for the first acceptable algorithm present."""
-        return _require_primary_digest(self.hashes, self.filename)
+    __slots__ = ()
 
 
-class SdistArtifact(HashableRecord):
+class SdistArtifact(_FileArtifact):
     """An sdist tarball to record in the lockfile.
 
     See :class:`WheelArtifact` for the meaning of ``hashes``,
     ``upload_time`` and ``local_path``.
     """
 
-    __slots__ = __match_args__ = (
-        "filename",
-        "url",
-        "hashes",
-        "size",
-        "upload_time",
-        "local_path",
-    )
-
-    filename: str
-    url: str
-    hashes: tuple[tuple[str, str], ...]
-    size: int | None
-    upload_time: datetime | None
-    local_path: Path | None
-
-    def __init__(
-        self,
-        filename: str,
-        url: str,
-        hashes: tuple[tuple[str, str], ...],
-        size: int | None = None,
-        upload_time: datetime | None = None,
-        local_path: Path | None = None,
-    ) -> None:
-        """Record the sdist ``filename`` and where its bytes come from."""
-        self.filename = filename
-        self.url = url
-        self.hashes = hashes
-        self.size = size
-        self.upload_time = upload_time
-        self.local_path = local_path
-
-    @property
-    def primary_digest(self) -> tuple[str, str]:
-        """Return ``(algo, digest)`` for the first acceptable algorithm present."""
-        return _require_primary_digest(self.hashes, self.filename)
+    __slots__ = ()
 
 
 class IndexPin(HashableRecord):
