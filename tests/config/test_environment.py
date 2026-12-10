@@ -19,7 +19,7 @@ _PROJECT = '[project]\nname = "probe"\nversion = "0.1"\ndependencies = []\n'
 
 _TYPO_WARNING = "NAB_OFLINE is not a recognized nab setting"
 
-_ROOT = Path(__file__).resolve().parents[1]
+_ROOT = Path(__file__).resolve().parents[2]
 
 _SOURCE_TREES = {
     "nab": _ROOT / "src" / "nab",
@@ -184,7 +184,7 @@ def _environment_readers(tree: Path) -> set[str]:
         pytest.param("from os import getenv as _g\n\n_g('X')\n", id="renamed"),
     ],
 )
-def test_the_census_sees_every_spelling(source: str) -> None:
+def test_the_census_recognizes_environment_reads(source: str) -> None:
     assert _reads_the_environment(ast.parse(source)) is True
 
 

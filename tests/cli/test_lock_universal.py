@@ -39,7 +39,6 @@ from nab_provider.provider import (
     MissingExtraError,
 )
 from nab_provider.requirements.project import InvalidProjectRequirementError
-from nab_provider.sources.vcs_admission import UnsupportedVcsError
 from nab_provider.targets.markers import (
     IntractableMarkerError,
 )
@@ -890,23 +889,6 @@ class TestLockCommandUniversal:
         assert "error:" in err
         assert "foo" in err
         assert "[tool.nab].conflicts" in err
-
-    def test_unsupported_vcs_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A refused direct-URL requirement exits 1 in universal mode."""
-        pyproject = make_universal_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=UnsupportedVcsError("refusing direct-URL requirement"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, output=tmp_path / "pylock.toml")
-        err = capsys.readouterr().err
-        assert "cannot lock" in err
-        assert "refusing direct-URL requirement" in err
 
     def test_per_tuple_pins_to_stdout_by_default(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

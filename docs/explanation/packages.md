@@ -1,31 +1,22 @@
 # Distribution responsibilities
 
-Installing `nab` brings in the libraries used by the CLI.
-
-```text
-nab CLI → nab-project → nab-provider
-                             ├── nab-markersets
-                             ├── nab-candidates → nab-resolver
-                             └── FetchPort → FetchCoordinator → nab-index
-```
-
-The provider uses `FetchPort` to request listings and file metadata. Nab's `FetchCoordinator`
-handles those requests with `nab-index`.
+Installing `nab` brings in the libraries used by the CLI. Libraries such as `nab-resolver` and
+`nab-markersets` can also be installed on their own.
 
 Library APIs can change between 0.0.x releases. Pin the version you tested when embedding a
 component.
 
 ## Package responsibilities
 
-| Distribution     | Owns                                                                                                      |
-| ---------------- | --------------------------------------------------------------------------------------------------------- |
-| `nab-resolver`   | Generic PubGrub solving over abstract versions and ranges; standard library only                          |
-| `nab-markersets` | Marker parsing, composition, algebra and bounded conversion reuse; callers own reuse lifetimes            |
-| `nab-candidates` | Searches releases and individual files, tracks their dependencies, and proves admission for yanked files  |
-| `nab-provider`   | Target and tag compatibility, active requirements, metadata preparation and Nab's file-selection policies |
-| `nab-index`      | Simple API, HTTP cache, wheel range reads, archive/VCS fetches and local indexes                          |
-| `nab-project`    | Fetch coordination, workspaces, PEP 517 builds, locks, downloads and resolve orchestration                |
-| `nab`            | Configuration, CLI commands and output                                                                    |
+| Distribution     | Responsibility                                                                                        | Direct nab dependencies                                    |
+| ---------------- | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `nab-resolver`   | PubGrub solving over abstract versions and ranges                                                     | None                                                       |
+| `nab-markersets` | Parsing and combining PEP 508 markers, with reusable conversions                                      | None                                                       |
+| `nab-candidates` | Release and file searches, dependency tracking and yanked-file admission                              | resolver                                                   |
+| `nab-provider`   | Target and tag compatibility, active requirements, metadata preparation and file selection            | candidates, markersets, resolver                           |
+| `nab-index`      | Simple API, HTTP cache, wheel range reads, archives, repository clones and local indexes              | provider                                                   |
+| `nab-project`    | Fetch coordination, project inputs, PEP 517 builds, resolve orchestration, lock writing and downloads | candidates, markersets, provider, index, resolver          |
+| `nab`            | Configuration, CLI commands and output                                                                | candidates, markersets, provider, index, project, resolver |
 
 The index library uses the provider's index record types for listings and owns its HTTP freshness
 policy. Candidate search remains in nab-candidates.
@@ -63,16 +54,19 @@ The provider expands and deduplicates targets and validates interpreter/ABI comb
 parses and renders the declarations. The project layer checks project metadata and whether the
 results can share a lock.
 
-## Dependencies between packages
+## Index and source interfaces
+
+The project layer gives the provider a `FetchCoordinator` that implements the provider's `FetchPort`
+interface. During resolution, requests travel through those roles in this order.
 
 ```text
-nab-resolver   ->  standard library
-nab-candidates ->  nab-resolver, packaging
-nab-markersets ->  packaging
-nab-provider   ->  nab-candidates, nab-markersets, nab-resolver, packaging
-nab-index      ->  nab-candidates, nab-provider, packaging
-nab-project    ->  nab-candidates, nab-markersets, nab-provider, nab-index, nab-resolver, packaging
-nab            ->  nab-candidates, nab-markersets, nab-provider, nab-index, nab-project, nab-resolver
+Provider (nab-provider)
+  │ requests listings and metadata through FetchPort
+  ▼
+FetchCoordinator (nab-project)
+  │ fetches and caches data through index clients
+  ▼
+nab-index
 ```
 
 Index configuration, file records, and listing reports live in `nab_provider.index`. The index

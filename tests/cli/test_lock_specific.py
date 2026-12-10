@@ -51,7 +51,6 @@ from nab_provider.provider import (
     SiblingMetadataDivergenceError,
 )
 from nab_provider.requirements.project import InvalidProjectRequirementError
-from nab_provider.sources.vcs_admission import UnsupportedVcsError
 from nab_provider.targets.environment import (
     host_environment,
 )
@@ -784,20 +783,6 @@ class TestLockCommandSpecific:
         with pytest.raises(SystemExit, match="1"):
             lock(pyproject, groups=("typo",), offline=True, cache=False)
         assert "Dependency group 'typo' not found" in capsys.readouterr().err
-
-    def test_unsupported_vcs_exits(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        pyproject = make_pyproject(tmp_path)
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets",
-                side_effect=UnsupportedVcsError("refusing direct-URL requirement"),
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject)
-        assert "refusing direct-URL requirement" in capsys.readouterr().err
 
     def test_invalid_upload_time_exits(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

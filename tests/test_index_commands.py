@@ -6,6 +6,7 @@ from hashlib import sha256
 from typing import TYPE_CHECKING, NamedTuple
 
 import pytest
+from packaging.pylock import Pylock
 
 from nab.cli import run
 from nab_project import toml_io
@@ -65,6 +66,7 @@ def index_project(hermetic_roots: Path, tmp_path: Path) -> Iterator[_IndexProjec
         (("--offline", "None"), "1", 1),
         ((), "0", 0),
         ((), "1", 1),
+        pytest.param((), None, 1, id="project-file"),
     ],
 )
 def test_offline_flag_and_environment_control_index_access(
@@ -74,10 +76,15 @@ def test_offline_flag_and_environment_control_index_access(
     capsys: pytest.CaptureFixture[str],
     command: str,
     argv: tuple[str, ...],
-    offline_env: str,
+    offline_env: str | None,
     expected: int,
 ) -> None:
-    monkeypatch.setenv("NAB_OFFLINE", offline_env)
+    if offline_env is None:
+        index_project.project.with_name("nab.toml").write_text(
+            "offline = true\n", encoding="utf-8"
+        )
+    else:
+        monkeypatch.setenv("NAB_OFFLINE", offline_env)
     output = tmp_path / ("pylock.toml" if command == "lock" else "wheels")
 
     assert (
@@ -102,9 +109,11 @@ def test_offline_flag_and_environment_control_index_access(
             output / index_project.wheel.name
         ).read_bytes() == index_project.wheel.read_bytes()
     else:
-        (package,) = toml_io.load_path(output)["packages"]
-        assert package["name"] == "demo"
-        assert package["version"] == "1.0"
+        lock = Pylock.from_dict(toml_io.load_path(output))
+        lock.validate()
+        (package,) = lock.packages
+        assert package.name == "demo"
+        assert str(package.version) == "1.0"
 
 
 @pytest.mark.parametrize("command", ["lock", "download"])
