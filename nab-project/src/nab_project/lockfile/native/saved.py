@@ -8,7 +8,7 @@ import hashlib
 from collections import defaultdict
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 from urllib.parse import urlsplit
 
 from packaging.markers import Marker
@@ -31,11 +31,29 @@ from ..evidence import (
 from ..model import ArchivePin, IndexPin
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping
+    from collections.abc import Collection, Iterator, Mapping, Sequence
+    from typing import TypedDict
 
     from nab_provider.target import ResolveTarget
 
     from ..model import LockInput
+
+    class _EncodedTarget(TypedDict):
+        environments: list[str]
+        selection: tuple[tuple[str, str], ...]
+        index: tuple[int, ...]
+        archives: tuple[int, ...]
+        mutable: tuple[int, ...]
+
+    _EncodedSolution = TypedDict(
+        "_EncodedSolution",
+        {
+            "requires-python": str,
+            "targets": list[_EncodedTarget],
+            "local-files": dict[str, str],
+            "reusable": bool,
+        },
+    )
 
 
 class _RowSelection(NamedTuple):
@@ -88,11 +106,42 @@ def _saved_artifacts(lock: LockInput, base: Path) -> tuple[dict[str, str], bool]
     return files, reusable
 
 
-def _solution(lock: LockInput, data: Mapping[str, Any], base: Path) -> dict[str, Any]:
+def _array(value: object, where: str) -> Sequence[object]:
+    """Read an array from native TOML data."""
+    if not isinstance(value, list):
+        message = f"{where} must be an array"
+        raise TypeError(message)
+    return value
+
+
+def _text(value: object, where: str) -> str:
+    """Read a required string from native TOML data."""
+    if not isinstance(value, str):
+        message = f"{where} must be a string"
+        raise TypeError(message)
+    return value
+
+
+def _package_versions(data: Mapping[str, object]) -> Iterator[tuple[str, Version]]:
+    """Read resolved package identities in their recorded row order."""
+    for row in _array(data.get("package"), "native lock package"):
+        if not isinstance(row, dict):
+            message = "native lock package row must be a table"
+            raise TypeError(message)
+
+        name, version = row.get("name"), row.get("version")
+        if not isinstance(name, str) or not isinstance(version, str):
+            message = "native lock package rows need a string name and version"
+            raise TypeError(message)
+
+        yield name, Version(version)
+
+
+def _solution(
+    lock: LockInput, data: Mapping[str, object], base: Path
+) -> _EncodedSolution:
     """Refer to native package rows and retain each distinct selection once."""
-    rows = {
-        (p["name"], Version(p["version"])): i for i, p in enumerate(data["package"])
-    }
+    rows = {identity: index for index, identity in enumerate(_package_versions(data))}
 
     # Multiple environments can share the same native package rows.
     contexts: dict[_RowSelection, set[str]] = defaultdict(set)
@@ -122,7 +171,7 @@ def _solution(lock: LockInput, data: Mapping[str, Any], base: Path) -> dict[str,
             declarations.get(label) or result.target.environment_marker_string
         )
 
-    targets = [
+    targets: list[_EncodedTarget] = [
         {
             "environments": sorted(markers),
             "selection": selection.members,
@@ -142,9 +191,9 @@ def _solution(lock: LockInput, data: Mapping[str, Any], base: Path) -> dict[str,
     }
 
 
-def uv_project_identity(document: Mapping[str, Any]) -> str:
+def uv_project_identity(document: Mapping[str, object]) -> str:
     """Fingerprint the project fields that define the native root and its inputs."""
-    project = document.get("project", {})
+    project = toml_io.require_table(document.get("project", {}), "[project]")
     keys = (
         "name",
         "version",
@@ -184,7 +233,7 @@ def _inline_field(format_name: str, path: tuple[str, ...]) -> bool:
 
 
 def write_native_document(
-    data: dict[str, Any],
+    data: dict[str, object],
     lock: LockInput,
     *,
     format_name: str,
@@ -245,66 +294,135 @@ class _SavedTarget(NamedTuple):
     preferred: Mapping[str, Version]
 
 
+def _selected_packages(
+    row: Mapping[str, object], field: str, packages: Sequence[tuple[str, Version]]
+) -> dict[str, Version]:
+    """Resolve one category of package references from a saved target."""
+    selected: dict[str, Version] = {}
+    where = f"native lock target {field}"
+    for index in _array(row.get(field), where):
+        if type(index) is not int or index < 0:
+            message = f"{where} needs non-negative package indices"
+            raise ValueError(message)
+
+        name, version = packages[index]
+        selected[name] = version
+    return selected
+
+
+def _members(row: Mapping[str, object]) -> frozenset[tuple[str, str]]:
+    """Read the group and extra pairs selecting a conflict fork."""
+    members = set()
+    where = "native lock target selection"
+    for value in _array(row.get("selection"), where):
+        kind, name = _array(value, where)
+        members.add((_text(kind, where), _text(name, where)))
+    return frozenset(members)
+
+
+class _DecodedSolution(NamedTuple):
+    requires_python: SpecifierSet
+    reusable: bool
+    local_files: dict[str, str]
+    targets: tuple[_SavedTarget, ...]
+    known_packages: frozenset[str]
+
+
+def decode_native_solution(
+    data: Mapping[str, object], evidence: object, exclude: Collection[str] = ()
+) -> _DecodedSolution:
+    """Decode saved native package selections and artifact evidence."""
+    solution = toml_io.require_table(evidence, "native lock solution")
+    reusable = solution.get("reusable")
+    if type(reusable) is not bool:
+        msg = "native lock solution reusable must be a boolean"
+        raise TypeError(msg)
+
+    paths = toml_io.require_table(
+        solution.get("local-files"), "native lock local-files"
+    )
+    local_files = {
+        name: _text(digest, f"native lock digest for {name!r}")
+        for name, digest in paths.items()
+    }
+    requires_python = SpecifierSet(
+        _text(solution.get("requires-python"), "native lock requires-python")
+    )
+    packages: list[tuple[str, Version]] = [
+        (canonicalize_name(name), version) for name, version in _package_versions(data)
+    ]
+
+    targets = []
+    known: set[str] = set()
+    excluded = {canonicalize_name(name) for name in exclude}
+    for value in _array(solution.get("targets"), "native lock targets"):
+        row = toml_io.require_table(value, "native lock target")
+        indexed = _selected_packages(row, "index", packages)
+        stable = indexed | _selected_packages(row, "archives", packages)
+        known.update(stable)
+
+        # Directory and VCS versions must be checked against current metadata.
+        selected: dict[str, Version | None] = dict(stable)
+        selected.update(dict.fromkeys(_selected_packages(row, "mutable", packages)))
+        markers = _array(row.get("environments"), "native lock environments")
+        targets.append(
+            _SavedTarget(
+                tuple(
+                    Marker(_text(m, "native lock environment marker")) for m in markers
+                ),
+                _members(row),
+                selected,
+                {k: v for k, v in indexed.items() if k not in excluded},
+            )
+        )
+
+    return _DecodedSolution(
+        requires_python, reusable, local_files, tuple(targets), frozenset(known)
+    )
+
+
 class NativeSolution:
     """Look up resolved versions by environment and conflict selection."""
 
     def __init__(
-        self, data: Mapping[str, Any], format_name: str, exclude: Collection[str] = ()
+        self,
+        data: Mapping[str, object],
+        format_name: str,
+        exclude: Collection[str] = (),
     ) -> None:
         """Load selections and exclude packages supplied by the workspace."""
-        producer = data["tool"]["nab"]
-        record = read_validation_record(producer["validation"])
-        solution = producer["solution"]
-
+        producer = toml_io.require_table(
+            toml_io.tool_nab_section(data), "native lock [tool.nab]"
+        )
+        record: Mapping[str, object] = read_validation_record(
+            producer.get("validation")
+        )
+        evidence = producer.get("solution")
         if (
             record["format"] != format_name
             or record["contents-sha256"] != content_digest(data)
-            or record["solution-sha256"] != validation_digest(solution)
+            or record["solution-sha256"] != validation_digest(evidence)
         ):
             msg = (
                 "native lock contents or saved selections changed; regenerate the lock"
             )
             raise ValueError(msg)
 
-        self.validation: Mapping[str, Any] = record
-        self.requires_python = SpecifierSet(solution["requires-python"])
-        self.project_identity = record["project"]
-        self.reusable: bool = solution["reusable"]
-        self.local_files: Mapping[str, str] = solution["local-files"]
-
         # Resolve row references only after verifying the saved document.
-        packages = [
-            (canonicalize_name(p["name"]), Version(p["version"]))
-            for p in data["package"]
-        ]
-        self.targets: list[_SavedTarget] = []
-        self.known_packages: frozenset[str]
-        known: set[str] = set()
-        excluded = {canonicalize_name(name) for name in exclude}
-
-        for row in solution["targets"]:
-            indexed = dict(packages[i] for i in row["index"])
-            stable = {**indexed, **dict(packages[i] for i in row["archives"])}
-            known.update(stable)
-
-            # Directory and VCS versions must be checked against current metadata.
-            selected: dict[str, Version | None] = dict(stable)
-            selected.update((packages[i][0], None) for i in row["mutable"])
-
-            self.targets.append(
-                _SavedTarget(
-                    tuple(Marker(m) for m in row["environments"]),
-                    frozenset((kind, name) for kind, name in row["selection"]),
-                    selected,
-                    {k: v for k, v in indexed.items() if k not in excluded},
-                )
-            )
-
-        self.known_packages = frozenset(known)
+        solution = decode_native_solution(data, evidence, exclude)
+        self.validation = record
+        self.project_identity = _text(
+            record.get("project"), "native lock project identity"
+        )
+        self.requires_python = solution.requires_python
+        self.reusable = solution.reusable
+        self._local_files = solution.local_files
+        self.targets = solution.targets
+        self.known_packages = solution.known_packages
 
     def verify_files(self, directory: Path) -> None:
         """Read each mutable artifact and check the digest recorded at lock time."""
-        for name, saved in self.local_files.items():
+        for name, saved in self._local_files.items():
             algorithm, expected = saved.split(":", 1)
             digest = hashlib.new(algorithm)
             with (directory / name).open("rb") as stream:
