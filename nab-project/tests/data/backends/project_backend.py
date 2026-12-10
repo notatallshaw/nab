@@ -6,14 +6,17 @@ import json
 import zipfile
 from importlib import import_module
 from pathlib import Path
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 
 class BackendSettings(TypedDict, total=False):
     """Inputs supplied by the test that creates a project."""
 
     name: str
-    hook_requirements: list[str] | str
+    hook_requirements: Sequence[str | None] | str
     import_on_load: str
     import_in_requirement_hook: str
     import_in_metadata_hook: str
@@ -31,7 +34,9 @@ if _module := _settings.get("import_on_load"):
     import_module(_module)
 
 
-def get_requires_for_build_wheel(_config_settings: object = None) -> list[str] | str:
+def get_requires_for_build_wheel(
+    _config_settings: object = None,
+) -> Sequence[str | None] | str:
     """Return the configured hook result, which can be invalid for a test."""
     if module := _settings.get("import_in_requirement_hook"):
         import_module(module)

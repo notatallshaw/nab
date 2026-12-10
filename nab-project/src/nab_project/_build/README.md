@@ -9,7 +9,8 @@ must supply its own current metadata.
 | ------------- | ------------------------------------------------------------------------------------------ |
 | `pyproject`   | Read the source manifest, convert static project fields and validate backend declarations. |
 | `remote`      | Fetch the selected registry sdist, verify its hash and build it in temporary storage.      |
-| `runner`      | Call the PEP 517 hooks in the isolated interpreter and read the resulting wheel metadata.  |
+| `runner`      | Call the PEP 517 hooks and read the resulting metadata file.                               |
+| `metadata`    | Interpret fresh and cached build output with the provider's core metadata parser.          |
 | `wheel_image` | Install and verify cached wheel files in fresh build environments.                         |
 | `env`         | Resolve for the host interpreter, install build wheels and enforce the nested-build depth. |
 | `_scheme`     | Read install paths from the new interpreter using only its standard library.               |

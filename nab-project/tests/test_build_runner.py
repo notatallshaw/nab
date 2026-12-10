@@ -49,6 +49,7 @@ from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.simple.local import LocalIndexClient
 from nab_project._build import env as env_mod
 from nab_project._build import runner as runner_mod
+from nab_project._build.cache import BuildMetadataEntry
 from nab_project._build.env import (
     BuildEnvError,
     NabBuildEnv,
@@ -59,13 +60,12 @@ from nab_project._build.env import (
 )
 from nab_project._build.pyproject import _read_build_system
 from nab_project._build.runner import (
-    BuildBackendError,
     _extract_wheel_metadata,
     build_wheel_for_install,
     run_build_backend,
 )
 from nab_project._resolve.cache import resolve_cache_scope
-from nab_project.build_backend import extract_metadata
+from nab_project.build_backend import BuildBackendError, extract_metadata
 from nab_project.download import DownloadError, DownloadResult, iter_artifacts
 from nab_project.fetch.coordinator import FetchCoordinator
 from nab_project.inputs import ResolveInputs
@@ -459,39 +459,6 @@ def config() -> ResolveInputs:
     return ResolveInputs()
 
 
-def _run_requirement_hook(
-    cmd: Sequence[str],
-    _cwd: str | None = None,
-    _extra_environ: Mapping[str, str] | None = None,
-    *,
-    requirements: list[object],
-) -> None:
-    """Write wheel requirements and valid metadata as hook subprocess responses."""
-    hook, control_dir = cmd[-2:]
-    control = Path(control_dir)
-    result: object
-    if hook == "get_requires_for_build_wheel":
-        result = requirements
-    elif hook == "get_requires_for_build_sdist":
-        result = []
-    elif hook == "prepare_metadata_for_build_wheel":
-        arguments = json.loads((control / "input.json").read_text(encoding="utf-8"))
-        result = "fake_pkg-1.0.dist-info"
-        metadata_dir = Path(arguments["kwargs"]["metadata_directory"]) / result
-        metadata_dir.mkdir()
-        (metadata_dir / "METADATA").write_text(
-            "Metadata-Version: 2.1\nName: fake-pkg\nVersion: 1.0\n",
-            encoding="utf-8",
-        )
-    else:
-        msg = f"unexpected build hook: {hook}"
-        raise AssertionError(msg)
-
-    (control / "output.json").write_text(
-        json.dumps({"return_val": result}), encoding="utf-8"
-    )
-
-
 @pytest.fixture
 def _stub_build_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Stub interpreter provisioning and scheme queries for a real build environment."""
@@ -499,26 +466,6 @@ def _stub_build_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         env_mod, "_venv_scheme_paths", lambda _python: {"purelib": str(tmp_path)}
     )
-
-
-@pytest.fixture
-def wheel_hook_requirements(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _stub_build_env: None
-) -> Callable[[list[object]], None]:
-    """Configure wheel-hook results for a real builder in a stubbed build environment."""
-    (tmp_path / "pyproject.toml").write_text(
-        '[build-system]\nrequires = []\nbuild-backend = "setuptools.build_meta"\n',
-        encoding="utf-8",
-    )
-
-    def configure(requirements: list[object]) -> None:
-        monkeypatch.setattr(
-            pyproject_hooks,
-            "quiet_subprocess_runner",
-            partial(_run_requirement_hook, requirements=requirements),
-        )
-
-    return configure
 
 
 def _prepare_legacy_metadata(out_dir: str, *, _allow_fallback: bool) -> str:
@@ -668,16 +615,14 @@ class TestRunBuildBackend:
             ),
             pytest.param(
                 b"Name: custom\n",
-                "backend METADATA at {path} is missing Name or Version "
-                "(Name='custom', Version=None)",
-                None,
+                "backend METADATA at {path}: METADATA missing required Version field",
+                ValueError,
                 id="missing-version",
             ),
             pytest.param(
                 b"Version: 1.0\n",
-                "backend METADATA at {path} is missing Name or Version "
-                "(Name=None, Version='1.0')",
-                None,
+                "backend METADATA at {path}: METADATA missing required Name field",
+                ValueError,
                 id="missing-name",
             ),
             pytest.param(
@@ -1014,30 +959,35 @@ class TestRunBuildBackend:
         self,
         tmp_path: Path,
         config: ResolveInputs,
-        wheel_hook_requirements: Callable[[list[object]], None],
     ) -> None:
-        """A non-string build requirement is wrapped as BuildBackendError."""
-        wheel_hook_requirements(["setuptools", None])
+        source = _write_fake_backend_project(
+            tmp_path, settings={"hook_requirements": ["setuptools", None]}
+        )
 
         with pytest.raises(BuildBackendError, match="non-string"):
-            run_build_backend(tmp_path, config=config)
+            run_build_backend(source, config=config, offline=True)
 
     def test_unencodable_build_requirement_wrapped(
         self,
         tmp_path: Path,
         config: ResolveInputs,
-        wheel_hook_requirements: Callable[[list[object]], None],
     ) -> None:
         """A build requirement with no UTF-8 encoding is wrapped.
 
         A filesystem-derived requirement can contain a lone surrogate from ``os.fsdecode``.
         """
-        wheel_hook_requirements(
-            ["setuptools", "pkg @ file:///vendor/p\udce9kg-1.0-py3-none-any.whl"]
+        source = _write_fake_backend_project(
+            tmp_path,
+            settings={
+                "hook_requirements": [
+                    "setuptools",
+                    "pkg @ file:///vendor/p\udce9kg-1.0-py3-none-any.whl",
+                ],
+            },
         )
 
         with pytest.raises(BuildBackendError) as excinfo:
-            run_build_backend(tmp_path, config=config)
+            run_build_backend(source, config=config, offline=True)
 
         message = str(excinfo.value)
         assert "cannot be encoded as UTF-8" in message
@@ -1186,8 +1136,7 @@ class TestParseMetadata:
             runner_mod._parse_metadata(path, output_dir=tmp_path / "output")
 
         assert str(caught.value) == (
-            f"backend METADATA at {path} is missing Name or Version "
-            "(Name='external', Version=None)"
+            f"backend METADATA at {path}: METADATA missing required Version field"
         )
 
     def test_unreadable_metadata_reports_the_errno(
@@ -1271,25 +1220,12 @@ class TestParseMetadata:
             "Requires-Dist: click>=8\n",
             encoding="utf-8",
         )
-        with pytest.raises(BuildBackendError, match="invalid Requires-Dist"):
+        with pytest.raises(BuildBackendError, match="invalid Requires-Dist") as caught:
             _parse_metadata(path)
 
-    def test_requires_dist_parser_recursion_error(self, tmp_path: Path) -> None:
-        path = tmp_path / "METADATA"
-        path.write_text(
-            "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\nRequires-Dist: click>=8\n",
-            encoding="utf-8",
-        )
-
-        failure = RecursionError()
-        with (
-            patch("nab_provider.pep508.Requirement", side_effect=failure),
-            pytest.raises(BuildBackendError, match="invalid Requires-Dist") as caught,
-        ):
-            runner_mod._parse_metadata(path)
-
-        assert isinstance(caught.value.__cause__, InvalidRequirement)
-        assert caught.value.__cause__.__cause__ is failure
+        error = caught.value.__cause__
+        assert isinstance(error, ValueError)
+        assert isinstance(error.__cause__, InvalidRequirement)
 
     @requires_int_limit
     def test_oversized_requires_python_raises(self, tmp_path: Path) -> None:
@@ -1321,16 +1257,27 @@ class TestParseMetadata:
         with pytest.raises(BuildBackendError, match="invalid Requires-Dist"):
             _parse_metadata(path)
 
-    def test_name_and_extras_strip_header_whitespace(self, tmp_path: Path) -> None:
-        path = tmp_path / "METADATA"
-        path.write_text(
-            "Metadata-Version: 2.1\nName: Demo_Name \t\nVersion: 1.0\n"
-            "Provides-Extra: security \nProvides-Extra: docs\t\n",
-            encoding="utf-8",
+    def test_cached_build_retains_core_metadata(self, tmp_path: Path) -> None:
+        _write_metadata_backend_project(
+            tmp_path,
+            b"Metadata-Version: 2.1\nName: Demo_Name \t\nVersion: 1.0\n"
+            b'Requires-Dist: click>=8;\n python_version >= "3.10"\n'
+            b"Provides-Extra: security \nProvides-Extra: docs\t\n",
         )
-        meta = runner_mod._parse_metadata(path)
+        cache = OnDiskCache(tmp_path / "cache", tmp_path.as_uri())
+        entry = BuildMetadataEntry(cache, "demo-name", ("backend-output",))
+
+        meta = run_build_backend(
+            tmp_path, config=ResolveInputs(), offline=True, on_metadata=entry.store
+        )
+
+        assert meta.metadata_version == "2.1"
         assert meta.name == "demo-name"
         assert meta.provides_extra == ["docs", "security"]
+        assert [str(requirement) for requirement in meta.requires_dist] == [
+            'click>=8; python_version >= "3.10"'
+        ]
+        assert entry.read() == meta
 
 
 class TestBuildWheelExtraction:
@@ -2504,45 +2451,26 @@ class TestBuildEnvOffline:
         with pytest.raises(BuildEnvError, match=r"unavailable in offline mode: foo;"):
             env._resolve_and_download(wheel_dir)
 
-    def test_hook_extras_named_in_a_stable_order(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A hook can return the same requirements in different orders."""
-        monkeypatch.setattr("venv.EnvBuilder", _StubEnvBuilder)
-        monkeypatch.setattr(
-            "nab_project._build.env._venv_scheme_paths",
-            lambda _python: {"purelib": str(tmp_path)},
-        )
-
-        (tmp_path / "pyproject.toml").write_text(
-            '[build-system]\nrequires = []\nbuild-backend = "setuptools.build_meta"\n',
-            encoding="utf-8",
-        )
-
-        messages = set()
-        for arrival in (
-            ["wheel", "setuptools>=61", "cython"],
+    @pytest.mark.parametrize(
+        "requirements",
+        [
+            ["wheel", "setuptools>=61", "cython", "wheel"],
             ["cython", "wheel", "setuptools>=61"],
-        ):
-            project = MagicMock()
-            project.get_requires_for_build_wheel.return_value = arrival
-            with (
-                patch(
-                    "nab_project._build.runner.pyproject_hooks.BuildBackendHookCaller",
-                    return_value=project,
-                ),
-                pytest.raises(BuildBackendError) as excinfo,
-            ):
-                run_build_backend(tmp_path, config=ResolveInputs(), offline=True)
-            messages.add(str(excinfo.value))
+        ],
+        ids=["repeated", "unique"],
+    )
+    def test_hook_extras_named_in_a_stable_order(
+        self, tmp_path: Path, requirements: list[str]
+    ) -> None:
+        source = _write_fake_backend_project(
+            tmp_path, settings={"hook_requirements": requirements}
+        )
 
-        assert messages == {
-            (
-                "build env setup for 'setuptools.build_meta' failed: build"
-                " requirements unavailable in offline mode:"
-                " cython, setuptools>=61, wheel"
-            )
-        }
+        with pytest.raises(
+            BuildBackendError,
+            match=r"requirements unavailable in offline mode: cython, setuptools>=61, wheel$",
+        ):
+            run_build_backend(source, config=ResolveInputs(), offline=True)
 
 
 class TestResolveAndDownloadSiblingWheels:

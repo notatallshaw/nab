@@ -62,9 +62,9 @@ def test_name_surrounding_whitespace_stripped() -> None:
     assert md.name == "foo"
 
 
-def test_missing_name_raises() -> None:
-    """Absent ``Name`` is a parser error, not a silent default."""
-    text = "Metadata-Version: 2.1\nVersion: 1.0\n"
+@pytest.mark.parametrize("name", ["", "Name: \t \n"], ids=["missing", "blank"])
+def test_missing_name_raises(name: str) -> None:
+    text = f"Metadata-Version: 2.1\nVersion: 1.0\n{name}"
     with pytest.raises(ValueError, match="Name"):
         parse_metadata(text)
 
@@ -127,6 +127,27 @@ def test_requires_dist_parsed() -> None:
     )
     md = parse_metadata(text)
     assert [str(r) for r in md.requires_dist] == ["bar>=1.0", "baz<2"]
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+def test_folded_requires_dist(newline: str) -> None:
+    text = newline.join(
+        (
+            "Metadata-Version: 2.1",
+            "Name: foo",
+            "Version: 1.0",
+            "Requires-Dist: bar>=1.0;",
+            ' python_version >= "3.10"',
+            "Requires-Dist: baz<2",
+        )
+    )
+
+    metadata = parse_metadata(text)
+
+    assert [str(requirement) for requirement in metadata.requires_dist] == [
+        'bar>=1.0; python_version >= "3.10"',
+        "baz<2",
+    ]
 
 
 def test_long_description_is_not_read() -> None:
