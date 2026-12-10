@@ -63,6 +63,85 @@ requires_int_limit = pytest.mark.skipif(
 )
 
 
+def _python_bound_dependency(project_root: Path, source: str) -> str:
+    """Declare a package that requires Python 3.12 on disk."""
+    if source == "directory":
+        member = project_root / "foo"
+        member.mkdir()
+        make_pyproject(
+            member,
+            '[project]\nname = "foo"\nversion = "1.0"\nrequires-python = ">=3.12"\n',
+        )
+        return '[[tool.nab.local-sources]]\nname = "foo"\npath = "foo"\n'
+
+    index = project_root / "wheels"
+    filename = "foo-1.0-py3-none-any.whl"
+    wheel = make_wheel_archive(
+        "foo",
+        "1.0",
+        make_metadata("foo", "1.0", requires_python=">=3.12"),
+        "py3-none-any",
+    )
+    if source == "wheelhouse":
+        index.mkdir()
+        (index / filename).write_bytes(wheel)
+    else:
+        # This listing omits Requires-Python so it must be read from the wheel.
+        publish_artifacts(index, "foo", {filename: wheel})
+    return f'[[tool.nab.indexes]]\nname = "fixture"\nurl = "{index.as_uri()}"\n'
+
+
+@pytest.mark.parametrize("source", ["directory", "wheelhouse"])
+def test_declared_python_accepts_dependency(hermetic_roots: Path, source: str) -> None:
+    project = make_pyproject(
+        hermetic_roots,
+        '[project]\nname = "root"\nversion = "0"\ndependencies = ["foo"]\n'
+        '[tool.nab]\nbuild-policy = "never"\n'
+        '[tool.nab.environment]\npython = "3.12.1"\n'
+        + _python_bound_dependency(hermetic_roots, source),
+    )
+    output = hermetic_roots / "pylock.toml"
+
+    lock_cli(str(project), "--offline", "--no-cache", "--output", str(output))
+
+    lockfile = Pylock.from_dict(tomli.loads(output.read_text(encoding="utf-8")))
+    assert lockfile.environments is not None
+    (environment,) = lockfile.environments
+    assert environment.evaluate(ResolveTarget.for_host_python("3.12.1").marker_env)
+    assert not environment.evaluate(ResolveTarget.for_host_python("3.12.2").marker_env)
+
+    (pin,) = lockfile.packages
+    assert pin.name == "foo"
+    if source == "directory":
+        assert pin.directory is not None
+        assert pin.directory.path == "foo"
+    else:
+        assert pin.version == V("1.0")
+
+
+@pytest.mark.parametrize("source", ["directory", "simple-index"])
+def test_declared_python_refuses_incompatible_dependency_metadata(
+    hermetic_roots: Path, source: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = make_pyproject(
+        hermetic_roots,
+        '[project]\nname = "root"\nversion = "0"\ndependencies = ["foo"]\n'
+        '[tool.nab]\nbuild-policy = "never"\n'
+        '[tool.nab.environment]\npython = "3.10.0"\n'
+        + _python_bound_dependency(hermetic_roots, source),
+    )
+    output = hermetic_roots / "pylock.toml"
+
+    lock_cli(
+        str(project), "--offline", "--no-cache", "--output", str(output), "-v", status=1
+    )
+
+    error = capsys.readouterr().err
+    assert "rejected on its metadata" in error
+    assert "foo 1.0 requires Python" in error
+    assert not output.exists()
+
+
 @pytest.mark.parametrize(
     ("build_policy", "scoped_policy", "project_advice", "scope_advice"),
     [

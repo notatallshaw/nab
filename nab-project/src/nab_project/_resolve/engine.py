@@ -1268,7 +1268,6 @@ def _resolve_one_target(
             for package, version in resolved_versions.items()
             if split_extra(package)[1] is None
         }
-        _raise_for_source_python(provider, target, pins)
     except ResolutionError as exc:
         suggestions = _workspace_version_suggestions(exc, provider, inputs, target)
         _augment_resolution_error(exc, provider, suggestions)
@@ -1493,32 +1492,6 @@ def _target_stats(
         stats["metadata_fetched"] += prior["metadata_fetched"]
         stats["distributions_seen"] += prior["distributions_seen"]
     return stats
-
-
-def _raise_for_source_python(
-    provider: Provider,
-    target: ResolveTarget,
-    pins: Mapping[str, Version],
-) -> None:
-    """Check the final local, VCS, and archive pins against ``target``."""
-    managed = (
-        provider.local_sources.keys()
-        | provider.vcs_sources.keys()
-        | provider.archive_sources.keys()
-    )
-    if not managed:
-        return
-    for name, version in pins.items():
-        normalized = canonicalize_name(name)
-        if normalized not in managed:
-            continue
-        spec = provider.metadata_cache[(normalized, version)].requires_python
-        if spec is not None and not target.admits_requires_python(spec):
-            msg = (
-                f"{normalized} {version} requires Python {spec} but the"
-                f" {target.label} resolve targets Python {target.python_version}"
-            )
-            raise ResolutionError(msg)
 
 
 def _workspace_version_suggestions(
