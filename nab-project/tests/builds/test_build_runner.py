@@ -542,15 +542,8 @@ class TestRunBuildBackend:
         # setup.py is here so a fall-through would take the legacy branch.
         (tmp_path / "setup.py").touch()
 
-        env = MagicMock()
-        env.__enter__ = MagicMock(return_value=env)
-        env.__exit__ = MagicMock(return_value=None)
-
-        with (
-            patch("nab_project._build.runner.NabBuildEnv", return_value=env),
-            pytest.raises(BuildBackendError, match="not a regular file"),
-        ):
-            run_build_backend(tmp_path, config=config)
+        with pytest.raises(BuildBackendError, match="not a regular file"):
+            run_build_backend(tmp_path, config=config, offline=True)
 
     def test_unsearchable_setup_py_takes_the_legacy_branch(
         self,
@@ -712,76 +705,56 @@ class TestRunBuildBackend:
             f"[Errno 13] Permission denied: {str(path)!r}"
         )
 
-    def test_hatchling_with_dynamic_deps_skips_prepare(
+    @pytest.mark.parametrize(
+        ("dynamic_field", "expected_name", "expected_version"),
+        [
+            ("dependencies", "fake-dyn", "9.9.9"),
+            ("optional-dependencies", "fake-dyn", "9.9.9"),
+            ("version", "fake-pkg", "1.2.3"),
+        ],
+    )
+    def test_hatchling_metadata_hook_selection(
         self,
         tmp_path: Path,
         config: ResolveInputs,
-        monkeypatch: pytest.MonkeyPatch,
+        dynamic_field: str,
+        expected_name: str,
+        expected_version: str,
     ) -> None:
-        """When a hatchling-based project has ``dynamic =
-        ["dependencies"]``, the runner skips
-        ``prepare_metadata_for_build_wheel`` and goes straight to
-        ``build_wheel``, mirroring uv's documented quirk.
-
-        The build_wheel hook returns a wheel with name "fake-dyn";
-        if prepare had been used we would get "fake-pkg". The skip
-        condition is a runtime predicate, monkeypatched here to fire
-        unconditionally so the fake backend does not need to live
-        under the literal ``hatchling.`` namespace.
-        """
-        from nab_project._build import runner as runner_mod
-
-        _write_fake_backend_project(
-            tmp_path,
-            extra_pyproject=(
-                "\n[project]\n"
-                'name = "fake-dyn"\n'
-                'version = "9.9.9"\n'
-                'dynamic = ["dependencies"]\n'
-            ),
-        )
-        monkeypatch.setattr(runner_mod, "_should_skip_prepare", lambda *_a: True)
-        metadata = run_build_backend(tmp_path, config=config)
-        assert metadata.name == "fake-dyn"
-        assert str(metadata.version) == "9.9.9"
-
-    def test_build_env_setup_error_wrapped(
-        self, tmp_path: Path, config: ResolveInputs
-    ) -> None:
-        """BuildEnvError during env setup is wrapped as BuildBackendError."""
+        # The fixture reports different metadata from each hook. Its module
+        # name lets the runner apply the same rule as for installed Hatchling.
+        backend = tmp_path / "hatchling"
+        backend.mkdir()
+        (backend / "__init__.py").touch()
+        shutil.copyfile(_BACKENDS / "project_backend.py", backend / "build.py")
         (tmp_path / "pyproject.toml").write_text(
-            '[build-system]\nrequires = ["setuptools"]\n'
-            'build-backend = "setuptools.build_meta"\n',
+            "[build-system]\nrequires = []\n"
+            'build-backend = "hatchling.build"\nbackend-path = ["."]\n'
+            f'[project]\nname = "example"\ndynamic = ["{dynamic_field}"]\n',
             encoding="utf-8",
         )
-        env = MagicMock()
-        env.__enter__ = MagicMock(side_effect=BuildEnvError("sdist-only build dep"))
-        env.__exit__ = MagicMock(return_value=None)
-        with (
-            patch("nab_project._build.runner.NabBuildEnv", return_value=env),
-            pytest.raises(BuildBackendError, match="build env setup"),
-        ):
+
+        metadata = run_build_backend(tmp_path, config=config, offline=True)
+
+        assert metadata.name == expected_name
+        assert metadata.version == Version(expected_version)
+
+    def test_unsatisfiable_build_requirement_reports_backend_setup(
+        self, tmp_path: Path
+    ) -> None:
+        _write_fake_backend_project(tmp_path, requires=("builder>=2",))
+        index = tmp_path / "wheels"
+        index.mkdir()
+        make_installable_wheel(index / "builder-1-py3-none-any.whl", "builder", "1")
+        config = ResolveInputs(indexes=(IndexConfig("wheels", index.as_uri()),))
+
+        with pytest.raises(
+            BuildBackendError, match="build env setup for 'nab_test_backend' failed"
+        ) as caught:
             run_build_backend(tmp_path, config=config)
 
-    def test_build_env_resolution_error_wrapped(
-        self, tmp_path: Path, config: ResolveInputs
-    ) -> None:
-        """ResolutionError from build deps is wrapped as BuildBackendError."""
-        (tmp_path / "pyproject.toml").write_text(
-            '[build-system]\nrequires = ["does-not-exist"]\n'
-            'build-backend = "setuptools.build_meta"\n',
-            encoding="utf-8",
-        )
-        env = MagicMock()
-        env.__enter__ = MagicMock(
-            side_effect=ResolutionError("no solution for build deps")
-        )
-        env.__exit__ = MagicMock(return_value=None)
-        with (
-            patch("nab_project._build.runner.NabBuildEnv", return_value=env),
-            pytest.raises(BuildBackendError, match="build env setup"),
-        ):
-            run_build_backend(tmp_path, config=config)
+        assert "builder" in str(caught.value)
+        assert isinstance(caught.value.__cause__, ResolutionError)
 
     def test_build_system_table_rejected_wrapped(
         self, tmp_path: Path, config: ResolveInputs
@@ -2228,18 +2201,16 @@ class TestBuildEnvOffline:
             env.resolve_and_download(wheel_dir)
 
     def test_backend_with_build_requirements_is_refused(self, tmp_path: Path) -> None:
-        source = _write_fake_backend_project(tmp_path)
-        (source / "pyproject.toml").write_text(
-            "[build-system]\n"
-            'requires = ["hatchling"]\n'
-            'build-backend = "nab_test_backend"\n'
-            'backend-path = ["."]\n',
-            encoding="utf-8",
-        )
+        source = _write_fake_backend_project(tmp_path, requires=("hatchling",))
+
         with pytest.raises(
-            BuildBackendError, match=r"unavailable in offline mode: hatchling"
-        ):
+            BuildBackendError,
+            match="build env setup for 'nab_test_backend' failed: "
+            "build requirements unavailable in offline mode: hatchling",
+        ) as caught:
             run_build_backend(source, config=ResolveInputs(), offline=True)
+
+        assert isinstance(caught.value.__cause__, BuildEnvError)
 
     def test_mistyped_build_system_warns_before_legacy_setup(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
