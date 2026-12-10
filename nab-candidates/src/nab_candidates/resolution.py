@@ -103,8 +103,10 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         The default expands listings when prepared exact edges or known
         extra files identify an unlisted artifact. Set
         ``extend_exact_listings=True`` if reading other candidates can
-        introduce sources needed to recover from a version conflict. Set it
-        to ``False`` when the host supplies a fresh listing after discovery.
+        introduce sources needed to recover from a version conflict. The
+        search may then need metadata for alternatives before it can rule out
+        an unlisted file. Set ``extend_exact_listings=False`` when the host
+        supplies a fresh listing after discovery.
         """
         admission = (
             None
