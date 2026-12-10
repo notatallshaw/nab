@@ -38,6 +38,7 @@ from .subflags import (
     BY_PARENT,
     CliTable,
     build_cli_tables,
+    cli_argument_tokens,
     cli_table_label,
     fold_cli_table,
 )
@@ -265,7 +266,7 @@ class EffectiveValue(HashableRecord):
 
 
 def build_cli_overrides(
-    locals_by_param: Mapping[str, Any], flags: Mapping[str, str]
+    locals_by_param: Mapping[str, object], flags: Mapping[str, str]
 ) -> dict[str, object]:
     """Return registry-keyed overrides for CLI parameters the user set.
 
@@ -281,7 +282,8 @@ def build_cli_overrides(
         out[spec.name] = value
     # Include named sub-flags before checking whole-value assignments for conflicts.
     out.update(build_cli_tables(locals_by_param, flags))
-    out.update(parse_settings(locals_by_param.get("setting", ()), BY_KEY, out))
+    settings = cli_argument_tokens(locals_by_param.get("setting"), "--setting")
+    out.update(parse_settings(settings, BY_KEY, out))
 
     return out
 

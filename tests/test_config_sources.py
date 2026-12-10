@@ -1102,6 +1102,13 @@ class TestReproducibilityNotice:
 class TestBuildCliTables:
     """The sub-flags of one table assemble into the keys they wrote."""
 
+    @pytest.mark.parametrize("value", [1, ("linux_x86_64", 1)])
+    def test_a_non_text_value_identifies_its_flag(self, value: object) -> None:
+        parameters = _table_params(project_matrix_platforms=value)
+
+        with pytest.raises(CliTableError, match="--project-matrix-platforms"):
+            build_cli_tables(parameters)
+
     def test_a_cli_key_records_the_flag_that_wrote_it(self) -> None:
         """Nothing else knows how to spell a sub-flag, so the key carries it."""
         table = build_cli_tables(
