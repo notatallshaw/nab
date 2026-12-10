@@ -4782,6 +4782,17 @@ class TestPublishedDigestValidation:
 
 
 @pytest.mark.parametrize("kind", ["wheel", "sdist"])
+def test_hash_checked_requirements_require_a_digest_for_every_artifact(
+    kind: str,
+) -> None:
+    pin = _pin_with_hashes(kind, ())
+    lock_input = LockInput(targets=_one({"foo": pin}))
+
+    with pytest.raises(MissingHashError, match="no acceptable hash"):
+        write_requirements_with_hashes(lock_input)
+
+
+@pytest.mark.parametrize("kind", ["wheel", "sdist"])
 def test_without_hashes_ignores_unemitted_index_digests(kind: str) -> None:
     pin = _pin_with_hashes(kind, (("sha256", "not-a-digest"),))
     assert (

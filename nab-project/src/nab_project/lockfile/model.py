@@ -93,10 +93,9 @@ def _require_primary_digest(
 class WheelArtifact(HashableRecord):
     """A single wheel file to record in the lockfile.
 
-    ``hashes`` is the set of (algorithm, digest) pairs the index
-    published.  PEP 751 mandates at least one hash per artefact;
-    nab requires at least one of ``sha256``, ``sha384``, ``sha512``
-    so the lockfile is consumable by pip's hash-checking mode.
+    ``hashes`` contains the recorded (algorithm, digest) pairs.
+    Pylock output requires at least one hash per artifact.
+    Hashed requirements output uses ``sha256``, ``sha384`` and ``sha512``.
 
     ``upload_time`` is the index's upload timestamp when available;
     informational provenance per PEP 751 ``packages.wheels.upload-time``.

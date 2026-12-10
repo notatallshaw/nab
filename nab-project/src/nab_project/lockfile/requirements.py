@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     import os
     from collections.abc import Mapping
 
-    from .model import LockInput, PinShape
+    from .model import LockInput, PinShape, SdistArtifact, WheelArtifact
 
 
 __all__ = [
@@ -60,7 +60,6 @@ def write_requirements_with_hashes(
 
     Return the text and atomically write it when ``output_path`` is provided.
     """
-    _require_pip_hashes(lock_input)
     return _render_requirements(lock_input, with_hashes=True, output_path=output_path)
 
 
@@ -75,30 +74,6 @@ def write_requirements_without_hashes(
     provided, atomically writes it.
     """
     return _render_requirements(lock_input, with_hashes=False, output_path=output_path)
-
-
-def _pip_hashes(
-    hashes: tuple[tuple[str, str], ...],
-) -> tuple[tuple[str, str], ...]:
-    """Return hashes accepted by pip's hash-checking mode."""
-    return tuple(pair for pair in hashes if pair[0] in ACCEPTED_HASH_ALGORITHMS)
-
-
-def _require_pip_hashes(lock_input: LockInput) -> None:
-    """Reject index artefacts without a pip-compatible hash."""
-    for lock in lock_input.targets.values():
-        for pin in lock.pins.values():
-            if not isinstance(pin, IndexPin):
-                continue
-            artefacts = (*pin.wheels, *((pin.sdist,) if pin.sdist is not None else ()))
-            for artefact in artefacts:
-                if not _pip_hashes(artefact.hashes):
-                    msg = (
-                        f"{pin.name}: artefact {artefact.filename!r} has no "
-                        f"acceptable hash (need one of "
-                        f"{list(ACCEPTED_HASH_ALGORITHMS)!r})"
-                    )
-                    raise MissingHashError(msg)
 
 
 def _render_requirements(
@@ -175,18 +150,29 @@ def _render_pins(pins: Mapping[str, PinShape], *, with_hashes: bool) -> list[str
     return lines
 
 
-def _render_index_pin(pin: IndexPin, *, with_hashes: bool = True) -> list[str]:
+def _render_index_pin(pin: IndexPin, *, with_hashes: bool) -> list[str]:
     if not with_hashes:
         return [f"{pin.name}=={pin.version}"]
-    digests: list[tuple[str, str]] = []
+
+    artifacts: tuple[WheelArtifact | SdistArtifact, ...] = pin.wheels
     if pin.sdist is not None:
-        validate_artifact_hashes(pin.sdist.filename, pin.sdist.hashes)
-        digests.extend(_pip_hashes(pin.sdist.hashes))
-    for wheel in pin.wheels:
-        validate_artifact_hashes(wheel.filename, wheel.hashes)
-        digests.extend(_pip_hashes(wheel.hashes))
-    if not digests:
-        return [f"{pin.name}=={pin.version}"]
+        artifacts += (pin.sdist,)
+
+    digests: list[tuple[str, str]] = []
+    for artifact in artifacts:
+        hashes = [
+            pair for pair in artifact.hashes if pair[0] in ACCEPTED_HASH_ALGORITHMS
+        ]
+        if not hashes:
+            msg = (
+                f"{pin.name}: artefact {artifact.filename!r} has no acceptable hash "
+                f"(need one of {list(ACCEPTED_HASH_ALGORITHMS)!r})"
+            )
+            raise MissingHashError(msg)
+
+        validate_artifact_hashes(artifact.filename, artifact.hashes)
+        digests.extend(hashes)
+
     parts = [f"{pin.name}=={pin.version}"]
     parts.extend(f"--hash={algo}:{d}" for algo, d in sorted(digests))
     return [" \\\n    ".join(parts)]
