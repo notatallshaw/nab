@@ -372,6 +372,14 @@ def test_uv_rejects_unsupported_vcs(tmp_path: Path) -> None:
         write_uv_lock(inputs, {"project": {}}, project_dir=tmp_path)
 
 
+@pytest.mark.parametrize("version", [2, "invalid"], ids=["number", "invalid-text"])
+def test_uv_rejects_an_invalid_root_version(tmp_path: Path, version: str | int) -> None:
+    document = {"project": {"name": "demo", "version": version}}
+
+    with pytest.raises(LockValidationError, match=r"project\.version"):
+        write_uv_lock(LockInput(), document, project_dir=tmp_path)
+
+
 def test_uv_empty_project_and_minimal_registry_rows(tmp_path: Path) -> None:
     target = ResolveTarget.for_host()
     lock = LockInput(targets={target.label: TargetLock(target, {})}, extras=("empty",))

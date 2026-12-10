@@ -10,6 +10,7 @@ from urllib.parse import unquote, urlencode, urlsplit
 
 from packaging.markers import Marker
 from packaging.utils import canonicalize_name
+from packaging.version import Version
 
 from nab_index.file_urls import is_file_url, parse_file_url
 from nab_markersets.markersets import (
@@ -573,6 +574,23 @@ def _workspace_manifest(
     return manifest
 
 
+def _root_version(document: Mapping[str, object]) -> str:
+    """Read the root package version without changing its recorded text."""
+    project = toml_io.require_table(document.get("project", {}), "[project]")
+    version = project.get("version", "0")
+    if not isinstance(version, str):
+        msg = "uv lock requires a string value for project.version"
+        raise LockValidationError(msg)
+
+    try:
+        Version(version)
+    except ValueError as exc:
+        msg = f"invalid project.version for uv lock: {version!r}"
+        raise LockValidationError(msg) from exc
+
+    return version
+
+
 def _project_root(
     graph: _PackageGraph,
     document: Mapping[str, Any],
@@ -583,7 +601,7 @@ def _project_root(
     if root is None:
         root = {
             "name": graph.project,
-            "version": document.get("project", {}).get("version", "0"),
+            "version": _root_version(document),
             "source": _root_source(
                 document, package=graph.lock.uv_packages.get(graph.project)
             ),

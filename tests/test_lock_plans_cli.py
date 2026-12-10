@@ -39,6 +39,26 @@ def command(value: Registry, *args: str) -> int:
     return run(("--no-progress", "lock", str(value.project), *args))
 
 
+@pytest.mark.parametrize("version", ["2", '"invalid"'], ids=["number", "invalid-text"])
+def test_uv_invalid_project_version_preserves_the_previous_lock(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], version: str
+) -> None:
+    project = tmp_path / "pyproject.toml"
+    lock = tmp_path / "uv.lock"
+    arguments = ("lock", str(project), "--offline", "--no-cache", "--format", "uv")
+    declaration = '[project]\nname = "app"\ndependencies = []\n'
+    project.write_text(declaration + 'version = "1"\n', encoding="utf-8")
+    assert run((*arguments, "--output", str(lock))) == 0
+    original = lock.read_bytes()
+    capsys.readouterr()
+
+    project.write_text(declaration + f"version = {version}\n", encoding="utf-8")
+
+    assert run((*arguments, "--output", str(lock))) == 1
+    assert "project.version" in capsys.readouterr().err
+    assert lock.read_bytes() == original
+
+
 @pytest.mark.parametrize(
     ("args", "source"),
     [

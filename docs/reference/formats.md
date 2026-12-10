@@ -77,6 +77,8 @@ output.
 
 ## Choose which local packages uv installs
 
+When `[project].version` is present, use a quoted PEP 440 version such as `version = "1.2"`.
+
 Set package names in `[tool.nab.uv-packages]` in `pyproject.toml` or `[uv-packages]` in `nab.toml`.
 Nab writes an editable source for `true` and a virtual source for `false`. When uv reads the lock, a
 virtual source contributes its dependencies without installing the local package itself.
