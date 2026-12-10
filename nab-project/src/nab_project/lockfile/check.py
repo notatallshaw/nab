@@ -149,7 +149,7 @@ def _current_local_metadata(
 
 
 def _fork_selections(
-    fork: ResolveFork, inputs: ResolveInputs
+    fork: ResolveFork, base_group: str | None
 ) -> tuple[set[str], set[str]]:
     """Select the contexts a fork carries in one Pylock environment."""
     contexts = fork.contexts
@@ -158,8 +158,8 @@ def _fork_selections(
     )
     extras = {name for kind, name in members if kind == "extra"}
     groups = {name for kind, name in members if kind == "group"}
-    if contexts is not None and contexts.project and inputs.base_group is not None:
-        groups.add(inputs.base_group)
+    if contexts is not None and contexts.project and base_group is not None:
+        groups.add(base_group)
     return extras, groups
 
 
@@ -348,8 +348,9 @@ def _check_saved_inputs(  # noqa: PLR0913 - explicit saved-lock input and select
         for metadata in local.values()
         for requirement in metadata.requires_dist
     ]
+    base_group = None if build_requirements else inputs.base_group
     for fork in forks:
-        selected_extras, selected_groups = _fork_selections(fork, inputs)
+        selected_extras, selected_groups = _fork_selections(fork, base_group)
         for target in targets:
             for sliced in _check_target_slices(
                 lock, target, [*fork.requirements, *constraints, *local_requirements]
