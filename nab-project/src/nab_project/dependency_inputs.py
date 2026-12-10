@@ -207,9 +207,12 @@ def dependency_input_requirements(
             roots.extend(project_dependencies(document))
         if project.build_requirements:
             roots.extend(build_system_requires(document, root / path))
-        roots.extend(
-            resolve_groups_to_requirements(dependency_groups(document), project.groups)
-        )
+        if project.groups:
+            roots.extend(
+                resolve_groups_to_requirements(
+                    dependency_groups(document), project.groups
+                )
+            )
 
     paths = require_string_list(
         declaration.get("requirements-files", []), "input requirements-files"

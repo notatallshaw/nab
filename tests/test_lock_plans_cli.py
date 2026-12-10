@@ -169,6 +169,36 @@ def test_local_source_groups_are_prepared_without_rebinding_relative_sources(
     assert command(named, "--plan", "dev", "--locked") == 1
 
 
+def test_runtime_only_source_does_not_read_dependency_groups(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "upstream"
+    source.mkdir()
+    (source / "pyproject.toml").write_text(
+        'dependency-groups = 1\n[project]\nname = "upstream"\ndependencies = []\n',
+        encoding="utf-8",
+    )
+    project = tmp_path / "pyproject.toml"
+    project.write_text(
+        '[project]\nname = "app"\nversion = "1"\n'
+        '[tool.nab.input-sources.upstream]\npath = "upstream"\n'
+        "[tool.nab.plans.dev.inputs.upstream]\ndependencies = true\n",
+        encoding="utf-8",
+    )
+    args = ("lock", str(project), "--plan", "dev", "--offline", "--no-cache")
+
+    assert run(args) == 0
+    saved = (tmp_path / "pylock.dev.toml").read_bytes()
+    capsys.readouterr()
+
+    with project.open("a", encoding="utf-8") as stream:
+        stream.write('groups = ["test"]\n')
+
+    assert run(args) == 1
+    assert "[dependency-groups] must be a table" in capsys.readouterr().err
+    assert (tmp_path / "pylock.dev.toml").read_bytes() == saved
+
+
 def test_named_lock_accepts_nan_in_another_tools_settings(named: Registry) -> None:
     with named.project.open("a") as file:
         file.write("[tool.example]\nthreshold = nan\n")
