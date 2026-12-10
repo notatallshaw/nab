@@ -103,7 +103,7 @@ from ..data.backends.wheels import make_installable_wheel
 from ..yanked_releases import make_release_coordinator
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator, Sequence
     from contextlib import AbstractContextManager
 
 V = Version
@@ -994,54 +994,6 @@ def test_revisiting_a_transitive_leaf_can_keep_the_newest_root() -> None:
 
 
 class TestResolvePyproject:
-    def test_resolves_simple_project(self, tmp_path: Path) -> None:
-        """End-to-end with mocked PyPI: resolve a single dependency."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\ndependencies = ["foo>=1.0"]\n',
-        )
-
-        with (
-            patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls,
-            patch("nab_project._resolve.engine.Provider") as mock_provider_cls,
-            patch("nab_project._resolve.engine.build_target_lock"),
-        ):
-            mock_coord_cls.return_value.__enter__ = lambda s: s
-            mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-            mock_provider = mock_provider_cls.return_value
-            mock_provider.choose_version.return_value = V("2.0")
-            mock_provider.get_dependencies.return_value = {}
-            mock_provider.prioritize.return_value = 1
-
-            result = _resolved(pyproject, _FAKE_TRANSPORT, python_version="3.12.0")
-
-        assert _pins(result) == {"foo": V("2.0")}
-
-    def test_uses_current_python_version(self, tmp_path: Path) -> None:
-        """When python_version is None, uses sys.version_info."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\ndependencies = ["bar"]\n',
-        )
-
-        with (
-            patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls,
-            patch("nab_project._resolve.engine.Provider") as mock_provider_cls,
-            patch("nab_project._resolve.engine.build_target_lock"),
-        ):
-            mock_coord_cls.return_value.__enter__ = lambda s: s
-            mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-            mock_provider = mock_provider_cls.return_value
-            mock_provider.choose_version.return_value = V("1.0")
-            mock_provider.get_dependencies.return_value = {}
-            mock_provider.prioritize.return_value = 1
-
-            _resolved(pyproject, _FAKE_TRANSPORT)
-
-        target = mock_provider_cls.call_args.kwargs["target"]
-        assert target.host_faithful
-        assert target.marker_env == default_environment()
-
     @pytest.mark.parametrize(("index_name", "version"), [(None, "1"), ("private", "2")])
     def test_resolve_selects_from_the_routed_index(
         self, tmp_path: Path, index_name: str | None, version: str
@@ -1117,21 +1069,16 @@ class TestResolvePyproject:
         with pytest.raises(ResolutionError):
             result.raise_for_failure()
 
+    @respx.mock
     def test_empty_dependencies(self, tmp_path: Path) -> None:
-        """Project with no dependencies resolves to empty dict."""
         pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text("[project]\ndependencies = []\n")
+        pyproject.write_text("[project]\ndependencies = []\n", encoding="utf-8")
 
-        with (
-            patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls,
-            patch("nab_project._resolve.engine.Provider"),
-            patch("nab_project._resolve.engine.build_target_lock"),
-        ):
-            mock_coord_cls.return_value.__enter__ = lambda s: s
-            mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-            result = _resolved(pyproject, _FAKE_TRANSPORT, python_version="3.12.0")
+        result = _resolved(pyproject, HttpxAsyncTransport())
 
-        assert _pins(result) == {}
+        (target,) = result.target_results
+        assert target.require_lock().pins == {}
+        assert not respx.calls
 
     def test_passes_constraints_to_resolver(self, tmp_path: Path) -> None:
         """Caller constraints narrow dependencies without adding unused packages."""
@@ -1408,43 +1355,6 @@ class TestResolvePyproject:
             "old-leaf": "1.0",
         }
 
-    @patch("nab_project._resolve.engine.build_target_lock")
-    @patch("nab_project._resolve.engine.Resolver")
-    @patch("nab_project._resolve.engine.Provider")
-    @patch("nab_project.resolve.FetchCoordinator")
-    def test_python_version_arg_retargets_the_python_axis(
-        self,
-        mock_coord_cls: MagicMock,
-        mock_provider_cls: MagicMock,
-        mock_resolver_cls: MagicMock,
-        mock_build_lock: MagicMock,
-        tmp_path: Path,
-    ) -> None:
-        """The ``python_version`` arg (``--python``) sets the target Python.
-
-        ``requires-python`` is only a declaration, so it neither steers the
-        target nor conflicts with an override it admits.
-        """
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\ndependencies = ["foo"]\n'
-            "[tool.nab]\n"
-            'requires-python = ">=3.10"\n',
-        )
-        mock_coord_cls.return_value.__enter__ = lambda s: s
-        mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-        mock_resolver_cls.return_value.resolve.return_value = {}
-
-        _resolved(
-            pyproject,
-            _FAKE_TRANSPORT,
-            python_version="3.12.4",
-            inputs=ResolveInputs(requires_python=">=3.10"),
-        )
-
-        target = mock_provider_cls.call_args.kwargs["target"]
-        assert target.python_full_version == "3.12.4"
-
     def test_the_constraints_reach_the_resolver(self, tmp_path: Path) -> None:
         """Caller constraints apply without [tool.nab] configuration."""
         pyproject = tmp_path / "pyproject.toml"
@@ -1678,6 +1588,35 @@ class TestResolvePyproject:
 
 
 class TestResolveUniversalPyproject:
+    def test_shared_group_requirements_are_independent_between_forks(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "pyproject.toml"
+        path.write_text(
+            '[project]\nname = "app"\nversion = "1"\n'
+            "[project.optional-dependencies]\ncpu = []\ngpu = []\n"
+            '[dependency-groups]\ndev = ["demo[extra]>=2"]\n',
+            encoding="utf-8",
+        )
+        target = ResolveTarget.for_declared(
+            python_version="3.12", spec=PlatformSpec("linux_x86_64")
+        )
+        inputs = ResolveInputs(conflicts=(_extras_conflict("cpu", "gpu"),))
+        first, second = plan_project_inputs(
+            path, inputs, [target], extras=("cpu", "gpu"), groups=("dev",)
+        ).forks
+        assert first.contexts is not None
+
+        (root,) = first.requirements
+        root.extras.add("new")
+        root.specifier.prereleases = True
+
+        (context_root,) = first.contexts.selectors[("group", "dev")]
+        (other_root,) = second.requirements
+        for requirement in (context_root, other_root):
+            assert requirement.extras == {"extra"}
+            assert not requirement.specifier.prereleases
+
     @patch("nab_project.resolve.resolve_with_coordinator")
     def test_dispatches_to_universal_resolver(
         self,
@@ -1865,77 +1804,42 @@ class TestResolveUniversalPyproject:
             ("extra", "docs"): ["shared", "sphinx"],
         }
 
-    def test_exactly_one_with_no_member_raises(self, tmp_path: Path) -> None:
-        """A universal exactly-one set with no active member raises."""
+    @respx.mock
+    @pytest.mark.parametrize(
+        ("policy", "message"),
+        [
+            pytest.param(ConflictPolicy.EXACTLY_ONE, "exactly one", id="exactly-one"),
+            pytest.param(
+                ConflictPolicy.AT_LEAST_ONE, "at least one", id="at-least-one"
+            ),
+        ],
+    )
+    def test_missing_required_conflict_member_refuses_before_fetching(
+        self, tmp_path: Path, policy: ConflictPolicy, message: str
+    ) -> None:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(
             '[project]\nname = "x"\ndependencies = ["base"]\n'
             "[project.optional-dependencies]\n"
             'cpu = ["torch==2.0+cpu"]\n'
-            'gpu = ["torch==2.0+gpu"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            'conflicts = [{ members = [{ extra = "cpu" },'
-            ' { extra = "gpu" }], policy = "exactly-one" }]\n'
-            "[tool.nab.matrix]\n"
-            'python = "==3.11"\n'
-            'platforms = ["linux_x86_64"]\n'
+            'gpu = ["torch==2.0+gpu"]\n',
+            encoding="utf-8",
         )
-        with (
-            patch("nab_project.resolve.resolve_with_coordinator") as mock_universal,
-            pytest.raises(ConflictSelectionError, match="exactly one"),
-        ):
-            _resolved(
-                pyproject,
-                inputs=ResolveInputs(
-                    build_policy=BuildPolicy.NEVER,
-                    conflicts=(
-                        _extras_conflict(
-                            "cpu", "gpu", policy=ConflictPolicy.EXACTLY_ONE
-                        ),
-                    ),
-                ),
-                targets=Matrix(
-                    python="==3.11", platforms=(PlatformSpec("linux_x86_64"),)
-                ).expand(),
-            )
-        mock_universal.assert_not_called()
 
-    def test_at_least_one_with_no_member_raises(self, tmp_path: Path) -> None:
-        """A universal at-least-one set with no active member raises."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\nname = "x"\ndependencies = ["base"]\n'
-            "[project.optional-dependencies]\n"
-            'cpu = ["torch==2.0+cpu"]\n'
-            'gpu = ["torch==2.0+gpu"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            'conflicts = [{ members = [{ extra = "cpu" },'
-            ' { extra = "gpu" }], policy = "at-least-one" }]\n'
-            "[tool.nab.matrix]\n"
-            'python = "==3.11"\n'
-            'platforms = ["linux_x86_64"]\n'
-        )
-        with (
-            patch("nab_project.resolve.resolve_with_coordinator") as mock_universal,
-            pytest.raises(ConflictSelectionError, match="at least one"),
-        ):
+        with pytest.raises(ConflictSelectionError, match=message):
             _resolved(
                 pyproject,
+                HttpxAsyncTransport(),
                 inputs=ResolveInputs(
                     build_policy=BuildPolicy.NEVER,
-                    conflicts=(
-                        _extras_conflict(
-                            "cpu", "gpu", policy=ConflictPolicy.AT_LEAST_ONE
-                        ),
-                    ),
+                    conflicts=(_extras_conflict("cpu", "gpu", policy=policy),),
                 ),
                 targets=Matrix(
                     python="==3.11", platforms=(PlatformSpec("linux_x86_64"),)
                 ).expand(),
             )
-        mock_universal.assert_not_called()
+
+        assert not respx.calls
 
     @patch("nab_project.resolve.resolve_with_coordinator")
     def test_at_most_one_empty_does_not_raise(
@@ -2093,7 +1997,6 @@ class TestResolveUniversalPyproject:
         )
         mock_engine.assert_called_once()
 
-    @patch("nab_project.resolve.resolve_with_coordinator")
     @patch(
         "nab_project.project_input.plan.check_group_disjointness",
         wraps=check_group_disjointness,
@@ -2101,7 +2004,6 @@ class TestResolveUniversalPyproject:
     def test_repeated_active_groups_check_once(
         self,
         mock_check: MagicMock,
-        mock_engine: MagicMock,
         tmp_path: Path,
     ) -> None:
         """Forks sharing the same multi-group active set check disjointness once."""
@@ -2113,15 +2015,11 @@ class TestResolveUniversalPyproject:
             'gpu = ["torch==2.0+gpu"]\n'
             "[dependency-groups]\n"
             'dev = ["pytest"]\n'
-            'lint = ["ruff"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            'conflicts = [[{ extra = "cpu" }, { extra = "gpu" }]]\n'
-            "[tool.nab.matrix]\n"
-            'python = "==3.11"\n'
-            'platforms = ["linux_x86_64"]\n'
+            'lint = ["ruff"]\n',
+            encoding="utf-8",
         )
-        _resolved(
+
+        plan_project_inputs(
             pyproject,
             extras=["cpu", "gpu"],
             groups=["dev", "lint"],
@@ -2135,7 +2033,6 @@ class TestResolveUniversalPyproject:
         )
         assert _scanned_groups(mock_check) == [("dev", "lint")]
 
-    @patch("nab_project.resolve.resolve_with_coordinator")
     @patch(
         "nab_project.project_input.plan.check_group_disjointness",
         wraps=check_group_disjointness,
@@ -2143,7 +2040,6 @@ class TestResolveUniversalPyproject:
     def test_distinct_active_groups_check_each(
         self,
         mock_check: MagicMock,
-        mock_engine: MagicMock,
         tmp_path: Path,
     ) -> None:
         """Group-conflict forks carry different group sets, so each is scanned."""
@@ -2153,15 +2049,11 @@ class TestResolveUniversalPyproject:
             "[dependency-groups]\n"
             'dev = ["pytest"]\n'
             'cpu = ["torch==2.0+cpu"]\n'
-            'gpu = ["torch==2.0+gpu"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            'conflicts = [[{ group = "cpu" }, { group = "gpu" }]]\n'
-            "[tool.nab.matrix]\n"
-            'python = "==3.11"\n'
-            'platforms = ["linux_x86_64"]\n'
+            'gpu = ["torch==2.0+gpu"]\n',
+            encoding="utf-8",
         )
-        _resolved(
+
+        plan_project_inputs(
             pyproject,
             groups=["dev", "cpu", "gpu"],
             inputs=ResolveInputs(
@@ -2174,6 +2066,7 @@ class TestResolveUniversalPyproject:
         )
         assert _scanned_groups(mock_check) == [("dev", "cpu"), ("dev", "gpu")]
 
+    @respx.mock
     def test_conflict_in_a_later_fork_raises(self, tmp_path: Path) -> None:
         """A pair that conflicts only in the second fork raises before the resolve."""
         pyproject = tmp_path / "pyproject.toml"
@@ -2182,20 +2075,14 @@ class TestResolveUniversalPyproject:
             "[dependency-groups]\n"
             'dev = ["pkg>=2"]\n'
             'cpu = ["other"]\n'
-            'gpu = ["pkg<1"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            'conflicts = [[{ group = "cpu" }, { group = "gpu" }]]\n'
-            "[tool.nab.matrix]\n"
-            'python = "==3.11"\n'
-            'platforms = ["linux_x86_64"]\n'
+            'gpu = ["pkg<1"]\n',
+            encoding="utf-8",
         )
-        with (
-            patch("nab_project.resolve.resolve_with_coordinator") as mock_universal,
-            pytest.raises(ResolutionError) as info,
-        ):
+
+        with pytest.raises(ResolutionError) as info:
             _resolved(
                 pyproject,
+                HttpxAsyncTransport(),
                 groups=["dev", "cpu", "gpu"],
                 inputs=ResolveInputs(
                     build_policy=BuildPolicy.NEVER,
@@ -2205,42 +2092,15 @@ class TestResolveUniversalPyproject:
                     python="==3.11", platforms=(PlatformSpec("linux_x86_64"),)
                 ).expand(),
             )
-        mock_universal.assert_not_called()
+
+        assert not respx.calls
 
         assert str(info.value) == (
             "Dependency groups 'dev' and 'gpu' conflict on 'pkg': "
             "group 'dev' requires pkg>=2 but group 'gpu' requires pkg<1."
         )
 
-    def test_shared_group_requirements_are_independent_between_forks(
-        self, tmp_path: Path
-    ) -> None:
-        path = tmp_path / "pyproject.toml"
-        path.write_text(
-            '[project]\nname = "app"\nversion = "1"\n'
-            "[project.optional-dependencies]\ncpu = []\ngpu = []\n"
-            '[dependency-groups]\ndev = ["demo[extra]>=2"]\n',
-            encoding="utf-8",
-        )
-        target = ResolveTarget.for_declared(
-            python_version="3.12", spec=PlatformSpec("linux_x86_64")
-        )
-        inputs = ResolveInputs(conflicts=(_extras_conflict("cpu", "gpu"),))
-        first, second = plan_project_inputs(
-            path, inputs, [target], extras=("cpu", "gpu"), groups=("dev",)
-        ).forks
-        assert first.contexts is not None
-
-        (root,) = first.requirements
-        root.extras.add("new")
-        root.specifier.prereleases = True
-
-        (context_root,) = first.contexts.selectors[("group", "dev")]
-        (other_root,) = second.requirements
-        for requirement in (context_root, other_root):
-            assert requirement.extras == {"extra"}
-            assert not requirement.specifier.prereleases
-
+    @respx.mock
     def test_conflict_in_the_last_of_four_forks_raises(self, tmp_path: Path) -> None:
         """Two conflict sets fork four ways, and the last fork's conflict raises."""
         pyproject = tmp_path / "pyproject.toml"
@@ -2250,23 +2110,14 @@ class TestResolveUniversalPyproject:
             'cpu = ["other"]\n'
             'gpu = ["pkg>=2"]\n'
             'test = ["thing"]\n'
-            'docs = ["pkg<1"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            "conflicts = [\n"
-            '    [{ group = "cpu" }, { group = "gpu" }],\n'
-            '    [{ group = "test" }, { group = "docs" }],\n'
-            "]\n"
-            "[tool.nab.matrix]\n"
-            'python = "==3.11"\n'
-            'platforms = ["linux_x86_64"]\n'
+            'docs = ["pkg<1"]\n',
+            encoding="utf-8",
         )
-        with (
-            patch("nab_project.resolve.resolve_with_coordinator") as mock_universal,
-            pytest.raises(ResolutionError) as info,
-        ):
+
+        with pytest.raises(ResolutionError) as info:
             _resolved(
                 pyproject,
+                HttpxAsyncTransport(),
                 groups=["cpu", "gpu", "test", "docs"],
                 inputs=ResolveInputs(
                     build_policy=BuildPolicy.NEVER,
@@ -2279,7 +2130,8 @@ class TestResolveUniversalPyproject:
                     python="==3.11", platforms=(PlatformSpec("linux_x86_64"),)
                 ).expand(),
             )
-        mock_universal.assert_not_called()
+
+        assert not respx.calls
 
         assert str(info.value) == (
             "Dependency groups 'docs' and 'gpu' conflict on 'pkg': "
@@ -3024,123 +2876,84 @@ class TestResolvePyprojectLockShape:
 
 
 class TestSpecificModeTargetPlan:
-    """The resolve target: the host, or the environment the project declares."""
+    """Resolve and lock a local wheel for the requested environment."""
 
-    @staticmethod
-    def _mock_resolve(coord: MagicMock, resolver: MagicMock) -> None:
-        coord.return_value.__enter__ = lambda s: s
-        coord.return_value.__exit__ = MagicMock(return_value=False)
-        resolver.return_value.resolve.return_value = {}
-
-    @patch("nab_project._resolve.engine.build_target_lock")
-    @patch("nab_project._resolve.engine.Resolver")
-    @patch("nab_project._resolve.engine.Provider")
-    @patch("nab_project.resolve.FetchCoordinator")
-    def test_host_is_the_default_target(
-        self,
-        mock_coord_cls: MagicMock,
-        mock_provider_cls: MagicMock,
-        mock_resolver_cls: MagicMock,
-        mock_build_lock: MagicMock,
-        tmp_path: Path,
-    ) -> None:
-        """A project that declares no environment resolves for the host."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text('[project]\ndependencies = ["foo"]\n')
-        self._mock_resolve(mock_coord_cls, mock_resolver_cls)
-
-        _resolved(pyproject, _FAKE_TRANSPORT)
-
-        target = mock_provider_cls.call_args.kwargs["target"]
-        assert target == ResolveTarget.for_host()
-        assert target.host_faithful
-
-    @patch("nab_project._resolve.engine.build_target_lock")
-    @patch("nab_project._resolve.engine.Resolver")
-    @patch("nab_project._resolve.engine.Provider")
-    @patch("nab_project.resolve.FetchCoordinator")
-    def test_requires_python_does_not_steer_the_target(
-        self,
-        mock_coord_cls: MagicMock,
-        mock_provider_cls: MagicMock,
-        mock_resolver_cls: MagicMock,
-        mock_build_lock: MagicMock,
-        tmp_path: Path,
-    ) -> None:
-        """``requires-python`` is a declaration: the host stays the target.
-
-        It is recorded as the lock's ``requires-python`` and nothing else,
-        so a project supporting 3.9 and up still resolves for the host.
-        """
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\ndependencies = ["foo"]\n[tool.nab]\nrequires-python = ">=3.9"\n'
+    @pytest.fixture
+    def wheel_inputs(self, tmp_path: Path) -> ResolveInputs:
+        index = tmp_path / "wheels"
+        index.mkdir()
+        make_installable_wheel(index / "foo-1-py3-none-any.whl", "foo", "1")
+        make_installable_wheel(
+            index / "foo-2-py3-none-any.whl", "foo", "2", requires_python=">=3.12.4"
         )
-        self._mock_resolve(mock_coord_cls, mock_resolver_cls)
+        make_installable_wheel(
+            index / "winonly-1-py3-none-win_amd64.whl",
+            "winonly",
+            "1",
+            tags=("py3-none-win_amd64",),
+        )
+        return ResolveInputs(
+            build_policy=BuildPolicy.NEVER,
+            indexes=(IndexConfig("wheels", index.as_uri()),),
+        )
+
+    @pytest.mark.parametrize("requires_python", [None, ">=3.9"])
+    def test_resolves_for_the_host(
+        self, tmp_path: Path, wheel_inputs: ResolveInputs, requires_python: str | None
+    ) -> None:
+        pyproject = tmp_path / "pyproject.toml"
+        pyproject.write_text('[project]\ndependencies = ["foo>=1"]\n', encoding="utf-8")
+        inputs = wheel_inputs.replace(requires_python=requires_python)
 
         result = _resolved(
-            pyproject, _FAKE_TRANSPORT, inputs=ResolveInputs(requires_python=">=3.9")
+            pyproject, HttpxAsyncTransport(), inputs=inputs, offline=True
         )
 
-        target = mock_provider_cls.call_args.kwargs["target"]
-        assert target == ResolveTarget.for_host()
+        (target_result,) = result.target_results
+        assert target_result.target == ResolveTarget.for_host()
+        assert target_result.target.host_faithful
+        assert target_result.target.marker_env == default_environment()
+        assert target_result.require_lock().pins.keys() == {"foo"}
         assert (
-            build_lock_input(result, inputs=ResolveInputs(requires_python=">=3.9"))
-        ).requires_python == ">=3.9"
-
-    @patch("nab_project._resolve.engine.build_target_lock")
-    @patch("nab_project._resolve.engine.Resolver")
-    @patch("nab_project._resolve.engine.Provider")
-    @patch("nab_project.resolve.FetchCoordinator")
-    def test_environment_python_retargets_the_host(
-        self,
-        mock_coord_cls: MagicMock,
-        mock_provider_cls: MagicMock,
-        mock_resolver_cls: MagicMock,
-        mock_build_lock: MagicMock,
-        tmp_path: Path,
-    ) -> None:
-        """``[tool.nab.environment].python`` moves the python axis only."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\ndependencies = ["foo"]\n'
-            "[tool.nab.environment]\n"
-            'python = "3.10.5"\n'
+            build_lock_input(result, inputs=inputs).requires_python == requires_python
         )
-        self._mock_resolve(mock_coord_cls, mock_resolver_cls)
 
-        _resolved(pyproject, _FAKE_TRANSPORT, python_version="3.10.5")
-
-        target = mock_provider_cls.call_args.kwargs["target"]
-        assert target.python_full_version == "3.10.5"
-        assert target.platform_id == "host"
-
-    @patch("nab_project._resolve.engine.build_target_lock")
-    @patch("nab_project._resolve.engine.Resolver")
-    @patch("nab_project._resolve.engine.Provider")
-    @patch("nab_project.resolve.FetchCoordinator")
-    def test_environment_platform_declares_the_target(
-        self,
-        mock_coord_cls: MagicMock,
-        mock_provider_cls: MagicMock,
-        mock_resolver_cls: MagicMock,
-        mock_build_lock: MagicMock,
-        tmp_path: Path,
+    def test_python_retargets_the_host(
+        self, tmp_path: Path, wheel_inputs: ResolveInputs
     ) -> None:
-        """A declared platform builds a synthesized (non-host) target."""
         pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\ndependencies = ["foo"]\n'
-            "[tool.nab.environment]\n"
-            'python = "3.11"\n'
-            'platform = "windows_amd64"\n'
-        )
-        self._mock_resolve(mock_coord_cls, mock_resolver_cls)
+        pyproject.write_text('[project]\ndependencies = ["foo"]\n', encoding="utf-8")
 
-        _resolved(
+        inputs = wheel_inputs.replace(requires_python=">=3.10")
+
+        result = _resolved(
             pyproject,
-            _FAKE_TRANSPORT,
-            inputs=ResolveInputs(build_policy=BuildPolicy.NEVER),
+            HttpxAsyncTransport(),
+            inputs=inputs,
+            offline=True,
+            python_version="3.10.5",
+        )
+
+        (target_result,) = result.target_results
+        assert target_result.target.python_full_version == "3.10.5"
+        assert target_result.target.platform_id == "host"
+        assert target_result.pins == {"foo": V("1")}
+        assert build_lock_input(result, inputs=inputs).requires_python == ">=3.10"
+
+    def test_declared_platform_controls_markers_and_wheel_tags(
+        self, tmp_path: Path, wheel_inputs: ResolveInputs
+    ) -> None:
+        pyproject = tmp_path / "pyproject.toml"
+        pyproject.write_text(
+            '[project]\ndependencies = ["foo", "winonly; sys_platform == \'win32\'"]\n',
+            encoding="utf-8",
+        )
+
+        result = _resolved(
+            pyproject,
+            HttpxAsyncTransport(),
+            inputs=wheel_inputs,
+            offline=True,
             targets=(
                 ResolveTarget.for_declared(
                     python_version="3.11", spec=PlatformSpec("windows_amd64")
@@ -3148,40 +2961,25 @@ class TestSpecificModeTargetPlan:
             ),
         )
 
-        target = mock_provider_cls.call_args.kwargs["target"]
-        assert target.platform_id == "windows_amd64"
-        assert target.marker_env["sys_platform"] == "win32"
-        assert target.python_version == "3.11"
-        assert not target.host_faithful
+        (target_result,) = result.target_results
+        assert target_result.target.platform_id == "windows_amd64"
+        assert target_result.target.marker_env["sys_platform"] == "win32"
+        assert target_result.target.python_version == "3.11"
+        assert not target_result.target.host_faithful
+        assert target_result.pins == {"foo": V("1"), "winonly": V("1")}
 
-    @patch("nab_project._resolve.engine.build_target_lock")
-    @patch("nab_project._resolve.engine.Resolver")
-    @patch("nab_project._resolve.engine.Provider")
-    @patch("nab_project.resolve.FetchCoordinator")
-    def test_python_override_wins_over_the_environment(
-        self,
-        mock_coord_cls: MagicMock,
-        mock_provider_cls: MagicMock,
-        mock_resolver_cls: MagicMock,
-        mock_build_lock: MagicMock,
-        tmp_path: Path,
+    def test_declared_python_keeps_the_micro_version(
+        self, tmp_path: Path, wheel_inputs: ResolveInputs
     ) -> None:
-        """``--python`` moves the python axis of a declared environment."""
         pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\ndependencies = ["foo"]\n'
-            "[tool.nab]\n"
-            'build-policy = "never"\n'
-            "[tool.nab.environment]\n"
-            'python = "3.11"\n'
-            'platform = "linux_aarch64"\n'
-        )
-        self._mock_resolve(mock_coord_cls, mock_resolver_cls)
+        pyproject.write_text('[project]\ndependencies = ["foo"]\n', encoding="utf-8")
+        inputs = wheel_inputs.replace(requires_python=">=3.10")
 
-        _resolved(
+        result = _resolved(
             pyproject,
-            _FAKE_TRANSPORT,
-            inputs=ResolveInputs(build_policy=BuildPolicy.NEVER),
+            HttpxAsyncTransport(),
+            inputs=inputs,
+            offline=True,
             targets=(
                 ResolveTarget.for_declared(
                     python_version="3.12",
@@ -3191,9 +2989,10 @@ class TestSpecificModeTargetPlan:
             ),
         )
 
-        target = mock_provider_cls.call_args.kwargs["target"]
-        assert target.python_full_version == "3.12.4"
-        assert target.platform_id == "linux_aarch64"
+        (target_result,) = result.target_results
+        assert target_result.target.python_full_version == "3.12.4"
+        assert target_result.pins == {"foo": V("2")}
+        assert build_lock_input(result, inputs=inputs).requires_python == ">=3.10"
 
 
 class TestLoadGroupRequirements:
@@ -5485,162 +5284,101 @@ class TestCheckGroupDisjointnessAcrossTuples:
 
 
 class TestResolveUniversalPyprojectGroupConflict:
-    """``resolve_universal_pyproject`` raises early for a direct group
-    conflict instead of returning per-tuple ``TupleResult.error``
-    strings."""
-
-    def test_marker_gated_conflict_raises_early(self, tmp_path: Path) -> None:
-        """A conflict live on only one matrix tuple raises before resolve.
-
-        ``resolve_universal`` is patched so a regression that lets the
-        pre-pass slip through would call it (and the assertion that it
-        was never called fails) rather than reaching PyPI.
-        """
+    @respx.mock
+    @pytest.mark.parametrize(
+        ("requirement", "conflicting_targets"),
+        [
+            pytest.param(
+                "foo<2 ; python_version < '3.12'",
+                ("py311-linux_x86_64",),
+                id="one-target",
+            ),
+            pytest.param(
+                "foo<2",
+                ("py311-linux_x86_64", "py312-linux_x86_64"),
+                id="both-targets",
+            ),
+        ],
+    )
+    def test_conflict_raises_before_index_requests(
+        self,
+        tmp_path: Path,
+        requirement: str,
+        conflicting_targets: tuple[str, ...],
+    ) -> None:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(
             '[project]\nname = "x"\ndependencies = ["base"]\n'
             "[dependency-groups]\n"
-            "a = [\"foo<2 ; python_version < '3.12'\"]\n"
-            'b = ["foo>=2"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            "[tool.nab.matrix]\n"
-            'python = ">=3.11,<3.13"\n'
-            'platforms = ["linux_x86_64"]\n'
+            f'a = ["{requirement}"]\n'
+            'b = ["foo>=2"]\n',
+            encoding="utf-8",
         )
-        with (
-            patch("nab_project.resolve.resolve_with_coordinator") as mock_universal,
-            pytest.raises(ResolutionError) as info,
-        ):
-            _resolved(
-                pyproject,
-                groups=["a", "b"],
-                inputs=ResolveInputs(build_policy=BuildPolicy.NEVER),
-                targets=Matrix(
-                    python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
-                ).expand(),
+        targets = Matrix(
+            python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
+        ).expand()
+
+        with pytest.raises(ResolutionError) as info:
+            resolve_for_targets(
+                pyproject, HttpxAsyncTransport(), groups=["a", "b"], targets=targets
             )
-        mock_universal.assert_not_called()
+
         message = str(info.value)
         assert "Dependency groups" in message
         assert "'a'" in message
         assert "'b'" in message
         assert "foo" in message
-        assert "py311-linux_x86_64" in message
-        assert "py312-linux_x86_64" not in message
-
-    def test_conflict_on_all_tuples_raises_early(self, tmp_path: Path) -> None:
-        """An unconditional conflict raises naming every tuple."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\nname = "x"\ndependencies = ["base"]\n'
-            "[dependency-groups]\n"
-            'a = ["foo<2"]\n'
-            'b = ["foo>=2"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            "[tool.nab.matrix]\n"
-            'python = ">=3.11,<3.13"\n'
-            'platforms = ["linux_x86_64"]\n'
+        assert (
+            tuple(t.label for t in targets if t.label in message) == conflicting_targets
         )
-        with (
-            patch("nab_project.resolve.resolve_with_coordinator") as mock_universal,
-            pytest.raises(ResolutionError) as info,
-        ):
-            _resolved(
-                pyproject,
-                groups=["a", "b"],
-                inputs=ResolveInputs(build_policy=BuildPolicy.NEVER),
-                targets=Matrix(
-                    python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
-                ).expand(),
-            )
-        mock_universal.assert_not_called()
-        message = str(info.value)
-        assert "py311-linux_x86_64" in message
-        assert "py312-linux_x86_64" in message
+        assert not respx.calls
 
-    @patch("nab_project.resolve.resolve_with_coordinator")
-    def test_no_conflict_proceeds_to_resolve(
-        self, mock_universal: MagicMock, tmp_path: Path
+    @pytest.mark.parametrize(
+        ("groups", "expected_pins"),
+        [
+            pytest.param(("a", "b"), {"base": V("1"), "foo": V("2")}, id="two-groups"),
+            pytest.param(("a",), {"base": V("1"), "foo": V("3")}, id="one-group"),
+            pytest.param((), {"base": V("1")}, id="no-groups"),
+        ],
+    )
+    def test_compatible_selection_resolves_on_every_target(
+        self, tmp_path: Path, groups: tuple[str, ...], expected_pins: dict[str, Version]
     ) -> None:
-        """Two compatible groups skip the pre-pass and reach resolution."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
+        project = tmp_path / "pyproject.toml"
+        project.write_text(
             '[project]\nname = "x"\ndependencies = ["base"]\n'
             "[dependency-groups]\n"
             'a = ["foo>=1"]\n'
-            'b = ["foo<5"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            "[tool.nab.matrix]\n"
-            'python = ">=3.11,<3.13"\n'
-            'platforms = ["linux_x86_64"]\n'
+            'b = ["foo<3"]\n',
+            encoding="utf-8",
         )
-        sentinel = MagicMock()
-        mock_universal.return_value = sentinel
-        result = _resolved(
-            pyproject,
-            groups=["a", "b"],
-            inputs=ResolveInputs(build_policy=BuildPolicy.NEVER),
-            targets=Matrix(
-                python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
-            ).expand(),
-        )
-        assert result is sentinel
+        index = tmp_path / "wheels"
+        index.mkdir()
+        for name, version in (("base", "1"), ("foo", "1"), ("foo", "2"), ("foo", "3")):
+            make_installable_wheel(
+                index / f"{name}-{version}-py3-none-any.whl", name, version
+            )
+        targets = Matrix(
+            python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
+        ).expand()
 
-    @patch("nab_project.resolve.resolve_with_coordinator")
-    def test_single_group_skips_prepass(
-        self, mock_universal: MagicMock, tmp_path: Path
-    ) -> None:
-        """One group means no pair to check; resolution proceeds."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\nname = "x"\ndependencies = ["base"]\n'
-            "[dependency-groups]\n"
-            'a = ["foo<2"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            "[tool.nab.matrix]\n"
-            'python = ">=3.11,<3.13"\n'
-            'platforms = ["linux_x86_64"]\n'
+        result = resolve_for_targets(
+            project,
+            HttpxAsyncTransport(),
+            groups=groups,
+            targets=targets,
+            inputs=ResolveInputs(indexes=(IndexConfig("wheels", index.as_uri()),)),
+            offline=True,
         )
-        sentinel = MagicMock()
-        mock_universal.return_value = sentinel
-        result = _resolved(
-            pyproject,
-            groups=["a"],
-            inputs=ResolveInputs(build_policy=BuildPolicy.NEVER),
-            targets=Matrix(
-                python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
-            ).expand(),
-        )
-        assert result is sentinel
 
-    @patch("nab_project.resolve.resolve_with_coordinator")
-    def test_no_groups_skips_prepass(
-        self, mock_universal: MagicMock, tmp_path: Path
-    ) -> None:
-        """Zero groups means the pre-pass is a no-op; resolution proceeds."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\nname = "x"\ndependencies = ["base"]\n'
-            "[tool.nab]\n"
-            'mode = "universal"\n'
-            "[tool.nab.matrix]\n"
-            'python = ">=3.11,<3.13"\n'
-            'platforms = ["linux_x86_64"]\n'
+        assert [
+            target_result.target.label for target_result in result.target_results
+        ] == [target.label for target in targets]
+        result.raise_for_failure()
+        assert all(
+            target_result.pins == expected_pins
+            for target_result in result.target_results
         )
-        sentinel = MagicMock()
-        mock_universal.return_value = sentinel
-        result = _resolved(
-            pyproject,
-            inputs=ResolveInputs(build_policy=BuildPolicy.NEVER),
-            targets=Matrix(
-                python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
-            ).expand(),
-        )
-        assert result is sentinel
 
 
 def _index_wheels(name: str, *versions: str) -> list[WheelFile]:
@@ -6962,39 +6700,51 @@ class TestBuildRequirementsResolve:
         assert _pins(result) == {"runtime-only": V("2.0")}
 
     def test_default_groups_do_not_reach_a_build_lock(self, tmp_path: Path) -> None:
-        """A project's default group describes its runtime, not its build."""
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(
             '[project]\nname = "proj"\ndependencies = []\n'
             '[build-system]\nrequires = ["hatchling"]\n'
             "[dependency-groups]\n"
-            'dev = ["pytest"]\n'
-            "[tool.nab]\n"
-            'default-groups = ["dev"]\n'
+            'dev = ["pytest"]\n',
+            encoding="utf-8",
         )
+        inputs = ResolveInputs(default_groups=("dev",))
+        targets = (ResolveTarget.for_host(),)
 
-        result = self._mocked_resolve(pyproject, build_requirements=True)
+        runtime = plan_project_inputs(pyproject, inputs, targets)
+        build = plan_project_inputs(pyproject, inputs, targets, build_requirements=True)
 
-        assert _pins(result) == {"hatchling": V("2.0")}
+        (runtime_fork,) = runtime.forks
+        (build_fork,) = build.forks
+        assert runtime_fork.requirements == (Requirement("pytest"),)
+        assert build_fork.requirements == (Requirement("hatchling"),)
+        assert build.inputs.default_groups == ()
 
-    def test_conflicts_over_absent_groups_do_not_refuse_the_run(
-        self, tmp_path: Path
-    ) -> None:
-        """Conflicts are declared over a selection a build lock does not have."""
+    def test_a_build_lock_ignores_runtime_conflict_policy(self, tmp_path: Path) -> None:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(
             '[project]\nname = "proj"\ndependencies = []\n'
             '[build-system]\nrequires = ["hatchling"]\n'
             "[dependency-groups]\n"
             'cpu = ["torch-cpu"]\n'
-            'gpu = ["torch-gpu"]\n'
-            "[tool.nab]\n"
-            'conflicts = [[{ group = "cpu" }, { group = "gpu" }]]\n'
+            'gpu = ["torch-gpu"]\n',
+            encoding="utf-8",
         )
+        inputs = ResolveInputs(
+            conflicts=(
+                _groups_conflict("cpu", "gpu", policy=ConflictPolicy.EXACTLY_ONE),
+            )
+        )
+        targets = (ResolveTarget.for_host(),)
 
-        result = self._mocked_resolve(pyproject, build_requirements=True)
+        with pytest.raises(ConflictSelectionError, match="exactly one"):
+            plan_project_inputs(pyproject, inputs, targets)
 
-        assert _pins(result) == {"hatchling": V("2.0")}
+        build = plan_project_inputs(pyproject, inputs, targets, build_requirements=True)
+
+        (fork,) = build.forks
+        assert fork.requirements == (Requirement("hatchling"),)
+        assert build.inputs.conflicts == ()
 
     @patch("nab_project.resolve.resolve_with_coordinator")
     def test_every_target_gets_the_build_requires(
@@ -7102,29 +6852,40 @@ class TestBuildGroup:
     )
 
     @staticmethod
-    def _mocked_resolve(pyproject: Path, **kwargs: object) -> ResolveResult:
-        """Resolve ``pyproject`` against a provider that pins everything at 2.0."""
-        with (
-            patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls,
-            patch("nab_project._resolve.engine.Provider") as mock_provider_cls,
-            patch("nab_project._resolve.engine.build_target_lock"),
-        ):
-            mock_coord_cls.return_value.__enter__ = lambda s: s
-            mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-            mock_provider = mock_provider_cls.return_value
-            mock_provider.choose_version.return_value = V("2.0")
-            mock_provider.get_dependencies.return_value = {}
-            mock_provider.prioritize.return_value = 1
-            return _resolved(
-                pyproject, _FAKE_TRANSPORT, python_version="3.12.0", **kwargs
-            )
+    def _resolve(
+        pyproject: Path,
+        *,
+        inputs: ResolveInputs | None = None,
+        groups: Sequence[str] = (),
+        targets: Sequence[ResolveTarget] | None = None,
+        build_requirements: bool = False,
+    ) -> ResolveResult:
+        index = pyproject.parent / "wheels"
+        index.mkdir()
+        for package in ("runtime-only", "hatchling", "torch-cpu", "torch-gpu"):
+            filename = f"{package.replace('-', '_')}-2.0-py3-none-any.whl"
+            make_installable_wheel(index / filename, package, "2.0")
+        config = ResolveInputs() if inputs is None else inputs
+        config = config.replace(indexes=(IndexConfig("wheels", index.as_uri()),))
+
+        result = resolve_for_targets(
+            pyproject,
+            HttpxAsyncTransport(),
+            targets=(ResolveTarget.for_host(),) if targets is None else targets,
+            inputs=config,
+            groups=groups,
+            offline=True,
+            build_requirements=build_requirements,
+        )
+        result.raise_for_failure()
+        return result
 
     def test_build_requires_join_the_resolve(self, tmp_path: Path) -> None:
         """Naming a group puts the build requirements in the lock."""
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(self._PYPROJECT + _BOTH_GROUPS)
 
-        result = self._mocked_resolve(
+        result = self._resolve(
             pyproject, inputs=ResolveInputs(base_group="main", build_group="build")
         )
 
@@ -7135,7 +6896,7 @@ class TestBuildGroup:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(self._PYPROJECT)
 
-        result = self._mocked_resolve(pyproject)
+        result = self._resolve(pyproject)
 
         assert _pins(result) == {"runtime-only": V("2.0")}
 
@@ -7152,7 +6913,7 @@ class TestBuildGroup:
         with pytest.raises(
             InvalidProjectRequirementError, match=r"declares no \[build-system\]"
         ):
-            self._mocked_resolve(
+            self._resolve(
                 pyproject,
                 inputs=ResolveInputs(base_group="main", build_group="build"),
             )
@@ -7173,9 +6934,7 @@ class TestBuildGroup:
         )
         inputs = inputs_for_build_requirements(configured)
 
-        result = self._mocked_resolve(
-            pyproject, inputs=configured, build_requirements=True
-        )
+        result = self._resolve(pyproject, inputs=configured, build_requirements=True)
         lock_input = build_lock_input(result, inputs=inputs)
 
         assert _pins(result) == {"hatchling": V("2.0")}
@@ -7183,10 +6942,7 @@ class TestBuildGroup:
         assert lock_input.active_groups == ()
         assert lock_input.default_groups == ()
 
-    @patch("nab_project.resolve.resolve_with_coordinator")
-    def test_build_requires_join_every_conflict_fork(
-        self, mock_engine: MagicMock, tmp_path: Path
-    ) -> None:
+    def test_build_requires_join_every_conflict_fork(self, tmp_path: Path) -> None:
         """A project is built the same way whichever member is selected."""
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(
@@ -7199,31 +6955,28 @@ class TestBuildGroup:
             'conflicts = [[{ group = "cpu" }, { group = "gpu" }]]\n'
         )
 
-        with patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls:
-            mock_coord_cls.return_value.__enter__ = lambda coordinator: coordinator
-            mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-            _resolved(
-                pyproject,
-                _FAKE_TRANSPORT,
-                groups=("cpu", "gpu"),
-                python_version="3.12.0",
-                inputs=ResolveInputs(
-                    base_group="main",
-                    build_group="build",
-                    conflicts=(_groups_conflict("cpu", "gpu"),),
-                ),
-            )
+        groups = ("cpu", "gpu")
+        inputs = ResolveInputs(
+            base_group="main",
+            build_group="build",
+            conflicts=(_groups_conflict(*groups),),
+        )
 
-        forks = mock_engine.call_args.kwargs["forks"]
-        assert len(forks) == 2
-        for fork in forks:
-            assert "hatchling" in {r.name for r in fork.requirements}
-            assert ("group", "build") in fork.contexts.selectors
+        result = self._resolve(pyproject, groups=groups, inputs=inputs)
+        lock_input = build_lock_input(result, inputs=inputs, dependency_groups=groups)
+        lock = build_pylock(lock_input, lock_dir=tmp_path)
 
-    @patch("nab_project.resolve.resolve_with_coordinator")
-    def test_the_matrix_still_expands(
-        self, mock_engine: MagicMock, tmp_path: Path
-    ) -> None:
+        assert _pylock_selected(lock, dependency_groups=["build"]) == {"hatchling"}
+        assert _pylock_selected(lock, dependency_groups=["cpu", "build"]) == {
+            "hatchling",
+            "torch-cpu",
+        }
+        assert _pylock_selected(lock, dependency_groups=["gpu", "build"]) == {
+            "hatchling",
+            "torch-gpu",
+        }
+
+    def test_the_matrix_still_expands(self, tmp_path: Path) -> None:
         """A static requires list needs no interpreter to read, so it goes wide."""
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(
@@ -7236,29 +6989,25 @@ class TestBuildGroup:
             'platforms = ["linux_x86_64"]\n'
         )
 
-        with patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls:
-            mock_coord_cls.return_value.__enter__ = lambda coordinator: coordinator
-            mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-            _resolved(
-                pyproject,
-                _FAKE_TRANSPORT,
-                inputs=ResolveInputs(
-                    base_group="main",
-                    build_group="build",
-                    build_policy=BuildPolicy.NEVER,
-                ),
-                targets=Matrix(
-                    python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
-                ).expand(),
-            )
+        result = self._resolve(
+            pyproject,
+            inputs=ResolveInputs(
+                base_group="main",
+                build_group="build",
+                build_policy=BuildPolicy.NEVER,
+            ),
+            targets=Matrix(
+                python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
+            ).expand(),
+        )
 
-        targets = mock_engine.call_args.args[1]
-        assert [t.label for t in targets] == [
-            "py311-linux_x86_64",
-            "py312-linux_x86_64",
-        ]
-        (fork,) = mock_engine.call_args.kwargs["forks"]
-        assert [str(r) for r in fork.requirements] == ["runtime-only", "hatchling"]
+        pins = {"runtime-only": V("2.0"), "hatchling": V("2.0")}
+        assert {
+            target.target.label: target.pins for target in result.target_results
+        } == {
+            "py311-linux_x86_64": pins,
+            "py312-linux_x86_64": pins,
+        }
 
 
 class TestBuildGroupMarkers:
