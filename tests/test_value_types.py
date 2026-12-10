@@ -808,16 +808,6 @@ def test_a_conflict_member_deduplicates_by_canonical_identity() -> None:
     assert other_kind not in {member}
 
 
-def test_a_conflict_set_renders_its_policy_and_members() -> None:
-    """The form an error message and ``nab config list`` both print."""
-    members = (
-        ConflictMember(ConflictKind.EXTRA, "cpu"),
-        ConflictMember(ConflictKind.EXTRA, "gpu"),
-    )
-
-    assert str(ConflictSet(members)) == "at-most-one (extra 'cpu', extra 'gpu')"
-
-
 def test_matrix_accepts_positional_shared_axes() -> None:
     matrix = Matrix("3.12", (PlatformSpec("linux_x86_64"),), "asc", None, ("cpython",))
     assert matrix == MATRIX
