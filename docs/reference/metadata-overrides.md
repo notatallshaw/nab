@@ -1,19 +1,21 @@
 # Metadata overrides
 
-`dependencies`, `requires-python`, and `provides-extra` replace published metadata for the selected
-versions. Use them when metadata is wrong, absent, dynamic, or unbuildable. nab trusts the
-replacement and does not verify it against the artifact.
+Use a metadata override when a package's published metadata is wrong, missing, or cannot be built.
+Nab trusts the values you supply.
 
-Each field replaces its own field independently, so a `dependencies` override on one range and a
-`requires-python` override on another (overlapping) range coexist; only two entries setting the
-**same** field over overlapping ranges are an error.
+| Field             | Replacement for the selected versions |
+| ----------------- | ------------------------------------- |
+| `dependencies`    | Complete list of runtime requirements |
+| `requires-python` | Python version specifier              |
+| `provides-extra`  | Complete list of extra names          |
+
+Overlapping version ranges can set different fields. If two entries set the same field, their ranges
+must be disjoint.
 
 ## `dependencies`
 
-`dependencies` states the runtime dependencies for the selected versions, replacing whatever the
-distribution declares. Each item is a full PEP 508 requirement, so extras, markers, and version
-specifiers are all allowed on a value (unlike the selector key, which takes only a name and an
-optional specifier).
+Each list item is a PEP 508 requirement and can include extras, markers, or version specifiers. The
+selector key takes a package name and an optional version specifier.
 
 ```toml
 # Replace chumpy's declared runtime deps for every version.
@@ -30,9 +32,7 @@ match = ["some-pkg <= 2.0"]
 dependencies = ["requests>=2"]
 ```
 
-The list is the complete replacement, not an addition: the declared dependencies for the matched
-versions are dropped and the override's list is used instead. An empty list removes all runtime
-dependencies:
+Set `dependencies = []` to remove all runtime requirements.
 
 ```toml
 # Resolve broken-pkg <= 1.0 with no runtime dependencies at all.
@@ -40,9 +40,8 @@ dependencies:
 dependencies = []
 ```
 
-Omitting the key keeps the declared dependencies; `[]` removes them. An empty list still sets the
-field, so two entries setting `dependencies` over overlapping ranges are a
-[configuration error](package-policy.md).
+Omit the key to keep the published dependency list. An empty list still counts when checking for
+[overlapping overrides](package-policy.md).
 
 ## `requires-python`
 
@@ -84,28 +83,25 @@ dependencies = ["werkzeug>=0.14", "click>=5.1 ; extra == 'dotenv'"]
 provides-extra = ["dotenv"]
 ```
 
-When `provides-extra` is set it is authoritative for the whole extra set: it is never merged with
-the package's declared extras. An extra exists only if `provides-extra` lists it. nab evaluates
-dependency markers for those extras, using replacement `dependencies` when set or the parsed
-`Requires-Dist` otherwise.
+| Override                                             | Extras nab recognizes                               |
+| ---------------------------------------------------- | --------------------------------------------------- |
+| `provides-extra` is set                              | The listed names. An empty list declares no extras. |
+| `dependencies` is set and `provides-extra` is absent | None                                                |
+| Neither field is set                                 | The package's published extras                      |
 
-- When `provides-extra` is absent, the extras fall back to the package's parsed extras, unless
-  `dependencies` is also replaced. A `requires-python`-only override therefore keeps the package's
-  declared extras and their dependencies. Replacing `dependencies` without declaring
-  `provides-extra` drops the extras, since the parsed dependency lines conditioned on the extra are
-  gone once the list is replaced.
-- A dropped extra has no effect unless it is requested. Requesting a dropped extra directly (a
-  root/user `flask[async]`) raises in the error-user and backtrack extras modes; a transitive
-  request (another package depending on `flask[async]`) warns and drops the extra's dependencies,
-  except in the backtrack mode, which skips versions that lack the extra instead.
-- An empty list (`provides-extra = []`) declares no extras and is distinct from omitting the key.
+Nab evaluates markers for these extras using replacement `dependencies` if supplied, or the
+artifact's `Requires-Dist` otherwise.
+
+A missing extra matters only when a dependency requests it. The default extras policy rejects a
+direct request such as `flask[async]`. If another package requests the extra, nab warns and proceeds
+without that extra's dependencies. Under the provider's backtracking policy, a transitive request
+skips versions that lack the extra.
 
 ## Skip-fetch: resolving without the artifact
 
-When an entry sets `dependencies` (an empty list counts), nab resolves the matched versions from the
-declared metadata alone: the resolver computes their dependencies without fetching or building the
-per-version metadata. This is what lets a package that nab cannot fetch or build (an sdist-only or
-dynamic-metadata package under `build-policy = "never"`) still resolve:
+Setting `dependencies` lets nab calculate dependencies from the override without fetching or
+building the matching release's metadata. This works for packages that require a build to discover
+their dependencies, including under `build-policy = "never"`.
 
 ```toml
 # Resolve a dynamic-metadata, sdist-only package without building it.
@@ -113,14 +109,10 @@ dynamic-metadata package under `build-policy = "never"`) still resolve:
 dependencies = ["numpy>=1.8.1"]
 ```
 
-The package listing is still fetched (the lock needs the files, hashes, and upload times, and the
-Python filter still runs), but the resolver does not fetch or build the per-version metadata to
-compute dependencies. A partial override that sets only `requires-python` still needs the artifact
-for its dependencies and does not skip.
-
-Under skip-fetch a co-set `trust-unverified-deps` becomes moot, since no sdist is parsed. A co-set
-`dist-policy` is not: it still filters the candidate listing, so `dist-policy = "wheel-only"` on an
-sdist-only package removes every version before the override can apply.
+Nab still reads the index listing for file hashes, upload times, and Python compatibility.
+`dist-policy` still filters files. For example, `wheel-only` excludes an sdist-only package even
+when an override supplies its dependencies. `trust-unverified-deps` applies when nab reads source
+metadata. If you override only `requires-python`, nab still reads metadata for dependencies.
 
 ## Scope and the per-index rule
 

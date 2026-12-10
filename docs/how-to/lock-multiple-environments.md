@@ -36,11 +36,11 @@ python = "==3.11"
 implementations = ["pypy"]
 ```
 
-For both CPython builds from 3.14 onward, use a feature list in the base matrix:
+To lock both CPython builds for 3.14 and 3.15, use a feature list in the base matrix.
 
 ```toml
 [tool.nab.matrix]
-python = ">=3.14,<3.18"
+python = ">=3.14,<3.16"
 platforms = ["linux_x86_64", "windows_amd64"]
 free-threaded = [false, true]
 ```
@@ -84,10 +84,9 @@ nab lock --format requirements \
   --output 'requirements-{python_version}-{platform_id}.txt'
 ```
 
-These commands resolve again; they do not export the saved lock. The combined stdout format is for
-inspection. File templates must distinguish every target, so use the second command with the base
-matrix only. See [Output formats](../reference/formats.md) for implementation/ABI collisions and
-conflict selections.
+Both commands resolve the project again. Use the combined stdout output for inspection. The file
+template works when Python version and platform distinguish the target outputs. See
+[Output formats](../reference/formats.md) for conflict selections and targets that share a filename.
 
 For one shared installable file, keep pylock output and follow [Use a lock](use-the-lock.md). If any
 target fails, Nab writes no new output; see [Resolution failures](../reference/diagnostics.md).

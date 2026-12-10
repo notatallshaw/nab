@@ -41,10 +41,12 @@ The fetch coordinator can use these optional interfaces to decide what to prefet
   package when the index supplies no metadata sidecar. The coordinator overlaps these reads after
   the origin has served a partial wheel read and there is spare fetch capacity.
 
-Custom fetch coordinators can implement just the interfaces they use. Automatic version deferral and
-admission apply to the default prefetch window and the built-in provider. Package overrides disable
-the Python-bound check. A version preference also postpones default prefetch for a transitive
-dependency, except when overrides or lowest-version ordering apply.
+Custom fetch coordinators can implement just the interfaces they use. With the built-in provider:
+
+- Automatic prerelease deferral and Python-bound admission apply to the default prefetch window.
+- Package overrides disable the Python-bound check.
+- A version preference postpones default prefetch for transitive dependencies. Package overrides and
+  lowest-version ordering skip that postponement.
 
 ## Cache-only fetches
 
@@ -81,24 +83,13 @@ target tags -> admission answers -> candidate view -> resolver
 
 ## Previous-lock preferences
 
-`nab-project` projects a saved PEP 751 lock onto each target's combined extras and groups.
-`LockPreferences` supplies versions to `nab-provider`, which checks live candidates, metadata and
-artifacts. The CLI exposes this policy through
-[`--lock-policy prefer-existing`](../reference/cli.md#--lock-policy-resolveprefer-existingreuse).
+`nab-project` selects saved versions for each target's extras and groups. `LockPreferences` passes
+those versions to `nab-provider`, which checks current candidates, metadata and artifacts. If the
+saved graph cannot be used, `nab-project` discards the trial provider and solver and starts a fresh
+solve with those version preferences.
 
-With `prefer-existing`, the project:
-
-1. Tries the saved dependency graph against current package information.
-2. Discards the trial provider and solver if the graph changes or cannot be reused.
-3. Starts fresh solving with the saved versions as preferences.
-
-Old dependency declarations and artifact records are not reused.
-
-`LockPolicy.REUSE` checks the saved solution before live resolution. Unsupported mutable or file
-sources use live resolution. An accepted lock stays unchanged and no index transport is created;
-remote freshness is not checked.
-
-The CLI selects the policy and reports whether the saved lock was reused.
+The CLI chooses when to check a saved solution or pass version preferences to the project resolver.
+See [Lock policies](../reference/lock-policy.md) for the conditions for each behavior.
 
 ## Driving the provider without networking
 
@@ -128,16 +119,18 @@ resolver = Resolver(
 print(resolver.resolve({"app": VersionRange.full()}))
 ```
 
-Here `make_coordinator` supplies an in-memory implementation of `FetchPort`. To use your own HTTP
-session and downloader, provide an implementation of that interface. The fetcher stores queued
-results in the shared index. `materialize_source(request)` returns the source tree and its metadata
-directly. `build_sdist_metadata(...)` returns the built metadata. The provider caches it by sdist
-version and URL and checks it for each target. Use `nab_project.resolve.resolve_for_targets` when
-resolving a project.
+`make_coordinator` supplies an in-memory `FetchPort`. To use your own HTTP session and downloader,
+implement `FetchPort` and publish queued results in the shared index. `materialize_source(request)`
+returns the source tree and metadata directly. `build_sdist_metadata(...)` returns built metadata,
+which the provider caches by sdist version and URL and checks for each target.
 
-Use `nab_project.resolve.resolve_with_coordinator()` when you already have an open fetch handle and
-the requirements to resolve. The handle implements `nab_project.resolve.ProjectFetchPort`, which
-adds index names, prefetch settings, and a build-preparation capability to `FetchPort`.
+| Starting point                        | Entry point                                      |
+| ------------------------------------- | ------------------------------------------------ |
+| Project file and transport            | `nab_project.resolve.resolve_for_targets()`      |
+| Requirements and an open fetch handle | `nab_project.resolve.resolve_with_coordinator()` |
+
+The open handle implements `nab_project.resolve.ProjectFetchPort`. It adds index names, prefetch
+settings and build preparation to `FetchPort`.
 
 ### Collect active dependency declarations
 

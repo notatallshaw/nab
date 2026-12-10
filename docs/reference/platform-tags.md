@@ -85,9 +85,11 @@ python = "3.15"
 platform = { id = "linux_x86_64", free-threaded = true }
 ```
 
-`free-threaded = true` selects the `cp3XXt` ABI and excludes ordinary `cp3XX` and `abi3` wheels. It
-requires CPython 3.13 or newer; the default is `false`. Runtime GIL settings do not change the ABI.
-For both builds in one matrix, set
+`free-threaded = true` requires CPython 3.13 or newer and defaults to `false`. It selects the
+`cp3XXt` ABI and accepts compatible `abi3t` wheels. CPython 3.15 introduced the free-threaded stable
+ABI in [PEP 803](https://peps.python.org/pep-0803/).
+
+Runtime GIL settings do not change the ABI. For both builds in one matrix, set
 [matrix.free-threaded = [false, true]](target-matrix.md#select-python-builds).
 
 ## Kernel marker values

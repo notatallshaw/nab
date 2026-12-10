@@ -33,7 +33,6 @@ if TYPE_CHECKING:
     from nab_provider.testing import FakeFetchPort
 
 
-# The runner scripts loaded here import their siblings by bare name.
 pytestmark = pytest.mark.benchmark
 
 _STANDARD_FILES = 14

@@ -18,8 +18,8 @@ component.
 | `nab-project`    | Fetch coordination, project inputs, PEP 517 builds, resolve orchestration, lock writing and downloads | candidates, markersets, provider, index, resolver          |
 | `nab`            | Configuration, CLI commands and output                                                                | candidates, markersets, provider, index, project, resolver |
 
-The index library uses the provider's index record types for listings and owns its HTTP freshness
-policy. Candidate search remains in nab-candidates.
+`nab-resolver` uses only the standard library. The other distributions use `packaging`. The index
+library also uses urllib3 and truststore for HTTP.
 
 ### Preparing project inputs
 
@@ -33,8 +33,13 @@ policy. Candidate search remains in nab-candidates.
 - `nab-index` reads declaration files from archives without extracting a tree and stores them for
   offline use. `nab-provider` expands dependency references between the imported projects and keeps
   the conditions on their extras.
-- `nab-project` combines the selected roots and checks conflicts. Its TOML writer produces locks and
-  synthetic build projects in a fixed layout. Datetimes use a `T` separator.
+- `nab-project` combines the selected roots and checks conflicts.
+
+### Writing a lock
+
+The lock writers use the pins selected for each target. PEP 751, uv, Poetry and PDM share the code
+that groups compatible pins and validates the resulting installation markers. Each writer adds its
+format's fields. Requirements output lists the selected files for each target.
 
 ### Matrix ownership
 

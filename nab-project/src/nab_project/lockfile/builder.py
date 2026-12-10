@@ -729,8 +729,8 @@ def _build_artifact(
         filename, url, hashes, size, upload_time, local_path = key
         lock_hashes = _filter_acceptable_hashes(hashes)
         if not hashes and local_path is not None:
-            # Flat wheelhouses supply no hashes. Read only the selected files,
-            # then reuse the digest across targets.
+            # A flat wheelhouse has no listing to supply a hash. Read only the
+            # artifacts selected for the lock and share the result across targets.
             lock_hashes = (("sha256", _hash_local_artifact(local_path)),)
 
         artifact = memo[key] = cls(

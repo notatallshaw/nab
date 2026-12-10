@@ -126,7 +126,8 @@ Use this cache directory. Default: `$XDG_CACHE_HOME/nab` or `~/.cache/nab`. Envi
 ### `--offline [True|False|None]`, `--no-offline`
 
 Disable network access and use cached or local data only. Use `--no-offline` or `--offline False` to
-override an offline setting. Environment variable: `NAB_OFFLINE`.
+override an offline setting. Omit the flag or pass `--offline None` to use the configured value. The
+environment variable is `NAB_OFFLINE`.
 
 ### `--http-backend {urllib3,httpx,httpx2}`
 

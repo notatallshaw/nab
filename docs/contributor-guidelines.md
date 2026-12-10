@@ -85,6 +85,9 @@ Add a short comment when novel code relies on a non-obvious cache, ownership or 
 Explain why the step is needed; avoid repeating what the statement says. A function docstring and a
 formatter cannot replace this review of the body.
 
+Limit a `try` block that translates errors to the operation that raises them. Perform independent
+setup and validation first.
+
 Review each stacked pull request against its own parent. Put readability fixes on the pull request
 that introduces or changes the function, then rebase its descendants. Keep behavior, failure order,
 public interfaces and measurement boundaries unchanged.
@@ -109,9 +112,13 @@ Register each option that affects saved-lock checks in `nab_project.lockfile.evi
 value it would have had before it was added. An option at that value contributes nothing to the
 input hashes. Keep the registered value if the resolver's default later changes. For a scoped
 override, the default is usually `None` (inherit), so explicit `false` and empty lists still count.
-The validation tests pin records for fixed inputs. If an existing input must acquire different
-hashes or an existing record would be interpreted differently, increment `VALIDATION_VERSION`, add
-compatibility cases for the new version and refresh the repository locks.
+
+The validation tests pin records for fixed inputs. When an input's hashes or the meaning of a saved
+record changes, follow this order.
+
+1. Increment `VALIDATION_VERSION`.
+2. Add compatibility cases for the new version.
+3. Refresh the repository locks.
 
 Regenerate both projections after changing the declaration:
 

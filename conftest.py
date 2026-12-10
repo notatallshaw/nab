@@ -1,4 +1,4 @@
-"""Register the workspace's development, CI and deep Hypothesis profiles."""
+"""Hypothesis profiles and interpreter checks for workspace tests."""
 
 from __future__ import annotations
 

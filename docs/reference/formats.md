@@ -19,6 +19,10 @@ For native locks, select the groups and extras your installer needs. Poetry buil
 their root. For a package in an archive subdirectory, use PDM or give uv an HTTP or HTTPS archive
 URL.
 
+Nab uses its own settings by default. Import another tool's configuration by enabling
+[`import-uv-packages`](#import-uvs-package-choices),
+[`import-pdm-settings` or `import-poetry-settings`](#import-pdm-or-poetry-settings).
+
 <a name="output"></a>
 
 ## `--output`

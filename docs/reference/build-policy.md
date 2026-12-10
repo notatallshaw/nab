@@ -51,11 +51,14 @@ Nab reads these sources before considering a backend:
 Nab reads Core Metadata through version 2.6. When it encounters a later 2.x version in `METADATA` or
 `PKG-INFO`, it warns and reads the fields it recognizes. It rejects a higher major version.
 
-For PEP 643 sdists, `Requires-Dist` and `Provides-Extra` must not be listed in `Dynamic`. If the
-archive marks `Requires-Python` as dynamic, Nab reads the Python requirement from its bundled
-`[project]` table when that field is static. Otherwise, Nab needs permission to build the package to
-determine which Python versions its wheel supports. A package rule can also set `requires-python`
-explicitly. Borrowing another wheel’s dependencies does not supply this value.
+For PEP 643 sdists, nab reads `Requires-Dist` and `Provides-Extra` from `PKG-INFO` when neither is
+listed in `Dynamic`. A dynamic `Requires-Python` needs a separate source.
+
+- A static `requires-python` in the bundled `[project]` table supplies the requirement.
+- A package rule can set `requires-python` explicitly.
+- Without either declaration, nab needs permission to build the package and inspect its wheel.
+
+Reusing another wheel's dependency list leaves the sdist's Python requirement unresolved.
 
 Pre-PEP-643 `PKG-INFO` dependencies need
 [an explicit trust setting](distribution-policy.md#trusting-older-source-metadata).
@@ -81,19 +84,18 @@ dependencies for a dynamic sdist.
 
 ## Build requirements
 
-A backend runs in an isolated environment containing `[build-system].requires`. Nab installs these
-requirements as wheels. It can reuse [unpacked build wheels](cache-storage.md#isolated-builds)
-across isolated environments. A requirement available only as an sdist needs its own build first.
+1. Nab creates an isolated environment and installs `[build-system].requires` as wheels. A
+   requirement available only as an sdist needs its own build first. Nab can reuse
+   [unpacked build wheels](cache-storage.md#isolated-builds) across environments.
+2. If the backend requests additional requirements, nab resolves them with the original requirements
+   and replaces the installed wheels. A hook that repeats only requirements already in
+   `[build-system].requires` can keep the environment as it is.
+3. Nab asks the backend for wheel metadata. If the hook is missing, nab builds the wheel and reads
+   its `.dist-info/METADATA`. Hatchling projects with dynamic dependencies or extras also build a
+   wheel because Hatchling's metadata hook can omit dependencies added during a build.
 
-The backend can request additional requirements after it starts. Nab resolves those together with
-the original requirements and replaces the installed wheels. If the hook returns only requirements
-already listed in `[build-system].requires`, the environment is ready to use. For index requirements
-with only host environment markers, nab skips the inner resolve and install when every bootstrap
-requirement or every additional hook requirement excludes the host.
-
-Nab asks the backend for wheel metadata. If the backend lacks that hook, nab builds the wheel and
-reads its `.dist-info/METADATA` file. Hatchling projects with dynamic dependencies or extras also
-take the wheel path because Hatchling's metadata hook can omit dependencies added during a build.
+For index requirements with only host environment markers, nab skips the resolve and install when
+all requirements in the bootstrap set or all requirements returned by the hook exclude the host.
 
 Set the permitted nesting depth with:
 

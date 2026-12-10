@@ -107,9 +107,7 @@ from .ladder import (
 )
 from .values.overrides import check_package_override_overlap
 from .values.scalars import parse_requires_python
-from .values.targets import (
-    parse_platform,
-)
+from .values.targets import parse_platform
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence

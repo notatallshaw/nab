@@ -19,8 +19,14 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import Version
 
 from nab_markersets.python_versions import validate_python_version
-from nab_provider.targets.matrix import ImplementationOverride, Matrix, MatrixInclude
-from nab_provider.targets.model import PLATFORM_MARKERS
+from nab_provider.targets.matrix import (
+    ImplementationOverride,
+    Matrix,
+    MatrixInclude,
+)
+from nab_provider.targets.model import (
+    PLATFORM_MARKERS,
+)
 from nab_provider.targets.tags import (
     DEFAULT_LIBC,
     LIBC_MAJOR,
@@ -39,7 +45,7 @@ if TYPE_CHECKING:
     from typing_extensions import Unpack
 
     class EnvironmentAxes(TypedDict, total=False):
-        """The declared Python, platform and implementation axes."""
+        """The single target's optional Python, platform, and implementation."""
 
         python: str
         platform: object
@@ -100,12 +106,7 @@ def parse_environment(value: object, where: str) -> EnvironmentAxes:
 
 
 def parse_platform(value: object, where: str) -> PlatformSpec:
-    """Build the :class:`PlatformSpec` ``[tool.nab.environment].platform`` names.
-
-    The same two shapes ``matrix.platforms`` entries take, parsed by the same
-    code: a bare id at the platform's default tag knobs, or a table declaring
-    them.
-    """
+    """Build a platform from an ID or a table of explicit tag settings."""
     if isinstance(value, str):
         return _platform_spec(where, platform_id=value)
     if isinstance(value, dict):

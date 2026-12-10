@@ -12,8 +12,7 @@ Use `--extras` and `--groups` to choose what to resolve. See
 ## Selection markers
 
 A package reached only through `--extras cli` carries a `"cli" in extras` condition. A package
-reached through several selections carries their alternatives. Packages reached by regular project
-dependencies are unconditional unless `base-group` is configured.
+reached through several selections carries their alternatives.
 
 In a matrix, Nab combines these conditions with the targets on which each package is needed.
 Selecting extras and groups normally makes one joint resolve.
@@ -42,8 +41,8 @@ base-group = "base"
 default-groups = ["base", "dev"]
 ```
 
-Without `base-group`, regular dependencies install under every selection. A package reached by both
-the base and another group carries both selection alternatives.
+Regular dependencies apply to every selection by default, subject to their environment conditions. A
+package reached by both the base and another group carries both selection alternatives.
 
 ## Build requirements group
 

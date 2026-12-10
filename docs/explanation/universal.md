@@ -111,22 +111,21 @@ demo-1.0-cp315-cp315-manylinux_2_17_x86_64.whl
 demo-1.0-py3-none-any.whl
 ```
 
-Nab reads dependencies from the native wheel, which ranks higher for that target. Tag preference,
-then build tag, determines the choice. Targets share a wheel's metadata and an sdist's `PKG-INFO` by
-archive URL; index listings are fetched once per package.
+Nab chooses the native wheel for this target. It ranks wheels by tag preference and then by build
+tag. Targets share package listings. When they select the same artifact, they reuse the wheel
+metadata or the sdist's static metadata.
 
-If equally ranked wheels already fetched disagree on dependencies, Nab reports an error. It compares
-only fetched siblings, so it may not detect every disagreement. For a dynamic sdist without static
-metadata, [assume-universal-deps](../reference/build-policy.md#assuming-dependencies-are-universal)
-explicitly permits reusing dependency declarations from a same-version wheel.
+By default, each target uses its own wheel. Nab reports conflicting dependencies when fetched wheels
+of equal rank disagree. This comparison covers the wheels read during the resolve.
 
-The opt-in
-[assume-consistent-metadata](../reference/distribution-policy.md#assuming-wheel-metadata-is-consistent)
-policy lets targets share one wheel's complete metadata for a release within one operation. Each
-target still evaluates its own markers and applies its artifact restrictions.
+Two settings allow further reuse.
 
-Unread wheels are not independently validated. By default, Nab uses each target's own wheel.
-`assume-universal-deps` only shares dependency declarations for dynamic source metadata.
+| Setting                                                                                                   | What nab shares                                                                      |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| [`assume-universal-deps`](../reference/build-policy.md#assuming-dependencies-are-universal)               | Dependency declarations from a same-version wheel for an sdist with dynamic metadata |
+| [`assume-consistent-metadata`](../reference/distribution-policy.md#assuming-wheel-metadata-is-consistent) | A wheel's complete release metadata across targets within one operation              |
+
+Each target still evaluates its own markers and applies its artifact restrictions.
 
 ## Patch-release markers
 

@@ -2,26 +2,24 @@
 
 ## VCS policy
 
-`[tool.nab.vcs]` controls whether nab clones a VCS URL. The default `"declared"` policy permits the
-exact source selected by a `[[tool.nab.vcs-sources]]` entry.
+`[tool.nab.vcs]` controls which repository URLs nab can use, including for cached checkouts.
 
-A direct-URL requirement (`pkg @ git+https://...`) at the project root or in a dependency's metadata
-must pass the same policy checks. Even when the URL is allowed, nab cannot resolve it in that form.
-For a root requirement, keep the package name in the dependencies and move the URL to
-`[[tool.nab.vcs-sources]]`. A requirement whose marker excludes it, or one behind an extra the
-resolve never requests, never reaches those checks. See
-[Pin a Git or Mercurial dependency](../how-to/vcs.md).
+| `vcs.policy`         | Which sources nab may use                                       |
+| -------------------- | --------------------------------------------------------------- |
+| `declared` (default) | The exact source named in each `[[tool.nab.vcs-sources]]` entry |
+| `allow`              | Sources matching both `allowed-schemes` and `allowed-repos`     |
+| `block`              | None                                                            |
 
-| `vcs.policy`         | Which declared sources nab may use                               |
-| -------------------- | ---------------------------------------------------------------- |
-| `declared` (default) | The repository named in each source entry                        |
-| `allow`              | Repositories matching both `allowed-schemes` and `allowed-repos` |
-| `block`              | None, including cached checkouts                                 |
+Put the package name in the dependency list and the repository in `[[tool.nab.vcs-sources]]`. Nab
+checks any active direct URL requirement, such as `pkg @ git+https://...`, against the policy and
+requires a source entry to resolve it. Markers and unrequested extras can exclude requirements
+before the check.
 
 Git accepts `git+https`, `git+ssh`, `git+http`, `git+git` and `git+file`. Mercurial accepts
 `hg+https` and `hg+file`. The repository prefix excludes `git+` or `hg+`.
 
-For example, permit pinned commits from one HTTPS repository prefix:
+Both allowlists are empty by default. This example permits pinned commits from one HTTPS repository
+prefix.
 
 ```toml
 [tool.nab.vcs]
@@ -41,18 +39,20 @@ require-pin = true
 workspace members instead default to editable; see [Lock a workspace](../how-to/workspaces.md).
 `subdirectory` locates the package below `path` in a monorepo.
 
-Reading static metadata from a local pyproject.toml works at every `build-policy` level. If that
-metadata is missing or dynamic, nab can invoke the checkout's backend only with
-`build-policy = "build-local"` or `"build-remote"`. See [Build policy](build-policy.md) for the
-metadata requirements. Targets that permit a build of the same local checkout share its backend
-metadata for one resolve. Running the resolver again picks up changes to the checkout or its build
-environment by default.
+Nab reads static metadata from a local `pyproject.toml` at every build policy level. For missing or
+dynamic metadata, the checkout's backend requires `build-policy = "build-local"` or
+`"build-remote"`. See [Build policy](build-policy.md) for the metadata requirements.
 
-Set `cache-built-metadata = true` on a local source to reuse its dynamic metadata across online
-locks. Nab checks build permission and fingerprints the files below `path`, including ignored files
-and Git data stored there. Symlinks contribute their link text. If the backend reads files outside
-`path`, depends on file timestamps, or uses a different build environment, clear the result with
-`nab cache clear build-metadata`.
+Targets that permit a build of the same checkout share its backend metadata within one resolve. Set
+`cache-built-metadata = true` on the source to reuse that metadata across online locks.
+
+Nab checks build permission and fingerprints the files below `path`. The fingerprint includes
+ignored files, Git data stored there, and the text of each symlink. Use
+`nab cache clear build-metadata` when any of these inputs change.
+
+- Files the backend reads outside `path`.
+- File timestamps the backend uses.
+- The backend's build environment.
 
 Keep the cache outside `path`. For a monorepo, declare the checkout root as `path` and the package
 as `subdirectory`. Nab falls back to a build when it cannot fingerprint the tree or when the Git
@@ -60,12 +60,8 @@ directory belongs to a linked worktree outside the tree.
 
 ## Pinned VCS sources
 
-`[[tool.nab.vcs-sources]]` pins a package to a VCS URL. An explicit `vcs.policy = "block"` refuses
-both new clones and cached checkouts.
-
-With `vcs.policy = "allow"`, the scheme must be in `vcs.allowed-schemes` and the repository in
-`vcs.allowed-repos`. Pins take a full 40-character hexadecimal commit or changeset ID. Git permits
-floating revisions with `vcs.require-pin = false`. Both allowlists are empty by default.
+Pins take a full 40-character hexadecimal commit or changeset ID. To follow a Git branch or tag, put
+its name after `@` and set `vcs.require-pin = false`.
 
 Reading static metadata works at any `build-policy`. If that metadata is missing or dynamic, nab
 needs `build-policy = "build-remote"` to invoke the clone's backend; see
@@ -89,13 +85,20 @@ The URL's own scheme applies: `file://` reads from disk and every other archive 
 extracted tree is cached with its verified hashes and can be reused offline. A new hash triggers
 another download.
 
-For a standard source distribution, nab can read the package name, version, Python requirement,
-dependencies and extras from its top-level `PKG-INFO` when Core Metadata 2.2 or later marks none of
-those fields dynamic. If only `Requires-Python` is dynamic, the bundled `[project]` table can supply
-its static `requires-python`. Omitting the field there allows any Python version unless the project
-marks it dynamic. To combine these sources, the project must delegate or match the archive version
-and leave any nonempty dependency and extra lists to the backend. Otherwise the configured build
-policy applies. A selected subdirectory uses its own project metadata.
+Nab chooses static metadata based on the selected source tree.
+
+- An archive subdirectory uses its own project metadata.
+- At the archive root, a standard sdist's top-level `PKG-INFO` supplies the package name, version,
+  Python requirement, dependencies, and extras when Core Metadata 2.2 or later declares those fields
+  static.
+- When only `Requires-Python` is dynamic in `PKG-INFO`, the bundled `[project]` table can provide
+  that value. An omitted `requires-python` permits any Python version unless the table marks it
+  dynamic.
+
+To combine `PKG-INFO` with `[project]`, the project must match the archive version or declare it
+dynamic. The project must declare the corresponding fields dynamic when `PKG-INFO` includes
+dependencies or extras, and its own dependency and extra lists must be empty. If the static sources
+do not meet those conditions, nab follows the configured build policy.
 
 ## Repeatable source builds
 

@@ -1,7 +1,6 @@
 # Lockfiles
 
-nab resolves packages but does not install them. Its lock records the pinned versions, artifact
-locations, and digests for another tool to consume.
+Nab's lock records pinned versions, artifact locations and digests for an installer to consume.
 
 See [output formats](formats.md) for file types and filenames, or
 [Use a lock](../how-to/use-the-lock.md) to install its dependencies.
@@ -125,10 +124,9 @@ the hashes for projects using its previous behavior. A change to a requirement, 
 target or local dependency can change `all-inputs-sha256`. The second input hash,
 `selection-inputs-sha256`, lets nab check compatible bound changes against the saved versions.
 
-This release keeps validation version 1 and changes its input hashes once. It records wheel tag
-order by digest and escapes local filenames in requirement URLs. Run `nab lock` with the original
-options to refresh a lock from an earlier release. Future incompatible changes will use a new
-validation version. These rules apply to Pylock, PDM, Poetry and uv output.
+This validation record uses version 1. The input fingerprints include a digest of wheel tag order.
+If a lock from an earlier release fails validation, rerun `nab lock` with the original options. The
+same input checks apply to PEP 751, PDM, Poetry and uv locks.
 
 To verify `contents-sha256` in a Pylock file:
 
