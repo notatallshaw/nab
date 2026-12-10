@@ -10,6 +10,7 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+from nab_candidates.records import replace_record
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.builder import build_target_lock
 from nab_project.lockfile.model import IndexPin
@@ -29,7 +30,6 @@ from nab_provider.testing import (
     make_wheel,
     pkg_override,
 )
-from nab_provider.value import replace
 
 _HASH = (("sha256", "a" * 64),)
 _LINUX = ResolveTarget.for_declared(
@@ -140,7 +140,7 @@ def test_source_release_does_not_lose_to_older_wheel_release() -> None:
 
 @pytest.mark.parametrize("requires_python", [">=3.12.4", "!=3.12.4"])
 def test_python_patch_gap_keeps_source(requires_python: str) -> None:
-    lock = _lock([replace(_wheel(), requires_python=requires_python), _sdist()])
+    lock = _lock([replace_record(_wheel(), requires_python=requires_python), _sdist()])
     assert lock.packages[0].sdist is not None
 
 
@@ -169,7 +169,7 @@ def test_metadata_python_coverage_without_index_hint(
     *,
     has_metadata: bool,
 ) -> None:
-    wheel = replace(_wheel(), has_metadata=has_metadata)
+    wheel = replace_record(_wheel(), has_metadata=has_metadata)
     targets = tuple(
         ResolveTarget.for_declared(
             python_version="3.12",
@@ -180,7 +180,7 @@ def test_metadata_python_coverage_without_index_hint(
     )
     metadata = make_metadata("demo", "1.0", requires_python=requires_python)
     lock = _lock(
-        [wheel, replace(_sdist(), requires_python=">=3.12")],
+        [wheel, replace_record(_sdist(), requires_python=">=3.12")],
         targets=targets,
         metadata_by_url={wheel.metadata_url or wheel.url: metadata},
     )
@@ -226,14 +226,14 @@ def test_unknown_wheel_python_coverage_keeps_source(metadata_state: str) -> None
 @pytest.mark.parametrize(
     "wheel",
     [
-        pytest.param(replace(_wheel(), requires_python=">=3.13"), id="python"),
+        pytest.param(replace_record(_wheel(), requires_python=">=3.13"), id="python"),
         pytest.param(
-            replace(_wheel(), upload_time="2026-11-02T00:00:00Z"), id="cutoff"
+            replace_record(_wheel(), upload_time="2026-11-02T00:00:00Z"), id="cutoff"
         ),
     ],
 )
 def test_refused_wheel_does_not_remove_source(wheel: WheelFile) -> None:
-    source = replace(_sdist(), upload_time="2026-10-01T00:00:00Z")
+    source = replace_record(_sdist(), upload_time="2026-10-01T00:00:00Z")
     coordinator = make_coordinator(listings={"demo": [wheel, source]})
     provider = Provider(
         coordinator,
@@ -268,7 +268,7 @@ def test_package_policy_keeps_other_versions_unchanged() -> None:
     coordinator = make_coordinator(
         listings={
             "demo": [
-                replace(_wheel(), requires_python=">=3.12"),
+                replace_record(_wheel(), requires_python=">=3.12"),
                 _sdist(),
                 _wheel("2.0"),
                 _sdist("2.0"),
@@ -292,7 +292,7 @@ def test_package_policy_keeps_other_versions_unchanged() -> None:
 
 
 def test_index_policy_reaches_lock_construction() -> None:
-    wheel = replace(_wheel(), requires_python=">=3.12")
+    wheel = replace_record(_wheel(), requires_python=">=3.12")
     coordinator = make_coordinator(listings={"demo": [wheel, _sdist()]})
     provider = Provider(
         coordinator,
@@ -315,7 +315,7 @@ def test_default_policy_keeps_source() -> None:
 
 
 def test_unused_source_does_not_need_hashes() -> None:
-    lock = _lock([_wheel(), replace(_sdist(), hashes=())])
+    lock = _lock([_wheel(), replace_record(_sdist(), hashes=())])
     assert lock.packages[0].sdist is None
 
 
@@ -326,7 +326,7 @@ def test_failed_coverage_proof_keeps_source(
         """Simulate exhaustion during version-range comparison."""
         raise RecursionError("coverage comparison")
 
-    wheel = replace(_wheel(), requires_python=">=3.10")
+    wheel = replace_record(_wheel(), requires_python=">=3.10")
     coordinator = make_coordinator(listings={"demo": [wheel, _sdist()]})
     provider = Provider(
         coordinator, target=_LINUX, dist_policy=DistPolicy.SDIST_IF_NEEDED
@@ -340,10 +340,10 @@ def test_failed_coverage_proof_keeps_source(
 
 def test_different_versions_keep_their_own_coverage() -> None:
     older = [
-        replace(file, requires_python=">=3.11,<3.12")
+        replace_record(file, requires_python=">=3.11,<3.12")
         for file in (_wheel("1.0"), _sdist("1.0"))
     ]
-    newer = replace(_sdist("2.0"), requires_python=">=3.12")
+    newer = replace_record(_sdist("2.0"), requires_python=">=3.12")
     python311 = ResolveTarget.for_declared(
         python_version="3.11", spec=PlatformSpec("linux_x86_64")
     )
@@ -359,7 +359,9 @@ def test_python_override_participates_in_wheel_coverage(
     listing_hint: str | None, override: str
 ) -> None:
     coordinator = make_coordinator(
-        listings={"demo": [replace(_wheel(), requires_python=listing_hint), _sdist()]}
+        listings={
+            "demo": [replace_record(_wheel(), requires_python=listing_hint), _sdist()]
+        }
     )
     provider = Provider(
         coordinator,

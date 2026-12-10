@@ -16,6 +16,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from nab_candidates.records import replace_record
 from nab_index.file_urls import is_local_file_authority, parse_file_url
 from nab_index.urls import strip_userinfo
 from nab_provider.index.config import IndexConfig, SimpleSerialization
@@ -37,7 +38,6 @@ from nab_provider.requirements_file import (
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
 from nab_provider.targets.tags import PlatformSpec
-from nab_provider.value import replace
 
 from .. import toml_io
 from ..conflicts import ConflictKind, ConflictMember, ConflictPolicy, ConflictSet
@@ -494,7 +494,7 @@ def snapshot_inputs(  # noqa: PLR0913 - independently selectable project inputs 
     )
     # Without declarations, both policies refuse every VCS URL.
     if inputs.vcs.policy is VcsPolicy.DECLARED and not inputs.vcs_sources:
-        policy["vcs"] = replace(inputs.vcs, policy=VcsPolicy.BLOCK)
+        policy["vcs"] = replace_record(inputs.vcs, policy=VcsPolicy.BLOCK)
 
     local: dict[str, Any] = {}
     for source in inputs.local_sources:

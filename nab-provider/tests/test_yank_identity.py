@@ -9,8 +9,7 @@ import pytest
 from packaging.version import Version
 
 from nab_candidates.file_search import FileMetadataKey, YankAdmissionKey
-from nab_candidates.records import HashableRecord
-from nab_provider.value import replace
+from nab_candidates.records import HashableRecord, replace_record
 from nab_provider.yanked.catalogue import Candidate
 
 if TYPE_CHECKING:
@@ -103,7 +102,7 @@ def test_identity_dictionary_lookup(
 )
 def test_identity_reconstruction_retains_lookup(value: HashableRecord) -> None:
     restored = pickle.loads(pickle.dumps(value))  # noqa: S301 - the record is constructed locally
-    copied = replace(value)
+    copied = replace_record(value)
 
     values = {value: "original"}
     assert values[restored] == "original"

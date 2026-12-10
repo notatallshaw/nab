@@ -39,6 +39,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from nab_candidates.records import HashableRecord, replace_record
 from nab_project import toml_io
 from nab_project.build_policy import enforce_build_policy_for_targets
 from nab_project.conflicts import (
@@ -59,7 +60,6 @@ from nab_project.project_input.workspace import (
     read_workspace_config,
     workspace_local_sources,
 )
-from nab_project.value import ValueType
 from nab_provider.errors import ConfigError
 from nab_provider.index.config import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexConfig
 from nab_provider.policy import (
@@ -145,7 +145,7 @@ _DEFAULT_INDEXES = (IndexConfig(DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL),)
 _DEFAULT_VCS = VcsConfig()
 
 
-class EnvironmentConfig(ValueType):
+class EnvironmentConfig(HashableRecord):
     """The axes declared by ``[tool.nab.environment]``.
 
     Unset axes use the host. ``platform`` accepts a matrix ``PlatformSpec``.
@@ -169,7 +169,7 @@ class EnvironmentConfig(ValueType):
         self.implementation = implementation
 
 
-class NabProjectConfig(ValueType):
+class NabProjectConfig(HashableRecord):
     """Everything ``[tool.nab]`` says about how to resolve this project."""
 
     __slots__ = __match_args__ = (
@@ -358,12 +358,8 @@ class NabProjectConfig(ValueType):
         self.workspace_root_members = workspace_root_members
 
     def replace(self, **changes: object) -> NabProjectConfig:
-        """Return a copy with ``changes`` applied, as ``dataclasses.replace`` would."""
-        kept: dict[str, Any] = {
-            name: getattr(self, name) for name in self.__match_args__
-        }
-        kept.update(changes)
-        return NabProjectConfig(**kept)
+        """Copy this record with the supplied fields updated."""
+        return replace_record(self, **changes)
 
     def resolve_inputs(self) -> ResolveInputs:
         """Return the settings nab-project resolves this project under."""
@@ -1495,7 +1491,7 @@ def _reject_duplicate_source_names(
     time like every other config error.
     """
     seen: dict[str, str] = {}
-    # The three types share only SlottedValue, which declares no name, so the
+    # The three types share only HashableRecord, which declares no name, so the
     # joined tuple needs an explicit element union.
     declared: tuple[LocalSource | VcsSource | ArchiveSource, ...] = (
         *local_sources,

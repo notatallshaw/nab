@@ -21,6 +21,7 @@ from nab._resolve import _transport_error
 from nab.cli import run
 from nab.config.model import NabProjectConfig, read_pyproject_config
 from nab.output import ColorChoice, Printer, ProgressReporter, Verbosity
+from nab_candidates.records import record_fields, replace_record
 from nab_project.conflicts import ConflictPolicy, ConflictSet
 from nab_project.lockfile.model import (
     ArchivePin,
@@ -40,7 +41,6 @@ from nab_provider.index.config import SimpleSerialization
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy, admit_vcs_url
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
-from nab_provider.value import field_names, replace
 
 from ._markdown import fenced_blocks
 
@@ -238,12 +238,12 @@ class TestConfigExamples:
     def test_example_shows_every_key(self) -> None:
         example = _toml_examples(_DOCS / "reference" / "dependency-sources.md")[0]
         keys = set(tomli.loads(example)["tool"]["nab"]["vcs"])
-        assert keys == {name.replace("_", "-") for name in field_names(VcsConfig)}
+        assert keys == {name.replace("_", "-") for name in record_fields(VcsConfig)}
 
     def test_allowlists_admit_the_repo_they_name(self, tmp_path: Path) -> None:
         example = _toml_examples(_DOCS / "reference" / "dependency-sources.md")[0]
         config = _read_config_example(tmp_path, example)
-        opened = replace(config.vcs, policy=VcsPolicy.ALLOW)
+        opened = replace_record(config.vcs, policy=VcsPolicy.ALLOW)
         pinned = f"git+https://github.com/me/x@{'a' * 40}"
         assert admit_vcs_url(pinned, opened) == "git+https"
 

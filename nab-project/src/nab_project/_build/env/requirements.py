@@ -46,7 +46,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 
-from nab_candidates.records import Record
+from nab_candidates.records import Record, replace_record
 from nab_index.archive.extract import extract_sdist_archive
 from nab_index.cache import BuildWheelCache, OnDiskCache
 from nab_index.http.urllib3 import Urllib3AsyncTransport
@@ -77,7 +77,6 @@ from nab_provider.targets.model import (
     ResolveTarget,
 )
 from nab_provider.targets.tags import TagSet
-from nab_provider.value import replace
 from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 
@@ -452,9 +451,9 @@ class BuildRequirements:
             pins: dict[str, PinShape] = {}
             for name, pin in lock.pins.items():
                 pins[name] = self._planned_pin(pin, lock.target.tags, to_build)
-            planned[label] = replace(lock, pins=pins)
+            planned[label] = replace_record(lock, pins=pins)
 
-        return replace(lock_input, targets=planned), to_build
+        return replace_record(lock_input, targets=planned), to_build
 
     def _planned_pin(
         self, pin: PinShape, tags: TagSet, to_build: list[_PendingBuild]

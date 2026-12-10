@@ -18,6 +18,7 @@ import pytest
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
+from nab_candidates.records import record_fields
 from nab_provider._provider.listings import diagnostics as diagnosis_mod
 from nab_provider._provider.listings import filtering as listing_mod
 from nab_provider._provider.listings.diagnostics import (
@@ -40,7 +41,6 @@ from nab_provider.stats import ProviderStats
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_coordinator, make_sdist, make_wheel, pkg_override
-from nab_provider.value import field_names
 
 from .provider_fixtures import short_reason
 
@@ -390,7 +390,7 @@ class TestTheWalkLeavesNoTrace:
 
         counters = {
             field: getattr(provider.stats, field)
-            for field in field_names(ProviderStats)
+            for field in record_fields(ProviderStats)
         }
         tallies = dict(provider.tag_excluded_wheels_by_version)
 
@@ -399,7 +399,7 @@ class TestTheWalkLeavesNoTrace:
 
         assert counters == {
             field: getattr(provider.stats, field)
-            for field in field_names(ProviderStats)
+            for field in record_fields(ProviderStats)
         }
         assert tallies == provider.tag_excluded_wheels_by_version
         assert counters["excluded_by_wheel_tags"] > 0

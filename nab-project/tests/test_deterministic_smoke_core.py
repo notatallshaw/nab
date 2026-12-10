@@ -6,7 +6,7 @@ import contextlib
 import json
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
@@ -18,7 +18,6 @@ from benchmarks.project import deterministic_smoke as smoke
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.model import IndexPin, TargetLock, WheelArtifact
 from nab_project.resolve import ResolveResult, TargetResult
-from nab_provider.value import replace
 
 pytestmark = pytest.mark.benchmark
 

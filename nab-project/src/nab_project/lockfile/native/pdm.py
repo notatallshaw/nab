@@ -10,8 +10,8 @@ from typing import TYPE_CHECKING
 from packaging.tags import sys_tags
 from packaging.utils import canonicalize_name
 
+from nab_candidates.records import replace_record
 from nab_provider.targets.markers import intractable_as_error
-from nab_provider.value import replace
 
 from ..errors import LockValidationError
 from .common import (
@@ -229,7 +229,9 @@ def write_pdm_lock(
         msg = "PDM requires distinct names for extras and dependency groups"
         raise LockValidationError(msg)
 
-    packages = project_packages(replace(lock_input, base_group=base_group), project_dir)
+    packages = project_packages(
+        replace_record(lock_input, base_group=base_group), project_dir
+    )
     rows = []
     with intractable_as_error():
         for package in packages:

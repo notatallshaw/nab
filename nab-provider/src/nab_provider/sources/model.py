@@ -10,8 +10,9 @@ from typing import TYPE_CHECKING
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
+from nab_candidates.records import HashableRecord, replace_record
+
 from ..policy import BuildPolicy
-from ..value import SlottedValue, replace
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -42,7 +43,7 @@ def workspace_requirement(req: Requirement, members: frozenset[str]) -> Requirem
     return local
 
 
-class LocalSource(SlottedValue):
+class LocalSource(HashableRecord):
     """A source tree on disk used as the only candidate for a package.
 
     The package is pinned to the version the tree declares in
@@ -105,7 +106,7 @@ class LocalSource(SlottedValue):
             return metadata
 
         active = members.intersection(local_names)
-        return replace(
+        return replace_record(
             metadata,
             requires_dist=[
                 workspace_requirement(req, active) for req in metadata.requires_dist
@@ -118,7 +119,7 @@ class LocalSource(SlottedValue):
         return f"local source {self.name!r}"
 
 
-class VcsSource(SlottedValue):
+class VcsSource(HashableRecord):
     """A VCS reference used as the only candidate for a package.
 
     ``url`` is a pip-style VCS URL, e.g.
@@ -142,7 +143,7 @@ class VcsSource(SlottedValue):
         return f"vcs source {self.name!r}"
 
 
-class ArchiveSource(SlottedValue):
+class ArchiveSource(HashableRecord):
     """A direct-URL archive used as the only candidate for a package.
 
     ``url`` carries the archive's hash, and an optional subdirectory, in its
@@ -167,7 +168,7 @@ class ArchiveSource(SlottedValue):
         return f"archive source {self.name!r}"
 
 
-class SourceRequest(SlottedValue):
+class SourceRequest(HashableRecord):
     """One declared source and everything a host needs to materialise it.
 
     ``build_policy`` is the source's effective policy, per-package overrides
@@ -211,7 +212,7 @@ class SourceRequest(SlottedValue):
         self.require_pin = require_pin
 
 
-class SourceMaterialization(SlottedValue):
+class SourceMaterialization(HashableRecord):
     """What a host produced for one declared source.
 
     ``path`` is the directory the metadata was read from.  ``commit_sha`` is

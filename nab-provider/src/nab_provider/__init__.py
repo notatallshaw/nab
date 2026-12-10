@@ -10,7 +10,8 @@ Supported imports:
     nab_provider.index.config  DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexConfig,
         SimpleSerialization
     nab_provider.index.files  DistFile, SdistFile, WheelFile, defer_hashes,
-        defer_sidecar_hash, rehydrated_sdist, rehydrated_wheel, release_wheel_payload
+        defer_sidecar_hash, rehydrated_sdist, rehydrated_wheel, release_wheel_payload,
+        with_requires_python
     nab_provider.index.hashes  ACCEPTED_HASH_ALGORITHMS, parse_hash_table,
         select_artifact_hash, sidecar_hash
     nab_provider.index.listing  ListingDiagnostics, ListingResult

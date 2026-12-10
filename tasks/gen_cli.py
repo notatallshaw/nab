@@ -20,7 +20,7 @@ from nab._cli.definition import model
 from nab._cli.definition.model import COMMANDS, UNSET, Kind, Opt
 from nab._cli.definition.options import ALL
 from nab.config.ladder import docs_path
-from nab_provider.value import field_names, is_record
+from nab_candidates.records import Record, record_fields
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -459,7 +459,7 @@ def _spell(value: object, imports: _Imports, row: Opt) -> str:
         return f"({inner},)" if len(value) == 1 else f"({inner})"
     if isinstance(value, MappingProxyType):
         return _proxy(value, imports, row)
-    if is_record(value) and not isinstance(value, type):
+    if isinstance(value, Record):
         return _instance(value, imports, row)
 
     msg = f"{row.name} holds {value!r}, which the generator cannot render"
@@ -481,12 +481,12 @@ def _proxy(value: MappingProxyType[Any, Any], imports: _Imports, row: Opt) -> st
     return f"{call}({{{entries}}})"
 
 
-def _instance(value: object, imports: _Imports, row: Opt) -> str:
+def _instance(value: Record, imports: _Imports, row: Opt) -> str:
     """Write a record as the constructor arguments differing from its defaults."""
     parameters = inspect.signature(type(value)).parameters
     written = ", ".join(
         f"{name}={_spell(getattr(value, name), imports, row)}"
-        for name in field_names(value)
+        for name in record_fields(value)
         if parameters[name].default is inspect.Parameter.empty
         or getattr(value, name) != parameters[name].default
     )

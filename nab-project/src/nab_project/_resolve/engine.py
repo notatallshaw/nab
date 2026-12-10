@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, TypedDict
 from packaging.utils import canonicalize_name
 
 from nab_candidates.admission import UnavailableMetadataError
-from nab_candidates.records import Record
+from nab_candidates.records import Record, replace_record
 from nab_index.cache import ARCHIVE_BUCKET, VCS_BUCKET
 from nab_provider.diagnostics import ResolutionMessage
 from nab_provider.errors import (
@@ -57,7 +57,7 @@ from nab_provider.provider import ListingFilterCache, Provider, join_extra, spli
 from nab_provider.ranges import VersionRange
 from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
 from nab_provider.targets.boundaries import MicroBoundaries, micro_boundaries
-from nab_provider.value import FACTORY, FactoryDefault, factory_value, replace
+from nab_provider.value import FACTORY, FactoryDefault, factory_value
 from nab_resolver.diagnostics import Suggestion
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 from nab_resolver.resolver import Resolver, ResolverObserver
@@ -803,7 +803,7 @@ def _shared_preferences(results: Sequence[TargetResult]) -> list[dict[str, Versi
 
 def _with_trial_cost(result: TargetResult, trial: TargetResult) -> TargetResult:
     """Keep the chosen model while accounting for every attempted resolve."""
-    return replace(
+    return replace_record(
         result,
         consulted=result.consulted | trial.consulted,
         decisions=result.decisions + trial.decisions,
@@ -899,7 +899,7 @@ def _retry_build_group(
 ) -> list[TargetResult]:
     """Try observed version choices while retaining only compatible selections."""
     # Prior locks propose versions; they must not override this repair's choices.
-    trial_settings = replace(settings, lock_preferences=None)
+    trial_settings = replace_record(settings, lock_preferences=None)
     accumulated = list(group)
 
     # Try each observed model once, plus their oldest-version combination.
@@ -916,7 +916,7 @@ def _retry_build_group(
             )
             accumulated[index] = _with_trial_cost(accumulated[index], trial)
             if isinstance(trial.error, ResolutionTerminatedError):
-                accumulated[index] = replace(
+                accumulated[index] = replace_record(
                     accumulated[index], success=False, error=trial.error, lock=None
                 )
                 return accumulated
@@ -927,7 +927,7 @@ def _retry_build_group(
             _same_build_selection(trials[0], item) for item in trials[1:]
         ):
             return [
-                replace(previous, pins=trial.pins, lock=trial.lock)
+                replace_record(previous, pins=trial.pins, lock=trial.lock)
                 for previous, trial in zip(accumulated, trials, strict=True)
             ]
 

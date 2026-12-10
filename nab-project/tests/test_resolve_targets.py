@@ -26,6 +26,7 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+from nab_candidates.records import replace_record
 from nab_index import vcs as vcs_mod
 from nab_index.cache import ARCHIVE_BUCKET, VCS_BUCKET
 from nab_markersets.markersets import MarkerSet
@@ -98,7 +99,6 @@ from nab_provider.targets.model import (
 )
 from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import FakeFetchPort, make_metadata, make_sdist, make_wheel
-from nab_provider.value import replace
 from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError, ResolutionLimitError
 from nab_resolver.resolver import Resolver
@@ -3469,7 +3469,7 @@ class TestMicroBoundaryNarrowing:
         assert {package.name for package, _ in selected} == {"mid"}
 
         # Remove a row while retaining the requested range used to check it.
-        only_later = replace(
+        only_later = replace_record(
             lock_input,
             targets={later.label: lock_input.targets[later.label]},
             environments=[Marker(later.environment_marker_string)],

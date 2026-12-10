@@ -6,10 +6,9 @@ them; they live here.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, ClassVar
 
-from ._compat import override
-from .value import SlottedValue
+from nab_candidates.records import HashableRecord, replace_record
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -22,7 +21,7 @@ if TYPE_CHECKING:
 __all__ = ["IndexOverride", "PackageOverride"]
 
 
-class PackageOverride(SlottedValue):
+class PackageOverride(HashableRecord):
     """One per-package override: a requirement plus a body.
 
     Built from either ``[tool.nab.packages.<name>]`` (the name-keyed sugar
@@ -75,7 +74,7 @@ class PackageOverride(SlottedValue):
 
     # ``source_label`` records where an entry was written rather than what it
     # declares, so it sits last and stays out of comparison and hashing.
-    _COMPARED = __match_args__[:-1]
+    __record_compare_fields__: ClassVar[tuple[str, ...] | None] = __match_args__[:-1]
 
     def __init__(  # noqa: PLR0913 - one keyword per key an entry's body may set
         self,
@@ -124,32 +123,12 @@ class PackageOverride(SlottedValue):
         self.name_keyed = name_keyed
         self.source_label = source_label
 
-    @override
-    def __eq__(self, other: object) -> bool:
-        """Compare every field but ``source_label``."""
-        if other.__class__ is not self.__class__:
-            return NotImplemented
-
-        names = self._COMPARED
-        return tuple(getattr(self, name) for name in names) == tuple(
-            getattr(other, name) for name in names
-        )
-
-    @override
-    def __hash__(self) -> int:
-        """Hash every field but ``source_label``."""
-        return hash(tuple(getattr(self, name) for name in self._COMPARED))
-
     def replace(self, **changes: object) -> PackageOverride:
-        """Return a copy with ``changes`` applied, as ``dataclasses.replace`` would."""
-        kept: dict[str, Any] = {
-            name: getattr(self, name) for name in self.__match_args__
-        }
-        kept.update(changes)
-        return PackageOverride(**kept)
+        """Copy this record with the supplied fields updated."""
+        return replace_record(self, **changes)
 
 
-class IndexOverride(SlottedValue):
+class IndexOverride(HashableRecord):
     """One ``[tool.nab.index.<name>]`` entry: policy for an index.
 
     Keyed by a declared index name and applied to every package served from
@@ -201,9 +180,5 @@ class IndexOverride(SlottedValue):
         self.assume_fresh_seconds = assume_fresh_seconds
 
     def replace(self, **changes: object) -> IndexOverride:
-        """Return a copy with ``changes`` applied, as ``dataclasses.replace`` would."""
-        kept: dict[str, Any] = {
-            name: getattr(self, name) for name in self.__match_args__
-        }
-        kept.update(changes)
-        return IndexOverride(**kept)
+        """Copy this record with the supplied fields updated."""
+        return replace_record(self, **changes)

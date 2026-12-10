@@ -72,7 +72,7 @@ import tomli
 from packaging.pylock import is_valid_pylock_path
 from packaging.utils import InvalidName, canonicalize_name
 
-from nab_candidates.records import Record
+from nab_candidates.records import Record, replace_record
 from nab_index.atomic import create_staging_file, default_file_mode
 from nab_project import toml_io
 from nab_project.lockfile.builder import read_lockfile_anchor
@@ -143,7 +143,6 @@ from nab_provider.targets.environment import (
 from nab_provider.targets.markers import (
     IntractableMarkerError,
 )
-from nab_provider.value import replace
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from .._cli.parse import is_option, option_tokens
@@ -660,7 +659,7 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
     reject_python_flag_in_universal(ladder, actions.python)
     settings = layered_run_settings_or_exit(ladder)
     if actions.upgrade_packages:
-        settings = replace(settings, lock_policy=LockPolicy.PREFER_EXISTING)
+        settings = replace_record(settings, lock_policy=LockPolicy.PREFER_EXISTING)
 
     output = _lock_output(
         path,
@@ -830,7 +829,7 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
     # uv follows dependency edges, so its writer needs the omitted members' edges.
     if settings.format != "uv":
         lock_input = drop_workspace_pins(lock_input, workspace_to_drop)
-    lock_input = replace(lock_input, provenance=provenance)
+    lock_input = replace_record(lock_input, provenance=provenance)
     _attach_validation_inputs(
         lock_input,
         validation_inputs,
@@ -2121,7 +2120,7 @@ def _render_template_files(
 
 def _for_target(lock_input: LockInput, label: str) -> LockInput:
     """Narrow ``lock_input`` to the one target ``label`` names."""
-    return replace(lock_input, targets={label: lock_input.targets[label]})
+    return replace_record(lock_input, targets={label: lock_input.targets[label]})
 
 
 class _RenderedFile(NamedTuple):

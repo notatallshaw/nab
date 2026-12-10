@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 from packaging.requirements import Requirement
 
+from nab_candidates.records import replace_record
 from nab_project import toml_io
 from nab_project.inputs import ResolveInputs
 from nab_project.project_input.plan import (
@@ -32,7 +33,6 @@ from nab_project.project_input.workspace import (
 )
 from nab_provider.sources.model import LocalSource
 from nab_provider.targets.model import ResolveTarget
-from nab_provider.value import replace
 
 
 def test_workspace_config_preserves_literal_members_when_copied() -> None:
@@ -40,8 +40,8 @@ def test_workspace_config_preserves_literal_members_when_copied() -> None:
     config = WorkspaceConfig(members)
 
     assert config.members == members
-    assert replace(config) == config
-    assert replace(config, members=("other",)).members == ("other",)
+    assert replace_record(config) == config
+    assert replace_record(config, members=("other",)).members == ("other",)
 
 
 def _write(path: Path, body: str) -> Path:

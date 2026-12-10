@@ -9,6 +9,7 @@ from zipfile import ZipFile
 
 import pytest
 
+from nab_candidates.records import replace_record
 from nab_index.http.transport import HttpResponse
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.model import LockInput, drop_workspace_pins
@@ -22,7 +23,6 @@ from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import (
     pkg_override,
 )
-from nab_provider.value import replace
 from nab_resolver.errors import ResolutionError
 
 if TYPE_CHECKING:
@@ -278,7 +278,7 @@ def test_dropped_workspace_edges_lose_their_declarations(
         filtered.targets[lock.target.label].dependency_requirements
         == expected_declarations
     )
-    uncollected = replace(lock, dependency_requirements=None)
+    uncollected = replace_record(lock, dependency_requirements=None)
     filtered = drop_workspace_pins(
         LockInput(targets={lock.target.label: uncollected}), frozenset({excluded})
     )

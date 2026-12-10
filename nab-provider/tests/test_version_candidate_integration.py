@@ -9,8 +9,8 @@ from pathlib import Path
 
 from packaging.version import Version
 
+from nab_candidates.records import record_fields, replace_record
 from nab_candidates.versions import VersionCandidate
-from nab_provider.value import field_names, replace
 from nab_provider.yanked.catalogue import Candidate, ProviderCandidateCatalogue
 
 
@@ -31,8 +31,8 @@ def test_native_candidate_identity_preserves_raw_labels_and_withdrawal() -> None
 
     assert copy.copy(original) == original
     assert pickle.loads(pickle.dumps(original)) == original  # noqa: S301 - locally created test data.
-    assert replace(original, yanked=True) == different[2]
-    assert field_names(original) == ("package", "version", "yanked", "label")
+    assert replace_record(original, yanked=True) == different[2]
+    assert record_fields(original) == ("package", "version", "yanked", "label")
 
 
 def test_native_candidate_pickle_rehashes_under_another_seed() -> None:

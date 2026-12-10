@@ -17,11 +17,11 @@ from typing import TYPE_CHECKING
 
 from packaging.utils import canonicalize_name
 
+from nab_candidates.records import HashableRecord
 from nab_provider.conflict_kind import KIND_EXTRA, KIND_GROUP
 from nab_provider.errors import ConfigError
 
 from ._compat import override
-from .value import ValueType
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -66,7 +66,7 @@ class ConflictKind(enum.Enum):
     GROUP = KIND_GROUP
 
 
-class ConflictMember(ValueType):
+class ConflictMember(HashableRecord):
     """One side of a conflict: a named extra or dependency group.
 
     ``name`` is stored canonicalised (PEP 685 for extras, PEP 735 for
@@ -91,7 +91,7 @@ class ConflictMember(ValueType):
         return f"{self.kind.value} {self.name!r}"
 
 
-class ConflictSet(ValueType):
+class ConflictSet(HashableRecord):
     """A set of members constrained by a selection policy."""
 
     __slots__ = __match_args__ = ("members", "policy")
@@ -151,7 +151,7 @@ def conflict_member_groups(
     )
 
 
-class ConflictFork(ValueType):
+class ConflictFork(HashableRecord):
     """One fork of a conflict-driven universal resolve.
 
     ``selection`` is the active conflicting members as ``(kind, name)``

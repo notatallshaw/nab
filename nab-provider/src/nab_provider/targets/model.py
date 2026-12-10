@@ -28,13 +28,12 @@ from packaging.ranges import VersionRange
 from packaging.specifiers import SpecifierSet
 from packaging.version import InvalidVersion, Version
 
-from nab_candidates.records import HashableRecord
+from nab_candidates.records import HashableRecord, replace_record
 from nab_markersets.marker_syntax import requires_named_extra
 from nab_markersets.python_versions import validate_python_version
 
 from ..conflict_kind import EMPTY_MEMBERSHIP_SETS, MARKER_VARIABLE_FOR_KIND
 from ..pep508 import MARKER_COMPARISON
-from ..value import replace
 from .boundaries import (
     LOCAL_BUILD,
     PUBLIC_BUILD,
@@ -475,7 +474,7 @@ class ResolveTarget(HashableRecord):
         moved = any(
             env.get(name) != self.marker_env.get(name) for name in _TAG_AXIS_MARKERS
         )
-        return replace(
+        return replace_record(
             self,
             marker_env=env,
             host_faithful=False,
@@ -497,7 +496,7 @@ class ResolveTarget(HashableRecord):
         base = self.label
         if self.selection:
             base = base[: -len(_selection_suffix(self.selection))]
-        return replace(
+        return replace_record(
             self,
             label=base + _selection_suffix(selection),
             selection=selection,
@@ -526,7 +525,7 @@ class ResolveTarget(HashableRecord):
             label = label.removesuffix(f"-pf{previous}")
 
         compact = python_full_version.replace(".", "")
-        return replace(
+        return replace_record(
             self,
             label=f"{label}-pf{compact}{selection}",
             marker_env=env,

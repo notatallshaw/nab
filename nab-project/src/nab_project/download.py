@@ -42,12 +42,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, TypeVar
 from urllib.parse import urlsplit
 
-from nab_candidates.records import HashableRecord, Record
+from nab_candidates.records import HashableRecord, Record, replace_record
 from nab_index.atomic import atomic_write
 from nab_index.file_urls import parse_file_url
 from nab_index.simple.client import AsyncSimpleClient
 from nab_provider.errors import HttpError
-from nab_provider.value import replace
 
 from ._concurrency import validate_max_concurrency
 from .lockfile.errors import MissingHashError
@@ -253,7 +252,7 @@ def _coalesce_download_targets(
             )
             raise DownloadError(msg)
         if offline and prior.local_path is None and entry.local_path is not None:
-            by_name[key] = replace(entry, filename=prior.filename)
+            by_name[key] = replace_record(entry, filename=prior.filename)
     return list(by_name.values())
 
 
