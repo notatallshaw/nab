@@ -149,7 +149,7 @@ class TestSeamPartition:
         """A forwarded setting arrives, less any build permission it granted."""
         outer = _inputs_off_every_default(tmp_path)
 
-        inner = _inner_resolve_inputs(outer)
+        inner = _inner_resolve_inputs(outer, dist_policy=DistPolicy.WHEEL_OR_SDIST)
 
         expected = {name: getattr(outer, name) for name in _INNER_FORWARDS}
         expected["package_overrides"] = tuple(
@@ -166,7 +166,7 @@ class TestSeamPartition:
         """A pinned setting holds its fixed value whatever the outer one was."""
         outer = _inputs_off_every_default(tmp_path)
 
-        inner = _inner_resolve_inputs(outer)
+        inner = _inner_resolve_inputs(outer, dist_policy=DistPolicy.WHEEL_OR_SDIST)
 
         assert {name: getattr(inner, name) for name in _INNER_PINS} == _INNER_PINNED
 
@@ -181,7 +181,7 @@ class TestSeamPartition:
         )
         assert not at_default
 
-        inner = _inner_resolve_inputs(outer)
+        inner = _inner_resolve_inputs(outer, dist_policy=DistPolicy.WHEEL_OR_SDIST)
 
         assert {name: getattr(inner, name) for name in _INNER_DROPS} == {
             name: getattr(bare, name) for name in _INNER_DROPS
