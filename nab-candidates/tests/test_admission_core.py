@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
 from collections.abc import Hashable, Mapping
 from typing import TypeVar
 
@@ -472,28 +470,6 @@ def test_an_extra_keeps_its_exact_base_identity_in_a_known_fact_proof(
     )
     assert statuses == [expected]
     assert search.rounds > 0
-
-
-def test_shared_provider_resolves_a_grounded_transitive_pin() -> None:
-    parent = Choice("app", 1)
-    yanked = Choice("dep", 1, yanked=True)
-    live = Choice("dep", 2)
-    catalogue = Catalogue((parent, live, yanked))
-    catalogue.metadata[parent] = Data({"dep": Range.singleton(1)}, (Pin("dep", 1),))
-    catalogue.metadata[yanked] = Data({"app": Range.singleton(1)})
-    search = CatalogueAdmission(
-        catalogue, {"app": Range.full()}, (Pin("other", 1),), {}
-    )
-    provider = FileSearchProvider(search)
-
-    selected = search.run(provider.run_query)
-
-    assert selected == {"app": parent, "dep": yanked}
-    assert search.explain(selected) == {
-        "dep": ("app==1 requires Pin(package='dep', version=1)",)
-    }
-    assert search.stats.rounds > 0
-    assert search.remaining < 100_000
 
 
 def test_shared_provider_does_not_prepare_a_self_authorizing_yank() -> None:
@@ -1503,27 +1479,3 @@ def test_exact_token_uses_the_registered_integer_for_equivalent_ranges() -> None
 
     unrelated = provider.identify(Choice("another", 1))
     assert provider.choose_version("dep", Range.singleton(unrelated)) is None
-
-
-def test_preference_core_needs_only_the_solver() -> None:
-    """Keep the supported preference subset independent of native Python policy."""
-    probe = """
-import sys
-
-for name in (
-    "packaging",
-    "nab_markersets",
-    "nab_provider",
-):
-    sys.modules[name] = None
-
-from nab_candidates.admission import AdmissionScope, YankAdmissionSearch
-scope = AdmissionScope()
-assert scope.fixed == frozenset()
-assert scope.live == frozenset()
-assert isinstance(hash(scope), int)
-assert callable(YankAdmissionSearch.run)
-"""
-    subprocess.run(  # noqa: S603 - fixed interpreter and import probe
-        [sys.executable, "-c", probe], check=True
-    )

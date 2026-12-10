@@ -5,6 +5,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "httpx",
     "nab_index.http._httpx",
+    "nab_index.http._optional",
     "nab_index.http._response",
     "nab_index.http._retry_limits",
     "nab_index.http.transport",
@@ -18,6 +19,7 @@ import httpx
 import truststore
 
 from ._httpx import get_with_retries
+from ._optional import require_backend
 from ._response import HttpxResponse
 from ._retry_limits import MAX_REDIRECTS
 from .transport import prefetch_settings_for_backend
@@ -35,6 +37,7 @@ class HttpxAsyncTransport:
 
     def __init__(self, *, http2: bool = True) -> None:
         """Create a transport."""
+        require_backend("httpx", http2=http2)
         self.prefetch_settings = prefetch_settings_for_backend("httpx")
         self._client = httpx.AsyncClient(
             http2=http2,

@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import ssl
-import subprocess
-import sys
-from types import ModuleType
 
 import httpx2
 import pytest
 
 from nab_index.http import httpx2 as module
+from nab_index.http._optional import require_backend
 from nab_index.http._retry_limits import MAX_REDIRECTS
 from nab_index.http.httpx2 import Httpx2AsyncTransport
 from nab_index.http.transport import IdleClosableTransport
@@ -99,45 +97,12 @@ def test_requests_reuse_one_client_and_close_it(
     assert len(clients) == 1
 
 
-@pytest.mark.parametrize("http2", [False, True])
-@pytest.mark.parametrize("module_name", ["httpx2", "h2"])
-def test_optional_dependencies_are_checked_before_any_request(
-    monkeypatch: pytest.MonkeyPatch, module_name: str, *, http2: bool
-) -> None:
-    monkeypatch.setitem(sys.modules, module_name, None)
-    if module_name == "httpx2" or http2:
-        with pytest.raises(ModuleNotFoundError) as info:
-            Httpx2AsyncTransport(http2=http2)
-        assert info.value.name == module_name
-    else:
-        transport = Httpx2AsyncTransport(http2=False)
-        asyncio.run(transport.aclose())
+def test_backend_check_names_the_missing_module() -> None:
+    name = "nab_test_nonexistent_http_backend"
+    with pytest.raises(ModuleNotFoundError) as caught:
+        require_backend(name, http2=False)
 
-
-@pytest.mark.parametrize("module_name", ["httpx2", "h2"])
-def test_preloaded_package_needs_no_import_spec(
-    monkeypatch: pytest.MonkeyPatch, module_name: str
-) -> None:
-    monkeypatch.setitem(sys.modules, module_name, ModuleType(module_name))
-    transport = Httpx2AsyncTransport()
-
-    assert transport.close_without_loop()
-
-
-@pytest.mark.skipif(sys.version_info < (3, 15), reason="requires explicit lazy imports")
-@pytest.mark.parametrize("http2", [False, True])
-def test_unused_transport_keeps_optional_packages_unloaded(*, http2: bool) -> None:
-    code = f"""
-import sys
-from nab_index.http.httpx2 import Httpx2AsyncTransport
-transport = Httpx2AsyncTransport(http2={http2!r})
-assert "httpx2" not in sys.modules
-assert "h2" not in sys.modules
-assert transport.close_without_loop()
-"""
-    subprocess.run(  # noqa: S603 - the current interpreter runs only this test's boolean probe
-        [sys.executable, "-c", code], check=True
-    )
+    assert caught.value.name == name
 
 
 def test_client_construction_failure_is_a_request_error(

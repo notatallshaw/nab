@@ -14,8 +14,8 @@ from pkgutil import walk_packages
 _OPTIONAL_HTTP_MODULES = {"nab_index.http.httpx", "nab_index.http.httpx2"}
 
 
-def _check_missing_http_backends() -> None:
-    """Check the diagnostic in an installation with only the default backend."""
+def _check_missing_http_backends(*, without_http2: bool = False) -> None:
+    """Exercise the CLI with absent backends or missing HTTP/2 support."""
     with tempfile.TemporaryDirectory() as temporary:
         project = Path(temporary)
         (project / "pyproject.toml").write_text(
@@ -31,6 +31,7 @@ def _check_missing_http_backends() -> None:
                     "nab",
                     "--no-progress",
                     "lock",
+                    "--offline",
                     "--no-cache",
                     "--http-backend",
                     backend,
@@ -40,10 +41,15 @@ def _check_missing_http_backends() -> None:
                 text=True,
                 check=False,
             )
+            reason = (
+                f"{backend} is installed without HTTP/2 support"
+                if without_http2
+                else f"{backend} is not installed"
+            )
             hint = f"install 'nab[{backend}]' in the environment that runs Nab"
             if (
                 result.returncode != 1
-                or f"{backend} is not installed" not in result.stderr
+                or reason not in result.stderr
                 or hint not in result.stderr
             ):
                 msg = (
@@ -75,4 +81,7 @@ def main(packages: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    if sys.argv[1:] == ["--without-http2"]:
+        _check_missing_http_backends(without_http2=True)
+    else:
+        main(sys.argv[1:])

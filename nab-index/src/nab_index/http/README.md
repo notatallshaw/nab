@@ -7,7 +7,8 @@ live in the parent package.
 | ------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | `transport.py`                  | Define the response and async transport contracts used by index, project and CLI code.                   |
 | `urllib3.py`                    | Run blocking requests in worker threads and own a connection pool per thread.                            |
-| `httpx.py`, `httpx2.py`         | Own the optional async clients. HTTPX2 creates its client on the first request.                          |
+| `httpx.py`, `httpx2.py`         | Own the optional async clients. HTTPX2 loads its backend and creates a client on the first request.      |
+| `_optional.py`                  | Check that the selected HTTP backend and its HTTP/2 dependency are available.                            |
 | `_wire.py`, `_httpx.py`         | Merge request headers, decode requested content codings, format failures and share HTTPX's request loop. |
 | `_retry.py`, `_retry_limits.py` | Set retryable statuses, budgets and backoff for the adapters.                                            |
 | `_response.py`                  | Adapt native response metadata and buffered bodies.                                                      |

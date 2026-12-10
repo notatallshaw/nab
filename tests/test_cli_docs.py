@@ -6,7 +6,6 @@ import io
 import itertools
 import logging
 import re
-import sys
 from collections.abc import Iterable
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -18,7 +17,7 @@ from nab._cli import spec as cli_spec
 from nab._cli.definition.options import ALL
 from nab._cli.parse import parse
 from nab._lock import lock
-from nab._resolve import _make_transport
+from nab._resolve import _transport_error
 from nab.cli import run
 from nab.config.model import NabProjectConfig, read_pyproject_config
 from nab.output import ColorChoice, Printer, ProgressReporter, Verbosity
@@ -642,29 +641,21 @@ class TestCliRefusals:
     @pytest.mark.parametrize("backend", ["httpx", "httpx2"])
     @pytest.mark.parametrize("missing", ["backend", "h2"])
     def test_missing_backend_dependency_reports_install_command(
-        self,
-        backend: str,
-        missing: str,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
+        self, backend: str, missing: str
     ) -> None:
-        blocked = backend if missing == "backend" else "h2"
-        monkeypatch.setitem(sys.modules, blocked, None)
-        with pytest.raises(SystemExit) as caught:
-            _make_transport(backend)
-
-        assert caught.value.code == 1
-
         expected = (
             f"{backend} is not installed"
             if missing == "backend"
             else f"{backend} is installed without HTTP/2 support"
         )
-        err = capsys.readouterr().err
+        missing_module = backend if missing == "backend" else "h2"
 
-        assert expected in err
-        assert f"install 'nab[{backend}]' in the environment that runs Nab" in err
-        assert "Traceback" not in err
+        diagnostic = _transport_error(backend, ModuleNotFoundError(name=missing_module))
+
+        assert diagnostic.message == expected
+        assert f"install 'nab[{backend}]' in the environment that runs Nab" in (
+            diagnostic.render()
+        )
 
     def test_unknown_cache_action_exits_two(self, tmp_path: Path) -> None:
         assert run(("cache", "bogus", "--cache-dir", str(tmp_path))) == 2

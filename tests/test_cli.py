@@ -7954,20 +7954,6 @@ class TestMakeTransport:
             asyncio.run(transport.aclose())
 
     @pytest.mark.parametrize("backend", ["httpx", "httpx2"])
-    def test_optional_backend_absent_exits_before_initialization(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-        backend: str,
-    ) -> None:
-        monkeypatch.setitem(sys.modules, backend, None)
-        with pytest.raises(SystemExit) as info:
-            _make_transport(backend)
-
-        assert info.value.code == 1
-        assert f"{backend} is not installed" in capsys.readouterr().err
-
-    @pytest.mark.parametrize("backend", ["httpx", "httpx2"])
     def test_optional_transport_import_failure_names_the_cause(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -7989,26 +7975,6 @@ class TestMakeTransport:
         assert f"cannot initialize {backend} transport: incompatible dependency" in (
             capsys.readouterr().err
         )
-
-    @pytest.mark.parametrize("backend", ["httpx", "httpx2"])
-    def test_optional_backend_without_h2_exits_with_hint(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-        backend: str,
-    ) -> None:
-        """An optional backend installed without ``h2`` exits with a hint."""
-        monkeypatch.setitem(sys.modules, "h2", None)
-        with pytest.raises(SystemExit) as info:
-            _make_transport(backend)
-
-        assert info.value.code == 1
-
-        err = capsys.readouterr().err
-
-        assert f"nab[{backend}]" in err
-        assert "HTTP/2" in err
-        assert f"{backend} is not installed" not in err
 
 
 class _RecordingTransport:
@@ -8197,30 +8163,6 @@ class TestResolveTransport:
         assert transport is make.return_value
 
         make.assert_called_once_with("httpx")
-
-    def test_offline_lock_without_httpx_exits_with_the_hint(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        """An offline lock on a urllib3-only install still names the extra."""
-        pyproject = _make_pyproject(
-            tmp_path, '[project]\nname = "root"\nversion = "0"\ndependencies = []\n'
-        )
-        monkeypatch.setitem(sys.modules, "httpx", None)
-
-        with pytest.raises(SystemExit) as info:
-            lock(
-                pyproject,
-                output=tmp_path / "pylock.toml",
-                offline=True,
-                http_backend="httpx",
-                cache=False,
-            )
-
-        assert info.value.code == 1
-        assert "httpx is not installed" in capsys.readouterr().err
 
     def test_offline_lock_builds_no_transport(self, tmp_path: Path) -> None:
         """An offline lock resolves without building a urllib3 transport."""
