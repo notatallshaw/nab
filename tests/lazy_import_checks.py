@@ -98,7 +98,7 @@ def _project_dependencies() -> None:
 
 
 def _cli_lock() -> None:
-    from nab import _lock
+    from nab._commands import lock as _lock
 
     with _first_use("nab_project.lockfile.pylock"), TemporaryDirectory() as temporary:
         project = Path(temporary)
@@ -138,7 +138,7 @@ def _cli_plain_output() -> None:
 def _cli_option_registry() -> None:
     from typing import Literal, get_type_hints
 
-    from nab._lock import lock
+    from nab._commands.lock import lock
     from nab.config.registry import OPTIONS
 
     assert OPTIONS
@@ -207,9 +207,9 @@ CASES: dict[str, Callable[[], None]] = {
     "entry-cli": partial(_entry_import, "nab.cli"),
     "entry-run": partial(_entry_import, "nab._run"),
     "entry-resolve": partial(_entry_import, "nab._resolve"),
-    "entry-config": partial(_entry_import, "nab._config_cmd"),
-    "entry-lock": partial(_entry_import, "nab._lock", "lock"),
-    "entry-download": partial(_entry_import, "nab._download", "download"),
+    "entry-config": partial(_entry_import, "nab._commands.config"),
+    "entry-lock": partial(_entry_import, "nab._commands.lock", "lock"),
+    "entry-download": partial(_entry_import, "nab._commands.download", "download"),
     "cli-plain-output": _cli_plain_output,
     "cli-option-registry": _cli_option_registry,
     "cli-flagtypes": _cli_flagtypes,

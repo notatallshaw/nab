@@ -128,7 +128,7 @@ def require_pyproject_file(
         sys.exit(1)
 
 
-def _default_cache_dir() -> Path:
+def default_cache_dir() -> Path:
     """Return ``$XDG_CACHE_HOME/nab`` or ``~/.cache/nab``."""
     base = env.cache_root()
     if base:
@@ -136,12 +136,13 @@ def _default_cache_dir() -> Path:
     return Path.home() / ".cache" / "nab"
 
 
-def _resolve_effective_cache_dir(cache_dir: Path | None, *, cache: bool) -> Path | None:
+def resolve_cache_dir(cache_dir: Path | None, *, cache: bool) -> Path | None:
+    """Return the selected cache directory when caching is enabled."""
     if not cache:
         return None
     if cache_dir is not None:
         return cache_dir
-    return _default_cache_dir()
+    return default_cache_dir()
 
 
 def effective_config(
@@ -368,7 +369,7 @@ class RunSettings(Record):
 _BOTH_PYTHON_AXES = "--python and --project-environment-python both set the python axis"
 
 
-def _cli_overrides(  # noqa: PLR0913 - one keyword per CLI flag it maps to a registry key
+def collect_cli_overrides(  # noqa: PLR0913 - one keyword per CLI flag it maps to a registry key
     *,
     cli_resolution: str | None,
     cli_offline: bool | None,
@@ -503,8 +504,8 @@ def _check_python_flag(python: str) -> None:
         _fail_cli(SourceConfigError(msg))
 
 
-def _reject_python_flag_in_universal(ladder: ConfigLadder, python: str | None) -> None:
-    """Exit 1 when ``--python`` is written for a resolve a matrix targets.
+def reject_python_flag_in_universal(ladder: ConfigLadder, python: str | None) -> None:
+    """Exit 1 when ``--python`` tries to retarget a universal resolve.
 
     Read off the ladder rather than the parsed config: the flag folds into
     the environment table, and a matrix beside an environment is refused
@@ -585,7 +586,7 @@ def _toggle_tokens(spec: Opt, flag: str, value: object) -> list[str]:
     return option_tokens("--setting", (f"{spec.scope_name}.{spec.name}=false",))
 
 
-def _layered_run_settings(effective: Mapping[str, EffectiveValue]) -> RunSettings:
+def layered_run_settings(effective: Mapping[str, EffectiveValue]) -> RunSettings:
     """Build command settings from the effective configuration.
 
     ``resolution`` stays ``None`` (config wins downstream) when no source
@@ -615,7 +616,7 @@ def _layered_run_settings(effective: Mapping[str, EffectiveValue]) -> RunSetting
     )
 
 
-def _layered_run_settings_or_exit(
+def layered_run_settings_or_exit(
     ladder: ConfigLadder, *, produces_lock: bool = True
 ) -> RunSettings:
     """Fold the run settings or exit on a config error.
@@ -625,7 +626,7 @@ def _layered_run_settings_or_exit(
     """
     if isinstance(ladder, SourceConfigError):
         exit_config_error(ladder)
-    settings = _layered_run_settings(ladder)
+    settings = layered_run_settings(ladder)
     notice = project_cli_override_notice(ladder, produces_lock=produces_lock)
     if notice is not None:
         printer().stderr_line(notice)
@@ -633,22 +634,13 @@ def _layered_run_settings_or_exit(
 
 
 def exit_config_error(error: SourceConfigError) -> NoReturn:
-    """Preserve file-error and configuration diagnostics when unwrapping a ladder."""
+    """Report a config error with the prefix appropriate to its source."""
     if isinstance(error.__cause__, OSError):
         printer().error(str(error))
-        raise SystemExit(1)
-    _fail_config(error)
-
-
-def _fail_config(exc: SourceConfigError) -> NoReturn:
-    """Map a layered config error to the shared ``error: config error:`` exit.
-
-    A ``CliTableError`` came from the command line, not a file, so it is
-    printed as it stands.
-    """
-    if isinstance(exc, CliTableError):
-        _fail_cli(exc)
-    printer().error(exc, prefix="config error: ")
+    elif isinstance(error, CliTableError):
+        _fail_cli(error)
+    else:
+        printer().error(error, prefix="config error: ")
     raise SystemExit(1)
 
 
@@ -672,7 +664,7 @@ def _is_pylock(path: Path) -> bool:
     return "lock-version" in data and "project" not in data
 
 
-def _project_cli_overrides_or_exit(project_overrides: Mapping[str, object]) -> None:
+def check_project_overrides_or_exit(project_overrides: Mapping[str, object]) -> None:
     """Exit 1 when a ``--project-*`` override has a bad value.
 
     The refusal names the flag, since that is the ``where`` the CLI layer

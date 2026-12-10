@@ -1,8 +1,20 @@
-"""Literal choice types shared by command signatures and option rows."""
+"""Choice types shared by command signatures and option rows."""
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from typing import Protocol
+
+    class EnumValue(Protocol):
+        """A named choice whose value is a string."""
+
+        @property
+        def value(self) -> str:
+            """Return the string used in command and configuration values."""
+            ...
+
 
 CacheAction = Literal["dir", "verify", "clear"]
 CacheKind = Literal[

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from nab import _run as nab_run
-from nab._cache_cmd import cache_command
+from nab._commands.cache import cache_command
 from nab.cli import run
 from nab.config.ladder import SourceRoots
 from nab_index.cache import CachePolicy, OnDiskCache, dependency_inputs

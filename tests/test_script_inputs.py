@@ -15,7 +15,7 @@ import tomli
 from packaging.pylock import Pylock
 from packaging.tags import Tag
 
-from nab._lock import lock
+from nab._commands.lock import lock
 from nab._run import effective_config
 from nab.cli import run
 from nab.config.ladder import SourceKind

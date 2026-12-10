@@ -5,7 +5,7 @@ archive into a local directory: the union of every target's
 artefacts, deduplicated by URL, which for a declared matrix
 pre-populates a directory for offline deployment across platforms.
 
-The helpers this shares with :mod:`nab._lock` live in :mod:`nab._run`
+The helpers this shares with :mod:`nab._commands.lock` live in :mod:`nab._run`
 and :mod:`nab._resolve`, and the run's printer in :mod:`nab.output`;
 everything else is imported from the module that defines it.
 """
@@ -28,27 +28,27 @@ from pathlib import Path
 from nab_project.download import DownloadError, download_lock
 from nab_project.resolve import build_lock_input
 
-from ._resolve import (
-    _check_targets_or_exit,
-    _load_config,
-    _make_transport,
-    _resolve,
+from .._resolve import (
+    check_targets_or_exit,
+    load_config_or_exit,
+    make_transport,
     resolve_extra_selection,
     resolve_group_selection,
+    resolve_or_exit,
 )
-from ._run import (
-    _cli_overrides,
-    _layered_run_settings_or_exit,
-    _project_cli_overrides_or_exit,
-    _reject_python_flag_in_universal,
-    _resolve_effective_cache_dir,
+from .._run import (
+    check_project_overrides_or_exit,
     check_script_options,
+    collect_cli_overrides,
+    layered_run_settings_or_exit,
     project_config_overrides,
     read_config_ladder,
+    reject_python_flag_in_universal,
     require_pyproject_file,
+    resolve_cache_dir,
     select_input,
 )
-from .flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runtime
+from ..flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runtime
     BuildPolicyFlag,
     DecisionOrderFlag,
     DistPolicyFlag,
@@ -59,7 +59,7 @@ from .flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runti
     ModeFlag,
     ResolutionFlag,
 )
-from .output import ProgressReporter, printer
+from ..output import ProgressReporter, printer
 
 
 def download(  # noqa: PLR0913 - one keyword per flag is the public surface
@@ -130,7 +130,7 @@ def download(  # noqa: PLR0913 - one keyword per flag is the public surface
     """
     path, input_format = select_input(path, script)
     require_pyproject_file(path, input_format=input_format)
-    overrides = _cli_overrides(
+    overrides = collect_cli_overrides(
         cli_resolution=project_resolution,
         cli_offline=offline,
         cli_cache_dir=cache_dir,
@@ -171,11 +171,11 @@ def download(  # noqa: PLR0913 - one keyword per flag is the public surface
         cli_environment_implementation=project_environment_implementation,
     )
     project_overrides = project_config_overrides(overrides)
-    _project_cli_overrides_or_exit(project_overrides)
+    check_project_overrides_or_exit(project_overrides)
 
     ladder = read_config_ladder(path, overrides, input_format=input_format)
-    _reject_python_flag_in_universal(ladder, python)
-    settings = _layered_run_settings_or_exit(ladder, produces_lock=False)
+    reject_python_flag_in_universal(ladder, python)
+    settings = layered_run_settings_or_exit(ladder, produces_lock=False)
     check_script_options(
         input_format,
         groups=settings.groups,
@@ -190,20 +190,18 @@ def download(  # noqa: PLR0913 - one keyword per flag is the public surface
         path, extras=settings.extras, all_extras=settings.all_extras
     )
 
-    config = _load_config(
+    config = load_config_or_exit(
         path,
         discover_workspace=settings.workspace_discovery,
         cli_overrides=project_overrides,
         input_format=input_format,
     )
 
-    effective_cache_dir = _resolve_effective_cache_dir(
-        settings.cache_dir, cache=settings.cache
-    )
-    _check_targets_or_exit(config)
+    effective_cache_dir = resolve_cache_dir(settings.cache_dir, cache=settings.cache)
+    check_targets_or_exit(config)
 
-    transport = _make_transport(settings.http_backend)
-    result = _resolve(
+    transport = make_transport(settings.http_backend)
+    result = resolve_or_exit(
         path,
         config=config,
         cache_dir=effective_cache_dir,
@@ -226,7 +224,7 @@ def download(  # noqa: PLR0913 - one keyword per flag is the public surface
         dependency_groups=selected_groups,
     )
 
-    download_transport = _make_transport(settings.http_backend)
+    download_transport = make_transport(settings.http_backend)
     try:
         outcome = download_lock(
             lock_input,

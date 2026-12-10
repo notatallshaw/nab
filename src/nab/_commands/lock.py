@@ -4,7 +4,7 @@ Wires :func:`resolve_for_targets` to the writers in
 :mod:`nab_project.lockfile`, plus the per-target emission shapes a matrix
 needs (a templated file per target, multi-block stdout).
 
-The helpers this shares with :mod:`nab._download` live in
+The helpers this shares with :mod:`nab._commands.download` live in
 :mod:`nab._run` and :mod:`nab._resolve`, and the run's printer in
 :mod:`nab.output`; everything else is imported from the module that
 defines it.
@@ -17,14 +17,14 @@ __lazy_modules__ = (
     "datetime",
     "errno",
     "nab._cli.parse",
-    "nab._legacy_groups",
+    "nab._commands._legacy_groups",
+    "nab._commands._lock_inputs",
     "nab._resolve",
     "nab._run",
     "nab._version",
     "nab.config.lock_plans",
     "nab.config.model",
     "nab.flagtypes",
-    "nab.lock_inputs",
     "nab.output",
     "nab_index.atomic",
     "nab_project",
@@ -135,39 +135,37 @@ from nab_provider.target import IntractableMarkerError, UnevaluableMarkerError
 from nab_provider.value import replace
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
-from ._cli.parse import is_option, option_tokens
-from ._legacy_groups import legacy_group_warnings
-from ._registry_lock import RegistryLockReplay
-from ._resolve import (
-    _check_targets_or_exit,
-    _load_config,
-    _make_resolve_transport,
-    _resolve,
+from .._cli.parse import is_option, option_tokens
+from .._resolve import (
+    check_targets_or_exit,
+    load_config_or_exit,
+    make_resolve_transport,
     resolve_extra_selection,
     resolve_group_selection,
+    resolve_or_exit,
 )
-from ._run import (
+from .._run import (
     ConfigLadder,
-    _cli_overrides,
-    _layered_run_settings,
-    _layered_run_settings_or_exit,
-    _project_cli_overrides_or_exit,
-    _reject_python_flag_in_universal,
-    _resolve_effective_cache_dir,
+    check_project_overrides_or_exit,
     check_script_options,
+    collect_cli_overrides,
     config_override_arguments,
     exit_config_error,
+    layered_run_settings,
+    layered_run_settings_or_exit,
     lock_anchor,
     project_config_overrides,
     read_config_ladder,
+    reject_python_flag_in_universal,
     require_pyproject_file,
+    resolve_cache_dir,
     select_input,
 )
-from ._version import __version__
-from .config.hooks import resolve_anchor
-from .config.model import NabProjectConfig, ResolveMode, plan_targets
-from .config.values import SourceConfigError
-from .flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runtime
+from .._version import __version__
+from ..config.hooks import resolve_anchor
+from ..config.model import NabProjectConfig, ResolveMode, plan_targets
+from ..config.values import SourceConfigError
+from ..flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runtime
     BuildPolicyFlag,
     DecisionOrderFlag,
     DistPolicyFlag,
@@ -180,7 +178,9 @@ from .flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runti
     ModeFlag,
     ResolutionFlag,
 )
-from .output import ProgressReporter, Verbosity, printer
+from ..output import ProgressReporter, Verbosity, printer
+from ._legacy_groups import legacy_group_warnings
+from ._registry_lock import RegistryLockReplay
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
@@ -190,10 +190,10 @@ if TYPE_CHECKING:
     from nab_project.project_input.prepared import PreparedProjectInput
     from nab_provider.target import ResolveTarget
 
-    from ._run import RunSettings
-    from .config.ladder import EffectiveValue, Layer
-    from .config.lock_plans import LockPlan
-    from .lock_inputs import LockPlanBatch, PlanOutputs
+    from .._run import RunSettings
+    from ..config.ladder import EffectiveValue, Layer
+    from ..config.lock_plans import LockPlan
+    from ._lock_inputs import LockPlanBatch, PlanOutputs
 
 
 _DEFAULT_PROJECT_PATH = Path("pyproject.toml")
@@ -330,7 +330,7 @@ def lock(  # noqa: PLR0913 - one keyword per flag is the public surface
     path, input_format = select_input(path, script)
     require_pyproject_file(path, input_format=input_format)
 
-    overrides = _cli_overrides(
+    overrides = collect_cli_overrides(
         cli_resolution=project_resolution,
         cli_offline=offline,
         cli_cache_dir=cache_dir,
@@ -380,7 +380,7 @@ def lock(  # noqa: PLR0913 - one keyword per flag is the public surface
     ladder = _checked_ladder(
         read_config_ladder(path, overrides, input_format=input_format)
     )
-    settings = _layered_run_settings(ladder)
+    settings = layered_run_settings(ladder)
     selected_plan = settings.plan
     if input_format is InputFormat.SCRIPT and (selected_plan is not None or all_plans):
         printer().error("lock plans require a project, not a script")
@@ -397,13 +397,13 @@ def lock(  # noqa: PLR0913 - one keyword per flag is the public surface
     with contextlib.ExitStack() as stack:
         batch = None
         if len(plans) > 1:
-            from .lock_inputs import LockPlanBatch  # noqa: PLC0415 - batch locks only
+            from ._lock_inputs import LockPlanBatch  # noqa: PLC0415 - batch locks only
 
             batch = LockPlanBatch(
                 plans,
                 ladder["format"],
                 stack,
-                lambda: _make_resolve_transport(settings.http_backend),
+                lambda: make_resolve_transport(settings.http_backend),
                 ProgressReporter(printer()),
             )
 
@@ -453,7 +453,7 @@ def _selected_plans(
     if not all_plans and selected is None:
         return ()
 
-    from .config.lock_plans import read_lock_plans  # noqa: PLC0415 - named plans only
+    from ..config.lock_plans import read_lock_plans  # noqa: PLC0415 - named plans only
 
     try:
         return read_lock_plans(
@@ -517,7 +517,7 @@ def _prepare_lock_configuration(
     # Ordinary locks do not load archive or plan readers.
     from nab_project.project_input.sources import DependencySourceReader  # noqa: PLC0415
 
-    from .lock_inputs import prepare_lock_input  # noqa: PLC0415 - named plans only
+    from ._lock_inputs import prepare_lock_input  # noqa: PLC0415 - named plans only
 
     # Named locks always install their declared selection.
     selection = {
@@ -540,10 +540,10 @@ def _prepare_lock_configuration(
         original = peers.prepared
         prepared = original.with_identity({**original.identity, "plan": plan.name})
     else:
-        settings = _layered_run_settings(ladder)
+        settings = layered_run_settings(ladder)
         reader = DependencySourceReader(
             path.parent,
-            _resolve_effective_cache_dir(settings.cache_dir, cache=settings.cache),
+            resolve_cache_dir(settings.cache_dir, cache=settings.cache),
             lambda url: _download_input(url, settings.http_backend),
             offline=settings.offline,
         )
@@ -614,7 +614,7 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
     batch: LockPlanBatch | None = None,
 ) -> None:
     """Run one effective project selection using the normal resolver and writer."""
-    _project_cli_overrides_or_exit(project_config_overrides(overrides))
+    check_project_overrides_or_exit(project_config_overrides(overrides))
 
     peers = (
         batch.outputs.pop(plan.name, None)
@@ -645,8 +645,8 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
     ladder = source.ladder
     project_input = source.project_input
     output = source.output
-    _reject_python_flag_in_universal(ladder, actions.python)
-    settings = _layered_run_settings_or_exit(ladder)
+    reject_python_flag_in_universal(ladder, actions.python)
+    settings = layered_run_settings_or_exit(ladder)
     if actions.upgrade_packages:
         settings = replace(settings, lock_policy=LockPolicy.PREFER_EXISTING)
 
@@ -675,7 +675,7 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
         document_cache=document_cache,
     )
 
-    config = _load_config(
+    config = load_config_or_exit(
         path,
         discover_workspace=settings.workspace_discovery,
         anchor=anchor,
@@ -689,7 +689,7 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
     if settings.build_requirements:
         inputs = inputs_for_build_requirements(inputs)
 
-    _check_targets_or_exit(config)
+    check_targets_or_exit(config)
     selected_groups = resolve_group_selection(
         path,
         groups=settings.groups,
@@ -858,7 +858,7 @@ def _registry_replay(
     if path_state(target) is not PathState.ABSENT:
         return None
 
-    directory = _resolve_effective_cache_dir(settings.cache_dir, cache=settings.cache)
+    directory = resolve_cache_dir(settings.cache_dir, cache=settings.cache)
     return (
         None if directory is None else RegistryLockReplay(directory, target, selection)
     )
@@ -882,14 +882,12 @@ def _resolved_lock_input(
         transport = (
             batch.fetch
             if batch is not None
-            else _make_resolve_transport(settings.http_backend)
+            else make_resolve_transport(settings.http_backend)
         )
-        result = _resolve(
+        result = resolve_or_exit(
             run.path,
             config=config,
-            cache_dir=_resolve_effective_cache_dir(
-                settings.cache_dir, cache=settings.cache
-            ),
+            cache_dir=resolve_cache_dir(settings.cache_dir, cache=settings.cache),
             offline=settings.offline,
             transport=transport,
             http_backend=settings.http_backend,
@@ -957,7 +955,7 @@ def _finish_lock(
 async def _fetch_dependency_input(url: str, backend: str) -> bytes:
     from nab_index.simple.client import AsyncSimpleClient  # noqa: PLC0415 - imported sources only
 
-    async with AsyncSimpleClient(_make_resolve_transport(backend)) as client:
+    async with AsyncSimpleClient(make_resolve_transport(backend)) as client:
         return await client.download(url)
 
 

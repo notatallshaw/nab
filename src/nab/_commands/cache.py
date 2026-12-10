@@ -27,10 +27,10 @@ from typing import get_args
 
 from nab_index.cache import OnDiskCache, is_recognized_bucket
 
-from ._run import _default_cache_dir, _fail_config, effective_config
-from .config.values import SourceConfigError
-from .flagtypes import CacheAction, CacheKind
-from .output import printer
+from .._run import default_cache_dir, effective_config, exit_config_error
+from ..config.values import SourceConfigError
+from ..flagtypes import CacheAction, CacheKind
+from ..output import printer
 
 
 def cache_command(
@@ -77,10 +77,10 @@ def _cache_root(cache_dir: Path | None) -> Path:
     try:
         effective = effective_config(Path("pyproject.toml"), read_pyproject=False)
     except SourceConfigError as exc:
-        _fail_config(exc)
+        exit_config_error(exc)
 
     configured = effective["cache-dir"].value
-    return _default_cache_dir() if configured is None else configured
+    return default_cache_dir() if configured is None else configured
 
 
 def _verify(root: Path) -> None:

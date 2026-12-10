@@ -16,7 +16,7 @@ import tomli
 from nab._cli import spec as cli_spec
 from nab._cli.definition.options import ALL
 from nab._cli.parse import parse
-from nab._lock import lock
+from nab._commands.lock import lock
 from nab._resolve import _transport_error
 from nab.cli import run
 from nab.config.model import NabProjectConfig, read_pyproject_config

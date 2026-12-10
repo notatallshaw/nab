@@ -174,7 +174,7 @@ def _make_urllib3_transport() -> AsyncHttpTransport:
     return Urllib3AsyncTransport()
 
 
-def _make_transport(backend: str) -> AsyncHttpTransport:
+def make_transport(backend: str) -> AsyncHttpTransport:
     """Return the transport for ``backend``.
 
     Optional transports are imported only when selected.
@@ -242,7 +242,7 @@ class _DeferredUrllib3Transport:
         return self._transport is None
 
 
-def _make_resolve_transport(backend: str) -> AsyncHttpTransport:
+def make_resolve_transport(backend: str) -> AsyncHttpTransport:
     """Defer the default client; initialize optional backends before resolution.
 
     Missing optional dependencies exit the CLI, so those clients must be built on
@@ -250,10 +250,10 @@ def _make_resolve_transport(backend: str) -> AsyncHttpTransport:
     """
     if backend == "urllib3":
         return _DeferredUrllib3Transport()
-    return _make_transport(backend)
+    return make_transport(backend)
 
 
-def _load_config(
+def load_config_or_exit(
     path: Path,
     *,
     discover_workspace: bool = True,
@@ -283,7 +283,7 @@ def _load_config(
         raise SystemExit(1) from None
 
 
-def _check_targets_or_exit(config: NabProjectConfig) -> None:
+def check_targets_or_exit(config: NabProjectConfig) -> None:
     """Exit 1 when the declaration admits no target, before anything else reads it.
 
     ``nab lock --reproduce`` would otherwise report a stale lock and print a
@@ -314,7 +314,7 @@ def _collector_paused() -> Generator[None, None, None]:
         gc.enable()
 
 
-def _resolve(  # noqa: PLR0913, PLR0912, C901 - one wrapper per resolve_for_targets kwarg / exit-mapped error
+def resolve_or_exit(  # noqa: PLR0913 - one argument per resolve_for_targets keyword
     path: Path,
     *,
     config: NabProjectConfig,
@@ -361,7 +361,7 @@ def _resolve(  # noqa: PLR0913, PLR0912, C901 - one wrapper per resolve_for_targ
                     build_transport_factory=(
                         transport.transport_factory
                         if isinstance(transport, ResolveBatch)
-                        else partial(_make_transport, http_backend)
+                        else partial(make_transport, http_backend)
                     ),
                     prepare_local_builds=(
                         http_backend == "urllib3"
@@ -394,11 +394,16 @@ def _resolve(  # noqa: PLR0913, PLR0912, C901 - one wrapper per resolve_for_targ
         NonIntervalMarkerError,
         UnevaluableMarkerError,
         IntractableMarkerError,
+        MissingHashError,
+        MissingSdistError,
+        MetadataError,
+        MetadataHashMismatchError,
+        SdistHashMismatchError,
+        WheelHashMismatchError,
+        NotImplementedError,
+        IndexAccessError,
     ) as e:
         printer().error(e, prefix=f"{failure_prefix}: ")
-        sys.exit(1)
-    except InvalidUploadTimeError as e:
-        printer().error(e)
         sys.exit(1)
     except MissingProjectTableError:
         printer().error(f"{path} has no [project] table")
@@ -406,30 +411,13 @@ def _resolve(  # noqa: PLR0913, PLR0912, C901 - one wrapper per resolve_for_targ
     except InvalidProjectTableError as e:
         printer().error(e, prefix=f"in {path}: ")
         sys.exit(1)
-    except InvalidProjectRequirementError as e:
-        printer().error(e)
-        sys.exit(1)
-    except LookupError as e:
-        printer().error(e)
-        sys.exit(1)
     except (
-        MissingHashError,
-        MissingSdistError,
-        MetadataError,
-        MetadataHashMismatchError,
-        SdistHashMismatchError,
-        WheelHashMismatchError,
+        InvalidUploadTimeError,
+        InvalidProjectRequirementError,
+        LookupError,
+        ConfigError,
     ) as e:
-        printer().error(e, prefix=f"{failure_prefix}: ")
-        sys.exit(1)
-    except NotImplementedError as e:
-        printer().error(e, prefix=f"{failure_prefix}: ")
-        sys.exit(1)
-    except ConfigError as e:
         printer().error(e)
-        sys.exit(1)
-    except IndexAccessError as e:
-        printer().error(e, prefix=f"{failure_prefix}: ")
         sys.exit(1)
 
     if not result.success:

@@ -288,7 +288,7 @@ def test_archive_inputs_follow_offline_cache_and_backend_controls(
         calls.append((url, backend))
         return data
 
-    monkeypatch.setattr("nab._lock._download_input", fetch)
+    monkeypatch.setattr("nab._commands.lock._download_input", fetch)
     cache = named.project.parent / "input-cache"
     args = ("--plan", "dev", "--cache-dir", str(cache), "--http-backend", "httpx")
     assert command(named, *args, "--offline") == 1
@@ -462,7 +462,7 @@ def test_configured_http_download_uses_the_selected_transport(
 ) -> None:
     import httpx
 
-    from nab._lock import _download_input
+    from nab._commands.lock import _download_input
     from nab_index.http._response import HttpxResponse
 
     calls = []
@@ -481,7 +481,7 @@ def test_configured_http_download_uses_the_selected_transport(
         calls.append(backend)
         return Transport()
 
-    monkeypatch.setattr("nab._lock._make_resolve_transport", transport)
+    monkeypatch.setattr("nab._commands.lock.make_resolve_transport", transport)
 
     async def fetch() -> None:
         assert (
@@ -1250,7 +1250,8 @@ def test_advisory_project_read_failure_does_not_abort_a_lock(
     document = toml_io.load_path(registry.project)
 
     with patch(
-        "nab._lock.read_input_document", side_effect=[OSError("unreadable"), document]
+        "nab._commands.lock.read_input_document",
+        side_effect=[OSError("unreadable"), document],
     ):
         assert command(registry, "--format", "pdm", "--output", "-") == 0
 

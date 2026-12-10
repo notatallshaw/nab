@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from nab._resolve import _make_resolve_transport
+from nab._resolve import make_resolve_transport
 from nab_index.cache import CachePolicy, OnDiskCache
 from nab_index.simple.cached import CachedAsyncSimpleClient
 from nab_test_support.http import FixtureResponse
@@ -81,7 +81,7 @@ def test_cache_state_controls_client_creation(tmp_path: Path, cache_state: str) 
 
     async def read_and_close() -> None:
         client = CachedAsyncSimpleClient(
-            _make_resolve_transport("urllib3"), cache, _INDEX
+            make_resolve_transport("urllib3"), cache, _INDEX
         )
         async with client:
             files = (await client.get_listing("foo")).files
@@ -107,7 +107,7 @@ def test_concurrent_first_requests_share_one_client() -> None:
     inner = RecordingTransport(FixtureResponse(200, {}, b"", _INDEX))
 
     async def fetch_and_close() -> None:
-        transport = _make_resolve_transport("urllib3")
+        transport = make_resolve_transport("urllib3")
         await asyncio.gather(
             *(transport.get(f"{_INDEX}{name}/") for name in ("a", "b"))
         )
@@ -132,7 +132,7 @@ def test_request_failure_still_closes_created_client() -> None:
     inner = FailingTransport(FixtureResponse(200, {}, b"", _INDEX))
 
     async def fetch_and_close() -> None:
-        transport = _make_resolve_transport("urllib3")
+        transport = make_resolve_transport("urllib3")
         try:
             await transport.get(_INDEX)
         finally:

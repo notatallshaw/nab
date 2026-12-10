@@ -12,7 +12,7 @@ from nab_project.project_input.prepared import LocalInputSnapshot, PreparedProje
 from nab_project.resolve import ResolveBatch, complete_project_requirements
 from nab_project.toml_io import require_table
 
-from .config.model import plan_targets, read_pyproject_config
+from ..config.model import plan_targets, read_pyproject_config
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -24,9 +24,9 @@ if TYPE_CHECKING:
     from nab_project.lockfile.model import LockInput
     from nab_project.project_input.sources import DependencySourceReader
 
-    from .config.ladder import EffectiveValue
-    from .config.lock_plans import LockPlan
-    from .output import ProgressReporter
+    from ..config.ladder import EffectiveValue
+    from ..config.lock_plans import LockPlan
+    from ..output import ProgressReporter
 
 
 class PlanOutputs:
