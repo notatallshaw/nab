@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -13,6 +12,7 @@ from contextlib import suppress
 from datetime import datetime
 from functools import partial
 from pathlib import Path
+from subprocess import DEVNULL, Popen
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -102,18 +102,18 @@ class BuildInputPreparation:
     def __init__(
         self, paths: tuple[Path, ...], inputs: ResolveInputs, directory: Path
     ) -> None:
-        self.paths = paths
-        self.inputs = inputs
-        self.index = inputs.indexes[0]
-        self.directory = directory
+        self._paths = paths
+        self._inputs = inputs
+        self._index = inputs.indexes[0]
+        self._directory = directory
         self._started = False
         self._scratch: tempfile.TemporaryDirectory[str] | None = None
-        self._process: subprocess.Popen[bytes] | None = None
+        self._process: Popen[bytes] | None = None
         self._prepared: dict[tuple[str, ...], Path] = {}
 
     def cache_for(self, source: Path, requirements: tuple[str, ...]) -> Path | None:
         """Start at the first actual build and locate the cache for a later one."""
-        if source not in self.paths or len(requirements) != 1:
+        if source not in self._paths or len(requirements) != 1:
             return None
         if not self._started:
             self._started = True
@@ -129,11 +129,11 @@ class BuildInputPreparation:
 
     def _plans(self, source: Path, current: str) -> list[str]:
         cache = OnDiskCache(
-            self.directory, self.index.url, serialization=self.index.serialization
+            self._directory, self._index.url, serialization=self._index.serialization
         )
-        overridden = {item.name for item in self.inputs.package_overrides}
+        overridden = {item.name for item in self._inputs.package_overrides}
         requirements: list[str] = []
-        for path in self.paths:
+        for path in self._paths:
             if path == source:
                 continue
 
@@ -184,14 +184,14 @@ class BuildInputPreparation:
             )
             root = Path(self._scratch.name)
             command = root / "command.json"
-            cutoff = self.inputs.uploaded_prior_to
+            cutoff = self._inputs.uploaded_prior_to
             command.write_text(
                 json.dumps(
                     {
-                        "index": self.index.url,
-                        "serialization": self.index.serialization.value,
-                        "metadata_policy": self.inputs.metadata_policy.value,
-                        "decision_order": self.inputs.decision_order.value,
+                        "index": self._index.url,
+                        "serialization": self._index.serialization.value,
+                        "metadata_policy": self._inputs.metadata_policy.value,
+                        "decision_order": self._inputs.decision_order.value,
                         "cutoff": cutoff.isoformat() if cutoff is not None else None,
                         "requirements": requirements,
                     }
@@ -200,12 +200,12 @@ class BuildInputPreparation:
             )
 
             # The caller's working directory must not shadow the installed worker.
-            self._process = subprocess.Popen(  # noqa: S603 - this interpreter and an owned command file
+            self._process = Popen(  # noqa: S603 - this interpreter and an owned command file
                 [sys.executable, "-m", "nab_project._build.preparation", str(command)],
                 cwd=root,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdin=DEVNULL,
+                stdout=DEVNULL,
+                stderr=DEVNULL,
             )
         except OSError:
             self.close()

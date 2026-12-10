@@ -1,8 +1,7 @@
 """Tests for metadata hooks and isolated build environments.
 
-The end-to-end test against a real source distribution is marked
-``network`` and is deselected by default; run with
-``pytest -m network`` to exercise it against a real PyPI.
+Run ``pytest -m network`` to test resolving Hatchling from PyPI and building
+metadata for a project with a dynamic version.
 """
 
 from __future__ import annotations
@@ -13,7 +12,6 @@ import hashlib
 import io
 import json
 import os
-import re
 import shutil
 import struct
 import subprocess
@@ -4682,40 +4680,15 @@ class TestVenvPythonWindows:  # pragma: no cover
         assert result.parent.name == "Scripts"
 
 
-class TestEndToEndAirflow:
-    """Integration: drive the runner against airflow's real task-sdk."""
+@pytest.mark.network
+def test_hatchling_resolves_a_dynamic_version(tmp_path: Path) -> None:
+    fixture = _BACKENDS / "versioned_demo"
+    source = shutil.copytree(fixture, tmp_path / "versioned_demo")
 
-    @pytest.mark.network
-    def test_airflow_task_sdk_dynamic_version(self) -> None:
-        """Compare built metadata with the version in the local task-sdk source.
+    metadata = run_build_backend(source, config=ResolveInputs())
 
-        Run with ``pytest -m network`` and a local Airflow checkout.
-        """
-        task_sdk = Path(
-            "/home/damian/opensource/remote/projects/resolver/airflow/task-sdk"
-        )
-        pyproject = task_sdk / "pyproject.toml"
-        if not pyproject.is_file():
-            pytest.skip(f"airflow checkout not present at {task_sdk}")
-
-        config = tomli.loads(pyproject.read_text(encoding="utf-8"))
-        version_source = task_sdk / config["tool"]["hatch"]["version"]["path"]
-        expected = re.search(
-            r"""^__version__\s*=\s*['"]([^'"]+)['"]""",
-            version_source.read_text(encoding="utf-8"),
-            re.MULTILINE,
-        )
-        assert expected is not None
-
-        metadata = run_build_backend(task_sdk, config=ResolveInputs())
-
-        assert metadata.name == "apache-airflow-task-sdk"
-        assert metadata.version == Version(expected[1])
-
-
-# Silence pyflakes when sys/Path aren't used directly above.
-_ = sys
-_ = Path
+    assert metadata.name == "versioned-demo"
+    assert metadata.version == Version("1.2.3")
 
 
 class _BuildTransport:

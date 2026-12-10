@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
@@ -140,47 +140,43 @@ def test_preparation_skips_a_newer_source_release(
     assert wheel.filename == "builder-1-py3-none-any.whl"
 
 
-@pytest.mark.parametrize("missing_worker", [False, True])
-def test_worker_prepares_a_sidecar_without_priming_the_parent_listing(
-    tmp_path: Path,
-    build_index_url: str,
-    builder_sidecar: str,
-    monkeypatch: pytest.MonkeyPatch,
-    missing_worker: bool,
-) -> None:
-    current, later = tmp_path / "first", tmp_path / "later"
+@pytest.fixture
+def later_project(tmp_path: Path) -> Path:
+    """A local project whose backend needs one wheel from the index."""
+    later = tmp_path / "later"
     later.mkdir()
     (later / "pyproject.toml").write_text(
         '[build-system]\nrequires=["builder>=1"]\nbuild-backend="builder"\n'
         '[project]\nname="later"\ndynamic=["version","dependencies"]\n',
         encoding="utf-8",
     )
+    return later
+
+
+def test_worker_prepares_a_sidecar_without_priming_the_parent_listing(
+    tmp_path: Path,
+    build_index_url: str,
+    builder_sidecar: str,
+    later_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    current = tmp_path / "first"
     inputs = ResolveInputs(indexes=(IndexConfig("fixture", build_index_url),))
     destination = tmp_path / "actual"
-    (tmp_path / "nab_project.py").write_text("value = 1\n", encoding="utf-8")
+    shadow = Path(__file__).with_name("data") / "shadowed_modules" / "nab_project.py"
+    shutil.copyfile(shadow, tmp_path / shadow.name)
     monkeypatch.chdir(tmp_path)
 
-    preparation = BuildInputPreparation((current, later), inputs, destination)
-    if missing_worker:
-        monkeypatch.setattr(
-            preparation_module,
-            "sys",
-            SimpleNamespace(executable=str(tmp_path / "missing")),
-        )
-
+    preparation = BuildInputPreparation((current, later_project), inputs, destination)
     try:
         assert preparation.cache_for(tmp_path / "unrelated", ("other",)) is None
         assert preparation.cache_for(current, ("one", "two")) is None
         assert preparation.cache_for(current, ("other",)) is None
+        # Wait for the real worker before opening the sidecar it writes.
         process = preparation._process
-        if missing_worker:
-            assert process is None
-            assert preparation.cache_for(later, ("builder>=1",)) is None
-            return
-
         assert process is not None
         assert process.wait(timeout=30) == 0
-        private = preparation.cache_for(later, ("builder>=1",))
+        private = preparation.cache_for(later_project, ("builder>=1",))
         assert private is not None
         staged = OnDiskCache(private, build_index_url)
         url = f"{build_index_url}builder/builder-1-py3-none-any.whl.metadata"
@@ -193,6 +189,38 @@ def test_worker_prepares_a_sidecar_without_priming_the_parent_listing(
         preparation.close()
 
     assert not private.exists()
+
+
+def test_unavailable_worker_releases_the_scratch_directory(
+    tmp_path: Path, later_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts: list[Path] = []
+    missing = tmp_path / "missing-python"
+
+    def start(
+        args: list[str], *, cwd: Path, stdin: int, stdout: int, stderr: int
+    ) -> subprocess.Popen[bytes]:
+        attempts.append(cwd)
+        return subprocess.Popen(  # noqa: S603 - start an intentionally missing executable
+            args, executable=missing, cwd=cwd, stdin=stdin, stdout=stdout, stderr=stderr
+        )
+
+    monkeypatch.setattr(preparation_module, "Popen", start)
+    current = tmp_path / "first"
+    inputs = ResolveInputs(
+        indexes=(IndexConfig("fixture", "https://example.test/simple/"),)
+    )
+    preparation = BuildInputPreparation(
+        (current, later_project), inputs, tmp_path / "actual"
+    )
+
+    try:
+        assert preparation.cache_for(current, ("first-builder",)) is None
+        assert preparation.cache_for(later_project, ("builder>=1",)) is None
+        (scratch,) = attempts
+        assert not scratch.exists()
+    finally:
+        preparation.close()
 
 
 @pytest.mark.parametrize("unprepared", ["missing", "builder; python_version < '1'"])
@@ -267,7 +295,7 @@ def test_preparation_leaves_file_and_multi_index_requests_to_the_build(
 
 
 def test_only_later_dynamic_builds_can_use_the_preparation_budget(
-    tmp_path: Path,
+    tmp_path: Path, build_index_url: str
 ) -> None:
     declarations = {
         "current": ("current",),
@@ -298,14 +326,30 @@ def test_only_later_dynamic_builds_can_use_the_preparation_budget(
     preparation = BuildInputPreparation(
         tuple(tmp_path / name for name in declarations),
         ResolveInputs(
+            indexes=(IndexConfig("fixture", build_index_url),),
             package_overrides=(
                 pkg_override("overridden", build_policy=BuildPolicy.NEVER),
-            )
+            ),
         ),
         tmp_path / "cache",
     )
 
-    assert preparation._plans(tmp_path / "current", "current") == ["one", "two"]
+    try:
+        assert preparation.cache_for(tmp_path / "current", ("current",)) is None
+
+        prepared = {
+            name: preparation.cache_for(tmp_path / name, requirements)
+            for name, requirements in declarations.items()
+        }
+        assert {name for name, path in prepared.items() if path is not None} == {
+            "one",
+            "duplicate",
+            "two",
+        }
+        assert prepared["one"] == prepared["duplicate"]
+        assert prepared["one"] != prepared["two"]
+    finally:
+        preparation.close()
 
 
 @pytest.mark.parametrize("content", [b"expected", b"too large", b"badbytes"])

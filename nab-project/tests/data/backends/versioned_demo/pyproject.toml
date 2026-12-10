@@ -1,0 +1,10 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "versioned-demo"
+dynamic = ["version"]
+
+[tool.hatch.version]
+path = "src/versioned_demo/__init__.py"

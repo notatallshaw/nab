@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import shutil
+import subprocess
 import tarfile
 from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from packaging.version import Version
@@ -21,25 +25,18 @@ from nab_provider.errors import SourceBuildPolicyError, UnsupportedSdistError
 from nab_provider.policy import BuildPolicy
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig
-from nab_provider.sources.vcs_request import VcsClone
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import Matrix, ResolveTarget
 
-_BACKEND = """\
-import os
-from pathlib import Path
+if TYPE_CHECKING:
+    from .data.backends.cache_backend import CacheBackendSettings
 
-def prepare_metadata_for_build_wheel(metadata_directory, config_settings=None):
-    version = os.environ["SOURCE_TEST_VERSION"]
-    with Path("builds").open("a", encoding="utf-8") as builds:
-        print(version, file=builds)
+_BACKEND = Path(__file__).with_name("data") / "backends" / "cache_backend.py"
+_GIT = shutil.which("git")
 
-    dest = Path(metadata_directory) / f"pkg-{version}.dist-info"
-    dest.mkdir()
-    text = f"Metadata-Version: 2.4\\nName: pkg\\nVersion: {version}\\n"
-    (dest / "METADATA").write_text(text, encoding="utf-8")
-    return dest.name
-"""
+
+def _configure_backend(source: Path, settings: CacheBackendSettings) -> None:
+    (source / "cache-backend.json").write_text(json.dumps(settings), encoding="utf-8")
 
 
 @pytest.fixture
@@ -50,20 +47,23 @@ def source(tmp_path: Path) -> Path:
         '[build-system]\nrequires=[]\nbuild-backend="backend"\nbackend-path=["."]\n',
         encoding="utf-8",
     )
-    (tree / "backend.py").write_text(_BACKEND, encoding="utf-8")
+    shutil.copyfile(_BACKEND, tree / "backend.py")
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname="app"\ndependencies=["pkg"]\n', encoding="utf-8"
     )
     return tree
 
 
-def _version(project: Path, inputs: ResolveInputs, cache: Path | None) -> Version:
+def _version(
+    project: Path, inputs: ResolveInputs, cache: Path | None, *, offline: bool = False
+) -> Version:
     result = resolve_for_targets(
         project / "pyproject.toml",
         HttpxAsyncTransport(),
         targets=(ResolveTarget.for_host(),),
         inputs=inputs,
         cache_dir=cache,
+        offline=offline,
     )
     result.raise_for_failure()
     return result.target_results[0].pins["pkg"]
@@ -169,12 +169,9 @@ def test_local_cache_follows_source_contents_and_selective_clear(
     git_dir.mkdir()
     (git_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     (source / ".gitignore").write_text("data/\n", encoding="utf-8")
-    backend = _BACKEND.replace(
-        'version = os.environ["SOURCE_TEST_VERSION"]',
-        'version = Path("data/version.txt").read_text(encoding="utf-8")'
-        ' + "." + os.environ["SOURCE_TEST_VERSION"]',
-    ).replace('Path("builds")', 'Path("../builds")')
-    (source / "backend.py").write_text(backend, encoding="utf-8")
+    _configure_backend(
+        source, {"version_file": "data/version.txt", "build_log": "../builds"}
+    )
     inputs = ResolveInputs(
         local_sources=(LocalSource("pkg", str(source), cache_built_metadata=True),),
         build_policy=BuildPolicy.BUILD_LOCAL,
@@ -202,8 +199,7 @@ def test_local_cache_follows_source_contents_and_selective_clear(
 def test_local_cache_declines_when_it_cannot_cover_the_declared_tree(
     layout: str, source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    backend = _BACKEND.replace('Path("builds")', 'Path("../builds")')
-    (source / "backend.py").write_text(backend, encoding="utf-8")
+    _configure_backend(source, {"build_log": "../builds"})
     cache = tmp_path / "cache"
     if layout == "linked":
         (source / ".git").write_text("gitdir: ../external-git\n", encoding="utf-8")
@@ -231,12 +227,15 @@ def test_local_cache_declines_when_the_backend_changes_its_source(
 ) -> None:
     edited = source / "version.txt"
     edited.write_text("1", encoding="utf-8")
-    backend = _BACKEND.replace(
-        'version = os.environ["SOURCE_TEST_VERSION"]',
-        'version = Path("version.txt").read_text(encoding="utf-8")\n'
-        '    Path("version.txt").write_text("2", encoding="utf-8")',
-    ).replace('Path("builds")', 'Path("../builds")')
-    (source / "backend.py").write_text(backend, encoding="utf-8")
+    _configure_backend(
+        source,
+        {
+            "version_file": "version.txt",
+            "next_version": "2",
+            "include_environment_version": False,
+            "build_log": "../builds",
+        },
+    )
     inputs = ResolveInputs(
         local_sources=(LocalSource("pkg", str(source), cache_built_metadata=True),),
         build_policy=BuildPolicy.BUILD_LOCAL,
@@ -258,37 +257,77 @@ def test_local_cache_declines_when_the_backend_changes_its_source(
     ]
 
 
+def _git(source: Path, *args: str) -> str:
+    assert _GIT is not None
+    result = subprocess.run(  # noqa: S603 - the local Git fixture receives fixed arguments
+        [_GIT, *args],
+        cwd=source,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    return result.stdout.strip()
+
+
+def _commit_source_revision(source: Path, message: str) -> str:
+    _git(
+        source,
+        "-c",
+        "user.name=Nab test",
+        "-c",
+        "user.email=nab@example.test",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        message,
+    )
+    return _git(source, "rev-parse", "HEAD")
+
+
+@pytest.mark.skipif(_GIT is None, reason="requires Git for local checkout")
 def test_git_cache_follows_the_resolved_commit(
     source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    revision = "a" * 40
-    monkeypatch.setattr(
-        "nab_index.vcs.prepare_clone",
-        lambda *_args, **_kwargs: VcsClone(source, revision),
-    )
-    git = VcsSource(
-        "pkg", "git+https://example.com/pkg.git@main", cache_built_metadata=True
-    )
+    for name in tuple(os.environ):
+        if name.startswith("GIT_"):
+            monkeypatch.delenv(name)
+    git_config = tmp_path / "gitconfig"
+    git_config.touch()
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(git_config))
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(git_config))
+    _git(source, "init", "--quiet")
+    _git(source, "symbolic-ref", "HEAD", "refs/heads/main")
+    _git(source, "add", "backend.py", "pyproject.toml")
+    first = _commit_source_revision(source, "Initial backend")
+
+    git = VcsSource("pkg", f"git+{source.as_uri()}@main", cache_built_metadata=True)
     inputs = ResolveInputs(
         vcs=VcsConfig(require_pin=False),
         vcs_sources=(git,),
         build_policy=BuildPolicy.BUILD_REMOTE,
     )
     cache = tmp_path / "cache"
+    read = partial(_version, tmp_path, offline=True)
 
     monkeypatch.setenv("SOURCE_TEST_VERSION", "1")
-    assert _version(tmp_path, inputs, cache) == Version("1")
+    assert read(inputs, cache) == Version("1")
     monkeypatch.setenv("SOURCE_TEST_VERSION", "2")
-    assert _version(tmp_path, inputs, cache) == Version("1")
-    assert _version(tmp_path, inputs, None) == Version("2")
+    assert read(inputs, cache) == Version("1")
+    assert read(inputs, None) == Version("2")
 
     default = inputs.replace(vcs_sources=(VcsSource("pkg", git.url),))
-    assert _version(tmp_path, default, cache) == Version("2")
+    assert read(default, cache) == Version("2")
     with pytest.raises(SourceBuildPolicyError):
-        _version(tmp_path, inputs.replace(build_policy=BuildPolicy.NEVER), cache)
+        read(inputs.replace(build_policy=BuildPolicy.NEVER), cache)
 
-    revision = "b" * 40
-    assert _version(tmp_path, inputs, cache) == Version("2")
+    second = _commit_source_revision(source, "Move main")
+
+    assert second != first
+    assert read(inputs, cache) == Version("2")
 
 
 @pytest.mark.skipif(

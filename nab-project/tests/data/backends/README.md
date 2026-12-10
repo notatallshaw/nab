@@ -12,6 +12,13 @@ the build environment and use only the standard library.
 The Python fallback tests opt in to reading the required Python range from the environment so they
 can change the backend's answer while keeping the source archive identical.
 
+`cache_backend.py` records each metadata build's version. The cache tests use `cache-backend.json`
+to select inputs from the source tree, keep the build log outside that tree, or change a source file
+during a build.
+
 `inspect_installation.py` runs in a build interpreter to read installed metadata and verify imports.
 The two `wheel_payload` modules let a replacement test distinguish the current source from bytecode
 cached before the replacement.
+
+`versioned_demo/` is the project used by the opt-in PyPI test. Hatchling reads its version from the
+package source and writes it to wheel metadata.
