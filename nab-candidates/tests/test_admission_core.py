@@ -27,6 +27,7 @@ from nab_resolver.errors import (
     ResolutionInvariantError,
     ResolutionLimitError,
 )
+from nab_resolver.proofs import select_dependency_causes
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver, ResolverProvider
 from nab_resolver.types import (
@@ -498,6 +499,32 @@ def test_shared_provider_keeps_host_plan_policy_in_scoped_queries() -> None:
     assert selected == {"app": low}
     assert (high, {"app": high}) in checked
     assert (low, {"app": low}) in checked
+
+
+def test_selection_policy_keeps_conflicting_dependency_in_the_proof() -> None:
+    app = Choice("app", 1)
+    runtime = Choice("runtime", 1)
+    catalogue = Catalogue((app, runtime, Choice("runtime", 2)))
+    catalogue.metadata[app] = Data({"runtime": Range.singleton(2)})
+    admission = CatalogueAdmission(
+        catalogue, {"runtime": Range.singleton(1), "app": Range.full()}, (), {}
+    )
+    provider = FileSearchProvider(
+        admission,
+        metadata_is_admitted=lambda candidate, selected: (
+            candidate != app or selected.get("runtime") != runtime
+        ),
+    )
+
+    with pytest.raises(ResolutionError) as caught:
+        provider.select()
+
+    clauses = provider.project_requirements(caught.value.incompatibility)
+    causes = {
+        (cause.parent, cause.package) for cause in select_dependency_causes(clauses)
+    }
+    assert (None, "runtime") in causes
+    assert ("app", "runtime") in causes
 
 
 def test_shared_provider_requires_a_complete_failed_query() -> None:
