@@ -10,12 +10,13 @@ import types
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
-from typing import Any, NewType
+from typing import NewType, NoReturn
 
 from nab_project.conflicts import ConflictSet
 from nab_project.lockfile.policy import LockPolicy
 from nab_project.project_input.workspace import WorkspaceConfig
 from nab_provider.index.config import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexConfig
+from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.policy import (
     BuildPolicy,
     DecisionOrder,
@@ -73,7 +74,8 @@ Group = NewType("Group", str)
 Requirement = NewType("Requirement", str)
 Specifier = NewType("Specifier", str)
 
-_EMPTY_MAPPING: types.MappingProxyType[str, Any] = types.MappingProxyType({})
+# The empty read-only map can supply any of the mapping defaults.
+_EMPTY_MAPPING = types.MappingProxyType[str, NoReturn]({})
 
 _LAYERED = ("lock", "download", "config")
 _EVERY = ("lock", "download", "config", "cache")
@@ -428,7 +430,7 @@ class ProjectKeys(
     )
 
     packages = Key(
-        Layer[tuple[Any, ...]](
+        Layer[tuple[PackageOverride, ...]](
             rdefault=(),
             parse=hooks.parse_packages,
             render=hooks.render_package_overrides,
@@ -439,7 +441,7 @@ class ProjectKeys(
     )
 
     package_rules = Key(
-        Layer[tuple[Any, ...]](
+        Layer[tuple[PackageOverride, ...]](
             rdefault=(),
             parse=hooks.parse_package_rules,
             render=hooks.render_package_overrides,
@@ -450,7 +452,7 @@ class ProjectKeys(
     )
 
     index = Key(
-        Layer[Mapping[str, Any]](
+        Layer[Mapping[str, IndexOverride]](
             rdefault=_EMPTY_MAPPING,
             parse=hooks.parse_index_overrides,
             render=hooks.render_index_overrides,

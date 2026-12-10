@@ -85,7 +85,7 @@ class CliTable:
 
 
 def build_cli_tables(
-    locals_by_param: Mapping[str, object],
+    parameters: Mapping[str, object],
     flags: Mapping[str, str] = _NO_FLAG_ALIASES,
 ) -> dict[str, CliTable]:
     """Collect written sub-flags by parent table.
@@ -94,7 +94,7 @@ def build_cli_tables(
     """
     out: dict[str, CliTable] = {}
     for parent, sub_rows in BY_PARENT.items():
-        keys = tuple(_cli_keys(sub_rows, locals_by_param, flags))
+        keys = tuple(_cli_keys(sub_rows, parameters, flags))
         if keys:
             out[parent] = CliTable(keys)
     return out
@@ -117,7 +117,7 @@ def cli_argument_tokens(value: object, flag: str) -> tuple[str, ...]:
 
 def _cli_keys(
     sub_rows: Sequence[Opt],
-    locals_by_param: Mapping[str, object],
+    parameters: Mapping[str, object],
     flags: Mapping[str, str],
 ) -> list[_CliKey]:
     """Read one table's written sub-flags into its keys, in declaration order."""
@@ -125,7 +125,7 @@ def _cli_keys(
     for row in sub_rows:
         param = str(row.cli_param)
         flag = flags.get(param, str(row.cli_flag))
-        tokens = cli_argument_tokens(locals_by_param[param], flag)
+        tokens = cli_argument_tokens(parameters.get(param), flag)
         if not tokens:
             continue
 

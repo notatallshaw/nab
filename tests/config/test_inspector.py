@@ -1014,11 +1014,12 @@ def _fold_run_settings(
 ) -> nab_run.RunSettings:
     """The run settings a subcommand reads from ``path`` under these flags."""
     overrides = nab_run.collect_cli_overrides(
-        cli_resolution=None,
-        cli_offline=cli_offline,
-        cli_cache_dir=cli_cache_dir,
-        cli_http_backend=cli_http_backend,
-        cli_max_concurrency=cli_max_concurrency,
+        {
+            "offline": cli_offline,
+            "cache_dir": cli_cache_dir,
+            "http_backend": cli_http_backend,
+            "max_concurrency": cli_max_concurrency,
+        }
     )
     ladder = effective_config(path, cli_overrides=overrides)
     return nab_run.layered_run_settings(ladder)

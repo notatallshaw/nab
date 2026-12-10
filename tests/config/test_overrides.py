@@ -208,12 +208,7 @@ def test_metadata_assignment_reaches_resolution_and_replay(registry: Registry) -
     assert registry.command(*document["tool"]["nab"]["cli-project-overrides"]) == 0
     assert registry.versions() == {"a": "1"}
 
-    overrides = _run.collect_cli_overrides(
-        cli_resolution=None,
-        cli_offline=None,
-        cli_cache_dir=None,
-        cli_settings=(argument,),
-    )
+    overrides = _run.collect_cli_overrides({"setting": (argument,)})
 
     assert registry.command(*_run.config_override_arguments(overrides)) == 0
     assert registry.versions() == {"a": "1"}
@@ -322,21 +317,18 @@ def test_configured_output_format_changes_the_written_artifact(
 
 def test_replayed_user_flags_preserve_explicit_false_and_whole_selections() -> None:
     overrides = _run.collect_cli_overrides(
-        cli_resolution=None,
-        cli_offline=None,
-        cli_cache_dir=None,
-        cli_cache=False,
-        cli_all_groups=False,
-        cli_groups=("dev", "test"),
-        cli_workspace_discovery=True,
-        cli_no_emit_workspace=False,
+        {
+            "cache": False,
+            "all_groups": False,
+            "groups": ("dev", "test"),
+            "workspace_discovery": True,
+            "no_emit_workspace": False,
+        }
     )
     # Reparse generated arguments through the actual CLI grammar.
     arguments = _run.config_override_arguments(overrides)
     parsed = parse(("lock", *arguments), cli_spec.ROOT, cli_spec.COMMANDS, "nab")
-    parameters = {spec.cli_param: spec.default for spec in OPTIONS if spec.cli_param}
-    parameters.update(parsed.values)
-    overrides = build_cli_overrides(parameters, {})
+    overrides = build_cli_overrides(parsed.values, {})
 
     # File defaults deliberately disagree with the explicit replay values.
     file = Layer(
@@ -435,12 +427,7 @@ def test_scoped_boolean_metadata_assertion_has_a_cli_form(
         == 0
     )
 
-    overrides = _run.collect_cli_overrides(
-        cli_resolution=None,
-        cli_offline=None,
-        cli_cache_dir=None,
-        cli_settings=(argument,),
-    )
+    overrides = _run.collect_cli_overrides({"setting": (argument,)})
     config = read_pyproject_config(
         path,
         cli_overrides=_run.project_config_overrides(overrides),
@@ -470,12 +457,7 @@ def test_script_metadata_errors_keep_the_configuration_exception(
 
 def test_plain_dependency_override_keeps_its_replay_value() -> None:
     argument = 'project.packages={a={dependencies=["b>=1"]}}'
-    overrides = _run.collect_cli_overrides(
-        cli_resolution=None,
-        cli_offline=None,
-        cli_cache_dir=None,
-        cli_settings=(argument,),
-    )
+    overrides = _run.collect_cli_overrides({"setting": (argument,)})
 
     assert _run.config_override_arguments(overrides) == ["--setting", argument]
 
@@ -488,12 +470,7 @@ def test_relative_source_assignment_uses_the_cli_working_directory(
     working.mkdir()
     monkeypatch.chdir(working)
     argument = 'project.local-sources=[{name="a",path="source"}]'
-    overrides = _run.collect_cli_overrides(
-        cli_resolution=None,
-        cli_offline=None,
-        cli_cache_dir=None,
-        cli_settings=(argument,),
-    )
+    overrides = _run.collect_cli_overrides({"setting": (argument,)})
     effective = _run.effective_config(path, cli_overrides=overrides)
     config = read_pyproject_config(
         path,
