@@ -1,0 +1,656 @@
+"""Read core metadata from a wheel when the index has no PEP 658 sidecar.
+
+WheelRangeReader works through an async HTTP transport and remembers which
+range requests each host accepts. Its sparse buffer gives zipfile.ZipFile the
+bytes needed to read the directory and decompress METADATA.
+"""
+
+from __future__ import annotations
+
+__lazy_modules__ = (
+    "asyncio",
+    "bisect",
+    "hashlib",
+    "io",
+    "nab_index.http.transport",
+    "nab_index.wheel.metadata",
+    "nab_provider.errors",
+    "nab_provider.records",
+    "urllib.parse",
+)
+
+import asyncio
+import bisect
+import enum
+import hashlib
+import io
+import os
+import re
+from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
+
+from nab_provider.errors import (
+    MalformedSimpleResponseError,
+    UnsupportedWheelError,
+    WheelHashMismatchError,
+)
+from nab_provider.records import RangeMetadataResult, RangeOutcome
+
+from ..http.transport import IDENTITY_HEADERS
+from .metadata import wheel_metadata_member
+
+if TYPE_CHECKING:
+    import zipfile
+
+    from packaging.utils import NormalizedName
+
+    from ..http.transport import AsyncHttpTransport, HttpResponse
+
+__all__ = ["WheelRangeReader"]
+
+# Initial suffix window. pip and poetry read about 10 KiB; the growth loop
+# makes correctness independent of the exact value.
+_DEFAULT_TAIL = 10240
+
+_HTTP_OK = 200
+_HTTP_PARTIAL = 206
+_HTTP_RANGE_NOT_SATISFIABLE = 416
+# Statuses a server uses to refuse the Range mechanism itself (416 for an
+# unsatisfiable range, 501 for an unimplemented one, 400 from strict parsers,
+# 403 from request filters).  None of them proves the file is unserveable, so
+# a refusal steps down to the next request shape rather than failing the read.
+_RANGE_REJECT_STATUSES = frozenset({400, 403, _HTTP_RANGE_NOT_SATISFIABLE, 501})
+
+_CONTENT_RANGE_RE = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+)", re.ASCII | re.IGNORECASE)
+
+
+class _RangeCapability(enum.Enum):
+    """The first request shape to use for a host.
+
+    ``SUFFIX_OK`` is optimistic: a host that volunteers a 200 full body for a
+    suffix range stays ``SUFFIX_OK``, since leading with the suffix form again
+    costs the same single request while a proxy that only ignores ranges while
+    filling its cache gets to serve cheap partial reads again.
+    ``FULL_BODY_ONLY`` is for hosts that, once the suffix form was already
+    unusable, refused or ignored ranges or honoured one without reporting a
+    complete-length; their wheels are fetched whole.  An answer that speaks
+    for the one file never latches it: a 416 or a zero complete-length
+    describes an empty or shrunk artifact, not the netloc.
+    """
+
+    UNKNOWN = "unknown"
+    SUFFIX_OK = "suffix-ok"
+    ABSOLUTE_ONLY = "absolute-only"
+    FULL_BODY_ONLY = "full-body-only"
+    UNSUPPORTED = "unsupported"
+
+
+class _SparseFile:
+    """A read-only file-like over sparse byte spans of a remote file.
+
+    Implements the subset :class:`zipfile.ZipFile` drives: ``read``,
+    ``seek``, ``tell``, ``seekable``. Populated spans are kept sorted and
+    non-overlapping; a read across an unpopulated gap returns only the bytes
+    up to the gap (zero bytes when the start is unpopulated), which makes
+    ZipFile raise :class:`zipfile.BadZipFile`, the signal to fetch more or
+    give up.
+    """
+
+    def __init__(self, length: int) -> None:
+        """Create a file of ``length`` bytes with no spans populated."""
+        self.length = length
+        self._pos = 0
+        self._starts: list[int] = []
+        self._spans: list[bytes] = []
+
+    def add_span(self, start: int, data: bytes) -> None:
+        """Populate ``[start, start + len(data))`` with ``data``."""
+        if not data:
+            return
+        index = bisect.bisect_left(self._starts, start)
+        if index < len(self._starts) and self._starts[index] == start:
+            return
+        self._starts.insert(index, start)
+        self._spans.insert(index, data)
+
+    def seekable(self) -> bool:
+        """Report the file as seekable."""
+        return True
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+        """Move the read position and return it."""
+        if whence == os.SEEK_SET:
+            self._pos = offset
+        elif whence == os.SEEK_CUR:
+            self._pos += offset
+        elif whence == os.SEEK_END:
+            self._pos = self.length + offset
+        else:
+            msg = f"unsupported whence: {whence}"
+            raise ValueError(msg)
+        return self._pos
+
+    def tell(self) -> int:
+        """Return the current read position."""
+        return self._pos
+
+    def read(self, size: int | None = -1) -> bytes:
+        """Return up to ``size`` bytes from the current position.
+
+        ``None`` or a negative ``size`` reads to the end, as on a file object.
+        Reads across contiguous spans and stops at the first gap, so a
+        short return is the caller's cue that more bytes are needed.
+        """
+        remaining = self.length - self._pos if size is None or size < 0 else size
+        result = bytearray()
+        pos = self._pos
+        while remaining > 0:
+            index = bisect.bisect_right(self._starts, pos) - 1
+            if index < 0:
+                break
+            start = self._starts[index]
+            data = self._spans[index]
+            if pos >= start + len(data):
+                break
+            offset = pos - start
+            take = min(len(data) - offset, remaining)
+            result += data[offset : offset + take]
+            pos += take
+            remaining -= take
+        self._pos = pos
+        return bytes(result)
+
+
+# A whole wheel, a sparse tail and its starting offset, or no usable bytes.
+_WheelPayload = bytes | tuple[_SparseFile, int] | None
+
+# A netloc that cannot serve usable ranges and volunteered no full body.
+_UNSUPPORTED_NONE: tuple[_RangeCapability, _WheelPayload] = (
+    _RangeCapability.UNSUPPORTED,
+    None,
+)
+
+
+class _RangeRefusedError(Exception):
+    """A growth or member range was refused after the tail had been honoured."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"range refused with HTTP {status}")
+        self.status = status
+
+
+class _UnreadableWheelError(Exception):
+    """The zip machinery cannot read the fetched bytes as an archive at all."""
+
+
+def _non_identity(response: HttpResponse) -> bool:
+    """Return whether the response carries a non-identity Content-Encoding."""
+    encoding = response.headers.get("content-encoding")
+    return encoding is not None and encoding.lower() != "identity"
+
+
+def _parse_content_range(value: str | None) -> tuple[int, int, int] | None:
+    """Parse ``bytes start-end/total`` into a tuple, or ``None``."""
+    if value is None:
+        return None
+    match = _CONTENT_RANGE_RE.fullmatch(value.strip())
+    if match is None:
+        return None
+
+    try:
+        return (int(match[1]), int(match[2]), int(match[3]))
+    except ValueError:
+        # \d+ still matches a run past CPython's int-from-string limit.
+        return None
+
+
+async def _range_get(
+    transport: AsyncHttpTransport, url: str, range_header: str
+) -> HttpResponse:
+    """GET ``url`` for ``range_header`` bytes, forcing identity encoding."""
+    return await transport.get(url, headers={**IDENTITY_HEADERS, "Range": range_header})
+
+
+async def _suffix_attempt(
+    transport: AsyncHttpTransport, url: str, tail_size: int
+) -> _WheelPayload:
+    """Try a suffix range, classifying the server's answer.
+
+    A 206 whose Content-Range is absent, unparseable, or of unknown length
+    (``bytes a-b/*``) gives no offset to anchor the returned bytes, so it
+    steps down to absolute ranges rather than guessing what the body is.  One
+    selecting no bytes (``bytes 10-9/10``, invalid under RFC 9110 section
+    14.4) steps down too: the window it anchors holds nothing and cannot grow.
+    """
+    response = await _range_get(transport, url, f"bytes=-{tail_size}")
+    status = response.status_code
+    if status == _HTTP_OK and not _non_identity(response):
+        return response.content
+    if status == _HTTP_PARTIAL and not _non_identity(response):
+        body = response.content
+        parsed = _parse_content_range(response.headers.get("content-range"))
+        if parsed is None:
+            return None
+        start, end, total = parsed
+        width = end - start + 1
+        if width > 0 and end == total - 1 and width == len(body):
+            sparse = _SparseFile(total)
+            sparse.add_span(start, body)
+            return sparse, start
+        return None
+    if status not in _RANGE_REJECT_STATUSES and status not in (
+        _HTTP_OK,
+        _HTTP_PARTIAL,
+    ):
+        response.raise_for_status()
+    return None
+
+
+async def _absolute_attempt(
+    transport: AsyncHttpTransport, url: str, tail_size: int
+) -> tuple[_RangeCapability, _WheelPayload]:
+    """Learn the length with ``bytes=0-0``, then read the tail absolutely.
+
+    A probe that is refused, or that reports no usable total, steps down to
+    the plain GET: neither answer says the file is unserveable, so only the
+    plain GET is authoritative for whether the wheel can be served at all.
+    Any other 4xx/5xx raises through, whatever its Content-Encoding.
+    """
+    probe = await _range_get(transport, url, "bytes=0-0")
+    if probe.status_code in _RANGE_REJECT_STATUSES:
+        return await _fallback_full_body(
+            transport, url, latch=probe.status_code != _HTTP_RANGE_NOT_SATISFIABLE
+        )
+    if probe.status_code == _HTTP_OK and not _non_identity(probe):
+        return (_RangeCapability.FULL_BODY_ONLY, probe.content)
+    if probe.status_code != _HTTP_PARTIAL or _non_identity(probe):
+        probe.raise_for_status()
+        return _UNSUPPORTED_NONE
+    parsed = _parse_content_range(probe.headers.get("content-range"))
+    if parsed is None or parsed[2] == 0:
+        # No total to range against.  An absent, unparseable, or "*" length
+        # (RFC 9110 section 14.4) leaves ranges unusable on this host; a zero
+        # speaks for this artifact, as a 416 does.
+        return await _fallback_full_body(transport, url, latch=parsed is None)
+    return await _absolute_tail(transport, url, parsed[2], tail_size)
+
+
+async def _absolute_tail(
+    transport: AsyncHttpTransport, url: str, total: int, tail_size: int
+) -> tuple[_RangeCapability, _WheelPayload]:
+    """Read the tail window with an absolute range once the length is known.
+
+    A tail refused after an honoured probe still steps down to the plain GET,
+    since a shrunk file or a flaky proxy can 416 a range the probe implied.
+    Any other 4xx/5xx raises through, whatever its Content-Encoding.
+    """
+    low = max(0, total - tail_size)
+    tail = await _range_get(transport, url, f"bytes={low}-{total - 1}")
+    if tail.status_code in _RANGE_REJECT_STATUSES:
+        return await _fallback_full_body(
+            transport, url, latch=tail.status_code != _HTTP_RANGE_NOT_SATISFIABLE
+        )
+    if tail.status_code == _HTTP_OK and not _non_identity(tail):
+        return (_RangeCapability.FULL_BODY_ONLY, tail.content)
+    if tail.status_code != _HTTP_PARTIAL or _non_identity(tail):
+        tail.raise_for_status()
+        return _UNSUPPORTED_NONE
+
+    body = tail.content
+    if len(body) != total - low:
+        return (_RangeCapability.UNKNOWN, None)
+
+    sparse = _SparseFile(total)
+    sparse.add_span(low, body)
+    return (_RangeCapability.ABSOLUTE_ONLY, (sparse, low))
+
+
+async def _full_body_fetch(transport: AsyncHttpTransport, url: str) -> bytes | None:
+    """Fetch the whole wheel with a plain GET, leaving the Range mechanism out.
+
+    Reached for a netloc memoed ``FULL_BODY_ONLY`` and as the last step down
+    after a refused range: the file may still be served without the Range
+    header, and this GET is the authoritative check.  A 4xx/5xx here raises
+    through and fails the resolve, since the listing advertised a file the
+    index cannot serve; a non-identity encoding returns ``None``, no usable
+    bytes.
+    """
+    response = await transport.get(url, headers=IDENTITY_HEADERS)
+    if response.status_code == _HTTP_OK and not _non_identity(response):
+        return response.content
+    response.raise_for_status()
+    return None
+
+
+async def _fallback_full_body(
+    transport: AsyncHttpTransport, url: str, *, latch: bool
+) -> tuple[_RangeCapability, _WheelPayload]:
+    """Step an unusable range down to the plain GET, choosing what it teaches.
+
+    ``latch`` records the netloc ``FULL_BODY_ONLY``, so later wheels skip the
+    wasted probes; it is for an answer that leaves the Range mechanism
+    unusable on this host.  An answer that speaks for the one file (a 416, or
+    a zero complete-length) teaches the memo nothing, and later wheels probe
+    ranges again.
+    """
+    body = await _full_body_fetch(transport, url)
+    if body is None:
+        return _UNSUPPORTED_NONE
+
+    capability = _RangeCapability.FULL_BODY_ONLY if latch else _RangeCapability.UNKNOWN
+    return capability, body
+
+
+async def _request_wheel(
+    transport: AsyncHttpTransport,
+    url: str,
+    capability: _RangeCapability,
+    tail_size: int,
+) -> tuple[_RangeCapability, _WheelPayload]:
+    """Fetch bytes per the netloc's known capability, learning it if unknown."""
+    if capability is _RangeCapability.UNSUPPORTED:
+        return _UNSUPPORTED_NONE
+    if capability is _RangeCapability.FULL_BODY_ONLY:
+        return await _fallback_full_body(transport, url, latch=True)
+    if capability in (_RangeCapability.UNKNOWN, _RangeCapability.SUFFIX_OK):
+        suffix = await _suffix_attempt(transport, url, tail_size)
+        if suffix is not None:
+            # Hosts that ignore this suffix request may honour the next one.
+            return _RangeCapability.SUFFIX_OK, suffix
+    return await _absolute_attempt(transport, url, tail_size)
+
+
+def _absorb_range(
+    response: HttpResponse,
+    sparse: _SparseFile,
+    partial_low: int,
+    partial_high: int,
+    wheel_hash: tuple[str, str] | None,
+) -> int | None:
+    """Absorb a growth or member range response into ``sparse``.
+
+    Returns the low offset at which bytes were populated, or ``None`` when the
+    response yielded no usable bytes.  A volunteered 200 full body is checked
+    against ``wheel_hash`` (raising :class:`WheelHashMismatchError` on a
+    mismatch) and then populates the whole file from offset 0, used rather than
+    discarded.  A range refused mid-read raises :class:`_RangeRefusedError` so
+    the reader can step down to the plain GET.  Any other 4xx/5xx on the wheel
+    URL raises through and fails the resolve, matching the first round trip; a
+    non-identity encoding or a partial body of the wrong length yields no
+    usable bytes.
+    """
+    if response.status_code == _HTTP_OK and not _non_identity(response):
+        _verify_full_body(response.content, wheel_hash)
+        sparse.add_span(0, response.content)
+        return 0
+    if response.status_code in _RANGE_REJECT_STATUSES:
+        raise _RangeRefusedError(response.status_code)
+    if response.status_code != _HTTP_PARTIAL or _non_identity(response):
+        response.raise_for_status()
+        return None
+
+    body = response.content
+    if len(body) != partial_high - partial_low:
+        return None
+
+    sparse.add_span(partial_low, body)
+    return partial_low
+
+
+def _try_open(sparse: _SparseFile) -> zipfile.ZipFile | None:
+    """Open a ZipFile over the current spans, or ``None`` if more bytes are needed.
+
+    A window with a gap always reads as a truncated directory, which is
+    :class:`zipfile.BadZipFile`, the grow signal.  Anything else the zip
+    machinery raises comes from the archive's own bytes (an undecodable
+    member name, offsets outside the file), so it marks the wheel unreadable
+    rather than the window short.
+    """
+    # Deferred so importing this module does not load zipfile.
+    import zipfile  # noqa: PLC0415
+
+    try:
+        return zipfile.ZipFile(sparse)
+    except zipfile.BadZipFile:
+        return None
+    except Exception as exc:
+        raise _UnreadableWheelError from exc
+
+
+async def _open_zip(
+    transport: AsyncHttpTransport,
+    url: str,
+    sparse: _SparseFile,
+    tail_low: int,
+    wheel_hash: tuple[str, str] | None,
+) -> tuple[zipfile.ZipFile, int] | None:
+    """Open a ZIP file and return it with the start of the fetched tail.
+
+    A window that doubling cannot widen ends the read: it already spans the
+    whole file, or it holds no bytes to double.
+    """
+    total = sparse.length
+    while True:
+        opened = _try_open(sparse)
+        if opened is not None:
+            return opened, tail_low
+
+        have = total - tail_low
+        new_size = min(have * 2, total)
+        if new_size <= have:
+            return None
+
+        new_low = total - new_size
+        response = await _range_get(transport, url, f"bytes={new_low}-{tail_low - 1}")
+        low = _absorb_range(response, sparse, new_low, tail_low, wheel_hash)
+        if low is None:
+            return None
+        tail_low = low
+
+
+async def _read_sparse(
+    transport: AsyncHttpTransport,
+    url: str,
+    sparse: _SparseFile,
+    tail_low: int,
+    canonical_name: NormalizedName,
+    wheel_hash: tuple[str, str] | None,
+) -> bytes | None:
+    """Read the METADATA member out of the sparse buffer, or ``None``.
+
+    Only :class:`_RangeRefusedError`, :class:`WheelHashMismatchError`, and the
+    transport's errors travel out of the growth and member requests; every way
+    the zip machinery can choke on the fetched bytes reads back as ``None``.
+    """
+    try:
+        opened = await _open_zip(transport, url, sparse, tail_low, wheel_hash)
+        if opened is None:
+            return None
+
+        zip_file, tail_low = opened
+        member = wheel_metadata_member(zip_file.namelist(), canonical_name)
+    except (_UnreadableWheelError, UnsupportedWheelError):
+        return None
+    if member is None:
+        return None
+
+    start = zip_file.getinfo(member).header_offset
+    if start < tail_low:
+        # Either the next member or the cached tail ends the missing span.
+        end = min(
+            (
+                info.header_offset
+                for info in zip_file.infolist()
+                if start < info.header_offset < tail_low
+            ),
+            default=tail_low,
+        )
+        response = await _range_get(transport, url, f"bytes={start}-{end - 1}")
+        if _absorb_range(response, sparse, start, end, wheel_hash) is None:
+            return None
+
+    try:
+        return zip_file.read(member)
+    except Exception:  # noqa: BLE001 - untrusted archive bytes
+        # Encrypted members, unknown compression methods, and corrupt streams
+        # surface as several exception types; all mean the member is
+        # unrecoverable from this artifact, never that the resolver is broken.
+        return None
+
+
+def _verify_full_body(body: bytes, wheel_hash: tuple[str, str] | None) -> None:
+    """Raise :class:`WheelHashMismatchError` if a full body fails its published hash.
+
+    ``wheel_hash`` is ``None`` when the listing published no accepted digest, so
+    no check runs. Only a full body can be verified this way; a partial read
+    holds just a slice of the wheel.
+    """
+    if wheel_hash is None:
+        return
+
+    algo, expected = wheel_hash
+    actual = hashlib.new(algo, body).hexdigest()
+    if actual != expected:
+        msg = f"wheel {algo} mismatch: expected {expected}, got {actual}"
+        raise WheelHashMismatchError(msg)
+
+
+def _read_full_body(body: bytes, canonical_name: NormalizedName) -> bytes | None:
+    """Read the METADATA member out of a complete in-memory wheel, or ``None``."""
+    # Deferred so importing this module does not load zipfile.
+    import zipfile  # noqa: PLC0415
+
+    try:
+        zip_file = zipfile.ZipFile(io.BytesIO(body))
+        member = wheel_metadata_member(zip_file.namelist(), canonical_name)
+        if member is None:
+            return None
+        return zip_file.read(member)
+    except Exception:  # noqa: BLE001 - untrusted archive bytes
+        # The zip machinery raises several exception types over bytes that are
+        # not a readable wheel (including the resolver's own
+        # UnsupportedWheelError); all of them mean this artifact has no
+        # recoverable METADATA.
+        return None
+
+
+def _decode(raw: bytes) -> str:
+    """Decode METADATA bytes as UTF-8, raising on invalid input."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        msg = f"range-read METADATA is not valid UTF-8: {exc}"
+        raise MalformedSimpleResponseError(msg) from exc
+
+
+class WheelRangeReader:
+    """Read wheel metadata and remember which ranges each host accepts.
+
+    Use one reader per fetcher's event loop. The first request discovers a
+    host's capabilities while concurrent requests wait. Once that request
+    settles, the waiters can start even if the first wheel still needs its
+    ZIP directory or metadata read. After an acquisition error, the waiters
+    can discover the host's capabilities themselves.
+    """
+
+    def __init__(self) -> None:
+        """Start with every netloc ``UNKNOWN`` and no probe in flight."""
+        self._states: dict[str, _RangeCapability] = {}
+        self._inflight: dict[str, asyncio.Event] = {}
+
+    async def _acquire(
+        self,
+        transport: AsyncHttpTransport,
+        url: str,
+        netloc: str,
+        tail_size: int,
+    ) -> _WheelPayload:
+        """Select and remember the first request shape for this host."""
+        capability = self._states.get(netloc, _RangeCapability.UNKNOWN)
+        owned_event = None
+        if capability is _RangeCapability.UNKNOWN:
+            pending = self._inflight.get(netloc)
+            if pending is None:
+                owned_event = asyncio.Event()
+                self._inflight[netloc] = owned_event
+            else:
+                await pending.wait()
+                capability = self._states.get(netloc, _RangeCapability.UNKNOWN)
+
+        try:
+            learned, payload = await _request_wheel(
+                transport, url, capability, tail_size
+            )
+            if learned is not _RangeCapability.UNKNOWN:
+                # Only conclusive replies replace what we know about the host.
+                self._states[netloc] = learned
+
+            return payload
+        finally:
+            if owned_event is not None:
+                # Release waiters before the ZIP directory or member is read.
+                del self._inflight[netloc]
+                owned_event.set()
+
+    async def read_metadata(
+        self,
+        transport: AsyncHttpTransport,
+        wheel_url: str,
+        canonical_name: NormalizedName,
+        *,
+        wheel_hash: tuple[str, str] | None = None,
+        tail_size: int = _DEFAULT_TAIL,
+    ) -> RangeMetadataResult:
+        """Recover a remote wheel's METADATA text by ranged reads of its ZIP.
+
+        ``wheel_hash`` is the wheel's published ``(algorithm, hex_digest)`` from the
+        Simple-API listing, or ``None`` when none was published.  Whenever the whole
+        wheel comes back as one body, whether from a host that ignores or refuses
+        ranges or from a 200 volunteered while a partial read is growing its window,
+        the bytes are checked against ``wheel_hash`` before their METADATA is read,
+        so bytes that disagree with the published digest never drive the resolve.  A
+        ranged read is left unverified, even one whose window grew to cover the
+        whole file.
+
+        Raises :class:`~nab_provider.errors.WheelHashMismatchError` when a full-body
+        wheel fails ``wheel_hash``, and
+        :class:`~nab_provider.errors.MalformedSimpleResponseError` when the recovered
+        METADATA is not valid UTF-8.  Re-raises a transport error when the wheel URL
+        itself cannot be served (a 404, a failing plain GET).  A refused Range
+        mechanism is stepped down, not raised.  Every other failure to obtain
+        metadata returns a result with ``text=None``.
+        """
+        netloc = urlsplit(wheel_url).netloc
+        payload = await self._acquire(transport, wheel_url, netloc, tail_size)
+
+        if payload is None:
+            return RangeMetadataResult(None, RangeOutcome.UNSUPPORTED)
+
+        if isinstance(payload, bytes):
+            _verify_full_body(payload, wheel_hash)
+            raw = _read_full_body(payload, canonical_name)
+            outcome = RangeOutcome.FULL_BODY
+        else:
+            sparse, tail_low = payload
+            try:
+                raw = await _read_sparse(
+                    transport, wheel_url, sparse, tail_low, canonical_name, wheel_hash
+                )
+                outcome = RangeOutcome.PARTIAL
+            except _RangeRefusedError as refusal:
+                # Fetch the whole wheel when the host refuses a later range.
+                # A 416 applies to this wheel, so keep the host's capability.
+                body = await _full_body_fetch(transport, wheel_url)
+                if body is None:
+                    return RangeMetadataResult(None, RangeOutcome.MISSING)
+
+                _verify_full_body(body, wheel_hash)
+                if refusal.status != _HTTP_RANGE_NOT_SATISFIABLE:
+                    self._states[netloc] = _RangeCapability.FULL_BODY_ONLY
+                raw = _read_full_body(body, canonical_name)
+                outcome = RangeOutcome.FULL_BODY
+
+        if raw is None:
+            return RangeMetadataResult(None, RangeOutcome.MISSING)
+
+        return RangeMetadataResult(_decode(raw), outcome)

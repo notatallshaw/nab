@@ -2,7 +2,7 @@
 
 import pytest
 
-from nab_index import client
+from nab_index.simple import _links
 
 from .url_normalization import BASE, expected_url
 
@@ -23,9 +23,9 @@ def test_normalized_ascii_http_urls_skip_parsing(
     def unexpected_parse(_url: str) -> None:
         raise AssertionError("already-normalized ASCII URL was parsed")
 
-    monkeypatch.setattr(client, "urlsplit", unexpected_parse)
+    monkeypatch.setattr(_links, "urlsplit", unexpected_parse)
 
-    assert client._resolve_file_url(raw, BASE) is raw
+    assert _links.resolve_file_url(raw, BASE) is raw
 
 
 @pytest.mark.parametrize(
@@ -51,7 +51,7 @@ def test_normalized_ascii_http_urls_skip_parsing(
     ],
 )
 def test_other_urls_keep_the_full_normalization(raw: str) -> None:
-    assert client._resolve_file_url(raw, BASE) == expected_url(raw)
+    assert _links.resolve_file_url(raw, BASE) == expected_url(raw)
 
 
 def test_string_subclasses_keep_the_parser_path() -> None:
@@ -60,5 +60,5 @@ def test_string_subclasses_keep_the_parser_path() -> None:
 
     raw = URL("https://files.example/pkg.whl")
 
-    assert not client._normalized_ascii_http_url(raw)
-    assert client._resolve_file_url(raw, BASE) == expected_url(raw)
+    assert not _links._normalized_ascii_http_url(raw)
+    assert _links.resolve_file_url(raw, BASE) == expected_url(raw)

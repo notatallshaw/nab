@@ -13,8 +13,8 @@ from urllib.request import Request, build_opener
 
 import pytest
 
-from nab_index import _hg_no_redirect, _mercurial
-from nab_index.vcs import VcsCloneError, VcsRequest, prepare_clone
+from nab_index.vcs import _hg_no_redirect, _mercurial, prepare_clone
+from nab_provider.vcs_request import VcsCloneError, VcsRequest
 
 _NODE = "a" * 40
 _COMMANDS = {"version", "init", "pull", "nab-pull", "log", "manifest", "update"}

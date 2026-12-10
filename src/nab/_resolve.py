@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING
 
 import tomli
 
-from nab_index.transport import prefetch_settings_for_backend
+from nab_index.http.transport import prefetch_settings_for_backend
 from nab_project.input_source import InputChangedError, InputFormat, ScriptMetadataError
 from nab_project.lockfile import MissingHashError, MissingSdistError
 from nab_project.pyproject_files import (
@@ -91,7 +91,7 @@ if TYPE_CHECKING:
     from datetime import datetime
     from pathlib import Path
 
-    from nab_index.transport import AsyncHttpTransport, HttpResponse
+    from nab_index.http.transport import AsyncHttpTransport, HttpResponse
     from nab_project.declarations import DependencyDeclaration
     from nab_project.lock_preferences import SavedPreferences
     from nab_project.prepared_input import PreparedProjectInput
@@ -167,7 +167,7 @@ def resolve_extra_selection(
 
 def _make_urllib3_transport() -> AsyncHttpTransport:
     """Return a urllib3 transport, importing urllib3 and truststore to build it."""
-    from nab_index.urllib3_async_transport import (  # noqa: PLC0415
+    from nab_index.http.urllib3 import (  # noqa: PLC0415
         Urllib3AsyncTransport,
     )
 
@@ -196,12 +196,13 @@ def _make_transport(backend: str) -> AsyncHttpTransport:
 
     try:
         if backend == "httpx":
-            from nab_index.httpx_async_transport import (  # noqa: PLC0415 - optional dependency
+            from nab_index.http.httpx import (  # noqa: PLC0415 - optional dependency
                 HttpxAsyncTransport,
             )
 
             return HttpxAsyncTransport()
-        from nab_index.httpx2_async_transport import (  # noqa: PLC0415 - optional dependency
+
+        from nab_index.http.httpx2 import (  # noqa: PLC0415 - optional dependency
             Httpx2AsyncTransport,
         )
 

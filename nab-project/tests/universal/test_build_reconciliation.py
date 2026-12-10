@@ -8,7 +8,6 @@ import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_index.client import WheelFile
 from nab_project.lock_preferences import LockPreferences
 from nab_project.lockfile import LockValidationError, build_pylock
 from nab_project.resolve import (
@@ -18,6 +17,7 @@ from nab_project.resolve import (
     resolve_with_coordinator,
 )
 from nab_provider.provider import Provider
+from nab_provider.records import WheelFile
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import (

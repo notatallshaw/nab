@@ -4,21 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
-import httpx
 import pytest
 
 from nab._resolve import _make_resolve_transport
 from nab_index.cache import CachePolicy, OnDiskCache
-from nab_index.cached_client import CachedAsyncSimpleClient
-from nab_index.response import HttpxResponse
+from nab_index.simple.cached import CachedAsyncSimpleClient
+from nab_test_support.http import FixtureResponse
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from nab_index.transport import HttpResponse
+    from nab_index.http.transport import HttpResponse
 
 _INDEX = "https://example.invalid/simple/"
 _BODY = json.dumps(
@@ -38,8 +38,8 @@ _BODY = json.dumps(
 class RecordingTransport:
     """Return one HTTP response while recording requests and resource closure."""
 
-    def __init__(self, response: httpx.Response) -> None:
-        self.response = HttpxResponse(response, response.content)
+    def __init__(self, response: FixtureResponse) -> None:
+        self.response = response
         self.requests: list[tuple[str, dict[str, str] | None]] = []
         self.closes = 0
 
@@ -62,20 +62,20 @@ def test_cache_state_controls_client_creation(tmp_path: Path, cache_state: str) 
             "foo",
             _BODY,
             CachePolicy(
-                1000,
+                int(time.time()) - 60,
                 3600 if cache_state == "fresh" else 0,
                 '"v1"',
                 page_url=_INDEX + "foo/",
             ),
         )
-    response = httpx.Response(
+    response = FixtureResponse(
         304 if cache_state == "stale" else 200,
         content=b"" if cache_state == "stale" else _BODY,
         headers={
             "cache-control": "max-age=3600",
             "content-type": "application/vnd.pypi.simple.v1+json",
         },
-        request=httpx.Request("GET", _INDEX + "foo/"),
+        url=_INDEX + "foo/",
     )
     inner = RecordingTransport(response)
 
@@ -84,13 +84,10 @@ def test_cache_state_controls_client_creation(tmp_path: Path, cache_state: str) 
             _make_resolve_transport("urllib3"), cache, _INDEX
         )
         async with client:
-            files = await client.get_files("foo")
+            files = (await client.get_listing("foo")).files
             assert [file.filename for file in files] == ["foo-1.0-py3-none-any.whl"]
 
-    with (
-        patch("nab._resolve._make_urllib3_transport", return_value=inner) as make,
-        patch("nab_index.cache.time.time", return_value=1000),
-    ):
+    with patch("nab._resolve._make_urllib3_transport", return_value=inner) as make:
         asyncio.run(read_and_close())
 
     if cache_state == "fresh":
@@ -107,7 +104,7 @@ def test_cache_state_controls_client_creation(tmp_path: Path, cache_state: str) 
 
 
 def test_concurrent_first_requests_share_one_client() -> None:
-    inner = RecordingTransport(httpx.Response(200))
+    inner = RecordingTransport(FixtureResponse(200, {}, b"", _INDEX))
 
     async def fetch_and_close() -> None:
         transport = _make_resolve_transport("urllib3")
@@ -132,7 +129,7 @@ def test_request_failure_still_closes_created_client() -> None:
         ) -> HttpResponse:
             raise OSError("request failed")
 
-    inner = FailingTransport(httpx.Response(200))
+    inner = FailingTransport(FixtureResponse(200, {}, b"", _INDEX))
 
     async def fetch_and_close() -> None:
         transport = _make_resolve_transport("urllib3")

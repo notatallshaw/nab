@@ -13,14 +13,14 @@ import pytest
 import urllib3
 
 from nab_index.cache import OnDiskCache
-from nab_index.cached_client import CachedAsyncSimpleClient
-from nab_index.transport import HttpError
-from nab_index.urllib3_async_transport import (
+from nab_index.http.urllib3 import (
     Urllib3AsyncTransport,
     _FinalStatusResponse,
     _HTTPConnection,
     _HTTPSConnection,
 )
+from nab_index.simple.cached import CachedAsyncSimpleClient
+from nab_provider.errors import HttpError
 
 METADATA = b"Metadata-Version: 2.1\nName: demo\nVersion: 1.0\nRequires-Dist: leaf\n"
 COMPLETE = (
@@ -73,7 +73,7 @@ def wire_sockets(monkeypatch: pytest.MonkeyPatch) -> list[_WireSocket]:
 
     monkeypatch.setattr(_HTTPConnection, "connect", connect)
     monkeypatch.setattr(_HTTPSConnection, "connect", connect)
-    monkeypatch.setattr("nab_index.urllib3_async_transport.time.sleep", lambda _: None)
+    monkeypatch.setattr("nab_index.http.urllib3.time.sleep", lambda _: None)
     return sockets
 
 

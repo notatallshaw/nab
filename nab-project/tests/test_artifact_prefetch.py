@@ -12,7 +12,7 @@ from packaging.ranges import VersionRange
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from nab_index.httpx_async_transport import HttpxAsyncTransport
+from nab_index.http.httpx import HttpxAsyncTransport
 from nab_project.fetch import FetchCoordinator
 from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.provider import Provider

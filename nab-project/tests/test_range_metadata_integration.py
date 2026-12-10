@@ -21,16 +21,15 @@ import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_index.client import WheelHashMismatchError
-from nab_index.lazy_wheel import RangeOutcome
-from nab_index.response import ResponseBody
-from nab_index.transport import HttpError
 from nab_project.fetch import FetchCoordinator
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import ResolveResult, resolve_with_coordinator
+from nab_provider.errors import HttpError, WheelHashMismatchError
 from nab_provider.provider import BuildPolicy
+from nab_provider.records import RangeOutcome
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
+from nab_test_support.http import FixtureResponse
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -76,21 +75,6 @@ def _parse_range(value: str) -> tuple[str, int, int]:
     return ("absolute", int(start), int(end))
 
 
-class _FakeResponse(ResponseBody):
-    def __init__(
-        self, status: int, headers: dict[str, str], content: bytes, url: str
-    ) -> None:
-        super().__init__(content)
-        self.status_code = status
-        self.headers = headers
-        self.url = url
-
-    def raise_for_status(self) -> None:
-        if self.status_code >= 400:
-            msg = f"HTTP {self.status_code}"
-            raise HttpError(msg)
-
-
 class FakeRangeTransport:
     """Serve a Simple listing on a plain GET and wheel bytes over ranges.
 
@@ -117,17 +101,20 @@ class FakeRangeTransport:
 
     async def get(
         self, url: str, *, headers: dict[str, str] | None = None
-    ) -> _FakeResponse:
+    ) -> FixtureResponse:
         await asyncio.sleep(0)
         range_header = (headers or {}).get("Range")
         self.requests.append((url, range_header))
 
         if url != _WHEEL_URL:
-            return _FakeResponse(200, {"content-type": _JSON_MEDIA}, self.listing, url)
+            return FixtureResponse(
+                200, {"content-type": _JSON_MEDIA}, self.listing, url
+            )
         if self.wheel_status is not None:
-            return _FakeResponse(self.wheel_status, {}, b"", url)
+            return FixtureResponse(self.wheel_status, {}, b"", url)
         if range_header is None or self.ignore_range:
-            return _FakeResponse(200, {}, self.wheel, url)
+            return FixtureResponse(200, {}, self.wheel, url)
+
         return self._range(range_header)
 
     async def aclose(self) -> None:
@@ -141,14 +128,14 @@ class FakeRangeTransport:
     def listing_requests(self) -> list[str]:
         return [url for url, rng in self.requests if rng is None]
 
-    def _range(self, value: str) -> _FakeResponse:
+    def _range(self, value: str) -> FixtureResponse:
         kind, a, b = _parse_range(value)
         if kind == "suffix":
             start, end = max(0, self.total - a), self.total - 1
         else:
             start, end = a, min(b, self.total - 1)
         headers = {"content-range": f"bytes {start}-{end}/{self.total}"}
-        return _FakeResponse(206, headers, self.wheel[start : end + 1], _WHEEL_URL)
+        return FixtureResponse(206, headers, self.wheel[start : end + 1], _WHEEL_URL)
 
 
 _TARGET = ResolveTarget.for_declared(

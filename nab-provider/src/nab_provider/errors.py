@@ -122,7 +122,7 @@ class IndexAccessError(Exception):
     """An index could not produce a usable answer.
 
     A remote index fails with :class:`HttpError`, a ``file://`` index with
-    :class:`~nab_index.local_index.LocalIndexError`.
+    :class:`~nab_index.simple.local.LocalIndexError`.
     """
 
 

@@ -4,8 +4,9 @@ import hashlib
 import json
 
 from nab_index.cache import CachePolicy
-from nab_index.client import SdistFile, WheelFile, _parse_files
-from nab_index.parsed_listing import decode, encode
+from nab_index.cache._parsed_listing import decode_listing, encode
+from nab_index.simple._records import parse_files
+from nab_provider.records import SdistFile, WheelFile
 from nab_provider.value import field_names
 
 INDEX = "https://pypi.org/simple/"
@@ -40,10 +41,10 @@ def _assert_record_equal(got: object, want: object) -> None:
 def assert_listing_roundtrip(package: str, body: bytes) -> None:
     """Require the codec to preserve each parsed file and its metadata."""
     digest = hashlib.sha256(body).hexdigest()
-    parsed = _parse_files(json.loads(body), INDEX, package)
+    parsed = parse_files(json.loads(body), INDEX, package)
     policy = CachePolicy(fetched_at=0, max_age=0, etag=None, body_digest=digest)
     blob = encode(parsed, digest)
-    decoded = decode(blob, policy)
+    decoded = decode_listing(blob, policy)
     assert decoded is not None
     assert len(decoded.files) == len(parsed)
     for got, want in zip(decoded.files, parsed, strict=True):

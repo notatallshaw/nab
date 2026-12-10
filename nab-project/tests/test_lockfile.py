@@ -40,8 +40,6 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from nab_index.client import SdistFile, WheelFile
-from nab_index.multi_index import IndexConfig
 from nab_markersets.errors import IntractableMarkerSet
 from nab_markersets.markersets import MarkerSet
 from nab_project._lockfile import pylock as projection_engine
@@ -114,6 +112,7 @@ from nab_provider.provider import (
     VcsPolicy,
     VcsSource,
 )
+from nab_provider.records import IndexConfig, SdistFile, WheelFile
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import (
     ResolveTarget,

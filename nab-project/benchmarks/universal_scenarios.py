@@ -53,7 +53,7 @@ from universal_result import (
     result_is_well_formed,
 )
 
-from nab_index.urllib3_async_transport import Urllib3AsyncTransport
+from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_project.build_policy import enforce_build_policy_for_targets
 from nab_project.fetch import FetchCoordinator
 from nab_project.inputs import ResolveInputs

@@ -2,7 +2,7 @@
 
 import pytest
 
-from nab_index.transport import request_failure
+from nab_index.http._wire import request_failure
 from nab_index.urls import strip_userinfo, url_for_diagnostic
 
 

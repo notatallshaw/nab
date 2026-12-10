@@ -1,4 +1,4 @@
-"""Tests for nab_index.client helpers."""
+"""Tests for nab_index.simple.client helpers."""
 
 from __future__ import annotations
 
@@ -7,17 +7,14 @@ import json
 import pytest
 from packaging.utils import parse_sdist_filename
 
-from nab_index._filenames import parse_sdist_filename as nab_parse_sdist_filename
-from nab_index.client import (
-    _parse_files,
-    _sdist_member_top_level,
+from nab_index.simple._filenames import is_readable_filename
+from nab_index.simple._filenames import parse_sdist_filename as nab_parse_sdist_filename
+from nab_index.simple._records import (
     holds_named_files,
     holds_only_yanked,
     holds_unreachable_link,
     holds_unreadable_format,
-    is_readable_filename,
-    zip_sdist_version,
-    zip_sdist_versions,
+    parse_files,
 )
 from nab_provider.yanking import YankedListing
 from nab_test_support import get_int_max_str_digits
@@ -119,7 +116,7 @@ def test_listing_drops_a_file_with_no_utf8_form() -> None:
         ' "url": "https://e.example/foo-1.0.whl"}]}'
     )
 
-    assert _parse_files(body, "https://e.example/simple/", "foo") == []
+    assert parse_files(body, "https://e.example/simple/", "foo") == []
     assert holds_unreadable_format(body)
 
 
@@ -262,7 +259,7 @@ def test_holds_unreachable_link_finds_an_unusable_url(url: str) -> None:
     """The entry is dropped, so the page it is alone on parses to nothing."""
     data = {"files": [{"filename": "foo-1.0-py3-none-any.whl", "url": url}]}
 
-    assert _parse_files(data, INDEX_URL, "foo") == []
+    assert parse_files(data, INDEX_URL, "foo") == []
     assert holds_unreachable_link(data, INDEX_URL, "foo")
 
 
@@ -309,58 +306,6 @@ def test_a_yanked_zip_sdist_is_yanked_rather_than_unreadable() -> None:
 
 
 @pytest.mark.parametrize(
-    ("filename", "expected"),
-    [
-        pytest.param("foo-1.0.zip", "1.0", id="canonical"),
-        pytest.param("Foo_Bar-1.0.zip", None, id="another-project"),
-        pytest.param("foo-1.0.0.zip", "1.0.0", id="version-spelled-out"),
-        pytest.param("foo-1.0RC1.zip", "1.0rc1", id="version-normalized"),
-        pytest.param("foo-1.0.tar.gz", None, id="readable-sdist"),
-        pytest.param("foo-1.0.tar.bz2", None, id="other-dropped-sdist-format"),
-        pytest.param("foo-1.5.win32.exe", None, id="installer"),
-        pytest.param("foo.zip", None, id="no-version"),
-        pytest.param("-1.0.zip", None, id="no-name"),
-        pytest.param("foo-notaversion.zip", None, id="unparseable-version"),
-        pytest.param(
-            f"foo-{OVERSIZED}.zip",
-            None,
-            id="oversized-version",
-            marks=requires_int_limit,
-        ),
-        pytest.param("foo\x00-1.0.zip", None, id="nul-does-not-name-the-package"),
-    ],
-)
-def test_zip_sdist_version(filename: str, expected: str | None) -> None:
-    assert zip_sdist_version(filename, "foo") == expected
-
-
-def test_zip_sdist_versions_collects_every_release() -> None:
-    data = {
-        "files": [
-            {"filename": "foo-1.0.zip"},
-            {"filename": "foo-2.0.zip"},
-            {"filename": "foo-2.0-py3-none-any.whl"},
-        ]
-    }
-    assert zip_sdist_versions(data, "Foo") == frozenset({"1.0", "2.0"})
-
-
-@pytest.mark.parametrize(
-    "data",
-    [
-        pytest.param(["files"], id="body-not-an-object"),
-        pytest.param({"files": [{"filename": "bar-1.0.zip"}]}, id="another-project"),
-        pytest.param(
-            {"files": [{"filename": "foo-1.0.zip", "yanked": True}]},
-            id="yanked-entry",
-        ),
-    ],
-)
-def test_zip_sdist_versions_empty(data: object) -> None:
-    assert zip_sdist_versions(data, "foo") == frozenset()
-
-
-@pytest.mark.parametrize(
     "filename",
     [
         "foo-1.0.tar.gz",
@@ -396,17 +341,6 @@ def test_parse_sdist_filename_parity(filename: str) -> None:
     assert nab_parse_sdist_filename(filename) == expected
 
 
-def test_sdist_member_top_level_normal() -> None:
-    assert _sdist_member_top_level("foo-1.0/PKG-INFO") == (1, "foo-1.0", "PKG-INFO")
-
-
-@pytest.mark.parametrize("name", ["", "./", "/abs", "/"])
-def test_sdist_member_top_level_rejects_empty_or_absolute(name: str) -> None:
-    # A member that strips to nothing, or points at an absolute path, is
-    # reported at depth -1 so callers skip it rather than treat it as a root.
-    assert _sdist_member_top_level(name) == (-1, "", "")
-
-
 @pytest.mark.parametrize("reason", [True, "withdrawn", 1, False, "", None])
 @pytest.mark.parametrize(
     "filename", ["foo-1.0-py3-none-any.whl", "foo-1.0.tar.gz", "foo-1.0.zip"]
@@ -430,7 +364,7 @@ def test_parsed_withdrawal_preserves_record_fields(
         ]
     }
 
-    files = _parse_files(data, INDEX_URL, "Foo", page_url="https://e.example/page/")
+    files = parse_files(data, INDEX_URL, "Foo", page_url="https://e.example/page/")
 
     assert [file.version for file in files] == ["0.5", "1.0", "2.0"]
     first = files[1]
@@ -467,7 +401,7 @@ def test_invalid_withdrawn_entry_does_not_mark_live_listing(
         ]
     }
 
-    files = _parse_files(data, INDEX_URL, "foo")
+    files = parse_files(data, INDEX_URL, "foo")
 
     assert [file.version for file in files] == ["2.0"]
     assert not files[0].yanked

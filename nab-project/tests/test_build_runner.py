@@ -40,13 +40,11 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from nab_index.cache import OnDiskCache
-from nab_index.client import SdistFile, WheelFile
-from nab_index.httpx2_async_transport import Httpx2AsyncTransport
-from nab_index.httpx_async_transport import HttpxAsyncTransport
-from nab_index.local_index import LocalIndexClient
-from nab_index.multi_index import IndexConfig
-from nab_index.transport import AsyncHttpTransport, HttpResponse
-from nab_index.urllib3_async_transport import Urllib3AsyncTransport
+from nab_index.http.httpx import HttpxAsyncTransport
+from nab_index.http.httpx2 import Httpx2AsyncTransport
+from nab_index.http.transport import AsyncHttpTransport, HttpResponse
+from nab_index.http.urllib3 import Urllib3AsyncTransport
+from nab_index.simple.local import LocalIndexClient
 from nab_project._build import env as env_mod
 from nab_project._build import runner as runner_mod
 from nab_project._build.env import (
@@ -90,6 +88,7 @@ from nab_provider.provider import (
     LocalSource,
     MissingExtraError,
 )
+from nab_provider.records import IndexConfig, SdistFile, WheelFile
 from nab_provider.tags import PlatformSpec, TagSet
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import FakeFetchPort, make_metadata, make_wheel, pkg_override
@@ -3021,7 +3020,7 @@ class TestDownloadedBuildWheelPython:
     ) -> None:
         index = self._index(tmp_path, requires_python, reverse=reverse)
         client = LocalIndexClient(index.as_uri())
-        records = asyncio.run(client.get_files("demo"))
+        records = asyncio.run(client.get_listing("demo")).files
         metadata = {
             record.metadata_url: asyncio.run(
                 client.get_metadata_text("demo", "1.0", record.metadata_url)

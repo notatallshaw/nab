@@ -14,7 +14,7 @@ import pytest
 from nab import _lock, _registry_lock
 from nab.cli import run
 from nab_index.cache import CachePolicy, LockResultCache, OnDiskCache
-from nab_index.parsed_listing import encode
+from nab_index.cache._parsed_listing import encode
 from nab_project import toml_io, toml_writer
 from nab_provider.testing import make_metadata, make_wheel
 

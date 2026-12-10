@@ -14,12 +14,12 @@ from __future__ import annotations
 __lazy_modules__ = (
     "asyncio",
     "nab_index.cache",
-    "nab_index.cached_client",
-    "nab_index.lazy_wheel",
-    "nab_index.local_index",
-    "nab_index.multi_index",
-    "nab_index.prepared_listing",
-    "nab_index.transport",
+    "nab_index.cache.prepared_listing",
+    "nab_index.http.transport",
+    "nab_index.simple.cached",
+    "nab_index.simple.local",
+    "nab_index.simple.routing",
+    "nab_index.wheel.range",
     "nab_project._build.remote",
     "nab_project._sources",
     "nab_project.toml_io",
@@ -30,6 +30,7 @@ __lazy_modules__ = (
     "nab_provider.records",
     "nab_provider.serialization",
     "nab_provider.store",
+    "nab_provider.yanking",
     "nab_resolver.diagnostics",
     "packaging.utils",
     "threading",
@@ -55,22 +56,23 @@ from nab_index.cache import (
     OnDiskCache,
     invalidate_cache_reads,
 )
-from nab_index.cached_client import (
-    CachedAsyncSimpleClient,
-    ParsedCacheStats,
-    SdistArchiveHold,
-    read_fresh_listing,
-)
-from nab_index.lazy_wheel import RangeCapabilityMemo
-from nab_index.local_index import LocalIndexClient, is_file_url, parse_file_url
-from nab_index.multi_index import MultiIndexClient
-from nab_index.prepared_listing import PreparedListing, PreparedListingCache
-from nab_index.transport import (
+from nab_index.cache.prepared_listing import PreparedListing, PreparedListingCache
+from nab_index.file_urls import is_file_url, parse_file_url
+from nab_index.http.transport import (
     IDENTITY_HEADERS,
     IdleClosableTransport,
     TunedHttpTransport,
     raise_unless_ok,
 )
+from nab_index.simple.cached import (
+    CachedAsyncSimpleClient,
+    ParsedCacheStats,
+    SdistArchiveHold,
+    read_fresh_listing,
+)
+from nab_index.simple.local import LocalIndexClient
+from nab_index.simple.routing import MultiIndexClient
+from nab_index.wheel.range import WheelRangeReader
 from nab_provider.errors import IndexAccessError
 from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.metadata import static_project_from_table
@@ -91,6 +93,7 @@ from nab_provider.store import (
     range_pending_key,
     sdist_artifact_key,
 )
+from nab_provider.yanking import YankedListing
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from . import _fetch_requests as fetch_requests
@@ -104,7 +107,7 @@ if TYPE_CHECKING:
 
     from typing_extensions import Self
 
-    from nab_index.cached_client import ListingResult
+    from nab_index.simple.listing import ListingResult
     from nab_provider.overrides import IndexOverride, PackageOverride
 
 __all__ = [
@@ -135,7 +138,7 @@ _WARM_SYNC_MIN_BLOB_BYTES = 64 * 1024
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from nab_index.transport import AsyncHttpTransport
+    from nab_index.http.transport import AsyncHttpTransport
     from nab_provider.metadata import WheelMetadata
     from nab_provider.policy import SourceMaterialization, SourceRequest
 
@@ -515,8 +518,6 @@ class FetchCoordinator:
         self._on_fetch = on_fetch
         self.index = InMemoryIndex()
 
-        # Share range capability decisions and cache counters across index clients.
-        self._range_memo = RangeCapabilityMemo()
         self._parsed_cache_stats = ParsedCacheStats()
 
         self._warm_sync_stats = WarmSyncStats()
@@ -903,17 +904,7 @@ class FetchCoordinator:
                     )
                     # Publish the serving index before waking waiters.
                     self.index.store_listing_index(package, self.indexes[0].name)
-                    self.index.store_listing(
-                        package,
-                        parsed.snapshot
-                        if isinstance(parsed, PreparedListing)
-                        else records,
-                        zip_sdists=parsed.diagnostics.zip_sdists,
-                        all_yanked=parsed.diagnostics.all_yanked,
-                        has_yanked_files=bool(
-                            getattr(records, "has_yanked_files", False)
-                        ),
-                    )
+                    self._publish_listing_result(package, parsed)
                     self._warm_sync_stats.listing_hits += 1
                     if not self._post_to_loop(
                         self._run_listing_tail, package, records, metadata_filter
@@ -1269,11 +1260,15 @@ class FetchCoordinator:
         coordinator's transport but get their own per-URL cache.
         """
         override_map = _resolve_routes(self._index_routes)
+        wheel_range_reader = WheelRangeReader()
         if len(self.indexes) == 1 and not override_map:
-            return self._build_index_client(self.indexes[0])
+            return self._build_index_client(self.indexes[0], wheel_range_reader)
+
         clients_by_name: dict[str, CachedAsyncSimpleClient | LocalIndexClient] = {}
         for cfg in self.indexes:
-            clients_by_name[cfg.name] = self._build_index_client(cfg)
+            clients_by_name[cfg.name] = self._build_index_client(
+                cfg, wheel_range_reader
+            )
         order = [cfg.name for cfg in self.indexes]
         return MultiIndexClient(
             clients_by_name,
@@ -1284,6 +1279,7 @@ class FetchCoordinator:
     def _build_index_client(
         self,
         cfg: IndexConfig,
+        wheel_range_reader: WheelRangeReader,
     ) -> CachedAsyncSimpleClient | LocalIndexClient:
         """Build a single index client for ``cfg``.
 
@@ -1307,7 +1303,7 @@ class FetchCoordinator:
             backend,
             cfg.url,
             offline=self._offline,
-            range_memo=self._range_memo,
+            wheel_range_reader=wheel_range_reader,
             prepared_metadata=self._prepared_metadata,
             serialization=cfg.serialization,
             min_fresh_seconds=self._index_cache_floors.get(cfg.name),
@@ -1330,9 +1326,6 @@ class FetchCoordinator:
 
     async def _serve_requests(self) -> None:
         """Build the index client and drain requests accepted by this worker."""
-        # Fresh per-run memo, owned on this single loop thread, injected into
-        # every client _build_client constructs below.
-        self._range_memo = RangeCapabilityMemo()
         # Fresh per-run parsed-listing counters, injected the same way, so a
         # reused coordinator starts each run at zero.
         self._parsed_cache_stats = ParsedCacheStats()
@@ -1562,33 +1555,45 @@ class FetchCoordinator:
         req: fetch_requests.Listing,
     ) -> None:
         if self._file_filters and isinstance(client, MultiIndexClient):
-            files = await client.get_files(req.package, file_filters=self._file_filters)
+            listing = await client.get_listing(
+                req.package, file_filters=self._file_filters
+            )
         elif self._file_filters and isinstance(client, CachedAsyncSimpleClient):
             filters = self._file_filters.get(self.indexes[0].name)
-            files = await client.get_files(req.package, file_filters=filters)
+            listing = await client.get_listing(req.package, file_filters=filters)
         else:
-            files = await client.get_files(req.package)
+            listing = await client.get_listing(req.package)
 
         # Publish the serving index before waking a waiter that uses its policy.
         self._record_serving_index(client, req.package)
-        self.index.store_listing(
-            req.package,
-            files.snapshot if isinstance(files, PreparedListing) else files,
-            has_yanked_files=bool(getattr(files, "has_yanked_files", False)),
-            unreadable_only=client.served_unreadable_only(req.package),
-            unreachable_only=client.served_unreachable_only(req.package),
-            no_usable_file=client.served_no_usable_file(req.package),
-            all_yanked=client.served_all_yanked(req.package),
-            zip_sdists=client.served_zip_sdists(req.package),
-        )
-        if isinstance(files, PreparedListing):
-            self._run_listing_tail(req.package, files.prefetch, req.metadata_filter)
+        self._publish_listing_result(req.package, listing)
+        if isinstance(listing, PreparedListing):
+            self._run_listing_tail(req.package, listing.prefetch, req.metadata_filter)
             return
 
+        files = listing.files
         logger.debug("fetched listing: %s (%d files)", req.package, len(files))
         if self._on_fetch is not None:
             self._on_fetch()
         self._prefetch_metadata_after_listing(req.package, files, req.metadata_filter)
+
+    def _publish_listing_result(
+        self, package: str, listing: ListingResult | PreparedListing
+    ) -> None:
+        files = (
+            listing.snapshot if isinstance(listing, PreparedListing) else listing.files
+        )
+        diagnostics = listing.diagnostics
+
+        self.index.store_listing(
+            package,
+            files,
+            has_yanked_files=isinstance(files, YankedListing),
+            unreadable_only=diagnostics.unreadable_only,
+            unreachable_only=diagnostics.unreachable_only,
+            no_usable_file=diagnostics.no_usable_file,
+            all_yanked=diagnostics.all_yanked,
+        )
 
     def set_metadata_prefetch_filters(
         self, filters: Mapping[str, Callable[[str], bool]]

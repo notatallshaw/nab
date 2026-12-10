@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    from nab_index.transport import AsyncHttpTransport
+    from nab_index.http.transport import AsyncHttpTransport
     from nab_provider.metadata import WheelMetadata
 
     from .inputs import ResolveInputs

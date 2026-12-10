@@ -94,10 +94,9 @@ TYPED_TREES = [
     "src",
 ]
 
-# The generated bijection goes to every checker, not to pyright alone: it
-# exists to be read by one, and a row typed wrong for its parameter is an
-# error in whichever reads it first.
-CHECKED = [*TYPED_TREES, "tests/cli_bijection.py"]
+# Check the generated CLI bijection and the standalone import cases in every checker.
+TYPED_TEST_FILES = ["tests/cli_bijection.py", "tests/lazy_import_checks.py"]
+CHECKED = [*TYPED_TREES, *TYPED_TEST_FILES]
 
 # ty's directory discovery omits _build even when ignore files are disabled.
 TYPED_FILES = sorted(
@@ -117,7 +116,7 @@ TYPE_CHECKERS = {
         "check",
         "--no-respect-ignore-files",
         *TYPED_FILES,
-        "tests/cli_bijection.py",
+        *TYPED_TEST_FILES,
     ],
     "pyrefly": ["pyrefly", "check", *CHECKED],
     "zuban": ["zuban", "check", *CHECKED],

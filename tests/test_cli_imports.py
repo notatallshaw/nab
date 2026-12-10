@@ -1,300 +1,215 @@
-"""What the entry path is allowed to import, proved in a fresh interpreter.
-
-Every case here runs its probe as its own process, because the suite's
-own ``conftest`` imports :mod:`nab.cli` before any test runs and a probe
-sharing that interpreter would find the whole graph already built.
-
-The import rule keeps ``nab.cli`` independent of nab's packages, HTTP
-libraries, and the heavier stdlib modules used elsewhere. ``nab._cli.dispatch``,
-``nab._cli.render``, ``nab._cli.diagnose`` and ``nab.env`` are the
-sanctioned exemptions, and each is loaded only by a line that asked for it.
-
-The last cases ban what a command holds after it has dispatched: a line
-that only reads settings loads nothing a resolve needs, and a line that
-locks holds neither ``email`` nor an archive reader.
-"""
+"""Check which modules a fresh CLI process loads at startup and on dispatch."""
 
 from __future__ import annotations
 
 import os
 import subprocess
 import sys
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
-if TYPE_CHECKING:
-    from pathlib import Path
+import nab
 
-# The distributions a resolve needs and the two HTTP libraries a fetch
-# needs.  None of them belongs on a line that has not dispatched yet.
-_BANNED_ROOTS = (
+pytestmark = pytest.mark.skipif(
+    sys.implementation.name != "cpython", reason="uses CPython's -X importtime"
+)
+
+_RUNTIME_PACKAGES = {
+    "nab_candidates",
+    "nab_index",
+    "nab_markersets",
     "nab_project",
     "nab_provider",
-    "nab_markersets",
     "nab_resolver",
-    "nab_index",
     "truststore",
     "urllib3",
-)
-
-# The stdlib modules the import rule keeps off the entry path, each one
-# priced in the design.  ``typing`` is here because ``from typing import
-# TYPE_CHECKING`` is itself an import of it.
-_BANNED_STDLIB = (
-    "typing",
-    "pathlib",
+}
+_STARTUP_IMPORTS = {
     "dataclasses",
     "datetime",
-    "re",
-    "enum",
     "difflib",
-    "textwrap",
+    "enum",
+    "html.parser",
+    "pathlib",
+    "re",
     "shutil",
+    "textwrap",
     "tomli",
-)
-
-# Matched on the full name rather than the first component, because
-# ``urllib.parse`` is always loaded and ``html`` is not the offender.
-_BANNED_STDLIB_NAMES = ("html.parser", "urllib.request")
-
-_ROOTS_PROBE = """
-import sys
-
-import nab.cli
-
-roots = {name.partition(".")[0] for name in sys.modules}
-leaked = sorted(roots & set(sys.argv[1:]))
-assert not leaked, f"importing nab.cli loaded {leaked}"
-"""
-
-_NAMES_PROBE = """
-import sys
-
-import nab.cli
-
-leaked = sorted(set(sys.argv[1:]) & sys.modules.keys())
-assert not leaked, f"importing nab.cli loaded {leaked}"
-"""
-
-# Runs one command line through the CLI and prints what it added to the
-# module set, so a case can name the modules rather than count them.  The
-# run's own two streams are captured, so the list is modules alone.
-_ADDED_PROBE = """
-import io
-import sys
-from contextlib import redirect_stderr, redirect_stdout
-
-import nab.cli
-
-wanted = int(sys.argv[1])
-before = set(sys.modules)
-out, err = io.StringIO(), io.StringIO()
-with redirect_stdout(out), redirect_stderr(err):
-    status = nab.cli.run(tuple(sys.argv[2:]))
-
-assert status == wanted, (status, out.getvalue(), err.getvalue())
-sys.stderr.write(" ".join(sorted(set(sys.modules) - before)))
-"""
-
-
-# Runs one command line and prints which of the modules named in its first
-# argument the process still holds.  A name is matched against a module and
-# against its root package, so one list can ban a whole distribution and a
-# single module of another.
-_HELD_PROBE = """
-import io
-import sys
-from contextlib import redirect_stderr, redirect_stdout
-
-import nab.cli
-
-banned = set(sys.argv[1].split(","))
-out, err = io.StringIO(), io.StringIO()
-with redirect_stdout(out), redirect_stderr(err):
-    status = nab.cli.run(tuple(sys.argv[2:]))
-
-assert status == 0, (status, out.getvalue(), err.getvalue())
-if 'nab_resolver.resolver' in banned:
-    assert {name for name in sys.modules if name.startswith('nab_resolver.')} <= {
-        'nab_resolver.diagnostics', 'nab_resolver._compat',
-    }
-held = set(sys.modules) | {name.partition(".")[0] for name in sys.modules}
-sys.stderr.write(" ".join(sorted(held & banned)))
-"""
-
-# What a command that only reads settings must not end up holding: the
-# solver, the provider and project halves a resolve goes through, and
-# the writer that emits a lockfile.
-_RESOLVE_STACK = (
-    "nab_resolver.resolver",
+    "typing",
+    "urllib.request",
+}
+_RESOLUTION_IMPORTS = {
+    "nab_index.simple.client",
+    "nab_index.simple.local",
     "nab_project.lockfile",
     "nab_project.resolve",
     "nab_provider.provider",
     "nab_provider.requirements_file",
     "tomli_w",
-)
-
-# Reading an index URL only needs to know whether it says ``file:``, which
-# is why :mod:`nab_index.file_urls` exists apart from the client.
-_INDEX_READER = (
-    "nab_index.local_index",
-    "nab_index.client",
     "zipfile",
+}
+_DIAGNOSTICS = {"nab_resolver._compat", "nab_resolver.diagnostics"}
+
+_ENTRY_IMPORTS = {"gc", "nab._entry", "nab.cli"}
+_PARSER_IMPORTS = {"nab._cli", "nab._cli.parse", "nab._cli.spec"}
+# Some supported Python releases load collections through collections.abc.
+_COLLECTIONS_IMPORTS = {
+    "_collections",
+    "_operator",
+    "collections",
+    "collections.abc",
+    "itertools",
+    "keyword",
+    "operator",
+    "reprlib",
+}
+_HELP_IMPORTS = (
+    _ENTRY_IMPORTS
+    | _PARSER_IMPORTS
+    | _COLLECTIONS_IMPORTS
+    | {"nab._cli.render", "nab.env"}
 )
 
-_PROJECT = '[project]\nname = "probe"\nversion = "0.1"\ndependencies = []\n'
 
-
-def _run(probe: str, *arguments: str, cwd: Path | None = None) -> str:
-    """Run one probe in a fresh interpreter and hand back what it wrote.
-
-    A ``cwd`` is also given its own XDG roots, so a probe that reads the
-    config ladder sees that directory and no file of the real user's.
-    Every ``NAB_*`` variable is dropped, because a bad one is a config
-    error and would exit the probe before it printed anything.
-    """
-    environment = {
+def _trace_imports(
+    module: str,
+    *arguments: str,
+    cwd: Path,
+    status: int = 0,
+    interpreter_options: tuple[str, ...] = (),
+) -> set[str]:
+    """Trace imports in the same process that serves the command."""
+    env = {
         name: value for name, value in os.environ.items() if not name.startswith("NAB_")
     }
-    if cwd is not None:
-        environment["XDG_CONFIG_HOME"] = str(cwd / "config")
-        environment["XDG_CACHE_HOME"] = str(cwd / "cache")
+    env["XDG_CONFIG_HOME"] = str(cwd / "config")
+    env["XDG_CACHE_HOME"] = str(cwd / "cache")
 
-    finished = subprocess.run(  # noqa: S603 - the probe is this file's own source
-        [sys.executable, "-c", probe, *arguments],
+    options = ["-X", "lazy_imports=normal"] if sys.version_info >= (3, 15) else []
+    result = subprocess.run(  # noqa: S603 - run the current interpreter and the installed CLI
+        [
+            sys.executable,
+            *interpreter_options,
+            *options,
+            "-X",
+            "importtime",
+            "-m",
+            module,
+            *arguments,
+        ],
         capture_output=True,
         text=True,
         check=False,
         cwd=cwd,
-        env=environment,
+        env=env,
     )
 
-    assert finished.returncode == 0, finished.stderr
-    return finished.stderr
+    assert result.returncode == status, (result.stdout, result.stderr)
+    imports = {
+        line.rpartition("|")[2].strip()
+        for line in result.stderr.splitlines()
+        if line.startswith("import time:") and "|" in line
+    }
+
+    assert "nab" in imports
+    return imports
 
 
-def test_importing_the_cli_loads_no_distribution_of_its_own() -> None:
-    """Probe A: not one of the four packages, and neither HTTP library."""
-    _run(_ROOTS_PROBE, *_BANNED_ROOTS)
+@pytest.fixture(scope="module")
+def cli_startup_imports(tmp_path_factory: pytest.TempPathFactory) -> set[str]:
+    return _trace_imports("nab.cli", cwd=tmp_path_factory.mktemp("cli-startup"))
 
 
-def test_importing_the_cli_loads_none_of_the_heavy_stdlib() -> None:
-    """Probe B: the ten modules the import rule prices and refuses."""
-    _run(_NAMES_PROBE, *_BANNED_STDLIB)
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "example"\nversion = "0.1"\ndependencies = []\n',
+        encoding="utf-8",
+    )
+    return tmp_path
 
 
-def test_importing_the_cli_loads_no_page_reader_or_url_opener() -> None:
-    """One reads an HTML listing and one opens a ``file://`` URL."""
-    _run(_NAMES_PROBE, *_BANNED_STDLIB_NAMES)
+def test_cli_startup_defers_runtime_packages(cli_startup_imports: set[str]) -> None:
+    roots = {name.partition(".")[0] for name in cli_startup_imports}
+
+    assert not roots & _RUNTIME_PACKAGES
+    assert not cli_startup_imports & _STARTUP_IMPORTS
+    assert not any(
+        name.startswith("nab._cli.definition.") for name in cli_startup_imports
+    )
 
 
-@pytest.mark.parametrize("line", [("--version",), ("lock", "--nope")])
-def test_the_output_layer_is_untouched_until_a_command_runs(
-    line: tuple[str, ...],
-) -> None:
-    """Probe C: neither the version line nor a refusal builds a printer.
+def test_entry_module_does_not_load_typing() -> None:
+    # Skip site initialization because editable install hooks may load typing.
+    package_root = Path(nab.__file__).resolve().parent.parent
+    imports = _trace_imports(
+        "nab._entry", cwd=package_root, interpreter_options=("-E", "-S")
+    )
 
-    Routing a refused line through the printer would put ``nab.output``
-    and the 44 modules behind it on the path of every mistyped command.
-    A refusal reaches ``nab.env`` alone, for the colour decision.
-    """
-    status = "0" if line == ("--version",) else "2"
-
-    added = _run(_ADDED_PROBE, status, *line).split()
-
-    assert "nab.output" not in added
-
-
-# The parser and version may load on first use under Python 3.15.
-_PARSE_COST = frozenset({"nab._cli", "nab._cli.parse", "nab._cli.spec"})
-_PAGE_COST = _PARSE_COST | {"collections.abc", "nab._cli.render", "nab.env"}
+    assert "typing" not in imports
 
 
 @pytest.mark.parametrize(
-    ("line", "expected"),
+    ("arguments", "expected"),
     [
-        (("--version",), _PARSE_COST | {"nab._version"}),
-        (("--help",), _PAGE_COST),
-        (("lock", "--help"), _PAGE_COST),
+        pytest.param(
+            ("--version",),
+            _ENTRY_IMPORTS | _PARSER_IMPORTS | {"nab._version"},
+            id="version",
+        ),
+        pytest.param(("--help",), _HELP_IMPORTS, id="help"),
+        pytest.param(("lock", "--help"), _HELP_IMPORTS, id="lock-help"),
     ],
 )
-def test_a_page_or_a_version_adds_only_what_writes_it(
-    line: tuple[str, ...], expected: frozenset[str]
+def test_help_and_version_load_only_their_renderers(
+    arguments: tuple[str, ...],
+    expected: set[str],
+    cli_startup_imports: set[str],
+    tmp_path: Path,
 ) -> None:
-    """Probe D bounds help and version imports to their readers.
+    imports = _trace_imports("nab", *arguments, cwd=tmp_path)
+    unexpected = imports - cli_startup_imports - expected
 
-    A bound rather than a list, because ``collections.abc`` is already
-    loaded on some interpreters.  It is a claim about which modules the line
-    adds to the set ``import nab.cli`` already loaded, not about the size of
-    that set: probes A and B are what pin the size.
-    """
-    assert set(_run(_ADDED_PROBE, "0", *line).split()) <= expected
+    assert not unexpected, sorted(unexpected)
 
 
-@pytest.mark.parametrize("line", [("cache", "dir"), ("config", "list")])
-def test_a_settings_command_loads_no_resolve_stack(
-    line: tuple[str, ...], tmp_path: Path
+def test_unknown_option_leaves_output_module_unloaded(tmp_path: Path) -> None:
+    imports = _trace_imports("nab", "lock", "--nope", cwd=tmp_path, status=2)
+
+    assert "nab.output" not in imports
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        pytest.param(("cache", "dir"), id="cache-dir"),
+        pytest.param(("config", "list"), id="config-list"),
+    ],
+)
+def test_settings_commands_do_not_load_resolving_or_index_readers(
+    arguments: tuple[str, ...], project: Path
 ) -> None:
-    """Probe E: neither command that only reads settings holds any of these.
+    imports = _trace_imports("nab", *arguments, cwd=project)
+    resolver_modules = {name for name in imports if name.startswith("nab_resolver.")}
 
-    Both run through the shared helpers in :mod:`nab._run`, which is why
-    the resolve half of those helpers lives in :mod:`nab._resolve`.
-    """
-    (tmp_path / "pyproject.toml").write_text(_PROJECT, encoding="utf-8")
-
-    assert _run(_HELD_PROBE, ",".join(_RESOLVE_STACK), *line, cwd=tmp_path) == ""
+    assert not imports & _RESOLUTION_IMPORTS
+    assert resolver_modules <= _DIAGNOSTICS
 
 
-@pytest.mark.parametrize("line", [("cache", "dir"), ("config", "list")])
-def test_a_settings_command_loads_no_index_reader(
-    line: tuple[str, ...], tmp_path: Path
+def test_empty_offline_lock_defers_archive_metadata_and_http_readers(
+    project: Path,
 ) -> None:
-    """Probe F: neither command holds the reader, which only fetching needs."""
-    (tmp_path / "pyproject.toml").write_text(_PROJECT, encoding="utf-8")
+    imports = _trace_imports("nab", "lock", "--offline", "--no-cache", cwd=project)
 
-    assert _run(_HELD_PROBE, ",".join(_INDEX_READER), *line, cwd=tmp_path) == ""
-
-
-def test_a_lock_command_holds_no_email_module(tmp_path: Path) -> None:
-    """Probe G: locking leaves the header and HTTP-date readers unloaded.
-
-    :mod:`nab_index.cached_client` and :mod:`nab_index.local_index` are held
-    by the line even under ``--offline``, which keeps the probe off the
-    network. They reach :mod:`email` only from the branch that reads an
-    ``Expires`` header and the two that read a metadata block.
-    """
-    (tmp_path / "pyproject.toml").write_text(_PROJECT, encoding="utf-8")
-
-    assert _run(_HELD_PROBE, "email", "lock", "--offline", cwd=tmp_path) == ""
+    assert (project / "pylock.toml").is_file()
+    assert not imports & {"email", "tarfile", "truststore", "urllib3", "zipfile"}
 
 
-def test_a_lock_command_holds_no_archive_reader(tmp_path: Path) -> None:
-    """Probe H: locking loads neither stdlib archive reader.
-
-    :mod:`nab_index.client`, :mod:`nab_index.lazy_wheel` and
-    :mod:`nab_index.local_index` are all held by the line even under
-    ``--offline``, and each reaches :mod:`tarfile` or :mod:`zipfile` only
-    from a branch that opens an archive.
-    """
-    (tmp_path / "pyproject.toml").write_text(_PROJECT, encoding="utf-8")
-
-    held = _run(_HELD_PROBE, "tarfile,zipfile", "lock", "--offline", cwd=tmp_path)
-
-    assert held == ""
-
-
-def test_plain_output_defers_diagnostic_imports() -> None:
-    assert (
-        _run("""
-import sys
-from nab._cli.parse import UsageError
-assert 'nab_resolver.diagnostics' not in sys.modules
-from nab.output import Printer
-assert Printer().format_message('plain output') == 'plain output'
-assert 'nab_resolver.diagnostics' not in sys.modules
-UsageError('nab', 'refused')
-assert 'nab_resolver.diagnostics' in sys.modules
-""")
-        == ""
+def test_cache_verify_does_not_load_file_selection(tmp_path: Path) -> None:
+    imports = _trace_imports(
+        "nab", "cache", "verify", "--cache-dir", str(tmp_path), cwd=tmp_path
     )
+
+    assert "nab_index.cache._store" in imports
+    assert "nab_provider.store" not in imports

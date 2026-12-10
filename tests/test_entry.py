@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import gc
 import importlib
-import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -12,20 +11,10 @@ from pathlib import Path
 import pytest
 import tomli
 
-import nab
 from nab import _entry
 from nab._entry import console_entry
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-
-_TYPING_PROBE = """
-import sys
-
-sys.path.insert(0, sys.argv[1])
-import nab._entry
-
-assert "typing" not in sys.modules, "importing nab._entry loaded typing"
-"""
 
 
 @pytest.mark.usefixtures("restored_gc_state", "stubbed_gc_freeze")
@@ -134,19 +123,3 @@ def test_console_script_runs_the_collector_off_entry() -> None:
     module_name, _, attribute = pyproject["project"]["scripts"]["nab"].partition(":")
 
     assert getattr(importlib.import_module(module_name), attribute) is console_entry
-
-
-def test_the_entry_module_loads_no_typing() -> None:
-    """Importing this module pulls in no ``typing``.
-
-    A ``TYPE_CHECKING`` import is still an ``import typing`` at runtime, and
-    this module is imported before :func:`console_entry` switches the
-    collector off. Only a fresh interpreter can see it: the test session has
-    ``typing`` loaded before collection starts.
-    """
-    # Hatch's virtualenv and coverage can import typing during site initialization.
-    # Add the tested installation explicitly after starting without those hooks.
-    package_root = Path(nab.__file__).resolve().parent.parent
-    subprocess.run(  # noqa: S603 - the probe is this file's own source
-        [sys.executable, "-I", "-S", "-c", _TYPING_PROBE, str(package_root)], check=True
-    )

@@ -16,6 +16,7 @@ import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from types import CoroutineType
 from typing import Any, NoReturn
@@ -29,23 +30,14 @@ from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 from nab_index.cache import CachePolicy, NullCache, OfflineError, OnDiskCache
-from nab_index.cached_client import CachedAsyncSimpleClient, SdistArchiveHold
-from nab_index.client import (
-    MalformedSimpleResponseError,
-    MetadataHashMismatchError,
-    SdistFile,
-    SdistHashMismatchError,
-    WheelFile,
-)
-from nab_index.httpx2_async_transport import Httpx2AsyncTransport
-from nab_index.httpx_async_transport import HttpxAsyncTransport
-from nab_index.lazy_wheel import RangeOutcome
-from nab_index.local_index import LocalIndexClient
-from nab_index.multi_index import IndexConfig, MultiIndexClient
-from nab_index.parsed_listing import encode as encode_parsed
-from nab_index.response import ResponseBody
-from nab_index.transport import AsyncHttpTransport, HttpError, HttpResponse
-from nab_index.urllib3_async_transport import Urllib3AsyncTransport
+from nab_index.cache._parsed_listing import encode as encode_parsed
+from nab_index.http.httpx import HttpxAsyncTransport
+from nab_index.http.httpx2 import Httpx2AsyncTransport
+from nab_index.http.transport import AsyncHttpTransport, HttpResponse
+from nab_index.http.urllib3 import Urllib3AsyncTransport
+from nab_index.simple.cached import CachedAsyncSimpleClient, SdistArchiveHold
+from nab_index.simple.local import LocalIndexClient
+from nab_index.simple.routing import MultiIndexClient
 from nab_project import _fetch_requests as fetch_requests
 from nab_project.fetch import (
     _WARM_SYNC_MIN_BLOB_BYTES,
@@ -58,7 +50,13 @@ from nab_project.fetch import (
 )
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_for_targets
-from nab_provider.errors import IndexAccessError
+from nab_provider.errors import (
+    HttpError,
+    IndexAccessError,
+    MalformedSimpleResponseError,
+    MetadataHashMismatchError,
+    SdistHashMismatchError,
+)
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import (
@@ -69,6 +67,7 @@ from nab_provider.policy import (
     SourceRequest,
 )
 from nab_provider.provider import ListingFilterCache, Provider
+from nab_provider.records import IndexConfig, RangeOutcome, SdistFile, WheelFile
 from nab_provider.serialization import SimpleSerialization
 from nab_provider.store import (
     ListingSnapshot,
@@ -80,6 +79,7 @@ from nab_provider.tags import PlatformSpec
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_metadata, make_wheel, pkg_override
 from nab_provider.yanking import mark_yanked
+from nab_test_support.http import FixtureResponse
 
 
 def _coord(**kwargs: object) -> FetchCoordinator:
@@ -684,7 +684,7 @@ class TestFetchCoordinator:
     @respx.mock
     def test_listing_transport_error_not_masked_as_empty(self) -> None:
         """A 5xx on a listing fetch stores an error, not an empty listing.
-        A genuine 404 (no candidates) is distinct and handled inside get_files.
+        A genuine 404 (no candidates) is distinct and handled inside get_listing.
         """
         respx.get("https://pypi.org/simple/bad/").mock(return_value=httpx.Response(501))
         with _coord() as coord:
@@ -1460,7 +1460,6 @@ class TestFetchCoordinator:
                 no_usable_file: bool = False,
                 all_yanked: bool = False,
                 has_yanked_files: bool | None = None,
-                zip_sdists: frozenset[str] = frozenset(),
             ) -> None:
                 serving_at_event.append(self.get_listing_index(package))
                 super().store_listing(
@@ -1472,7 +1471,6 @@ class TestFetchCoordinator:
                     no_usable_file=no_usable_file,
                     all_yanked=all_yanked,
                     has_yanked_files=has_yanked_files,
-                    zip_sdists=zip_sdists,
                 )
 
         with _coord() as coord:
@@ -2497,7 +2495,6 @@ class TestMultiIndexCoordinator:
                 "foo-1.0.zip",
             }
             assert not coord.index.is_unreadable_only_listing("foo")
-            assert coord.index.zip_sdist_versions("foo") == frozenset({"1.0"})
 
     @respx.mock
     def test_zip_with_an_unsupported_url_is_stored_as_unreachable(self) -> None:
@@ -2919,17 +2916,7 @@ def _parse_range(value: str) -> tuple[str, int, int]:
     return ("absolute", int(start), int(end))
 
 
-class _FakeRangeResponse(ResponseBody):
-    def __init__(self, status: int, headers: dict[str, str], content: bytes) -> None:
-        super().__init__(content)
-        self.status_code = status
-        self.headers = headers
-        self.url = _RANGE_URL
-
-    def raise_for_status(self) -> None:
-        if self.status_code >= 400:
-            msg = f"HTTP {self.status_code}"
-            raise HttpError(msg)
+_range_response = partial(FixtureResponse, url=_RANGE_URL)
 
 
 class FakeRangeTransport:
@@ -2943,7 +2930,7 @@ class FakeRangeTransport:
 
     async def get(
         self, url: str, *, headers: dict[str, str] | None = None
-    ) -> _FakeRangeResponse:
+    ) -> FixtureResponse:
         await asyncio.sleep(0)
         range_header = (headers or {})["Range"]
         self.requests.append(range_header)
@@ -2955,17 +2942,15 @@ class FakeRangeTransport:
     async def aclose(self) -> None:
         return None
 
-    def _partial(
-        self, start: int, end: int, *, gzip: bool = False
-    ) -> _FakeRangeResponse:
+    def _partial(self, start: int, end: int, *, gzip: bool = False) -> FixtureResponse:
         end = min(end, self.total - 1)
         data = self.wheel[start : end + 1]
         headers = {"content-range": f"bytes {start}-{end}/{self.total}"}
         if gzip:
             headers["content-encoding"] = "gzip"
-        return _FakeRangeResponse(206, headers, data)
+        return _range_response(206, headers, data)
 
-    def _respond(self, rng: str) -> _FakeRangeResponse:
+    def _respond(self, rng: str) -> FixtureResponse:
         kind, a, b = _parse_range(rng)
         if self.mode == "well_behaved":
             if kind == "suffix":
@@ -2976,9 +2961,10 @@ class FakeRangeTransport:
                 return self._partial(max(0, self.total - a), self.total - 1, gzip=True)
             return self._partial(a, b, gzip=True)
         if self.mode == "ignore_range":
-            return _FakeRangeResponse(200, {}, self.wheel)
+            return _range_response(200, {}, self.wheel)
         if self.mode == "error_500":
-            return _FakeRangeResponse(500, {}, b"")
+            return _range_response(500, {}, b"")
+
         msg = f"unknown mode {self.mode}"
         raise AssertionError(msg)
 
@@ -2998,6 +2984,53 @@ def _crashed_range_coord() -> FetchCoordinator:
 
 
 class TestRangeMetadataCoordinator:
+    @respx.mock
+    def test_range_fallback_is_shared_between_index_routes(self) -> None:
+        indexes = [
+            IndexConfig("primary", "https://pypi.org/simple/"),
+            IndexConfig("secondary", "https://other.example/simple/"),
+        ]
+        routes = [IndexRoute("widget", "primary"), IndexRoute("gadget", "secondary")]
+        widget_url = _RANGE_URL
+        gadget_url = widget_url.replace("widget", "gadget")
+        for name, index, url in zip(
+            ("widget", "gadget"), indexes, (widget_url, gadget_url), strict=True
+        ):
+            respx.get(f"{index.url}{name}/").respond(
+                json={
+                    "meta": {"api-version": "1.0"},
+                    "name": name,
+                    "files": [{"filename": url.rsplit("/", 1)[1], "url": url}],
+                },
+                headers={"content-type": "application/vnd.pypi.simple.v1+json"},
+            )
+
+        widget_download = respx.get(widget_url).mock(
+            side_effect=[
+                httpx.Response(403),
+                httpx.Response(403),
+                httpx.Response(200, content=_build_range_wheel()),
+            ]
+        )
+        gadget_download = respx.get(gadget_url).respond(
+            content=_build_range_wheel(
+                dist_info="gadget-1.0.dist-info",
+                metadata=_RANGE_META.replace(b"widget", b"gadget"),
+            )
+        )
+
+        with FetchCoordinator(
+            transport=HttpxAsyncTransport(), indexes=indexes, index_routes=routes
+        ) as coord:
+            for name, url in (("widget", widget_url), ("gadget", gadget_url)):
+                assert coord.request_listing(name).wait(timeout=5)
+                assert coord.request_range_metadata(name, "1.0", url).wait(timeout=5)
+                assert coord.index.has_metadata(name, "1.0", url)
+
+        assert widget_download.call_count == 3
+        assert gadget_download.call_count == 1
+        assert "Range" not in gadget_download.calls.last.request.headers
+
     def test_single_flight_one_enqueue(self) -> None:
         """A second request for a read still in flight shares its event."""
         release = threading.Event()
@@ -3007,7 +3040,7 @@ class TestRangeMetadataCoordinator:
 
             async def get(
                 self, url: str, *, headers: dict[str, str] | None = None
-            ) -> _FakeRangeResponse:
+            ) -> FixtureResponse:
                 await asyncio.to_thread(release.wait, 5)
                 return await super().get(url, headers=headers)
 
@@ -3246,13 +3279,11 @@ def _warm_parsed(
     fresh: bool = True,
     blob: bool = True,
     digest_override: str | None = None,
-    zip_sdists: frozenset[str] = frozenset(),
 ) -> None:
     """Write a policy sidecar, raw body, and parsed blob for ``package``.
 
     ``fresh`` controls the freshness window; ``blob`` omits the parsed blob;
     ``digest_override`` binds the blob to a foreign body so ``decode`` misses;
-    ``zip_sdists`` seeds the releases the blob says the parse dropped.
     """
     if body is None:
         body = json.dumps(LISTING_JSON).encode()
@@ -3264,7 +3295,7 @@ def _warm_parsed(
     digest = cache.put_simple(package, body, policy)
     if blob:
         bound = digest_override if digest_override is not None else digest
-        cache.put_simple_parsed(package, encode_parsed(list(files), bound, zip_sdists))
+        cache.put_simple_parsed(package, encode_parsed(list(files), bound))
 
 
 def _file_filter_provider(
@@ -3354,7 +3385,6 @@ def test_prepared_routed_page_keeps_reports_from_skipped_indexes(
         ]
         assert isinstance(coord.index.listing_source("pkg"), ListingSnapshot)
         assert coord.index.is_unreachable_only_listing("pkg")
-        assert coord.index.zip_sdist_versions("pkg") == {"3"}
 
 
 @pytest.mark.parametrize("speculative", [False, True])
@@ -3998,29 +4028,6 @@ class TestWarmSyncListingPath:
             assert coord.request_listing("pkg").is_set()
             assert coord.warm_sync_stats.listing_hits == 1
             assert coord.index.is_all_yanked_listing("pkg")
-
-    def test_warm_hit_stores_the_releases_the_parse_dropped(
-        self, tmp_path: Path
-    ) -> None:
-        """An inline serve reports the blob's releases through the fetch path.
-
-        Nothing else on this path reads the body a ``.zip`` sdist was listed in.
-        """
-        cache = OnDiskCache(tmp_path, _PYPI)
-        files: list[WheelFile | SdistFile] = [_sync_sdist("1.0")]
-        _warm_parsed(cache, "pkg", files, zip_sdists=frozenset({"1.0"}))
-
-        with _coord(cache_dir=tmp_path) as coord:
-            coord._prefetch_metadata_after_listing = (  # type: ignore[method-assign]
-                lambda package, records, metadata_filter=None: None
-            )
-            calls = _spy_submit(coord)
-
-            coord.request_listing("pkg").wait(timeout=5)
-
-            assert _listing_submits(calls) == []
-            assert coord.warm_sync_stats.listing_hits == 1
-            assert coord.index.zip_sdist_versions("pkg") == frozenset({"1.0"})
 
     def test_skew_reader_never_serves_torn_pair(self, tmp_path: Path) -> None:
         """Interleaved writer/reader: every non-None probe is a bound pair."""

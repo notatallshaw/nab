@@ -11,9 +11,9 @@ from types import ModuleType
 import pytest
 from typing_extensions import Self
 
-from nab_index.multi_index import IndexConfig
 from nab_project.fetch import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexRoute
 from nab_provider.provider import Provider, ProviderStats
+from nab_provider.records import IndexConfig
 from nab_provider.serialization import SimpleSerialization
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_coordinator

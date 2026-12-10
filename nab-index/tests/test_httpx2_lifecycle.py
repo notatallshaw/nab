@@ -11,10 +11,11 @@ from types import ModuleType
 import httpx2
 import pytest
 
-from nab_index import httpx2_async_transport as module
-from nab_index.httpx2_async_transport import Httpx2AsyncTransport
-from nab_index.retry_limits import MAX_REDIRECTS
-from nab_index.transport import HttpError, IdleClosableTransport
+from nab_index.http import httpx2 as module
+from nab_index.http._retry_limits import MAX_REDIRECTS
+from nab_index.http.httpx2 import Httpx2AsyncTransport
+from nab_index.http.transport import IdleClosableTransport
+from nab_provider.errors import HttpError
 
 
 @pytest.fixture
@@ -128,7 +129,7 @@ def test_preloaded_package_needs_no_import_spec(
 def test_unused_transport_keeps_optional_packages_unloaded(*, http2: bool) -> None:
     code = f"""
 import sys
-from nab_index.httpx2_async_transport import Httpx2AsyncTransport
+from nab_index.http.httpx2 import Httpx2AsyncTransport
 transport = Httpx2AsyncTransport(http2={http2!r})
 assert "httpx2" not in sys.modules
 assert "h2" not in sys.modules

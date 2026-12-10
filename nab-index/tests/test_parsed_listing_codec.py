@@ -12,18 +12,23 @@ import sys
 import pytest
 
 from nab_index.cache import CachePolicy
-from nab_index.client import SdistFile, WheelFile
-from nab_index.parsed_listing import (
+from nab_index.cache._parsed_listing import (
     _TAG_SDIST,
     _TAG_WHEEL,
     CODEC,
     FORMAT_VERSION,
     KEY_SCHEME,
     corruption_reason,
-    decode,
+    decode_listing,
     encode,
 )
-from nab_provider.records import defer_hashes, defer_sidecar_hash, rehydrated_wheel
+from nab_provider.records import (
+    SdistFile,
+    WheelFile,
+    defer_hashes,
+    defer_sidecar_hash,
+    rehydrated_wheel,
+)
 from nab_provider.value import replace
 
 DIGEST = "a" * 64
@@ -38,8 +43,7 @@ _H_FORMAT = 0
 _H_CODEC = 1
 _H_KEY_SCHEME = 2
 _H_DIGEST = 3
-_H_ZIP_SDISTS = 4
-_H_ALL_YANKED = 7
+_H_ALL_YANKED = 6
 
 # An sdist row is tag plus seven fields; the unknown-tag case relies on keeping
 # that arity so the tag check is what rejects it, not the unpack.
@@ -121,7 +125,7 @@ SAMPLE: list[WheelFile | SdistFile] = [WHEEL_FULL, SDIST_FULL, WHEEL_BARE, SDIST
 
 
 def _roundtrip(files: list[WheelFile | SdistFile]) -> list[WheelFile | SdistFile]:
-    decoded = decode(encode(files, DIGEST), _policy())
+    decoded = decode_listing(encode(files, DIGEST), _policy())
     assert decoded is not None
     return decoded.files
 
@@ -173,7 +177,7 @@ def test_lone_surrogate_in_field_round_trips() -> None:
 def test_blob_is_portable_json() -> None:
     """The wire form carries no interpreter tag, so any reader can decode it."""
     header, rows = json.loads(encode(SAMPLE, DIGEST))
-    assert header == [FORMAT_VERSION, CODEC, KEY_SCHEME, DIGEST, [], {}, None, False]
+    assert header == [FORMAT_VERSION, CODEC, KEY_SCHEME, DIGEST, {}, None, False]
     assert [row[0] for row in rows] == [_TAG_WHEEL, _TAG_SDIST, _TAG_WHEEL, _TAG_SDIST]
 
 
@@ -231,7 +235,7 @@ def _sdist_row_with(index: int, value: object) -> bytes:
 
 
 def test_valid_blob_decodes() -> None:
-    assert decode(encode(SAMPLE, DIGEST), _policy()) is not None
+    assert decode_listing(encode(SAMPLE, DIGEST), _policy()) is not None
 
 
 @pytest.mark.parametrize(
@@ -251,28 +255,32 @@ def test_malformed_header_is_reported_and_treated_as_a_miss(
     position: int, value: object
 ) -> None:
     blob = _tamper_header(position, value)
-    assert decode(blob, _policy()) is None
+    assert decode_listing(blob, _policy()) is None
     assert corruption_reason(blob) == "unexpected header shape"
 
 
 def test_format_mismatch_is_miss() -> None:
-    assert decode(_tamper_header(_H_FORMAT, FORMAT_VERSION + 1), _policy()) is None
+    assert (
+        decode_listing(_tamper_header(_H_FORMAT, FORMAT_VERSION + 1), _policy()) is None
+    )
 
 
 def test_codec_mismatch_is_miss() -> None:
-    assert decode(_tamper_header(_H_CODEC, CODEC + 1), _policy()) is None
+    assert decode_listing(_tamper_header(_H_CODEC, CODEC + 1), _policy()) is None
 
 
 def test_key_scheme_mismatch_is_miss() -> None:
-    assert decode(_tamper_header(_H_KEY_SCHEME, KEY_SCHEME + 1), _policy()) is None
+    assert (
+        decode_listing(_tamper_header(_H_KEY_SCHEME, KEY_SCHEME + 1), _policy()) is None
+    )
 
 
 def test_digest_mismatch_is_miss() -> None:
-    assert decode(encode(SAMPLE, DIGEST), _policy("b" * 64)) is None
+    assert decode_listing(encode(SAMPLE, DIGEST), _policy("b" * 64)) is None
 
 
 def test_policy_without_digest_is_miss() -> None:
-    assert decode(encode(SAMPLE, DIGEST), _policy(None)) is None
+    assert decode_listing(encode(SAMPLE, DIGEST), _policy(None)) is None
 
 
 @pytest.mark.parametrize(
@@ -288,12 +296,12 @@ def test_policy_without_digest_is_miss() -> None:
     ],
 )
 def test_malformed_blob_is_miss(blob: bytes) -> None:
-    assert decode(blob, _policy()) is None
+    assert decode_listing(blob, _policy()) is None
 
 
 def test_truncated_blob_is_miss() -> None:
     blob = encode(SAMPLE, DIGEST)
-    assert decode(blob[: len(blob) // 2], _policy()) is None
+    assert decode_listing(blob[: len(blob) // 2], _policy()) is None
 
 
 @pytest.mark.parametrize(
@@ -310,7 +318,7 @@ def test_truncated_blob_is_miss() -> None:
 )
 def test_rows_corrupt_but_header_valid_is_miss(rows: object) -> None:
     """A same-build header over wrong-shape rows self-heals to a miss, not a crash."""
-    assert decode(_blob_with_rows(rows), _policy()) is None
+    assert decode_listing(_blob_with_rows(rows), _policy()) is None
 
 
 @pytest.mark.parametrize("tag", [7, -1, "0", None, True])
@@ -323,7 +331,7 @@ def test_unknown_tag_on_a_well_formed_row_is_miss(tag: object) -> None:
     _header, rows = json.loads(encode([SDIST_FULL], DIGEST))
     assert len(rows[0]) == _SDIST_ROW_LEN
     rows[0][0] = tag
-    assert decode(_blob_with_rows(rows), _policy()) is None
+    assert decode_listing(_blob_with_rows(rows), _policy()) is None
 
 
 @pytest.mark.parametrize(
@@ -353,7 +361,7 @@ def test_unknown_tag_on_a_well_formed_row_is_miss(tag: object) -> None:
     ],
 )
 def test_invalid_wheel_field_is_miss(index: int, value: object) -> None:
-    assert decode(_wheel_row_with(index, value), _policy()) is None
+    assert decode_listing(_wheel_row_with(index, value), _policy()) is None
 
 
 @pytest.mark.parametrize(
@@ -373,12 +381,12 @@ def test_invalid_wheel_field_is_miss(index: int, value: object) -> None:
     ],
 )
 def test_invalid_sdist_field_is_miss(index: int, value: object) -> None:
-    assert decode(_sdist_row_with(index, value), _policy()) is None
+    assert decode_listing(_sdist_row_with(index, value), _policy()) is None
 
 
 def test_absent_optional_fields_decode_as_none() -> None:
     blob = _wheel_row_with(_W_METADATA_HASH, None)
-    decoded = decode(blob, _policy())
+    decoded = decode_listing(blob, _policy())
     assert decoded is not None
     wheel = decoded.files[0]
     assert isinstance(wheel, WheelFile)
@@ -387,7 +395,7 @@ def test_absent_optional_fields_decode_as_none() -> None:
 
 def test_over_nested_blob_is_miss(over_nested_json: bytes) -> None:
     """A blob nested past the JSON decoder's guard is a miss, not a raise."""
-    assert decode(over_nested_json, _policy()) is None
+    assert decode_listing(over_nested_json, _policy()) is None
 
 
 def test_over_nested_blob_names_its_depth(over_nested_json: bytes) -> None:
@@ -404,30 +412,6 @@ def test_over_nested_blob_names_its_depth(over_nested_json: bytes) -> None:
 )
 def test_corruption_reason_names_the_structural_fault(blob: bytes, reason: str) -> None:
     assert corruption_reason(blob) == reason
-
-
-def test_zip_sdists_round_trip_sorted() -> None:
-    """The dropped releases ride the header, sorted so a blob is byte-stable."""
-    blob = encode(SAMPLE, DIGEST, frozenset({"2.0", "1.0"}))
-    header = json.loads(blob)[0]
-    decoded = decode(blob, _policy())
-
-    assert header[_H_ZIP_SDISTS] == ["1.0", "2.0"]
-    assert decoded is not None
-    assert decoded.zip_sdists == frozenset({"1.0", "2.0"})
-
-
-@pytest.mark.parametrize("cell", ["1.0", {"1.0": True}, [1.0], [None]])
-def test_bad_zip_sdists_cell_is_miss(cell: object) -> None:
-    """A cell shape this codec never wrote is a miss, not a crash."""
-    assert decode(_tamper_header(_H_ZIP_SDISTS, cell), _policy()) is None
-
-
-def test_corruption_reason_flags_a_bad_zip_sdists_cell() -> None:
-    assert (
-        corruption_reason(_tamper_header(_H_ZIP_SDISTS, "1.0"))
-        == "unexpected header shape"
-    )
 
 
 def test_corruption_reason_flags_same_build_bad_rows() -> None:
@@ -448,7 +432,7 @@ def test_a_previous_format_header_is_a_benign_miss() -> None:
     _header, rows = json.loads(encode(SAMPLE, DIGEST))
     older = json.dumps([[FORMAT_VERSION - 1, CODEC, KEY_SCHEME, DIGEST], rows]).encode()
 
-    assert decode(older, _policy()) is None
+    assert decode_listing(older, _policy()) is None
     assert corruption_reason(older) is None
 
 
@@ -572,8 +556,8 @@ def test_withdrawal_roundtrip_keeps_reason_and_deferred_integrity(
     ],
 )
 def test_corrupt_withdrawal_table_is_rejected(cell: object) -> None:
-    blob = _tamper_header(5, cell)
-    assert decode(blob, _policy()) is None
+    blob = _tamper_header(4, cell)
+    assert decode_listing(blob, _policy()) is None
     assert corruption_reason(blob) is not None
 
 
@@ -585,7 +569,7 @@ def test_compact_raw_sha256_preserves_integrity_semantics(digest: str) -> None:
     assert rows[0][_W_HASHES] == digest
     assert rows[0][_W_METADATA_HASH] == digest
 
-    restored = decode(blob, _policy())
+    restored = decode_listing(blob, _policy())
     assert restored is not None
     (record,) = restored.files
     assert isinstance(record, WheelFile)
@@ -604,15 +588,15 @@ def test_page_context_is_part_of_the_parsed_binding() -> None:
         2, 600, None, page_url="https://new.example/pkg/", body_digest=DIGEST
     )
     blob = encode(SAMPLE, DIGEST, page_url=old.page_url)
-    assert decode(blob, old) is not None
-    assert decode(blob, new) is None
+    assert decode_listing(blob, old) is not None
+    assert decode_listing(blob, new) is None
     assert corruption_reason(blob) is None
 
 
 @pytest.mark.parametrize("page_url", [1, False, [], {}])
 def test_non_text_page_context_is_corruption(page_url: object) -> None:
-    blob = _tamper_header(6, page_url)
-    assert decode(blob, _policy()) is None
+    blob = _tamper_header(5, page_url)
+    assert decode_listing(blob, _policy()) is None
     assert corruption_reason(blob) is not None
 
 
@@ -640,7 +624,7 @@ def test_rehydration_handoff_retains_the_existing_wire_shape(
     assert rows[0][_W_HASHES] == cell
     assert rows[0][_W_METADATA_HASH] == cell
 
-    restored = decode(blob, _policy())
+    restored = decode_listing(blob, _policy())
     assert restored is not None
     (record,) = restored.files
     assert isinstance(record, WheelFile)

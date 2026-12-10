@@ -1,4 +1,4 @@
-"""Tests for nab_index.lazy_wheel, the HTTP range metadata reader."""
+"""Tests for nab_index.wheel.range, the HTTP range metadata reader."""
 
 from __future__ import annotations
 
@@ -11,20 +11,19 @@ from typing import TYPE_CHECKING
 import pytest
 from packaging.utils import canonicalize_name
 
-from nab_index import lazy_wheel
-from nab_index._json_decode import decode_json
-from nab_index.client import MalformedSimpleResponseError, WheelHashMismatchError
-from nab_index.lazy_wheel import (
+from nab_index.wheel import range as wheel_range
+from nab_index.wheel.range import (
     _DEFAULT_TAIL,
-    RangeCapability,
-    RangeCapabilityMemo,
-    RangeMetadataResult,
-    RangeOutcome,
+    WheelRangeReader,
     _parse_content_range,
     _SparseFile,
-    read_wheel_metadata_over_range,
 )
-from nab_index.transport import HttpError
+from nab_provider.errors import (
+    HttpError,
+    MalformedSimpleResponseError,
+    WheelHashMismatchError,
+)
+from nab_provider.records import RangeMetadataResult, RangeOutcome
 from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
@@ -34,12 +33,13 @@ requires_int_limit = pytest.mark.skipif(
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from nab_index.transport import AsyncHttpTransport, JsonValue
+    from nab_index.http.transport import AsyncHttpTransport
 
     ResponseScript = Callable[["_ScriptedTransport", str, int, int], "_FakeResponse"]
 
 _META = b"Metadata-Version: 2.1\nName: widget\nVersion: 1.0\n\nBody text.\n"
 _URL = "https://files.example.org/packages/widget-1.0-py3-none-any.whl"
+_OTHER_URL = "https://files.example.org/other/widget-1.0-py3-none-any.whl"
 
 # Digit runs at and just past CPython's int-from-string limit.
 _AT_LIMIT_DIGITS = "9" * (get_int_max_str_digits() or 4300)
@@ -158,9 +158,6 @@ class _FakeResponse:
     def text(self) -> str:
         return self._content.decode("utf-8")
 
-    def json(self) -> JsonValue:
-        return decode_json(self._content)
-
     def raise_for_status(self) -> None:
         if self._status >= 400:
             msg = f"HTTP {self._status}"
@@ -251,21 +248,23 @@ class FakeRangeTransport:
 
 
 _NAME = canonicalize_name("widget")
+_SUFFIX_REQUEST = f"bytes=-{_DEFAULT_TAIL}"
 
 
 def _read(
     transport: AsyncHttpTransport,
     url: str = _URL,
     *,
+    reader: WheelRangeReader | None = None,
     wheel_hash: tuple[str, str] | None = None,
     tail_size: int = _DEFAULT_TAIL,
 ) -> RangeMetadataResult:
+    reader = reader if reader is not None else WheelRangeReader()
     return asyncio.run(
-        read_wheel_metadata_over_range(
+        reader.read_metadata(
             transport,
             url,
             _NAME,
-            RangeCapabilityMemo(),
             wheel_hash=wheel_hash,
             tail_size=tail_size,
         )
@@ -321,6 +320,16 @@ def test_full_body_failing_published_hash_is_rejected() -> None:
         _read(transport, wheel_hash=published)
 
 
+def _assert_next_request(reader: WheelRangeReader, expected: str | None) -> None:
+    """Check how a later wheel on the same host is requested."""
+    transport = FakeRangeTransport("well_behaved", build_wheel())
+
+    result = _read(transport, _OTHER_URL, reader=reader)
+
+    assert result.text == _META.decode()
+    assert transport.requests[0] == (expected, "identity")
+
+
 def test_misread_suffix_downgrades_to_absolute() -> None:
     wheel = build_wheel_member_front()
     transport = FakeRangeTransport("misread_suffix", wheel)
@@ -336,40 +345,40 @@ def test_gzip_range_is_unsupported() -> None:
     assert result.text is None
 
 
-def test_range_rejecting_host_memoizes_full_body() -> None:
-    async def run() -> tuple[RangeMetadataResult, int]:
-        memo = RangeCapabilityMemo()
-        transport = FakeRangeTransport("reject_403", build_wheel())
-        await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        capability = memo.capability("files.example.org")
-        assert capability is RangeCapability.FULL_BODY_ONLY
-        before = len(transport.requests)
-        result = await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        return result, len(transport.requests) - before
+@pytest.mark.parametrize("mode", ["reject_403", "no_ranges"])
+def test_host_without_ranges_uses_full_body_for_later_wheels(mode: str) -> None:
+    reader = WheelRangeReader()
+    wheel = build_wheel()
+    transport = FakeRangeTransport(mode, wheel)
 
-    result, second_requests = asyncio.run(run())
-    assert result.outcome is RangeOutcome.FULL_BODY
-    assert result.text == _META.decode("utf-8")
-    # The refused probes are not repeated: later wheels go straight to the GET.
-    assert second_requests == 1
+    first = _read(transport, reader=reader)
+
+    assert first.outcome is RangeOutcome.FULL_BODY
+    _assert_next_request(reader, None)
+
+    other_host = FakeRangeTransport("well_behaved", wheel)
+    result = _read(
+        other_host, _URL.replace("example.org", "example.net"), reader=reader
+    )
+
+    assert result.outcome is RangeOutcome.PARTIAL
+    assert other_host.requests == [(_SUFFIX_REQUEST, "identity")]
 
 
 def test_cdn_miss_200_then_206_returns_to_ranges() -> None:
-    async def run() -> tuple[RangeMetadataResult, RangeMetadataResult, int]:
-        memo = RangeCapabilityMemo()
-        transport = FakeRangeTransport("miss_200_then_206", build_wheel_member_front())
-        first = await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        assert first.text == _META.decode("utf-8")
-        assert memo.capability("files.example.org") is RangeCapability.SUFFIX_OK
-        after_first = len(transport.requests)
-        second = await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        return first, second, len(transport.requests) - after_first
+    reader = WheelRangeReader()
+    transport = FakeRangeTransport("miss_200_then_206", build_wheel_member_front())
 
-    first, second, second_requests = asyncio.run(run())
+    first = _read(transport, reader=reader)
+    after_first = len(transport.requests)
+    second = _read(transport, _OTHER_URL, reader=reader)
+
     assert first.outcome is RangeOutcome.FULL_BODY
+    assert first.text == _META.decode()
     assert second.outcome is RangeOutcome.PARTIAL
-    assert second.text == _META.decode("utf-8")
-    assert second_requests == 2
+    assert second.text == _META.decode()
+    assert transport.requests[after_first] == (_SUFFIX_REQUEST, "identity")
+    assert len(transport.requests) - after_first == 2
 
 
 @pytest.mark.parametrize("mode", ["error_404", "error_500"])
@@ -530,7 +539,7 @@ class _ScriptedTransport:
 def _run_scripted(
     script: ResponseScript,
     wheel: bytes | None = None,
-    memo: RangeCapabilityMemo | None = None,
+    reader: WheelRangeReader | None = None,
     *,
     wheel_hash: tuple[str, str] | None = None,
     tail_size: int = _DEFAULT_TAIL,
@@ -538,16 +547,7 @@ def _run_scripted(
     transport = _ScriptedTransport(
         wheel if wheel is not None else build_wheel(), script
     )
-    return asyncio.run(
-        read_wheel_metadata_over_range(
-            transport,
-            _URL,
-            _NAME,
-            memo if memo is not None else RangeCapabilityMemo(),
-            wheel_hash=wheel_hash,
-            tail_size=tail_size,
-        )
-    )
+    return _read(transport, reader=reader, wheel_hash=wheel_hash, tail_size=tail_size)
 
 
 def test_suffix_200_gzip_downgrades_to_absolute() -> None:
@@ -658,10 +658,10 @@ def test_absolute_probe_error_raises(error_headers: dict[str, str]) -> None:
             return _FakeResponse(501, {}, b"")
         return _FakeResponse(404, error_headers, b"")
 
-    memo = RangeCapabilityMemo()
+    reader = WheelRangeReader()
     with pytest.raises(HttpError):
-        _run_scripted(script, memo=memo)
-    assert memo.capability("files.example.org") is RangeCapability.UNKNOWN
+        _run_scripted(script, reader=reader)
+    _assert_next_request(reader, _SUFFIX_REQUEST)
 
 
 def test_range_rejected_plain_get_error_raises() -> None:
@@ -706,14 +706,11 @@ def test_absolute_tail_rejected_recovers_full_body(status: int) -> None:
             return t.partial(0, 0)
         return _FakeResponse(status, {}, b"")
 
-    memo = RangeCapabilityMemo()
-    result = _run_scripted(script, memo=memo)
+    reader = WheelRangeReader()
+    result = _run_scripted(script, reader=reader)
     assert result.outcome is RangeOutcome.FULL_BODY
     assert result.text == _META.decode("utf-8")
-    expected = (
-        RangeCapability.UNKNOWN if status == 416 else RangeCapability.FULL_BODY_ONLY
-    )
-    assert memo.capability("files.example.org") is expected
+    _assert_next_request(reader, _SUFFIX_REQUEST if status == 416 else None)
 
 
 def test_absolute_tail_weird_success_is_unsupported() -> None:
@@ -736,10 +733,10 @@ def test_absolute_tail_200_full_body() -> None:
             return t.partial(0, 0)
         return t.full()
 
-    memo = RangeCapabilityMemo()
-    result = _run_scripted(script, memo=memo)
+    reader = WheelRangeReader()
+    result = _run_scripted(script, reader=reader)
     assert result.outcome is RangeOutcome.FULL_BODY
-    assert memo.capability("files.example.org") is RangeCapability.FULL_BODY_ONLY
+    _assert_next_request(reader, None)
 
 
 def test_absolute_tail_200_gzip_is_unsupported() -> None:
@@ -779,10 +776,10 @@ def test_absolute_tail_error_raises(error_headers: dict[str, str]) -> None:
             return t.partial(0, 0)
         return _FakeResponse(500, error_headers, b"")
 
-    memo = RangeCapabilityMemo()
+    reader = WheelRangeReader()
     with pytest.raises(HttpError):
-        _run_scripted(script, memo=memo)
-    assert memo.capability("files.example.org") is RangeCapability.UNKNOWN
+        _run_scripted(script, reader=reader)
+    _assert_next_request(reader, _SUFFIX_REQUEST)
 
 
 def test_short_absolute_tail_is_unusable() -> None:
@@ -792,11 +789,11 @@ def test_short_absolute_tail_is_unusable() -> None:
 
         return t.partial(a, b if a == b else b - 1)
 
-    memo = RangeCapabilityMemo()
-    result = _run_scripted(script, wheel=build_wheel_member_front(), memo=memo)
+    reader = WheelRangeReader()
+    result = _run_scripted(script, wheel=build_wheel_member_front(), reader=reader)
 
     assert result.outcome is RangeOutcome.UNSUPPORTED
-    assert memo.capability("files.example.org") is RangeCapability.UNKNOWN
+    _assert_next_request(reader, _SUFFIX_REQUEST)
 
 
 def test_growth_200_full_body_recovers() -> None:
@@ -880,16 +877,13 @@ def test_growth_rejection_recovers_full_body(status: int) -> None:
             return t.full()
         return _FakeResponse(status, {}, b"")
 
-    memo = RangeCapabilityMemo()
+    reader = WheelRangeReader()
     result = _run_scripted(
-        script, wheel=build_wheel(padding=4000), memo=memo, tail_size=64
+        script, wheel=build_wheel(padding=4000), reader=reader, tail_size=64
     )
     assert result.outcome is RangeOutcome.FULL_BODY
     assert result.text == _META.decode("utf-8")
-    expected = (
-        RangeCapability.SUFFIX_OK if status == 416 else RangeCapability.FULL_BODY_ONLY
-    )
-    assert memo.capability("files.example.org") is expected
+    _assert_next_request(reader, _SUFFIX_REQUEST if status == 416 else None)
 
 
 def test_member_fetch_success() -> None:
@@ -951,11 +945,11 @@ def test_member_fetch_rejection_recovers_full_body(status: int) -> None:
             return t.full()
         return _FakeResponse(status, {}, b"")
 
-    memo = RangeCapabilityMemo()
-    result = _run_scripted(script, wheel=build_wheel_member_front(), memo=memo)
+    reader = WheelRangeReader()
+    result = _run_scripted(script, wheel=build_wheel_member_front(), reader=reader)
     assert result.outcome is RangeOutcome.FULL_BODY
     assert result.text == _META.decode("utf-8")
-    assert memo.capability("files.example.org") is RangeCapability.FULL_BODY_ONLY
+    _assert_next_request(reader, None)
 
 
 def test_member_fetch_rejected_plain_get_error_raises() -> None:
@@ -1090,7 +1084,7 @@ def test_content_range_conversion_failure_is_unreadable(
             raise ValueError("integer conversion refused")
         return int(value)
 
-    monkeypatch.setattr(lazy_wheel, "int", convert, raising=False)
+    monkeypatch.setattr(wheel_range, "int", convert, raising=False)
     assert _parse_content_range("bytes 0-1/2") is None
 
 
@@ -1126,78 +1120,89 @@ def test_parse_content_range_past_int_limit(value: str) -> None:
     assert _parse_content_range(value) is None
 
 
-def test_memo_suffix_ok_no_reprobe() -> None:
-    async def run() -> RangeCapability:
-        memo = RangeCapabilityMemo()
-        transport = FakeRangeTransport("well_behaved", build_wheel())
-        await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        assert memo.capability("files.example.org") is RangeCapability.SUFFIX_OK
-        await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        return memo.capability("files.example.org")
+def test_known_suffix_host_serves_concurrent_wheels() -> None:
+    class GatedTransport(FakeRangeTransport):
+        def __init__(self, wheel: bytes) -> None:
+            super().__init__("well_behaved", wheel)
+            self.started = 0
+            self.ready = asyncio.Event()
 
-    assert asyncio.run(run()) is RangeCapability.SUFFIX_OK
+        async def get(
+            self, url: str, *, headers: dict[str, str] | None = None
+        ) -> _FakeResponse:
+            self.started += 1
+            if self.started == 2:
+                self.ready.set()
+            await self.ready.wait()
+            return await super().get(url, headers=headers)
 
+    async def run() -> list[RangeMetadataResult]:
+        wheel = build_wheel()
+        reader = WheelRangeReader()
+        warmup = FakeRangeTransport("well_behaved", wheel)
+        await reader.read_metadata(warmup, _URL, _NAME)
 
-def test_memo_absolute_only_skips_reprobe() -> None:
-    async def run() -> tuple[RangeCapability, int]:
-        memo = RangeCapabilityMemo()
-        transport = FakeRangeTransport("suffix_501", build_wheel())
-        await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        assert memo.capability("files.example.org") is RangeCapability.ABSOLUTE_ONLY
-        await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        return memo.capability("files.example.org"), transport.negative_requests
+        transport = GatedTransport(wheel)
+        return await asyncio.wait_for(
+            asyncio.gather(
+                reader.read_metadata(transport, _URL, _NAME),
+                reader.read_metadata(transport, _OTHER_URL, _NAME),
+            ),
+            timeout=5,
+        )
 
-    capability, negatives = asyncio.run(run())
-    assert capability is RangeCapability.ABSOLUTE_ONLY
-    assert negatives == 1
-
-
-def test_memo_range_ignoring_host_stays_suffix_ok() -> None:
-    async def run() -> tuple[RangeMetadataResult, int]:
-        memo = RangeCapabilityMemo()
-        transport = FakeRangeTransport("ignore_range_200", build_wheel())
-        first = await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        assert first.text == _META.decode("utf-8")
-        # A volunteered 200 answers the suffix request with the whole body, so
-        # leading with the suffix form again costs the same single request on a
-        # host that keeps ignoring ranges, while a proxy that only ignored them
-        # on a cache miss gets to serve cheap partial reads again.
-        assert memo.capability("files.example.org") is RangeCapability.SUFFIX_OK
-        before = len(transport.requests)
-        second = await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        return second, len(transport.requests) - before
-
-    result, second_requests = asyncio.run(run())
-    assert result.text == _META.decode("utf-8")
-    assert result.outcome is RangeOutcome.FULL_BODY
-    assert second_requests == 1
+    assert [result.text for result in asyncio.run(run())] == [_META.decode()] * 2
 
 
-def test_memo_gzip_stays_unsupported() -> None:
-    async def run() -> int:
-        memo = RangeCapabilityMemo()
-        transport = FakeRangeTransport("gzip_range", build_wheel())
-        result = await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        assert result.outcome is RangeOutcome.UNSUPPORTED
-        assert memo.capability("files.example.org") is RangeCapability.UNSUPPORTED
-        first = len(transport.requests)
-        again = await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        assert again.outcome is RangeOutcome.UNSUPPORTED
-        return len(transport.requests) - first
+def test_absolute_only_host_skips_suffix_requests() -> None:
+    reader = WheelRangeReader()
+    transport = FakeRangeTransport("suffix_501", build_wheel())
 
-    assert asyncio.run(run()) == 0
+    first = _read(transport, reader=reader)
+    second = _read(transport, reader=reader)
+
+    assert first.outcome is RangeOutcome.PARTIAL
+    assert second.outcome is RangeOutcome.PARTIAL
+    assert transport.negative_requests == 1
+
+
+def test_range_ignoring_host_retries_suffix() -> None:
+    reader = WheelRangeReader()
+    transport = FakeRangeTransport("ignore_range_200", build_wheel())
+
+    first = _read(transport, reader=reader)
+    second = _read(transport, reader=reader)
+
+    assert first.outcome is RangeOutcome.FULL_BODY
+    assert second.outcome is RangeOutcome.FULL_BODY
+    assert second.text == _META.decode()
+    assert transport.requests == [(_SUFFIX_REQUEST, "identity")] * 2
+
+
+def test_encoded_ranges_suppress_later_requests() -> None:
+    reader = WheelRangeReader()
+    transport = FakeRangeTransport("gzip_range", build_wheel())
+
+    first = _read(transport, reader=reader)
+    after_first = len(transport.requests)
+    second = _read(transport, _OTHER_URL, reader=reader)
+
+    assert first.outcome is RangeOutcome.UNSUPPORTED
+    assert second.outcome is RangeOutcome.UNSUPPORTED
+    assert len(transport.requests) == after_first
 
 
 def _read_full_body_only(script: ResponseScript) -> RangeMetadataResult:
-    """Read against a host already memoed ``FULL_BODY_ONLY`` (a plain GET)."""
-    memo = RangeCapabilityMemo()
-    memo.record("files.example.org", RangeCapability.FULL_BODY_ONLY)
-    transport = _ScriptedTransport(build_wheel(), script)
-    return asyncio.run(read_wheel_metadata_over_range(transport, _URL, _NAME, memo))
+    """Read a wheel after the server refused ranged requests for another wheel."""
+    reader = WheelRangeReader()
+    _read(FakeRangeTransport("reject_403", build_wheel()), reader=reader)
+
+    return _run_scripted(script, reader=reader)
 
 
 def test_full_body_only_gzip_is_unsupported() -> None:
     def script(t: _ScriptedTransport, kind: str, a: int, b: int) -> _FakeResponse:
+        assert kind == "full"
         return t.full(gzip=True)
 
     result = _read_full_body_only(script)
@@ -1207,40 +1212,24 @@ def test_full_body_only_gzip_is_unsupported() -> None:
 
 def test_full_body_only_error_raises() -> None:
     def script(t: _ScriptedTransport, kind: str, a: int, b: int) -> _FakeResponse:
+        assert kind == "full"
         return _FakeResponse(500, {}, b"")
 
     with pytest.raises(HttpError):
         _read_full_body_only(script)
 
 
-def test_memo_concurrent_single_flight() -> None:
+def test_concurrent_wheels_share_host_discovery() -> None:
     async def run() -> int:
-        memo = RangeCapabilityMemo()
+        reader = WheelRangeReader()
         transport = FakeRangeTransport("suffix_501", build_wheel())
         await asyncio.gather(
-            read_wheel_metadata_over_range(transport, _URL, _NAME, memo),
-            read_wheel_metadata_over_range(transport, _URL, _NAME, memo),
+            reader.read_metadata(transport, _URL, _NAME),
+            reader.read_metadata(transport, _OTHER_URL, _NAME),
         )
         return transport.negative_requests
 
     assert asyncio.run(run()) == 1
-
-
-def test_memo_ignored_absolute_latches_full_body() -> None:
-    async def run() -> tuple[RangeMetadataResult, int]:
-        memo = RangeCapabilityMemo()
-        transport = FakeRangeTransport("no_ranges", build_wheel())
-        await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        capability = memo.capability("files.example.org")
-        assert capability is RangeCapability.FULL_BODY_ONLY
-        before = len(transport.requests)
-        result = await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        return result, len(transport.requests) - before
-
-    result, second_requests = asyncio.run(run())
-    assert result.outcome is RangeOutcome.FULL_BODY
-    assert result.text == _META.decode("utf-8")
-    assert second_requests == 1
 
 
 def test_unknown_length_host_latches_full_body_only() -> None:
@@ -1254,24 +1243,16 @@ def test_unknown_length_host_latches_full_body_only() -> None:
         headers = {"content-range": f"bytes {start}-{end}/*"}
         return _FakeResponse(206, headers, t.wheel[start : end + 1])
 
-    async def run() -> tuple[RangeMetadataResult, int]:
-        memo = RangeCapabilityMemo()
-        transport = _ScriptedTransport(build_wheel(), script)
-        first = await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        assert first.text == _META.decode("utf-8")
-        assert memo.capability("files.example.org") is RangeCapability.FULL_BODY_ONLY
-        before = len(transport.requests)
-        second = await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        return second, len(transport.requests) - before
+    reader = WheelRangeReader()
+    result = _run_scripted(script, reader=reader)
 
-    result, second_requests = asyncio.run(run())
     assert result.outcome is RangeOutcome.FULL_BODY
-    assert result.text == _META.decode("utf-8")
-    assert second_requests == 1
+    assert result.text == _META.decode()
+    _assert_next_request(reader, None)
 
 
 def test_zero_length_artifact_does_not_latch_netloc() -> None:
-    """A zero complete-length speaks for the one artifact, not for the host."""
+    """A zero complete-length describes the individual artifact."""
 
     def script(t: _ScriptedTransport, kind: str, a: int, b: int) -> _FakeResponse:
         if kind == "suffix":
@@ -1280,40 +1261,32 @@ def test_zero_length_artifact_does_not_latch_netloc() -> None:
             return _FakeResponse(200, {}, b"")
         return _FakeResponse(206, {"content-range": "bytes 0-0/0"}, b"")
 
-    async def run() -> tuple[RangeMetadataResult, RangeCapability]:
-        memo = RangeCapabilityMemo()
-        transport = _ScriptedTransport(b"", script)
-        result = await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        return result, memo.capability("files.example.org")
+    reader = WheelRangeReader()
+    result = _run_scripted(script, wheel=b"", reader=reader)
 
-    result, capability = asyncio.run(run())
     assert result.outcome is RangeOutcome.MISSING
     assert result.text is None
-    assert capability is RangeCapability.UNKNOWN
+    _assert_next_request(reader, _SUFFIX_REQUEST)
 
 
 def test_reject_416_does_not_latch_netloc() -> None:
-    async def run() -> tuple[RangeMetadataResult, int]:
-        memo = RangeCapabilityMemo()
-        transport = FakeRangeTransport("reject_416", build_wheel())
-        first = await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        assert first.outcome is RangeOutcome.FULL_BODY
-        # A 416 speaks for the one file, so the host is probed afresh.
-        assert memo.capability("files.example.org") is RangeCapability.UNKNOWN
-        before = len(transport.requests)
-        second = await read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        return second, len(transport.requests) - before
+    reader = WheelRangeReader()
+    transport = FakeRangeTransport("reject_416", build_wheel())
 
-    result, second_requests = asyncio.run(run())
-    assert result.outcome is RangeOutcome.FULL_BODY
-    assert result.text == _META.decode("utf-8")
-    assert second_requests == 3
+    first = _read(transport, reader=reader)
+    after_first = len(transport.requests)
+    second = _read(transport, _OTHER_URL, reader=reader)
+
+    assert first.outcome is RangeOutcome.FULL_BODY
+    assert second.outcome is RangeOutcome.FULL_BODY
+    assert second.text == _META.decode()
+    assert len(transport.requests) - after_first == 3
 
 
 def test_reject_statuses_disjoint_from_transport_retries() -> None:
     """A refused range must come back on the first answer, never retried."""
-    from nab_index.lazy_wheel import _RANGE_REJECT_STATUSES
-    from nab_index.retry_limits import RETRY_STATUSES
+    from nab_index.http._retry_limits import RETRY_STATUSES
+    from nab_index.wheel.range import _RANGE_REJECT_STATUSES
 
     assert _RANGE_REJECT_STATUSES.isdisjoint(RETRY_STATUSES)
 
@@ -1386,13 +1359,13 @@ def test_unreadable_wheel_is_missing(mode: str, shape: Callable[[], bytes]) -> N
     assert result.text is None
 
 
-def test_probe_releases_when_owner_acquisition_fails() -> None:
-    """A failed owner still releases parked waiters, who probe for themselves."""
+@pytest.mark.parametrize("cancel_owner", [False, True], ids=["http-error", "cancelled"])
+def test_probe_releases_when_owner_acquisition_fails(*, cancel_owner: bool) -> None:
+    """Waiters retry discovery after the first request errors or is cancelled."""
     wheel = build_wheel()
-    url_b = "https://files.example.org/packages/other/widget-1.0-py3-none-any.whl"
 
     async def run() -> RangeMetadataResult:
-        memo = RangeCapabilityMemo()
+        reader = WheelRangeReader()
         total = len(wheel)
         owner_started = asyncio.Event()
         release_owner = asyncio.Event()
@@ -1417,17 +1390,19 @@ def test_probe_releases_when_owner_acquisition_fails() -> None:
                 return None
 
         transport = GatedTransport()
-        owner = asyncio.create_task(
-            read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        )
+        owner = asyncio.create_task(reader.read_metadata(transport, _URL, _NAME))
         await owner_started.wait()
-        waiter = asyncio.create_task(
-            read_wheel_metadata_over_range(transport, url_b, _NAME, memo)
-        )
+        waiter = asyncio.create_task(reader.read_metadata(transport, _OTHER_URL, _NAME))
         await asyncio.sleep(0)
-        release_owner.set()
-        with pytest.raises(HttpError):
-            await owner
+        if cancel_owner:
+            owner.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await owner
+        else:
+            release_owner.set()
+            with pytest.raises(HttpError):
+                await owner
+
         return await waiter
 
     waiter_result = asyncio.run(asyncio.wait_for(run(), timeout=5))
@@ -1442,10 +1417,9 @@ def test_probe_releases_once_capability_settles() -> None:
     whole read rather than released after acquisition.
     """
     wheel = build_wheel_member_front()
-    url_b = "https://files.example.org/packages/other/widget-1.0-py3-none-any.whl"
 
     async def run() -> tuple[RangeMetadataResult, RangeMetadataResult]:
-        memo = RangeCapabilityMemo()
+        reader = WheelRangeReader()
         total = len(wheel)
         owner_suffix_started = asyncio.Event()
         release_owner_suffix = asyncio.Event()
@@ -1472,13 +1446,9 @@ def test_probe_releases_once_capability_settles() -> None:
                 return None
 
         transport = GatedTransport()
-        owner = asyncio.create_task(
-            read_wheel_metadata_over_range(transport, _URL, _NAME, memo)
-        )
+        owner = asyncio.create_task(reader.read_metadata(transport, _URL, _NAME))
         await owner_suffix_started.wait()
-        waiter = asyncio.create_task(
-            read_wheel_metadata_over_range(transport, url_b, _NAME, memo)
-        )
+        waiter = asyncio.create_task(reader.read_metadata(transport, _OTHER_URL, _NAME))
         await asyncio.sleep(0)
         release_owner_suffix.set()
         waiter_result = await waiter

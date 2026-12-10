@@ -9,9 +9,9 @@ import httpx
 import pytest
 import urllib3
 
-from nab_index.httpx_async_transport import HttpxAsyncTransport
-from nab_index.retry import GET_RETRY, is_certificate_error
-from nab_index.transport import HttpError
+from nab_index.http._retry import GET_RETRY, is_certificate_error
+from nab_index.http.httpx import HttpxAsyncTransport
+from nab_provider.errors import HttpError
 
 
 @pytest.mark.parametrize("attribute", ["__cause__", "__context__"])
@@ -80,9 +80,7 @@ def test_httpx_stops_at_wrapped_certificate_error(
     def make_client(**kwargs: object) -> httpx.AsyncClient:
         return client
 
-    monkeypatch.setattr(
-        "nab_index.httpx_async_transport.httpx.AsyncClient", make_client
-    )
+    monkeypatch.setattr("nab_index.http.httpx.httpx.AsyncClient", make_client)
 
     async def unexpected_sleep(delay: float) -> None:
         pytest.fail(f"certificate failure scheduled a {delay} second retry")

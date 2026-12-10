@@ -7,27 +7,21 @@ from pathlib import Path
 
 import pytest
 
-from nab_index import client
-from nab_index.archive_files import read_archive_files
-from nab_index.client import extract_sdist_archive
+from nab_index.archive.extract import extract_sdist_archive
+from nab_index.archive.files import read_archive_files, source_relative_path
+
+from .archives import build_tarball
 
 
 def _tar(files: dict[str, str]) -> bytes:
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        for name, text in files.items():
-            info = tarfile.TarInfo(name)
-            data = text.encode()
-            info.size = len(data)
-            archive.addfile(info, io.BytesIO(data))
-    return buffer.getvalue()
+    return build_tarball((name, text.encode()) for name, text in files.items())
 
 
-def test_tar_extraction_requires_the_data_filter(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.mark.skipif(
+    hasattr(tarfile, "data_filter"), reason="requires tarfile without data_filter"
+)
+def test_tar_extraction_requires_the_data_filter(tmp_path: Path) -> None:
     archive = _tar({"project-1/pyproject.toml": "[project]"})
-    monkeypatch.setattr(client, "_SUPPORTS_DATA_FILTER", False)
 
     with pytest.raises(ValueError, match="requires the tar data filter"):
         extract_sdist_archive(archive, tmp_path)
@@ -51,9 +45,8 @@ def test_read_wrapped_and_unwrapped_tar(prefix: str) -> None:
 
 def test_read_a_single_root_file() -> None:
     data = _tar({"pyproject.toml": "[project]"})
-    assert read_archive_files(data, ["pyproject.toml"]) == {
-        "pyproject.toml": "[project]"
-    }
+    path = source_relative_path("./pyproject.toml")
+    assert read_archive_files(data, [path]) == {"pyproject.toml": "[project]"}
 
 
 def test_a_single_enclosing_directory_becomes_the_source_root() -> None:

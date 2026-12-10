@@ -1,4 +1,4 @@
-"""Tests for nab_index.cached_client.CachedAsyncSimpleClient."""
+"""Tests for nab_index.simple.cached.CachedAsyncSimpleClient."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import hashlib
 import io
 import json
 import logging
-import tarfile
 import threading
 import time
 import zipfile
@@ -21,9 +20,7 @@ import pytest
 from packaging.utils import canonicalize_name
 from urllib3 import HTTPHeaderDict
 
-import nab_index.cache as cache_mod
-import nab_index.cached_client as cached_client_mod
-from nab_index._pep503 import json_listing
+from nab_index._json_decode import JsonValue
 from nab_index.cache import (
     CacheBackend,
     CachePolicy,
@@ -31,39 +28,40 @@ from nab_index.cache import (
     OfflineError,
     OnDiskCache,
 )
-from nab_index.cached_client import (
+from nab_index.cache import _store as cache_mod
+from nab_index.cache._parsed_listing import encode as encode_parsed
+from nab_index.cache.prepared_listing import PreparedListing, PreparedListingCache
+from nab_index.http.transport import AsyncHttpTransport
+from nab_index.simple import _records
+from nab_index.simple._links import normalize_url
+from nab_index.simple._pep503 import json_listing
+from nab_index.simple._records import parse_files
+from nab_index.simple._response import header_value
+from nab_index.simple.cached import (
     CachedAsyncSimpleClient,
     ParsedCacheStats,
     SdistArchiveHold,
     _cache_control_lifetime,
     _freshness_lifetime,
-    _header,
     _parse_age,
 )
-from nab_index.client import (
+from nab_index.simple.listing import ListingResult
+from nab_index.wheel.range import WheelRangeReader
+from nab_provider.errors import (
+    HttpError,
     MalformedSimpleResponseError,
     MetadataHashMismatchError,
-    SdistFile,
     SdistHashMismatchError,
-    WheelFile,
     WheelHashMismatchError,
-    _normalized_url,
-    _parse_files,
 )
-from nab_index.lazy_wheel import (
-    RangeCapability,
-    RangeCapabilityMemo,
-    RangeMetadataResult,
-    RangeOutcome,
-)
-from nab_index.parsed_listing import encode as encode_parsed
-from nab_index.prepared_listing import PreparedListing, PreparedListingCache
-from nab_index.transport import AsyncHttpTransport, HttpError
 from nab_provider.metadata import parse_metadata
+from nab_provider.records import RangeMetadataResult, RangeOutcome, SdistFile, WheelFile
 from nab_provider.serialization import SimpleSerialization
 from nab_provider.store import sdist_artifact_key
 from nab_provider.value import replace
 from nab_test_support import get_int_max_str_digits
+
+from .archives import build_tarball, build_zip
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
@@ -148,9 +146,6 @@ class _FakeResponse:
     def text(self) -> str:
         return self.content.decode()
 
-    def json(self) -> Any:
-        return json.loads(self.text)
-
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
             msg = f"status {self.status_code}"
@@ -233,18 +228,18 @@ def test_file_diagnostics_follow_each_response() -> None:
     client = CachedAsyncSimpleClient(transport, NullCache())
 
     async def read() -> None:
-        assert await client.get_files("pkg") == []
-        assert client.served_unreadable_only("pkg")
-        assert client.served_no_usable_file("pkg")
+        lookup = await client.get_listing("pkg")
+        assert lookup.files == []
+        assert lookup.diagnostics.unreadable_only
+        assert lookup.diagnostics.no_usable_file
 
-        (archive,) = await client.get_files("pkg")
+        lookup = await client.get_listing("pkg")
+        (archive,) = lookup.files
         assert archive.filename == "pkg-1.0.zip"
-        assert not client.served_unreadable_only("pkg")
-        assert not client.served_no_usable_file("pkg")
-        assert client.served_zip_sdists("pkg") == frozenset({"1.0"})
+        assert not lookup.diagnostics.unreadable_only
+        assert not lookup.diagnostics.no_usable_file
 
-        assert await client.get_files("pkg") == []
-        assert not client.served_zip_sdists("pkg")
+        assert (await client.get_listing("pkg")).files == []
 
     asyncio.run(read())
 
@@ -268,25 +263,6 @@ class _MemoryPolicyCache(OnDiskCache):
         return entry[0], self._policies.get(package, entry[1])
 
 
-def _build_tarball(members: list[tuple[str, bytes]]) -> bytes:
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for name, data in members:
-            info = tarfile.TarInfo(name=name)
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
-    return buf.getvalue()
-
-
-def _build_zip(members: list[tuple[str, bytes]]) -> bytes:
-    """Return a ZIP archive containing the named member payloads."""
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as archive:
-        for name, data in members:
-            archive.writestr(name, data)
-    return buf.getvalue()
-
-
 def _parsed_wheel(file_info: Mapping[Any, object]) -> WheelFile:
     """The ``WheelFile`` ingest builds for an entry carrying ``file_info``."""
     entry: dict[Any, object] = {
@@ -294,7 +270,7 @@ def _parsed_wheel(file_info: Mapping[Any, object]) -> WheelFile:
         "url": "https://example.com/foo-1.0-py3-none-any.whl",
         **file_info,
     }
-    (wheel,) = _parse_files({"files": [entry]}, "https://example.com/", "foo")
+    (wheel,) = parse_files({"files": [entry]}, "https://example.com/", "foo")
     assert isinstance(wheel, WheelFile)
     return wheel
 
@@ -434,7 +410,7 @@ class TestMetadataHashParsing:
             ],
         }
 
-        wheel, sdist = _parse_files(data, "https://example.com/simple/", "foo")
+        wheel, sdist = parse_files(data, "https://example.com/simple/", "foo")
 
         assert wheel.raw_hashes() == {"SHA256": "A" * 64}
         assert wheel.raw_sidecar() == {"sha256": "b" * 64}
@@ -454,7 +430,7 @@ class TestMetadataHashParsing:
                 },
             ],
         }
-        (wheel,) = _parse_files(data, "https://example.com/", "foo")
+        (wheel,) = parse_files(data, "https://example.com/", "foo")
         assert isinstance(wheel, WheelFile)
         assert wheel.metadata_hash == ("sha256", "dead")
 
@@ -479,7 +455,7 @@ class TestMetadataHashParsing:
                 },
             ],
         }
-        (wheel,) = _parse_files(data, "https://example.com/", "foo")
+        (wheel,) = parse_files(data, "https://example.com/", "foo")
         assert isinstance(wheel, WheelFile)
         assert wheel.has_metadata
         assert wheel.metadata_hash is None
@@ -502,7 +478,7 @@ class TestYankedMetadata:
                 },
             ],
         }
-        files = _parse_files(data, "https://example.com/", "foo")
+        files = parse_files(data, "https://example.com/", "foo")
         assert [f.filename for f in files] == [
             "foo-1.0-py3-none-any.whl",
             "foo-2.0-py3-none-any.whl",
@@ -519,7 +495,7 @@ class TestYankedMetadata:
                 },
             ],
         }
-        files = _parse_files(data, "https://example.com/", "foo")
+        files = parse_files(data, "https://example.com/", "foo")
         assert len(files) == 1
         assert files[0].yanked == "security incident #42"
 
@@ -533,7 +509,7 @@ class TestYankedMetadata:
                 },
             ],
         }
-        files = _parse_files(data, "https://example.com/", "foo")
+        files = parse_files(data, "https://example.com/", "foo")
         assert len(files) == 1
 
     def test_yanked_empty_string_kept(self) -> None:
@@ -546,7 +522,7 @@ class TestYankedMetadata:
                 },
             ],
         }
-        files = _parse_files(data, "https://example.com/", "foo")
+        files = parse_files(data, "https://example.com/", "foo")
         assert len(files) == 1
 
 
@@ -566,7 +542,7 @@ class TestZipSdistListing:
                 },
             ],
         }
-        files = _parse_files(data, "https://example.com/", "foo")
+        files = parse_files(data, "https://example.com/", "foo")
 
         assert [f.filename for f in files] == ["foo-1.0.tar.gz", "foo-1.0.zip"]
         assert all(isinstance(f, SdistFile) for f in files)
@@ -580,7 +556,7 @@ class TestZipSdistListing:
                 },
             ],
         }
-        files = _parse_files(data, "https://example.com/", "foo")
+        files = parse_files(data, "https://example.com/", "foo")
 
         assert [file.filename for file in files] == ["foo-1.0.zip"]
         assert isinstance(files[0], SdistFile)
@@ -598,7 +574,7 @@ class TestZipSdistListing:
                 },
             ],
         }
-        files = _parse_files(data, "https://example.com/", "foo")
+        files = parse_files(data, "https://example.com/", "foo")
 
         assert [f.filename for f in files] == [
             "foo-1.0-py3-none-any.whl",
@@ -632,14 +608,13 @@ class TestZipSdistListing:
 
         async def go() -> None:
             async with CachedAsyncSimpleClient(transport, cache) as client:
-                fresh = await client.get_files("pkg")
-                assert client.served_zip_sdists("pkg") == frozenset({"1.0"})
-                assert not client.served_unreadable_only("pkg")
+                lookup = await client.get_listing("pkg")
+                fresh = lookup.files
+                assert not lookup.diagnostics.unreadable_only
             async with CachedAsyncSimpleClient(
                 offline_transport, cache, offline=True, parsed_stats=stats
             ) as client:
-                warm = await client.get_files("pkg")
-                assert client.served_zip_sdists("pkg") == frozenset({"1.0"})
+                warm = (await client.get_listing("pkg")).files
 
             assert warm == fresh
             assert len(warm) == 1
@@ -665,9 +640,10 @@ class TestZipSdistListing:
             WHEEL_AND_ZIP_BYTES,
             CachePolicy(fetched_at=int(time.time()), max_age=600, etag=None),
         )
-        old_files = _parse_files(LISTING, "https://pypi.org/simple/", "pkg")
-        header, rows = json.loads(encode_parsed(old_files, digest, frozenset({"1.0"})))
-        header[0] = 6
+        old_files = parse_files(LISTING, "https://pypi.org/simple/", "pkg")
+        header, rows = json.loads(encode_parsed(old_files, digest))
+        header[0] = 11
+        header.insert(4, ["1.0"])
         old_blob = json.dumps([header, rows]).encode()
         if legacy_bucket:
             old_path = tmp_path / "simple-parsed-v0" / "pypi" / "pkg.parsed"
@@ -681,7 +657,7 @@ class TestZipSdistListing:
             async with CachedAsyncSimpleClient(
                 transport, cache, offline=True
             ) as client:
-                return await client.get_files("pkg")
+                return (await client.get_listing("pkg")).files
 
         files = asyncio.run(go())
 
@@ -704,7 +680,7 @@ class TestRelativeUrlResolution:
                 },
             ],
         }
-        files = _parse_files(data, "https://example.com/simple/", "foo")
+        files = parse_files(data, "https://example.com/simple/", "foo")
         expected = "https://example.com/simple/foo/foo-1.0-py3-none-any.whl"
         assert files[0].url == expected
 
@@ -718,7 +694,7 @@ class TestRelativeUrlResolution:
                 },
             ],
         }
-        files = _parse_files(
+        files = parse_files(
             data,
             "https://example.com/simple/",
             "foo",
@@ -736,7 +712,7 @@ class TestRelativeUrlResolution:
                 },
             ],
         }
-        files = _parse_files(data, "https://example.com/simple/", "foo")
+        files = parse_files(data, "https://example.com/simple/", "foo")
         expected = "https://example.com/packages/foo/foo-1.0-py3-none-any.whl"
         assert files[0].url == expected
 
@@ -749,14 +725,14 @@ class TestRelativeUrlResolution:
                 },
             ],
         }
-        files = _parse_files(data, "https://example.com/simple/", "foo")
+        files = parse_files(data, "https://example.com/simple/", "foo")
         assert files[0].url == "https://files.example.com/foo-1.0-py3-none-any.whl"
 
     def test_absolute_url_matches_urljoin(self) -> None:
         raw = "https://files.pythonhosted.org/packages/ab/cd/foo-1.0-py3-none-any.whl"
         base = "https://pypi.org/simple/foo/"
         data = {"files": [{"filename": "foo-1.0-py3-none-any.whl", "url": raw}]}
-        files = _parse_files(data, "https://pypi.org/simple/", "foo")
+        files = parse_files(data, "https://pypi.org/simple/", "foo")
         assert files[0].url == urljoin(base, raw) == raw
 
     @pytest.mark.parametrize(
@@ -771,7 +747,7 @@ class TestRelativeUrlResolution:
     def test_absolute_url_edge_forms_match_urljoin(self, raw: str) -> None:
         base = "https://example.com/simple/foo/"
         data = {"files": [{"filename": "foo-1.0-py3-none-any.whl", "url": raw}]}
-        files = _parse_files(data, "https://example.com/simple/", "foo")
+        files = parse_files(data, "https://example.com/simple/", "foo")
         assert files[0].url == urljoin(base, raw) == raw
 
     @pytest.mark.parametrize(
@@ -788,7 +764,7 @@ class TestRelativeUrlResolution:
         # unchanged and silently yield a wrong download URL.
         base = "https://example.com/simple/foo/"
         data = {"files": [{"filename": "foo-1.0-py3-none-any.whl", "url": raw}]}
-        files = _parse_files(data, "https://example.com/simple/", "foo")
+        files = parse_files(data, "https://example.com/simple/", "foo")
         assert files[0].url == urljoin(base, raw) != raw
 
 
@@ -811,7 +787,7 @@ class TestControlCharacterUrl:
         raw = f"https://files.example.com/a{control}b/foo-1.0-py3-none-any.whl"
         data = {"files": [self._entry(raw)]}
 
-        (wheel,) = _parse_files(data, "https://example.com/simple/", "foo")
+        (wheel,) = parse_files(data, "https://example.com/simple/", "foo")
 
         assert isinstance(wheel, WheelFile)
         assert wheel.url == self._STRIPPED
@@ -822,7 +798,7 @@ class TestControlCharacterUrl:
         raw = "ftp://files.example.com/a\tb/foo-1.0.tar.gz"
         data = {"files": [{"filename": "foo-1.0.tar.gz", "url": raw}]}
 
-        (sdist,) = _parse_files(data, "https://example.com/simple/", "foo")
+        (sdist,) = parse_files(data, "https://example.com/simple/", "foo")
 
         assert sdist.url == "ftp://files.example.com/ab/foo-1.0.tar.gz"
 
@@ -831,13 +807,13 @@ class TestControlCharacterUrl:
         raw = "https://files.example.com/a\nb/foo-1.0-py3-none-any.whl"
         html_listing = json.loads(json_listing(f'<a href="{raw}">foo</a>', self._PAGE))
 
-        (from_json,) = _parse_files(
+        (from_json,) = parse_files(
             {"files": [self._entry(raw)]},
             "https://example.com/simple/",
             "foo",
             page_url=self._PAGE,
         )
-        (from_html,) = _parse_files(
+        (from_html,) = parse_files(
             html_listing, "https://example.com/simple/", "foo", page_url=self._PAGE
         )
 
@@ -845,7 +821,7 @@ class TestControlCharacterUrl:
 
 
 class TestNormalizedUrl:
-    """_normalized_url returns the same string as the split round trip."""
+    """normalize_url returns the same string as the split round trip."""
 
     @pytest.mark.parametrize(
         "url",
@@ -865,15 +841,15 @@ class TestNormalizedUrl:
         ],
     )
     def test_matches_round_trip(self, url: str) -> None:
-        assert _normalized_url(url) == urlunsplit(urlsplit(url))
+        assert normalize_url(url) == urlunsplit(urlsplit(url))
 
     def test_clean_url_is_not_rebuilt(self) -> None:
         url = "https://files.example.com/ab/foo-1.0-py3-none-any.whl"
-        assert _normalized_url(url) is url
+        assert normalize_url(url) is url
 
     def test_malformed_authority_raises(self) -> None:
         with pytest.raises(ValueError, match="IPv6"):
-            _normalized_url("https://[::1/foo-1.0-py3-none-any.whl")
+            normalize_url("https://[::1/foo-1.0-py3-none-any.whl")
 
 
 class TestMetadataUrl:
@@ -949,7 +925,7 @@ class TestFragmentedUrlSidecarFetch:
             ],
         }
 
-        files = _parse_files(data, "https://example.com/simple/", "foo")
+        files = parse_files(data, "https://example.com/simple/", "foo")
         wheel = files[0]
         assert isinstance(wheel, WheelFile)
 
@@ -1222,20 +1198,20 @@ class TestParseAge:
 class TestHeader:
     def test_lowercase_lookup(self) -> None:
         resp = _FakeResponse(b"", headers={"etag": "abc"})
-        assert _header(resp, "etag") == "abc"
+        assert header_value(resp, "etag") == "abc"
 
     def test_titlecase_fallback(self) -> None:
         resp = _FakeResponse(b"", headers={"ETag": "abc"})
-        assert _header(resp, "etag") == "abc"
+        assert header_value(resp, "etag") == "abc"
 
     def test_missing_returns_none(self) -> None:
         resp = _FakeResponse(b"", headers={})
-        assert _header(resp, "etag") is None
+        assert header_value(resp, "etag") is None
 
     def test_line_folded_value_is_unfolded(self) -> None:
         """RFC 9112 5.2: a receiver replaces a line fold with a space."""
         resp = _FakeResponse(b"", headers={"etag": '"abc\r\n def"'})
-        assert _header(resp, "etag") == '"abc def"'
+        assert header_value(resp, "etag") == '"abc def"'
 
     def test_repeated_field_lines_are_combined(self) -> None:
         """RFC 9110 5.3: repeated lines are one value, joined in order."""
@@ -1246,7 +1222,7 @@ class TestHeader:
                 ("Cache-Control", "max-age=60"),
             ),
         )
-        assert _header(resp, "cache-control") == "public, max-age=60"
+        assert header_value(resp, "cache-control") == "public, max-age=60"
 
     def test_combined_lines_are_unfolded(self) -> None:
         resp = _FakeResponse(
@@ -1256,7 +1232,7 @@ class TestHeader:
                 ("Cache-Control", "no-transform"),
             ),
         )
-        assert _header(resp, "cache-control") == "public, max-age=60, no-transform"
+        assert header_value(resp, "cache-control") == "public, max-age=60, no-transform"
 
     def test_repeated_singleton_field_keeps_the_first_line(self) -> None:
         """A field that is not defined as a list is not combined."""
@@ -1267,7 +1243,7 @@ class TestHeader:
                 ("Content-Type", "text/html"),
             ),
         )
-        assert _header(resp, "content-type") == "text/html"
+        assert header_value(resp, "content-type") == "text/html"
 
 
 class TestGetFiles:
@@ -1356,7 +1332,7 @@ class TestGetFiles:
         digest = cache.put_simple("pkg", LISTING_BYTES, policy)
         assert digest is not None
         if parsed:
-            files = _parse_files(
+            files = parse_files(
                 LISTING, "https://pypi.org/simple/", "pkg", page_url=policy.page_url
             )
             cache.put_simple_parsed(
@@ -1367,16 +1343,16 @@ class TestGetFiles:
         body = LISTING_BYTES if status == 200 else b""
         transport = _FakeTransport([_FakeResponse(body, status=status)])
 
-        async def get() -> list[WheelFile | SdistFile] | PreparedListing:
+        async def get() -> ListingResult | PreparedListing:
             async with CachedAsyncSimpleClient(transport, cache) as client:
-                return await client.get_files("pkg", file_filters=filters)
+                return await client.get_listing("pkg", file_filters=filters)
 
         result = asyncio.run(get())
         assert isinstance(result, PreparedListing) is parsed
         records = (
             result.snapshot.complete()
             if isinstance(result, PreparedListing)
-            else result
+            else result.files
         )
         assert [file.version for file in records] == ["1.0"]
         assert len(transport.calls) == 1
@@ -1541,38 +1517,27 @@ class TestGetFiles:
         assert not unreadable_only
         assert cache.get_negative("pkg") is not None
 
-    def test_zip_sdist_beside_a_wheel_names_its_release(self, tmp_path: Path) -> None:
-        """Both records survive and the served ZIP set names its release."""
+    def test_zip_sdist_beside_a_wheel_retains_both(self, tmp_path: Path) -> None:
+        """Keep the two artifact records for the same release."""
         cache = _make_cache(tmp_path)
         transport = _FakeTransport([_FakeResponse(WHEEL_AND_ZIP_BYTES)])
 
-        files, zip_sdists = _get_files_and_zip_sdists(transport, cache, "pkg")
+        files = _run_get_files(transport, cache, "pkg")
 
         assert [file.filename for file in files] == [
             "pkg-1.0-py3-none-any.whl",
             "pkg-1.0.zip",
         ]
-        assert zip_sdists == frozenset({"1.0"})
-
-    def test_readable_listing_names_no_release(self, tmp_path: Path) -> None:
-        cache = _make_cache(tmp_path)
-        transport = _FakeTransport([_FakeResponse(LISTING_BYTES)])
-
-        _, zip_sdists = _get_files_and_zip_sdists(transport, cache, "pkg")
-
-        assert zip_sdists == frozenset()
 
     def test_zip_sdist_survives_a_cached_read(self, tmp_path: Path) -> None:
-        """A warm parsed read preserves ZIP records and served releases."""
+        """A warm parsed read preserves ZIP records."""
         cache = _make_cache(tmp_path)
         transport = _FakeTransport([_FakeResponse(WHEEL_AND_ZIP_BYTES)])
-        _get_files_and_zip_sdists(transport, cache, "pkg")
+        _run_get_files(transport, cache, "pkg")
 
         stats = ParsedCacheStats()
         offline = _FakeTransport()
-        files, zip_sdists = _get_files_and_zip_sdists(
-            offline, cache, "pkg", parsed_stats=stats
-        )
+        files = _run_get_files(offline, cache, "pkg", parsed_stats=stats)
 
         assert offline.calls == []
         assert stats.hit == 1
@@ -1580,27 +1545,6 @@ class TestGetFiles:
             "pkg-1.0-py3-none-any.whl",
             "pkg-1.0.zip",
         ]
-        assert zip_sdists == frozenset({"1.0"})
-
-    def test_a_seeded_blob_names_the_zip_release(self, tmp_path: Path) -> None:
-        """A blob already on disk preserves the served ZIP set."""
-        cache = _make_cache(tmp_path)
-        policy = CachePolicy(fetched_at=int(time.time()), max_age=99999, etag=None)
-        digest = cache.put_simple("pkg", WHEEL_AND_ZIP_BYTES, policy)
-        assert digest is not None
-
-        files = _parse_files(
-            json.loads(WHEEL_AND_ZIP_BYTES), "https://pypi.org/simple/", "pkg"
-        )
-        cache.put_simple_parsed("pkg", encode_parsed(files, digest, frozenset({"1.0"})))
-
-        stats = ParsedCacheStats()
-        _, zip_sdists = _get_files_and_zip_sdists(
-            _FakeTransport(), cache, "pkg", parsed_stats=stats
-        )
-
-        assert stats.hit == 1
-        assert zip_sdists == frozenset({"1.0"})
 
     def test_304_parses_the_cached_body_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1613,15 +1557,19 @@ class TestGetFiles:
         )
 
         parsed: list[str] = []
-        real_parse_files = cached_client_mod._parse_files
+        real_parse_files = _records.parse_files
 
         def recording_parse_files(
-            data: object, index_url: str, package: str, *, page_url: str | None = None
-        ) -> list:
+            data: JsonValue,
+            index_url: str,
+            package: str,
+            *,
+            page_url: str | None = None,
+        ) -> list[WheelFile | SdistFile]:
             parsed.append(package)
             return real_parse_files(data, index_url, package, page_url=page_url)
 
-        monkeypatch.setattr(cached_client_mod, "_parse_files", recording_parse_files)
+        monkeypatch.setattr(_records, "parse_files", recording_parse_files)
         files = _run_get_files(transport, cache, "pkg")
 
         assert [file.filename for file in files] == ["pkg-1.0-py3-none-any.whl"]
@@ -1857,7 +1805,7 @@ class TestGetFiles:
         """A request under a non-canonical name (``Foo.Bar``, ``Foo-Bar``,
         ``foo_bar``) still matches the canonical filename name.  Index
         callers are not required to canonicalize before calling
-        get_files; PEP 503 normalisation collapses ``_``, ``-``, ``.``
+        get_listing; PEP 503 normalisation collapses ``_``, ``-``, ``.``
         and folds case.
         """
         listing = {
@@ -1883,7 +1831,7 @@ class TestGetFiles:
         async def go() -> list:
             client = CachedAsyncSimpleClient(transport, cache)
             try:
-                return await client.get_files("Foo.Bar")
+                return (await client.get_listing("Foo.Bar")).files
             finally:
                 await client.aclose()
 
@@ -1918,11 +1866,14 @@ class TestGetFiles:
         async def go() -> tuple[list, list]:
             client = CachedAsyncSimpleClient(_FakeTransport(), cache)
             try:
-                return (await client.get_files("pkg"), await client.get_files("pkg"))
+                return (
+                    (await client.get_listing("pkg")).files,
+                    (await client.get_listing("pkg")).files,
+                )
             finally:
                 await client.aclose()
 
-        with caplog.at_level(logging.WARNING, logger="nab_index.cached_client"):
+        with caplog.at_level(logging.WARNING, logger="nab_index.simple.cached"):
             first, second = asyncio.run(go())
 
         assert [f.filename for f in first] == ["pkg-1.0-py3-none-any.whl"]
@@ -2467,7 +2418,7 @@ class TestRedirectedProjectPage:
         async def go() -> list:
             client = CachedAsyncSimpleClient(_FakeTransport(), cache, offline=True)
             try:
-                return await client.get_files("pkg")
+                return (await client.get_listing("pkg")).files
             finally:
                 await client.aclose()
 
@@ -2602,7 +2553,7 @@ class TestNonJsonListingBody:
         async def cold() -> list:
             client = CachedAsyncSimpleClient(online, cache)
             try:
-                return await client.get_files("foo")
+                return (await client.get_listing("foo")).files
             finally:
                 await client.aclose()
 
@@ -2615,7 +2566,7 @@ class TestNonJsonListingBody:
         async def later() -> list:
             client = CachedAsyncSimpleClient(offline, cache, offline=True)
             try:
-                return await client.get_files("foo")
+                return (await client.get_listing("foo")).files
             finally:
                 await client.aclose()
 
@@ -2727,7 +2678,7 @@ class TestHtmlListing:
         async def go() -> list:
             client = CachedAsyncSimpleClient(transport, cache, self._INDEX)
             try:
-                return await client.get_files(package)
+                return (await client.get_listing(package)).files
             finally:
                 await client.aclose()
 
@@ -2746,10 +2697,11 @@ class TestHtmlListing:
         async def go() -> tuple[list, bool]:
             client = CachedAsyncSimpleClient(transport, cache, self._INDEX)
             try:
-                files = await client.get_files("torch")
+                lookup = await client.get_listing("torch")
+                files = lookup.files
             finally:
                 await client.aclose()
-            return files, client.served_unreachable_only("torch")
+            return files, lookup.diagnostics.unreachable_only
 
         return asyncio.run(go())
 
@@ -2807,7 +2759,7 @@ class TestHtmlListing:
                 transport, _make_cache(tmp_path), self._INDEX
             )
             try:
-                return await client.get_files("torch")
+                return (await client.get_listing("torch")).files
             finally:
                 await client.aclose()
 
@@ -2928,7 +2880,7 @@ class TestHtmlListing:
         async def go() -> list:
             client = CachedAsyncSimpleClient(offline, cache, self._INDEX)
             try:
-                return await client.get_files("torch")
+                return (await client.get_listing("torch")).files
             finally:
                 await client.aclose()
 
@@ -3065,7 +3017,7 @@ class TestSerializationPin:
                 transport, cache, self._INDEX, serialization=serialization
             )
             try:
-                return await client.get_files("pkg")
+                return (await client.get_listing("pkg")).files
             finally:
                 await client.aclose()
 
@@ -3203,7 +3155,7 @@ class TestSerializationCacheFlip:
                 transport, cache, self._INDEX, serialization=serialization
             )
             try:
-                return await client.get_files("pkg")
+                return (await client.get_listing("pkg")).files
             finally:
                 await client.aclose()
 
@@ -3355,7 +3307,7 @@ class TestRetiredListingBucket:
         async def go() -> list:
             client = CachedAsyncSimpleClient(transport, cache, self._INDEX)
             try:
-                return await client.get_files("pkg")
+                return (await client.get_listing("pkg")).files
             finally:
                 await client.aclose()
 
@@ -3730,7 +3682,7 @@ class TestGetSdistFiles:
 
     def test_cold_cache_fetches_and_stores_both(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
-        body = _build_tarball(
+        body = build_tarball(
             [
                 ("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: pkg\n"),
                 ("pkg-1.0/pyproject.toml", b'[project]\nname = "pkg"\n'),
@@ -3763,7 +3715,7 @@ class TestGetSdistFiles:
         self, tmp_path: Path, written_version: str, read_version: str
     ) -> None:
         metadata = "Metadata-Version: 2.2\nName: pkg\nVersion: 1\n"
-        body = _build_tarball([("pkg-1/PKG-INFO", metadata.encode())])
+        body = build_tarball([("pkg-1/PKG-INFO", metadata.encode())])
         transport = _FakeTransport([_FakeResponse(body)])
         url = "https://x/pkg-1.0.tar.gz"
 
@@ -3851,7 +3803,7 @@ class TestGetSdistFiles:
         self, tmp_path: Path, members: list[tuple[str, bytes]]
     ) -> None:
         cache = _make_cache(tmp_path)
-        transport = _FakeTransport([_FakeResponse(_build_tarball(members))])
+        transport = _FakeTransport([_FakeResponse(build_tarball(members))])
 
         async def go() -> list[tuple[str | None, str | None]]:
             client = CachedAsyncSimpleClient(transport, cache)
@@ -3897,7 +3849,7 @@ class TestGetSdistFiles:
         cache = _make_cache(tmp_path)
         marker = b"partial-write-marker"
         pyproject = b"[project]\nname = 'pkg'\n# " + marker + b"\n"
-        body = _build_tarball(
+        body = build_tarball(
             [
                 ("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: pkg\n"),
                 ("pkg-1.0/pyproject.toml", pyproject),
@@ -3905,7 +3857,7 @@ class TestGetSdistFiles:
         )
         transport = _FakeTransport([_FakeResponse(body), _FakeResponse(body)])
 
-        real_atomic_write = cache_mod._atomic_write_record
+        real_atomic_write = cache_mod.write_record
         fail = {"active": True}
 
         def flaky_atomic_write(path: Path, data: bytes) -> bytes:
@@ -3914,7 +3866,7 @@ class TestGetSdistFiles:
                 raise OSError(msg)
             return real_atomic_write(path, data)
 
-        monkeypatch.setattr(cache_mod, "_atomic_write_record", flaky_atomic_write)
+        monkeypatch.setattr(cache_mod, "write_record", flaky_atomic_write)
 
         async def fetch() -> tuple[str | None, str | None]:
             client = CachedAsyncSimpleClient(transport, cache)
@@ -3944,7 +3896,7 @@ class TestGetSdistFiles:
 
     def test_matching_hash_returns_and_caches(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
-        body = _build_tarball(
+        body = build_tarball(
             [("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: pkg\n")]
         )
         digest = hashlib.sha256(body).hexdigest()
@@ -3968,11 +3920,11 @@ class TestGetSdistFiles:
 
     def test_mismatching_hash_raises_and_skips_cache(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
-        published = _build_tarball(
+        published = build_tarball(
             [("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: pkg\n")]
         )
         digest = hashlib.sha256(published).hexdigest()
-        tampered = _build_tarball(
+        tampered = build_tarball(
             [("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: evil\n")]
         )
         transport = _FakeTransport([_FakeResponse(tampered)])
@@ -3997,7 +3949,7 @@ class TestGetSdistFiles:
 
     def test_no_published_hash_skips_verification(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
-        body = _build_tarball(
+        body = build_tarball(
             [("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: pkg\n")]
         )
         transport = _FakeTransport([_FakeResponse(body)])
@@ -4017,7 +3969,7 @@ class TestGetSdistFiles:
 
     def test_only_unacceptable_hash_skips_verification(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
-        body = _build_tarball(
+        body = build_tarball(
             [("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: pkg\n")]
         )
         transport = _FakeTransport([_FakeResponse(body)])
@@ -4068,7 +4020,7 @@ class TestSdistArchiveHold:
 class TestGetSdistArchive:
     def test_matching_hash_returns_bytes(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
-        body = _build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
+        body = build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
         digest = hashlib.sha256(body).hexdigest()
         transport = _FakeTransport([_FakeResponse(body)])
 
@@ -4085,9 +4037,9 @@ class TestGetSdistArchive:
 
     def test_mismatching_hash_raises(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
-        published = _build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
+        published = build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
         digest = hashlib.sha256(published).hexdigest()
-        tampered = _build_tarball([("pkg-1.0/PKG-INFO", b"Name: evil\n")])
+        tampered = build_tarball([("pkg-1.0/PKG-INFO", b"Name: evil\n")])
         transport = _FakeTransport([_FakeResponse(tampered)])
 
         async def go() -> bytes:
@@ -4104,7 +4056,7 @@ class TestGetSdistArchive:
 
     def test_no_published_hash_returns_bytes(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
-        body = _build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
+        body = build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
         transport = _FakeTransport([_FakeResponse(body)])
 
         async def go() -> bytes:
@@ -4139,7 +4091,7 @@ class TestGetSdistArchive:
         self, tmp_path: Path, read_version: str
     ) -> None:
         cache = _make_cache(tmp_path)
-        body = _build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
+        body = build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
         transport = _FakeTransport([_FakeResponse(body)])
         hold = SdistArchiveHold()
 
@@ -4167,9 +4119,9 @@ class TestGetSdistArchive:
             f"Name: pkg\nVersion: 1.0\nRequires-Dist: {dependency}\n"
             for dependency in ("live-dependency", "withdrawn-dependency")
         )
-        second_builder = _build_tarball if second_suffix == "tar.gz" else _build_zip
+        second_builder = build_tarball if second_suffix == "tar.gz" else build_zip
         bodies = (
-            _build_tarball([("pkg-1.0/PKG-INFO", metadata[0].encode())]),
+            build_tarball([("pkg-1.0/PKG-INFO", metadata[0].encode())]),
             second_builder([("pkg-1.0/PKG-INFO", metadata[1].encode())]),
         )
         transport = _FakeTransport([_FakeResponse(body) for body in bodies])
@@ -4219,8 +4171,8 @@ class TestGetSdistArchive:
     ) -> None:
         """Held bytes go through the same digest check a downloaded body does."""
         cache = _make_cache(tmp_path)
-        published = _build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
-        tampered = _build_tarball([("pkg-1.0/PKG-INFO", b"Name: evil\n")])
+        published = build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
+        tampered = build_tarball([("pkg-1.0/PKG-INFO", b"Name: evil\n")])
         transport = _FakeTransport([])
         hold = SdistArchiveHold()
         hold.put("pkg", sdist_artifact_key("1.0", "https://x/pkg.tar.gz"), tampered)
@@ -4246,7 +4198,7 @@ class TestGetSdistArchive:
     ) -> None:
         """The hold is keyed by version, so a sibling's archive is not served."""
         cache = _make_cache(tmp_path)
-        body = _build_tarball([("pkg-2.0/PKG-INFO", b"Name: pkg\n")])
+        body = build_tarball([("pkg-2.0/PKG-INFO", b"Name: pkg\n")])
         transport = _FakeTransport([_FakeResponse(body)])
         hold = SdistArchiveHold()
         hold.put("pkg", "1.0", b"the other version")
@@ -4480,20 +4432,36 @@ class TestGetRangeMetadata:
         assert result.outcome is RangeOutcome.MISSING
         assert cache.get_metadata("pkg", _WHEEL_URL) is None
 
-    def test_injected_memo_is_used(self, tmp_path: Path) -> None:
+    def test_range_fallback_is_shared_between_clients(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
-        memo = RangeCapabilityMemo()
-        transport = _WellBehavedRangeTransport(_build_range_wheel())
+        reader = WheelRangeReader()
+        wheel = _build_range_wheel()
+        transport = _FakeTransport(
+            [
+                _FakeResponse(b"", status=403),
+                _FakeResponse(b"", status=403),
+                _FakeResponse(wheel),
+                _FakeResponse(wheel),
+            ]
+        )
+        wheel_urls = (_WHEEL_URL, _WHEEL_URL.replace(".com/", ".com/other/"))
 
         async def go() -> None:
-            client = CachedAsyncSimpleClient(transport, cache, range_memo=memo)
-            try:
-                await client.get_range_metadata("pkg", "1.0", _WHEEL_URL, self._NAME)
-            finally:
-                await client.aclose()
+            for url in wheel_urls:
+                async with CachedAsyncSimpleClient(
+                    transport, cache, wheel_range_reader=reader, owns_transport=False
+                ) as client:
+                    result = await client.get_range_metadata(
+                        "pkg", "1.0", url, self._NAME
+                    )
+                    assert result.text == _RANGE_META.decode()
 
         asyncio.run(go())
-        assert memo.capability("files.example.com") is RangeCapability.SUFFIX_OK
+
+        assert transport.calls[-1] == (
+            wheel_urls[1],
+            {"Accept-Encoding": "identity"},
+        )
 
     def test_full_body_matching_published_hash_is_cached(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
@@ -4542,10 +4510,13 @@ def _run_get_files(
     package: str,
     *,
     offline: bool = False,
+    parsed_stats: ParsedCacheStats | None = None,
 ) -> list[WheelFile | SdistFile]:
     async def go() -> list[WheelFile | SdistFile]:
-        async with CachedAsyncSimpleClient(transport, cache, offline=offline) as client:
-            return await client.get_files(package)
+        async with CachedAsyncSimpleClient(
+            transport, cache, offline=offline, parsed_stats=parsed_stats
+        ) as client:
+            return (await client.get_listing(package)).files
 
     return asyncio.run(go())
 
@@ -4553,41 +4524,12 @@ def _run_get_files(
 def _get_files_and_report(
     transport: AsyncHttpTransport, cache: CacheBackend, package: str
 ) -> tuple[list[WheelFile | SdistFile], bool]:
-    """Return ``get_files``' records and the client's unreadable-only report.
-
-    The report is per-client state, so it is read while the client the call ran
-    on is still in scope.
-    """
+    """Return the files and unreadable-only flag from one lookup."""
 
     async def go() -> tuple[list[WheelFile | SdistFile], bool]:
         async with CachedAsyncSimpleClient(transport, cache) as client:
-            files = await client.get_files(package)
-        return files, client.served_unreadable_only(package)
-
-    return asyncio.run(go())
-
-
-def _get_files_and_zip_sdists(
-    transport: AsyncHttpTransport,
-    cache: CacheBackend,
-    package: str,
-    parsed_stats: ParsedCacheStats | None = None,
-) -> tuple[list[WheelFile | SdistFile], frozenset[str]]:
-    """Return ``get_files``' records and the releases served as a ``.zip`` sdist.
-
-    Both are per-client state, so they are read while the client the call ran
-    on is still in scope.  ``parsed_stats``, when given, records whether the
-    read was served from the parsed blob.
-    """
-
-    async def go() -> tuple[list[WheelFile | SdistFile], frozenset[str]]:
-        async with CachedAsyncSimpleClient(
-            transport,
-            cache,
-            parsed_stats=parsed_stats,
-        ) as client:
-            files = await client.get_files(package)
-        return files, client.served_zip_sdists(package)
+            lookup = await client.get_listing(package)
+        return lookup.files, lookup.diagnostics.unreadable_only
 
     return asyncio.run(go())
 
@@ -4812,7 +4754,7 @@ class TestNegativeCaching:
         async def visit_a() -> list:
             client = CachedAsyncSimpleClient(transport_a, cache_a, index_url=url_a)
             try:
-                return await client.get_files("absent")
+                return (await client.get_listing("absent")).files
             finally:
                 await client.aclose()
 
@@ -4825,7 +4767,7 @@ class TestNegativeCaching:
         async def visit_b() -> list:
             client = CachedAsyncSimpleClient(transport_b, cache_b, index_url=url_b)
             try:
-                return await client.get_files("absent")
+                return (await client.get_listing("absent")).files
             finally:
                 await client.aclose()
 
@@ -4902,7 +4844,7 @@ def _cached_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord
     return [
         r
         for r in caplog.records
-        if r.levelno == logging.WARNING and r.name == "nab_index.cached_client"
+        if r.levelno == logging.WARNING and r.name == "nab_index.simple.cached"
     ]
 
 
@@ -4926,7 +4868,7 @@ class TestCorruptCachedListing:
         cache.put_simple("pkg", self._TRUNCATED, _fresh_policy())
         transport = _FakeTransport([_FakeResponse(LISTING_BYTES, status=200)])
 
-        with caplog.at_level(logging.WARNING, logger="nab_index.cached_client"):
+        with caplog.at_level(logging.WARNING, logger="nab_index.simple.cached"):
             files = _run_get_files(transport, cache, "pkg")
 
         cold_cache = _make_cache(tmp_path / "cold")
@@ -4947,7 +4889,7 @@ class TestCorruptCachedListing:
         cache.put_simple("pkg", self._NON_UTF8, _fresh_policy())
         transport = _FakeTransport([_FakeResponse(LISTING_BYTES, status=200)])
 
-        with caplog.at_level(logging.WARNING, logger="nab_index.cached_client"):
+        with caplog.at_level(logging.WARNING, logger="nab_index.simple.cached"):
             files = _run_get_files(transport, cache, "pkg")
 
         assert len(files) == 1
@@ -4967,7 +4909,7 @@ class TestCorruptCachedListing:
         cache.put_simple("pkg", over_nested_json, _fresh_policy())
         transport = _FakeTransport([_FakeResponse(LISTING_BYTES, status=200)])
 
-        with caplog.at_level(logging.WARNING, logger="nab_index.cached_client"):
+        with caplog.at_level(logging.WARNING, logger="nab_index.simple.cached"):
             files = _run_get_files(transport, cache, "pkg")
 
         assert len(files) == 1
@@ -4987,7 +4929,7 @@ class TestCorruptCachedListing:
         transport = _FakeTransport()
 
         with (
-            caplog.at_level(logging.WARNING, logger="nab_index.cached_client"),
+            caplog.at_level(logging.WARNING, logger="nab_index.simple.cached"),
             pytest.raises(OfflineError, match="pkg"),
         ):
             _run_get_files(transport, cache, "pkg", offline=True)
@@ -5003,7 +4945,7 @@ class TestCorruptCachedListing:
         cache.put_negative("pkg", _fresh_policy())
         transport = _FakeTransport([_FakeResponse(LISTING_BYTES, status=200)])
 
-        with caplog.at_level(logging.WARNING, logger="nab_index.cached_client"):
+        with caplog.at_level(logging.WARNING, logger="nab_index.simple.cached"):
             files = _run_get_files(transport, cache, "pkg")
 
         assert len(files) == 1
@@ -5023,7 +4965,7 @@ class TestCorruptCachedListing:
         transport = _FakeTransport()
 
         with (
-            caplog.at_level(logging.WARNING, logger="nab_index.cached_client"),
+            caplog.at_level(logging.WARNING, logger="nab_index.simple.cached"),
             pytest.raises(OfflineError, match="pkg"),
         ):
             _run_get_files(transport, cache, "pkg", offline=True)
@@ -5039,7 +4981,7 @@ class TestCorruptCachedListing:
         transport = _FakeTransport()
 
         with (
-            caplog.at_level(logging.WARNING, logger="nab_index.cached_client"),
+            caplog.at_level(logging.WARNING, logger="nab_index.simple.cached"),
             pytest.raises(MalformedSimpleResponseError) as caught,
         ):
             _run_get_files(transport, cache, "pkg")
@@ -5048,7 +4990,7 @@ class TestCorruptCachedListing:
         assert _cached_warnings(caplog) == []
 
         with pytest.raises(MalformedSimpleResponseError) as wire:
-            _parse_files(
+            parse_files(
                 json.loads(self._WRONG_SHAPE), "https://pypi.org/simple/", "pkg"
             )
         assert str(caught.value) == str(wire.value)
@@ -5061,7 +5003,7 @@ class TestCorruptCachedListing:
         cache.put_simple("pkg", self._WRONG_SHAPE, _stale_etag_policy())
         transport = _FakeTransport([_FakeResponse(LISTING_BYTES)])
 
-        with caplog.at_level(logging.WARNING, logger="nab_index.cached_client"):
+        with caplog.at_level(logging.WARNING, logger="nab_index.simple.cached"):
             files = _run_get_files(transport, cache, "pkg")
 
         assert [file.filename for file in files] == ["pkg-1.0-py3-none-any.whl"]
@@ -5154,7 +5096,7 @@ class TestOversizedListingInt:
         cache.put_simple("pkg", self._BODY, _fresh_policy())
         transport = _FakeTransport([_FakeResponse(LISTING_BYTES, status=200)])
 
-        with caplog.at_level(logging.WARNING, logger="nab_index.cached_client"):
+        with caplog.at_level(logging.WARNING, logger="nab_index.simple.cached"):
             files = _run_get_files(transport, cache, "pkg")
 
         assert len(files) == 1
@@ -5180,7 +5122,7 @@ def _run_get_files_floor(
             offline=offline,
             min_fresh_seconds=min_fresh_seconds,
         ) as client:
-            return await client.get_files(package)
+            return (await client.get_listing(package)).files
 
     return asyncio.run(go())
 
@@ -5189,7 +5131,7 @@ def _debug_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
     return [
         r
         for r in caplog.records
-        if r.levelno == logging.DEBUG and r.name == "nab_index.cached_client"
+        if r.levelno == logging.DEBUG and r.name == "nab_index.simple.cached"
     ]
 
 
@@ -5222,7 +5164,7 @@ class TestAssumeFreshFloor:
         )
         transport = _FakeTransport()  # raises on any call
 
-        with caplog.at_level(logging.DEBUG, logger="nab_index.cached_client"):
+        with caplog.at_level(logging.DEBUG, logger="nab_index.simple.cached"):
             files = _run_get_files_floor(
                 transport, cache, "pkg", min_fresh_seconds=3600
             )
@@ -5256,7 +5198,7 @@ class TestAssumeFreshFloor:
             [_FakeResponse(b"", status=304, headers={"etag": "old"})]
         )
 
-        with caplog.at_level(logging.DEBUG, logger="nab_index.cached_client"):
+        with caplog.at_level(logging.DEBUG, logger="nab_index.simple.cached"):
             files = _run_get_files_floor(
                 transport, cache, "pkg", min_fresh_seconds=None
             )
@@ -5275,7 +5217,7 @@ class TestAssumeFreshFloor:
         cache.put_negative("absent", CachePolicy(fetched_at=500, max_age=1, etag=None))
         transport = _FakeTransport()
 
-        with caplog.at_level(logging.DEBUG, logger="nab_index.cached_client"):
+        with caplog.at_level(logging.DEBUG, logger="nab_index.simple.cached"):
             result = _run_get_files_floor(
                 transport, cache, "absent", min_fresh_seconds=3600
             )
@@ -5311,7 +5253,7 @@ class TestAssumeFreshFloor:
         )
         transport = _FakeTransport()  # raises on any call
 
-        with caplog.at_level(logging.DEBUG, logger="nab_index.cached_client"):
+        with caplog.at_level(logging.DEBUG, logger="nab_index.simple.cached"):
             files = _run_get_files_floor(transport, cache, "pkg", min_fresh_seconds=100)
 
         assert len(files) == 1
@@ -5327,7 +5269,7 @@ class TestAssumeFreshFloor:
         )
         transport = _FakeTransport()  # raises on any call
 
-        with caplog.at_level(logging.DEBUG, logger="nab_index.cached_client"):
+        with caplog.at_level(logging.DEBUG, logger="nab_index.simple.cached"):
             files = _run_get_files_floor(
                 transport, cache, "pkg", min_fresh_seconds=3600, offline=True
             )
@@ -5435,7 +5377,7 @@ class TestRepeatedCacheControlLines:
     def _stored_policy(
         self, tmp_path: Path, response: _FakeResponse, seed: CachePolicy | None = None
     ) -> CachePolicy:
-        """Serve ``response`` to one get_files and return the policy it stored.
+        """Serve ``response`` to one get_listing and return the policy it stored.
 
         ``seed`` pre-fills the cache, so the request goes out as a
         revalidation rather than a cold fetch.
@@ -5514,16 +5456,16 @@ class TestPolicyWriteScheduling:
     ) -> None:
         cache = _make_cache(tmp_path)
         client = _revalidation_client(cache, requests=5)
-        probe = _PolicyWriteProbe(cache_mod._atomic_write_record)
-        monkeypatch.setattr(cache_mod, "_atomic_write_record", probe)
+        probe = _PolicyWriteProbe(cache_mod.write_record)
+        monkeypatch.setattr(cache_mod, "write_record", probe)
         caller = threading.get_ident()
 
         async def go() -> None:
             try:
                 results = await asyncio.gather(
-                    *(client.get_files("pkg") for _ in range(5))
+                    *(client.get_listing("pkg") for _ in range(5))
                 )
-                assert all(len(files) == 1 for files in results)
+                assert all(len(listing.files) == 1 for listing in results)
             finally:
                 await client.aclose()
 
@@ -5538,12 +5480,12 @@ class TestPolicyWriteScheduling:
     ) -> None:
         cache = _ThreadBoundCache(tmp_path, "https://pypi.org/simple/")
         client = _revalidation_client(cache)
-        probe = _PolicyWriteProbe(cache_mod._atomic_write_record)
-        monkeypatch.setattr(cache_mod, "_atomic_write_record", probe)
+        probe = _PolicyWriteProbe(cache_mod.write_record)
+        monkeypatch.setattr(cache_mod, "write_record", probe)
 
         async def go() -> None:
             try:
-                assert len(await client.get_files("pkg")) == 1
+                assert len((await client.get_listing("pkg")).files) == 1
             finally:
                 await client.aclose()
 
@@ -5556,11 +5498,11 @@ class TestPolicyWriteScheduling:
         cache = _make_cache(tmp_path)
         client = _revalidation_client(cache)
         before = cache.get_simple_policy("pkg")
-        probe = _PolicyWriteProbe(cache_mod._atomic_write_record, blocked=True)
-        monkeypatch.setattr(cache_mod, "_atomic_write_record", probe)
+        probe = _PolicyWriteProbe(cache_mod.write_record, blocked=True)
+        monkeypatch.setattr(cache_mod, "write_record", probe)
 
         async def go() -> None:
-            read = asyncio.create_task(client.get_files("pkg"))
+            read = asyncio.create_task(client.get_listing("pkg"))
             try:
                 assert await asyncio.to_thread(probe.entered.wait, 5)
                 assert not read.done()
@@ -5596,12 +5538,12 @@ class TestPolicyWriteScheduling:
         def fail(_path: Path, _data: bytes) -> bytes:
             raise RuntimeError("policy write failed")
 
-        monkeypatch.setattr(cache_mod, "_atomic_write_record", fail)
+        monkeypatch.setattr(cache_mod, "write_record", fail)
 
         async def go() -> None:
             try:
                 with pytest.raises(RuntimeError, match="policy write failed"):
-                    await client.get_files("pkg")
+                    await client.get_listing("pkg")
             finally:
                 await client.aclose()
 

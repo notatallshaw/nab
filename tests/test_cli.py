@@ -61,12 +61,12 @@ from nab.config.ladder import SourceRoots
 from nab.config.model import plan_targets, read_pyproject_config
 from nab.output import Printer, ProgressReporter, Verbosity
 from nab_index.atomic import atomic_write_text
-from nab_index.client import AsyncSimpleClient
-from nab_index.httpx2_async_transport import Httpx2AsyncTransport
-from nab_index.httpx_async_transport import HttpxAsyncTransport
-from nab_index.local_index import LocalIndexClient, UnreadableLocalIndexError
-from nab_index.transport import HttpError, IdleClosableTransport
-from nab_index.urllib3_async_transport import Urllib3AsyncTransport
+from nab_index.http.httpx import HttpxAsyncTransport
+from nab_index.http.httpx2 import Httpx2AsyncTransport
+from nab_index.http.transport import IdleClosableTransport
+from nab_index.http.urllib3 import Urllib3AsyncTransport
+from nab_index.simple.client import AsyncSimpleClient
+from nab_index.simple.local import LocalIndexClient, UnreadableLocalIndexError
 from nab_project.download import DownloadError, DownloadResult
 from nab_project.fetch import DEFAULT_MAX_CONCURRENCY, FetchCoordinator
 from nab_project.lockfile import (
@@ -89,7 +89,7 @@ from nab_project.resolve import (
     env_signature,
     resolve_for_targets,
 )
-from nab_provider.errors import ConfigError
+from nab_provider.errors import ConfigError, HttpError
 from nab_provider.provider import (
     InvalidUploadTimeError,
     MissingExtraError,
@@ -560,9 +560,6 @@ class _SidecarResponse:
     def text(self) -> str:
         return self.content.decode()
 
-    def json(self) -> object:
-        return json.loads(self.content)
-
     def raise_for_status(self) -> None:
         return None
 
@@ -594,7 +591,7 @@ def _malformed_simple_error() -> HttpError:
     """Get the index client's error for an invalid JSON listing."""
     transport = _SidecarTransport({"https://pypi.org/simple/foo/": b"<!doctype html>"})
     with pytest.raises(HttpError, match="malformed Simple-API") as caught:
-        asyncio.run(AsyncSimpleClient(transport).get_files("foo"))
+        asyncio.run(AsyncSimpleClient(transport).get_listing("foo"))
     return caught.value
 
 
@@ -1488,7 +1485,7 @@ class TestLockCommandSpecific:
 
         client = LocalIndexClient(wheelhouse.as_uri())
         with pytest.raises(UnreadableLocalIndexError) as caught:
-            asyncio.run(client.get_files("foo"))
+            asyncio.run(client.get_listing("foo"))
 
         pyproject = _make_pyproject(tmp_path)
         with (
@@ -2462,7 +2459,7 @@ class TestScopedDiagnosticRemedies:
         transport = _SidecarTransport(
             {"https://pypi.org/simple/foo/": json.dumps(listing).encode()}
         )
-        files = asyncio.run(AsyncSimpleClient(transport).get_files("foo"))
+        files = asyncio.run(AsyncSimpleClient(transport).get_listing("foo")).files
         coordinator = make_coordinator(files, package="foo", auto_metadata=True)
 
         project = (
@@ -8004,7 +8001,7 @@ class TestMakeTransport:
         original_import = builtins.__import__
 
         def fake_import(name: str, *args: object, **kwargs: object) -> object:
-            if name == f"nab_index.{backend}_async_transport":
+            if name == f"nab_index.http.{backend}":
                 raise ImportError("incompatible dependency")
             return original_import(name, *args, **kwargs)
 
@@ -8052,24 +8049,6 @@ class _RecordingTransport:
 
     async def aclose(self) -> None:
         self.closes += 1
-
-
-_OFFLINE_LOCK_PROBE = """
-import sys
-import sysconfig
-
-from nab.cli import main
-
-sys.argv = ["nab", "lock", sys.argv[1], "--offline", "--no-cache", "--output", "-"]
-try:
-    main()
-except SystemExit as exc:
-    assert not exc.code, f"the lock exited {exc.code}"
-
-roots = {name.partition(".")[0] for name in sys.modules}
-leaked = sorted(roots & {"truststore", "urllib3"})
-assert not leaked, f"an offline lock loaded {leaked}"
-"""
 
 
 class TestResolveTransportCleanup:
@@ -8319,17 +8298,6 @@ class TestResolveTransport:
             asyncio.run(transport.aclose())
 
         make.assert_not_called()
-
-    def test_an_offline_lock_leaves_urllib3_unimported(self, tmp_path: Path) -> None:
-        """urllib3 and truststore stay unimported across a whole offline lock."""
-        pyproject = _make_pyproject(
-            tmp_path, '[project]\nname = "root"\nversion = "0"\ndependencies = []\n'
-        )
-        subprocess.run(  # noqa: S603 - the probe is this file's own source
-            [sys.executable, "-c", _OFFLINE_LOCK_PROBE, str(pyproject)],
-            check=True,
-            env={**os.environ, "XDG_CONFIG_HOME": str(tmp_path / "config")},
-        )
 
 
 _PACKAGE_ENTRY_STATEMENTS = (

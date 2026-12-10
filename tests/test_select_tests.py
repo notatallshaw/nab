@@ -42,7 +42,7 @@ assert GIT is not None
             ["candidates", "provider", "project", "umbrella"],
         ),
         ("nab-candidates/tests/test_preference_core.py", ["candidates"]),
-        ("nab-index/src/nab_index/client.py", ["project", "umbrella"]),
+        ("nab-index/src/nab_index/simple/client.py", ["project", "umbrella"]),
         (
             "nab-project/tests/property_python/test_alignment.py",
             ["project"],
@@ -70,7 +70,7 @@ def test_changed_path_selects_its_consumers(path: str, expected: list[str]) -> N
 
 
 def test_code_changes_run_one_python_per_job_on_all_platforms() -> None:
-    paths = ["nab-index/src/nab_index/client.py"]
+    paths = ["nab-index/src/nab_index/simple/client.py"]
     outputs = select_tests.job_outputs(["project", "umbrella"], WORKSPACES, paths)
     cells = json.loads(outputs["test-matrix"])["include"]
 
@@ -132,7 +132,7 @@ def test_install_closure_changes_affect_selection() -> None:
         "host": (["nab-resolver", "nab-index"], ["host/tests"], []),
     }
     assert select_tests.select_workspaces(
-        ["nab-index/src/nab_index/client.py"], workspaces
+        ["nab-index/src/nab_index/simple/client.py"], workspaces
     ) == ["project", "umbrella", "host"]
 
 
@@ -294,7 +294,8 @@ def test_pr_comparison_writes_selected_arguments(
         (None, {"benchmarks", "dists", "standalone"}),
         ([], {"benchmarks", "dists", "standalone"}),
         (["docs/index.md"], set()),
-        (["nab-index/src/nab_index/client.py"], {"benchmarks", "dists"}),
+        (["nab-index/src/nab_index/simple/client.py"], {"benchmarks", "dists"}),
+        (["nab-resolver/tests/test_import_footprint.py"], {"dists"}),
         (["nab-markersets/tests/test_sets.py"], {"standalone"}),
         (["nab-project/benchmarks/scenarios.py"], {"benchmarks"}),
         (

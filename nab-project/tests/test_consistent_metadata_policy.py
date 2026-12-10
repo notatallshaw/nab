@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
-from nab_index.httpx_async_transport import HttpxAsyncTransport
+from nab_index.http.httpx import HttpxAsyncTransport
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import IndexPin
 from nab_project.resolve import resolve_for_targets

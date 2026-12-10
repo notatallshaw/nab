@@ -51,9 +51,6 @@ class _FakeResponse:
     def text(self) -> str:
         return self.content.decode()
 
-    def json(self) -> object:
-        return None
-
     def raise_for_status(self) -> None:
         pass
 

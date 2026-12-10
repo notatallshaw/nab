@@ -609,7 +609,7 @@ reportUnnecessaryIsInstance = "none"
 executionEnvironments = [
     { root = "nab-resolver/tests", reportMissingParameterType = "none", reportMissingTypeArgument = "none", reportUnknownLambdaType = "none" },
 ]
-# Pyright checks generated tests/cli_bijection.py; no command runs it.
+# Keep the standalone import cases and generated CLI bijection in this scope.
 include = [
     "nab-resolver/src",
     "nab-resolver/tests",
@@ -620,6 +620,7 @@ include = [
     "nab-index/src",
     "src",
     "tests/cli_bijection.py",
+    "tests/lazy_import_checks.py",
 ]
 # Editable installs hide the workspace packages from pyright's auto-detection;
 # point it at the source trees directly so cross-package imports resolve.

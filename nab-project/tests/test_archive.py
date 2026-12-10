@@ -30,10 +30,8 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from nab_index.client import SdistHashMismatchError, extract_sdist_archive
-from nab_index.httpx_async_transport import HttpxAsyncTransport
-from nab_index.multi_index import IndexConfig
-from nab_index.transport import HttpError
+from nab_index.archive.extract import extract_sdist_archive
+from nab_index.http.httpx import HttpxAsyncTransport
 from nab_project import _sources as sources
 from nab_project._sources import _fetch_archive_bytes, _SourceCopyError
 from nab_project.download import (
@@ -46,6 +44,7 @@ from nab_project.download import (
 from nab_project.fetch import FetchCoordinator
 from nab_project.lockfile import ArchivePin, LockInput, TargetLock
 from nab_provider.archive import ArchiveRequest
+from nab_provider.errors import HttpError, SdistHashMismatchError
 from nab_provider.metadata import WheelMetadata
 from nab_provider.provider import (
     ArchiveSource,
@@ -54,6 +53,7 @@ from nab_provider.provider import (
     SourceNameMismatchError,
     UnsupportedSdistError,
 )
+from nab_provider.records import IndexConfig
 from nab_provider.target import ResolveTarget
 from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator

@@ -25,8 +25,8 @@ from packaging.utils import (
     parse_wheel_filename,
 )
 
-from nab_index._filenames import parse_sdist_filename as nab_parse_sdist_filename
-from nab_index._filenames import parse_wheel_filename as nab_parse_wheel_filename
+from nab_index.simple._filenames import parse_sdist_filename as nab_parse_sdist_filename
+from nab_index.simple._filenames import parse_wheel_filename as nab_parse_wheel_filename
 from nab_test_support import get_int_max_str_digits
 
 from .settings import DEEP_SETTINGS

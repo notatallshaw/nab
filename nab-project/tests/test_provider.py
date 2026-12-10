@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import errno
 import io
 import json
 import logging
@@ -24,19 +23,9 @@ from packaging.specifiers import SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 from nab_index.cache import CachePolicy, OnDiskCache
-from nab_index.client import (
-    MalformedSimpleResponseError,
-    MetadataHashMismatchError,
-    SdistFile,
-    SdistHashMismatchError,
-    WheelFile,
-)
-from nab_index.httpx_async_transport import HttpxAsyncTransport
-from nab_index.lazy_wheel import RangeMetadataResult, RangeOutcome
-from nab_index.local_index import LocalIndexClient, UnreadableLocalIndexError
-from nab_index.multi_index import IndexConfig
-from nab_index.transport import HttpError
-from nab_index.urllib3_async_transport import Urllib3AsyncTransport
+from nab_index.http.httpx import HttpxAsyncTransport
+from nab_index.http.urllib3 import Urllib3AsyncTransport
+from nab_index.simple.local import LocalIndexClient, UnreadableLocalIndexError
 from nab_project._build import remote as project_remote_build
 from nab_project._resolve.engine import _raise_for_source_python
 from nab_project.fetch import (
@@ -46,7 +35,13 @@ from nab_project.fetch import (
 )
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_with_coordinator
-from nab_provider.errors import YankAdmissionRequiredError
+from nab_provider.errors import (
+    HttpError,
+    MalformedSimpleResponseError,
+    MetadataHashMismatchError,
+    SdistHashMismatchError,
+    YankAdmissionRequiredError,
+)
 from nab_provider.marker_holds import UnevaluableMarkerError, dependency_marker_holds
 from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride
@@ -63,7 +58,14 @@ from nab_provider.provider import (
     UnsupportedSdistError,
     VcsConfig,
 )
-from nab_provider.records import rehydrated_wheel
+from nab_provider.records import (
+    IndexConfig,
+    RangeMetadataResult,
+    RangeOutcome,
+    SdistFile,
+    WheelFile,
+    rehydrated_wheel,
+)
 from nab_provider.resolver_inputs import build_resolver_inputs
 from nab_provider.store import sdist_artifact_key
 from nab_provider.tags import PlatformSpec
@@ -146,21 +148,6 @@ def _write_corrupt_bz2_wheel(path: Path, name: str, version: str) -> None:
         member = f"{name}-{version}.dist-info/METADATA"
         zf.writestr(member, make_metadata(name, version))
     path.write_bytes(path.read_bytes().replace(b"BZh", b"BZx", 1))
-
-
-def _deny_zip_open(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
-    """Make opening ``target`` as a zip fail with EACCES.
-
-    A real chmod would not do: root ignores the mode bits and Windows has none.
-    """
-    original = zipfile.ZipFile
-
-    def denied(file: Any, *args: Any, **kwargs: Any) -> zipfile.ZipFile:
-        if file == target:
-            raise PermissionError(errno.EACCES, "Permission denied", str(target))
-        return original(file, *args, **kwargs)
-
-    monkeypatch.setattr(zipfile, "ZipFile", denied)
 
 
 def _make_sdist_targz(body: bytes = b"[project]\nname = 'pkg'\n") -> bytes:
@@ -364,7 +351,9 @@ class TestFetchVersions:
                     f"Metadata-Version: 2.1\nName: foo\nVersion: {version}\n"
                     f"Requires-Python: {requires_python}\n",
                 )
-        records = asyncio.run(LocalIndexClient(tmp_path.as_uri()).get_files("foo"))
+        records = asyncio.run(
+            LocalIndexClient(tmp_path.as_uri()).get_listing("foo")
+        ).files
         coordinator = make_coordinator([], package="foo")
         provider = Provider(coordinator, target=ResolveTarget.for_host_python("3.8.0"))
         versions = [v for v, _ in provider.filter_distributions("foo", records)]
@@ -385,7 +374,9 @@ class TestFetchVersions:
                 info.size = len(body)
                 tar.addfile(info, io.BytesIO(body))
             (tmp_path / f"foo-{version}.tar.gz").write_bytes(buf.getvalue())
-        records = asyncio.run(LocalIndexClient(tmp_path.as_uri()).get_files("foo"))
+        records = asyncio.run(
+            LocalIndexClient(tmp_path.as_uri()).get_listing("foo")
+        ).files
         coordinator = make_coordinator([], package="foo")
         provider = Provider(coordinator, target=ResolveTarget.for_host_python("3.8.0"))
         versions = [v for v, _ in provider.filter_distributions("foo", records)]
@@ -2101,32 +2092,28 @@ class TestGetDependencies:
         assert V("2.0") in deps["bar"]
         assert V("1.0") not in deps["bar"]
 
-    def test_unreadable_local_wheel_fails_instead_of_pinning_older(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    def test_missing_local_wheel_fails_instead_of_pinning_older(
+        self, tmp_path: Path
     ) -> None:
-        """An unreadable local wheel aborts the resolve.
-
-        Look-ahead treats a ``MetadataError`` as a rejection, so folding the
-        read failure into one would drop 1.0 and answer with 0.9.
-        """
+        """A listed wheel can disappear before its metadata is read."""
         readable = tmp_path / "foo-0.9-py3-none-any.whl"
         _write_local_wheel(readable, "foo", "0.9")
-        refused = tmp_path / "foo-1.0-py3-none-any.whl"
-        _write_local_wheel(refused, "foo", "1.0")
-        _deny_zip_open(monkeypatch, refused)
+        missing = tmp_path / "foo-1.0-py3-none-any.whl"
 
         coordinator = make_coordinator(
             [
                 make_wheel("0.9", has_metadata=False, local_path=readable),
-                make_wheel("1.0", has_metadata=False, local_path=refused),
+                make_wheel("1.0", has_metadata=False, local_path=missing),
             ],
             package="foo",
         )
         root_reqs = {"foo": SpecifierSet(">=0").to_range()}
         provider = Provider(coordinator, target=_PY312, root_requirements=root_reqs)
 
-        with pytest.raises(UnreadableLocalIndexError, match="Permission denied"):
+        with pytest.raises(UnreadableLocalIndexError) as caught:
             provider.choose_version("foo", root_reqs["foo"])
+
+        assert isinstance(caught.value.__cause__, FileNotFoundError)
 
     def test_corrupt_local_wheel_pins_the_older_version(self, tmp_path: Path) -> None:
         """A wheel whose METADATA will not decompress rejects only that version.
@@ -2151,13 +2138,9 @@ class TestGetDependencies:
 
         assert provider.choose_version("foo", root_reqs["foo"]) == V("0.9")
 
-    def test_unreadable_local_wheel_falls_back_to_sdist(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The version's own sdist still answers for an unreadable local wheel."""
+    def test_missing_local_wheel_falls_back_to_sdist(self, tmp_path: Path) -> None:
+        """The version's sdist supplies metadata when a listed wheel is missing."""
         wheel_path = tmp_path / "foo-1.0-py3-none-any.whl"
-        _write_local_wheel(wheel_path, "foo", "1.0")
-        _deny_zip_open(monkeypatch, wheel_path)
 
         coordinator = make_coordinator(
             [
@@ -3057,15 +3040,6 @@ class TestLadderSdistAvailability:
         assert self._FILTERED in str(excinfo.value)
         return excinfo.value.filtered_sdist_version
 
-    @staticmethod
-    def _with_zip_sdists(
-        files: list[WheelFile | SdistFile], versions: frozenset[str]
-    ) -> FakeFetchPort:
-        """Serve ``files`` for pkg, with ``versions`` also published as ``.zip``."""
-        coordinator = make_coordinator()
-        coordinator.index.store_listing("pkg", files, zip_sdists=versions)
-        return coordinator
-
     def test_upload_cutoff_filtered_sdist_names_the_filter(self) -> None:
         """A cutoff keeping the wheel and dropping the sdist names the filter."""
         coordinator = make_coordinator(
@@ -3165,21 +3139,6 @@ class TestLadderSdistAvailability:
 
         assert self._ABSENT in str(excinfo.value)
 
-    @pytest.mark.parametrize("zip_version", ["1.0", "1.0.0", "2.0", "not-a-version"])
-    @pytest.mark.parametrize("allowed", [False, True])
-    def test_zip_diagnostics_without_usable_records_do_not_suggest_permission(
-        self, zip_version: str, *, allowed: bool
-    ) -> None:
-        coordinator = self._with_zip_sdists(
-            [make_wheel("1.0", has_metadata=False)], frozenset({zip_version})
-        )
-        provider = Provider(coordinator, target=_PY312, allow_zip_sdists=allowed)
-        with pytest.raises(MetadataError) as excinfo:
-            provider.get_dependencies("pkg", V("1.0"))
-
-        assert self._ABSENT in str(excinfo.value)
-        assert "allow-zip-sdists" not in str(excinfo.value)
-
     def test_unusable_zip_url_does_not_suggest_permission(self) -> None:
         files = read_listing(
             {
@@ -3196,7 +3155,7 @@ class TestLadderSdistAvailability:
 
         assert len(files) == 1
 
-        coordinator = self._with_zip_sdists(files, frozenset({"1.0"}))
+        coordinator = make_coordinator(files)
         provider = Provider(coordinator, target=_PY312)
         with pytest.raises(MetadataError) as excinfo:
             provider.get_dependencies("pkg", V("1.0"))
@@ -3206,12 +3165,18 @@ class TestLadderSdistAvailability:
 
     def test_filtered_tar_gz_beside_a_zip_names_the_filter(self) -> None:
         """A filtered ``.tar.gz`` is the one the user can bring back."""
-        coordinator = self._with_zip_sdists(
+        coordinator = make_coordinator(
             [
                 make_wheel("1.0", has_metadata=False),
                 make_sdist("1.0", requires_python=">=3.13"),
-            ],
-            frozenset({"1.0"}),
+                SdistFile(
+                    filename="pkg-1.0.zip",
+                    version="1.0",
+                    url="https://example.com/pkg-1.0.zip",
+                    requires_python=None,
+                    upload_time=None,
+                ),
+            ]
         )
         provider = Provider(coordinator, target=_PY312)
 

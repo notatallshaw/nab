@@ -15,8 +15,7 @@ import pytest
 from packaging.requirements import Requirement
 
 from nab_index.cache import BuildWheelCache, OnDiskCache
-from nab_index.transport import HttpError
-from nab_index.urllib3_async_transport import Urllib3AsyncTransport
+from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_project._build import preparation as preparation_module
 from nab_project._build.env import NabBuildEnv, _promote_prepared_wheels
 from nab_project._build.preparation import (
@@ -33,6 +32,7 @@ from nab_project.lockfile import (
     TargetLock,
     WheelArtifact,
 )
+from nab_provider.errors import HttpError
 from nab_provider.overrides import PackageOverride
 from nab_provider.policy import BuildPolicy, LocalSource
 from nab_provider.records import IndexConfig

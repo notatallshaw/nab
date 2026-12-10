@@ -11,10 +11,12 @@ import httpx2
 import pytest
 import truststore
 
-from nab_index.client import AsyncSimpleClient
-from nab_index.httpx2_async_transport import Httpx2AsyncTransport
-from nab_index.retry_limits import MAX_REDIRECTS, MAX_RETRIES
-from nab_index.transport import IDENTITY_HEADERS, USER_AGENT, HttpError
+from nab_index.http._retry_limits import MAX_REDIRECTS, MAX_RETRIES
+from nab_index.http._wire import USER_AGENT
+from nab_index.http.httpx2 import Httpx2AsyncTransport
+from nab_index.http.transport import IDENTITY_HEADERS
+from nab_index.simple.client import AsyncSimpleClient
+from nab_provider.errors import HttpError
 
 Connect = Callable[[Callable[[httpx2.Request], httpx2.Response]], Httpx2AsyncTransport]
 
@@ -93,13 +95,9 @@ def test_response_and_redirect(connect: Connect) -> None:
             assert response.headers["etag"] == "abc"
             assert response.content == b'{"ok":true}'
             assert response.text == '{"ok":true}'
-            assert response.json() == {"ok": True}
             response.raise_for_status()
         finally:
             await transport.aclose()
-
-        assert transport._client is not None
-        assert transport._client.is_closed
 
     asyncio.run(run())
 

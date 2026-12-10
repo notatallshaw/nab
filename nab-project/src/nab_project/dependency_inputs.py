@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from packaging.utils import canonicalize_name
 
-from nab_index.archive_files import source_relative_path
+from nab_index.archive.files import source_relative_path
 from nab_provider.requirements_file import (
     expand_project_requirements,
     parse_requirements,

@@ -27,8 +27,6 @@ from packaging.version import Version
 
 from nab_index import vcs as vcs_mod
 from nab_index.cache import ARCHIVE_BUCKET, VCS_BUCKET
-from nab_index.client import SdistFile, WheelFile
-from nab_index.multi_index import IndexConfig
 from nab_markersets.markersets import MarkerSet
 from nab_project import resolve as resolve_mod
 from nab_project._resolve import engine as engine_mod
@@ -89,11 +87,13 @@ from nab_provider.provider import (
     VcsPolicy,
     VcsSource,
 )
+from nab_provider.records import IndexConfig, SdistFile, WheelFile
 from nab_provider.requirements_file import expand_extra_requirements
 from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import Matrix, ResolveTarget
 from nab_provider.testing import FakeFetchPort, make_metadata, make_sdist, make_wheel
+from nab_provider.vcs_request import VcsRequest
 from nab_resolver.errors import ResolutionError, ResolutionLimitError
 from nab_resolver.resolver import Resolver
 from nab_test_support.coordinator import make_coordinator
@@ -104,7 +104,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from collections.abc import Set as AbstractSet
 
-    from nab_index.vcs import VcsClone, VcsRequest
+    from nab_provider.vcs_request import VcsClone
 
 
 def _make_wheel(
@@ -1941,7 +1941,7 @@ class TestVcsConfigPlumbing:
     ) -> None:
         """A clone written before source-cache isolation cannot affect a resolve."""
         old_bucket = tmp_path / "vcs"
-        request = vcs_mod.VcsRequest.parse(self._source().url)
+        request = VcsRequest.parse(self._source().url)
         legacy = cached_git_checkout(old_bucket, request.repo_url, _FORTY_SHA)
         legacy_pyproject = legacy / "pyproject.toml"
         legacy_pyproject.write_text(

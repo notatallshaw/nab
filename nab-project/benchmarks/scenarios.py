@@ -25,8 +25,8 @@ from typing import TYPE_CHECKING, NamedTuple
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from nab_index.multi_index import IndexConfig
     from nab_project.inputs import ResolveInputs
+    from nab_provider.records import IndexConfig
     from nab_provider.target import ResolveTarget
 
 if sys.version_info >= (3, 11):
@@ -72,7 +72,7 @@ from packaging.ranges import VersionRange
 from packaging.utils import canonicalize_name
 from standard_result import valid_outcome, valid_statistics
 
-from nab_index.httpx_async_transport import HttpxAsyncTransport
+from nab_index.http.httpx import HttpxAsyncTransport
 from nab_project.fetch import (
     FetchCoordinator,
     IndexRoute,

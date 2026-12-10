@@ -15,9 +15,10 @@ __lazy_modules__ = (
     "functools",
     "hashlib",
     "nab_index",
+    "nab_index.archive.extract",
+    "nab_index.archive.sdist",
     "nab_index.atomic",
     "nab_index.cache",
-    "nab_index.client",
     "nab_project._build.cache",
     "nab_project._build.source_tree",
     "nab_project._resolve.cache",
@@ -53,9 +54,10 @@ from urllib.parse import unquote, urlsplit
 from packaging.utils import canonicalize_name, parse_sdist_filename
 
 from nab_index import vcs
+from nab_index.archive.extract import extract_sdist_archive
+from nab_index.archive.sdist import verify_sdist_hash
 from nab_index.atomic import atomic_write_text
 from nab_index.cache import OnDiskCache
-from nab_index.client import extract_sdist_archive, verify_sdist_hash
 from nab_provider.archive import ArchiveRequest
 from nab_provider.errors import SourceBuildPolicyError, UnsupportedSdistError
 from nab_provider.metadata import metadata_deps_are_static, parse_metadata
@@ -82,7 +84,7 @@ from .paths import PathState, path_state, realpath
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Mapping
 
-    from nab_index.transport import AsyncHttpTransport
+    from nab_index.http.transport import AsyncHttpTransport
     from nab_provider.fetch_port import FetchPort
     from nab_provider.metadata import WheelMetadata
     from nab_provider.policy import ArchiveSource, SourceRequest

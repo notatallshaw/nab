@@ -106,7 +106,7 @@ class RegistryLockReplay:
                 try:
                     self._capture_identity = _solver_identity()
                 except (OSError, ValueError):
-                    evidence.reusable = False
+                    evidence.invalidate()
 
                 yield evidence
         finally:

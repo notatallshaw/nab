@@ -81,6 +81,9 @@ def _install_each_sdist(dist_root: Path, scratch: Path) -> None:
         python = build_dists.create_install_env(scratch / f"sdist-{package}")
         _run([str(python), "-m", "pip", "install", *links, str(sdist)])
         build_dists.check_installed(python, package)
+        if package == "nab-resolver":
+            test = build_dists.REPO_ROOT / "nab-resolver/tests/test_import_footprint.py"
+            _run([str(python), "-I", str(test), "--stdlib-only"])
 
 
 def _check_wheel_license(wheel: Path) -> None:

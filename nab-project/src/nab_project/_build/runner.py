@@ -23,7 +23,7 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "email",
-    "nab_index.local_index",
+    "nab_index.wheel.metadata",
     "nab_project._build.env",
     "nab_project._build.errors",
     "nab_project._build.pyproject",
@@ -58,7 +58,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 
-from nab_index.local_index import wheel_metadata_member
+from nab_index.wheel.metadata import wheel_metadata_member
 from nab_provider.errors import UnsupportedWheelError
 from nab_provider.metadata import (
     WheelMetadata,
@@ -79,7 +79,7 @@ if TYPE_CHECKING:
 
     from packaging.requirements import Requirement
 
-    from nab_index.transport import AsyncHttpTransport
+    from nab_index.http.transport import AsyncHttpTransport
 
     from ..inputs import ResolveInputs
 

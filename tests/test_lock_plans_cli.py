@@ -443,7 +443,7 @@ def test_configured_http_download_uses_the_selected_transport(
     import httpx
 
     from nab._lock import _download_input
-    from nab_index.response import HttpxResponse
+    from nab_index.http._response import HttpxResponse
 
     calls = []
 

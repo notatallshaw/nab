@@ -12,13 +12,14 @@ import pytest
 import respx
 from packaging.version import Version
 
-import nab_index.cache as cache_mod
-from nab_index._pep503 import read_page
 from nab_index.cache import CachePolicy, OnDiskCache
-from nab_index.cached_client import CachedAsyncSimpleClient
-from nab_index.client import AsyncSimpleClient, WheelFile
-from nab_index.httpx_async_transport import HttpxAsyncTransport
+from nab_index.cache import _store as cache_mod
+from nab_index.http.httpx import HttpxAsyncTransport
+from nab_index.simple._pep503 import read_page
+from nab_index.simple.cached import CachedAsyncSimpleClient
+from nab_index.simple.client import AsyncSimpleClient
 from nab_provider.provider import Provider
+from nab_provider.records import WheelFile
 from nab_provider.testing import make_coordinator
 
 _INDEX = "https://index.example/simple/"
@@ -63,7 +64,7 @@ def test_padded_base_urls_survive_client_reads(
 
     async def go() -> None:
         async with client:
-            (wheel,) = await client.get_files("demo")
+            (wheel,) = (await client.get_listing("demo")).files
             assert isinstance(wheel, WheelFile)
             assert wheel.url == _WHEEL_URL
             assert wheel.metadata_url == _METADATA_URL
@@ -73,7 +74,7 @@ def test_padded_base_urls_survive_client_reads(
                 async with CachedAsyncSimpleClient(
                     HttpxAsyncTransport(), cache, _INDEX, offline=offline
                 ) as warm:
-                    assert await warm.get_files("demo") == [wheel]
+                    assert (await warm.get_listing("demo")).files == [wheel]
 
     asyncio.run(go())
     assert listing.call_count == 1
@@ -115,7 +116,7 @@ def test_provider_reads_dependencies_from_padded_base(tmp_path: Path) -> None:
         async with CachedAsyncSimpleClient(
             HttpxAsyncTransport(), OnDiskCache(tmp_path, _INDEX), _INDEX
         ) as client:
-            files = await client.get_files("demo")
+            files = (await client.get_listing("demo")).files
             (wheel,) = files
             assert isinstance(wheel, WheelFile)
             metadata_url = wheel.metadata_url
@@ -180,7 +181,7 @@ def test_cached_padded_base_rendering_is_retired(
         async with CachedAsyncSimpleClient(
             HttpxAsyncTransport(), _InlinePolicyCache(tmp_path, _INDEX), _INDEX
         ) as client:
-            (wheel,) = await client.get_files("demo")
+            (wheel,) = (await client.get_listing("demo")).files
             assert isinstance(wheel, WheelFile)
             assert wheel.url == _WHEEL_URL
             assert wheel.metadata_url == _METADATA_URL

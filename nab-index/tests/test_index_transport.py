@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from importlib.metadata import version
 
-from nab_index.transport import DEFAULT_HEADERS, USER_AGENT
-from nab_index.urllib3_async_transport import Urllib3AsyncTransport
+from nab_index.http._wire import DEFAULT_HEADERS, USER_AGENT
+from nab_index.http.urllib3 import Urllib3AsyncTransport
 
 
 def test_pool_reused_within_thread() -> None:

@@ -9,7 +9,7 @@ from packaging import utils as upstream_utils
 from packaging.utils import InvalidWheelFilename
 from packaging.version import InvalidVersion
 
-from nab_index._filenames import parse_wheel_filename
+from nab_index.simple._filenames import parse_wheel_filename
 from nab_provider.tags import wheel_tag_set
 
 from .settings import PROPERTY_SETTINGS

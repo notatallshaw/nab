@@ -10,13 +10,13 @@ TOML text and hands the fake the parsed table.
 
 from __future__ import annotations
 
+from asyncio import run
 from typing import TYPE_CHECKING, Any
 
-from nab_index.local_index import read_wheel_metadata
+from nab_index.simple.local import LocalIndexClient
 from nab_project._build.remote import build_remote_sdist
 from nab_project._sources import materialize_source
 from nab_project.toml_io import loads_if_valid
-from nab_provider.errors import UnsupportedWheelError
 from nab_provider.testing import make_coordinator as _make_coordinator
 
 if TYPE_CHECKING:
@@ -28,11 +28,9 @@ __all__ = ["make_coordinator"]
 
 
 def _read_wheel(path: Path) -> str | None:
-    """Read a wheel's own METADATA, as the local index client does."""
-    try:
-        return read_wheel_metadata(path)
-    except UnsupportedWheelError:
-        return None
+    """Exercise the real local index for a wheel served by the fixture."""
+    client = LocalIndexClient(path.parent.as_uri())
+    return run(client.get_metadata_text("", "", path.as_uri()))
 
 
 def make_coordinator(
