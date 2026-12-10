@@ -121,7 +121,7 @@ def config_command(  # noqa: PLR0913 - one keyword per flag is the public surfac
     """
     # Reject an invalid path before discovery can treat it as an absent source.
     path, input_format = select_input(path, script)
-    require_pyproject_file(path, input_format=input_format)
+    project_document = require_pyproject_file(path, input_format=input_format)
 
     cli_overrides = collect_cli_overrides(
         cli_resolution=project_resolution,
@@ -172,9 +172,9 @@ def config_command(  # noqa: PLR0913 - one keyword per flag is the public surfac
         effective = effective_config(
             path,
             cli_overrides=cli_overrides,
-            collect_rejected=include_rejected,
-            rejected_out=rejected,
+            rejections=rejected if include_rejected else None,
             input_format=input_format,
+            project_document=project_document,
         )
     except SourceConfigError as exc:
         exit_config_error(exc)

@@ -32,7 +32,7 @@ __lazy_modules__ = (
 )
 
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import tomli
 from packaging.specifiers import SpecifierSet
@@ -374,9 +374,10 @@ def read_pyproject_config(
     *,
     discover_workspace: bool = True,
     anchor: datetime | None = None,
-    cli_overrides: Mapping[str, Any] | None = None,
+    cli_overrides: Mapping[str, object] | None = None,
     input_format: InputFormat = InputFormat.PROJECT,
     project_input: PreparedProjectInput | None = None,
+    project_document: Mapping[str, object] | None = None,
     plan_settings: Layer | None = None,
 ) -> NabProjectConfig:
     """Read the project's effective :class:`NabProjectConfig`.
@@ -389,6 +390,9 @@ def read_pyproject_config(
 
     ``anchor`` fixes the instant used by ``P<n>D`` durations. It defaults to
     the current UTC time; the lock CLI may reuse a lock's recorded timestamp.
+
+    Callers that already read the input can supply its ``project_document``.
+    A prepared project input supplies its own declarations and checks their source.
 
     By default, workspace discovery finds the declared or nearest ancestor
     workspace and adds its members as local sources, with explicit sources
@@ -403,10 +407,14 @@ def read_pyproject_config(
     if anchor is None:
         anchor = datetime.now(timezone.utc)
     pyproject_dir = realpath(path.parent)
-    document = _read_pyproject_document(
-        path, input_format=input_format, project_input=project_input
-    )
-    _reject_unknown_pyproject_keys(
+    if project_document is not None and project_input is None:
+        document = project_document
+    else:
+        document = _read_pyproject_document(
+            path, input_format=input_format, project_input=project_input
+        )
+
+    _validate_project_settings(
         document,
         kind=SourceKind.SCRIPT
         if input_format is InputFormat.SCRIPT
@@ -424,7 +432,7 @@ def read_pyproject_config(
         input_format=input_format,
     )
     with resolve_anchor(anchor):
-        layers = discover_layers(roots, project_input=project_input)
+        layers = discover_layers(roots, project_document=document)
         if plan_settings is not None:
             layers.append(plan_settings)
         cli_layer = build_cli_layer(cli_overrides or {})
@@ -867,7 +875,7 @@ def _read_pyproject_document(
     *,
     input_format: InputFormat = InputFormat.PROJECT,
     project_input: PreparedProjectInput | None = None,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """Parse ``path``, reporting an unreadable or malformed file as ``ConfigError``."""
     try:
         return read_input_document(
@@ -883,27 +891,17 @@ def _read_pyproject_document(
         raise ConfigError(msg) from exc
 
 
-def _reject_unknown_pyproject_keys(
-    document: Mapping[str, Any], *, kind: SourceKind | None = None
+def _validate_project_settings(
+    document: Mapping[str, object], *, kind: SourceKind
 ) -> None:
-    """Reject a USER-scope or unknown key in pyproject ``[tool.nab]``.
-
-    Run before the registry merge so the resolve reports a typo'd
-    ``[tool.nab]`` key and a USER-scope key set in pyproject with the
-    established messages.  A USER-scope option (``offline``, ``cache-dir``)
-    surfaces the category error; an unknown key fails loud rather than being
-    silently dropped.
-    """
+    """Validate the project's Nab table before folding its settings."""
     raw = toml_io.tool_nab_section(document)
-    if not isinstance(raw, dict):
+    if not toml_io.is_table(raw):
         msg = f"[tool.nab] must be a table, got {type(raw).__name__}"
         raise ConfigError(msg)
-    # Parser fold: a USER-scope registry option in pyproject [tool.nab]
-    # surfaces the registry category error before the generic unknown-key
-    # error below.
-    reject_user_keys_in_pyproject(
-        raw, kind=SourceKind.PYPROJECT if kind is None else kind
-    )
+
+    # Recognized user settings get the scope error before the unknown-key check.
+    reject_user_keys_in_pyproject(raw, kind=kind)
     known = pyproject_registry_keys()
     unknown = sorted(set(raw) - known)
     if unknown:
@@ -1114,7 +1112,7 @@ def _option_label(value: EffectiveValue) -> str:
     return value.spec.cli_flag
 
 
-def _declared_group_names(document: Mapping[str, Any]) -> tuple[str, ...]:
+def _declared_group_names(document: Mapping[str, object]) -> tuple[str, ...]:
     """Return the group names the project declares in ``[dependency-groups]``."""
     groups = document.get("dependency-groups")
     if not isinstance(groups, dict):
@@ -1155,7 +1153,7 @@ def _validate_uv_package_mode(
 def _validate_configured_groups(
     base_group: EffectiveValue,
     build_group: EffectiveValue,
-    document: Mapping[str, Any],
+    document: Mapping[str, object],
 ) -> None:
     """Check ``base-group`` and ``build-group`` against each other and the file.
 
@@ -1227,7 +1225,7 @@ def _validate_build_group_is_free(
     _reject_declared_group_collision(build_group, declared)
 
 
-def _read_project_requires_python(document: Mapping[str, Any]) -> str | None:
+def _read_project_requires_python(document: Mapping[str, object]) -> str | None:
     """Read ``[project].requires-python``, the fallback declaration source.
 
     ``[tool.nab].requires-python`` (and ``--project-requires-python``) wins

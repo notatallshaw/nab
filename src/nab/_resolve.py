@@ -94,7 +94,7 @@ from .config.model import (
 from .output import Verbosity, printer
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Mapping
+    from collections.abc import Generator, Mapping
     from datetime import datetime
     from pathlib import Path
 
@@ -110,20 +110,37 @@ if TYPE_CHECKING:
     from .output import ProgressReporter
 
 
-def _read_selection_table_or_exit(
+def resolve_project_selection(
     path: Path,
-    reader: Callable[[Mapping[str, object]], Mapping[str, object]],
-) -> Mapping[str, object]:
-    """Read the table a selection flag expands over, exiting 1 on a bad file.
-
-    ``nab download`` selects groups and extras before it loads the config, so
-    this read can be the first to touch the pyproject and runs the path guards
-    itself rather than relying on the config load having run.
-    """
-    require_pyproject_file(path)
-
+    *,
+    groups: tuple[str, ...] = (),
+    all_groups: bool = False,
+    extras: tuple[str, ...] = (),
+    all_extras: bool = False,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Validate and expand group and extra selections from one project read."""
+    document: Mapping[str, object] | None = None
+    selected: list[tuple[str, ...]] = []
     try:
-        return reader(load_path(path))
+        for name, options, include_all, reader in (
+            ("groups", groups, all_groups, dependency_groups),
+            ("extras", extras, all_extras, project_optional_dependencies),
+        ):
+            if include_all and options:
+                printer().error(f"--all-{name} and --{name} are mutually exclusive")
+                raise SystemExit(1)
+            if not (include_all or options):
+                selected.append(())
+                continue
+
+            if document is None:
+                document = require_pyproject_file(path)
+                if document is None:
+                    document = load_path(path)
+            defined = reader(document)
+            selected.append(
+                tuple(defined) if include_all else tuple(dict.fromkeys(options))
+            )
     except OSError as e:
         printer().error(f"cannot read {path}: {e}")
         raise SystemExit(1) from None
@@ -134,43 +151,8 @@ def _read_selection_table_or_exit(
         printer().error(e, prefix=f"in {path}: ")
         raise SystemExit(1) from None
 
-
-def resolve_group_selection(
-    path: Path,
-    *,
-    groups: tuple[str, ...],
-    all_groups: bool,
-) -> tuple[str, ...]:
-    """Return selected groups in declaration or CLI order, without duplicates.
-
-    ``all_groups`` selects every declared group and cannot be combined with
-    ``groups``.
-    """
-    if all_groups and groups:
-        printer().error("--all-groups and --groups are mutually exclusive")
-        sys.exit(1)
-    if not (all_groups or groups):
-        return ()
-
-    defined = _read_selection_table_or_exit(path, dependency_groups)
-    return tuple(defined.keys()) if all_groups else tuple(dict.fromkeys(groups))
-
-
-def resolve_extra_selection(
-    path: Path,
-    *,
-    extras: tuple[str, ...],
-    all_extras: bool,
-) -> tuple[str, ...]:
-    """Return the canonical, deduplicated extras selection for this run."""
-    if all_extras and extras:
-        printer().error("--all-extras and --extras are mutually exclusive")
-        sys.exit(1)
-    if not (all_extras or extras):
-        return ()
-
-    defined = _read_selection_table_or_exit(path, project_optional_dependencies)
-    return tuple(defined.keys()) if all_extras else tuple(dict.fromkeys(extras))
+    selected_groups, selected_extras = selected
+    return selected_groups, selected_extras
 
 
 def _make_urllib3_transport() -> AsyncHttpTransport:
@@ -247,7 +229,7 @@ def load_config_or_exit(
     project_input: PreparedProjectInput | None = None,
     plan_settings: Layer | None = None,
 ) -> NabProjectConfig:
-    require_pyproject_file(path, input_format=input_format)
+    project_document = require_pyproject_file(path, input_format=input_format)
 
     try:
         return read_pyproject_config(
@@ -257,6 +239,7 @@ def load_config_or_exit(
             cli_overrides=cli_overrides,
             input_format=input_format,
             project_input=project_input,
+            project_document=project_document,
             plan_settings=plan_settings,
         )
     except (ConfigError, InputChangedError) as exc:

@@ -101,15 +101,14 @@ def reject_user_keys_in_pyproject(
             raise SourceConfigError(_gate_reason(spec, kind))
 
 
-def _load_toml_layer(
+def _parse_toml_layer(
     path: Path,
     kind: SourceKind,
+    raw: Mapping[str, object],
     *,
     rejections: list[RejectedLayer] | None = None,
-    project_input: PreparedProjectInput | None = None,
 ) -> Layer:
-    """Read a TOML source, collecting or raising scope errors."""
-    raw = _read_raw_table(path, kind, project_input=project_input)
+    """Parse a source's settings, collecting or raising scope errors."""
     origin = Origin(kind, str(path))
     values: dict[str, object] = {}
     raw_tables: dict[str, Mapping[str, object]] = {}
@@ -160,7 +159,7 @@ def _gate_reason(spec: Opt, kind: SourceKind) -> str:
     )
 
 
-def _read_raw_table(
+def _read_document(
     path: Path, kind: SourceKind, *, project_input: PreparedProjectInput | None = None
 ) -> Mapping[str, object]:
     # TOML is UTF-8, so a file that will not decode is invalid TOML.
@@ -172,8 +171,7 @@ def _read_raw_table(
                 path, input_format=InputFormat.SCRIPT, project_input=project_input
             )
         else:
-            with path.open("rb") as f:
-                data = toml_io.load(f)
+            data = toml_io.load_path(path)
     except ScriptMetadataError as exc:
         raise SourceConfigError(str(exc)) from exc
     except (UnicodeDecodeError, tomli.TOMLDecodeError) as exc:
@@ -182,14 +180,17 @@ def _read_raw_table(
     except OSError as exc:
         msg = f"cannot read {path}: {exc}"
         raise SourceConfigError(msg) from exc
-    if kind in (SourceKind.PYPROJECT, SourceKind.SCRIPT):
-        section = toml_io.tool_nab_section(data)
-        # A non-table [tool.nab] is malformed, not an empty config.
-        if not isinstance(section, dict):
-            msg = f"{path}: [tool.nab] must be a table, got {type(section).__name__}"
-            raise SourceConfigError(msg)
-        return section
+
     return data
+
+
+def _project_table(path: Path, document: Mapping[str, object]) -> Mapping[str, object]:
+    raw = toml_io.tool_nab_section(document)
+    if not toml_io.is_table(raw):
+        msg = f"{path}: [tool.nab] must be a table, got {type(raw).__name__}"
+        raise SourceConfigError(msg)
+
+    return raw
 
 
 def read_env_layer(
@@ -341,6 +342,7 @@ def discover_layers(
     rejections: list[RejectedLayer] | None = None,
     read_pyproject: bool = True,
     project_input: PreparedProjectInput | None = None,
+    project_document: Mapping[str, object] | None = None,
 ) -> list[Layer]:
     """Read every present TOML source into ordered layers (low -> high).
 
@@ -351,6 +353,9 @@ def discover_layers(
     ``read_pyproject=False`` drops the pyproject layer while keeping the
     project-dir ``nab.toml``, for a caller reading a USER-scope option
     that pyproject cannot set.
+
+    A caller that already read the project or script can supply its
+    declarations as ``project_document``.
     """
     if roots.project_dir is None or not read_pyproject:
         pyproject_path = None
@@ -377,18 +382,21 @@ def discover_layers(
         if path is None:
             continue
 
-        state = path_state(path)
-        if state is PathState.ABSENT:
-            continue
-        if not state.should_read:
-            # Report invalid file types here. Send failed stat calls through
-            # the read so the error names the filesystem problem.
-            msg = f"{path} exists but is not a regular file"
-            raise SourceConfigError(msg)
+        is_project = kind in (SourceKind.PYPROJECT, SourceKind.SCRIPT)
+        if is_project and project_document is not None:
+            document = project_document
+        else:
+            state = path_state(path)
+            if state is PathState.ABSENT:
+                continue
+            if not state.should_read:
+                # Report invalid file types here. Send failed stat calls through
+                # the read so the error names the filesystem problem.
+                msg = f"{path} exists but is not a regular file"
+                raise SourceConfigError(msg)
 
-        layers.append(
-            _load_toml_layer(
-                path, kind, rejections=rejections, project_input=project_input
-            )
-        )
+            document = _read_document(path, kind, project_input=project_input)
+
+        raw = _project_table(path, document) if is_project else document
+        layers.append(_parse_toml_layer(path, kind, raw, rejections=rejections))
     return layers

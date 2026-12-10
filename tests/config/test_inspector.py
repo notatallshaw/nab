@@ -157,6 +157,21 @@ class TestConfigList:
 
 
 class TestConfigGet:
+    def test_reads_the_project_once(
+        self,
+        hermetic_roots: Path,
+        record_parses: Callable[[], AbstractContextManager[list[str]]],
+    ) -> None:
+        project = hermetic_roots / "pyproject.toml"
+        body = '[tool.nab]\nresolution = "lowest"\n'
+        project.write_bytes(body.encode("utf-8"))
+
+        with record_parses() as parsed:
+            output = _run_config(["get", "resolution", "--path", str(project)])
+
+        assert output.strip() == "lowest"
+        assert parsed.count(body) == 1
+
     def test_get_value(self, hermetic_roots: Path) -> None:
         write_project_with_settings(hermetic_roots)
         out = _run_config(

@@ -16,8 +16,7 @@ from nab._commands.lock import (
     lock,
 )
 from nab._resolve import (
-    resolve_extra_selection,
-    resolve_group_selection,
+    resolve_project_selection,
 )
 from nab._run import default_cache_dir
 from nab.cli import run
@@ -875,7 +874,7 @@ class TestGroupAndExtraSelection:
         the inner read; the helper guards against the race.
         """
         with pytest.raises(SystemExit, match="1"):
-            resolve_group_selection(
+            resolve_project_selection(
                 tmp_path / "missing.toml", groups=(), all_groups=True
             )
         assert "not found" in capsys.readouterr().err
@@ -905,7 +904,7 @@ class TestGroupAndExtraSelection:
     ) -> None:
         """Symmetric guard for ``--all-extras``."""
         with pytest.raises(SystemExit, match="1"):
-            resolve_extra_selection(
+            resolve_project_selection(
                 tmp_path / "missing.toml", extras=(), all_extras=True
             )
         assert "not found" in capsys.readouterr().err
@@ -914,11 +913,15 @@ class TestGroupAndExtraSelection:
         "select",
         [
             pytest.param(
-                lambda path: resolve_group_selection(path, groups=(), all_groups=True),
+                lambda path: resolve_project_selection(
+                    path, groups=(), all_groups=True
+                ),
                 id="all-groups",
             ),
             pytest.param(
-                lambda path: resolve_extra_selection(path, extras=(), all_extras=True),
+                lambda path: resolve_project_selection(
+                    path, extras=(), all_extras=True
+                ),
                 id="all-extras",
             ),
         ],
@@ -928,7 +931,7 @@ class TestGroupAndExtraSelection:
         tmp_path: Path,
         capsys: pytest.CaptureFixture[str],
         deny_access: Callable[[Path], AbstractContextManager[None]],
-        select: Callable[[Path], tuple[str, ...]],
+        select: Callable[[Path], tuple[tuple[str, ...], tuple[str, ...]]],
     ) -> None:
         pyproject = make_pyproject(tmp_path)
         with deny_access(pyproject), pytest.raises(SystemExit, match="1"):
@@ -944,7 +947,7 @@ class TestGroupAndExtraSelection:
         """A lock passed as the project is named as one, not read for groups."""
         pylock = make_pylock_with_groups(tmp_path)
         with pytest.raises(SystemExit, match="1"):
-            resolve_group_selection(pylock, groups=(), all_groups=True)
+            resolve_project_selection(pylock, groups=(), all_groups=True)
         assert "is a PEP 751 lockfile" in capsys.readouterr().err
 
     def test_all_extras_on_a_pylock_exits(
@@ -953,7 +956,7 @@ class TestGroupAndExtraSelection:
         """Symmetric guard for ``--all-extras`` on a lock."""
         pylock = make_pylock_with_groups(tmp_path)
         with pytest.raises(SystemExit, match="1"):
-            resolve_extra_selection(pylock, extras=(), all_extras=True)
+            resolve_project_selection(pylock, extras=(), all_extras=True)
         assert "is a PEP 751 lockfile" in capsys.readouterr().err
 
     def test_all_groups_reads_defined_groups(self, tmp_path: Path) -> None:
@@ -966,8 +969,8 @@ class TestGroupAndExtraSelection:
         pyproject.write_text(
             "[project]\nname = 'x'\n[dependency-groups]\ndev = []\nlint = []\n",
         )
-        result = resolve_group_selection(pyproject, groups=(), all_groups=True)
-        assert sorted(result) == ["dev", "lint"]
+        result = resolve_project_selection(pyproject, groups=(), all_groups=True)
+        assert result == (("dev", "lint"), ())
 
     def test_all_extras_reads_defined_extras(self, tmp_path: Path) -> None:
         """Symmetric to ``--all-groups`` for optional-dependencies.
@@ -980,30 +983,50 @@ class TestGroupAndExtraSelection:
             "[project]\nname = 'x'\n"
             "[project.optional-dependencies]\ntest = []\nci = []\n",
         )
-        result = resolve_extra_selection(pyproject, extras=(), all_extras=True)
-        assert sorted(result) == ["ci", "test"]
+        result = resolve_project_selection(pyproject, extras=(), all_extras=True)
+        assert result == ((), ("test", "ci"))
 
-    def test_no_group_selection_skips_read(self, tmp_path: Path) -> None:
-        result = resolve_group_selection(
-            tmp_path / "missing.toml", groups=(), all_groups=False
-        )
-        assert result == ()
+    def test_no_selection_skips_read(self, tmp_path: Path) -> None:
+        assert resolve_project_selection(tmp_path / "missing.toml") == ((), ())
 
-    def test_no_extra_selection_skips_read(self, tmp_path: Path) -> None:
-        result = resolve_extra_selection(
-            tmp_path / "missing.toml", extras=(), all_extras=False
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+    def test_groups_and_extras_share_one_read(
+        self,
+        record_parses: Callable[[], AbstractContextManager[list[str]]],
+        tmp_path: Path,
+        newline: str,
+    ) -> None:
+        body = newline.join(
+            (
+                "[project]",
+                'name = "example"',
+                "[project.optional-dependencies]",
+                "docs = []",
+                "[dependency-groups]",
+                "test = []",
+                "",
+            )
         )
-        assert result == ()
+        path = tmp_path / "pyproject.toml"
+        path.write_bytes(body.encode("utf-8"))
+
+        with record_parses() as parsed:
+            selection = resolve_project_selection(
+                path, all_groups=True, all_extras=True
+            )
+
+        assert selection == (("test",), ("docs",))
+        assert parsed.count(body) == 1
 
     def test_explicit_groups_returns_deduplicated(self, tmp_path: Path) -> None:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(
             "[project]\nname = 'x'\n[dependency-groups]\ndev = []\nlint = []\n",
         )
-        result = resolve_group_selection(
+        result = resolve_project_selection(
             pyproject, groups=("dev", "lint", "dev"), all_groups=False
         )
-        assert result == ("dev", "lint")
+        assert result == (("dev", "lint"), ())
 
     def test_explicit_extras_returns_deduplicated(self, tmp_path: Path) -> None:
         pyproject = tmp_path / "pyproject.toml"
@@ -1011,10 +1034,10 @@ class TestGroupAndExtraSelection:
             "[project]\nname = 'x'\n"
             "[project.optional-dependencies]\ntest = []\nci = []\n",
         )
-        result = resolve_extra_selection(
+        result = resolve_project_selection(
             pyproject, extras=("test", "ci", "test"), all_extras=False
         )
-        assert result == ("test", "ci")
+        assert result == ((), ("test", "ci"))
 
     def test_all_groups_non_table_exits(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -1022,7 +1045,7 @@ class TestGroupAndExtraSelection:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text("dependency-groups = 'oops'\n[project]\nname = 'x'\n")
         with pytest.raises(SystemExit, match="1"):
-            resolve_group_selection(pyproject, groups=(), all_groups=True)
+            resolve_project_selection(pyproject, groups=(), all_groups=True)
         assert "[dependency-groups] must be a table" in capsys.readouterr().err
 
     def test_all_groups_malformed_toml_exits(
@@ -1031,7 +1054,7 @@ class TestGroupAndExtraSelection:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text("[project]\nname = 'x'\n[dependency-groups]\ndev = ['a'\n")
         with pytest.raises(SystemExit, match="1"):
-            resolve_group_selection(pyproject, groups=(), all_groups=True)
+            resolve_project_selection(pyproject, groups=(), all_groups=True)
         assert "is not valid TOML" in capsys.readouterr().err
 
     def test_all_groups_non_utf8_exits(
@@ -1040,7 +1063,7 @@ class TestGroupAndExtraSelection:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_bytes(b"[project]\nname = '\xe9'\n[dependency-groups]\n")
         with pytest.raises(SystemExit, match="1"):
-            resolve_group_selection(pyproject, groups=(), all_groups=True)
+            resolve_project_selection(pyproject, groups=(), all_groups=True)
         assert "is not valid TOML" in capsys.readouterr().err
 
     def test_all_groups_oversized_integer_exits(
@@ -1054,7 +1077,7 @@ class TestGroupAndExtraSelection:
             f"[project]\nname = 'x'\n[tool.other]\ncount = {oversized_integer}\n"
         )
         with pytest.raises(SystemExit, match="1"):
-            resolve_group_selection(pyproject, groups=(), all_groups=True)
+            resolve_project_selection(pyproject, groups=(), all_groups=True)
         assert "is not valid TOML" in capsys.readouterr().err
 
     def test_all_extras_malformed_toml_exits(
@@ -1065,7 +1088,7 @@ class TestGroupAndExtraSelection:
             "[project]\nname = 'x'\n[project.optional-dependencies]\ntest = ['a'\n"
         )
         with pytest.raises(SystemExit, match="1"):
-            resolve_extra_selection(pyproject, extras=(), all_extras=True)
+            resolve_project_selection(pyproject, extras=(), all_extras=True)
         assert "is not valid TOML" in capsys.readouterr().err
 
     def test_all_extras_non_utf8_exits(
@@ -1074,7 +1097,7 @@ class TestGroupAndExtraSelection:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_bytes(b"[project]\nname = '\xe9'\n")
         with pytest.raises(SystemExit, match="1"):
-            resolve_extra_selection(pyproject, extras=(), all_extras=True)
+            resolve_project_selection(pyproject, extras=(), all_extras=True)
         assert "is not valid TOML" in capsys.readouterr().err
 
     def test_explicit_groups_non_table_exits(
@@ -1083,7 +1106,7 @@ class TestGroupAndExtraSelection:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text("dependency-groups = 'oops'\n[project]\nname = 'x'\n")
         with pytest.raises(SystemExit, match="1"):
-            resolve_group_selection(pyproject, groups=("dev",), all_groups=False)
+            resolve_project_selection(pyproject, groups=("dev",), all_groups=False)
         assert "[dependency-groups] must be a table" in capsys.readouterr().err
 
     def test_all_extras_non_table_exits(
@@ -1092,7 +1115,7 @@ class TestGroupAndExtraSelection:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text("[project]\nname = 'x'\noptional-dependencies = 'oops'\n")
         with pytest.raises(SystemExit, match="1"):
-            resolve_extra_selection(pyproject, extras=(), all_extras=True)
+            resolve_project_selection(pyproject, extras=(), all_extras=True)
         assert "[project.optional-dependencies] must be a table" in (
             capsys.readouterr().err
         )
@@ -1103,7 +1126,7 @@ class TestGroupAndExtraSelection:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text("[project]\nname = 'x'\noptional-dependencies = 'oops'\n")
         with pytest.raises(SystemExit, match="1"):
-            resolve_extra_selection(pyproject, extras=("foo",), all_extras=False)
+            resolve_project_selection(pyproject, extras=("foo",), all_extras=False)
         assert "[project.optional-dependencies] must be a table" in (
             capsys.readouterr().err
         )

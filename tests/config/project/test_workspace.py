@@ -18,6 +18,7 @@ from nab.config.model import (
     read_pyproject_config,
 )
 from nab.config.report import render_explain
+from nab_project.project_input.document import InputFormat
 from nab_project.project_input.workspace import WorkspaceConfig
 from nab_provider.errors import ConfigError
 from nab_provider.policy import ResolveMode
@@ -838,11 +839,7 @@ class TestProjectNabTomlGateAndConflict:
 
 
 class TestPyprojectParseCount:
-    """``read_pyproject_config`` reads its own tables off one parse.
-
-    Two parses of the file remain: that one, and the config layer's own read
-    of ``[tool.nab]`` through :mod:`~nab_project.config_sources`.
-    """
+    """Dependency declarations and the settings layer share one TOML parse."""
 
     def test_the_key_check_and_requires_python_share_a_parse(
         self,
@@ -860,8 +857,29 @@ class TestPyprojectParseCount:
         with record_parses() as parsed:
             config = read_pyproject_config(path, discover_workspace=False)
 
-        assert parsed.count(body) == 2
+        assert parsed.count(body) == 1
         assert config.requires_python == ">=3.9"
+        assert config.resolution.value == "lowest"
+
+    def test_script_requirements_and_settings_share_a_parse(
+        self,
+        record_parses: Callable[[], AbstractContextManager[list[str]]],
+        tmp_path: Path,
+    ) -> None:
+        body = (
+            'requires-python = ">=3.10"\ndependencies = []\n'
+            '[tool.nab]\nresolution = "lowest"'
+        )
+        path = tmp_path / "tool.py"
+        comments = "".join(f"# {line}\n" for line in body.splitlines())
+        path.write_text(f"# /// script\n{comments}# ///\n", encoding="utf-8")
+
+        with record_parses() as parsed:
+            config = read_pyproject_config(path, input_format=InputFormat.SCRIPT)
+
+        assert parsed.count(body) == 1
+        assert config.requires_python == ">=3.10"
+        assert config.resolution.value == "lowest"
 
     def test_the_declared_group_check_shares_that_parse(
         self,
@@ -883,4 +901,4 @@ class TestPyprojectParseCount:
         ):
             read_pyproject_config(path, discover_workspace=False)
 
-        assert parsed.count(body) == 2
+        assert parsed.count(body) == 1

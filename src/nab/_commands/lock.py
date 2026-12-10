@@ -151,9 +151,8 @@ from .._resolve import (
     load_config_or_exit,
     make_resolve_transport,
     plan_targets_or_exit,
-    resolve_extra_selection,
-    resolve_group_selection,
     resolve_or_exit,
+    resolve_project_selection,
 )
 from .._run import (
     ConfigLadder,
@@ -340,7 +339,7 @@ def lock(  # noqa: PLR0913 - one keyword per flag is the public surface
             raise SystemExit(1) from None
 
     path, input_format = select_input(path, script)
-    require_pyproject_file(path, input_format=input_format)
+    project_document = require_pyproject_file(path, input_format=input_format)
 
     overrides = collect_cli_overrides(
         cli_resolution=project_resolution,
@@ -390,7 +389,12 @@ def lock(  # noqa: PLR0913 - one keyword per flag is the public surface
         printer().error("choose a single lock plan or use --all-plans")
         raise SystemExit(1)
     ladder = _checked_ladder(
-        read_config_ladder(path, overrides, input_format=input_format)
+        read_config_ladder(
+            path,
+            overrides,
+            input_format=input_format,
+            project_document=project_document,
+        )
     )
     settings = layered_run_settings(ladder)
     selected_plan = settings.plan
@@ -713,13 +717,10 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
         inputs = inputs_for_build_requirements(inputs)
 
     targets = plan_targets_or_exit(config)
-    selected_groups = resolve_group_selection(
+    selected_groups, selected_extras = resolve_project_selection(
         path,
         groups=settings.groups,
         all_groups=settings.all_groups,
-    )
-    selected_extras = resolve_extra_selection(
-        path,
         extras=settings.extras,
         all_extras=settings.all_extras,
     )

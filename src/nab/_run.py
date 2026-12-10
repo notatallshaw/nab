@@ -84,11 +84,11 @@ if TYPE_CHECKING:
 
 def require_pyproject_file(
     path: Path, *, input_format: InputFormat = InputFormat.PROJECT
-) -> None:
-    """Exit 1 for a missing, non-file, or pylock project path.
+) -> dict[str, object] | None:
+    """Check the input path and return a parsed pyproject.
 
-    Stat and read failures pass through so the config reader reports the
-    errno.
+    Let the caller report read and parse failures in its own context.
+    Script settings come from the embedded metadata read by discovery.
     """
     state = path_state(path)
 
@@ -104,7 +104,12 @@ def require_pyproject_file(
         printer().error(f"{path} not found")
         sys.exit(1)
 
-    if _is_pylock(path):
+    try:
+        document = toml_io.load_path(path)
+    except (OSError, UnicodeDecodeError, tomli.TOMLDecodeError):
+        return None
+
+    if "lock-version" in document and "project" not in document:
         expected = (
             "a Python script" if input_format is InputFormat.SCRIPT else "a pyproject"
         )
@@ -126,6 +131,8 @@ def require_pyproject_file(
             )
         )
         sys.exit(1)
+
+    return document if input_format is InputFormat.PROJECT else None
 
 
 def default_cache_dir() -> Path:
@@ -149,11 +156,11 @@ def effective_config(
     path: Path,
     *,
     cli_overrides: Mapping[str, object] | None = None,
-    collect_rejected: bool = False,
-    rejected_out: list[RejectedLayer] | None = None,
+    rejections: list[RejectedLayer] | None = None,
     read_pyproject: bool = True,
     input_format: InputFormat = InputFormat.PROJECT,
     project_input: PreparedProjectInput | None = None,
+    project_document: Mapping[str, object] | None = None,
     plan_settings: Layer | None = None,
 ) -> dict[str, EffectiveValue]:
     """Resolve config layers for the project at ``path``.
@@ -161,10 +168,8 @@ def effective_config(
     The option registry parses and merges the discovered TOML,
     environment, and CLI layers.
 
-    ``collect_rejected`` attaches each key's category-rejections to its
-    ``EffectiveValue``.  ``rejected_out`` takes the whole rejection list,
-    which is the only way a caller sees an orphan rejection: a key or
-    ``NAB_*`` var naming no registry option attaches to none.
+    Pass a ``rejections`` list to collect refused settings. Each rejection
+    with a known key also appears on its ``EffectiveValue``.
     ``read_pyproject=False`` skips the pyproject layer, for a caller
     reading a USER-scope key that pyproject may not set.
     """
@@ -178,25 +183,22 @@ def effective_config(
             pyproject=directory / path.name,
             input_format=input_format,
         )
-    rejected: list[RejectedLayer] = []
-    sink = rejected if collect_rejected else None
     # Pin one ``now`` for the pass so identical relative ``P<n>D`` override
     # durations across the two project files are not read as conflicting
     # values (the resolve path uses its lockfile anchor instead).
     with inspector_anchor():
         layers = discover_layers(
             roots,
-            rejections=sink,
+            rejections=rejections,
             read_pyproject=read_pyproject,
             project_input=project_input,
+            project_document=project_document,
         )
         if plan_settings is not None:
             layers.append(plan_settings)
-        env_layer = read_env_layer(rejections=sink)
+        env_layer = read_env_layer(rejections=rejections)
         cli_layer = build_cli_layer(cli_overrides or {})
-        if rejected_out is not None:
-            rejected_out.extend(rejected)
-        return resolve_config(layers, env_layer, cli_layer, rejected=rejected)
+        return resolve_config(layers, env_layer, cli_layer, rejected=rejections or ())
 
 
 ConfigLadder = dict[str, EffectiveValue] | SourceConfigError
@@ -209,6 +211,7 @@ def read_config_ladder(
     *,
     input_format: InputFormat = InputFormat.PROJECT,
     project_input: PreparedProjectInput | None = None,
+    project_document: Mapping[str, object] | None = None,
     plan_settings: Layer | None = None,
 ) -> ConfigLadder:
     """Read the layered config once for a run and hold what came back.
@@ -224,6 +227,7 @@ def read_config_ladder(
             cli_overrides=cli_overrides,
             input_format=input_format,
             project_input=project_input,
+            project_document=project_document,
             plan_settings=plan_settings,
         )
     except SourceConfigError as exc:
@@ -625,20 +629,6 @@ def _fail_cli(exc: SourceConfigError) -> NoReturn:
     """Exit 1 on a command-line value, with no ``config error:`` prefix."""
     printer().error(exc)
     raise SystemExit(1)
-
-
-def _is_pylock(path: Path) -> bool:
-    """Whether ``path`` holds a PEP 751 lock rather than a pyproject.
-
-    ``lock-version`` is the one required key PEP 751 gives a lock and a
-    pyproject never carries.  An unreadable or malformed file is left for
-    the pyproject parser to report.
-    """
-    try:
-        data = toml_io.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomli.TOMLDecodeError):
-        return False
-    return "lock-version" in data and "project" not in data
 
 
 def check_project_overrides_or_exit(project_overrides: Mapping[str, object]) -> None:
