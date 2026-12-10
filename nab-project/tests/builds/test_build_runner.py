@@ -91,7 +91,6 @@ from nab_project.resolve import ResolveResult, TargetResult, resolve_for_targets
 from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.index.config import IndexConfig
 from nab_provider.index.files import SdistFile, WheelFile
-from nab_provider.metadata import WheelMetadata
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.policy import MetadataPolicy
 from nab_provider.provider import (
@@ -478,15 +477,6 @@ def _stub_build_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _prepare_legacy_metadata(out_dir: str, *, _allow_fallback: bool) -> str:
-    target = Path(out_dir) / "legacy_pkg-0.1.dist-info"
-    target.mkdir()
-    (target / "METADATA").write_text(
-        "Metadata-Version: 2.1\nName: legacy-pkg\nVersion: 0.1\n", encoding="utf-8"
-    )
-    return target.name
-
-
 class TestRunBuildBackend:
     def test_prepare_metadata_happy_path(
         self, tmp_path: Path, config: ResolveInputs
@@ -556,42 +546,36 @@ class TestRunBuildBackend:
         (tmp_path / "setup.py").touch()
         with (
             deny_access(tmp_path / "setup.py"),
-            patch(
-                "nab_project._build.runner.NabBuildEnv",
-                side_effect=BuildEnvError("no venv"),
-            ),
-            pytest.raises(BuildBackendError, match="build env setup"),
-        ):
-            run_build_backend(tmp_path, config=config)
-
-    def test_legacy_setup_py_returns_parsed_metadata(
-        self, tmp_path: Path, config: ResolveInputs
-    ) -> None:
-        """A tree with only ``setup.py`` builds through to parsed metadata.
-
-        The environment and hook caller are stubbed to keep the test offline.
-        """
-        (tmp_path / "setup.py").touch()
-
-        env = MagicMock()
-        env.__enter__ = MagicMock(return_value=env)
-        env.__exit__ = MagicMock(return_value=None)
-        project = MagicMock()
-        project.get_requires_for_build_wheel.return_value = []
-        project.prepare_metadata_for_build_wheel.side_effect = _prepare_legacy_metadata
-
-        with (
-            patch("nab_project._build.runner.NabBuildEnv", return_value=env),
-            patch(
-                "nab_project._build.runner.pyproject_hooks.BuildBackendHookCaller",
-                return_value=project,
+            pytest.raises(
+                BuildBackendError,
+                match="build requirements unavailable in offline mode: setuptools",
             ),
         ):
-            metadata = run_build_backend(tmp_path, config=config)
+            run_build_backend(tmp_path, config=config, offline=True)
 
-        assert isinstance(metadata, WheelMetadata)
-        assert metadata.name == "legacy-pkg"
-        assert str(metadata.version) == "0.1"
+    def test_legacy_setup_py_returns_parsed_metadata(self, tmp_path: Path) -> None:
+        source = tmp_path / "project"
+        source.mkdir()
+        (source / "setup.py").touch()
+
+        # The local wheel exposes the legacy backend through its usual entry point.
+        index = tmp_path / "wheels"
+        index.mkdir()
+        make_installable_wheel(
+            index / "setuptools-50.0-py3-none-any.whl",
+            "setuptools",
+            "50.0",
+            package_files={
+                "build_meta.py": (_BACKENDS / "legacy_backend.py").read_bytes(),
+                "project_backend.py": (_BACKENDS / "project_backend.py").read_bytes(),
+            },
+        )
+        config = ResolveInputs(indexes=(IndexConfig("wheels", index.as_uri()),))
+
+        metadata = run_build_backend(source, config=config)
+
+        assert metadata.name == "fake-pkg"
+        assert metadata.version == Version("1.2.3")
 
     def test_malformed_pyproject(self, tmp_path: Path, config: ResolveInputs) -> None:
         (tmp_path / "pyproject.toml").write_text(

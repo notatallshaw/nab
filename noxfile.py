@@ -113,6 +113,7 @@ TYPED_TEST_FILES = [
     "nab-index/tests/http_backend_install_checks.py",
     "nab-project/tests/data/backends/cache_backend.py",
     "nab-project/tests/data/backends/inspect_installation.py",
+    "nab-project/tests/data/backends/legacy_backend.py",
     "nab-project/tests/data/backends/metadata_backend.py",
     "nab-project/tests/data/backends/project_backend.py",
     "nab-project/tests/data/backends/sdist_backend.py",
