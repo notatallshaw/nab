@@ -5,6 +5,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "itertools",
     "nab_provider.marker_holds",
+    "nab_provider.target",
     "nab_resolver.errors",
     "packaging.ranges",
     "packaging.utils",
@@ -12,6 +13,7 @@ __lazy_modules__ = (
 
 import itertools
 from collections import defaultdict
+from contextlib import suppress
 from typing import TYPE_CHECKING, Final
 
 from packaging.ranges import VersionRange
@@ -19,16 +21,46 @@ from packaging.utils import canonicalize_name
 
 from nab_candidates.records import HashableRecord
 from nab_provider.marker_holds import dependency_marker_holds
+from nab_provider.target import (
+    MicroBoundaries,
+    NonIntervalMarkerError,
+    micro_boundaries,
+)
 from nab_resolver.errors import ResolutionError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from packaging.markers import Marker
     from packaging.requirements import Requirement
 
     from nab_provider.target import ResolveTarget
 
-__all__ = ["check_group_disjointness"]
+__all__ = ["check_group_disjointness", "selection_targets"]
+
+
+def selection_targets(
+    targets: Sequence[ResolveTarget], markers: Sequence[Marker]
+) -> Sequence[ResolveTarget]:
+    """Check each patch slice that can change the selected declarations."""
+    if not markers:
+        return targets
+
+    slices: list[ResolveTarget] = []
+    for target in targets:
+        if not target.is_minor_interval:
+            slices.append(target)
+            continue
+
+        boundaries = MicroBoundaries()
+        for marker in markers:
+            # Planning may see a branch the solver never reaches. The engine
+            # reports unsupported markers if it consults them.
+            with suppress(NonIntervalMarkerError):
+                boundaries = boundaries.merge(micro_boundaries(target, (marker,)))
+
+        slices.extend(boundaries.slices(target))
+    return slices
 
 
 def _group_package_ranges(
@@ -171,8 +203,15 @@ def check_group_disjointness(
 ) -> None:
     """Raise on a group that cannot hold on its own, or on a conflicting pair.
 
-    A finding is reported when it holds on any target.
+    Report a finding on any target, including a patch slice of a bare minor.
     """
+    markers = [
+        requirement.marker
+        for requirements in per_group.values()
+        for requirement in requirements
+        if requirement.url is None and requirement.marker is not None
+    ]
+    targets = selection_targets(targets, markers)
     self_empty: dict[_SelfEmptyGroup, set[str]] = defaultdict(set)
     affected: dict[_GroupConflict, set[str]] = defaultdict(set)
     for target in targets:

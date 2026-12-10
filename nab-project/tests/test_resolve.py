@@ -5348,6 +5348,58 @@ class TestCheckGroupDisjointnessAcrossTuples:
         assert "py310-linux_x86_64" in message
         assert "py312-linux_x86_64" not in message
 
+    def test_project_groups_can_conflict_in_a_later_patch_slice(
+        self, tmp_path: Path
+    ) -> None:
+        project = tmp_path / "pyproject.toml"
+        project.write_text(
+            "[project]\nname = 'app'\nversion = '1'\n"
+            "[dependency-groups]\n"
+            "docs = ['demo==1']\n"
+            """test = ["demo==2; python_full_version >= '3.12.4'"]\n""",
+            encoding="utf-8",
+        )
+        target = _tuple_for_python("3.12")
+
+        with pytest.raises(ResolutionError, match=r"groups 'docs' and 'test' conflict"):
+            plan_project_inputs(
+                project, ResolveInputs(), [target], groups=("docs", "test")
+            )
+
+    def test_group_check_keeps_an_existing_patch_floor(self) -> None:
+        target = _tuple_for_python("3.12").with_micro_slice(
+            "3.12.4", ('python_full_version >= "3.12.4"',)
+        )
+        per_group = {
+            "docs": [Requirement("demo==1")],
+            "test": [Requirement('demo==2; python_full_version < "3.12.4"')],
+        }
+
+        check_group_disjointness(per_group, [target])
+
+    def test_group_check_can_split_an_existing_patch_interval(self) -> None:
+        target = _tuple_for_python("3.12").with_micro_slice(
+            "3.12.4", ('python_full_version >= "3.12.4"',)
+        )
+        per_group = {
+            "docs": [Requirement("demo==1")],
+            "test": [Requirement('demo==2; python_full_version >= "3.12.6"')],
+        }
+
+        with pytest.raises(ResolutionError, match="pf3126"):
+            check_group_disjointness(per_group, [target])
+
+    def test_group_check_keeps_a_slice_for_public_builds(self) -> None:
+        target = _tuple_for_python("3.12").with_micro_slice(
+            "3.12.0", ('"+" not in python_full_version',)
+        )
+        per_group = {
+            "docs": [Requirement("demo==1")],
+            "test": [Requirement('demo==2; "+" in python_full_version')],
+        }
+
+        check_group_disjointness(per_group, [target])
+
     def test_conflict_on_all_tuples_names_all(self) -> None:
         """An unconditional conflict names every targeted tuple."""
         per_group = {
