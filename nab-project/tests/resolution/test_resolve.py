@@ -994,54 +994,6 @@ def test_revisiting_a_transitive_leaf_can_keep_the_newest_root() -> None:
 
 
 class TestResolvePyproject:
-    def test_resolves_simple_project(self, tmp_path: Path) -> None:
-        """End-to-end with mocked PyPI: resolve a single dependency."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\ndependencies = ["foo>=1.0"]\n',
-        )
-
-        with (
-            patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls,
-            patch("nab_project._resolve.engine.Provider") as mock_provider_cls,
-            patch("nab_project._resolve.engine.build_target_lock"),
-        ):
-            mock_coord_cls.return_value.__enter__ = lambda s: s
-            mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-            mock_provider = mock_provider_cls.return_value
-            mock_provider.choose_version.return_value = V("2.0")
-            mock_provider.get_dependencies.return_value = {}
-            mock_provider.prioritize.return_value = 1
-
-            result = _resolved(pyproject, _FAKE_TRANSPORT, python_version="3.12.0")
-
-        assert _pins(result) == {"foo": V("2.0")}
-
-    def test_uses_current_python_version(self, tmp_path: Path) -> None:
-        """When python_version is None, uses sys.version_info."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\ndependencies = ["bar"]\n',
-        )
-
-        with (
-            patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls,
-            patch("nab_project._resolve.engine.Provider") as mock_provider_cls,
-            patch("nab_project._resolve.engine.build_target_lock"),
-        ):
-            mock_coord_cls.return_value.__enter__ = lambda s: s
-            mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-            mock_provider = mock_provider_cls.return_value
-            mock_provider.choose_version.return_value = V("1.0")
-            mock_provider.get_dependencies.return_value = {}
-            mock_provider.prioritize.return_value = 1
-
-            _resolved(pyproject, _FAKE_TRANSPORT)
-
-        target = mock_provider_cls.call_args.kwargs["target"]
-        assert target.host_faithful
-        assert target.marker_env == default_environment()
-
     @pytest.mark.parametrize(("index_name", "version"), [(None, "1"), ("private", "2")])
     def test_resolve_selects_from_the_routed_index(
         self, tmp_path: Path, index_name: str | None, version: str
@@ -1117,21 +1069,16 @@ class TestResolvePyproject:
         with pytest.raises(ResolutionError):
             result.raise_for_failure()
 
+    @respx.mock
     def test_empty_dependencies(self, tmp_path: Path) -> None:
-        """Project with no dependencies resolves to empty dict."""
         pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text("[project]\ndependencies = []\n")
+        pyproject.write_text("[project]\ndependencies = []\n", encoding="utf-8")
 
-        with (
-            patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls,
-            patch("nab_project._resolve.engine.Provider"),
-            patch("nab_project._resolve.engine.build_target_lock"),
-        ):
-            mock_coord_cls.return_value.__enter__ = lambda s: s
-            mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-            result = _resolved(pyproject, _FAKE_TRANSPORT, python_version="3.12.0")
+        result = _resolved(pyproject, HttpxAsyncTransport())
 
-        assert _pins(result) == {}
+        (target,) = result.target_results
+        assert target.require_lock().pins == {}
+        assert not respx.calls
 
     def test_passes_constraints_to_resolver(self, tmp_path: Path) -> None:
         """Caller constraints narrow dependencies without adding unused packages."""
@@ -1407,43 +1354,6 @@ class TestResolvePyproject:
             "foo": "1.0",
             "old-leaf": "1.0",
         }
-
-    @patch("nab_project._resolve.engine.build_target_lock")
-    @patch("nab_project._resolve.engine.Resolver")
-    @patch("nab_project._resolve.engine.Provider")
-    @patch("nab_project.resolve.FetchCoordinator")
-    def test_python_version_arg_retargets_the_python_axis(
-        self,
-        mock_coord_cls: MagicMock,
-        mock_provider_cls: MagicMock,
-        mock_resolver_cls: MagicMock,
-        mock_build_lock: MagicMock,
-        tmp_path: Path,
-    ) -> None:
-        """The ``python_version`` arg (``--python``) sets the target Python.
-
-        ``requires-python`` is only a declaration, so it neither steers the
-        target nor conflicts with an override it admits.
-        """
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\ndependencies = ["foo"]\n'
-            "[tool.nab]\n"
-            'requires-python = ">=3.10"\n',
-        )
-        mock_coord_cls.return_value.__enter__ = lambda s: s
-        mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-        mock_resolver_cls.return_value.resolve.return_value = {}
-
-        _resolved(
-            pyproject,
-            _FAKE_TRANSPORT,
-            python_version="3.12.4",
-            inputs=ResolveInputs(requires_python=">=3.10"),
-        )
-
-        target = mock_provider_cls.call_args.kwargs["target"]
-        assert target.python_full_version == "3.12.4"
 
     def test_the_constraints_reach_the_resolver(self, tmp_path: Path) -> None:
         """Caller constraints apply without [tool.nab] configuration."""
@@ -2937,123 +2847,84 @@ class TestResolvePyprojectLockShape:
 
 
 class TestSpecificModeTargetPlan:
-    """The resolve target: the host, or the environment the project declares."""
+    """Resolve and lock a local wheel for the requested environment."""
 
-    @staticmethod
-    def _mock_resolve(coord: MagicMock, resolver: MagicMock) -> None:
-        coord.return_value.__enter__ = lambda s: s
-        coord.return_value.__exit__ = MagicMock(return_value=False)
-        resolver.return_value.resolve.return_value = {}
-
-    @patch("nab_project._resolve.engine.build_target_lock")
-    @patch("nab_project._resolve.engine.Resolver")
-    @patch("nab_project._resolve.engine.Provider")
-    @patch("nab_project.resolve.FetchCoordinator")
-    def test_host_is_the_default_target(
-        self,
-        mock_coord_cls: MagicMock,
-        mock_provider_cls: MagicMock,
-        mock_resolver_cls: MagicMock,
-        mock_build_lock: MagicMock,
-        tmp_path: Path,
-    ) -> None:
-        """A project that declares no environment resolves for the host."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text('[project]\ndependencies = ["foo"]\n')
-        self._mock_resolve(mock_coord_cls, mock_resolver_cls)
-
-        _resolved(pyproject, _FAKE_TRANSPORT)
-
-        target = mock_provider_cls.call_args.kwargs["target"]
-        assert target == ResolveTarget.for_host()
-        assert target.host_faithful
-
-    @patch("nab_project._resolve.engine.build_target_lock")
-    @patch("nab_project._resolve.engine.Resolver")
-    @patch("nab_project._resolve.engine.Provider")
-    @patch("nab_project.resolve.FetchCoordinator")
-    def test_requires_python_does_not_steer_the_target(
-        self,
-        mock_coord_cls: MagicMock,
-        mock_provider_cls: MagicMock,
-        mock_resolver_cls: MagicMock,
-        mock_build_lock: MagicMock,
-        tmp_path: Path,
-    ) -> None:
-        """``requires-python`` is a declaration: the host stays the target.
-
-        It is recorded as the lock's ``requires-python`` and nothing else,
-        so a project supporting 3.9 and up still resolves for the host.
-        """
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\ndependencies = ["foo"]\n[tool.nab]\nrequires-python = ">=3.9"\n'
+    @pytest.fixture
+    def wheel_inputs(self, tmp_path: Path) -> ResolveInputs:
+        index = tmp_path / "wheels"
+        index.mkdir()
+        make_installable_wheel(index / "foo-1-py3-none-any.whl", "foo", "1")
+        make_installable_wheel(
+            index / "foo-2-py3-none-any.whl", "foo", "2", requires_python=">=3.12.4"
         )
-        self._mock_resolve(mock_coord_cls, mock_resolver_cls)
+        make_installable_wheel(
+            index / "winonly-1-py3-none-win_amd64.whl",
+            "winonly",
+            "1",
+            tags=("py3-none-win_amd64",),
+        )
+        return ResolveInputs(
+            build_policy=BuildPolicy.NEVER,
+            indexes=(IndexConfig("wheels", index.as_uri()),),
+        )
+
+    @pytest.mark.parametrize("requires_python", [None, ">=3.9"])
+    def test_resolves_for_the_host(
+        self, tmp_path: Path, wheel_inputs: ResolveInputs, requires_python: str | None
+    ) -> None:
+        pyproject = tmp_path / "pyproject.toml"
+        pyproject.write_text('[project]\ndependencies = ["foo>=1"]\n', encoding="utf-8")
+        inputs = wheel_inputs.replace(requires_python=requires_python)
 
         result = _resolved(
-            pyproject, _FAKE_TRANSPORT, inputs=ResolveInputs(requires_python=">=3.9")
+            pyproject, HttpxAsyncTransport(), inputs=inputs, offline=True
         )
 
-        target = mock_provider_cls.call_args.kwargs["target"]
-        assert target == ResolveTarget.for_host()
+        (target_result,) = result.target_results
+        assert target_result.target == ResolveTarget.for_host()
+        assert target_result.target.host_faithful
+        assert target_result.target.marker_env == default_environment()
+        assert target_result.require_lock().pins.keys() == {"foo"}
         assert (
-            build_lock_input(result, inputs=ResolveInputs(requires_python=">=3.9"))
-        ).requires_python == ">=3.9"
-
-    @patch("nab_project._resolve.engine.build_target_lock")
-    @patch("nab_project._resolve.engine.Resolver")
-    @patch("nab_project._resolve.engine.Provider")
-    @patch("nab_project.resolve.FetchCoordinator")
-    def test_environment_python_retargets_the_host(
-        self,
-        mock_coord_cls: MagicMock,
-        mock_provider_cls: MagicMock,
-        mock_resolver_cls: MagicMock,
-        mock_build_lock: MagicMock,
-        tmp_path: Path,
-    ) -> None:
-        """``[tool.nab.environment].python`` moves the python axis only."""
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\ndependencies = ["foo"]\n'
-            "[tool.nab.environment]\n"
-            'python = "3.10.5"\n'
+            build_lock_input(result, inputs=inputs).requires_python == requires_python
         )
-        self._mock_resolve(mock_coord_cls, mock_resolver_cls)
 
-        _resolved(pyproject, _FAKE_TRANSPORT, python_version="3.10.5")
-
-        target = mock_provider_cls.call_args.kwargs["target"]
-        assert target.python_full_version == "3.10.5"
-        assert target.platform_id == "host"
-
-    @patch("nab_project._resolve.engine.build_target_lock")
-    @patch("nab_project._resolve.engine.Resolver")
-    @patch("nab_project._resolve.engine.Provider")
-    @patch("nab_project.resolve.FetchCoordinator")
-    def test_environment_platform_declares_the_target(
-        self,
-        mock_coord_cls: MagicMock,
-        mock_provider_cls: MagicMock,
-        mock_resolver_cls: MagicMock,
-        mock_build_lock: MagicMock,
-        tmp_path: Path,
+    def test_python_retargets_the_host(
+        self, tmp_path: Path, wheel_inputs: ResolveInputs
     ) -> None:
-        """A declared platform builds a synthesized (non-host) target."""
         pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\ndependencies = ["foo"]\n'
-            "[tool.nab.environment]\n"
-            'python = "3.11"\n'
-            'platform = "windows_amd64"\n'
-        )
-        self._mock_resolve(mock_coord_cls, mock_resolver_cls)
+        pyproject.write_text('[project]\ndependencies = ["foo"]\n', encoding="utf-8")
 
-        _resolved(
+        inputs = wheel_inputs.replace(requires_python=">=3.10")
+
+        result = _resolved(
             pyproject,
-            _FAKE_TRANSPORT,
-            inputs=ResolveInputs(build_policy=BuildPolicy.NEVER),
+            HttpxAsyncTransport(),
+            inputs=inputs,
+            offline=True,
+            python_version="3.10.5",
+        )
+
+        (target_result,) = result.target_results
+        assert target_result.target.python_full_version == "3.10.5"
+        assert target_result.target.platform_id == "host"
+        assert target_result.pins == {"foo": V("1")}
+        assert build_lock_input(result, inputs=inputs).requires_python == ">=3.10"
+
+    def test_declared_platform_controls_markers_and_wheel_tags(
+        self, tmp_path: Path, wheel_inputs: ResolveInputs
+    ) -> None:
+        pyproject = tmp_path / "pyproject.toml"
+        pyproject.write_text(
+            '[project]\ndependencies = ["foo", "winonly; sys_platform == \'win32\'"]\n',
+            encoding="utf-8",
+        )
+
+        result = _resolved(
+            pyproject,
+            HttpxAsyncTransport(),
+            inputs=wheel_inputs,
+            offline=True,
             targets=(
                 ResolveTarget.for_declared(
                     python_version="3.11", spec=PlatformSpec("windows_amd64")
@@ -3061,40 +2932,25 @@ class TestSpecificModeTargetPlan:
             ),
         )
 
-        target = mock_provider_cls.call_args.kwargs["target"]
-        assert target.platform_id == "windows_amd64"
-        assert target.marker_env["sys_platform"] == "win32"
-        assert target.python_version == "3.11"
-        assert not target.host_faithful
+        (target_result,) = result.target_results
+        assert target_result.target.platform_id == "windows_amd64"
+        assert target_result.target.marker_env["sys_platform"] == "win32"
+        assert target_result.target.python_version == "3.11"
+        assert not target_result.target.host_faithful
+        assert target_result.pins == {"foo": V("1"), "winonly": V("1")}
 
-    @patch("nab_project._resolve.engine.build_target_lock")
-    @patch("nab_project._resolve.engine.Resolver")
-    @patch("nab_project._resolve.engine.Provider")
-    @patch("nab_project.resolve.FetchCoordinator")
-    def test_python_override_wins_over_the_environment(
-        self,
-        mock_coord_cls: MagicMock,
-        mock_provider_cls: MagicMock,
-        mock_resolver_cls: MagicMock,
-        mock_build_lock: MagicMock,
-        tmp_path: Path,
+    def test_declared_python_keeps_the_micro_version(
+        self, tmp_path: Path, wheel_inputs: ResolveInputs
     ) -> None:
-        """``--python`` moves the python axis of a declared environment."""
         pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\ndependencies = ["foo"]\n'
-            "[tool.nab]\n"
-            'build-policy = "never"\n'
-            "[tool.nab.environment]\n"
-            'python = "3.11"\n'
-            'platform = "linux_aarch64"\n'
-        )
-        self._mock_resolve(mock_coord_cls, mock_resolver_cls)
+        pyproject.write_text('[project]\ndependencies = ["foo"]\n', encoding="utf-8")
+        inputs = wheel_inputs.replace(requires_python=">=3.10")
 
-        _resolved(
+        result = _resolved(
             pyproject,
-            _FAKE_TRANSPORT,
-            inputs=ResolveInputs(build_policy=BuildPolicy.NEVER),
+            HttpxAsyncTransport(),
+            inputs=inputs,
+            offline=True,
             targets=(
                 ResolveTarget.for_declared(
                     python_version="3.12",
@@ -3104,9 +2960,10 @@ class TestSpecificModeTargetPlan:
             ),
         )
 
-        target = mock_provider_cls.call_args.kwargs["target"]
-        assert target.python_full_version == "3.12.4"
-        assert target.platform_id == "linux_aarch64"
+        (target_result,) = result.target_results
+        assert target_result.target.python_full_version == "3.12.4"
+        assert target_result.pins == {"foo": V("2")}
+        assert build_lock_input(result, inputs=inputs).requires_python == ">=3.10"
 
 
 class TestLoadGroupRequirements:
