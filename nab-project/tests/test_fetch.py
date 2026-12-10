@@ -4831,11 +4831,12 @@ class TestCacheFirst:
         with coord:
             assert coord.request_listing("pkg").is_set()
             assert not fetcher_starts
-            assert coord.request_listing("missing").wait(5)
-            assert coord.warm_sync_stats.listing_hits == 1
+            missing = coord.request_listing("missing")
 
+        assert missing.is_set()
+        assert coord.warm_sync_stats.listing_hits == 1
         assert len(fetcher_starts) == 1
-        assert cache_first_network
+        assert cache_first_network == ["https://pypi.org/simple/missing/"]
 
     def test_explicit_start_keeps_its_readiness_contract(
         self, tmp_path: Path, fetcher_starts: list[threading.Thread]
