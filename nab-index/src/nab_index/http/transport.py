@@ -16,11 +16,12 @@ from nab_provider.fetch_port import PrefetchSettings
 from ..urls import url_for_diagnostic
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
 __all__ = [
     "IDENTITY_HEADERS",
     "AsyncHttpTransport",
+    "DeferredHttpTransport",
     "HttpResponse",
     "IdleClosableTransport",
     "TunedHttpTransport",
@@ -113,6 +114,41 @@ class TunedHttpTransport(AsyncHttpTransport, Protocol):
     def prefetch_settings(self) -> PrefetchSettings:
         """The recommended windows, below explicit caller overrides."""
         ...
+
+
+class DeferredHttpTransport:
+    """Create a transport on its first request.
+
+    One caller event loop owns the transport. The factory runs synchronously
+    before the first request yields, so concurrent requests share its result.
+    """
+
+    def __init__(
+        self,
+        create: Callable[[], AsyncHttpTransport],
+        prefetch_settings: PrefetchSettings,
+    ) -> None:
+        """Keep the client factory and the caller's prefetch settings."""
+        self._create = create
+        self._transport: AsyncHttpTransport | None = None
+        self.prefetch_settings = prefetch_settings
+
+    async def get(
+        self, url: str, *, headers: dict[str, str] | None = None
+    ) -> HttpResponse:
+        """Send a request, creating the transport if needed."""
+        if self._transport is None:
+            self._transport = self._create()
+        return await self._transport.get(url, headers=headers)
+
+    async def aclose(self) -> None:
+        """Release resources if a request created the transport."""
+        if self._transport is not None:
+            await self._transport.aclose()
+
+    def close_without_loop(self) -> bool:
+        """Report whether there are resources that need asynchronous cleanup."""
+        return self._transport is None
 
 
 def prefetch_settings_for_backend(backend: str) -> PrefetchSettings:

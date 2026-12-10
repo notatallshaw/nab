@@ -60,7 +60,6 @@ from nab.output import Printer, ProgressReporter, Verbosity
 from nab_index.atomic import atomic_write_text
 from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.http.httpx2 import Httpx2AsyncTransport
-from nab_index.http.transport import IdleClosableTransport
 from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.simple.client import AsyncSimpleClient
 from nab_index.simple.local import LocalIndexClient, UnreadableLocalIndexError
@@ -7675,23 +7674,6 @@ class TestMakeTransport:
         )
 
 
-class _RecordingTransport:
-    """Transport that records every request it is asked for and every close."""
-
-    def __init__(self) -> None:
-        self.requests: list[tuple[str, dict[str, str] | None]] = []
-        self.closes = 0
-
-    async def get(
-        self, url: str, *, headers: dict[str, str] | None = None
-    ) -> tuple[str, dict[str, str] | None]:
-        self.requests.append((url, headers))
-        return self.requests[-1]
-
-    async def aclose(self) -> None:
-        self.closes += 1
-
-
 class TestResolveTransportCleanup:
     """Command-owned clients close even when preparation refuses the project."""
 
@@ -7824,97 +7806,12 @@ class TestResolveTransportCleanup:
             asyncio.run(original_close())
 
 
-class TestResolveTransport:
-    """Which transport a resolve is handed, and when it is built."""
-
-    def test_default_resolve_defers_transport_creation(self) -> None:
-        with patch("nab._resolve._make_urllib3_transport") as make:
-            transport = make_resolve_transport("urllib3")
-            asyncio.run(transport.aclose())
-
-        make.assert_not_called()
-
-    def test_unused_default_transport_closes_without_a_loop(self) -> None:
-        with patch("nab._resolve._make_urllib3_transport") as make:
-            transport = make_resolve_transport("urllib3")
-            assert isinstance(transport, IdleClosableTransport)
-            assert transport.close_without_loop()
-        make.assert_not_called()
-
-    def test_active_default_transport_needs_async_close(self) -> None:
-        inner = _RecordingTransport()
-        with patch("nab._resolve._make_urllib3_transport", return_value=inner):
-            transport = make_resolve_transport("urllib3")
-            assert isinstance(transport, IdleClosableTransport)
-            asyncio.run(transport.get("https://example.invalid/"))
-            assert not transport.close_without_loop()
-            assert inner.closes == 0
-            asyncio.run(transport.aclose())
-
-        assert inner.closes == 1
-
-    def test_offline_httpx_resolve_gets_it_up_front_too(self) -> None:
-        """Only urllib3 defers; httpx is built while the CLI can still exit."""
-        with patch("nab._resolve.make_transport") as make:
-            transport = make_resolve_transport("httpx")
-
-        assert transport is make.return_value
-
-        make.assert_called_once_with("httpx")
-
-    def test_offline_lock_builds_no_transport(self, tmp_path: Path) -> None:
-        """An offline lock resolves without building a urllib3 transport."""
-        pyproject = _make_pyproject(
-            tmp_path, '[project]\nname = "root"\nversion = "0"\ndependencies = []\n'
-        )
-        with patch("nab._resolve._make_urllib3_transport") as make:
-            lock(pyproject, output=tmp_path / "pylock.toml", offline=True, cache=False)
-
-        make.assert_not_called()
-
-    def test_first_request_builds_one_transport_and_forwards(self) -> None:
-        """A deferred transport builds its inner one once, on the first get."""
-        inner = _RecordingTransport()
-        with patch("nab._resolve._make_urllib3_transport", return_value=inner) as make:
-            transport = make_resolve_transport("urllib3")
-            make.assert_not_called()
-
-            async def fetch_twice() -> None:
-                await transport.get("https://example.invalid/a")
-                await transport.get(
-                    "https://example.invalid/b", headers={"Accept": "x"}
-                )
-
-            asyncio.run(fetch_twice())
-
-        make.assert_called_once_with()
-
-        assert inner.requests == [
-            ("https://example.invalid/a", None),
-            ("https://example.invalid/b", {"Accept": "x"}),
-        ]
-
-    def test_close_closes_the_transport_it_built(self) -> None:
-        """Closing a deferred transport that fetched closes the inner one."""
-        inner = _RecordingTransport()
-        with patch("nab._resolve._make_urllib3_transport", return_value=inner):
-            transport = make_resolve_transport("urllib3")
-
-            async def fetch_then_close() -> None:
-                await transport.get("https://example.invalid/a")
-                await transport.aclose()
-
-            asyncio.run(fetch_then_close())
-
-        assert inner.closes == 1
-
-    def test_close_without_a_request_builds_nothing(self) -> None:
-        """Closing a deferred transport that never fetched builds nothing."""
-        with patch("nab._resolve._make_urllib3_transport") as make:
-            transport = make_resolve_transport("urllib3")
-            asyncio.run(transport.aclose())
-
-        make.assert_not_called()
+def test_optional_resolve_transport_is_ready_before_requests() -> None:
+    transport = make_resolve_transport("httpx")
+    try:
+        assert isinstance(transport, HttpxAsyncTransport)
+    finally:
+        asyncio.run(transport.aclose())
 
 
 class TestDownloadCommand:

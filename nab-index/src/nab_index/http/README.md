@@ -5,7 +5,7 @@ live in the parent package.
 
 | Module                          | Responsibility                                                                                           |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `transport.py`                  | Define the response and async transport contracts used by index, project and CLI code.                   |
+| `transport.py`                  | Define transport contracts and defer connection setup until the first request.                           |
 | `urllib3.py`                    | Run blocking requests in worker threads and own a connection pool per thread.                            |
 | `httpx.py`, `httpx2.py`         | Own the optional async clients. HTTPX2 loads its backend and creates a client on the first request.      |
 | `_optional.py`                  | Check that the selected HTTP backend and its HTTP/2 dependency are available.                            |

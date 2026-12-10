@@ -40,7 +40,10 @@ from typing import TYPE_CHECKING
 
 import tomli
 
-from nab_index.http.transport import prefetch_settings_for_backend
+from nab_index.http.transport import (
+    DeferredHttpTransport,
+    prefetch_settings_for_backend,
+)
 from nab_project.lockfile.errors import MissingHashError, MissingSdistError
 from nab_project.project_input.document import InputFormat
 from nab_project.project_input.errors import InputChangedError, ScriptMetadataError
@@ -95,7 +98,7 @@ if TYPE_CHECKING:
     from datetime import datetime
     from pathlib import Path
 
-    from nab_index.http.transport import AsyncHttpTransport, HttpResponse
+    from nab_index.http.transport import AsyncHttpTransport
     from nab_project.lockfile.preferences import SavedPreferences
     from nab_project.project_input.prepared import PreparedProjectInput
     from nab_project.resolve import ResolveResult
@@ -219,33 +222,6 @@ def _transport_error(backend: str, exc: Exception) -> DiagnosticMessage:
     return DiagnosticMessage(message, suggestions=(Suggestion(hint),))
 
 
-class _DeferredUrllib3Transport:
-    """Transport that builds a urllib3 transport on the first request.
-
-    Building one imports urllib3 and truststore, which a resolve answered
-    entirely from the cache never needs.
-    """
-
-    def __init__(self) -> None:
-        self._transport: AsyncHttpTransport | None = None
-        self.prefetch_settings = prefetch_settings_for_backend("urllib3")
-
-    async def get(
-        self, url: str, *, headers: dict[str, str] | None = None
-    ) -> HttpResponse:
-        if self._transport is None:
-            self._transport = _make_urllib3_transport()
-        return await self._transport.get(url, headers=headers)
-
-    async def aclose(self) -> None:
-        if self._transport is not None:
-            await self._transport.aclose()
-
-    def close_without_loop(self) -> bool:
-        """Close synchronously when the default transport was never needed."""
-        return self._transport is None
-
-
 def make_resolve_transport(backend: str) -> AsyncHttpTransport:
     """Defer the default client; initialize optional backends before resolution.
 
@@ -253,7 +229,10 @@ def make_resolve_transport(backend: str) -> AsyncHttpTransport:
     the main thread. Cached resolutions need no default HTTP client.
     """
     if backend == "urllib3":
-        return _DeferredUrllib3Transport()
+        return DeferredHttpTransport(
+            _make_urllib3_transport, prefetch_settings_for_backend("urllib3")
+        )
+
     return make_transport(backend)
 
 

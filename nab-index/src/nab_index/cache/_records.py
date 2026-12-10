@@ -51,8 +51,8 @@ class CacheReadEvidence:
         """Decline replay once the solve performs an unverified operation."""
         self._reusable = False
 
-    def _record(self, path: str | Path, digest: str | None) -> None:
-        """Remember the checked payload or absence of a record."""
+    def record_read(self, path: str | Path, digest: str | None) -> None:
+        """Record a verified digest, or ``None`` for a missing file."""
         if not self._reusable:
             return
 
@@ -107,7 +107,7 @@ def read_checked_record(path: str | Path) -> tuple[bytes, bytes] | None:
             data = handle.read()
     except FileNotFoundError:
         if evidence is not None:
-            evidence._record(path, None)  # noqa: SLF001 - observe a checked read here
+            evidence.record_read(path, None)
         raise
     except OSError:
         if evidence is not None:
@@ -124,7 +124,7 @@ def read_checked_record(path: str | Path) -> tuple[bytes, bytes] | None:
         return None
 
     if evidence is not None:
-        evidence._record(path, checksum.hex())  # noqa: SLF001 - checked digest
+        evidence.record_read(path, checksum.hex())
     return data, checksum
 
 

@@ -10,12 +10,13 @@ import json
 import ssl
 from base64 import b64encode
 from collections.abc import Callable, Generator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
 from functools import partial
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Event, Thread
+from threading import Barrier, Event, Thread
 from typing import Any, TypeVar
 from unittest.mock import MagicMock, patch
 from urllib.parse import urljoin
@@ -1709,36 +1710,33 @@ class TestUrllib3AsyncTransport:
         )
         assert _Urllib3Response(fake, b"", _REQUESTED_URL).url == _REQUESTED_URL
 
-    def test_uses_truststore_ssl_context(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Each per-thread PoolManager gets a truststore SSLContext."""
-        captured: dict[str, Any] = {}
-
-        def fake_pool_manager(**kw: Any) -> MagicMock:
-            captured.update(kw)
-            return MagicMock(spec=urllib3.PoolManager)
-
-        monkeypatch.setattr(
-            "nab_index.http.urllib3.urllib3.PoolManager",
-            fake_pool_manager,
-        )
-        # Pools are created lazily per worker thread, so build one.
-        Urllib3AsyncTransport()._pool()
-        assert isinstance(captured["ssl_context"], truststore.SSLContext)
-
-    def test_pool_is_per_thread(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Each thread gets its own PoolManager so the truststore context is unshared."""
-        monkeypatch.setattr(
-            "nab_index.http.urllib3.urllib3.PoolManager",
-            lambda **kw: MagicMock(spec=urllib3.PoolManager),
-        )
+    def test_each_worker_reuses_its_own_pool_and_tls_context(self) -> None:
         transport = Urllib3AsyncTransport()
-        pools = [
-            asyncio.run(asyncio.to_thread(transport._pool)),
-            asyncio.run(asyncio.to_thread(transport._pool)),
-        ]
-        # Distinct worker threads -> distinct pools; all tracked for aclose.
-        assert pools[0] is not pools[1]
-        assert set(map(id, pools)) <= set(map(id, transport._pools))
+        ready = Barrier(2, timeout=10)
+
+        def worker_pool() -> urllib3.PoolManager:
+            pool = transport._pool()
+            # Both pools must exist before checking reuse on either worker.
+            ready.wait()
+            assert transport._pool() is pool
+            return pool
+
+        try:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                first_worker = executor.submit(worker_pool)
+                second_worker = executor.submit(worker_pool)
+                first, second = first_worker.result(), second_worker.result()
+
+            assert first is not second
+            assert transport._pools == {first, second}
+
+            first_context = first.connection_pool_kw["ssl_context"]
+            second_context = second.connection_pool_kw["ssl_context"]
+            assert isinstance(first_context, truststore.SSLContext)
+            assert isinstance(second_context, truststore.SSLContext)
+            assert first_context is not second_context
+        finally:
+            asyncio.run(transport.aclose())
 
     def test_closing_releases_old_pools_and_keeps_a_new_one(
         self, monkeypatch: pytest.MonkeyPatch
