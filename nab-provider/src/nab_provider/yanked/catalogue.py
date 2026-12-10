@@ -37,14 +37,12 @@ from ..extra_keys import split_extra
 from ..index.files import SdistFile, WheelFile
 from ..metadata import intern_version
 from ..policy import DistPolicy, ExtrasMode, MetadataPolicy
-from ..value import field_names
 
 __all__ = [
     "Candidate",
     "CandidateMetadata",
     "ProviderCandidateCatalogue",
     "add_range",
-    "merge_stats",
 ]
 
 _UNRESTRICTED_RANGE = VersionRange.full()
@@ -55,7 +53,7 @@ if TYPE_CHECKING:
     from packaging.requirements import Requirement
     from packaging.version import Version
 
-    from ..provider import DistFile, Provider, ProviderStats
+    from ..provider import DistFile, Provider
 
 
 class Candidate(VersionCandidate):
@@ -319,7 +317,7 @@ class ProviderCandidateCatalogue(
             return None
         finally:
             if provider is not self.provider:
-                merge_stats(self.provider.stats, provider.stats)
+                provider.stats.accumulate_into(self.provider.stats)
                 self.provider.consulted_markers.update(provider.consulted_markers)
 
     def read_metadata(
@@ -566,9 +564,3 @@ def _candidate_dependencies(
         msg = f"{base}=={candidate.version} does not provide extra '{extra}'"
         raise MissingExtraError(msg)
     return provider.get_dependencies(candidate.package, candidate.version)
-
-
-def merge_stats(target: ProviderStats, source: ProviderStats) -> None:
-    """Accumulate counters from a candidate's preparation provider."""
-    for name in field_names(source):
-        setattr(target, name, getattr(target, name) + getattr(source, name))

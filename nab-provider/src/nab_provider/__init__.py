@@ -18,6 +18,8 @@ Supported imports:
         ListingSnapshot
     nab_provider.index.store  InMemoryIndex, PendingKey, WheelMetadataContext,
         sdist_artifact_key
+    nab_provider.provider  ListingFilterCache, Provider
+    nab_provider.stats  ProviderStats
     nab_provider.target  ResolveTarget
     nab_provider.environment  classify_dependency, marker_environment
     nab_provider.requirements_file  expand_project_requirements

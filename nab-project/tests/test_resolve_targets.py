@@ -74,7 +74,6 @@ from nab_provider.provider import (
     DistPolicy,
     ListingFilterCache,
     MissingExtraError,
-    ProviderStats,
     ResolutionStrategy,
     UnsupportedSdistError,
 )
@@ -83,6 +82,7 @@ from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import UnsupportedVcsError, VcsConfig, VcsPolicy
 from nab_provider.sources.vcs_request import VcsRequest
+from nab_provider.stats import ProviderStats
 from nab_provider.tags import PlatformSpec
 from nab_provider.target import Matrix, ResolveTarget
 from nab_provider.testing import FakeFetchPort, make_metadata, make_sdist, make_wheel
