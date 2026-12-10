@@ -7,8 +7,6 @@ from __future__ import annotations
 
 from html.parser import HTMLParser
 
-from nab_candidates.records import Record
-
 from .._compat import override
 from ._repository_version import check_repository_version
 
@@ -28,7 +26,7 @@ _REPOSITORY_VERSION_META = "pypi:repository-version"
 _HTML_WHITESPACE = "\t\n\f\r "
 
 
-class Anchor(Record):
+class Anchor:
     """One ``<a>`` link on a project page.
 
     ``metadata`` is the :pep:`714` ``data-core-metadata`` value, falling back
@@ -42,12 +40,12 @@ class Anchor(Record):
     carry.
     """
 
-    __slots__ = __match_args__ = (
+    __slots__ = (
         "href",
-        "requires_python",
         "metadata",
-        "yanked",
+        "requires_python",
         "upload_time",
+        "yanked",
     )
 
     href: str

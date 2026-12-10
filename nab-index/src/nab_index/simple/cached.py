@@ -38,14 +38,12 @@ import time
 from datetime import timezone
 from typing import TYPE_CHECKING, ParamSpec, overload
 
-from nab_candidates.records import Record
 from nab_provider.errors import MalformedSimpleResponseError, MetadataHashMismatchError
 from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
 from nab_provider.index.config import DEFAULT_INDEX_URL, SimpleSerialization
 from nab_provider.index.hashes import ACCEPTED_HASH_ALGORITHMS, select_artifact_hash
 from nab_provider.index.listing import ListingResult
 from nab_provider.index.store import sdist_artifact_key
-from nab_provider.value import replace
 
 from .._json_decode import decode_json
 from ..archive.sdist import read_sdist_metadata, verify_sdist_hash
@@ -101,7 +99,7 @@ _MAX_POLICY_WRITES = 4
 _CacheWriteArgs = ParamSpec("_CacheWriteArgs")
 
 
-class ParsedCacheStats(Record):
+class ParsedCacheStats:
     """Mutable counters for parsed-listing cache outcomes on the fetcher thread.
 
     One instance is shared across every per-index client in a run and read once
@@ -119,7 +117,7 @@ class ParsedCacheStats(Record):
     304 the fallback reparses the raw body and leaves the blob in place.
     """
 
-    __slots__ = __match_args__ = ("hit", "miss", "rebuild")
+    __slots__ = ("hit", "miss", "rebuild")
 
     hit: int
     miss: int
@@ -709,9 +707,7 @@ class CachedAsyncSimpleClient:
         digest = policy.body_digest
         if digest is None:
             digest = hashlib.sha256(body).hexdigest()
-            self._cache.refresh_simple_policy(
-                package, replace(policy, body_digest=digest)
-            )
+            self._cache.refresh_simple_policy(package, policy.with_body_digest(digest))
         self._store_parsed(package, digest, listing, page_url=policy.page_url)
 
     def _negative_policy(self, response: HttpResponse) -> CachePolicy:
@@ -842,7 +838,7 @@ class CachedAsyncSimpleClient:
             # A 200 must still repair missing or corrupt cached representations.
             cached = self._cache.get_simple(package)
             if cached is not None and cached[1].body_digest == policy.body_digest:
-                confirmed = replace(new_policy, body_digest=policy.body_digest)
+                confirmed = new_policy.with_body_digest(policy.body_digest)
                 reused = self._cached_listing(package, confirmed, file_filters)
                 if reused is not None:
                     await self._refresh_simple_policy(package, confirmed)

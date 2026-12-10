@@ -27,6 +27,9 @@ component.
 | `nab-project`    | Fetch coordination, workspaces, PEP 517 builds, locks, downloads and resolve orchestration                |
 | `nab`            | Configuration, CLI commands and output                                                                    |
 
+The index library uses the provider's index record types for listings and owns its HTTP freshness
+policy. Candidate search remains in nab-candidates.
+
 ### Preparing project inputs
 
 - The CLI selects the input format and applies configuration, including a script's inline

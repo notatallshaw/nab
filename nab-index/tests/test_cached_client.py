@@ -58,7 +58,6 @@ from nab_provider.index.json_values import JsonValue
 from nab_provider.index.listing import ListingResult
 from nab_provider.index.store import sdist_artifact_key
 from nab_provider.metadata import parse_metadata
-from nab_provider.value import replace
 from nab_test_support import get_int_max_str_digits
 
 from .archives import build_tarball, build_zip
@@ -253,7 +252,7 @@ class _MemoryPolicyCache(OnDiskCache):
 
     def put_simple(self, package: str, body: bytes, policy: CachePolicy) -> str | None:
         digest = super().put_simple(package, body, policy)
-        self._policies[package] = replace(policy, body_digest=digest)
+        self._policies[package] = policy.with_body_digest(digest)
         return digest
 
     def get_simple(self, package: str) -> tuple[bytes, CachePolicy] | None:
@@ -1116,7 +1115,13 @@ class TestGetFiles:
                     cache.put_simple(
                         "pkg",
                         replacement,
-                        replace(policy, page_url=page_url, etag="v2"),
+                        CachePolicy(
+                            policy.fetched_at,
+                            policy.max_age,
+                            "v2",
+                            page_url,
+                            policy.body_digest,
+                        ),
                     )
                 return await super().get(url, headers=headers)
 
@@ -5031,7 +5036,7 @@ class TestAssumeFreshFloor:
         body, policy = cached
         assert body == LISTING_BYTES
         # put_simple stamps the body digest; the suppressed read leaves it be.
-        assert policy == replace(stored, body_digest=digest)
+        assert policy == stored.with_body_digest(digest)
 
     def test_stored_sentinel_unchanged_after_floor_suppressed_read(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

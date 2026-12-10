@@ -26,7 +26,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from nab_provider.index.config import SimpleSerialization
-from nab_provider.value import replace
 
 from .._json_decode import decode_json
 from . import _parsed_listing, dependency_inputs
@@ -379,7 +378,7 @@ class OnDiskCache(_RecordStore):
 
         # The stored record already supplies this body's digest.
         digest = checksum.hex()
-        policy_bytes = encode_policy(replace(policy, body_digest=digest))
+        policy_bytes = encode_policy(policy.with_body_digest(digest))
         if self._store(policy_path, policy_bytes) is None:
             return None
         return digest
@@ -394,7 +393,7 @@ class OnDiskCache(_RecordStore):
         if policy.body_digest is None:
             previous = self.get_simple_policy(package)
             if previous is not None:
-                policy = replace(policy, body_digest=previous.body_digest)
+                policy = policy.with_body_digest(previous.body_digest)
         self._store(policy_path, encode_policy(policy))
 
     def get_simple_policy(self, package: str) -> CachePolicy | None:
