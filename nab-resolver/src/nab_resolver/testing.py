@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Hashable, Mapping, Sequence
 
     from .resolver import ResolverProvider, Solution
-    from .types import Incompatibility, RangeProtocol
+    from .types import DecisionPriority, Incompatibility, RangeProtocol
 
     _ProbeState = Callable[[ResolverProvider[_PackageType, VersionType]], object]
     _Requirements = Mapping[_PackageType, RangeProtocol[VersionType]]
@@ -526,7 +526,7 @@ class _CheckingProvider(BaseProvider[_PackageType, VersionType]):
         version_range: RangeProtocol[VersionType],
         conflict_counts: Mapping[_PackageType, int],
         culprit_counts: Mapping[_PackageType, int] | None = None,
-    ) -> object:
+    ) -> DecisionPriority:
         return self.provider.prioritize(
             package, version_range, conflict_counts, culprit_counts
         )

@@ -11,7 +11,9 @@ If you subclass `BaseProvider`, implement these five methods:
 - `has_satisfying_version` returns whether a version fits. The check must preserve subsequent
   version choices.
 - `get_dependencies` returns the dependency range for each package required by this version.
-- `prioritize` returns a sort key for an undecided package. Lower keys go first.
+- `prioritize` returns a sort key for an undecided package. Lower keys go first. Integers, tuples of
+  integers, and other keys supporting `<` satisfy `DecisionPriority`. Use keys that can be compared
+  with one another throughout the solve.
 - `widen_decision` returns a range that can replace the selected version in clauses, or `None` to
   keep the version alone.
 

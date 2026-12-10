@@ -14,7 +14,7 @@ __lazy_modules__ = (
     "nab_resolver.types",
 )
 
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, cast
 
 from ..ranges import Range
 from ..root import ROOT
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
     from ..resolver import Resolver, ResolverProvider
     from ..types import PackageType, VersionType
+    from .decision_queue import DecisionKey
 
 __all__ = [
     "absorb_pending_clauses",
@@ -85,7 +86,7 @@ def choose_package_to_decide(
     tiebreak_cache = resolver.tiebreak_cache
     root_order = resolver.root_package_order
 
-    def sort_key(package: PackageType) -> tuple[int, Any, tuple[int, int, str]]:
+    def sort_key(package: PackageType) -> DecisionKey:
         priority = prioritize(
             package,
             get_range(package, any_range),

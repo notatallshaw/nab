@@ -9,7 +9,7 @@ from nab_resolver._compat import override
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import BaseProvider, ResolverObserver
-from nab_resolver.types import RangeProtocol, RangeRelation
+from nab_resolver.types import DecisionPriority, RangeProtocol, RangeRelation
 
 
 class DictProvider(BaseProvider[str, int]):
@@ -45,7 +45,7 @@ class DictProvider(BaseProvider[str, int]):
         version_range: RangeProtocol[int],
         conflict_counts: Mapping[str, int],
         culprit_counts: Mapping[str, int] | None = None,
-    ) -> object:
+    ) -> DecisionPriority:
         versions = self._get_versions(package)
         return sum(1 for v in versions if v in version_range)
 

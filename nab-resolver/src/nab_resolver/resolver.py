@@ -23,8 +23,8 @@ __lazy_modules__ = (
     "nab_resolver._search",
     "nab_resolver._search.decision_queue",
     "nab_resolver._search.partial_solution",
+    "nab_resolver._search.solution",
     "nab_resolver.errors",
-    "nab_resolver.result",
     "nab_resolver.root",
 )
 
@@ -37,9 +37,9 @@ from ._search import conflict, decide, incompat_index, propagate
 from ._search.decision_queue import DecisionQueue
 from ._search.deferred import DeferredChoices
 from ._search.partial_solution import PartialSolution
+from ._search.solution import build_solution_data
 from .errors import ResolutionLimitError
 from .ranges import Range
-from .result import build_solution_data
 from .root import ROOT
 from .types import (
     Incompatibility,
@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from collections.abc import Hashable
 
     from ._search.partial_solution import Assignment
+    from .types import DecisionPriority
 
 __all__ = [
     "DEFAULT_MAX_ITERATIONS",
@@ -231,10 +232,11 @@ class ResolverProvider(Protocol[PackageType, VersionType]):
         version_range: RangeProtocol[VersionType],
         conflict_counts: Mapping[PackageType, int],
         culprit_counts: Mapping[PackageType, int] | None = None,
-    ) -> Any:
+    ) -> DecisionPriority:
         """Return a sort key for deciding which package to resolve next.
 
-        Lower values resolve first.  ``conflict_counts`` tracks how often a
+        Lower values resolve first. Keys from one provider must be mutually
+        comparable. ``conflict_counts`` tracks how often a
         decision on this package was discarded; ``culprit_counts`` tracks how
         often this package was decided earlier and caused another's decision
         to be discarded.
@@ -1262,9 +1264,8 @@ class Resolver(Generic[PackageType, VersionType]):
         """
         pins, edges, roots = build_solution_data(
             self.solution.decisions(),
-            self.incompatibilities,
+            self.root_package_order,
             self.provider.get_dependencies,
-            root_sentinel=ROOT,
         )
         return Solution(pins=pins, edges=edges, roots=roots)
 

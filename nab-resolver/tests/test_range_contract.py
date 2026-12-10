@@ -72,7 +72,7 @@ class FlaggedProvider:
         version_range: RangeProtocol[int],
         conflict_counts: Mapping[str, int],
         culprit_counts: Mapping[str, int] | None = None,
-    ) -> object:
+    ) -> int:
         return sum(1 for v in self.graph.get(package, []) if v in version_range)
 
     def is_ready(self, package: str) -> bool:

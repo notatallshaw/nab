@@ -12,13 +12,18 @@ from __future__ import annotations
 __lazy_modules__ = ("heapq",)
 
 from heapq import heapify, heappop, heappush
-from typing import TYPE_CHECKING, Any, Generic
+from typing import TYPE_CHECKING, Generic
 
 from ..types import PackageType
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from collections.abc import Set as AbstractSet
+    from typing import TypeAlias
+
+    from ..types import DecisionPriority
+
+    DecisionKey: TypeAlias = tuple[int, DecisionPriority, tuple[int, int, str]]
 
 __all__ = ["DecisionQueue"]
 
@@ -40,8 +45,8 @@ class DecisionQueue(Generic[PackageType]):
 
     def __init__(self) -> None:
         """Start empty; every key arrives through :meth:`pick`."""
-        self._heap: list[tuple[tuple[Any, ...], int, PackageType]] = []
-        self._keys: dict[PackageType, tuple[Any, ...]] = {}
+        self._heap: list[tuple[DecisionKey, int, PackageType]] = []
+        self._keys: dict[PackageType, DecisionKey] = {}
         self._unready: set[PackageType] = set()
         self._epoch = 0
         self._pushes = 0
@@ -58,7 +63,7 @@ class DecisionQueue(Generic[PackageType]):
     def pick(
         self,
         undecided: AbstractSet[PackageType],
-        sort_key: Callable[[PackageType], tuple[Any, ...]],
+        sort_key: Callable[[PackageType], DecisionKey],
         changed: set[PackageType],
         epoch: int,
         key_inputs_arrived: Callable[[PackageType], bool] | None = None,
@@ -128,7 +133,7 @@ class DecisionQueue(Generic[PackageType]):
         self,
         packages: Iterable[PackageType],
         stale: AbstractSet[PackageType],
-        sort_key: Callable[[PackageType], tuple[Any, ...]],
+        sort_key: Callable[[PackageType], DecisionKey],
         changed: set[PackageType],
         key_inputs_arrived: Callable[[PackageType], bool] | None,
     ) -> None:

@@ -19,7 +19,7 @@ between 0.0.x releases. Other module paths are internal.
     nab_resolver.root       ROOT, RootPackage
     nab_resolver.testing    ProviderConformanceError, ProviderScenario, check_provider,
                             check_provider_scenarios
-    nab_resolver.types      Incompatibility, IncompatibilityCause,
+    nab_resolver.types      DecisionPriority, Incompatibility, IncompatibilityCause,
                             RangeProtocol, RootRequirement, Term
 
 The package root binds no names, so importing ``nab_resolver`` pulls in no

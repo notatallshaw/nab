@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
-from typing import Any
+from typing import TYPE_CHECKING
 
 from nab_resolver._compat import override
 from nab_resolver._search.decide import choose_package_to_decide
@@ -32,19 +32,23 @@ from nab_resolver.types import Incompatibility, IncompatibilityCause, RangeProto
 
 from .property.providers import FuzzProvider
 
+if TYPE_CHECKING:
+    from nab_resolver._search.decision_queue import DecisionKey
+
 
 class KeyBook:
     """The sort keys of a scan, and a record of which ones were read."""
 
-    def __init__(self, keys: dict[str, tuple[Any, ...]]) -> None:
+    def __init__(self, keys: dict[str, tuple[int, int, str]]) -> None:
         """Hold one key per package, with nothing read yet."""
         self.keys = keys
         self.read: list[str] = []
 
-    def sort_key(self, package: str) -> tuple[Any, ...]:
+    def sort_key(self, package: str) -> DecisionKey:
         """Return the package's key, recording that it was read."""
         self.read.append(package)
-        return self.keys[package]
+        penalty, priority, label = self.keys[package]
+        return penalty, priority, (1, 0, label)
 
     def take_read(self) -> set[str]:
         """Return the packages read since the last call, and start over."""
@@ -82,7 +86,7 @@ def test_deciding_a_package_does_not_rescan_the_remaining_packages() -> None:
         def __iter__(self) -> Iterator[str]:
             raise AssertionError("walked packages whose keys are current")
 
-    book = KeyBook({"a": (0, 1), "b": (0, 2), "c": (0, 3)})
+    book = KeyBook({"a": (0, 1, "a"), "b": (0, 2, "b"), "c": (0, 3, "c")})
     queue: DecisionQueue[str] = DecisionQueue()
     assert queue.pick({"a", "b", "c"}, book.sort_key, {"a", "b", "c"}, 0) == "a"
     assert queue.pick(Remaining({"b", "c"}), book.sort_key, {"a"}, 0) == "b"
@@ -303,7 +307,7 @@ class RecheckingDecisionQueue(DecisionQueue[str]):
     def pick(
         self,
         undecided: AbstractSet[str],
-        sort_key: Callable[[str], tuple[Any, ...]],
+        sort_key: Callable[[str], DecisionKey],
         changed: set[str],
         epoch: int,
         key_inputs_arrived: Callable[[str], bool] | None = None,
@@ -312,7 +316,7 @@ class RecheckingDecisionQueue(DecisionQueue[str]):
         """Pick as usual, then check the cached keys against a fresh scan."""
         evaluated: set[str] = set()
 
-        def watched(package: str) -> tuple[Any, ...]:
+        def watched(package: str) -> DecisionKey:
             """Return the package's key, recording that the scan built it."""
             evaluated.add(package)
             return sort_key(package)
