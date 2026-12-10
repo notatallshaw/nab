@@ -37,7 +37,6 @@ from nab_index.http.transport import AsyncHttpTransport, HttpResponse
 from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.simple.cached import CachedAsyncSimpleClient, SdistArchiveHold
 from nab_index.simple.local import LocalIndexClient
-from nab_index.simple.routing import MultiIndexClient
 from nab_project import _fetch_requests as fetch_requests
 from nab_project.fetch import (
     _WARM_SYNC_MIN_BLOB_BYTES,
@@ -145,8 +144,8 @@ METADATA_TEXT = "Metadata-Version: 2.1\nName: testpkg\nVersion: 1.0\n"
 class ShutdownObserver(FetchCoordinator):
     """Expose when the real shutdown call has posted the stop marker."""
 
-    def __init__(self) -> None:
-        super().__init__(HttpxAsyncTransport())
+    def __init__(self, *, max_concurrency: int = 3) -> None:
+        super().__init__(HttpxAsyncTransport(), max_concurrency=max_concurrency)
         self.stop_posted = threading.Event()
 
     def _submit(
@@ -1070,6 +1069,40 @@ class TestFetchCoordinator:
 
         coord.shutdown()
 
+    def test_fetch_callback_can_stop_worker_and_finish_metadata(
+        self, tmp_path: Path
+    ) -> None:
+        package = tmp_path / "testpkg"
+        package.mkdir()
+        wheel = "testpkg-1.0-py3-none-any.whl"
+        (package / "index.html").write_text(
+            f'<a href="{wheel}" data-core-metadata="true">{wheel}</a>',
+            encoding="utf-8",
+        )
+        sidecar = package / f"{wheel}.metadata"
+        sidecar.write_bytes(METADATA_TEXT.encode("utf-8"))
+        callback_finished = threading.Event()
+
+        def on_fetch() -> None:
+            coord.shutdown()
+            callback_finished.set()
+
+        coord = FetchCoordinator(
+            HttpxAsyncTransport(),
+            indexes=[IndexConfig("local", tmp_path.as_uri())],
+            on_fetch=on_fetch,
+        )
+        with coord:
+            assert coord.request_listing("testpkg").wait(5)
+            assert callback_finished.wait(5)
+            assert coord.request_listing("late").wait(5)
+
+        assert isinstance(coord.index.get_listing_error("late"), RuntimeError)
+        assert (
+            coord.index.get_metadata("testpkg", "1.0", sidecar.as_uri())
+            == METADATA_TEXT
+        )
+
     @respx.mock
     def test_shutdown_drains_metadata_from_an_accepted_listing(self) -> None:
         listing_started = threading.Event()
@@ -1135,109 +1168,38 @@ class TestFetchCoordinator:
         assert coord.index.get_metadata("pkg", "1", url) == "metadata"
         assert not worker.is_alive()
 
+    @pytest.mark.parametrize("max_concurrency", [1, 3])
     @respx.mock
-    def test_gather_pending_tasks_on_shutdown(self) -> None:
-        """Pending tasks are gathered when shutdown sentinel arrives."""
-        import time
+    def test_shutdown_drains_all_accepted_metadata_requests(
+        self, max_concurrency: int
+    ) -> None:
+        requests = {f"pkg{i}": f"https://files.example.com/pkg{i}" for i in range(3)}
+        serving = threading.Event()
+        received: set[str] = set()
+        coord = ShutdownObserver(max_concurrency=max_concurrency)
 
-        # Use a slow response so tasks are still pending when None arrives.
-        async def slow_response(request: httpx.Request) -> httpx.Response:
-            import asyncio as _asyncio
+        async def reply(request: httpx.Request) -> httpx.Response:
+            received.add(str(request.url))
+            if len(received) == max_concurrency:
+                serving.set()
+            # Give the worker a turn to consume the stop marker before replying.
+            assert await asyncio.to_thread(coord.stop_posted.wait, 5)
+            await asyncio.sleep(0)
+            return httpx.Response(200, text=request.url.path)
 
-            await _asyncio.sleep(0.5)
-            return httpx.Response(200, text="slow")
+        for url in requests.values():
+            respx.get(url).mock(side_effect=reply)
 
-        respx.get(url__regex=r".*").mock(side_effect=slow_response)
-        with _coord() as coord:
-            # Submit requests that will take time to complete.
-            for i in range(3):
-                coord.request_metadata(f"pkg{i}", "1.0", f"https://f.com/pkg{i}")
-            # Give the fetcher a moment to pick them up and start tasks.
-            time.sleep(0.1)
-        # Exiting the context manager calls shutdown. The gather on
-        # line 274 runs because tasks exist when the main loop ends.
-        assert not coord._crashed
+        with coord:
+            waiters = {
+                name: coord.request_metadata(name, "1.0", url)
+                for name, url in requests.items()
+            }
+            assert serving.wait(5)
 
-    @respx.mock
-    def test_shutdown_during_drain(self) -> None:
-        """None sentinel found during drain loop settles in-flight tasks and returns."""
-        import asyncio as _asyncio
-
-        async def slow_response(request: httpx.Request) -> httpx.Response:
-            await _asyncio.sleep(0.2)
-            return httpx.Response(200, text="slow")
-
-        respx.get(url__regex=r".*").mock(side_effect=slow_response)
-
-        coord = _coord()
-
-        # Hook _dispatch to inject extra items + the shutdown sentinel
-        # into the queue right after the first dispatch. The fetcher
-        # thread will then drain those items and hit the None branch.
-        real_dispatch = coord._dispatch
-        injected = [False]
-
-        def hooked_dispatch(
-            item: fetch_requests.FetchRequest | list[fetch_requests.FetchRequest],
-            client: CachedAsyncSimpleClient | MultiIndexClient,
-            sem: asyncio.Semaphore,
-            tasks: set[asyncio.Task],
-        ) -> None:
-            real_dispatch(item, client, sem, tasks)
-            if not injected[0]:
-                injected[0] = True
-                queue = coord._async_q
-                assert queue is not None
-                queue.put_nowait(
-                    fetch_requests.SidecarMetadata(
-                        package="drain",
-                        version="1.0",
-                        url="https://f.com/drain",
-                    )
-                )
-                queue.put_nowait(None)
-
-        coord._dispatch = hooked_dispatch  # type: ignore[method-assign]
-        coord.start()
-
-        coord._submit(
-            fetch_requests.SidecarMetadata(
-                package="first",
-                version="1.0",
-                url="https://f.com/first",
-            )
-        )
-
-        thread = coord._thread
-        assert thread is not None
-        thread.join(timeout=5)
-        assert not thread.is_alive(), "Fetcher thread should have stopped"
-        coord._thread = None
-        coord._started = False
-        assert not coord._crashed
-        assert coord.index.get_metadata("first", "1.0", "https://f.com/first") == "slow"
-        assert coord.index.get_metadata("drain", "1.0", "https://f.com/drain") == "slow"
-
-    @respx.mock
-    def test_drain_shutdown_replies_to_inflight_requests(self) -> None:
-        """A request batched with the shutdown sentinel still gets a reply."""
-
-        async def slow_response(request: httpx.Request) -> httpx.Response:
-            await asyncio.sleep(0.5)
-            return httpx.Response(200, text="slow")
-
-        respx.get(url__regex=r".*").mock(side_effect=slow_response)
-        coord = _coord()
-        coord.start()
-        loop = coord._loop
-        assert loop is not None
-        # Block the loop so the request and the sentinel arrive in one
-        # batch and the sentinel is found during the drain.
-        loop.call_soon_threadsafe(time.sleep, 0.3)
-        event = coord.request_metadata("pkg", "1.0", "https://f.com/pkg")
-        coord.shutdown()
-        assert event.wait(timeout=2)
-        assert coord.index.get_metadata("pkg", "1.0", "https://f.com/pkg") == "slow"
+        for name, url in requests.items():
+            assert waiters[name].is_set()
+            assert coord.index.get_metadata(name, "1.0", url) == f"/{name}"
 
     @respx.mock
     def test_request_metadata_deduplicates(self) -> None:

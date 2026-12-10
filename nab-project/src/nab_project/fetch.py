@@ -660,7 +660,10 @@ class FetchCoordinator:
         self._queue_ready.wait()
 
     def shutdown(self) -> None:
-        """Signal shutdown and wait up to ten seconds for accepted work to finish."""
+        """Signal shutdown and wait up to ten seconds for accepted work.
+
+        A call from the fetch worker returns after posting the stop marker.
+        """
         with self._start_lock:
             idle = self._idle_transport
             self._idle_transport = None
@@ -675,6 +678,9 @@ class FetchCoordinator:
             if thread is None:
                 return
             self._submit(None)
+
+        if thread is threading.current_thread():
+            return
 
         thread.join(timeout=_COORDINATOR_JOIN_TIMEOUT_SECONDS)
 
