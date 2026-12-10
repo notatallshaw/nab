@@ -24,7 +24,7 @@ For a project-directory `nab.toml`, use `[workspace]` instead. Run `nab lock` fr
 resolve dependencies against these checkouts.
 
 List each member's directory in `members`. Relative paths start at the workspace root. Nab rejects
-globs such as `packages/*`.
+globs such as `packages/*`. An empty workspace table declares a workspace with no members.
 
 Every listed member must contain a `pyproject.toml` with a `[project].name`. Two members cannot
 share the same canonical name (`Foo_Bar` and `foo-bar` collide). Nab reports a missing or duplicate
@@ -32,15 +32,13 @@ name when reading the workspace configuration.
 
 ## How discovery works
 
-The project being locked declares the workspace, in either of its two config files, and its
-`members` are read relative to that project's directory. That is the path `nab lock` takes at a
-workspace root.
+1. Nab uses the workspace declared in the project being locked, if it has one.
+2. Otherwise, nab searches parent directories for the nearest workspace. In each directory, it
+   checks `[tool.nab.workspace]` in `pyproject.toml` before `[workspace]` in `nab.toml`.
+3. Member paths are relative to the directory that declares the workspace.
 
-When `nab lock <member>/pyproject.toml` is invoked and the member declares no workspace of its own,
-nab walks upwards from the member's directory for the first ancestor that declares one, in either
-file: `[tool.nab.workspace]` in its `pyproject.toml`, or `[workspace]` in its `nab.toml`. Nab checks
-`pyproject.toml` first and skips directories and named pipes during this search. If the project file
-is a symlink, the search starts in the directory containing the link.
+Discovery skips directories and named pipes in place of config files. If the project file is a
+symlink, discovery starts in the directory containing the link.
 
 A project anywhere under the root can use the workspace's local packages, even if that project is
 absent from `members`. To resolve an example against its own sources and indexes, turn off workspace

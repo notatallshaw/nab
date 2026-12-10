@@ -398,9 +398,7 @@ def read_workspace_config(root_file: Path) -> WorkspaceConfig:
     """Read the workspace settings inherited from an ancestor."""
     root_data = _load_member_toml(root_file)
     raw_workspace, label = _workspace_declaration(root_data, root_file)
-    return WorkspaceConfig.from_table(
-        raw_workspace, f"{root_file}: {label}", require_members=True
-    )
+    return WorkspaceConfig.from_table(raw_workspace, f"{root_file}: {label}")
 
 
 def read_workspace_members(root_file: Path) -> tuple[LocalSource, ...]:
