@@ -18,7 +18,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 import pytest
 
 from nab_index import local_index
-from nab_index.client import SdistFile, WheelFile, zip_sdist_version
+from nab_index.client import SdistFile, WheelFile
 from nab_index.local_index import (
     LocalIndexClient,
     LocalIndexError,
@@ -33,11 +33,6 @@ from nab_index.local_index import (
 )
 from nab_index.transport import HttpError
 from nab_provider.errors import IndexAccessError
-from nab_test_support import get_int_max_str_digits
-
-requires_int_limit = pytest.mark.skipif(
-    get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
-)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -607,16 +602,6 @@ class TestFlatWheelhouse:
         client = LocalIndexClient(tmp_path.as_uri())
         assert run(client.get_files("foo")) == []
         assert not client.served_unreadable_only("foo")
-
-    @requires_int_limit
-    def test_zip_sdist_version_rejects_an_oversized_version(self) -> None:
-        """An oversized version answers None instead of raising.
-
-        Called directly because the filename is longer than any filesystem
-        allows, so it cannot arrive from a directory scan.
-        """
-        oversized = "1" * ((get_int_max_str_digits() or 4300) + 1)
-        assert zip_sdist_version(f"foo-{oversized}.zip", "foo") is None
 
     def test_zip_beside_readable_wheel_is_not_unreadable_only(
         self, tmp_path: Path

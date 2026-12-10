@@ -7,9 +7,9 @@ import json
 import pytest
 from packaging.utils import parse_sdist_filename
 
+from nab_index._filenames import parse_sdist_filename as nab_parse_sdist_filename
 from nab_index.client import (
     _parse_files,
-    _parse_sdist_filename,
     _sdist_member_top_level,
     holds_named_files,
     holds_only_yanked,
@@ -393,7 +393,7 @@ def test_parse_sdist_filename_parity(filename: str) -> None:
     else:
         expected = (name, str(version)) if name else None
 
-    assert _parse_sdist_filename(filename) == expected
+    assert nab_parse_sdist_filename(filename) == expected
 
 
 def test_sdist_member_top_level_normal() -> None:

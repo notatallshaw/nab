@@ -98,6 +98,7 @@ if TYPE_CHECKING:
     from packaging.utils import NormalizedName
     from typing_extensions import Self
 
+    from ._json_decode import JsonValue
     from .transport import AsyncHttpTransport, HttpResponse
 
 __all__ = [
@@ -756,7 +757,7 @@ class CachedAsyncSimpleClient(ListingReports):
             fetched_at=_freshness_start(response), max_age=max_age, etag=None
         )
 
-    def _decode_cached_listing(self, body: bytes, package: str) -> object | None:
+    def _decode_cached_listing(self, body: bytes, package: str) -> JsonValue:
         """Return the parsed JSON of a cached Simple body, or ``None``.
 
         A body that will not decode as JSON is logged and treated as a miss.
@@ -765,7 +766,7 @@ class CachedAsyncSimpleClient(ListingReports):
         raises there, the same as on the wire path.
         """
         try:
-            decoded: object = decode_json(body)
+            return decode_json(body)
         except ValueError as exc:
             logger.warning(
                 "Corrupt cached Simple-API body for %r from %s: %s; "
@@ -775,7 +776,6 @@ class CachedAsyncSimpleClient(ListingReports):
                 exc,
             )
             return None
-        return decoded
 
     def _parse_listing(self, body: bytes, package: str, page_url: str) -> ListingResult:
         """Parse a Simple-API listing body served from ``page_url``.
@@ -795,7 +795,7 @@ class CachedAsyncSimpleClient(ListingReports):
         return self._parse_body(data, package, page_url=page_url)
 
     def _parse_body(
-        self, data: object, package: str, *, page_url: str | None = None
+        self, data: JsonValue, package: str, *, page_url: str | None = None
     ) -> ListingResult:
         """Parse a decoded listing body, recording what nab could not read in it.
 

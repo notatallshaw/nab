@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "asyncio",
     "httpx2",
     "importlib.util",
+    "nab_index._httpx",
     "nab_index.response",
-    "nab_index.retry",
     "nab_index.retry_limits",
     "nab_index.transport",
     "ssl",
@@ -15,7 +14,6 @@ __lazy_modules__ = (
     "truststore",
 )
 
-import asyncio
 import ssl
 import sys
 from importlib.util import find_spec
@@ -23,17 +21,10 @@ from importlib.util import find_spec
 import httpx2
 import truststore
 
+from ._httpx import get_with_retries
 from .response import HttpxResponse
-from .retry import is_certificate_error, next_delay
-from .retry_limits import MAX_REDIRECTS, MAX_RETRIES, RETRY_STATUSES
-from .transport import (
-    ContentDecodingError,
-    HttpError,
-    accepts_gzip,
-    decode_body,
-    merge_request_headers,
-    prefetch_settings_for_backend,
-)
+from .retry_limits import MAX_REDIRECTS
+from .transport import prefetch_settings_for_backend
 
 __all__ = [
     "Httpx2AsyncTransport",
@@ -81,53 +72,15 @@ class Httpx2AsyncTransport:
     async def get(
         self, url: str, *, headers: dict[str, str] | None = None
     ) -> HttpxResponse:
-        """Send a GET, retrying transient failures and truncated gzip bodies.
-
-        Pass :data:`~nab_index.transport.IDENTITY_HEADERS` for undecoded bytes.
-        """
-        request_headers = merge_request_headers(headers)
-
-        decode = accepts_gzip(request_headers)
-        failures = 0
-
-        while True:
-            try:
-                client = self._client_for_request()
-                async with client.stream(
-                    "GET", url, headers=request_headers
-                ) as response:
-                    raw = b"".join([part async for part in response.aiter_raw()])
-
-                content = (
-                    decode_body(raw, response.headers.get("Content-Encoding"))
-                    if decode
-                    else raw
-                )
-            except (httpx2.TooManyRedirects, httpx2.UnsupportedProtocol) as exc:
-                # Retrying cannot fix a redirect loop or an unsupported scheme.
-                msg = f"GET {url} failed: {exc}"
-                raise HttpError(msg) from exc
-            except (httpx2.HTTPError, ContentDecodingError) as exc:
-                failures += 1
-                if is_certificate_error(exc) or failures > MAX_RETRIES:
-                    msg = f"GET {url} failed: {exc}"
-                    raise HttpError(msg) from exc
-                delay = next_delay(failures)
-            except Exception as exc:
-                # InvalidURL and IDNA errors fall outside httpx2.HTTPError.
-                msg = f"GET {url} failed: {exc}"
-                raise HttpError(msg) from exc
-            else:
-                if response.status_code not in RETRY_STATUSES:
-                    return HttpxResponse(response, content)
-
-                failures += 1
-                # Preserve the final status and body when retries run out.
-                if failures > MAX_RETRIES:
-                    return HttpxResponse(response, content)
-                delay = next_delay(failures, response.headers.get("Retry-After"))
-
-            await asyncio.sleep(delay)
+        """Get a response, retrying transient network and decoding failures."""
+        response, content = await get_with_retries(
+            self._client_for_request,
+            url,
+            headers=headers,
+            request_error=httpx2.HTTPError,
+            terminal_errors=(httpx2.TooManyRedirects, httpx2.UnsupportedProtocol),
+        )
+        return HttpxResponse(response, content)
 
     async def aclose(self) -> None:
         """Close an existing client without constructing an unused one."""

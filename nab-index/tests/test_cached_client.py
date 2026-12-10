@@ -49,7 +49,6 @@ from nab_index.client import (
     WheelHashMismatchError,
     _normalized_url,
     _parse_files,
-    _parse_sdist_filename,
 )
 from nab_index.lazy_wheel import (
     RangeCapability,
@@ -553,12 +552,6 @@ class TestYankedMetadata:
 
 class TestZipSdistListing:
     """Index listings retain ZIP sdists for provider policy to evaluate."""
-
-    def test_parse_sdist_filename_accepts_zip(self) -> None:
-        assert _parse_sdist_filename("foo-1.0.zip") == ("foo", "1.0")
-
-    def test_parse_sdist_filename_accepts_tar_gz(self) -> None:
-        assert _parse_sdist_filename("foo-1.0.tar.gz") == ("foo", "1.0")
 
     def test_zip_alongside_tar_gz_keeps_both(self) -> None:
         data = {
