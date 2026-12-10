@@ -103,7 +103,7 @@ from ..data.backends.wheels import make_installable_wheel
 from ..yanked_releases import make_release_coordinator
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator, Sequence
     from contextlib import AbstractContextManager
 
 V = Version
@@ -7012,29 +7012,40 @@ class TestBuildGroup:
     )
 
     @staticmethod
-    def _mocked_resolve(pyproject: Path, **kwargs: object) -> ResolveResult:
-        """Resolve ``pyproject`` against a provider that pins everything at 2.0."""
-        with (
-            patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls,
-            patch("nab_project._resolve.engine.Provider") as mock_provider_cls,
-            patch("nab_project._resolve.engine.build_target_lock"),
-        ):
-            mock_coord_cls.return_value.__enter__ = lambda s: s
-            mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-            mock_provider = mock_provider_cls.return_value
-            mock_provider.choose_version.return_value = V("2.0")
-            mock_provider.get_dependencies.return_value = {}
-            mock_provider.prioritize.return_value = 1
-            return _resolved(
-                pyproject, _FAKE_TRANSPORT, python_version="3.12.0", **kwargs
-            )
+    def _resolve(
+        pyproject: Path,
+        *,
+        inputs: ResolveInputs | None = None,
+        groups: Sequence[str] = (),
+        targets: Sequence[ResolveTarget] | None = None,
+        build_requirements: bool = False,
+    ) -> ResolveResult:
+        index = pyproject.parent / "wheels"
+        index.mkdir()
+        for package in ("runtime-only", "hatchling", "torch-cpu", "torch-gpu"):
+            filename = f"{package.replace('-', '_')}-2.0-py3-none-any.whl"
+            make_installable_wheel(index / filename, package, "2.0")
+        config = ResolveInputs() if inputs is None else inputs
+        config = config.replace(indexes=(IndexConfig("wheels", index.as_uri()),))
+
+        result = resolve_for_targets(
+            pyproject,
+            HttpxAsyncTransport(),
+            targets=(ResolveTarget.for_host(),) if targets is None else targets,
+            inputs=config,
+            groups=groups,
+            offline=True,
+            build_requirements=build_requirements,
+        )
+        result.raise_for_failure()
+        return result
 
     def test_build_requires_join_the_resolve(self, tmp_path: Path) -> None:
         """Naming a group puts the build requirements in the lock."""
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(self._PYPROJECT + _BOTH_GROUPS)
 
-        result = self._mocked_resolve(
+        result = self._resolve(
             pyproject, inputs=ResolveInputs(base_group="main", build_group="build")
         )
 
@@ -7045,7 +7056,7 @@ class TestBuildGroup:
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(self._PYPROJECT)
 
-        result = self._mocked_resolve(pyproject)
+        result = self._resolve(pyproject)
 
         assert _pins(result) == {"runtime-only": V("2.0")}
 
@@ -7062,7 +7073,7 @@ class TestBuildGroup:
         with pytest.raises(
             InvalidProjectRequirementError, match=r"declares no \[build-system\]"
         ):
-            self._mocked_resolve(
+            self._resolve(
                 pyproject,
                 inputs=ResolveInputs(base_group="main", build_group="build"),
             )
@@ -7083,9 +7094,7 @@ class TestBuildGroup:
         )
         inputs = inputs_for_build_requirements(configured)
 
-        result = self._mocked_resolve(
-            pyproject, inputs=configured, build_requirements=True
-        )
+        result = self._resolve(pyproject, inputs=configured, build_requirements=True)
         lock_input = build_lock_input(result, inputs=inputs)
 
         assert _pins(result) == {"hatchling": V("2.0")}
@@ -7093,10 +7102,7 @@ class TestBuildGroup:
         assert lock_input.active_groups == ()
         assert lock_input.default_groups == ()
 
-    @patch("nab_project.resolve.resolve_with_coordinator")
-    def test_build_requires_join_every_conflict_fork(
-        self, mock_engine: MagicMock, tmp_path: Path
-    ) -> None:
+    def test_build_requires_join_every_conflict_fork(self, tmp_path: Path) -> None:
         """A project is built the same way whichever member is selected."""
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(
@@ -7109,31 +7115,28 @@ class TestBuildGroup:
             'conflicts = [[{ group = "cpu" }, { group = "gpu" }]]\n'
         )
 
-        with patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls:
-            mock_coord_cls.return_value.__enter__ = lambda coordinator: coordinator
-            mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-            _resolved(
-                pyproject,
-                _FAKE_TRANSPORT,
-                groups=("cpu", "gpu"),
-                python_version="3.12.0",
-                inputs=ResolveInputs(
-                    base_group="main",
-                    build_group="build",
-                    conflicts=(_groups_conflict("cpu", "gpu"),),
-                ),
-            )
+        groups = ("cpu", "gpu")
+        inputs = ResolveInputs(
+            base_group="main",
+            build_group="build",
+            conflicts=(_groups_conflict(*groups),),
+        )
 
-        forks = mock_engine.call_args.kwargs["forks"]
-        assert len(forks) == 2
-        for fork in forks:
-            assert "hatchling" in {r.name for r in fork.requirements}
-            assert ("group", "build") in fork.contexts.selectors
+        result = self._resolve(pyproject, groups=groups, inputs=inputs)
+        lock_input = build_lock_input(result, inputs=inputs, dependency_groups=groups)
+        lock = build_pylock(lock_input, lock_dir=tmp_path)
 
-    @patch("nab_project.resolve.resolve_with_coordinator")
-    def test_the_matrix_still_expands(
-        self, mock_engine: MagicMock, tmp_path: Path
-    ) -> None:
+        assert _pylock_selected(lock, dependency_groups=["build"]) == {"hatchling"}
+        assert _pylock_selected(lock, dependency_groups=["cpu", "build"]) == {
+            "hatchling",
+            "torch-cpu",
+        }
+        assert _pylock_selected(lock, dependency_groups=["gpu", "build"]) == {
+            "hatchling",
+            "torch-gpu",
+        }
+
+    def test_the_matrix_still_expands(self, tmp_path: Path) -> None:
         """A static requires list needs no interpreter to read, so it goes wide."""
         pyproject = tmp_path / "pyproject.toml"
         pyproject.write_text(
@@ -7146,29 +7149,25 @@ class TestBuildGroup:
             'platforms = ["linux_x86_64"]\n'
         )
 
-        with patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls:
-            mock_coord_cls.return_value.__enter__ = lambda coordinator: coordinator
-            mock_coord_cls.return_value.__exit__ = MagicMock(return_value=False)
-            _resolved(
-                pyproject,
-                _FAKE_TRANSPORT,
-                inputs=ResolveInputs(
-                    base_group="main",
-                    build_group="build",
-                    build_policy=BuildPolicy.NEVER,
-                ),
-                targets=Matrix(
-                    python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
-                ).expand(),
-            )
+        result = self._resolve(
+            pyproject,
+            inputs=ResolveInputs(
+                base_group="main",
+                build_group="build",
+                build_policy=BuildPolicy.NEVER,
+            ),
+            targets=Matrix(
+                python=">=3.11,<3.13", platforms=(PlatformSpec("linux_x86_64"),)
+            ).expand(),
+        )
 
-        targets = mock_engine.call_args.args[1]
-        assert [t.label for t in targets] == [
-            "py311-linux_x86_64",
-            "py312-linux_x86_64",
-        ]
-        (fork,) = mock_engine.call_args.kwargs["forks"]
-        assert [str(r) for r in fork.requirements] == ["runtime-only", "hatchling"]
+        pins = {"runtime-only": V("2.0"), "hatchling": V("2.0")}
+        assert {
+            target.target.label: target.pins for target in result.target_results
+        } == {
+            "py311-linux_x86_64": pins,
+            "py312-linux_x86_64": pins,
+        }
 
 
 class TestBuildGroupMarkers:
