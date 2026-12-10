@@ -115,6 +115,42 @@ def _cli_lock() -> None:
         assert output.is_file()
 
 
+def _cli_native_lock(output_format: str) -> None:
+    from nab.cli import run
+
+    with TemporaryDirectory() as temporary:
+        project = Path(temporary)
+        source = project / "pyproject.toml"
+        source.write_text(
+            '[project]\nname = "example"\nversion = "1"\nrequires-python = ">=3.10"\n',
+            encoding="utf-8",
+        )
+        output = project / f"{output_format}.lock"
+
+        status = run(
+            (
+                "lock",
+                str(source),
+                "--format",
+                output_format,
+                "--offline",
+                "--no-cache",
+                "--output",
+                str(output),
+            )
+        )
+
+        assert status == 0
+        assert output.is_file()
+
+    loaded = {
+        name
+        for name in ("pdm", "poetry", "uv")
+        if f"nab_project.lockfile.native.{name}" in sys.modules
+    }
+    assert loaded == {output_format}, loaded
+
+
 def _lock_policy() -> None:
     from nab_project.lockfile.policy import LockPolicy
 
@@ -225,6 +261,9 @@ CASES: dict[str, Callable[[], None]] = {
     "remote-build": _remote_build,
     "project-dependencies": _project_dependencies,
     "cli-lock": _cli_lock,
+    "cli-native-pdm": partial(_cli_native_lock, "pdm"),
+    "cli-native-poetry": partial(_cli_native_lock, "poetry"),
+    "cli-native-uv": partial(_cli_native_lock, "uv"),
     "lock-policy": _lock_policy,
 }
 

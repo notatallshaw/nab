@@ -1696,16 +1696,14 @@ def _emit_project_lock(
     reproduce: bool,
 ) -> None:
     """Write the native file against the consuming project declarations."""
-    from nab_project.lockfile.native.pdm import write_pdm_lock  # noqa: PLC0415 - native output only
-    from nab_project.lockfile.native.poetry import write_poetry_lock  # noqa: PLC0415 - native output only
-    from nab_project.lockfile.native.uv import write_uv_lock  # noqa: PLC0415 - native output only
-
     path = run.path
     target = _check_target_path(run)
     destination = None if _is_stdout(target) else target
     if destination is not None and previous_lock is None and not reproduce:
         previous_lock = read_lock_preferences(destination, native_format=output_format)
     if output_format == "uv":
+        from nab_project.lockfile.native.uv import write_uv_lock  # noqa: PLC0415
+
         document = read_input_document(
             path, input_format=run.input_format, project_input=run.project_input
         )
@@ -1722,9 +1720,13 @@ def _emit_project_lock(
             )
         )
     else:
+        if output_format == "pdm":
+            from nab_project.lockfile.native.pdm import write_pdm_lock as write  # noqa: PLC0415
+        else:
+            from nab_project.lockfile.native.poetry import write_poetry_lock as write  # noqa: PLC0415
+
         # Poetry and PDM check their content hash against the on-disk project.
         document = read_input_document(path, input_format=run.input_format)
-        write = write_pdm_lock if output_format == "pdm" else write_poetry_lock
         text = _render_or_exit(
             lambda: write(
                 lock_input,
