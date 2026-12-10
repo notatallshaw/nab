@@ -14,7 +14,7 @@ from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.http.httpx2 import Httpx2AsyncTransport
 from nab_index.http.transport import AsyncHttpTransport
 from nab_index.http.urllib3 import Urllib3AsyncTransport
-from nab_project.fetch import FetchCoordinator
+from nab_project.fetch.coordinator import FetchCoordinator
 
 
 class TestFetchCoordinatorTransport:

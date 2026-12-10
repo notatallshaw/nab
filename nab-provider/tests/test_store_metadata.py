@@ -158,7 +158,9 @@ class TestStoredMetadata:
 
     def test_store_metadata_error_fires_metadata_pending(self) -> None:
         idx = InMemoryIndex()
-        event, _ = idx.get_or_create_pending("metadata:foo:1.0:https://f/a.metadata")
+        event, _ = idx.get_or_create_pending(
+            ("metadata", "foo", "1.0", "https://f/a.metadata")
+        )
         idx.store_metadata_error(
             "foo", "1.0", MetadataHashMismatchError("bad"), "https://f/a.metadata"
         )
@@ -172,7 +174,9 @@ class TestStoredMetadata:
 
     def test_pending_event_set_on_metadata(self) -> None:
         idx = InMemoryIndex()
-        event, existed = idx.get_or_create_pending("metadata:foo:1.0:https://f/a.md")
+        event, existed = idx.get_or_create_pending(
+            ("metadata", "foo", "1.0", "https://f/a.md")
+        )
         assert not existed
         idx.store_metadata("foo", "1.0", "text", metadata_url="https://f/a.md")
         assert event.is_set()
@@ -262,7 +266,7 @@ class TestStoredMetadata:
 
     def test_store_sdist_metadata_fires_sdist_pending(self) -> None:
         idx = InMemoryIndex()
-        event, _ = idx.get_or_create_pending("sdist:foo:1.0")
+        event, _ = idx.get_or_create_pending(("sdist", "foo", "1.0"))
         assert not event.is_set()
         idx.store_sdist_metadata("foo", "1.0", "PKG-INFO\n")
         assert event.is_set()
@@ -276,7 +280,7 @@ class TestStoredMetadata:
 
     def test_store_sdist_metadata_error_fires_sdist_pending(self) -> None:
         idx = InMemoryIndex()
-        event, _ = idx.get_or_create_pending("sdist:foo:1.0")
+        event, _ = idx.get_or_create_pending(("sdist", "foo", "1.0"))
         assert not event.is_set()
         err = SdistHashMismatchError("boom")
         idx.store_sdist_metadata_error("foo", "1.0", err)
@@ -301,7 +305,9 @@ class TestStoredMetadata:
     def test_metadata_none_keeps_stored_sdist_pkg_info(self) -> None:
         """A failed sidecar fetch must not erase stored sdist PKG-INFO."""
         idx = InMemoryIndex()
-        event, _ = idx.get_or_create_pending("metadata:foo:1.0:https://f/a.md")
+        event, _ = idx.get_or_create_pending(
+            ("metadata", "foo", "1.0", "https://f/a.md")
+        )
         idx.store_sdist_metadata("foo", "1.0", "PKG-INFO\n")
         idx.store_metadata("foo", "1.0", None, metadata_url="https://f/a.md")
         assert event.is_set()
@@ -405,8 +411,7 @@ class TestRangeMetadata:
 
     def test_store_range_metadata_fires_pending(self) -> None:
         idx = InMemoryIndex()
-        key = f"range:widget:1.0:{_RANGE_URL_A}"
-        event, _ = idx.get_or_create_pending(key)
+        event, _ = idx.get_or_create_pending(("range", "widget", "1.0", _RANGE_URL_A))
         idx.store_range_metadata("widget", "1.0", _RANGE_URL_A, "META")
         assert event.is_set()
         assert idx.get_metadata("widget", "1.0", _RANGE_URL_A) == "META"
@@ -426,8 +431,7 @@ class TestRangeMetadata:
 
     def test_store_range_absent_fires_pending_without_slot(self) -> None:
         idx = InMemoryIndex()
-        key = f"range:widget:1.0:{_RANGE_URL_A}"
-        event, _ = idx.get_or_create_pending(key)
+        event, _ = idx.get_or_create_pending(("range", "widget", "1.0", _RANGE_URL_A))
         idx.store_range_absent("widget", "1.0", _RANGE_URL_A)
         assert event.is_set()
         assert idx.get_metadata("widget", "1.0", _RANGE_URL_A) is None
@@ -439,8 +443,7 @@ class TestRangeMetadata:
 
     def test_store_range_error_fires_pending_and_records(self) -> None:
         idx = InMemoryIndex()
-        key = f"range:widget:1.0:{_RANGE_URL_A}"
-        event, _ = idx.get_or_create_pending(key)
+        event, _ = idx.get_or_create_pending(("range", "widget", "1.0", _RANGE_URL_A))
         error = MalformedSimpleResponseError("bad")
         idx.store_range_error("widget", "1.0", _RANGE_URL_A, error)
         assert event.is_set()

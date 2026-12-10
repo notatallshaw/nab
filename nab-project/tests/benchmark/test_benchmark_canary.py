@@ -11,8 +11,12 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from nab_project.fetch import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexRoute
-from nab_provider.index.config import IndexConfig, SimpleSerialization
+from nab_provider.index.config import (
+    DEFAULT_INDEX_NAME,
+    DEFAULT_INDEX_URL,
+    IndexConfig,
+    SimpleSerialization,
+)
 from nab_provider.provider import Provider, ProviderStats
 from nab_provider.target import ResolveTarget
 from nab_provider.testing import make_coordinator
@@ -446,7 +450,7 @@ def test_canary_prepares_inputs_and_summarizes_repeated_runs(
             SimpleSerialization.HTML,
         ),
     )
-    assert module.index_routes(config) == [IndexRoute("demo", "private")]
+    assert module.index_routes(config) == {"demo": "private"}
 
     assert len(config.package_overrides) == 1
     assert config.package_overrides[0].build_policy is module.BuildPolicy.BUILD_REMOTE

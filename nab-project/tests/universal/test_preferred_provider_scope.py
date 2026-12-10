@@ -10,7 +10,7 @@ from packaging.requirements import Requirement
 from packaging.version import Version
 
 from nab_index.http.httpx import HttpxAsyncTransport
-from nab_project.fetch import FetchCoordinator
+from nab_project.fetch.coordinator import FetchCoordinator
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.model import IndexPin
 from nab_project.resolve import resolve_with_coordinator

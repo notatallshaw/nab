@@ -25,7 +25,7 @@ def test_complete_listing_reads_share_the_published_snapshot() -> None:
         return files
 
     snapshot = ListingSnapshot(decode)
-    wait, _ = index.get_or_create_pending("listing:pkg")
+    wait, _ = index.get_or_create_pending(("listing", "pkg"))
     index.store_listing("pkg", snapshot)
 
     assert wait.is_set()
@@ -183,7 +183,7 @@ class TestListingsAndRequests:
 
     def test_offline_listing_miss_fires_listing_pending(self) -> None:
         idx = InMemoryIndex()
-        event, _ = idx.get_or_create_pending("listing:foo")
+        event, _ = idx.get_or_create_pending(("listing", "foo"))
         idx.store_listing("foo", [], offline_miss=True)
         assert event.is_set()
 
@@ -212,7 +212,7 @@ class TestListingsAndRequests:
 
     def test_pending_event_set_on_listing(self) -> None:
         idx = InMemoryIndex()
-        event, existed = idx.get_or_create_pending("listing:foo")
+        event, existed = idx.get_or_create_pending(("listing", "foo"))
         assert not existed
         assert not event.is_set()
         wheels = [make_wheel(package="foo", has_metadata=False)]
@@ -222,8 +222,8 @@ class TestListingsAndRequests:
 
     def test_get_or_create_existing(self) -> None:
         idx = InMemoryIndex()
-        first, existed1 = idx.get_or_create_pending("key")
-        second, existed2 = idx.get_or_create_pending("key")
+        first, existed1 = idx.get_or_create_pending(("listing", "pkg"))
+        second, existed2 = idx.get_or_create_pending(("listing", "pkg"))
         assert not existed1
         assert existed2
         assert first is second
@@ -231,10 +231,10 @@ class TestListingsAndRequests:
     def test_repeated_request_gets_a_set_event_after_publication(self) -> None:
         """A published key still reports as existing, and its event is set."""
         idx = InMemoryIndex()
-        idx.get_or_create_pending("listing:foo")
+        idx.get_or_create_pending(("listing", "foo"))
         idx.store_listing("foo", [])
 
-        event, existed = idx.get_or_create_pending("listing:foo")
+        event, existed = idx.get_or_create_pending(("listing", "foo"))
 
         assert existed
         assert event.is_set()
@@ -294,7 +294,7 @@ class TestSourceArchives:
 
     def test_sdist_archive_pending_event_fires(self) -> None:
         idx = InMemoryIndex()
-        event, _ = idx.get_or_create_pending("sdist-archive:foo:1.0")
+        event, _ = idx.get_or_create_pending(("sdist-archive", "foo", "1.0"))
         assert not event.is_set()
         idx.store_sdist_archive("foo", "1.0", b"bytes")
         assert event.is_set()
@@ -307,7 +307,7 @@ class TestSourceArchives:
 
     def test_store_sdist_archive_error_fires_pending(self) -> None:
         idx = InMemoryIndex()
-        event, _ = idx.get_or_create_pending("sdist-archive:foo:1.0")
+        event, _ = idx.get_or_create_pending(("sdist-archive", "foo", "1.0"))
         assert not event.is_set()
         err = SdistHashMismatchError("boom")
         idx.store_sdist_archive_error("foo", "1.0", err)

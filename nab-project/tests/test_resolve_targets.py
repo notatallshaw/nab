@@ -38,7 +38,6 @@ from nab_project.conflicts import (
     ConflictSet,
     conflict_forks,
 )
-from nab_project.fetch import DEFAULT_INDEX_URL
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.disjointness import DisjointnessError
 from nab_project.lockfile.errors import LockValidationError, MissingHashError
@@ -63,7 +62,7 @@ from nab_project.resolve import (
 )
 from nab_project.toml_io import load_path
 from nab_provider.errors import ConfigError
-from nab_provider.index.config import IndexConfig
+from nab_provider.index.config import DEFAULT_INDEX_URL, IndexConfig
 from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.marker_holds import DependencyMarkerEvaluator, dependency_marker_holds
 from nab_provider.metadata import WheelMetadata

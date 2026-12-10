@@ -30,7 +30,7 @@ Supported imports:
     nab_project.lockfile.validate  InvalidLockfileError, LockfileSyntaxError,
         RootRequirement, check_locked, resolve_dependency_references
     nab_project.download  run_download
-    nab_project.fetch  FetchCoordinator
+    nab_project.fetch.coordinator  FetchCoordinator
     nab_project.inputs  ResolveInputs
     nab_project.resolve  ProjectFetchPort, ResolveBatch, ResolveResult, TargetResult,
         resolve_for_targets, resolve_with_coordinator, plan_project_inputs,

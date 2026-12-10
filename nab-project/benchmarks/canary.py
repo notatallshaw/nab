@@ -69,7 +69,8 @@ from benchmark_source import get_git_source_state
 from packaging.ranges import VersionRange
 
 from nab_index.http.httpx import HttpxAsyncTransport
-from nab_project.fetch import FetchCoordinator, index_routes
+from nab_project.fetch.coordinator import FetchCoordinator
+from nab_project.fetch.indexes import index_routes
 from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
 from nab_provider.provider import (
     BuildPolicy,
@@ -254,8 +255,8 @@ def run_one(
                 "target": _target_manifest(target),
                 "indexes": benchmark_index_settings(config.indexes),
                 "index_routes": [
-                    {"name": route.name, "index": route.index}
-                    for route in index_routes(config)
+                    {"name": name, "index": index}
+                    for name, index in index_routes(config).items()
                 ],
                 "build_policy_overrides": {
                     override.name: override.build_policy.value

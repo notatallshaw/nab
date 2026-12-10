@@ -15,7 +15,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 from nab_index.http.httpx import HttpxAsyncTransport
-from nab_project.fetch import FetchCoordinator
+from nab_project.fetch.coordinator import FetchCoordinator
 from nab_provider.fetch_port import PrefetchSettings
 from nab_provider.provider import Provider
 from nab_provider.testing import make_metadata, make_wheel

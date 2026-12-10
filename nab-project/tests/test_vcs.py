@@ -12,7 +12,7 @@ from packaging.version import Version
 
 from nab_index.http.httpx import HttpxAsyncTransport
 from nab_project._resolve.cache import resolve_cache_scope
-from nab_project.fetch import FetchCoordinator
+from nab_project.fetch.coordinator import FetchCoordinator
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.builder import build_target_lock
 from nab_project.lockfile.model import VcsPin

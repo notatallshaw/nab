@@ -23,9 +23,32 @@ if TYPE_CHECKING:
     from nab_provider.overrides import IndexOverride, PackageOverride
     from nab_provider.target import ResolveTarget
 
-__all__ = ["enforce_build_policy_for_targets"]
+    from .inputs import ResolveInputs
+
+__all__ = ["builds_remote_sdists", "enforce_build_policy_for_targets"]
 
 _logger = logging.getLogger(__name__)
+
+
+def builds_remote_sdists(inputs: ResolveInputs | None) -> bool:
+    """Whether ``inputs`` names ``build-remote`` anywhere.
+
+    Coarser than :meth:`~nab_provider.provider.Provider.effective_build_policy`,
+    which decides per version. Holding sdist archives is a whole-run decision,
+    so an upper bound on what could reach a build is enough.
+    """
+    if inputs is None:
+        return False
+    if inputs.build_policy is BuildPolicy.BUILD_REMOTE:
+        return True
+
+    return any(
+        override.build_policy is BuildPolicy.BUILD_REMOTE
+        for override in inputs.package_overrides
+    ) or any(
+        override.build_policy is BuildPolicy.BUILD_REMOTE
+        for override in inputs.index_overrides.values()
+    )
 
 
 def enforce_build_policy_for_targets(

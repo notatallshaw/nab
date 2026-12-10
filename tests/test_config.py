@@ -53,17 +53,16 @@ from nab_project.conflicts import (
     conflict_forks,
     validate_conflict_minimums,
 )
-from nab_project.fetch import (
-    DEFAULT_INDEX_NAME,
-    DEFAULT_INDEX_URL,
-    IndexRoute,
-    index_cache_floors,
-    index_routes,
-)
+from nab_project.fetch.indexes import index_cache_floors, index_routes
 from nab_project.inputs import ResolveInputs
 from nab_project.project_input.workspace import WorkspaceConfig
 from nab_provider.errors import ConfigError
-from nab_provider.index.config import IndexConfig, SimpleSerialization
+from nab_provider.index.config import (
+    DEFAULT_INDEX_NAME,
+    DEFAULT_INDEX_URL,
+    IndexConfig,
+    SimpleSerialization,
+)
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import ResolveMode
 from nab_provider.provider import (
@@ -4027,9 +4026,7 @@ class TestPackageSugar:
             '[tool.nab.packages.acme-core]\nindex = "internal"\n',
         )
         config = read_pyproject_config(path, discover_workspace=False)
-        assert index_routes(config.resolve_inputs()) == [
-            IndexRoute(name="acme-core", index="internal"),
-        ]
+        assert index_routes(config.resolve_inputs()) == {"acme-core": "internal"}
 
     def test_routing_with_version_specifier_rejected(self, tmp_path: Path) -> None:
         path = write(
@@ -4214,7 +4211,7 @@ class TestPackageSugar:
     def test_non_routing_entry_skipped_in_routes(self, tmp_path: Path) -> None:
         path = write(tmp_path, '[tool.nab.packages.foo]\ndist-policy = "sdist-only"\n')
         config = read_pyproject_config(path, discover_workspace=False)
-        assert index_routes(config.resolve_inputs()) == []
+        assert index_routes(config.resolve_inputs()) == {}
 
     def test_uppercase_name_and_specifier_in_one_key(self, tmp_path: Path) -> None:
         # The key is Requirement()-parsed before only its .name is
@@ -4300,10 +4297,10 @@ class TestPackageRules:
             'index = "internal"\n',
         )
         config = read_pyproject_config(path, discover_workspace=False)
-        assert index_routes(config.resolve_inputs()) == [
-            IndexRoute(name="acme-core", index="internal"),
-            IndexRoute(name="acme-utils", index="internal"),
-        ]
+        assert index_routes(config.resolve_inputs()) == {
+            "acme-core": "internal",
+            "acme-utils": "internal",
+        }
 
     def test_routing_with_version_specifier_rejected(self, tmp_path: Path) -> None:
         # The rule form shares the bare-name routing guard with the table

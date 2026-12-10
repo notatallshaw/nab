@@ -1,4 +1,4 @@
-"""Property tests for :class:`nab_project.fetch.FetchCoordinator`.
+"""Property tests for :class:`nab_project.fetch.coordinator.FetchCoordinator`.
 
 Drives the real coordinator (real thread, real event loop, real queue)
 with a fake async index client that completes requests in randomised
@@ -32,7 +32,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from nab_project.fetch import FetchCoordinator
+from nab_project.fetch.coordinator import FetchCoordinator
 from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.index.listing import ListingResult
 from nab_provider.index.store import sdist_artifact_key

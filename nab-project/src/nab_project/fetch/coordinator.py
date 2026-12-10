@@ -22,16 +22,15 @@ __lazy_modules__ = (
     "nab_index.wheel.range",
     "nab_project._build.remote",
     "nab_project._sources",
+    "nab_project.build_policy",
+    "nab_project.fetch._prefetch",
+    "nab_project.fetch.indexes",
     "nab_project.toml_io",
     "nab_provider.fetch_port",
-    "nab_provider.index.config",
-    "nab_provider.index.files",
     "nab_provider.index.store",
     "nab_provider.metadata",
-    "nab_provider.policy",
     "nab_provider.project_requirements",
     "nab_provider.yanked.files",
-    "nab_resolver.diagnostics",
     "packaging.utils",
     "threading",
     "urllib.parse",
@@ -43,15 +42,13 @@ import threading
 from collections import defaultdict
 from functools import partial
 from itertools import islice
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from packaging.utils import canonicalize_name
 
 from nab_candidates.records import Record
 from nab_index.cache import (
-    CacheBackend,
-    NullCache,
     OfflineError,
     OnDiskCache,
     invalidate_cache_reads,
@@ -61,7 +58,6 @@ from nab_index.file_urls import is_file_url, parse_file_url
 from nab_index.http.transport import (
     IDENTITY_HEADERS,
     IdleClosableTransport,
-    TunedHttpTransport,
     raise_unless_ok,
 )
 from nab_index.simple.cached import (
@@ -74,51 +70,43 @@ from nab_index.simple.local import LocalIndexClient
 from nab_index.simple.routing import MultiIndexClient
 from nab_index.wheel.range import WheelRangeReader
 from nab_provider.errors import IndexAccessError
-from nab_provider.fetch_port import PrefetchSettings, RangeOutcome
-from nab_provider.index.config import (
-    DEFAULT_INDEX_NAME,
-    DEFAULT_INDEX_URL,
-    IndexConfig,
-    SimpleSerialization,
-)
-from nab_provider.index.files import SdistFile, WheelFile
-from nab_provider.index.store import (
-    InMemoryIndex,
-    metadata_pending_key,
-    range_pending_key,
-    sdist_artifact_key,
-)
+from nab_provider.fetch_port import RangeOutcome
+from nab_provider.index.store import InMemoryIndex, sdist_artifact_key
 from nab_provider.metadata import static_project_from_table
-from nab_provider.policy import BuildPolicy
 from nab_provider.project_requirements import project_with_static_requires_python
 from nab_provider.yanked.files import YankedListing
-from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
-from . import _fetch_requests as fetch_requests
-from ._build.remote import build_remote_sdist
-from ._concurrency import validate_max_concurrency
-from ._sources import materialize_source
-from .toml_io import loads_if_valid
+from .._build.remote import build_remote_sdist
+from .._concurrency import validate_max_concurrency
+from .._sources import materialize_source
+from ..build_policy import builds_remote_sdists
+from ..toml_io import loads_if_valid
+from . import _requests as fetch_requests
+from ._prefetch import (
+    listing_prefetch_window,
+    metadata_prefetch_groups,
+    resolve_prefetch_settings,
+)
+from .indexes import coordinator_cache, disk_index_cache, resolve_indexes
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
+    from pathlib import Path
 
     from typing_extensions import Self
 
+    from nab_index.cache import CacheBackend
+    from nab_index.http.transport import AsyncHttpTransport
+    from nab_provider.fetch_port import PrefetchSettings
+    from nab_provider.index.config import IndexConfig
+    from nab_provider.index.files import SdistFile, WheelFile
     from nab_provider.index.listing import ListingResult
-    from nab_provider.overrides import IndexOverride, PackageOverride
+    from nab_provider.metadata import WheelMetadata
+    from nab_provider.sources.model import SourceMaterialization, SourceRequest
 
-__all__ = [
-    "DEFAULT_INDEX_NAME",
-    "DEFAULT_INDEX_URL",
-    "FetchCoordinator",
-    "InMemoryIndex",
-    "IndexRoute",
-    "WarmSyncStats",
-    "builds_remote_sdists",
-    "index_cache_floors",
-    "index_routes",
-]
+    from ..inputs import ResolveInputs
+
+__all__ = ["DEFAULT_MAX_CONCURRENCY", "FetchCoordinator", "WarmSyncStats"]
 
 
 # How many fetches a resolve opens at once when its caller names no bound.
@@ -133,42 +121,7 @@ _COORDINATOR_JOIN_TIMEOUT_SECONDS = 10
 # blob's materialize dominates that overhead.
 _WARM_SYNC_MIN_BLOB_BYTES = 64 * 1024
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    from nab_index.http.transport import AsyncHttpTransport
-    from nab_provider.metadata import WheelMetadata
-    from nab_provider.sources.model import SourceMaterialization, SourceRequest
-
-    from .inputs import ResolveInputs
-
 logger = logging.getLogger(__name__)
-
-
-def _resolve_prefetch_settings(
-    transport: AsyncHttpTransport, override: PrefetchSettings | None
-) -> PrefetchSettings:
-    """Snapshot backend recommendations below explicit operation settings."""
-    backend = (
-        transport.prefetch_settings
-        if isinstance(transport, TunedHttpTransport)
-        else PrefetchSettings()
-    )
-    metadata = backend.metadata_versions
-    lookahead = backend.lookahead_versions
-    root_metadata = backend.root_metadata_versions
-    if override is not None:
-        if override.metadata_versions is not None:
-            metadata = override.metadata_versions
-        if override.lookahead_versions is not None:
-            lookahead = override.lookahead_versions
-        if override.root_metadata_versions is not None:
-            root_metadata = override.root_metadata_versions
-    return PrefetchSettings(
-        metadata_versions=metadata,
-        lookahead_versions=lookahead,
-        root_metadata_versions=root_metadata,
-    )
 
 
 def _done_event() -> threading.Event:
@@ -176,80 +129,6 @@ def _done_event() -> threading.Event:
     event = threading.Event()
     event.set()
     return event
-
-
-class IndexRoute(Record):
-    """Per-package index routing rule (a strict pin to one index).
-
-    ``name`` is the package name (canonicalised internally).  ``index``
-    is the *name* of an :class:`IndexConfig` declared in the
-    coordinator's ordered list.  Routing decides where to fetch a
-    package's listing before any version is known, so a route carries no
-    version scope and no marker; the override layer guarantees at most one
-    route per package.
-    """
-
-    __slots__ = __match_args__ = ("name", "index")
-
-    name: str
-    index: str
-
-    def __init__(self, name: str, index: str) -> None:
-        """Bind a package name to its declared index."""
-        self.name = name
-        self.index = index
-
-
-def _resolve_routes(routes: list[IndexRoute]) -> dict[str, str]:
-    """Reduce routes to ``{canonical_name: index_name}``.
-
-    At most one route exists per package (the override layer rejects two
-    routes for one name at parse time), so this is a straight projection.
-    """
-    return {canonicalize_name(entry.name): entry.index for entry in routes}
-
-
-def index_routes(inputs: ResolveInputs) -> list[IndexRoute]:
-    """Project the routing package overrides into coordinator :class:`IndexRoute`s.
-
-    Each per-package override that sets ``index`` contributes one route,
-    keyed by its bare package name.  A routing entry always uses a
-    bare-name requirement (parse-time guarantee), and the parse-time
-    non-overlap check forbids two routes for one package, so the resulting
-    route map has at most one entry per name.
-    """
-    return [
-        IndexRoute(name=override.name, index=override.index)
-        for override in inputs.package_overrides
-        if override.index is not None
-    ]
-
-
-def index_cache_floors(inputs: ResolveInputs) -> dict[str, int]:
-    """Project per-index cache-freshness floors, keyed by index name."""
-    return {
-        name: override.assume_fresh_seconds
-        for name, override in inputs.index_overrides.items()
-        if override.assume_fresh_seconds is not None
-    }
-
-
-def builds_remote_sdists(inputs: ResolveInputs | None) -> bool:
-    """Whether ``inputs`` names ``build-remote`` anywhere.
-
-    Coarser than :meth:`~nab_provider.provider.Provider.effective_build_policy`,
-    which decides per version. Holding sdist archives is a whole-run decision,
-    so an upper bound on what could reach a build is enough.
-    """
-    if inputs is None:
-        return False
-    if inputs.build_policy is BuildPolicy.BUILD_REMOTE:
-        return True
-    overrides: tuple[PackageOverride | IndexOverride, ...] = (
-        *inputs.package_overrides,
-        *inputs.index_overrides.values(),
-    )
-    return any(o.build_policy is BuildPolicy.BUILD_REMOTE for o in overrides)
 
 
 class WarmSyncStats(Record):
@@ -304,89 +183,6 @@ class WarmSyncStats(Record):
 _QueueItem = fetch_requests.FetchRequest | list[fetch_requests.FetchRequest] | None
 
 
-def _disk_index_cache(cache_dir: Path, index: IndexConfig) -> OnDiskCache:
-    """Use the same listing namespace for an index client and its file filters."""
-    return OnDiskCache(cache_dir, index.url, serialization=index.serialization)
-
-
-def _coordinator_cache(
-    indexes: Sequence[IndexConfig],
-    *,
-    cache_backend: CacheBackend | None,
-    cache_dir: Path | None,
-) -> CacheBackend:
-    """Validate an explicit backend or build the first index's cache."""
-    if cache_backend is not None and len(indexes) > 1:
-        report = DiagnosticMessage(
-            "explicit cache_backend is incompatible with more than one index",
-            suggestions=(
-                Suggestion("pass cache_dir so each index gets its own cache."),
-            ),
-        )
-        raise ValueError(report)
-
-    if cache_backend is not None and any(
-        idx.serialization is not SimpleSerialization.NEGOTIATE for idx in indexes
-    ):
-        report = DiagnosticMessage(
-            ("explicit cache_backend is incompatible with a pinned serialization"),
-            suggestions=(
-                Suggestion(
-                    "pass cache_dir so the pinned index gets a cache of its own."
-                ),
-            ),
-        )
-        raise ValueError(report)
-
-    if cache_backend is not None:
-        return cache_backend
-
-    if cache_dir is not None:
-        return _disk_index_cache(cache_dir, indexes[0])
-
-    return NullCache()
-
-
-def _metadata_prefetch_groups(
-    files: Sequence[WheelFile | SdistFile],
-    wanted: int,
-    version_filter: Callable[[str], bool] | None = None,
-) -> dict[str, list[WheelFile]]:
-    """Group sidecar candidates within the requested version window."""
-    newest: dict[str, list[WheelFile]] = {}
-    if not wanted:
-        return newest
-
-    previous_version: str | None = None
-    admitted = True
-    for file in reversed(files):
-        if not (isinstance(file, WheelFile) and file.has_metadata) or file.yanked:
-            continue
-        if version_filter is not None and file.version != previous_version:
-            previous_version = file.version
-            admitted = version_filter(file.version)
-        if not admitted:
-            continue
-
-        group = newest.get(file.version)
-        if group is None:
-            if len(newest) == wanted:
-                break
-            group = []
-            newest[file.version] = group
-        group.append(file)
-    return newest
-
-
-def _listing_prefetch_window(
-    files: Sequence[WheelFile | SdistFile], wanted: int
-) -> list[WheelFile | SdistFile]:
-    """Keep every sidecar choice that the requested prefetch window can visit."""
-    groups = _metadata_prefetch_groups(files, wanted)
-    # Restore listing order for the fetcher, which groups files in reverse.
-    return [file for group in reversed(groups.values()) for file in reversed(group)]
-
-
 class _RangePrefetch:
     """An origin's measured range support and the current target's mandatory wheels."""
 
@@ -398,23 +194,6 @@ class _RangePrefetch:
 def _wheel_origin(url: str) -> tuple[str, str]:
     parsed = urlsplit(url)
     return parsed.scheme, parsed.netloc
-
-
-def _resolve_indexes(indexes: list[IndexConfig] | None) -> list[IndexConfig]:
-    if indexes is None:
-        return [IndexConfig(DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL)]
-
-    if not indexes:
-        msg = "indexes must contain at least one IndexConfig"
-        raise ValueError(msg)
-
-    names = [idx.name for idx in indexes]
-    if len(names) != len(set(names)):
-        duplicates = sorted({n for n in names if names.count(n) > 1})
-        msg = f"duplicate index names: {duplicates}"
-        raise ValueError(msg)
-
-    return list(indexes)
 
 
 class FetchCoordinator:
@@ -445,7 +224,7 @@ class FetchCoordinator:
         offline: bool = False,
         start_on_demand: bool = False,
         cache_file_filters: bool = False,
-        index_routes: list[IndexRoute] | None = None,
+        index_routes: Mapping[str, str] | None = None,
         index_cache_floors: Mapping[str, int] | None = None,
         on_fetch: Callable[[], None] | None = None,
         build_config: ResolveInputs | None = None,
@@ -458,7 +237,7 @@ class FetchCoordinator:
         ``indexes`` is ordered and its names must be unique. It defaults to
         PyPI when omitted. ``max_concurrency`` must allow at least one fetch.
 
-        ``index_routes`` pins package listings to named indexes.
+        ``index_routes`` maps package names to the indexes that serve them.
         ``index_cache_floors`` maps index names to read-time freshness floors
         in seconds. Local ``file:`` indexes do not use a cache or floor.
 
@@ -466,7 +245,7 @@ class FetchCoordinator:
         ``cache_backend`` supplies the single-index cache.
 
         If both are passed, ``cache_backend`` may serve synchronous warm hits
-        while async fetches use ``cache_dir``. Pass only one.
+        while async fetches use ``cache_dir``.
 
         An explicit backend cannot partition several indexes or a pinned
         serialization.
@@ -479,12 +258,10 @@ class FetchCoordinator:
         """
         validate_max_concurrency(max_concurrency)
 
-        self.indexes = _resolve_indexes(indexes)
+        self.indexes = resolve_indexes(indexes)
         self._transport = transport
         self._max_concurrency = max_concurrency
-        self.prefetch_settings = _resolve_prefetch_settings(
-            transport, prefetch_settings
-        )
+        self.prefetch_settings = resolve_prefetch_settings(transport, prefetch_settings)
         self._metadata_prefetch_filters: dict[str, Callable[[str], bool]] = {}
         self._metadata_prefetch_defer: Callable[[str], bool] | None = None
         self._metadata_prefetch_admit: Callable[[list[WheelFile]], bool] | None = None
@@ -494,12 +271,12 @@ class FetchCoordinator:
         self._offline = offline
         self._start_on_demand = start_on_demand
 
-        self._cache = _coordinator_cache(
+        self._cache = coordinator_cache(
             self.indexes, cache_backend=cache_backend, cache_dir=cache_dir
         )
 
         self._cache_dir = cache_dir
-        self._index_routes = list(index_routes or [])
+        self._index_routes = dict(index_routes or {})
         self._index_cache_floors = dict(index_cache_floors or {})
 
         self._build_config = build_config
@@ -559,9 +336,9 @@ class FetchCoordinator:
         if cache_file_filters and cache_backend is None and self._cache_dir is not None:
             for cfg in self.indexes:
                 if not is_file_url(cfg.url):
-                    disk = _disk_index_cache(self._cache_dir, cfg)
+                    disk = disk_index_cache(self._cache_dir, cfg)
                     filters[cfg.name] = PreparedListingCache(
-                        disk, self._prefetch_count, _listing_prefetch_window
+                        disk, self._prefetch_count, listing_prefetch_window
                     )
         return sync_listings, sync_metadata, filters
 
@@ -887,12 +664,9 @@ class FetchCoordinator:
             speculative = False
 
         if self.index.listing_source(package) is not None:
-            done = threading.Event()
-            done.set()
-            return done
+            return _done_event()
 
-        key = f"listing:{package}"
-        event, existed = self.index.get_or_create_pending(key)
+        event, existed = self.index.get_or_create_pending(("listing", package))
         if existed:
             return event
 
@@ -948,12 +722,11 @@ class FetchCoordinator:
         """Request the sidecar at ``url`` as the metadata for ``(package, version)``."""
         self._check_alive()
         if self.index.has_metadata(package, version, url):
-            done = threading.Event()
-            done.set()
-            return done
+            return _done_event()
 
-        key = metadata_pending_key(package, version, url)
-        event, existed = self.index.get_or_create_pending(key)
+        event, existed = self.index.get_or_create_pending(
+            ("metadata", package, version, url)
+        )
         if not existed and not self._try_metadata_sync(package, version, url):
             self._submit(
                 fetch_requests.SidecarMetadata(
@@ -1028,8 +801,9 @@ class FetchCoordinator:
     ) -> threading.Event:
         """Share one in-flight or completed read of the exact wheel."""
         self._check_alive()
-        key = range_pending_key(package, version, wheel_url)
-        event, existed = self.index.get_or_create_pending(key)
+        event, existed = self.index.get_or_create_pending(
+            ("range", package, version, wheel_url)
+        )
         if not existed:
             self._submit(
                 fetch_requests.RangeMetadata(
@@ -1051,15 +825,16 @@ class FetchCoordinator:
     ) -> threading.Event:
         """Request sdist PKG-INFO extraction.
 
-        Uses a separate ``sdist:`` pending key so it can fire even
+        Uses an sdist pending key so it can run even
         when a prior wheel metadata fetch already cached ``None``
         for the same ``(package, version)`` slot. The fetcher verifies the
         downloaded archive against ``sdist_hashes`` before extraction.
         """
         self._check_alive()
         source_key = sdist_artifact_key(version, url)
-        key = f"sdist:{package}:{source_key}"
-        event, existed = self.index.get_or_create_pending(key)
+        event, existed = self.index.get_or_create_pending(
+            ("sdist", package, source_key)
+        )
         if not existed and not self._try_sdist_sync(package, source_key):
             self._submit(
                 fetch_requests.SdistMetadata(
@@ -1100,8 +875,10 @@ class FetchCoordinator:
         before storing the bytes.
         """
         self._check_alive()
-        key = f"sdist-archive:{package}:{sdist_artifact_key(version, url)}"
-        event, existed = self.index.get_or_create_pending(key)
+        source_key = sdist_artifact_key(version, url)
+        event, existed = self.index.get_or_create_pending(
+            ("sdist-archive", package, source_key)
+        )
         if not existed:
             self._submit(
                 fetch_requests.SdistArchive(
@@ -1128,8 +905,9 @@ class FetchCoordinator:
         :meth:`request_sdist_archive`; the caller checks the declared hashes.
         """
         self._check_alive()
-        key = f"sdist-archive:{package}:{version}"
-        event, existed = self.index.get_or_create_pending(key)
+        event, existed = self.index.get_or_create_pending(
+            ("sdist-archive", package, version)
+        )
         if not existed:
             self._submit(
                 fetch_requests.DirectArchive(
@@ -1218,8 +996,9 @@ class FetchCoordinator:
                 results.append((package, version, _done_event()))
                 continue
 
-            key = metadata_pending_key(package, version, url)
-            event, existed = self.index.get_or_create_pending(key)
+            event, existed = self.index.get_or_create_pending(
+                ("metadata", package, version, url)
+            )
             if not existed and not self._try_metadata_sync(package, version, url):
                 batch.append(
                     fetch_requests.SidecarMetadata(
@@ -1263,9 +1042,8 @@ class FetchCoordinator:
         :class:`MultiIndexClient` whose underlying clients share the
         coordinator's transport but get their own per-URL cache.
         """
-        override_map = _resolve_routes(self._index_routes)
         wheel_range_reader = WheelRangeReader()
-        if len(self.indexes) == 1 and not override_map:
+        if len(self.indexes) == 1 and not self._index_routes:
             return self._build_index_client(self.indexes[0], wheel_range_reader)
 
         clients_by_name: dict[str, CachedAsyncSimpleClient | LocalIndexClient] = {}
@@ -1277,7 +1055,7 @@ class FetchCoordinator:
         return MultiIndexClient(
             clients_by_name,
             order,
-            override_map,
+            self._index_routes,
         )
 
     def _build_index_client(
@@ -1299,7 +1077,7 @@ class FetchCoordinator:
 
         backend: CacheBackend
         if self._cache_dir is not None:
-            backend = _disk_index_cache(self._cache_dir, cfg)
+            backend = disk_index_cache(self._cache_dir, cfg)
         else:
             backend = self._cache
         return CachedAsyncSimpleClient(
@@ -1649,7 +1427,7 @@ class FetchCoordinator:
         runs, so a wheel it releases mid-walk answers no metadata URL and
         is skipped (:func:`~nab_provider.index.files.release_wheel_payload`).
         """
-        newest = _metadata_prefetch_groups(files, self._prefetch_count, metadata_filter)
+        newest = metadata_prefetch_groups(files, self._prefetch_count, metadata_filter)
 
         version_filter = self._metadata_prefetch_filters.get(package)
         # Keep one target's ranking for this listing's speculative requests.
@@ -1786,7 +1564,7 @@ class FetchCoordinator:
         self.index.store_sdist_metadata(package, source_key, pkg_info)
 
     def _release_archive_if_metadata_is_static(
-        self, package: str, version: str, table: Mapping[str, Any] | None
+        self, package: str, version: str, table: Mapping[str, object] | None
     ) -> None:
         """Keep the archive if a build may supply dependencies or Requires-Python."""
         if self._sdist_archive_hold is None or table is None:

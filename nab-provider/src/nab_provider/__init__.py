@@ -16,8 +16,8 @@ Supported imports:
     nab_provider.index.listing  ListingDiagnostics, ListingResult
     nab_provider.index.snapshot  FileFilterCounts, FileFilterKey, FileFilterResult,
         ListingSnapshot
-    nab_provider.index.store  InMemoryIndex, WheelMetadataContext, metadata_pending_key,
-        range_pending_key, sdist_artifact_key
+    nab_provider.index.store  InMemoryIndex, PendingKey, WheelMetadataContext,
+        sdist_artifact_key
     nab_provider.target  ResolveTarget
     nab_provider.environment  classify_dependency, marker_environment
     nab_provider.requirements_file  expand_project_requirements

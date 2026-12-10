@@ -3,7 +3,7 @@
 The host hands in one :class:`~nab_provider.target.ResolveTarget` per
 environment, whether it read a matrix declaring many or a bare project
 declaring none.  Each gets a single-environment resolve against a shared
-:class:`~nab_project.fetch.FetchCoordinator`, so a package's listing is
+:class:`~nab_project.fetch.coordinator.FetchCoordinator`, so a package's listing is
 read once across them, a version's wheel metadata once per wheel they
 pick, and an sdist's ``PKG-INFO`` once per archive URL.
 
@@ -106,6 +106,7 @@ from ._resolve.engine import (
     env_signature,
 )
 from ._resolve.port import ProjectFetchPort
+from .build_policy import builds_remote_sdists
 from .conflicts import (
     ConflictFork,
     ConflictKind,
@@ -115,13 +116,8 @@ from .conflicts import (
     validate_conflict_exclusions,
     validate_conflict_minimums,
 )
-from .fetch import (
-    DEFAULT_MAX_CONCURRENCY,
-    FetchCoordinator,
-    builds_remote_sdists,
-    index_cache_floors,
-    index_routes,
-)
+from .fetch.coordinator import DEFAULT_MAX_CONCURRENCY, FetchCoordinator
+from .fetch.indexes import index_cache_floors, index_routes
 from .inputs import ResolveInputs
 from .lockfile.model import LockInput, TargetLock
 from .project_input import pyproject as pyproject_files

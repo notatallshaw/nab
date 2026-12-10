@@ -28,11 +28,7 @@ from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.simple.local import LocalIndexClient, UnreadableLocalIndexError
 from nab_project._build import remote as project_remote_build
 from nab_project._resolve.engine import _raise_for_source_python
-from nab_project.fetch import (
-    DEFAULT_INDEX_URL,
-    FetchCoordinator,
-    IndexRoute,
-)
+from nab_project.fetch.coordinator import FetchCoordinator
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_with_coordinator
 from nab_provider.errors import (
@@ -43,7 +39,7 @@ from nab_provider.errors import (
     YankAdmissionRequiredError,
 )
 from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
-from nab_provider.index.config import IndexConfig
+from nab_provider.index.config import DEFAULT_INDEX_URL, IndexConfig
 from nab_provider.index.files import SdistFile, WheelFile, rehydrated_wheel
 from nab_provider.index.store import sdist_artifact_key
 from nab_provider.marker_holds import UnevaluableMarkerError, dependency_marker_holds
@@ -445,14 +441,14 @@ class TestNoVersionsReasons:
                 None,
                 id="two-indexes",
             ),
-            pytest.param(None, [IndexRoute("other", "pypi")], id="one-index-one-route"),
+            pytest.param(None, {"other": "pypi"}, id="one-index-one-route"),
         ],
     )
     def test_offline_cold_cache_miss_reports_offline_not_absence(
         self,
         tmp_path: Path,
         indexes: list[IndexConfig] | None,
-        routes: list[IndexRoute] | None,
+        routes: dict[str, str] | None,
     ) -> None:
         """An offline miss is reported as offline rather than absence.
 
@@ -520,7 +516,7 @@ class TestNoVersionsReasons:
                 IndexConfig("pypi", public.as_uri()),
                 IndexConfig("internal", internal.as_uri()),
             ],
-            index_routes=[IndexRoute("foo", "internal")],
+            index_routes={"foo": "internal"},
         ) as coordinator:
             provider = Provider(coordinator)
             provider.choose_version("foo", SpecifierSet("").to_range())
@@ -536,7 +532,7 @@ class TestNoVersionsReasons:
         with FetchCoordinator(
             transport=Urllib3AsyncTransport(),
             indexes=[IndexConfig("internal", internal.as_uri())],
-            index_routes=[IndexRoute("foo", "internal")],
+            index_routes={"foo": "internal"},
         ) as coordinator:
             provider = Provider(coordinator)
             provider.choose_version("foo", SpecifierSet("").to_range())
@@ -572,7 +568,7 @@ class TestNoVersionsReasons:
                 IndexConfig("pypi", DEFAULT_INDEX_URL),
                 IndexConfig("internal", "https://internal.example/simple/"),
             ],
-            index_routes=[IndexRoute("foo", "internal")],
+            index_routes={"foo": "internal"},
         ) as coordinator:
             provider = Provider(coordinator, defer_yanked=True)
             chosen = provider.choose_version("foo", SpecifierSet("").to_range())

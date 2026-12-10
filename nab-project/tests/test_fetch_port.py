@@ -10,8 +10,9 @@ from pathlib import Path
 
 import pytest
 
+import nab_project
 from nab_index.http.httpx import HttpxAsyncTransport
-from nab_project.fetch import FetchCoordinator
+from nab_project.fetch.coordinator import FetchCoordinator
 from nab_provider.fetch_port import (
     BoundedListingPrefetch,
     FetchPort,
@@ -26,7 +27,7 @@ from nab_provider.index.store import sdist_artifact_key
 from nab_provider.testing import FakeFetchPort
 from nab_test_support.coordinator import make_coordinator
 
-PROJECT_SRC = Path(inspect.getfile(FetchCoordinator)).parent
+PROJECT_SRC = Path(inspect.getfile(nab_project)).parent
 PROVIDER_SRC = Path(inspect.getfile(FetchPort)).parent
 
 PROVIDER_SOURCES = sorted(
