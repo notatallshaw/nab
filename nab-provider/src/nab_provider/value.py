@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING, ClassVar, TypeVar, overload
 
-from nab_candidates.records import Record, record_fields
+from nab_candidates.records import Record, record_fields, replace_record
 
 from ._compat import override
 
@@ -90,29 +90,21 @@ def replace(value: _DataclassValue, /, **changes: object) -> _DataclassValue: ..
 
 def replace(value: object, /, **changes: object) -> object:
     """Reconstruct a record, retaining omitted constructor arguments."""
-    if not isinstance(value, Record):
-        if not dataclasses.is_dataclass(value) or isinstance(value, type):
-            msg = "replace() requires a record instance"
-            raise TypeError(msg)
+    if isinstance(value, Record):
+        return replace_record(value, **changes)
 
-        # Preserve Nab's ValueError for derived fields across Python versions.
-        if changes:
-            for field in dataclasses.fields(value):
-                if not field.init and field.name in changes:
-                    raise _derived_field_error(field.name)
+    if not dataclasses.is_dataclass(value) or isinstance(value, type):
+        msg = "replace() requires a record instance"
+        raise TypeError(msg)
 
-        # Zuban requires a concrete dataclass even after the instance check.
-        return dataclasses.replace(value, **changes)  # zuban: ignore[misc]
+    # Preserve Nab's ValueError for derived fields across Python versions.
+    if changes:
+        for field in dataclasses.fields(value):
+            if not field.init and field.name in changes:
+                raise _derived_field_error(field.name)
 
-    init_names = value.__record_init_fields__
-    for name in field_names(value):
-        if init_names is not None and name not in init_names:
-            if name in changes:
-                raise _derived_field_error(name)
-        elif name not in changes:
-            changes[name] = getattr(value, name)
-
-    return type(value)(**changes)
+    # Zuban requires a concrete dataclass even after the instance check.
+    return dataclasses.replace(value, **changes)  # zuban: ignore[misc]
 
 
 class SlottedValue:

@@ -18,5 +18,5 @@ Supported imports:
                                    scan_release_batch, LOOKAHEAD_ABORT_THRESHOLD,
                                    MAX_FORCE_BACKTRACKS_PER_PACKAGE
     nab_candidates.records         CandidateIdentity, Record, HashableRecord,
-                                   record_fields
+                                   record_fields, replace_record
 """
