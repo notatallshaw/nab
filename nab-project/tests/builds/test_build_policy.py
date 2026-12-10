@@ -59,6 +59,40 @@ def test_a_host_python_retarget_warns_and_permits(
     assert "a build would run on the host interpreter" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("package_policy", "index_policy", "enabling_override"),
+    [
+        pytest.param(None, None, None, id="project-only"),
+        pytest.param(BuildPolicy.NEVER, BuildPolicy.NEVER, None, id="restrictive"),
+        pytest.param(BuildPolicy.BUILD_LOCAL, None, "demo", id="package"),
+        pytest.param(None, BuildPolicy.BUILD_REMOTE, "index.private", id="index"),
+    ],
+)
+def test_a_python_retarget_with_global_never_checks_scoped_builds(
+    caplog: pytest.LogCaptureFixture,
+    package_policy: BuildPolicy | None,
+    index_policy: BuildPolicy | None,
+    enabling_override: str | None,
+) -> None:
+    target = ResolveTarget.for_host_python("3.11.1")
+
+    permitted = enforce_build_policy_for_targets(
+        targets=[target],
+        build_policy=BuildPolicy.NEVER,
+        build_policy_set=True,
+        package_overrides=(pkg_override("demo", build_policy=package_policy),),
+        index_overrides={"private": IndexOverride(build_policy=index_policy)},
+    )
+
+    assert permitted is BuildPolicy.NEVER
+    if enabling_override is None:
+        assert not caplog.records
+    else:
+        assert "a build would run on the host interpreter" in caplog.text
+        assert enabling_override in caplog.text
+        assert "at project level" not in caplog.text
+
+
 @pytest.mark.parametrize("targets", [MATRIX, DECLARED], ids=["matrix", "expanded"])
 def test_a_declared_target_forces_never_when_nothing_asks_to_build(
     targets: Matrix | list[ResolveTarget],

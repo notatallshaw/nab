@@ -63,6 +63,54 @@ requires_int_limit = pytest.mark.skipif(
 )
 
 
+@pytest.mark.parametrize(
+    ("build_policy", "scoped_policy", "project_advice", "scope_advice"),
+    [
+        pytest.param("never", "", False, None, id="forbidden"),
+        pytest.param(
+            "never",
+            '[tool.nab.packages.foo]\nbuild-policy = "build-local"\n',
+            False,
+            "packages.'foo'",
+            id="allowed-for-package",
+        ),
+        pytest.param(
+            "build-local",
+            '[tool.nab.index.pypi]\nbuild-policy = "build-remote"\n',
+            True,
+            "index.pypi",
+            id="allowed-for-project-and-index",
+        ),
+    ],
+)
+def test_python_retarget_warns_about_enabled_build_rules(
+    hermetic_roots: Path,
+    capsys: pytest.CaptureFixture[str],
+    build_policy: str,
+    scoped_policy: str,
+    *,
+    project_advice: bool,
+    scope_advice: str | None,
+) -> None:
+    python = "3.12.1" if sys.version_info[:2] == (3, 10) else "3.10.0"
+    project = make_pyproject(
+        hermetic_roots,
+        '[project]\nname = "root"\nversion = "0"\ndependencies = []\n'
+        f'[tool.nab]\nbuild-policy = "{build_policy}"\n'
+        f'[tool.nab.environment]\npython = "{python}"\n' + scoped_policy,
+    )
+
+    lock_cli(str(project), "--offline", "--no-cache", "--output", "-")
+
+    error = capsys.readouterr().err
+    assert ("a build would run on the host interpreter" in error) == (
+        project_advice or scope_advice is not None
+    )
+    assert ("set build-policy = 'never' at project level" in error) == project_advice
+    if scope_advice is not None:
+        assert scope_advice in error
+
+
 def _sdist_archive(name: str = "foo", version: str = "1.0") -> bytes:
     """Build sdist bytes whose PKG-INFO declares one dependency."""
     pkg_info = (

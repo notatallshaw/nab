@@ -155,14 +155,15 @@ permission:
 | Target                                                  | Metadata builds                                                          |
 | ------------------------------------------------------- | ------------------------------------------------------------------------ |
 | Host Python and platform                                | Apply the selected build policy                                          |
-| Different Python on the host platform                   | Apply the policy and warn that the host interpreter supplies metadata    |
+| Different Python on the host platform                   | Apply the policy and warn about host metadata if any build is permitted  |
 | Declared platform or implementation, including a matrix | Default to `never`; require `assume-universal-deps` and build permission |
 
 The last row also applies when the declared platform matches the host, and to singleton matrices
 resolved in `specific` mode. Without the dependency assumption, an explicit non-`never` build policy
 for a declared target is a configuration error.
 
-For a Python-only retarget, use `build-policy = "never"` to forbid host builds.
+To forbid host builds for a Python-only target, set `build-policy = "never"` at the project level
+and in any package or index overrides that enable builds.
 
 ## Assuming dependencies are universal
 
