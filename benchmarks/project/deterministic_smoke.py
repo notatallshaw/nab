@@ -1,9 +1,9 @@
 """Run the offline deterministic resolver smoke suite.
 
 Usage:
-    python nab-project/benchmarks/deterministic_smoke.py [--runs N]
-    python nab-project/benchmarks/deterministic_smoke.py --scenario ID --json out.json
-    python nab-project/benchmarks/deterministic_smoke.py \
+    python -m benchmarks.project.deterministic_smoke [--runs N]
+    python -m benchmarks.project.deterministic_smoke --scenario ID --json out.json
+    python -m benchmarks.project.deterministic_smoke \
         --fixture-dir /tmp/nab-smoke-index --materialize-only
 """
 
@@ -1844,7 +1844,7 @@ def _print_summary(report: Mapping[str, Any]) -> None:
         )
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     """Materialize the fixture and run the selected deterministic cases."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=int, default=3)
@@ -1857,7 +1857,7 @@ def main() -> None:
     parser.add_argument("--json", type=Path)
     parser.add_argument("--fixture-dir", type=Path)
     parser.add_argument("--materialize-only", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.runs < 1:
         parser.error("--runs must be at least 1")
 

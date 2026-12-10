@@ -103,6 +103,8 @@ TYPED_TEST_FILES = [
     "tests/entry_import_failure.py",
     "tests/_hidden_backend.py",
     "tests/lazy_import_checks.py",
+    "tasks/engine_markersets_fixtures/deferred.py",
+    "tasks/engine_markersets_fixtures/eager.py",
     "nab-project/tests/data/backends/cache_backend.py",
     "nab-project/tests/data/backends/inspect_installation.py",
     "nab-project/tests/data/backends/metadata_backend.py",
@@ -305,8 +307,7 @@ def standalone(session: nox.Session) -> None:
 @nox.session
 def benchmarks(session: nox.Session) -> None:
     """Run the benchmark-harness tests the workspace sessions deselect."""
-    # These cover the scripts under nab-resolver/benchmarks and
-    # nab-project/benchmarks, which no coverage check owns.
+    # These exercise the checkout-only benchmark commands.
     _install(
         session,
         "tests",
@@ -352,4 +353,4 @@ def locks(session: nox.Session) -> None:
 def dists(session: nox.Session) -> None:
     """Build every distribution and prove each sdist and wheel installs."""
     _install_lock(session, "dists")
-    session.run("python", "tasks/check_dists.py")
+    session.run("python", "-m", "tasks.check_dists")

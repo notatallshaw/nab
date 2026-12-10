@@ -6,9 +6,9 @@ nab-project's benchmark suites all pass packaging's `VersionRange`, which leaves
 everywhere else even though it is what a consumer that supplies no `range_type` gets.
 
 ```bash
-python nab-resolver/benchmarks/range_scenarios.py
-python nab-resolver/benchmarks/range_scenarios.py --scenario conflict-free-fanout
-python nab-resolver/benchmarks/range_scenarios.py --repeats 9 --json out.json
+python -m benchmarks.resolver.range_scenarios
+python -m benchmarks.resolver.range_scenarios --scenario conflict-free-fanout
+python -m benchmarks.resolver.range_scenarios --repeats 9 --json out.json
 ```
 
 `wrong-package-backtracking` builds 64 releases of a graph whose roots pin disagreeing versions of

@@ -7,7 +7,7 @@ import os
 import subprocess
 from pathlib import Path
 
-BENCHMARKS_DIR = Path(__file__).resolve().parent
+BENCHMARKS_DIR = Path(__file__).resolve().parents[1]
 
 
 def _git(directory: Path, *arguments: str) -> bytes:

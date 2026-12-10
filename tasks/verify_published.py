@@ -14,7 +14,7 @@ wrong repository, or digest mismatch fails at once and is never retried.
 
 Run it against a release tag::
 
-    python tasks/verify_published.py v0.0.11 --dist-dir dist
+    python -m tasks.verify_published v0.0.11 --dist-dir dist
 """
 
 from __future__ import annotations
@@ -30,12 +30,12 @@ import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import build_dists
-import release
 from packaging.utils import canonicalize_name
 
+from . import build_dists, release
+
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Sequence
 
 # The publishing repository the attestations must be signed by.
 REPOSITORY = "https://github.com/notatallshaw/nab"
@@ -315,7 +315,7 @@ def verify_release(
     print(f"\nAll {len(files)} published files verified.")
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     """Parse arguments and verify the tag's published files."""
     parser = argparse.ArgumentParser(description="Verify a release's PyPI files.")
     parser.add_argument("tag", help="release tag, for example v0.0.11")
@@ -325,7 +325,7 @@ def main() -> None:
         default=None,
         help="tree of built artifacts to compare against the published files",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not args.tag.startswith("v"):
         msg = f"release tag {args.tag!r} must start with 'v'"
         raise SystemExit(msg)

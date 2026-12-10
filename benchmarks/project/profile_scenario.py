@@ -3,10 +3,10 @@ r"""Single-scenario profiling runner.
 Usage:
     # sampling profiler (requires .venv-3.15)
     .venv-3.15/bin/python -m profiling.sampling run -r 5khz --flamegraph \
-        -o profile.html nab-project/benchmarks/_profile_runner.py <scenario>
+        -o profile.html -m benchmarks.project.profile_scenario <scenario>
 
     # cProfile (any venv)
-    python nab-project/benchmarks/_profile_runner.py <scenario> --cprofile
+    python -m benchmarks.project.profile_scenario <scenario> --cprofile
 
 <scenario> is a bare name (first TOML match wins) or ``toml_stem:name``,
 e.g. ``pip:cburroughs-v3 --resolution lowest``.
@@ -18,17 +18,14 @@ import argparse
 import cProfile
 import pstats
 import sys
-from pathlib import Path
 
 if sys.version_info >= (3, 11):
     import tomllib
 else:
     import tomli as tomllib  # type: ignore[no-redef]
 
-sys.path.insert(0, str(Path(__file__).parent))
-
-import scenarios as sc
-from benchmark_config import (
+from . import scenarios as sc
+from ._shared.config import (
     build_benchmark_config,
     parse_scenario_build_packages,
     parse_scenario_index_routes,
@@ -177,7 +174,7 @@ def report(name: str, data: dict) -> None:
     )
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scenario", help="bare name or toml_stem:name")
     parser.add_argument(
@@ -192,7 +189,7 @@ def main() -> None:
         default=None,
         help="Explicit resolution strategy (default: scenario setting or highest)",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     name, scenario = find_scenario(args.scenario)
     resolution_override = (

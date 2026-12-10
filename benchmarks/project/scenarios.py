@@ -5,7 +5,7 @@ uses Provider + Resolver and the production yank-admission search when needed.
 Solver counters and provider I/O metrics are saved as JSON.
 
 Usage:
-    python nab-project/benchmarks/scenarios.py [--commit LABEL] [--force]
+    python -m benchmarks.project.scenarios [--commit LABEL] [--force]
 """
 
 from __future__ import annotations
@@ -34,7 +34,24 @@ if sys.version_info >= (3, 11):
 else:
     import tomli as tomllib  # type: ignore[no-redef]
 
-from benchmark_config import (
+from packaging.ranges import VersionRange
+from packaging.utils import canonicalize_name
+
+from nab_index.http.httpx import HttpxAsyncTransport
+from nab_project.fetch.coordinator import FetchCoordinator
+from nab_project.fetch.indexes import index_routes
+from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
+from nab_provider.provider import (
+    BuildPolicy,
+    DistPolicy,
+    ResolutionStrategy,
+    split_extra,
+)
+from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
+from nab_resolver.errors import ResolutionError
+from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS, Resolver
+
+from ._shared.config import (
     DEFAULT_INDEXES,
     DEFAULT_SCENARIO_TRUST_UNVERIFIED_SDIST_DEPS,
     YankStats,
@@ -56,8 +73,8 @@ from benchmark_config import (
     validate_scenario_build_policy,
     validate_scenario_settings,
 )
-from benchmark_datetime import parse_datetime
-from benchmark_host import (
+from ._shared.datetime import parse_datetime
+from ._shared.host import (
     HOST_TAG_MISMATCH_REASON,
     BenchmarkHost,
     BenchmarkTimeout,
@@ -65,26 +82,10 @@ from benchmark_host import (
     parse_target_marker_environment,
     settings_hash,
 )
-from benchmark_json import read_benchmark_json
-from benchmark_paths import is_portable_path_component, result_directory_label
-from benchmark_source import get_git_commit, get_git_source_state
-from packaging.ranges import VersionRange
-from packaging.utils import canonicalize_name
-from standard_result import valid_outcome, valid_statistics
-
-from nab_index.http.httpx import HttpxAsyncTransport
-from nab_project.fetch.coordinator import FetchCoordinator
-from nab_project.fetch.indexes import index_routes
-from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
-from nab_provider.provider import (
-    BuildPolicy,
-    DistPolicy,
-    ResolutionStrategy,
-    split_extra,
-)
-from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
-from nab_resolver.errors import ResolutionError
-from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS, Resolver
+from ._shared.json import read_benchmark_json
+from ._shared.paths import is_portable_path_component, result_directory_label
+from ._shared.source import get_git_commit, get_git_source_state
+from ._shared.standard_result import valid_outcome, valid_statistics
 
 BENCHMARKS_DIR = Path(__file__).parent
 SCENARIOS_DIR = BENCHMARKS_DIR / "scenarios"

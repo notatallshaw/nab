@@ -1,4 +1,4 @@
-"""Tests for the Range benchmark under ``nab-resolver/benchmarks``.
+"""Tests for the Range benchmark under ``benchmarks/resolver``.
 
 The benchmark exists to catch a change to ``Range`` that helps one graph shape
 and hurts another, so what has to hold is that its three scenarios really are
@@ -13,25 +13,20 @@ rather than in the resolver workspace.
 
 from __future__ import annotations
 
-import importlib.util
 import itertools
 import json
-import sys
-from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
-from types import ModuleType
 from typing import Any, NamedTuple
 
 import pytest
 
+from benchmarks.resolver import range_scenarios as benchmark
 from nab_resolver.ranges import Range
 from nab_resolver.types import RangeRelation
 
 pytestmark = pytest.mark.benchmark
 
-BENCHMARK = Path(__file__).resolve().parents[1] / "benchmarks" / "range_scenarios.py"
-MODULE_NAME = "_nab_range_scenarios"
 
 # Small enough to run in a fraction of a second, large enough to backtrack and
 # to fan out.
@@ -97,40 +92,20 @@ SUITE_PROFILE = {
 }
 
 
-@pytest.fixture(scope="module")
-def benchmark() -> Iterator[ModuleType]:
-    """Import the benchmark script, which lives outside any package.
-
-    The module has to be in ``sys.modules`` before it executes, or the
-    dataclasses in it cannot resolve their own annotations.
-    """
-    spec = importlib.util.spec_from_file_location(MODULE_NAME, BENCHMARK)
-    assert spec is not None
-    assert spec.loader is not None
-
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[MODULE_NAME] = module
-    try:
-        spec.loader.exec_module(module)
-        yield module
-    finally:
-        del sys.modules[MODULE_NAME]
-
-
-def scenario_of(benchmark: ModuleType, scenario_id: str) -> Any:
+def scenario_of(scenario_id: str) -> benchmark.Scenario:
     """Look one declared scenario up by id rather than by position."""
     return next(s for s in benchmark.SCENARIOS if s.id == scenario_id)
 
 
-def measure_small(benchmark: ModuleType, scenario_id: str) -> Any:
+def measure_small(scenario_id: str) -> benchmark.Measurement:
     """Run one declared scenario shrunk to the size the suite runs it at."""
-    scenario = scenario_of(benchmark, scenario_id)
+    scenario = scenario_of(scenario_id)
     return benchmark.measure(
         replace(scenario, size=SUITE_SIZES[scenario_id]), repeats=1
     )
 
 
-def test_standard_run_declares_the_full_scale_sizes(benchmark: ModuleType) -> None:
+def test_standard_run_declares_the_full_scale_sizes() -> None:
     assert {s.id: s.size for s in benchmark.SCENARIOS} == {
         "wrong-package-backtracking": 64,
         "conflict-free-fanout": 120,
@@ -143,18 +118,16 @@ def test_standard_run_declares_the_full_scale_sizes(benchmark: ModuleType) -> No
 
 
 @pytest.mark.parametrize("scenario_id", list(SUITE_SIZES))
-def test_scenario_resolves_through_the_default_range_type(
-    benchmark: ModuleType, scenario_id: str
-) -> None:
-    measurement = measure_small(benchmark, scenario_id)
+def test_scenario_resolves_through_the_default_range_type(scenario_id: str) -> None:
+    measurement = measure_small(scenario_id)
 
     assert measurement.resolution.range_type == "nab_resolver.ranges.Range"
     assert measurement.traffic.counts["__contains__"] > 0
     assert len(measurement.cpu_seconds) == 1
 
 
-def test_backtracking_scenario_works_the_set_predicates(benchmark: ModuleType) -> None:
-    measurement = measure_small(benchmark, "wrong-package-backtracking")
+def test_backtracking_scenario_works_the_set_predicates() -> None:
+    measurement = measure_small("wrong-package-backtracking")
     counts = measurement.traffic.counts
 
     assert measurement.resolution.stats.conflicts > 0
@@ -167,10 +140,8 @@ def test_backtracking_scenario_works_the_set_predicates(benchmark: ModuleType) -
     assert measurement.traffic.census.largest > 1
 
 
-def test_fanout_scenario_stays_conflict_free_and_single_interval(
-    benchmark: ModuleType,
-) -> None:
-    measurement = measure_small(benchmark, "conflict-free-fanout")
+def test_fanout_scenario_stays_conflict_free_and_single_interval() -> None:
+    measurement = measure_small("conflict-free-fanout")
     counts = measurement.traffic.counts
 
     assert measurement.resolution.stats.conflicts == 0
@@ -182,7 +153,7 @@ def test_fanout_scenario_stays_conflict_free_and_single_interval(
 
 
 def test_fanin_scenario_answers_every_relation_with_subset(
-    benchmark: ModuleType, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The regime the other two leave out: a requirement that already holds.
 
@@ -199,7 +170,7 @@ def test_fanin_scenario_answers_every_relation_with_subset(
         return answer
 
     monkeypatch.setattr(Range, "relation", tallied)
-    measurement = measure_small(benchmark, "satisfied-ceiling-fanin")
+    measurement = measure_small("satisfied-ceiling-fanin")
 
     assert measurement.resolution.stats.conflicts == 0
     assert set(answers) == {RangeRelation.SUBSET}
@@ -210,9 +181,7 @@ def test_fanin_scenario_answers_every_relation_with_subset(
 
 
 @pytest.mark.parametrize("scenario_id", list(SUITE_SIZES))
-def test_scenario_pins_its_search_and_membership_profile(
-    benchmark: ModuleType, scenario_id: str
-) -> None:
+def test_scenario_pins_its_search_and_membership_profile(scenario_id: str) -> None:
     """Hold each scenario to the workload the report says it measured.
 
     The regime assertions also pass on graphs that conflict or fan out alone.
@@ -222,7 +191,7 @@ def test_scenario_pins_its_search_and_membership_profile(
     between two ``Range`` implementations is read off, so these numbers change
     deliberately or not at all.
     """
-    measurement = measure_small(benchmark, scenario_id)
+    measurement = measure_small(scenario_id)
     stats = measurement.resolution.stats
     census = measurement.traffic.census
 
@@ -242,7 +211,7 @@ def test_scenario_pins_its_search_and_membership_profile(
 
 
 def test_digest_separates_two_runs_that_each_agree_with_themselves(
-    benchmark: ModuleType, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Cross-run solution identity, which the repeat guard cannot supply.
 
@@ -251,7 +220,7 @@ def test_digest_separates_two_runs_that_each_agree_with_themselves(
     the only thing separating the two runs. It therefore has to reach the JSON
     report, which is what an A/B actually diffs.
     """
-    baseline = measure_small(benchmark, "conflict-free-fanout")
+    baseline = measure_small("conflict-free-fanout")
 
     def oldest_in_range(_self: Any, _package: str, version_range: Any) -> int | None:
         for version in range(1, benchmark.FANOUT_RELEASES + 1):
@@ -260,7 +229,7 @@ def test_digest_separates_two_runs_that_each_agree_with_themselves(
         return None
 
     monkeypatch.setattr(benchmark.GraphProvider, "choose_version", oldest_in_range)
-    drifted = measure_small(benchmark, "conflict-free-fanout")
+    drifted = measure_small("conflict-free-fanout")
 
     assert drifted.resolution.solution != baseline.resolution.solution
     assert drifted.resolution.digest != baseline.resolution.digest
@@ -272,11 +241,11 @@ def test_digest_separates_two_runs_that_each_agree_with_themselves(
     ]
 
 
-def test_counting_leaves_range_as_it_found_it(benchmark: ModuleType) -> None:
+def test_counting_leaves_range_as_it_found_it() -> None:
     """Counting patches a shipped class, so it has to put every method back."""
     original = {name: getattr(Range, name) for name in benchmark.COUNTED_METHODS}
 
-    scenario = scenario_of(benchmark, "wrong-package-backtracking")
+    scenario = scenario_of("wrong-package-backtracking")
     benchmark.resolve_with_counters(scenario.build(4))
 
     assert {
@@ -286,7 +255,7 @@ def test_counting_leaves_range_as_it_found_it(benchmark: ModuleType) -> None:
 
 @pytest.mark.parametrize("changed_call", [1, 2], ids=["counted", "timed"])
 def test_repeat_that_selects_another_solution_is_reported(
-    benchmark: ModuleType, monkeypatch: pytest.MonkeyPatch, changed_call: int
+    monkeypatch: pytest.MonkeyPatch, changed_call: int
 ) -> None:
     """The guard that stops one run being averaged over two different answers."""
     real_resolve = benchmark.resolve_once
@@ -300,15 +269,15 @@ def test_repeat_that_selects_another_solution_is_reported(
 
     monkeypatch.setattr(benchmark, "resolve_once", drifting)
 
-    scenario = replace(scenario_of(benchmark, "wrong-package-backtracking"), size=4)
+    scenario = replace(scenario_of("wrong-package-backtracking"), size=4)
     with pytest.raises(RuntimeError, match="different solution"):
         benchmark.measure(scenario, repeats=1)
 
 
 def test_same_solution_with_a_different_search_is_reported(
-    benchmark: ModuleType, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    scenario = replace(scenario_of(benchmark, "wrong-package-backtracking"), size=4)
+    scenario = replace(scenario_of("wrong-package-backtracking"), size=4)
     # Both graphs select the same four pins, but the fifth release adds conflicts.
     graphs = iter([scenario.build(4), scenario.build(5), scenario.build(4)])
     resolve = benchmark.resolve_once
@@ -319,7 +288,6 @@ def test_same_solution_with_a_different_search_is_reported(
 
 
 def test_command_line_run_prints_and_writes_one_scenario(
-    benchmark: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -338,21 +306,17 @@ def test_command_line_run_prints_and_writes_one_scenario(
         ),
     )
     report_path = tmp_path / "report.json"
-    monkeypatch.setattr(
-        sys,
-        "argv",
+
+    benchmark.main(
         [
-            "range_scenarios.py",
             "--scenario",
             "conflict-free-fanout",
             "--repeats",
             "1",
             "--json",
             str(report_path),
-        ],
+        ]
     )
-
-    benchmark.main()
 
     printed = capsys.readouterr().out
     report = json.loads(report_path.read_text(encoding="utf-8"))
@@ -362,7 +326,7 @@ def test_command_line_run_prints_and_writes_one_scenario(
     assert scenario_report["id"] == "conflict-free-fanout"
     assert (
         scenario_report["digest"]
-        == measure_small(benchmark, "conflict-free-fanout").resolution.digest
+        == measure_small("conflict-free-fanout").resolution.digest
     )
 
     # The table row carries the digest and the block under it the call counts.
@@ -379,16 +343,14 @@ def test_command_line_run_prints_and_writes_one_scenario(
     ],
 )
 def test_command_line_refuses_a_run_it_cannot_make(
-    benchmark: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     argument: list[str],
     complaint: str,
 ) -> None:
     """Both arguments the parser turns away before any scenario is built."""
-    monkeypatch.setattr(sys, "argv", ["range_scenarios.py", *argument])
 
     with pytest.raises(SystemExit):
-        benchmark.main()
+        benchmark.main([*argument])
 
     assert complaint in capsys.readouterr().err

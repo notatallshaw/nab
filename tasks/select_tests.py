@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE_FIELDS = 3
@@ -25,8 +25,7 @@ def _documentation(path: str) -> bool:
 def _benchmark(path: str) -> bool:
     return path.startswith(
         (
-            "nab-resolver/benchmarks/",
-            "nab-project/benchmarks/",
+            "benchmarks/",
             "nab-project/tests/benchmark/",
         )
     ) or path in {
@@ -82,9 +81,11 @@ def _benchmark_matrix(paths: list[str] | None) -> list[dict[str, str | bool]]:
     return runners
 
 
-def workspace_inputs(root: Path) -> dict[str, tuple[list[str], list[str], list[str]]]:
+def workspace_inputs(
+    noxfile: Path,
+) -> dict[str, tuple[list[str], list[str], list[str]]]:
     """Read nox's install closures without importing nox or installing packages."""
-    module = ast.parse((root / "noxfile.py").read_text(encoding="utf-8"))
+    module = ast.parse(noxfile.read_text(encoding="utf-8"), filename=str(noxfile))
     for node in module.body:
         if isinstance(node, ast.Assign) and any(
             isinstance(target, ast.Name) and target.id == "WORKSPACES"
@@ -134,6 +135,10 @@ def _selection_root(path: str) -> str | None:
     """Shared pytest fixtures can affect a run for any package."""
     if path.startswith("nab-project/test-support/") and path.endswith(".py"):
         return None
+    if path.startswith("benchmarks/"):
+        _, owner, *_ = path.split("/", 2)
+        return {"project": "nab-project", "resolver": "nab-resolver"}.get(owner)
+
     return path.split("/", 1)[0]
 
 
@@ -289,19 +294,19 @@ def job_outputs(
     return outputs
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None, *, root: Path = REPO_ROOT) -> None:
     """Write selection outputs; a failed Git comparison runs every workspace."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base")
     parser.add_argument("--head", default="HEAD")
     parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
-    workspaces = workspace_inputs(REPO_ROOT)
+    args = parser.parse_args(argv)
+    workspaces = workspace_inputs(root / "noxfile.py")
     selected = list(workspaces)
     paths = None
     if args.base:
         try:
-            paths = changed_paths(REPO_ROOT, args.base, args.head)
+            paths = changed_paths(root, args.base, args.head)
             selected = select_workspaces(paths, workspaces)
         except subprocess.CalledProcessError:
             print("Git comparison failed; selecting every workspace.")

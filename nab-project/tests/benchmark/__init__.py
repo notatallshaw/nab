@@ -1,1 +1,1 @@
-"""Benchmark-harness suite: the tests that load scripts under nab-project/benchmarks."""
+"""Tests of the project benchmark commands and workload definitions."""

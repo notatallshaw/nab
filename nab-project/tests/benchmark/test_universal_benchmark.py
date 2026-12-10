@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
-import sys
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
-from types import ModuleType
 from typing import TYPE_CHECKING
 
 import pytest
 from packaging.version import Version
 
+from benchmarks.project import universal_scenarios, universal_summary
 from nab_project._resolve import engine
 from nab_project.lockfile.model import IndexPin, LockInput, TargetLock, WheelArtifact
 from nab_project.resolve import ResolveResult, TargetResult
@@ -25,15 +23,8 @@ from nab_test_support.coordinator import make_coordinator
 if TYPE_CHECKING:
     from typing_extensions import Self
 
-# universal_scenarios.py and universal_summary.py import their siblings by bare name.
-pytestmark = [
-    pytest.mark.benchmark,
-    pytest.mark.usefixtures("benchmark_import_path"),
-]
+pytestmark = pytest.mark.benchmark
 
-_BENCHMARK = (
-    Path(__file__).resolve().parents[2] / "benchmarks" / "universal_scenarios.py"
-)
 _CLEAN_SOURCE = {"commit": "a" * 40, "dirty": False, "diff_hash": None}
 _DIRTY_SOURCE = {**_CLEAN_SOURCE, "dirty": True, "diff_hash": "b" * 64}
 _WINDOWS_DEVICE_NAMES = (
@@ -220,40 +211,19 @@ def _result_data(result: dict, *, schema: int = 6) -> dict:
     }
 
 
-def _harness() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("_universal_benchmark", _BENCHMARK)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def _summary_harness() -> ModuleType:
-    path = _BENCHMARK.with_name("universal_summary.py")
-    spec = importlib.util.spec_from_file_location("_universal_summary", path)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def test_wall_timeout_noops_without_posix_alarm(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
-    monkeypatch.delattr(module.signal, "SIGALRM", raising=False)
-    monkeypatch.delattr(module.signal, "alarm", raising=False)
+    monkeypatch.delattr(universal_scenarios.signal, "SIGALRM", raising=False)
+    monkeypatch.delattr(universal_scenarios.signal, "alarm", raising=False)
 
-    with module._scenario_wall_timeout():
+    with universal_scenarios._scenario_wall_timeout():
         pass
 
 
 def test_wall_timeout_installs_and_restores_alarm(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     previous_handler = object()
     handlers: list[tuple[int, object]] = []
     alarms: list[int] = []
@@ -265,16 +235,16 @@ def test_wall_timeout_installs_and_restores_alarm(
     def fake_alarm(seconds: int) -> None:
         alarms.append(seconds)
 
-    monkeypatch.setattr(module.signal, "SIGALRM", 14, raising=False)
-    monkeypatch.setattr(module.signal, "signal", fake_signal)
-    monkeypatch.setattr(module.signal, "alarm", fake_alarm, raising=False)
+    monkeypatch.setattr(universal_scenarios.signal, "SIGALRM", 14, raising=False)
+    monkeypatch.setattr(universal_scenarios.signal, "signal", fake_signal)
+    monkeypatch.setattr(universal_scenarios.signal, "alarm", fake_alarm, raising=False)
 
-    with module._scenario_wall_timeout():
-        assert alarms == [module.SCENARIO_WALL_TIMEOUT_SECONDS]
+    with universal_scenarios._scenario_wall_timeout():
+        assert alarms == [universal_scenarios.SCENARIO_WALL_TIMEOUT_SECONDS]
 
-    assert alarms == [module.SCENARIO_WALL_TIMEOUT_SECONDS, 0]
+    assert alarms == [universal_scenarios.SCENARIO_WALL_TIMEOUT_SECONDS, 0]
     assert handlers == [
-        (14, module._alarm_handler),
+        (14, universal_scenarios._alarm_handler),
         (14, previous_handler),
     ]
 
@@ -344,12 +314,11 @@ def test_wall_timeout_installs_and_restores_alarm(
     ],
 )
 def test_result_is_accepted(data: dict, accepted: bool) -> None:
-    assert _harness().result_is_accepted(data) is accepted
-    assert _summary_harness().result_is_accepted(data) is accepted
+    assert universal_scenarios.result_is_accepted(data) is accepted
+    assert universal_summary.result_is_accepted(data) is accepted
 
 
 def test_result_contract_rejects_contradictory_aggregates() -> None:
-    module = _harness()
     result = {
         "success": True,
         "resolution_success": True,
@@ -358,11 +327,11 @@ def test_result_contract_rejects_contradictory_aggregates() -> None:
 
     wrong_total = _result_data(result)
     wrong_total["stats"]["decisions_total"] += 1
-    assert module.result_is_well_formed(wrong_total) is False
+    assert universal_scenarios.result_is_well_formed(wrong_total) is False
 
     wrong_pin = _result_data(result)
     wrong_pin["merged_pins"]["foo"][0]["version"] = "2.0"
-    assert module.result_is_well_formed(wrong_pin) is False
+    assert universal_scenarios.result_is_well_formed(wrong_pin) is False
 
     vacuous = _result_data(result)
     vacuous["per_tuple"] = []
@@ -381,11 +350,10 @@ def test_result_contract_rejects_contradictory_aggregates() -> None:
         "tuples_recorded",
     ):
         vacuous["stats"][field] = 0
-    assert module.result_is_well_formed(vacuous) is False
+    assert universal_scenarios.result_is_well_formed(vacuous) is False
 
 
 def test_result_contract_requires_the_complete_input_shape() -> None:
-    module = _harness()
     result = _result_data(
         {
             "success": True,
@@ -397,11 +365,11 @@ def test_result_contract_requires_the_complete_input_shape() -> None:
     for field in tuple(result["input"]):
         missing = json.loads(json.dumps(result))
         missing["input"].pop(field)
-        assert module.result_is_well_formed(missing) is False, field
+        assert universal_scenarios.result_is_well_formed(missing) is False, field
 
     unexpected = json.loads(json.dumps(result))
     unexpected["input"]["unused"] = True
-    assert module.result_is_well_formed(unexpected) is False
+    assert universal_scenarios.result_is_well_formed(unexpected) is False
 
 
 @pytest.mark.parametrize(
@@ -424,7 +392,6 @@ def test_result_contract_requires_the_complete_input_shape() -> None:
     ],
 )
 def test_result_contract_validates_input_fields(field: str, value: object) -> None:
-    module = _harness()
     data = _result_data(
         {
             "success": True,
@@ -434,11 +401,10 @@ def test_result_contract_validates_input_fields(field: str, value: object) -> No
     )
     data["input"][field] = value
 
-    assert module.result_is_well_formed(data) is False
+    assert universal_scenarios.result_is_well_formed(data) is False
 
 
 def test_result_contract_validates_optional_input_fields() -> None:
-    module = _harness()
     data = _result_data(
         {
             "success": True,
@@ -458,7 +424,7 @@ def test_result_contract_validates_optional_input_fields() -> None:
         "2025-06-01T23:59:59.9+23:59",
     ):
         data["input"]["datetime"] = datetime_value
-        assert module.result_is_well_formed(data) is True
+        assert universal_scenarios.result_is_well_formed(data) is True
 
     for field, value in (
         ("constraints", []),
@@ -475,7 +441,7 @@ def test_result_contract_validates_optional_input_fields() -> None:
     ):
         invalid = json.loads(json.dumps(data))
         invalid["input"][field] = value
-        assert module.result_is_well_formed(invalid) is False
+        assert universal_scenarios.result_is_well_formed(invalid) is False
 
 
 @pytest.mark.parametrize("versions", [["3.10"], ["3.11", "3.12"]])
@@ -486,11 +452,10 @@ def test_summary_rejects_results_from_a_different_python_matrix(
         {"resolution_success": False, "skip_on_fail": True, "expected_failure": True}
     )
     report["input"]["python_versions"] = versions
-    assert not _summary_harness().result_is_accepted(report)
+    assert not universal_summary.result_is_accepted(report)
 
 
 def test_result_contract_allows_multiple_slices_per_declared_cell() -> None:
-    module = _harness()
     data = _result_data(
         {
             "success": True,
@@ -515,8 +480,8 @@ def test_result_contract_allows_multiple_slices_per_declared_cell() -> None:
         }
     )
 
-    assert module.result_is_well_formed(data) is True
-    assert module.result_is_accepted(data) is True
+    assert universal_scenarios.result_is_well_formed(data) is True
+    assert universal_scenarios.result_is_accepted(data) is True
 
 
 @pytest.mark.parametrize(
@@ -531,7 +496,6 @@ def test_result_contract_allows_multiple_slices_per_declared_cell() -> None:
 def test_lock_consistency_requires_an_installable_lock(
     filename: str, errors: tuple[str, ...]
 ) -> None:
-    module = _harness()
     target = ResolveTarget.for_declared(
         python_version="3.11",
         spec=PlatformSpec("linux_x86_64"),
@@ -558,7 +522,7 @@ def test_lock_consistency_requires_an_installable_lock(
         target_results=[target_result],
     )
 
-    consistent, problems = module.check_lock_consistency(result)
+    consistent, problems = universal_scenarios.check_lock_consistency(result)
 
     assert consistent is (not errors)
     if errors:
@@ -571,7 +535,6 @@ def test_lock_consistency_requires_an_installable_lock(
 def test_matching_version_with_another_wheel_digest_fails_consistency(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     target = ResolveTarget.for_declared(
         python_version="3.12", spec=PlatformSpec("linux_x86_64")
     )
@@ -588,13 +551,13 @@ def test_matching_version_with_another_wheel_digest_fails_consistency(
         lock=TargetLock(target, {"foo": pin}),
     )
     result = ResolveResult(targets=(target,), target_results=[row])
-    render = module.render_lock
+    render = universal_scenarios.render_lock
 
     def change_digest(value: LockInput) -> str:
         return render(value).replace("a" * 64, "b" * 64)
 
-    monkeypatch.setattr(module, "render_lock", change_digest)
-    consistent, problems = module.check_lock_consistency(result)
+    monkeypatch.setattr(universal_scenarios, "render_lock", change_digest)
+    consistent, problems = universal_scenarios.check_lock_consistency(result)
 
     assert not consistent
     assert len(problems) == 1
@@ -607,25 +570,24 @@ def test_lock_inconsistency_fails_and_pins_are_retained(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    module = _harness()
     target, resolve_result = _successful_result()
 
-    monkeypatch.setattr(module, "RESULTS_DIR", tmp_path)
-    monkeypatch.setattr(module, "CACHE_DIR", tmp_path / "cache")
-    monkeypatch.setattr(module, "Urllib3AsyncTransport", object)
-    monkeypatch.setattr(module, "FetchCoordinator", _FakeCoordinator)
+    monkeypatch.setattr(universal_scenarios, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(universal_scenarios, "CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(universal_scenarios, "Urllib3AsyncTransport", object)
+    monkeypatch.setattr(universal_scenarios, "FetchCoordinator", _FakeCoordinator)
     monkeypatch.setattr(
-        module,
+        universal_scenarios,
         "resolve_with_coordinator",
         lambda *_args, **_kwargs: resolve_result,
     )
     monkeypatch.setattr(
-        module,
+        universal_scenarios,
         "check_lock_consistency",
         lambda _result: (False, ["projection mismatch"]),
     )
 
-    accepted = module.process_scenario(
+    accepted = universal_scenarios.process_scenario(
         "example",
         {
             "python": ">=3.11,<3.12",
@@ -640,7 +602,9 @@ def test_lock_inconsistency_fails_and_pins_are_retained(
     data = json.loads((tmp_path / "commit" / "universal" / "example.json").read_text())
     assert accepted is False
 
-    assert data["input"]["benchmark_schema"] == module.RESULT_SCHEMA_VERSION
+    assert (
+        data["input"]["benchmark_schema"] == universal_scenarios.RESULT_SCHEMA_VERSION
+    )
     assert data["input"]["scenario"] == "example"
     assert data["input"]["source"] == _CLEAN_SOURCE
 
@@ -658,7 +622,7 @@ def test_lock_inconsistency_fails_and_pins_are_retained(
 
     capsys.readouterr()
     assert (
-        module.process_scenario(
+        universal_scenarios.process_scenario(
             "example",
             {
                 "python": ">=3.11,<3.12",
@@ -703,7 +667,6 @@ def test_conflict_expectations(
     proofs: list[bool | None],
     accepted_settings: tuple[str, ...],
 ) -> None:
-    module = _harness()
     calls = 0
     wheel = make_wheel("1", hashes=(("sha256", "a" * 64),))
     dependency = make_wheel("1", package="dep", hashes=(("sha256", "b" * 64),))
@@ -721,9 +684,9 @@ def test_conflict_expectations(
             )
         )
 
-    monkeypatch.setattr(module, "FetchCoordinator", fetch)
-    monkeypatch.setattr(module, "Urllib3AsyncTransport", object)
-    monkeypatch.setattr(module, "CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(universal_scenarios, "FetchCoordinator", fetch)
+    monkeypatch.setattr(universal_scenarios, "Urllib3AsyncTransport", object)
+    monkeypatch.setattr(universal_scenarios, "CACHE_DIR", tmp_path / "cache")
     if max_iterations is not None:
         monkeypatch.setattr(
             engine, "Resolver", partial(engine.Resolver, max_iterations=max_iterations)
@@ -735,7 +698,7 @@ def test_conflict_expectations(
     }
 
     def run(setting: str) -> bool:
-        return module.process_scenario(
+        return universal_scenarios.process_scenario(
             "case",
             {**scenario, setting: True},
             "run",
@@ -752,7 +715,7 @@ def test_conflict_expectations(
         assert [
             target.get("proved_conflict") for target in report["per_tuple"]
         ] == proofs
-        assert _summary_harness().result_is_accepted(report) is accepted
+        assert universal_summary.result_is_accepted(report) is accepted
         assert run(setting) is accepted
     assert calls == 2
 
@@ -762,7 +725,7 @@ def test_conflict_expectations(
             target.pop("proved_conflict", None)
         report["result"]["expected_failure"] = True
         path.write_text(json.dumps(report))
-        assert not _summary_harness().result_is_accepted(report)
+        assert not universal_summary.result_is_accepted(report)
         assert run("skip_on_fail") is ("skip_on_fail" in accepted_settings)
         assert calls == 3
 
@@ -771,14 +734,13 @@ def test_skip_on_fail_does_not_accept_post_resolution_errors(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     target, resolve_result = _successful_result()
-    monkeypatch.setattr(module, "RESULTS_DIR", tmp_path)
-    monkeypatch.setattr(module, "CACHE_DIR", tmp_path / "cache")
-    monkeypatch.setattr(module, "Urllib3AsyncTransport", object)
-    monkeypatch.setattr(module, "FetchCoordinator", _FakeCoordinator)
+    monkeypatch.setattr(universal_scenarios, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(universal_scenarios, "CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(universal_scenarios, "Urllib3AsyncTransport", object)
+    monkeypatch.setattr(universal_scenarios, "FetchCoordinator", _FakeCoordinator)
     monkeypatch.setattr(
-        module,
+        universal_scenarios,
         "resolve_with_coordinator",
         lambda *_args, **_kwargs: resolve_result,
     )
@@ -786,9 +748,9 @@ def test_skip_on_fail_does_not_accept_post_resolution_errors(
     def fail_lock_check(_result: object) -> tuple[bool, list[str]]:
         raise RuntimeError("projection crashed")
 
-    monkeypatch.setattr(module, "check_lock_consistency", fail_lock_check)
+    monkeypatch.setattr(universal_scenarios, "check_lock_consistency", fail_lock_check)
 
-    accepted = module.process_scenario(
+    accepted = universal_scenarios.process_scenario(
         "example",
         {
             "python": ">=3.11,<3.12",
@@ -820,7 +782,6 @@ def test_cached_result_must_match_the_shape_and_source(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     _target, resolve_result = _successful_result()
     calls = 0
 
@@ -829,32 +790,34 @@ def test_cached_result_must_match_the_shape_and_source(
         calls += 1
         return resolve_result
 
-    monkeypatch.setattr(module, "RESULTS_DIR", tmp_path)
-    monkeypatch.setattr(module, "CACHE_DIR", tmp_path / "cache")
-    monkeypatch.setattr(module, "Urllib3AsyncTransport", object)
-    monkeypatch.setattr(module, "FetchCoordinator", _FakeCoordinator)
-    monkeypatch.setattr(module, "resolve_with_coordinator", resolve)
-    monkeypatch.setattr(module, "check_lock_consistency", lambda _result: (True, []))
+    monkeypatch.setattr(universal_scenarios, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(universal_scenarios, "CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(universal_scenarios, "Urllib3AsyncTransport", object)
+    monkeypatch.setattr(universal_scenarios, "FetchCoordinator", _FakeCoordinator)
+    monkeypatch.setattr(universal_scenarios, "resolve_with_coordinator", resolve)
+    monkeypatch.setattr(
+        universal_scenarios, "check_lock_consistency", lambda _result: (True, [])
+    )
     scenario = {
         "python": ">=3.11,<3.12",
         "platforms": ["linux_x86_64"],
         "requirements": ["foo"],
     }
 
-    assert module.process_scenario(
+    assert universal_scenarios.process_scenario(
         "example", scenario, "label", force=True, source=_CLEAN_SOURCE
     )
     result_path = tmp_path / "label" / "universal" / "example.json"
     malformed = json.loads(result_path.read_text())
     malformed.pop("stats")
     result_path.write_text(json.dumps(malformed))
-    assert module.process_scenario(
+    assert universal_scenarios.process_scenario(
         "example", scenario, "label", force=False, source=_CLEAN_SOURCE
     )
     wrong_target = json.loads(result_path.read_text())
     wrong_target["per_tuple"][0]["python_version"] = "3.10"
     result_path.write_text(json.dumps(wrong_target))
-    assert module.process_scenario(
+    assert universal_scenarios.process_scenario(
         "example", scenario, "label", force=False, source=_CLEAN_SOURCE
     )
     assert (
@@ -862,14 +825,14 @@ def test_cached_result_must_match_the_shape_and_source(
     )
 
     other_source = {"commit": "b" * 40, "dirty": False, "diff_hash": None}
-    assert module.process_scenario(
+    assert universal_scenarios.process_scenario(
         "example", scenario, "label", force=False, source=other_source
     )
     unknown_source = {"commit": "c" * 40, "dirty": True, "diff_hash": None}
-    assert module.process_scenario(
+    assert universal_scenarios.process_scenario(
         "example", scenario, "label", force=False, source=unknown_source
     )
-    assert module.process_scenario(
+    assert universal_scenarios.process_scenario(
         "example", scenario, "label", force=False, source=unknown_source
     )
 
@@ -881,17 +844,20 @@ def test_cached_result_must_match_the_shape_and_source(
 def test_run_fails_if_the_resolver_returns_a_lock_for_another_python(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    module = _harness()
     _, python_311_result = _successful_result()
-    monkeypatch.setattr(module, "FetchCoordinator", _FakeCoordinator)
-    monkeypatch.setattr(module, "Urllib3AsyncTransport", object)
+    monkeypatch.setattr(universal_scenarios, "FetchCoordinator", _FakeCoordinator)
+    monkeypatch.setattr(universal_scenarios, "Urllib3AsyncTransport", object)
     monkeypatch.setattr(
-        module, "resolve_with_coordinator", lambda *args, **kwargs: python_311_result
+        universal_scenarios,
+        "resolve_with_coordinator",
+        lambda *args, **kwargs: python_311_result,
     )
-    monkeypatch.setattr(module, "check_lock_consistency", lambda result: (True, []))
+    monkeypatch.setattr(
+        universal_scenarios, "check_lock_consistency", lambda result: (True, [])
+    )
     scenario = {**_universal_scenario("linux_x86_64"), "python": "==3.10.*"}
 
-    assert not module.process_scenario(
+    assert not universal_scenarios.process_scenario(
         "wrong-python",
         scenario,
         "run",
@@ -905,7 +871,6 @@ def test_run_fails_if_the_resolver_returns_a_lock_for_another_python(
 def test_wheel_metadata_for_one_release_changes_the_cached_outcome(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    module = _harness()
     wheel = make_wheel(
         "1.0", tag="cp310-cp310-win_amd64", hashes=(("sha256", "a" * 64),)
     )
@@ -924,12 +889,12 @@ def test_wheel_metadata_for_one_release_changes_the_cached_outcome(
             )
         )
 
-    monkeypatch.setattr(module, "FetchCoordinator", fetch)
-    monkeypatch.setattr(module, "Urllib3AsyncTransport", object)
+    monkeypatch.setattr(universal_scenarios, "FetchCoordinator", fetch)
+    monkeypatch.setattr(universal_scenarios, "Urllib3AsyncTransport", object)
     scenario = {**_universal_scenario("linux_x86_64"), "requirements": ["pkg"]}
 
     def run() -> bool:
-        return module.process_scenario(
+        return universal_scenarios.process_scenario(
             "case",
             scenario,
             "run",
@@ -956,7 +921,6 @@ def test_wheel_metadata_for_one_release_changes_the_cached_outcome(
 def test_declared_dependencies_change_the_lock_and_cache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str, other_version: str
 ) -> None:
-    module = _harness()
     sdist = make_sdist(version, hashes=(("sha256", "a" * 64),))
     wheel = make_wheel("2.0", package="dep", hashes=(("sha256", "b" * 64),))
 
@@ -969,12 +933,12 @@ def test_declared_dependencies_change_the_lock_and_cache(
             )
         )
 
-    monkeypatch.setattr(module, "FetchCoordinator", fetch)
-    monkeypatch.setattr(module, "Urllib3AsyncTransport", object)
+    monkeypatch.setattr(universal_scenarios, "FetchCoordinator", fetch)
+    monkeypatch.setattr(universal_scenarios, "Urllib3AsyncTransport", object)
     scenario = {**_universal_scenario("linux_x86_64"), "requirements": ["pkg"]}
 
     def run() -> bool:
-        return module.process_scenario(
+        return universal_scenarios.process_scenario(
             "case",
             scenario,
             "run",
@@ -1015,7 +979,7 @@ def test_invalid_dependency_metadata_fails_preflight(
 ) -> None:
     scenario = {**_universal_scenario("linux_x86_64"), "dependency_metadata": value}
     with pytest.raises(error, match="example: .*dependency_metadata"):
-        _harness().validate_scenario("example", scenario)
+        universal_scenarios.validate_scenario("example", scenario)
 
 
 @pytest.mark.parametrize(
@@ -1033,16 +997,15 @@ def test_invalid_wheel_metadata_override_fails_preflight(
 ) -> None:
     scenario = {**_universal_scenario("linux_x86_64"), "assume_universal_deps": value}
     with pytest.raises(error, match="example: .*assume_universal_deps"):
-        _harness().validate_scenario("example", scenario)
+        universal_scenarios.validate_scenario("example", scenario)
 
 
 def test_unknown_universal_setting_is_rejected() -> None:
-    module = _harness()
     with pytest.raises(
         ValueError,
         match=r"example: unknown scenario setting\(s\): parallel",
     ):
-        module.validate_scenario("example", {"parallel": True})
+        universal_scenarios.validate_scenario("example", {"parallel": True})
 
 
 @pytest.mark.parametrize(
@@ -1070,9 +1033,8 @@ def test_universal_scenario_names_produce_portable_result_files(
     name: str,
     valid: bool,
 ) -> None:
-    module = _harness()
 
-    assert module.is_portable_scenario_name(name) is valid
+    assert universal_scenarios.is_portable_scenario_name(name) is valid
 
 
 @pytest.mark.parametrize(
@@ -1087,7 +1049,6 @@ def test_universal_result_contract_uses_portable_scenario_names(
     name: str,
     well_formed: bool,
 ) -> None:
-    module = _harness()
     data = _result_data(
         {
             "success": True,
@@ -1098,11 +1059,10 @@ def test_universal_result_contract_uses_portable_scenario_names(
     )
     data["input"]["scenario"] = name
 
-    assert module.result_is_well_formed(data) is well_formed
+    assert universal_scenarios.result_is_well_formed(data) is well_formed
 
 
 def test_universal_scenario_names_cannot_collide_case_insensitively() -> None:
-    module = _harness()
 
     with pytest.raises(
         ValueError,
@@ -1111,17 +1071,16 @@ def test_universal_scenario_names_cannot_collide_case_insensitively() -> None:
             "'Example' / 'example'"
         ),
     ):
-        module._validate_scenario_names(["Example", "example"])
+        universal_scenarios._validate_scenario_names(["Example", "example"])
 
 
 def test_duplicate_universal_platforms_are_rejected_in_declaration_order() -> None:
-    module = _harness()
 
     with pytest.raises(
         ValueError,
         match=r"^example: platforms has duplicate entry: 'windows_amd64'$",
     ):
-        module.validate_scenario(
+        universal_scenarios.validate_scenario(
             "example",
             _universal_scenario(
                 "linux_x86_64",
@@ -1159,16 +1118,17 @@ def test_process_rejects_invalid_scenarios_before_network(
     scenario: dict[str, object],
     message: str,
 ) -> None:
-    module = _harness()
 
     def unexpected_transport() -> None:
         pytest.fail("transport constructed for an invalid scenario")
 
-    monkeypatch.setattr(module, "Urllib3AsyncTransport", unexpected_transport)
+    monkeypatch.setattr(
+        universal_scenarios, "Urllib3AsyncTransport", unexpected_transport
+    )
     output_dir = tmp_path / "results"
 
     with pytest.raises(ValueError, match=message):
-        module.process_scenario(
+        universal_scenarios.process_scenario(
             scenario_name,
             scenario,
             "commit",
@@ -1181,12 +1141,11 @@ def test_process_rejects_invalid_scenarios_before_network(
 
 
 def test_universal_boolean_settings_do_not_coerce_strings() -> None:
-    module = _harness()
     with pytest.raises(
         TypeError,
         match="example: align_across_tuples must be a boolean",
     ):
-        module.validate_scenario(
+        universal_scenarios.validate_scenario(
             "example",
             {
                 "python": ">=3.11,<3.12",
@@ -1201,7 +1160,6 @@ def test_main_preflights_every_universal_scenario(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     scenarios_dir = tmp_path / "scenarios"
     scenarios_dir.mkdir()
     (scenarios_dir / "universal.toml").write_text(
@@ -1228,17 +1186,18 @@ requirements = ["baz"]
         processed.append(name)
         return True
 
-    monkeypatch.setattr(module, "SCENARIOS_DIR", scenarios_dir)
-    monkeypatch.setattr(module, "RESULTS_DIR", results_dir)
-    monkeypatch.setattr(module, "get_git_source_state", lambda: _CLEAN_SOURCE)
-    monkeypatch.setattr(module, "process_scenario", record_process)
-    monkeypatch.setattr(sys, "argv", [str(_BENCHMARK), "--commit", "label"])
+    monkeypatch.setattr(universal_scenarios, "SCENARIOS_DIR", scenarios_dir)
+    monkeypatch.setattr(universal_scenarios, "RESULTS_DIR", results_dir)
+    monkeypatch.setattr(
+        universal_scenarios, "get_git_source_state", lambda: _CLEAN_SOURCE
+    )
+    monkeypatch.setattr(universal_scenarios, "process_scenario", record_process)
 
     with pytest.raises(
         ValueError,
         match=r"^duplicate: platforms has duplicate entry: 'linux_x86_64'$",
     ):
-        module.main()
+        universal_scenarios.main(["--commit", "label"])
 
     assert processed == []
     assert not (results_dir / "label" / "universal").exists()
@@ -1248,7 +1207,6 @@ def test_main_rejects_an_unselected_manifest_scenario_name_before_any_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
     scenarios_dir = tmp_path / "scenarios"
     scenarios_dir.mkdir()
     (scenarios_dir / "universal.toml").write_text(
@@ -1275,21 +1233,18 @@ requirements = ["baz"]
         processed.append(name)
         return True
 
-    monkeypatch.setattr(module, "SCENARIOS_DIR", scenarios_dir)
-    monkeypatch.setattr(module, "RESULTS_DIR", results_dir)
-    monkeypatch.setattr(module, "get_git_source_state", lambda: _CLEAN_SOURCE)
-    monkeypatch.setattr(module, "process_scenario", record_process)
+    monkeypatch.setattr(universal_scenarios, "SCENARIOS_DIR", scenarios_dir)
+    monkeypatch.setattr(universal_scenarios, "RESULTS_DIR", results_dir)
     monkeypatch.setattr(
-        sys,
-        "argv",
-        [str(_BENCHMARK), "--commit", "label", "--scenario", "valid"],
+        universal_scenarios, "get_git_source_state", lambda: _CLEAN_SOURCE
     )
+    monkeypatch.setattr(universal_scenarios, "process_scenario", record_process)
 
     with pytest.raises(
         ValueError,
         match=r"^invalid universal scenario name\(s\): '_manifest'$",
     ):
-        module.main()
+        universal_scenarios.main(["--commit", "label", "--scenario", "valid"])
 
     assert processed == []
     assert not (results_dir / "label").exists()
@@ -1299,9 +1254,10 @@ def test_main_exits_nonzero_for_unexpected_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness()
-    monkeypatch.setattr(module, "RESULTS_DIR", tmp_path)
-    monkeypatch.setattr(module, "get_git_source_state", lambda: _CLEAN_SOURCE)
+    monkeypatch.setattr(universal_scenarios, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(
+        universal_scenarios, "get_git_source_state", lambda: _CLEAN_SOURCE
+    )
     full_dir = tmp_path / "label" / "universal"
     full_dir.mkdir(parents=True)
     full_manifest = full_dir / "_manifest.json"
@@ -1321,15 +1277,10 @@ def test_main_exits_nonzero_for_unexpected_failure(
         (output_dir / f"{name}.json").write_text("{}")
         return False
 
-    monkeypatch.setattr(module, "process_scenario", fake_process)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [str(_BENCHMARK), "--commit", "label", "--scenario", "marker-heavy"],
-    )
+    monkeypatch.setattr(universal_scenarios, "process_scenario", fake_process)
 
     with pytest.raises(SystemExit, match="1"):
-        module.main()
+        universal_scenarios.main(["--commit", "label", "--scenario", "marker-heavy"])
 
     manifest = json.loads(
         (tmp_path / "label" / "universal-selected" / "_manifest.json").read_text()
@@ -1346,11 +1297,12 @@ def test_main_records_the_full_scenario_set_and_ending_source(
     monkeypatch: pytest.MonkeyPatch,
     edited: bool,
 ) -> None:
-    module = _harness()
-    monkeypatch.setattr(module, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(universal_scenarios, "RESULTS_DIR", tmp_path)
     ending_source = _DIRTY_SOURCE if edited else _CLEAN_SOURCE
     revisions = iter((_CLEAN_SOURCE, ending_source))
-    monkeypatch.setattr(module, "get_git_source_state", lambda: next(revisions))
+    monkeypatch.setattr(
+        universal_scenarios, "get_git_source_state", lambda: next(revisions)
+    )
 
     def fake_process(
         name: str,
@@ -1367,15 +1319,14 @@ def test_main_records_the_full_scenario_set_and_ending_source(
         (output_dir / f"{name}.json").write_text("{}")
         return True
 
-    monkeypatch.setattr(module, "process_scenario", fake_process)
-    monkeypatch.setattr(sys, "argv", [str(_BENCHMARK)])
+    monkeypatch.setattr(universal_scenarios, "process_scenario", fake_process)
 
     if edited:
         with pytest.raises(SystemExit) as caught:
-            module.main()
+            universal_scenarios.main([])
         assert caught.value.code == 1
     else:
-        module.main()
+        universal_scenarios.main([])
 
     manifest = json.loads(
         (
@@ -1388,16 +1339,15 @@ def test_main_records_the_full_scenario_set_and_ending_source(
     assert manifest["available_scenarios"] == manifest["completed_scenarios"]
     assert manifest["source"] == _CLEAN_SOURCE
     assert manifest["source_end"] == ending_source
-    configured = module.tomllib.loads(
-        (module.SCENARIOS_DIR / "universal.toml").read_text()
+    configured = universal_scenarios.tomllib.loads(
+        (universal_scenarios.SCENARIOS_DIR / "universal.toml").read_text()
     )
     assert manifest["available_scenarios"] == sorted(configured)
 
 
 def test_universal_scenarios_only_override_alignment_for_noalign_cases() -> None:
-    module = _harness()
-    scenarios = module.tomllib.loads(
-        (module.SCENARIOS_DIR / "universal.toml").read_text()
+    scenarios = universal_scenarios.tomllib.loads(
+        (universal_scenarios.SCENARIOS_DIR / "universal.toml").read_text()
     )
 
     assert {
@@ -1427,9 +1377,8 @@ def test_summary_requires_portable_distinct_scenario_names(
     names: list[str],
     valid: bool,
 ) -> None:
-    module = _summary_harness()
 
-    assert module._valid_scenario_names(names) is valid
+    assert universal_summary._valid_scenario_names(names) is valid
 
 
 @pytest.mark.parametrize(
@@ -1493,7 +1442,6 @@ def test_summary_exit_status(
     schema: int,
     exit_code: int,
 ) -> None:
-    module = _summary_harness()
     result_dir = tmp_path / "run" / "universal"
     result_dir.mkdir(parents=True)
     data = _result_data(result, schema=schema)
@@ -1525,23 +1473,21 @@ def test_summary_exit_status(
             }
         )
     )
-    monkeypatch.setattr(module, "RESULTS_DIR", tmp_path)
-    monkeypatch.setattr(sys, "argv", ["universal_summary.py", "run"])
+    monkeypatch.setattr(universal_summary, "RESULTS_DIR", tmp_path)
 
-    assert module.main() == exit_code
+    assert universal_summary.main(["run"]) == exit_code
 
 
 @pytest.mark.parametrize("scope", ["total", "target"])
 def test_unrepresentable_wall_time_invalidates_the_result(scope: str) -> None:
-    module = _summary_harness()
     report = _result_data(
         {"success": True, "resolution_success": True, "lock_consistent": True}
     )
-    assert module.result_is_well_formed(report)
+    assert universal_summary.result_is_well_formed(report)
 
     row = report["stats"] if scope == "total" else report["per_tuple"][0]
     row["wall_time_seconds"] = 10**350
-    assert not module.result_is_well_formed(report)
+    assert not universal_summary.result_is_well_formed(report)
 
 
 @pytest.mark.parametrize("command", ["runner", "summary"])
@@ -1550,18 +1496,17 @@ def test_universal_commands_reject_nested_result_labels(
 ) -> None:
     output = tmp_path / "reports"
     if command == "runner":
-        module = _harness()
+        module = universal_scenarios
         monkeypatch.setattr(module, "SCENARIOS_DIR", tmp_path)
         (tmp_path / "universal.toml").write_text("")
         args = ["--commit", "topic/refresh"]
     else:
-        module = _summary_harness()
+        module = universal_summary
         args = ["topic/refresh"]
 
     monkeypatch.setattr(module, "RESULTS_DIR", output)
-    monkeypatch.setattr(sys, "argv", [command, *args])
     with pytest.raises(SystemExit) as error:
-        module.main()
+        module.main([*args])
 
     assert error.value.code == 2
     assert not output.exists()
@@ -1571,18 +1516,15 @@ def test_summary_exits_nonzero_without_results(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _summary_harness()
-    monkeypatch.setattr(module, "RESULTS_DIR", tmp_path)
-    monkeypatch.setattr(sys, "argv", ["universal_summary.py", "missing"])
+    monkeypatch.setattr(universal_summary, "RESULTS_DIR", tmp_path)
 
-    assert module.main() == 1
+    assert universal_summary.main(["missing"]) == 1
 
 
 def test_summary_rejects_a_selected_run_manifest(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _summary_harness()
     result_dir = tmp_path / "run" / "universal"
     result_dir.mkdir(parents=True)
     (result_dir / "_manifest.json").write_text(
@@ -1600,10 +1542,9 @@ def test_summary_rejects_a_selected_run_manifest(
             }
         )
     )
-    monkeypatch.setattr(module, "RESULTS_DIR", tmp_path)
-    monkeypatch.setattr(sys, "argv", ["universal_summary.py", "run"])
+    monkeypatch.setattr(universal_summary, "RESULTS_DIR", tmp_path)
 
-    assert module.main() == 1
+    assert universal_summary.main(["run"]) == 1
 
 
 @pytest.mark.parametrize(
@@ -1618,7 +1559,6 @@ def test_summary_rejects_a_selected_run_manifest(
 def test_summary_requires_one_clean_source(
     tmp_path: Path, start: dict, end: dict | None, accepted: bool
 ) -> None:
-    module = _summary_harness()
     result_dir = tmp_path / "run" / "universal"
     result_dir.mkdir(parents=True)
     (result_dir / "example.json").write_text("{}")
@@ -1638,4 +1578,6 @@ def test_summary_requires_one_clean_source(
         )
     )
 
-    assert (module.authoritative_result_paths(result_dir) is not None) is accepted
+    assert (
+        universal_summary.authoritative_result_paths(result_dir) is not None
+    ) is accepted

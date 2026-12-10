@@ -47,7 +47,6 @@ build-backend = "hatchling.build"
 # Benchmarks and tests that read repository fixtures run from the checkout.
 [tool.hatch.build.targets.sdist]
 exclude = [
-    "/benchmarks",
     "/tests/benchmark",
     "/tests/test_deterministic_smoke_core.py",
     "/tests/test_repository_lock_markers.py",

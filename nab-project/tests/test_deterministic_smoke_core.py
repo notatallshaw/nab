@@ -3,20 +3,18 @@
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import json
-import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from types import ModuleType
 
 import pytest
 from packaging.pylock import Pylock
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+from benchmarks.project import deterministic_smoke as smoke
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.model import IndexPin, TargetLock, WheelArtifact
 from nab_project.resolve import ResolveResult, TargetResult
@@ -24,38 +22,11 @@ from nab_provider.value import replace
 
 pytestmark = pytest.mark.benchmark
 
-_BENCHMARKS = Path(__file__).resolve().parents[1] / "benchmarks"
-
-
-def _harness() -> ModuleType:
-    """Load the benchmark script by path and keep one copy for the session.
-
-    The benchmarks directory is not a package. Caching in sys.modules keeps
-    every test working against the same module object, so monkeypatching it
-    sticks.
-    """
-    name = "_nab_deterministic_smoke"
-    existing = sys.modules.get(name)
-    if existing is not None:
-        return existing
-
-    spec = importlib.util.spec_from_file_location(
-        name, _BENCHMARKS / "deterministic_smoke.py"
-    )
-    assert spec is not None
-    assert spec.loader is not None
-
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
 
 @dataclass(frozen=True, slots=True)
 class _LockValidationCase:
     """A valid fixture lock plus everything needed to re-validate a mutated copy."""
 
-    harness: ModuleType
     lock: Pylock
     result: ResolveResult
     config: ResolveInputs
@@ -65,7 +36,7 @@ class _LockValidationCase:
     expected: Mapping[str, Mapping[str, str]]
 
     def validate(self, lock: Pylock) -> dict[str, dict[str, str]]:
-        return self.harness.validate_nab_lock(
+        return smoke.validate_nab_lock(
             lock,
             self.result,
             self.config,
@@ -83,10 +54,9 @@ def smoke_index(tmp_path_factory: pytest.TempPathFactory) -> Path:
     refuses to run against a tree that changed underneath it, so sharing one root
     is safe. Tests about materialization or storage identity build their own.
     """
-    harness = _harness()
-    distributions, expected_digest = harness.load_fixture()
+    distributions, expected_digest = smoke.load_fixture()
     index = tmp_path_factory.mktemp("deterministic-smoke") / "index"
-    harness.materialize_fixture(index, distributions, expected_digest)
+    smoke.materialize_fixture(index, distributions, expected_digest)
     return index
 
 
@@ -98,15 +68,14 @@ def basic_lock_case(smoke_index: Path) -> _LockValidationCase:
     one field at a time, and keeps a resolver regression from showing up here as a
     validator failure.
     """
-    harness = _harness()
-    distributions, _expected_digest = harness.load_fixture()
+    distributions, _expected_digest = smoke.load_fixture()
     fixture = smoke_index
 
-    basic = harness.load_scenarios()[0]
-    prepared = harness.prepare_scenario(basic, fixture)
+    basic = smoke.load_scenarios()[0]
+    prepared = smoke.prepare_scenario(basic, fixture)
     target = prepared.targets[0]
     fixture_distributions = {
-        (harness.canonicalize_name(item.name), item.version): item
+        (smoke.canonicalize_name(item.name), item.version): item
         for item in distributions
     }
 
@@ -127,7 +96,7 @@ def basic_lock_case(smoke_index: Path) -> _LockValidationCase:
                 WheelArtifact(
                     filename=wheel.name,
                     url=wheel.resolve().as_uri(),
-                    hashes=(("sha256", harness.file_sha256(wheel)),),
+                    hashes=(("sha256", smoke.file_sha256(wheel)),),
                     size=wheel.stat().st_size,
                     local_path=wheel.resolve(),
                 ),
@@ -156,12 +125,11 @@ def basic_lock_case(smoke_index: Path) -> _LockValidationCase:
         ],
     )
 
-    lock = harness.build_pylock(
-        harness.build_lock_input(result, inputs=prepared.config),
+    lock = smoke.build_pylock(
+        smoke.build_lock_input(result, inputs=prepared.config),
         lock_dir=fixture,
     )
     return _LockValidationCase(
-        harness=harness,
         lock=lock,
         result=result,
         config=prepared.config,
@@ -277,12 +245,11 @@ def _listing_arrival_states(packages: Sequence[str]) -> dict[str, tuple[str, ...
 
 
 def test_fixture_is_content_addressed_and_reusable(tmp_path: Path) -> None:
-    harness = _harness()
-    distributions, expected_digest = harness.load_fixture()
+    distributions, expected_digest = smoke.load_fixture()
     fixture = tmp_path / "index"
 
-    first = harness.materialize_fixture(fixture, distributions, expected_digest)
-    second = harness.materialize_fixture(fixture, distributions, expected_digest)
+    first = smoke.materialize_fixture(fixture, distributions, expected_digest)
+    second = smoke.materialize_fixture(fixture, distributions, expected_digest)
 
     assert first == second == expected_digest
     assert len(distributions) == 226
@@ -291,26 +258,25 @@ def test_fixture_is_content_addressed_and_reusable(tmp_path: Path) -> None:
 def test_fixture_access_distinguishes_storage_but_accepts_symlink_aliases(
     tmp_path: Path,
 ) -> None:
-    harness = _harness()
-    distributions, expected_digest = harness.load_fixture()
+    distributions, expected_digest = smoke.load_fixture()
     first = tmp_path / "first"
     second = tmp_path / "second"
-    harness.materialize_fixture(first, distributions, expected_digest)
-    harness.materialize_fixture(second, distributions, expected_digest)
+    smoke.materialize_fixture(first, distributions, expected_digest)
+    smoke.materialize_fixture(second, distributions, expected_digest)
     alias = tmp_path / "alias"
     alias.symlink_to(first, target_is_directory=True)
 
-    first_access = harness.fixture_access_identity(
+    first_access = smoke.fixture_access_identity(
         first, expected_digest, mode="caller-materialized"
     )
-    alias_access = harness.fixture_access_identity(
+    alias_access = smoke.fixture_access_identity(
         alias, expected_digest, mode="caller-materialized"
     )
-    second_access = harness.fixture_access_identity(
+    second_access = smoke.fixture_access_identity(
         second, expected_digest, mode="caller-materialized"
     )
 
-    assert harness.fixture_digest(first) == harness.fixture_digest(second)
+    assert smoke.fixture_digest(first) == smoke.fixture_digest(second)
     assert alias_access == first_access
     assert second_access != first_access
     assert second_access["resolved_root"] != first_access["resolved_root"]
@@ -322,13 +288,12 @@ def test_materialized_fixture_validation_rejects_missing_or_empty_storage(
     tmp_path: Path,
     state: str,
 ) -> None:
-    harness = _harness()
     root = tmp_path / "fixture"
     if state == "empty":
         root.mkdir()
 
-    with pytest.raises(harness.SmokeContractError, match="does not exist|empty"):
-        harness.validate_materialized_fixture(
+    with pytest.raises(smoke.SmokeContractError, match="does not exist|empty"):
+        smoke.validate_materialized_fixture(
             root,
             "0" * 64,
             mode="caller-materialized",
@@ -338,10 +303,9 @@ def test_materialized_fixture_validation_rejects_missing_or_empty_storage(
 def test_suite_rejects_same_bytes_recreated_at_the_same_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    harness = _harness()
-    distributions, expected_digest = harness.load_fixture()
+    distributions, expected_digest = smoke.load_fixture()
     fixture = tmp_path / "fixture"
-    harness.materialize_fixture(fixture, distributions, expected_digest)
+    smoke.materialize_fixture(fixture, distributions, expected_digest)
     replaced = False
 
     # Same bytes, same path, different inode. Only the stat manifest can tell.
@@ -349,23 +313,23 @@ def test_suite_rejects_same_bytes_recreated_at_the_same_path(
         nonlocal replaced
         if not replaced:
             fixture.rename(tmp_path / "original-fixture")
-            harness.materialize_fixture(fixture, distributions, expected_digest)
+            smoke.materialize_fixture(fixture, distributions, expected_digest)
             replaced = True
         return {"id": "basic"}
 
-    monkeypatch.setattr(harness, "run_scenario", replace_fixture)
+    monkeypatch.setattr(smoke, "run_scenario", replace_fixture)
 
-    with pytest.raises(harness.SmokeContractError, match="storage changed"):
-        harness.run_suite(
+    with pytest.raises(smoke.SmokeContractError, match="storage changed"):
+        smoke.run_suite(
             fixture,
-            [harness.load_scenarios()[0]],
+            [smoke.load_scenarios()[0]],
             runs=1,
             fixture_sha256=expected_digest,
         )
 
 
 def test_performance_scenarios_use_scaled_batches_and_two_warmups() -> None:
-    scenarios = _harness().load_scenarios()
+    scenarios = smoke.load_scenarios()
 
     assert {
         scenario.id: (scenario.warmups, scenario.batch_size)
@@ -383,8 +347,7 @@ def test_scenarios_use_product_defaults_except_declared_overrides(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    harness = _harness()
-    scenarios = {scenario.id: scenario for scenario in harness.load_scenarios()}
+    scenarios = {scenario.id: scenario for scenario in smoke.load_scenarios()}
 
     assert {
         scenario.id: scenario.resolution.value
@@ -400,8 +363,8 @@ def test_scenarios_use_product_defaults_except_declared_overrides(
         if scenario.align_across_targets is not None
     } == {"universal-independent": False}
 
-    highest = harness.prepare_scenario(scenarios["strategy-highest"], tmp_path)
-    independent = harness.prepare_scenario(scenarios["universal-independent"], tmp_path)
+    highest = smoke.prepare_scenario(scenarios["strategy-highest"], tmp_path)
+    independent = smoke.prepare_scenario(scenarios["universal-independent"], tmp_path)
     assert highest.config.resolution.value == "highest"
     assert highest.align_across_targets is True
     assert independent.config.resolution.value == "highest"
@@ -414,16 +377,16 @@ def test_scenarios_use_product_defaults_except_declared_overrides(
         return object()
 
     monkeypatch.setattr(
-        harness,
+        smoke,
         "FetchCoordinator",
         lambda *_args, **_kwargs: contextlib.nullcontext(object()),
     )
-    monkeypatch.setattr(harness, "Urllib3AsyncTransport", object)
-    monkeypatch.setattr(harness, "resolve_with_coordinator", resolve)
+    monkeypatch.setattr(smoke, "Urllib3AsyncTransport", object)
+    monkeypatch.setattr(smoke, "resolve_with_coordinator", resolve)
 
     # No listings to warm, so the stub coordinator is never asked for one.
-    harness._resolve_once(highest, ())
-    harness._resolve_once(independent, ())
+    smoke._resolve_once(highest, ())
+    smoke._resolve_once(independent, ())
 
     # A scenario that declares nothing must reach the resolver with the argument
     # absent, so the suite tracks the shipped default instead of restating it.
@@ -436,7 +399,6 @@ def test_cli_preserves_manifest_order_and_can_only_materialize(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    harness = _harness()
     fixture = tmp_path / "fixture"
     output = tmp_path / "report.json"
     selected: list[str] = []
@@ -450,16 +412,13 @@ def test_cli_preserves_manifest_order_and_can_only_materialize(
         selected.extend(scenario.id for scenario in scenarios)
         return {"schema": 1, "scenarios": []}
 
-    monkeypatch.setattr(harness, "run_suite", run_suite)
-    monkeypatch.setattr(harness, "_print_summary", lambda _report: None)
+    monkeypatch.setattr(smoke, "run_suite", run_suite)
+    monkeypatch.setattr(smoke, "_print_summary", lambda _report: None)
 
     # Requested out of manifest order, to show the report follows the manifest
     # rather than the command line.
-    monkeypatch.setattr(
-        sys,
-        "argv",
+    smoke.main(
         [
-            "deterministic_smoke.py",
             "--fixture-dir",
             str(fixture),
             "--scenario",
@@ -470,43 +429,35 @@ def test_cli_preserves_manifest_order_and_can_only_materialize(
             str(output),
         ],
     )
-    harness.main()
-
     assert selected == ["basic-highest", "strategy-lowest"]
     assert json.loads(output.read_text(encoding="utf-8"))["schema"] == 1
 
     materialized = tmp_path / "materialized-only"
-    monkeypatch.setattr(
-        sys,
-        "argv",
+    smoke.main(
         [
-            "deterministic_smoke.py",
             "--fixture-dir",
             str(materialized),
             "--materialize-only",
         ],
     )
-    harness.main()
-
     printed = capsys.readouterr().out
     assert str(materialized) in printed
-    assert harness.fixture_digest(materialized) == harness.load_fixture()[1]
+    assert smoke.fixture_digest(materialized) == smoke.load_fixture()[1]
     assert selected == ["basic-highest", "strategy-lowest"]
 
 
 @pytest.mark.timeout(30)
 def test_basic_highest_local_coordinator_completes_bounded(smoke_index: Path) -> None:
-    harness = _harness()
     fixture = smoke_index
     basic = next(
         scenario
-        for scenario in harness.load_scenarios()
+        for scenario in smoke.load_scenarios()
         if scenario.id == "basic-highest"
     )
 
     # The timeout is the assertion: an offline coordinator that waits on a network
     # response would otherwise hang here rather than fail.
-    result = harness.run_scenario(basic, fixture, runs=1)
+    result = smoke.run_scenario(basic, fixture, runs=1)
     expected = {target.target: target.pins for target in basic.expected}
 
     assert result["pins_per_target"] == expected
@@ -521,7 +472,6 @@ def test_await_listings_dispatches_every_request_before_waiting() -> None:
     Neither shows up in a resolve that happens to run on an idle machine, so
     both are pinned here instead.
     """
-    harness = _harness()
     requested: list[str] = []
 
     class _Event:
@@ -540,7 +490,7 @@ def test_await_listings_dispatches_every_request_before_waiting() -> None:
             events.append(event)
             return event
 
-    harness._await_listings(_Coordinator(), ("beta", "alpha", "gamma"))
+    smoke._await_listings(_Coordinator(), ("beta", "alpha", "gamma"))
 
     assert requested == ["beta", "alpha", "gamma"]
     assert [event.requests_at_wait for event in events] == [3, 3, 3]
@@ -562,28 +512,27 @@ def test_pins_hold_however_the_listings_arrive(smoke_index: Path) -> None:
     Comparing against the scenario's declared pins rather than against the first
     run keeps the assertion from being an equality between a value and itself.
     """
-    harness = _harness()
-    distributions, _digest = harness.load_fixture()
+    distributions, _digest = smoke.load_fixture()
 
     # deep-backjump carries a competitor at every level, so which listings have
     # landed decides how much of the graph the search walks.
     backjump = next(
         scenario
-        for scenario in harness.load_scenarios()
+        for scenario in smoke.load_scenarios()
         if scenario.id == "deep-backjump"
     )
-    prepared = harness.prepare_scenario(backjump, smoke_index)
-    packages = harness._reachable_listing_packages(
-        harness._fixture_dependency_names(distributions),
-        harness._scenario_root_names(prepared),
+    prepared = smoke.prepare_scenario(backjump, smoke_index)
+    packages = smoke._reachable_listing_packages(
+        smoke._fixture_dependency_names(distributions),
+        smoke._scenario_root_names(prepared),
     )
 
     observed: dict[str, dict[str, dict[str, str]]] = {}
     for label, landed in _listing_arrival_states(packages).items():
-        result, _elapsed = harness._resolve_once(prepared, landed)
-        observed[label] = harness._pins(result)
+        result, _elapsed = smoke._resolve_once(prepared, landed)
+        observed[label] = smoke._pins(result)
 
-    expected = harness._expected(backjump)
+    expected = smoke._expected(backjump)
     assert observed == dict.fromkeys(observed, expected)
 
 
@@ -593,19 +542,18 @@ def test_a_scenario_prefetches_only_the_listings_it_can_reach(tmp_path: Path) ->
     The walk is blind to specifiers and markers, so a dependency only some
     environment activates still counts as reachable.
     """
-    harness = _harness()
-    distributions, _digest = harness.load_fixture()
-    dependencies = harness._fixture_dependency_names(distributions)
+    distributions, _digest = smoke.load_fixture()
+    dependencies = smoke._fixture_dependency_names(distributions)
 
     def prefetched(scenario_id: str) -> tuple[str, ...]:
         scenario = next(
             scenario
-            for scenario in harness.load_scenarios()
+            for scenario in smoke.load_scenarios()
             if scenario.id == scenario_id
         )
-        prepared = harness.prepare_scenario(scenario, tmp_path)
-        return harness._reachable_listing_packages(
-            dependencies, harness._scenario_root_names(prepared)
+        prepared = smoke.prepare_scenario(scenario, tmp_path)
+        return smoke._reachable_listing_packages(
+            dependencies, smoke._scenario_root_names(prepared)
         )
 
     # Every package the fixture publishes, so the sets below have a denominator.
@@ -636,32 +584,29 @@ def test_the_walk_seeds_constraints_and_unions_across_releases(tmp_path: Path) -
     all 11 prefetch sets untouched. A scenario that needed one would
     under-fetch in silence, so pin both directly.
     """
-    harness = _harness()
 
     releases = (
-        harness.Distribution(
-            name="Fixture_Pkg", version="1.0", dependencies=("early",)
-        ),
-        harness.Distribution(
+        smoke.Distribution(name="Fixture_Pkg", version="1.0", dependencies=("early",)),
+        smoke.Distribution(
             name="fixture-pkg", version="2.0", dependencies=("late>=2",)
         ),
     )
-    assert harness._fixture_dependency_names(releases) == {
+    assert smoke._fixture_dependency_names(releases) == {
         "fixture-pkg": frozenset({"early", "late"})
     }
 
     ceiling = next(
         scenario
-        for scenario in harness.load_scenarios()
+        for scenario in smoke.load_scenarios()
         if scenario.id == "constraint-ceiling"
     )
-    prepared = harness.prepare_scenario(ceiling, tmp_path)
+    prepared = smoke.prepare_scenario(ceiling, tmp_path)
     widened = replace(
         prepared,
         config=prepared.config.replace(constraints=("nab-smoke-pip-a<2.0.0",)),
     )
 
-    assert set(harness._scenario_root_names(widened)) == {
+    assert set(smoke._scenario_root_names(widened)) == {
         "nab-smoke-constrained",
         "nab-smoke-pip-a",
     }
@@ -678,12 +623,11 @@ def test_no_scenario_asks_for_a_listing_its_prefetch_left_out(
     property is coverage, taken from what the resolver asks for rather than
     from the walk that produced the set.
     """
-    harness = _harness()
-    distributions, _digest = harness.load_fixture()
-    dependencies = harness._fixture_dependency_names(distributions)
+    distributions, _digest = smoke.load_fixture()
+    dependencies = smoke._fixture_dependency_names(distributions)
     requested: list[str] = []
 
-    class _RecordingCoordinator(harness.FetchCoordinator):
+    class _RecordingCoordinator(smoke.FetchCoordinator):
         """A real coordinator that records the listings it is asked for."""
 
         def request_listing(
@@ -692,16 +636,16 @@ def test_no_scenario_asks_for_a_listing_its_prefetch_left_out(
             requested.append(package)
             return super().request_listing(package, speculative=speculative)
 
-    monkeypatch.setattr(harness, "FetchCoordinator", _RecordingCoordinator)
+    monkeypatch.setattr(smoke, "FetchCoordinator", _RecordingCoordinator)
 
     uncovered: dict[str, set[str]] = {}
-    for scenario in harness.load_scenarios():
-        prepared = harness.prepare_scenario(scenario, smoke_index)
-        packages = harness._reachable_listing_packages(
-            dependencies, harness._scenario_root_names(prepared)
+    for scenario in smoke.load_scenarios():
+        prepared = smoke.prepare_scenario(scenario, smoke_index)
+        packages = smoke._reachable_listing_packages(
+            dependencies, smoke._scenario_root_names(prepared)
         )
         requested.clear()
-        harness._resolve_once(prepared, packages)
+        smoke._resolve_once(prepared, packages)
         missing = set(requested) - set(packages)
         if missing:
             uncovered[scenario.id] = missing
@@ -710,7 +654,6 @@ def test_no_scenario_asks_for_a_listing_its_prefetch_left_out(
 
 
 def test_asyncio_wakeup_preflight_reports_restricted_execution() -> None:
-    harness = _harness()
     calls = 0
 
     def accepted() -> None:
@@ -720,21 +663,20 @@ def test_asyncio_wakeup_preflight_reports_restricted_execution() -> None:
     def denied() -> None:
         raise PermissionError(1, "Operation not permitted")
 
-    harness._validate_asyncio_wakeup_transport(probe=accepted)
+    smoke._validate_asyncio_wakeup_transport(probe=accepted)
     assert calls == 1
     with pytest.raises(
-        harness.SmokeContractError,
+        smoke.SmokeContractError,
         match=(
             "socketpair transport required by asyncio cross-thread wakeups:"
             " PermissionError \\(errno 1\\)"
         ),
     ):
-        harness._validate_asyncio_wakeup_transport(probe=denied)
+        smoke._validate_asyncio_wakeup_transport(probe=denied)
 
 
 def test_every_smoke_scenario_satisfies_its_contract(smoke_index: Path) -> None:
-    harness = _harness()
-    _distributions, expected_digest = harness.load_fixture()
+    _distributions, expected_digest = smoke.load_fixture()
     fixture = smoke_index
 
     # The manifest's batch sizes size a resolve up until a wall-clock reading is
@@ -745,10 +687,10 @@ def test_every_smoke_scenario_satisfies_its_contract(smoke_index: Path) -> None:
         replace(scenario, warmups=1, batch_size=2)
         if scenario.lane == "performance"
         else scenario
-        for scenario in harness.load_scenarios()
+        for scenario in smoke.load_scenarios()
     ]
 
-    report = harness.run_suite(
+    report = smoke.run_suite(
         fixture,
         scenarios,
         runs=2,
@@ -849,19 +791,20 @@ def test_every_smoke_scenario_satisfies_its_contract(smoke_index: Path) -> None:
 def test_scenario_and_fixture_contracts_reject_malformed_inputs(
     tmp_path: Path,
 ) -> None:
-    harness = _harness()
 
     # Each case edits the shipped manifest rather than hand-writing a stub, so a
     # rename in the real file breaks the test instead of quietly bypassing it.
-    scenarios = (_BENCHMARKS / "smoke" / "scenarios.toml").read_text(encoding="utf-8")
+    scenarios = (smoke.BENCHMARKS_DIR / "smoke" / "scenarios.toml").read_text(
+        encoding="utf-8"
+    )
 
     unknown = tmp_path / "unknown.toml"
     unknown.write_text(
         scenarios.replace('mode = "specific"', 'mode = "specific"\nunknown = true', 1),
         encoding="utf-8",
     )
-    with pytest.raises(harness.SmokeContractError, match="unknown keys"):
-        harness.load_scenarios(unknown)
+    with pytest.raises(smoke.SmokeContractError, match="unknown keys"):
+        smoke.load_scenarios(unknown)
 
     non_boolean = tmp_path / "non-boolean.toml"
     non_boolean.write_text(
@@ -871,8 +814,8 @@ def test_scenario_and_fixture_contracts_reject_malformed_inputs(
         ),
         encoding="utf-8",
     )
-    with pytest.raises(harness.SmokeContractError, match="must be a boolean"):
-        harness.load_scenarios(non_boolean)
+    with pytest.raises(smoke.SmokeContractError, match="must be a boolean"):
+        smoke.load_scenarios(non_boolean)
 
     semantic_timing = tmp_path / "semantic-timing.toml"
     semantic_timing.write_text(
@@ -883,29 +826,31 @@ def test_scenario_and_fixture_contracts_reject_malformed_inputs(
         ),
         encoding="utf-8",
     )
-    with pytest.raises(harness.SmokeContractError, match="cannot set timing"):
-        harness.load_scenarios(semantic_timing)
+    with pytest.raises(smoke.SmokeContractError, match="cannot set timing"):
+        smoke.load_scenarios(semantic_timing)
 
     boolean_batch = tmp_path / "boolean-batch.toml"
     boolean_batch.write_text(
         scenarios.replace("batch-size = 8", "batch-size = true", 1),
         encoding="utf-8",
     )
-    with pytest.raises(harness.SmokeContractError, match="positive integer"):
-        harness.load_scenarios(boolean_batch)
+    with pytest.raises(smoke.SmokeContractError, match="positive integer"):
+        smoke.load_scenarios(boolean_batch)
 
     wrong_container = tmp_path / "wrong-container.toml"
     wrong_container.write_text(
         'scenario = "not an array"\n[suite]\nschema = 1\n',
         encoding="utf-8",
     )
-    with pytest.raises(harness.SmokeContractError, match="array of tables"):
-        harness.load_scenarios(wrong_container)
+    with pytest.raises(smoke.SmokeContractError, match="array of tables"):
+        smoke.load_scenarios(wrong_container)
 
     # A name is turned into a filename during materialization, so one carrying
     # path separators has to be rejected while it is still a manifest value.
     path_shaped_name = tmp_path / "path-shaped-name.toml"
-    fixture = (_BENCHMARKS / "smoke" / "fixture.toml").read_text(encoding="utf-8")
+    fixture = (smoke.BENCHMARKS_DIR / "smoke" / "fixture.toml").read_text(
+        encoding="utf-8"
+    )
     path_shaped_name.write_text(
         fixture.replace(
             'name = "nab-smoke-basic"',
@@ -914,8 +859,8 @@ def test_scenario_and_fixture_contracts_reject_malformed_inputs(
         ),
         encoding="utf-8",
     )
-    with pytest.raises(harness.SmokeContractError, match="distribution name"):
-        harness.load_fixture(path_shaped_name)
+    with pytest.raises(smoke.SmokeContractError, match="distribution name"):
+        smoke.load_fixture(path_shaped_name)
 
 
 def test_nab_lock_validation_accepts_the_fixture_lock(
@@ -968,22 +913,21 @@ def test_nab_lock_validation_rejects_corrupted_locks(
     message: str,
 ) -> None:
     corrupted = mutate(basic_lock_case)
-    with pytest.raises(basic_lock_case.harness.SmokeContractError, match=message):
+    with pytest.raises(smoke.SmokeContractError, match=message):
         basic_lock_case.validate(corrupted)
 
 
 def test_file_url_helper_round_trips_and_rejects_nonlocal_urls(
     tmp_path: Path,
 ) -> None:
-    harness = _harness()
     artifact = (tmp_path / "fixture wheel.whl").resolve()
 
-    assert harness._artifact_location(artifact.as_uri(), tmp_path) == artifact
-    assert harness._artifact_location(str(artifact), tmp_path) == artifact
-    with pytest.raises(harness.SmokeContractError, match="fixture file URL"):
-        harness._artifact_location("https://example.invalid/wheel.whl", tmp_path)
-    with pytest.raises(harness.SmokeContractError, match="fixture file URL"):
-        harness._artifact_location("file://remotehost/wheel.whl", tmp_path)
+    assert smoke._artifact_location(artifact.as_uri(), tmp_path) == artifact
+    assert smoke._artifact_location(str(artifact), tmp_path) == artifact
+    with pytest.raises(smoke.SmokeContractError, match="fixture file URL"):
+        smoke._artifact_location("https://example.invalid/wheel.whl", tmp_path)
+    with pytest.raises(smoke.SmokeContractError, match="fixture file URL"):
+        smoke._artifact_location("file://remotehost/wheel.whl", tmp_path)
 
 
 @pytest.mark.parametrize("field", ["version", "index", "wheels"])

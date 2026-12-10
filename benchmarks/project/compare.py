@@ -1,7 +1,7 @@
 """Compare two complete standard benchmark runs.
 
 Usage:
-    python nab-project/benchmarks/compare.py <baseline> <comparison>
+    python -m benchmarks.project.compare <baseline> <comparison>
 """
 
 from __future__ import annotations
@@ -15,8 +15,8 @@ from fractions import Fraction
 from pathlib import Path
 from typing import NamedTuple, NoReturn
 
-from benchmark_json import read_benchmark_json
-from standard_result import (
+from ._shared.json import read_benchmark_json
+from ._shared.standard_result import (
     STAT_LABELS,
     StandardResult,
     valid_outcome,
@@ -454,13 +454,13 @@ def compare_scenario(data1: StandardResult, data2: StandardResult, label: str) -
         print()
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Compare two complete nab benchmark result sets"
     )
     parser.add_argument("baseline", help="Baseline result label")
     parser.add_argument("comparison", help="Comparison result label")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     try:
         first = load_run(RESULTS_DIR / args.baseline)
