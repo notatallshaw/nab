@@ -194,6 +194,7 @@ def resolve_for_targets(  # noqa: PLR0913 - the knobs of a project resolve
     prefetch_settings: PrefetchSettings | None = None,
     build_transport_factory: Callable[[], AsyncHttpTransport] | None = None,
     project_input: PreparedProjectInput | None = None,
+    project_document: Mapping[str, object] | None = None,
     prepared_metadata: OnDiskCache | None = None,
     prepare_local_builds: bool = False,
 ) -> ResolveResult:
@@ -201,6 +202,10 @@ def resolve_for_targets(  # noqa: PLR0913 - the knobs of a project resolve
 
     ``targets`` are the environments the host chose to resolve for and
     ``inputs`` the settings it read out of the project.
+    Supply a parsed or generated ``project_document`` to use its declarations
+    without reading ``path``. Keep the document unchanged during resolution.
+    A prepared ``project_input`` takes precedence and checks its source files.
+
     This call owns a supplied transport and closes it even when preparation fails.
     Pass a ResolveBatch to share fetches across sequential calls on one backend.
     ``cache_dir`` and ``offline`` are runtime overrides from the CLI.
@@ -238,6 +243,7 @@ def resolve_for_targets(  # noqa: PLR0913 - the knobs of a project resolve
             build_requirements=build_requirements,
             input_format=input_format,
             project_input=project_input,
+            project_document=project_document,
         )
         inputs = plan.inputs
 

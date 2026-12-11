@@ -5,8 +5,10 @@ from pathlib import Path
 import pytest
 
 from nab_project import toml_io
+from nab_project.inputs import ResolveInputs
 from nab_project.project_input.document import InputFormat, read_input_document
 from nab_project.project_input.errors import InputChangedError
+from nab_project.project_input.plan import plan_project_inputs
 from nab_project.project_input.prepared import LocalInputSnapshot, PreparedProjectInput
 from nab_project.project_input.sources import DependencySourceReader
 
@@ -33,6 +35,20 @@ def test_views_are_independent_and_do_not_change_normal_source_reads(
     with pytest.raises(ValueError, match="script"):
         read_input_document(
             path, project_input=prepared, input_format=InputFormat.SCRIPT
+        )
+
+
+def test_supplied_document_cannot_bypass_a_prepared_input_check(tmp_path: Path) -> None:
+    path = tmp_path / "pyproject.toml"
+    original = {"project": {"dependencies": ["demo==1"]}}
+    prepared = PreparedProjectInput(
+        path, original, original, identity={}, local_inputs=()
+    )
+    path.write_text('[project]\ndependencies = ["demo==2"]\n')
+
+    with pytest.raises(InputChangedError):
+        plan_project_inputs(
+            path, ResolveInputs(), (), project_input=prepared, project_document=original
         )
 
 

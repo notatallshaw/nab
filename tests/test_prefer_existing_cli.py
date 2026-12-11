@@ -20,6 +20,9 @@ from nab_project.lockfile.policy import LockPolicy
 from .lock_registry import Registry
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from contextlib import AbstractContextManager
+
     from nab.config.model import NabProjectConfig
     from nab_provider.targets.model import ResolveTarget
 
@@ -426,24 +429,16 @@ def test_reuse_keeps_a_valid_file_without_remote_discovery(
 
 
 def test_reuse_parses_the_saved_lock_once(
-    registry: Registry, monkeypatch: pytest.MonkeyPatch
+    registry: Registry,
+    record_parses: Callable[[], AbstractContextManager[list[str]]],
 ) -> None:
     assert registry.command() == 0
     saved = registry.output.read_bytes()
-    saved_text = saved.decode("utf-8")
-    parse = toml_io.loads
-    calls = 0
 
-    def count_saved(text: str) -> dict[str, object]:
-        nonlocal calls
-        if text == saved_text:
-            calls += 1
-        return parse(text)
+    with record_parses() as parsed:
+        assert registry.command("--lock-policy", "reuse") == 0
 
-    monkeypatch.setattr(toml_io, "loads", count_saved)
-    assert registry.command("--lock-policy", "reuse") == 0
-
-    assert calls == 1
+    assert parsed.count(saved.decode()) == 1
     assert registry.output.read_bytes() == saved
 
 

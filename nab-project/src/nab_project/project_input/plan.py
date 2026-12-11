@@ -149,7 +149,7 @@ class ProjectPlan(NamedTuple):
     base_requirements: list[Requirement] | None
 
 
-def plan_project_inputs(
+def plan_project_inputs(  # noqa: PLR0913 - mirrors resolve_for_targets selections
     path: Path,
     inputs: ResolveInputs,
     targets: Sequence[ResolveTarget],
@@ -159,6 +159,7 @@ def plan_project_inputs(
     build_requirements: bool = False,
     input_format: InputFormat = InputFormat.PROJECT,
     project_input: PreparedProjectInput | None = None,
+    project_document: Mapping[str, object] | None = None,
 ) -> ProjectPlan:
     """Plan the same project contexts for resolution and saved-solution checks."""
     if input_format is InputFormat.SCRIPT and (
@@ -172,18 +173,25 @@ def plan_project_inputs(
     ):
         message = "script inputs have no project groups, extras or build requirements"
         raise InvalidProjectRequirementError(message)
+
     if build_requirements:
         _validate_build_selection(groups, extras)
         inputs = inputs_for_build_requirements(inputs)
+
+    document = project_document
+    if document is None or project_input is not None:
+        document = read_input_document(
+            path, input_format=input_format, project_input=project_input
+        )
+
     tables = _project_tables(
         path,
+        document,
         require_static_extras=bool(extras),
         workspace_members=inputs.workspace_root_members,
         version_overrides=inputs.local_workspace_versions,
         build_group=inputs.build_group,
         build_requirements=build_requirements,
-        input_format=input_format,
-        project_input=project_input,
     )
     effective_groups = active_group_names(
         groups, inputs.default_groups, inputs.base_group, inputs.build_group
@@ -276,19 +284,15 @@ def _carried_by(
 
 def _project_tables(
     path: Path,
+    document: Mapping[str, object],
     *,
     require_static_extras: bool,
     workspace_members: Sequence[str],
     version_overrides: frozenset[str] | None,
     build_group: str | None,
     build_requirements: bool,
-    input_format: InputFormat = InputFormat.PROJECT,
-    project_input: PreparedProjectInput | None = None,
 ) -> _ProjectTables:
-    """Read the selected requirement tables from one parse of ``path``."""
-    document = read_input_document(
-        path, input_format=input_format, project_input=project_input
-    )
+    """Select the requirement tables for one resolve."""
     if build_requirements:
         return _tables_for_build_requires(document, path)
     if version_overrides is not None:

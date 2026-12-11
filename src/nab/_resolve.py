@@ -117,9 +117,10 @@ def resolve_project_selection(
     all_groups: bool = False,
     extras: tuple[str, ...] = (),
     all_extras: bool = False,
+    project_document: Mapping[str, object] | None = None,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Validate and expand group and extra selections from one project read."""
-    document: Mapping[str, object] | None = None
+    document = project_document
     selected: list[tuple[str, ...]] = []
     for name, options, include_all, reader in (
         ("groups", groups, all_groups, dependency_groups),
@@ -237,9 +238,11 @@ def load_config_or_exit(
     cli_overrides: Mapping[str, object] | None = None,
     input_format: InputFormat = InputFormat.PROJECT,
     project_input: PreparedProjectInput | None = None,
+    project_document: Mapping[str, object] | None = None,
     plan_settings: Layer | None = None,
 ) -> NabProjectConfig:
-    project_document = require_pyproject_file(path, input_format=input_format)
+    if project_document is None:
+        project_document = require_pyproject_file(path, input_format=input_format)
 
     try:
         return read_pyproject_config(
@@ -311,6 +314,7 @@ def resolve_or_exit(  # noqa: PLR0913 - one argument per resolve_for_targets key
     progress: ProgressReporter | None = None,
     max_concurrency: int,
     project_input: PreparedProjectInput | None = None,
+    project_document: Mapping[str, object] | None = None,
 ) -> ResolveResult:
     """Run the resolver and map known user-facing failures to process exits.
 
@@ -352,6 +356,7 @@ def resolve_or_exit(  # noqa: PLR0913 - one argument per resolve_for_targets key
                     progress=progress,
                     max_concurrency=max_concurrency,
                     project_input=project_input,
+                    project_document=project_document,
                 )
         finally:
             if progress is not None:

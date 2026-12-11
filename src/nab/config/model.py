@@ -389,8 +389,10 @@ def read_pyproject_config(
     ``anchor`` fixes the instant used by ``P<n>D`` durations. It defaults to
     the current UTC time; the lock CLI may reuse a lock's recorded timestamp.
 
-    Callers that already read the input can supply its ``project_document``.
-    A prepared project input supplies its own declarations and checks their source.
+    Pass a parsed ``project_document`` to use the same declarations for
+    configuration, workspace discovery and resolution. The directory of
+    ``path`` still anchors relative paths and the search for other files.
+    A prepared ``project_input`` takes precedence and checks its source files.
 
     By default, workspace discovery finds the declared or nearest ancestor
     workspace and adds its members as local sources, with explicit sources
@@ -404,6 +406,7 @@ def read_pyproject_config(
     """
     if anchor is None:
         anchor = datetime.now(timezone.utc)
+
     pyproject_dir = realpath(path.parent)
     if project_document is not None and project_input is None:
         document = project_document
@@ -419,14 +422,12 @@ def read_pyproject_config(
         else SourceKind.PYPROJECT,
     )
     project_requires_python = _read_project_requires_python(document)
-    # Point the pyproject root at ``pyproject_dir / path.name`` (not
-    # ``realpath(path)``) so the registry's declaring directory is the
-    # symlink's own directory, which is what a relative local-source path
-    # and the project-dir nab.toml lookup resolve against.  ``open`` still
-    # follows the symlink, so the same file is read.
+
+    # A symlink declares sources and workspace membership beside the link.
+    project_path = pyproject_dir / path.name
     roots = SourceRoots(
         project_dir=pyproject_dir,
-        pyproject=pyproject_dir / path.name,
+        pyproject=project_path,
         input_format=input_format,
     )
     with resolve_anchor(anchor):
@@ -469,10 +470,10 @@ def read_pyproject_config(
         )
     elif discover_workspace:
         config = _apply_workspace_discovery(
-            path,
+            project_path,
             config,
+            document,
             declared_in=effective["workspace"].origin.label,
-            projectless="project" not in document,
         )
     if project_input is not None and config.workspace_version_overrides is not None:
         # Plan preparation already substituted the workspace declarations before
@@ -806,7 +807,11 @@ def _validate_index_overrides_declared(
 
 
 def _apply_workspace_discovery(
-    path: Path, config: NabProjectConfig, *, declared_in: str, projectless: bool
+    path: Path,
+    config: NabProjectConfig,
+    document: Mapping[str, object],
+    *,
+    declared_in: str,
 ) -> NabProjectConfig:
     """Materialise the workspace members as local sources.
 
@@ -818,7 +823,7 @@ def _apply_workspace_discovery(
     """
     workspace = config.workspace
     if workspace is None:
-        root_file = discover_workspace_root(path)
+        root_file = discover_workspace_root(path, include_member=False)
         if root_file is None:
             return config
 
@@ -835,6 +840,7 @@ def _apply_workspace_discovery(
         root_dir=root,
         declared_in=declared_in,
         strict_names=explicit_names,
+        documents={path: document},
     )
     if not discovered:
         return config
@@ -846,7 +852,7 @@ def _apply_workspace_discovery(
     root_overrides: frozenset[str] | None = (
         discovered[0].workspace_version_overrides or frozenset()
     )
-    directory = realpath(path.parent)
+    directory = path.parent
     if directory != root and not any(
         src.path == str(directory) and canonicalize_name(src.name) in member_names
         for src in discovered
@@ -862,7 +868,7 @@ def _apply_workspace_discovery(
         workspace_version_overrides=root_overrides,
         workspace_root_members=(
             tuple(sorted(canonicalize_name(src.name) for src in discovered))
-            if projectless and directory == root
+            if "project" not in document and directory == root
             else ()
         ),
     )

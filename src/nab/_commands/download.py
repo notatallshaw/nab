@@ -147,6 +147,7 @@ def download(  # noqa: PLR0913 - one keyword per flag is the public surface
     )
     selected_groups, selected_extras = resolve_project_selection(
         path,
+        project_document=project_document,
         groups=settings.groups,
         all_groups=settings.all_groups,
         extras=settings.extras,
@@ -155,6 +156,7 @@ def download(  # noqa: PLR0913 - one keyword per flag is the public surface
 
     config = load_config_or_exit(
         path,
+        project_document=project_document,
         discover_workspace=settings.workspace_discovery,
         cli_overrides=project_overrides,
         input_format=input_format,
@@ -167,6 +169,7 @@ def download(  # noqa: PLR0913 - one keyword per flag is the public surface
     transport = make_transport(settings.http_backend)
     result = resolve_or_exit(
         path,
+        project_document=project_document,
         inputs=inputs,
         targets=targets,
         cache_dir=effective_cache_dir,

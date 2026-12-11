@@ -115,6 +115,27 @@ def test_resolve_configuration_reads_the_guarded_project_once(
     assert parsed.count(body) == 1
 
 
+def test_download_shares_one_project_parse_with_selection_and_resolution(
+    hermetic_roots: Path,
+    record_parses: Callable[[], AbstractContextManager[list[str]]],
+) -> None:
+    path = hermetic_roots / "pyproject.toml"
+    body = '[project]\nname = "app"\n[dependency-groups]\ndev = []\n'
+    path.write_bytes(body.encode())
+
+    with record_parses() as parsed:
+        run_cli(
+            "download",
+            str(path),
+            "--all-groups",
+            "--offline",
+            "--output",
+            str(hermetic_roots / "wheels"),
+        )
+
+    assert parsed.count(body) == 1
+
+
 def test_resolve_configuration_refuses_a_changed_prepared_project(
     hermetic_roots: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

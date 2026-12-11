@@ -37,8 +37,11 @@ __all__ = [
 ]
 
 
-def loads(text: str) -> dict[str, object]:
-    """Parse ``text`` as a TOML document."""
+def loads(text: str | bytes) -> dict[str, object]:
+    """Parse TOML text or UTF-8 bytes."""
+    if isinstance(text, bytes):
+        text = text.decode()
+
     try:
         return tomli.loads(text)
     except tomli.TOMLDecodeError:
@@ -59,11 +62,9 @@ def loads_if_valid(text: str) -> dict[str, object] | None:
 def load(f: BinaryIO) -> dict[str, object]:
     """Parse the TOML document in the binary file ``f``.
 
-    Reading and decoding here rather than calling :func:`tomli.load` routes the
-    parse through :func:`loads`.  Bytes that are not UTF-8 still raise
-    :class:`UnicodeDecodeError`.
+    Bytes that are not UTF-8 raise :class:`UnicodeDecodeError`.
     """
-    return loads(f.read().decode())
+    return loads(f.read())
 
 
 class ReadCache:
@@ -80,7 +81,7 @@ class ReadCache:
         if self._last is not None and raw == self._last[0]:
             return self._last[1]
 
-        document = loads(raw.decode())
+        document = loads(raw)
         self._last = (raw, document)
         return document
 

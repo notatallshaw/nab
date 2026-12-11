@@ -64,7 +64,7 @@ from nab_project.resolve import (
     resolve_for_targets,
     resolve_with_coordinator,
 )
-from nab_project.toml_io import load_path
+from nab_project.toml_io import load_path, loads
 from nab_provider.errors import ConfigError, HttpError
 from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
 from nab_provider.index.config import IndexConfig
@@ -994,6 +994,25 @@ def test_revisiting_a_transitive_leaf_can_keep_the_newest_root() -> None:
 
 
 class TestResolvePyproject:
+    def test_resolve_uses_the_supplied_document_after_an_edit(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "pyproject.toml"
+        document = loads(b'[project]\ndependencies = ["demo==1"]\n')
+        path.write_text('[project]\ndependencies = ["demo==2"]\n')
+        for version in ("1", "2"):
+            wheel = tmp_path / f"demo-{version}-py3-none-any.whl"
+            make_installable_wheel(wheel, "demo", version)
+        inputs = ResolveInputs(indexes=(IndexConfig("local", tmp_path.as_uri()),))
+
+        original = _resolved(
+            path, inputs=inputs, offline=True, project_document=document
+        )
+        edited = _resolved(path, inputs=inputs, offline=True)
+
+        assert _pins(original) == {"demo": Version("1")}
+        assert _pins(edited) == {"demo": Version("2")}
+
     @pytest.mark.parametrize(("index_name", "version"), [(None, "1"), ("private", "2")])
     def test_resolve_selects_from_the_routed_index(
         self, tmp_path: Path, index_name: str | None, version: str

@@ -48,6 +48,6 @@ Supported imports:
     nab_project.project_input.workspace  WorkspaceConfig, WorkspaceDiscoveryError,
         discover_workspace_root, merge_workspace_local_sources, read_workspace_config,
         workspace_local_sources
-    nab_project.toml_io  load_path, require_table
+    nab_project.toml_io  load_path, loads, require_table
     nab_project.toml_writer  dumps, dumps_value
 """

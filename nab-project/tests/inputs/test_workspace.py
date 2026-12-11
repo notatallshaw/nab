@@ -35,6 +35,20 @@ from nab_provider.sources.model import LocalSource
 from nab_provider.targets.model import ResolveTarget
 
 
+def test_workspace_uses_supplied_member_names_and_reads_other_members(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path.resolve()
+    _write(root / "lib/pyproject.toml", '[project]\nname = "lib"\n')
+    documents = {root / "app/pyproject.toml": {"project": {"name": "app"}}}
+
+    sources = workspace_local_sources(
+        ["app", "lib"], root_dir=root, declared_in="workspace", documents=documents
+    )
+
+    assert [source.name for source in sources] == ["app", "lib"]
+
+
 def test_workspace_config_preserves_literal_members_when_copied() -> None:
     members = ("packages/*", "../shared", ".", "pkg_foo")
     config = WorkspaceConfig(members)
@@ -63,6 +77,14 @@ def _deny_open(target: Path) -> AbstractContextManager[Any]:
 
 
 class TestDiscoverWorkspaceRoot:
+    def test_already_checked_member_can_use_a_workspace_beside_it(
+        self, tmp_path: Path
+    ) -> None:
+        member = _write(tmp_path / "pyproject.toml", "[tool.nab.workspace]\n")
+        sibling = _write(tmp_path / "nab.toml", "[workspace]\n")
+
+        assert discover_workspace_root(member, include_member=False) == sibling
+
     def test_walks_up_to_root_with_workspace_table(self, tmp_path: Path) -> None:
         root = tmp_path / "ws"
         _write(

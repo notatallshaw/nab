@@ -133,12 +133,16 @@ def test_preparation_skips_a_newer_source_release(
         allow_zip_sdists=True, indexes=(IndexConfig("fixture", build_index_url),)
     )
 
+    project = tmp_path / "pyproject.toml"
+    project.write_bytes(b'[project]\nname = "existing"\n')
+
     wheel = BuildRequirements.prepare_requirement_metadata(
         "builder>=1", inputs, tmp_path, Urllib3AsyncTransport
     )
 
     assert wheel is not None
     assert wheel.filename == "builder-1-py3-none-any.whl"
+    assert project.read_bytes() == b'[project]\nname = "existing"\n'
 
 
 @pytest.fixture

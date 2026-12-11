@@ -229,7 +229,9 @@ def workspace_document(
     return output
 
 
-def discover_workspace_root(member_pyproject: Path) -> Path | None:
+def discover_workspace_root(
+    member_pyproject: Path, *, include_member: bool = True
+) -> Path | None:
     """Return the project file declaring the workspace for ``member_pyproject``.
 
     Walks upwards from ``member_pyproject``'s directory for the first
@@ -238,14 +240,19 @@ def discover_workspace_root(member_pyproject: Path) -> Path | None:
     ``None`` when nothing on the walk declares one.
 
     The starting directory counts, so ``nab lock`` on a workspace root
-    activates discovery too.  Filesystem-level errors and TOML parse
-    errors during the walk are swallowed: a malformed sibling should not
-    prevent discovery from finding a valid root above it.
+    activates discovery too. Pass ``include_member=False`` if the caller
+    already checked the supplied project for a workspace. The walk skips
+    unreadable and malformed files so a broken sibling cannot hide a
+    valid root above it.
     """
     # A symlinked project file uses the configuration beside the link.
     start_dir = realpath(member_pyproject.parent)
+    member = start_dir / member_pyproject.name
     for parent in (start_dir, *start_dir.parents):
         for candidate in (parent / "pyproject.toml", parent / _PROJECT_TOML):
+            if not include_member and candidate == member:
+                continue
+
             # Opening a named pipe during discovery would wait for a writer.
             if path_state(candidate) is not PathState.FILE:
                 continue
@@ -261,9 +268,31 @@ def discover_workspace_root(member_pyproject: Path) -> Path | None:
     return None
 
 
-def _member_name(member_pyproject: Path) -> tuple[str, str]:
+def _read_member(
+    member_pyproject: Path, declared_in: str, entry: str
+) -> Mapping[str, object]:
+    state = path_state(member_pyproject)
+    if state is PathState.ABSENT:
+        msg = (
+            f"{declared_in}: workspace member {entry!r} has no"
+            f" pyproject.toml at {member_pyproject}"
+        )
+        raise WorkspaceDiscoveryError(msg)
+
+    if not state.should_read:
+        msg = (
+            f"{declared_in}: workspace member {entry!r}:"
+            f" {member_pyproject} exists but is not a regular file"
+        )
+        raise WorkspaceDiscoveryError(msg)
+
+    return _read_workspace_toml(member_pyproject)
+
+
+def _member_name(
+    member_pyproject: Path, member_data: Mapping[str, object]
+) -> tuple[str, str]:
     """Read the declared name and its canonical key for member lookup."""
-    member_data = _read_workspace_toml(member_pyproject)
     project_table = member_data.get("project", {})
     if not isinstance(project_table, dict):
         msg = (
@@ -297,6 +326,7 @@ def workspace_local_sources(
     root_dir: Path,
     declared_in: str,
     strict_names: frozenset[str] = frozenset(),
+    documents: Mapping[Path, Mapping[str, object]] | None = None,
 ) -> tuple[LocalSource, ...]:
     """Synthesise a :class:`LocalSource` per declared workspace member.
 
@@ -304,10 +334,10 @@ def workspace_local_sources(
     ``declared_in`` names the declaring file and prefixes the errors.
     Each entry must be a literal path; any entry containing ``*``, ``?``
     or ``[`` raises :class:`WorkspaceDiscoveryError` with a message
-    naming the offending entry.  For every member directory the function
-    opens ``<member>/pyproject.toml`` and requires ``[project].name``; a
-    pyproject that is missing or not a regular file, and a name that is
-    missing or not a valid package name, are hard errors.
+    naming the offending entry. Each member must declare a valid
+    ``[project].name``. Supply already parsed ``documents`` keyed by
+    the resolved member directory joined with ``pyproject.toml``.
+    Other members must have a regular ``pyproject.toml`` file.
 
     Two members declaring the same canonical name raises
     :class:`WorkspaceDiscoveryError`.  The returned tuple preserves
@@ -342,22 +372,11 @@ def workspace_local_sources(
             raise WorkspaceDiscoveryError(msg)
 
         member_pyproject = member_dir / "pyproject.toml"
-        state = path_state(member_pyproject)
-        if state is PathState.ABSENT:
-            msg = (
-                f"{declared_in}: workspace member {entry!r} has no"
-                f" pyproject.toml at {member_pyproject}"
-            )
-            raise WorkspaceDiscoveryError(msg)
+        document = documents.get(member_pyproject) if documents is not None else None
+        if document is None:
+            document = _read_member(member_pyproject, declared_in, entry)
 
-        if not state.should_read:
-            msg = (
-                f"{declared_in}: workspace member {entry!r}:"
-                f" {member_pyproject} exists but is not a regular file"
-            )
-            raise WorkspaceDiscoveryError(msg)
-
-        name, canonical = _member_name(member_pyproject)
+        name, canonical = _member_name(member_pyproject, document)
         if canonical in seen:
             msg = (
                 f"{declared_in}: workspace members declare duplicate"

@@ -2,6 +2,34 @@
 
 For package responsibilities and imports, see [the package map](packages.md).
 
+## Resolve a project you already read
+
+If your application checks a project's contents before resolving, pass the same declarations to
+configuration and resolution. This example uses the original `path`, the checked `contents` and an
+HTTP `transport`.
+
+```python
+from nab.config.model import plan_targets, read_pyproject_config
+from nab_project.resolve import resolve_for_targets
+from nab_project.toml_io import loads
+
+document = loads(contents)
+config = read_pyproject_config(path, project_document=document)
+result = resolve_for_targets(
+    path,
+    transport,
+    targets=plan_targets(config),
+    inputs=config.resolve_inputs(),
+    project_document=document,
+)
+result.raise_for_failure()
+```
+
+`loads` accepts UTF-8 bytes or text. You can also build the project dictionary directly. Keep it
+unchanged until resolution finishes. Nab uses the supplied document for the project's declarations
+and its workspace member name. It uses the directory of `path` for relative sources and workspace
+discovery. Other configuration files, local dependency metadata and build inputs remain on disk.
+
 ## Prefetch windows
 
 ```python

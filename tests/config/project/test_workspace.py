@@ -20,6 +20,7 @@ from nab.config.model import (
 from nab.config.report import render_explain
 from nab_project.project_input.document import InputFormat
 from nab_project.project_input.workspace import WorkspaceConfig
+from nab_project.toml_io import loads
 from nab_provider.errors import ConfigError
 from nab_provider.policy import ResolveMode
 from nab_provider.provider import (
@@ -251,6 +252,26 @@ class TestWorkspaceDiscoveryIntegration:
             '[project]\nname = "alpha"\nversion = "0"\n',
         )
         return member_dir / "pyproject.toml"
+
+    def test_member_document_controls_discovery_and_relative_sources(
+        self, tmp_path: Path
+    ) -> None:
+        member = self._ws(tmp_path)
+        document = loads(
+            b'[project]\nname = "app"\n'
+            b'[[tool.nab.local-sources]]\nname = "lib"\npath = "../lib"\n'
+        )
+        member.write_text(
+            '[project]\nname = "edited"\n[tool.nab.workspace]\nmembers = []\n'
+        )
+
+        config = read_pyproject_config(member, project_document=document)
+
+        assert config.workspace_member_names == {"app"}
+        assert {src.name: src.path for src in config.local_sources} == {
+            "app": str(member.parent.resolve()),
+            "lib": str(tmp_path.resolve() / "lib"),
+        }
 
     def test_default_discovery_synthesises_local_sources(self, tmp_path: Path) -> None:
         member = self._ws(tmp_path)

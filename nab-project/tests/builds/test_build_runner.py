@@ -3365,9 +3365,10 @@ class TestBuildRequirementPythonFallback:
         calls = 0
 
         def limited_resolve(
-            synthetic: Path,
+            directory: Path,
             inputs: ResolveInputs,
             *,
+            requires: list[str],
             prefetch: PrefetchSettings | None,
             prepared_metadata: OnDiskCache | None = None,
         ) -> LockInput:
@@ -3376,8 +3377,9 @@ class TestBuildRequirementPythonFallback:
                 raise failure
             calls += 1
             return real_resolve(
-                synthetic,
+                directory,
                 inputs,
+                requires=requires,
                 prefetch=prefetch,
                 prepared_metadata=prepared_metadata,
             )
@@ -3967,27 +3969,6 @@ class TestNabBuildEnvLifecycle:
                 is metadata
             )
 
-    def test_render_synthetic_pyproject_empty_requires(self) -> None:
-        """The synthetic-pyproject helper renders an empty
-        ``dependencies = []`` block when called with no requires.
-        """
-        from nab_project._build.env.requirements import _render_synthetic_pyproject
-
-        text = _render_synthetic_pyproject([])
-        assert "dependencies = []" in text
-
-    def test_render_synthetic_pyproject_escapes_control_chars(self) -> None:
-        """Control characters, quotes, and backslashes in a requirement
-        round-trip through the synthetic pyproject as valid TOML.
-        """
-        import tomli
-
-        from nab_project._build.env.requirements import _render_synthetic_pyproject
-
-        requires = ["a\nb", 'c"d\\e', "f\x00g", "h\x7fi", "plain>=1"]
-        rendered = _render_synthetic_pyproject(requires)
-        assert tomli.loads(rendered)["project"]["dependencies"] == requires
-
 
 class TestNabBuildEnvEnterInstall:
     def test_enter_cleans_up_on_resolve_failure(
@@ -4065,45 +4046,18 @@ class TestNabBuildEnvEnterInstall:
             env.__enter__()
         assert env._tmpdir is None
 
-    def test_enter_wraps_inner_project_write_oserror(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """An OSError writing the inner resolve's project raises BuildEnvError.
-
-        A full filesystem fails on a write, not on the ``mkdtemp`` that
-        made the empty temp root.
-        """
-
-        class _Builder:
-            def __init__(self, **_kw: object) -> None:
-                pass
-
-            def create(self, path: Path) -> None:
-                path.mkdir(parents=True, exist_ok=True)
-                (path / "bin").mkdir(exist_ok=True)
-                (path / "bin" / "python").touch()
-
-        import venv as venv_mod
-
-        monkeypatch.setattr(venv_mod, "EnvBuilder", _Builder)
-        monkeypatch.setattr(
-            env_mod, "venv_scheme_paths", lambda _python: {"purelib": str(tmp_path)}
-        )
-
-        real_write_text = Path.write_text
-
-        def _deny_inner_project(self: Path, *args: Any, **kwargs: Any) -> int:
-            if self.parent.name == "_inner_project":
-                raise OSError(28, "No space left on device")
-            return real_write_text(self, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "write_text", _deny_inner_project)
-
+    def test_enter_wraps_build_install_oserror(self) -> None:
         env = NabBuildEnv(requires=["pip"], config=ResolveInputs())
-        with pytest.raises(BuildEnvError, match="could not populate the build env"):
+        with (
+            patch.object(
+                env._resolver,
+                "resolve_and_download",
+                side_effect=OSError(28, "No space left on device"),
+            ),
+            pytest.raises(BuildEnvError, match="could not populate the build env"),
+        ):
             env.__enter__()
+
         assert env._tmpdir is None
 
 

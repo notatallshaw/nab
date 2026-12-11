@@ -15,7 +15,6 @@ __lazy_modules__ = (
     "nab_project._resolve.cache",
     "nab_project.download",
     "nab_project.lockfile",
-    "nab_project.toml_writer",
     "nab_provider.errors",
     "nab_provider.fetch_port",
     "nab_provider.metadata",
@@ -80,7 +79,6 @@ from nab_provider.targets.tags import TagSet
 from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 
-from ... import toml_writer
 from ..._resolve.cache import current_cache
 from ...download import DownloadError, download_lock, iter_artifacts
 from ...inputs import ResolveInputs
@@ -258,11 +256,6 @@ class BuildRequirements:
             msg = f"build requirements unavailable in offline mode: {joined}"
             raise BuildEnvError(msg)
 
-        synthetic_dir = wheel_dir.parent / "_inner_project"
-        synthetic_dir.mkdir(parents=True, exist_ok=True)
-        synthetic = synthetic_dir / "pyproject.toml"
-        synthetic.write_text(_render_synthetic_pyproject(requires), encoding="utf-8")
-
         inner_inputs = _inner_resolve_inputs(
             self._config, dist_policy=DistPolicy.WHEEL_OR_SDIST
         )
@@ -283,8 +276,9 @@ class BuildRequirements:
         while True:
             try:
                 lock_input = self._resolve_requirements(
-                    synthetic,
+                    wheel_dir.parent,
                     inner_inputs,
+                    requires=requires,
                     prefetch=prefetch,
                     prepared_metadata=prepared_metadata,
                 )
@@ -324,9 +318,10 @@ class BuildRequirements:
 
     def _resolve_requirements(
         self,
-        synthetic: Path,
+        directory: Path,
         inputs: ResolveInputs,
         *,
+        requires: list[str],
         prefetch: PrefetchSettings | None,
         prepared_metadata: OnDiskCache | None = None,
     ) -> LockInput:
@@ -338,8 +333,9 @@ class BuildRequirements:
         try:
             with transport:
                 result = resolve_for_targets(
-                    synthetic,
+                    directory / "pyproject.toml",
                     transport,
+                    project_document={"project": {"dependencies": requires}},
                     targets=(ResolveTarget.for_host(),),
                     inputs=inputs,
                     cache_dir=self.cache_dir,
@@ -374,13 +370,10 @@ class BuildRequirements:
             transport_factory=transport_factory,
             cache_dir=directory / "cache",
         )
-        synthetic = directory / "pyproject.toml"
-        synthetic.write_text(
-            _render_synthetic_pyproject([requirement]), encoding="utf-8"
-        )
         lock = requirements._resolve_requirements(
-            synthetic,
+            directory,
             _inner_resolve_inputs(inputs, dist_policy=DistPolicy.WHEEL_ONLY),
+            requires=[requirement],
             prefetch=PrefetchSettings(
                 metadata_versions=0, root_metadata_versions=1, lookahead_versions=0
             ),
@@ -832,22 +825,3 @@ def _requirement_applies(
         return dependency_marker_holds(parsed.marker, environment)
     except (UnevaluableMarkerError, IntractableMarkerError):
         return True
-
-
-def _render_synthetic_pyproject(requires: list[str]) -> str:
-    """Render a tiny pyproject.toml whose deps are ``requires``.
-
-    Used as input to the inner resolve; the on-disk file is
-    discarded with the rest of the temp tree.  The dummy name and
-    version make the inner resolver happy without depending on the
-    outer project's name/version.
-    """
-    return toml_writer.dumps(
-        {
-            "project": {
-                "name": "_nab_build_env",
-                "version": "0.0.0",
-                "dependencies": requires,
-            }
-        }
-    )
