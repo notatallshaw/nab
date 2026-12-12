@@ -235,6 +235,7 @@ def _auxiliary_outputs(paths: list[str] | None) -> dict[str, str]:
             "LICENSE.txt",
             "nab-candidates/tests/test_solver_only.py",
             "nab-index/tests/http_backend_install_checks.py",
+            "nab-index/tests/test_standalone.py",
             "nab-provider/tests/test_provider_imports.py",
             "nab-resolver/tests/test_import_footprint.py",
             "tasks/build_dists.py",

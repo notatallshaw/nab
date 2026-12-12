@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 __lazy_modules__ = (
+    "nab_index.errors",
+    "nab_index.fetch",
     "nab_index.urls",
-    "nab_provider.errors",
-    "nab_provider.fetch_port",
 )
 
 from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 
-from nab_provider.errors import HttpError as _HttpError
-from nab_provider.fetch_port import PrefetchSettings
-
+from ..errors import HttpError as _HttpError
+from ..fetch import PrefetchSettings
 from ..urls import url_for_diagnostic
 
 if TYPE_CHECKING:
@@ -67,7 +66,7 @@ class HttpResponse(Protocol):
         ...
 
     def raise_for_status(self) -> None:
-        """Raise :class:`~nab_provider.errors.HttpError` for 4xx/5xx responses.
+        """Raise :class:`~nab_index.errors.HttpError` for 4xx/5xx responses.
 
         The body remains readable; see :func:`raise_unless_ok`.
         """
@@ -88,7 +87,7 @@ class AsyncHttpTransport(Protocol):
         """Send a GET request and return the response.
 
         Implementations decode only content codings that the request accepts.
-        Connection and transport failures raise :class:`~nab_provider.errors.HttpError`.
+        Connection and transport failures raise :class:`~nab_index.errors.HttpError`.
         """
         ...
 

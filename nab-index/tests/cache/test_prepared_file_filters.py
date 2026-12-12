@@ -12,7 +12,7 @@ from packaging.version import Version
 from nab_index.cache import CachePolicy, OnDiskCache
 from nab_index.cache._parsed_listing import encode
 from nab_index.cache.prepared_listing import PreparedListingCache, corruption_reason
-from nab_provider.index.snapshot import (
+from nab_index.simple.snapshot import (
     FileFilterCounts,
     FileFilterKey,
     FileFilterResult,
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
-    from nab_provider.index.files import DistFile
+    from nab_index.simple.files import DistFile
 
 URL = "https://example.com/simple/pkg/"
 KEY = FileFilterKey(

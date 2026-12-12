@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from nab_index.simple._records import parse_files
-from nab_provider.errors import (
+from nab_index.errors import (
     HttpError,
     IndexAccessError,
     MalformedSimpleResponseError,
 )
-from nab_provider.index.files import SdistFile, WheelFile
-from nab_provider.index.json_values import JsonValue
+from nab_index.simple._records import parse_files
+from nab_index.simple.files import SdistFile, WheelFile
+from nab_index.simple.json_values import JsonValue
 
 INDEX = "https://example.com/"
 

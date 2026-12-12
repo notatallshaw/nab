@@ -4,10 +4,13 @@ Fetch package listings and metadata from Python package indexes. This package im
 Simple API and caches responses on disk for [`nab-project`](https://pypi.org/project/nab-project/)
 and [`nab`](https://pypi.org/project/nab/).
 
+Install `nab-index` for local wheelhouses or a client that uses your own HTTP transport. The base
+package requires only `packaging`. Install `nab-index[http]` for the urllib3 transport, or
+`nab-index[httpx]` or `nab-index[httpx2]` for an HTTPX backend.
+
 It provides:
 
-- An asynchronous HTTP interface with `urllib3` by default and optional `httpx` and `httpx2`
-  backends.
+- An asynchronous HTTP interface with optional `urllib3`, `httpx` and `httpx2` backends.
 - A Simple-API client with JSON and HTML decoders.
 - A disk cache for project listings and file metadata responses.
 - A multi-index router (ordered named indexes plus per-package overrides that pin a package to one
@@ -21,7 +24,7 @@ Use `nab-index` if you need a typed PyPI Simple-API client with an on-disk cache
 
 The API is experimental. Pin an exact version when embedding it.
 
-The HTTP backends live under `nab_index.http`. Import the default adapter with
+The HTTP backends live under `nab_index.http`. Import the urllib3 adapter with
 `from nab_index.http.urllib3 import Urllib3AsyncTransport`.
 
 Import the disk cache from `nab_index.cache`. See the

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab_index._json_decode",
+    "nab_index.errors",
     "nab_index.simple._pep503",
     "nab_index.urls",
-    "nab_provider.errors",
     "packaging.utils",
 )
 
@@ -15,17 +15,15 @@ from typing import TYPE_CHECKING
 
 from packaging.utils import canonicalize_name
 
-from nab_provider.errors import MalformedSimpleResponseError
-from nab_provider.index.config import SimpleSerialization
-
 from .._json_decode import decode_json
+from ..errors import MalformedSimpleResponseError
 from ..urls import url_for_diagnostic
 from ._pep503 import json_listing
+from .config import SimpleSerialization
 
 if TYPE_CHECKING:
-    from nab_provider.index.json_values import JsonValue
-
     from ..http.transport import HttpResponse
+    from .json_values import JsonValue
 
 HTTP_NOT_FOUND = 404
 

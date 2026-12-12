@@ -11,6 +11,12 @@ from importlib.util import find_spec
 from pathlib import Path
 from pkgutil import walk_packages
 
+_HTTP_MODULES = {
+    "nab_index.http._httpx",
+    "nab_index.http._retry",
+    "nab_index.http.urllib3",
+    "nab_index.urllib3_async_transport",
+}
 _OPTIONAL_HTTP_MODULES = {"nab_index.http.httpx", "nab_index.http.httpx2"}
 
 
@@ -59,11 +65,30 @@ def _check_missing_http_backends(*, without_http2: bool = False) -> None:
                 raise SystemExit(msg)
 
 
+def _check_base_dependencies(package: str) -> None:
+    """Reject an HTTP stack in a standalone client or provider install."""
+    excluded = ["truststore", "urllib3", "httpx", "httpx2"]
+    if package == "nab-index":
+        excluded.extend(
+            ("nab_provider", "nab_candidates", "nab_resolver", "nab_markersets")
+        )
+
+    for dependency in excluded:
+        if find_spec(dependency) is not None:
+            msg = f"standalone {package} pulled in {dependency}"
+            raise SystemExit(msg)
+
+
 def main(packages: list[str]) -> None:
     """Check installed packages and exercise the CLI once per installation."""
     if "nab" in packages and find_spec("typing_extensions") is not None:
         msg = "The default Nab installation pulled in typing_extensions"
         raise SystemExit(msg)
+
+    skipped = _OPTIONAL_HTTP_MODULES
+    if packages in (["nab-index"], ["nab-provider"]):
+        _check_base_dependencies(packages[0])
+        skipped = skipped | _HTTP_MODULES
 
     for package in packages:
         module = package.replace("-", "_")
@@ -73,7 +98,7 @@ def main(packages: list[str]) -> None:
 
         installed = import_module(module)
         for member in walk_packages(installed.__path__, module + "."):
-            if member.name not in _OPTIONAL_HTTP_MODULES:
+            if member.name not in skipped:
                 import_module(member.name)
 
     if "nab" in packages:

@@ -15,7 +15,13 @@ from nab_provider.testing import make_coordinator, make_wheel
 from nab_resolver.resolver import Resolver
 
 _CONTEXT_MODULES = {
-    "nab_index",
+    "nab_index.http",
+    "nab_index.cache",
+    "nab_index.simple.client",
+    "nab_index.vcs._checkout",
+    "nab_index.vcs._mercurial",
+    "truststore",
+    "urllib3",
     "nab_markersets._algebra",
     "nab_markersets.conversions",
     "nab_markersets.markersets",

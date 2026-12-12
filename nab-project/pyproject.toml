@@ -25,7 +25,7 @@ dependencies = [
     "nab-candidates==0.0.33.dev0",
     "nab-provider==0.0.33.dev0",
     "nab-resolver==0.0.33.dev0",
-    "nab-index==0.0.33.dev0",
+    "nab-index[http]==0.0.33.dev0",
     "packaging>=26.4",
     # toml_io builds TOMLDecodeError(msg, doc, pos), a signature 2.2 added.
     "tomli>=2.2",

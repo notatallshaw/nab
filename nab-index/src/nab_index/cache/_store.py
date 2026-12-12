@@ -25,9 +25,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from nab_provider.index.config import SimpleSerialization
-
 from .._json_decode import decode_json
+from ..simple.config import SimpleSerialization
 from . import _parsed_listing, dependency_inputs
 from ._policy import decode_policy, encode_policy
 from ._records import (

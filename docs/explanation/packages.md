@@ -13,13 +13,14 @@ component.
 | `nab-resolver`   | PubGrub solving over abstract versions and ranges                                                     | None                                                       |
 | `nab-markersets` | Parsing and combining PEP 508 markers, with reusable conversions                                      | None                                                       |
 | `nab-candidates` | Release and file searches, dependency tracking and yanked-file admission                              | resolver                                                   |
-| `nab-provider`   | Target and tag compatibility, active requirements, metadata preparation and file selection            | candidates, markersets, resolver                           |
-| `nab-index`      | Simple API, HTTP cache, wheel range reads, archives, repository clones and local indexes              | provider                                                   |
+| `nab-provider`   | Target and tag compatibility, active requirements, metadata preparation and file selection            | candidates, index, markersets, resolver                    |
+| `nab-index`      | Simple API, HTTP cache, wheel range reads, archives, repository clones and local indexes              | None                                                       |
 | `nab-project`    | Fetch coordination, project inputs, PEP 517 builds, resolve orchestration, lock writing and downloads | candidates, markersets, provider, index, resolver          |
 | `nab`            | Configuration, CLI commands and output                                                                | candidates, markersets, provider, index, project, resolver |
 
-`nab-resolver` uses only the standard library. The other distributions use `packaging`. The index
-library also uses urllib3 and truststore for HTTP.
+`nab-resolver` uses only the standard library. The other distributions use `packaging`. The base
+index library works with local files or a caller's transport. The CLI and project library install
+`nab-index[http]` for urllib3 and truststore.
 
 ### Preparing project inputs
 
@@ -75,15 +76,13 @@ FetchCoordinator (nab-project)
 nab-index
 ```
 
-Index configuration, file records, and listing reports live in `nab_provider.index`. The index
-client fills these records from remote and cached listings, and the provider uses the listing report
-in its diagnostics. The index reads response headers to choose a decoder, and the provider explains
-how to fix a serialization pin that disagrees with the response. Candidate and file records share
-comparison helpers from `nab_candidates.records`.
+Index configuration, file records and listing reports live in `nab_index.simple`. The index client
+fills these records from remote and cached listings. The provider uses the same records with a
+caller's fetch port and owns target compatibility and file selection.
 
-Declared source models and URL parsing live in `nab_provider.sources`. The provider checks source
-policy and hands a materialization request to the fetch host. The project layer manages the source
-tree and metadata build, using index code for repository and archive operations.
+VCS request parsing lives in `nab_index.vcs_request`. The provider checks source policy and hands a
+materialization request to the fetch host. The project layer manages the source tree and metadata
+build, using index code for repository and archive operations.
 
 ## Finding compatible files
 

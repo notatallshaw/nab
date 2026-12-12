@@ -205,12 +205,24 @@ class Printer:
         """Render suggestions once within this printer's command lifetime."""
         if isinstance(message, str):
             return message
-        # Plain output never needs the optional diagnostic renderer.
-        from nab_resolver.diagnostics import error_message  # noqa: PLC0415
 
-        structured = (
-            error_message(message) if isinstance(message, BaseException) else message
+        # Plain output never needs the optional diagnostic renderer.
+        from nab_index.errors import SerializationMismatchError  # noqa: PLC0415
+        from nab_resolver.diagnostics import (  # noqa: PLC0415
+            DiagnosticMessage,
+            Suggestion,
+            error_message,
         )
+
+        if isinstance(message, SerializationMismatchError):
+            structured = DiagnosticMessage(
+                message.message, suggestions=(Suggestion(message.suggestion),)
+            )
+        elif isinstance(message, BaseException):
+            structured = error_message(message)
+        else:
+            structured = message
+
         with self._err_lock:
             if self._seen_suggestions is None:
                 self._seen_suggestions = set()

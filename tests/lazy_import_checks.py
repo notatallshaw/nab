@@ -215,8 +215,8 @@ def _index_configuration() -> None:
     index = IndexConfig("example", "https://example.org/simple/")
 
     assert index.serialization is SimpleSerialization.NEGOTIATE
-    assert "nab_provider.index.files" not in sys.modules
-    assert "nab_provider.index.snapshot" not in sys.modules
+    assert "nab_index.simple.files" not in sys.modules
+    assert "nab_index.simple.snapshot" not in sys.modules
     assert "nab_provider.index.store" not in sys.modules
 
 

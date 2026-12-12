@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from .._json_decode import decode_json
 
 if TYPE_CHECKING:
-    from nab_provider.index.json_values import JsonValue
+    from ..simple.json_values import JsonValue
 
 
 # A record is this magic, the two field lengths, a newline, then the fields.

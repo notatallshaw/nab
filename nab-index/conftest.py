@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from nab_index import _json_decode
-from nab_provider.index.json_values import JsonValue
+from nab_index.simple.json_values import JsonValue
 
 
 def pytest_configure(config: pytest.Config) -> None:
