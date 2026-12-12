@@ -9,8 +9,8 @@ from packaging import utils as upstream_utils
 from packaging.utils import InvalidWheelFilename
 from packaging.version import InvalidVersion
 
-from nab_index.client import _parse_wheel_filename
-from nab_provider.tags import wheel_tag_set
+from nab_index.simple._filenames import parse_wheel_filename
+from nab_provider.targets.tags import wheel_tag_set
 
 from .settings import PROPERTY_SETTINGS
 
@@ -74,7 +74,7 @@ class TestWheelTagSetMatchesUpstream:
 
 
 class TestAdmittedWheelsCarryTags:
-    """A wheel nab_index admits must be one ``nab_provider.tags`` can rank.
+    """A wheel nab_index admits must be one ``nab_provider.targets.tags`` can rank.
 
     nab_index applies its own copy of the tag rules and nab_provider runs the
     packaging parser, so the two can diverge when its validation changes.
@@ -83,6 +83,6 @@ class TestAdmittedWheelsCarryTags:
     @given(filename=wheel_filenames(compressed))
     @PROPERTY_SETTINGS
     def test_readable_wheel_has_tags(self, filename: str) -> None:
-        if _parse_wheel_filename(filename) is None:
+        if parse_wheel_filename(filename) is None:
             return
         assert wheel_tag_set(filename) is not None

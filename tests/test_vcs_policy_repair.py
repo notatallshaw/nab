@@ -12,7 +12,7 @@ import pytest
 from nab.cli import run
 from nab_project import toml_writer
 from nab_project.build_backend import extract_static_metadata
-from nab_provider.policy import SourceMaterialization
+from nab_provider.sources.model import SourceMaterialization
 from nab_provider.testing import make_coordinator
 
 

@@ -1,4 +1,4 @@
-"""Property tests for :mod:`nab_provider.vcs_admission` Layer-1 policy.
+"""Property tests for :mod:`nab_provider.sources.vcs_admission` Layer-1 policy.
 
 Invariants:
 
@@ -34,13 +34,13 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from nab_provider.vcs_admission import (
+from nab_provider.sources.vcs_admission import (
     UnsupportedVcsError,
     VcsConfig,
     VcsPolicy,
     admit_vcs_url,
 )
-from nab_provider.vcs_request import VcsRequest
+from nab_provider.sources.vcs_request import VcsRequest
 
 from .settings import PROPERTY_SETTINGS
 

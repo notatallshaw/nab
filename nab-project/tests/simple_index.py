@@ -7,21 +7,26 @@ from typing import TYPE_CHECKING
 
 import respx
 
-from nab_index.client import AsyncSimpleClient, SdistFile, WheelFile
-from nab_index.httpx_async_transport import HttpxAsyncTransport
+from nab_index.http.httpx import HttpxAsyncTransport
+from nab_index.simple.client import AsyncSimpleClient
+from nab_provider.index.files import SdistFile, WheelFile
 
 if TYPE_CHECKING:
-    from nab_index.transport import JsonValue
+    from collections.abc import Mapping
 
 
-def read_listing(data: JsonValue, package: str) -> list[WheelFile | SdistFile]:
+def read_listing(
+    data: Mapping[str, object], package: str
+) -> list[WheelFile | SdistFile]:
     """Read distribution records from an in-memory listing response."""
     return asyncio.run(_read_listing(data, package))
 
 
-async def _read_listing(data: JsonValue, package: str) -> list[WheelFile | SdistFile]:
+async def _read_listing(
+    data: Mapping[str, object], package: str
+) -> list[WheelFile | SdistFile]:
     index = "https://example.com/simple/"
     with respx.mock() as router:
         router.get(f"{index}{package}/").respond(json=data)
         async with AsyncSimpleClient(HttpxAsyncTransport(), index) as client:
-            return await client.get_files(package)
+            return (await client.get_listing(package)).files

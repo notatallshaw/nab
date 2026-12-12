@@ -48,7 +48,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: python tasks/select_tests.py --base "$BASE_SHA" --head "$HEAD_SHA" --output "$GITHUB_OUTPUT"
+        run: python tasks/ci/select_tests.py --base "$BASE_SHA" --head "$HEAD_SHA" --output "$GITHUB_OUTPUT"
 
   test:
     needs: select
@@ -135,8 +135,8 @@ jobs:
         env:
           PYTHONHASHSEED: "0"
         run: |
-          .nox/benchmarks/bin/python nab-project/benchmarks/deterministic_smoke.py --json "$RUNNER_TEMP/deterministic-smoke.json"
-          .nox/benchmarks/bin/python nab-resolver/benchmarks/range_scenarios.py --json "$RUNNER_TEMP/range-scenarios.json"
+          .nox/benchmarks/bin/python -m benchmarks.project.deterministic_smoke --json "$RUNNER_TEMP/deterministic-smoke.json"
+          .nox/benchmarks/bin/python -m benchmarks.resolver.range_scenarios --json "$RUNNER_TEMP/range-scenarios.json"
 
       - name: Upload benchmark reports
         if: matrix.reports
@@ -204,9 +204,7 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          # CrossHair's concolic backend tracks stable CPython releases;
-          # use 3.12 rather than the prerelease pinned elsewhere.
-          python-version: "3.12"
+          python-version: "3.15"
           cache: pip
           cache-dependency-path: |
             pylock.dev.toml
@@ -230,9 +228,13 @@ jobs:
   dists:
     needs: select
     if: needs.select.outputs.dists == 'true'
-    name: Build and install distributions
+    name: Build and install distributions / ${{ matrix.python }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.15"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -240,7 +242,7 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.15"
+          python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: |
             pylock.dev.toml
@@ -283,9 +285,7 @@ jobs:
       - name: Install nox
         run: pip install --group pylock.dev.toml:nox
 
-      # Without nab-provider installed the algebra binds released packaging,
-      # which no other job reaches.
-      - name: Run the marker-set suite without nab-provider
+      - name: Run the standalone marker algebra suite
         run: nox -s standalone
 
   pass:
@@ -302,8 +302,15 @@ jobs:
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
-      - name: Decide whether the needed jobs succeeded or failed
-        uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35  # v1.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          allowed-skips: ${{ needs.select.outputs.allowed-skips }}
-          jobs: ${{ toJSON(needs) }}
+          persist-credentials: false
+
+      - name: Check required test results
+        env:
+          TEST_JOB_RESULTS: ${{ toJSON(needs) }}
+          ALLOWED_TEST_SKIPS: ${{ needs.select.outputs.allowed-skips }}
+        run: >-
+          python3 tasks/ci/check_test_results.py
+          "$TEST_JOB_RESULTS" "$ALLOWED_TEST_SKIPS"
+          --summary "$GITHUB_STEP_SUMMARY"

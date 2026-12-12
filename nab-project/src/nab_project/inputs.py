@@ -5,10 +5,12 @@ Declared here rather than by the host because nab-project may not import ``nab``
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from packaging.utils import canonicalize_name
 
+from nab_candidates.records import HashableRecord, replace_record
+from nab_provider.index.config import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexConfig
 from nab_provider.policy import (
     BuildPolicy,
     DecisionOrder,
@@ -16,18 +18,15 @@ from nab_provider.policy import (
     MetadataPolicy,
     ResolutionStrategy,
 )
-from nab_provider.records import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexConfig
+from nab_provider.sources.vcs_admission import VcsConfig
 from nab_provider.value import FACTORY, FactoryDefault, factory_value
-from nab_provider.vcs_admission import VcsConfig
-
-from .value import ValueType
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
     from datetime import datetime
 
     from nab_provider.overrides import IndexOverride, PackageOverride
-    from nab_provider.policy import ArchiveSource, LocalSource, VcsSource
+    from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 
     from .conflicts import ConflictSet
 
@@ -38,7 +37,7 @@ _DEFAULT_INDEXES = (IndexConfig(DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL),)
 _DEFAULT_VCS = VcsConfig()
 
 
-class ResolveInputs(ValueType):
+class ResolveInputs(HashableRecord):
     """The settings one resolve runs under."""
 
     # Build environments verify their tentative pins against the wheels they install.
@@ -186,9 +185,5 @@ class ResolveInputs(ValueType):
         )
 
     def replace(self, **changes: object) -> ResolveInputs:
-        """Return a copy with ``changes`` applied, as ``dataclasses.replace`` would."""
-        kept: dict[str, Any] = {
-            name: getattr(self, name) for name in self.__match_args__
-        }
-        kept.update(changes)
-        return type(self)(**kept)
+        """Copy this record with the supplied fields updated."""
+        return replace_record(self, **changes)

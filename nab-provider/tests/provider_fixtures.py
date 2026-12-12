@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
 from nab_provider.testing import make_metadata
 
 if TYPE_CHECKING:

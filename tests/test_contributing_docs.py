@@ -8,7 +8,6 @@ environment has to be one that environment carries.
 from __future__ import annotations
 
 import itertools
-import os
 import shlex
 import subprocess
 import sys
@@ -22,6 +21,7 @@ from dependency_groups import DependencyGroupResolver
 from packaging.utils import canonicalize_name
 
 from ._markdown import commands
+from ._subprocess import unmeasured_subprocess_env
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -170,9 +170,8 @@ def test_documented_pytest_arguments_are_accepted() -> None:
     assert documented, "contributing.md documents no pytest command"
 
     # The probe sees only the flags the page prints, and writes no coverage data.
-    env = dict(os.environ)
+    env = unmeasured_subprocess_env()
     env.pop("PYTEST_ADDOPTS", None)
-    env.pop("COVERAGE_PROCESS_START", None)
 
     for args in sorted(documented):
         result = subprocess.run(  # noqa: S603 - arguments come from the page

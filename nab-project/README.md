@@ -10,10 +10,10 @@ experimental. Pin an exact version when embedding it.
 ```python
 from pathlib import Path
 
-from nab_index.urllib3_async_transport import Urllib3AsyncTransport
+from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_for_targets
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
 
 
 def project_versions(path: Path, inputs: ResolveInputs) -> dict[str, str]:
@@ -39,8 +39,19 @@ To read Nab's configuration files, also install the matching `nab` distribution.
 `config = read_pyproject_config(path)`. Pass `inputs=config.resolve_inputs()` and
 `targets=plan_targets(config)` to `resolve_for_targets`.
 
+If your application has already read the project, parse the UTF-8 bytes once with
+`document = nab_project.toml_io.loads(contents)`. Pass `project_document=document` and the original
+path to both `read_pyproject_config` and `resolve_for_targets`. You can also supply a dictionary
+such as `{"project": {"dependencies": ["requests>=2"]}}` without writing a file.
+
+Keep the document unchanged across both calls. The path locates the workspace and anchors relative
+sources. Other inputs, including `nab.toml` and local dependency metadata, still come from disk.
+
 For the requirements behind the selected versions, pass `include_dependency_requirements=True`. Each
 successful target result then exposes them through `dependency_requirements()`.
+
+See the [fetch modules](src/nab_project/fetch/README.md) for index routing, prefetching and worker
+lifetime.
 
 ## Read source metadata
 

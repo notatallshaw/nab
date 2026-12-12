@@ -4,50 +4,180 @@ from __future__ import annotations
 
 import gc
 import importlib
+import os
 import subprocess
 import sys
 from collections.abc import Callable
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
 import tomli
 
-import nab
 from nab import _entry
 from nab._entry import console_entry
+from nab._version import __version__
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-
-_TYPING_PROBE = """
-import sys
-
-sys.path.insert(0, sys.argv[1])
-import nab._entry
-
-assert "typing" not in sys.modules, "importing nab._entry loaded typing"
-"""
+CONSOLE_CHECK = Path(__file__).with_name("console_shutdown_check.py")
 
 
-@pytest.mark.usefixtures("restored_gc_state", "stubbed_gc_freeze")
 def test_cli_import_pauses_the_collector_and_restores_it_on_failure(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    class RefuseCli:
-        @staticmethod
-        def find_spec(fullname: str, *_args: object) -> None:
-            if fullname == "nab.cli":
-                assert not gc.isenabled()
-                raise ImportError(fullname)
+    package = tmp_path / "nab"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    for filename in ("__main__.py", "_entry.py"):
+        (package / filename).write_bytes(files("nab").joinpath(filename).read_bytes())
+    fixture = Path(__file__).with_name("entry_import_failure.py")
+    (package / "cli.py").write_bytes(fixture.read_bytes())
+    env = {**os.environ, "PYTHONPATH": str(tmp_path)}
 
-    # Force the real import to reach the finder even if another test loaded the CLI.
-    monkeypatch.delitem(sys.modules, "nab.cli", raising=False)
-    monkeypatch.delattr(sys.modules["nab"], "cli", raising=False)
-    monkeypatch.setattr(sys, "meta_path", [RefuseCli(), *sys.meta_path])
+    # Site initialization could load the workspace's editable Nab installation.
+    subprocess.run(  # noqa: S603 - run a checked test case against the fixture package
+        [
+            sys.executable,
+            "-S",
+            str(Path(__file__).with_name("lazy_import_checks.py")),
+            "cli-import-failure",
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        timeout=30,
+    )
 
-    with pytest.raises(ImportError, match=r"^nab\.cli$"):
-        console_entry()
+    started = subprocess.run(
+        [sys.executable, "-S", "-m", "nab"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
 
-    assert gc.isenabled()
+    assert started.returncode == 1
+    assert b"The fixture CLI cannot be imported" in started.stderr
+
+
+@pytest.mark.parametrize(
+    ("arguments", "output", "resumes"),
+    [
+        pytest.param(("--version",), f"nab {__version__}", b"+", id="eager"),
+        pytest.param(("cache", "dir", "--cache-dir", "."), ".", b"++", id="dispatch"),
+    ],
+)
+def test_console_flushes_output_and_exits_without_atexit(
+    tmp_path: Path, arguments: tuple[str, ...], output: str, resumes: bytes
+) -> None:
+    finished = subprocess.run(  # noqa: S603 - run the checked console case
+        [sys.executable, CONSOLE_CHECK, *arguments],
+        cwd=tmp_path,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+
+    assert finished.returncode == 0
+    assert finished.stdout.decode().strip() == output
+    assert finished.stderr == resumes
+    assert not (tmp_path / "atexit.txt").exists()
+
+
+def test_console_leaves_unexpected_exceptions_to_python(tmp_path: Path) -> None:
+    (tmp_path / "fail-on-resume").touch()
+
+    finished = subprocess.run(  # noqa: S603 - run the checked console case
+        [
+            sys.executable,
+            CONSOLE_CHECK,
+            "cache",
+            "dir",
+            "--cache-dir",
+            ".",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+
+    assert finished.returncode == 1
+    assert finished.stderr.startswith(b"++")
+    assert b"ValueError: resume could not restore the caller" in finished.stderr
+    assert (tmp_path / "atexit.txt").is_file()
+
+
+def test_console_flushes_stderr_after_stdout_fails(tmp_path: Path) -> None:
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    with os.fdopen(write_fd, "wb") as disconnected:
+        finished = subprocess.run(  # noqa: S603 - run the checked console case
+            [
+                sys.executable,
+                CONSOLE_CHECK,
+                "--version",
+            ],
+            cwd=tmp_path,
+            env={
+                key: value
+                for key, value in os.environ.items()
+                if key != "PYTHONUNBUFFERED"
+            },
+            stdout=disconnected,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=30,
+        )
+
+    assert finished.returncode == 120
+    assert finished.stderr == b"+"
+
+
+def test_console_skips_flushing_an_already_closed_stream(tmp_path: Path) -> None:
+    (tmp_path / "close-stdout").touch()
+    finished = subprocess.run(  # noqa: S603 - run the checked console case
+        [sys.executable, CONSOLE_CHECK, "--version"],
+        cwd=tmp_path,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+
+    assert finished.returncode == 120
+    assert finished.stdout == b""
+    assert finished.stderr == b"+"
+
+
+def test_lock_keeps_the_file_when_its_summary_cannot_be_written(tmp_path: Path) -> None:
+    project = tmp_path / "pyproject.toml"
+    project.write_text("[project]\ndependencies = []\n", encoding="utf-8")
+    output = tmp_path / "pylock.toml"
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    with os.fdopen(write_fd, "wb") as disconnected:
+        finished = subprocess.run(  # noqa: S603 - lock a real offline project
+            [
+                sys.executable,
+                "-m",
+                "nab",
+                "lock",
+                str(project),
+                "--output",
+                str(output),
+                "--offline",
+                "--no-cache",
+            ],
+            cwd=tmp_path,
+            stdout=subprocess.PIPE,
+            stderr=disconnected,
+            check=False,
+            timeout=30,
+        )
+
+    assert finished.returncode == 120
+    assert tomli.loads(output.read_text(encoding="utf-8"))["lock-version"] == "1.0"
 
 
 @pytest.mark.usefixtures("restored_gc_state")
@@ -134,19 +264,3 @@ def test_console_script_runs_the_collector_off_entry() -> None:
     module_name, _, attribute = pyproject["project"]["scripts"]["nab"].partition(":")
 
     assert getattr(importlib.import_module(module_name), attribute) is console_entry
-
-
-def test_the_entry_module_loads_no_typing() -> None:
-    """Importing this module pulls in no ``typing``.
-
-    A ``TYPE_CHECKING`` import is still an ``import typing`` at runtime, and
-    this module is imported before :func:`console_entry` switches the
-    collector off. Only a fresh interpreter can see it: the test session has
-    ``typing`` loaded before collection starts.
-    """
-    # Hatch's virtualenv and coverage can import typing during site initialization.
-    # Add the tested installation explicitly after starting without those hooks.
-    package_root = Path(nab.__file__).resolve().parent.parent
-    subprocess.run(  # noqa: S603 - the probe is this file's own source
-        [sys.executable, "-I", "-S", "-c", _TYPING_PROBE, str(package_root)], check=True
-    )

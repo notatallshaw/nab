@@ -2,6 +2,34 @@
 
 For package responsibilities and imports, see [the package map](packages.md).
 
+## Resolve a project you already read
+
+If your application checks a project's contents before resolving, pass the same declarations to
+configuration and resolution. This example uses the original `path`, the checked `contents` and an
+HTTP `transport`.
+
+```python
+from nab.config.model import plan_targets, read_pyproject_config
+from nab_project.resolve import resolve_for_targets
+from nab_project.toml_io import loads
+
+document = loads(contents)
+config = read_pyproject_config(path, project_document=document)
+result = resolve_for_targets(
+    path,
+    transport,
+    targets=plan_targets(config),
+    inputs=config.resolve_inputs(),
+    project_document=document,
+)
+result.raise_for_failure()
+```
+
+`loads` accepts UTF-8 bytes or text. You can also build the project dictionary directly. Keep it
+unchanged until resolution finishes. Nab uses the supplied document for the project's declarations
+and its workspace member name. It uses the directory of `path` for relative sources and workspace
+discovery. Other configuration files, local dependency metadata and build inputs remain on disk.
+
 ## Prefetch windows
 
 ```python
@@ -41,10 +69,12 @@ The fetch coordinator can use these optional interfaces to decide what to prefet
   package when the index supplies no metadata sidecar. The coordinator overlaps these reads after
   the origin has served a partial wheel read and there is spare fetch capacity.
 
-Custom fetch coordinators can implement just the interfaces they use. Automatic version deferral and
-admission apply to the default prefetch window and the built-in provider. Package overrides disable
-the Python-bound check. A version preference also postpones default prefetch for a transitive
-dependency, except when overrides or lowest-version ordering apply.
+Custom fetch coordinators can implement just the interfaces they use. With the built-in provider:
+
+- Automatic prerelease deferral and Python-bound admission apply to the default prefetch window.
+- Package overrides disable the Python-bound check.
+- A version preference postpones default prefetch for transitive dependencies. Package overrides and
+  lowest-version ordering skip that postponement.
 
 ## Cache-only fetches
 
@@ -81,24 +111,13 @@ target tags -> admission answers -> candidate view -> resolver
 
 ## Previous-lock preferences
 
-`nab-project` projects a saved PEP 751 lock onto each target's combined extras and groups.
-`LockPreferences` supplies versions to `nab-provider`, which checks live candidates, metadata and
-artifacts. The CLI exposes this policy through
-[`--lock-policy prefer-existing`](../reference/cli.md#--lock-policy-resolveprefer-existingreuse).
+`nab-project` selects saved versions for each target's extras and groups. `LockPreferences` passes
+those versions to `nab-provider`, which checks current candidates, metadata and artifacts. If the
+saved graph cannot be used, `nab-project` discards the trial provider and solver and starts a fresh
+solve with those version preferences.
 
-With `prefer-existing`, the project:
-
-1. Tries the saved dependency graph against current package information.
-2. Discards the trial provider and solver if the graph changes or cannot be reused.
-3. Starts fresh solving with the saved versions as preferences.
-
-Old dependency declarations and artifact records are not reused.
-
-`LockPolicy.REUSE` checks the saved solution before live resolution. Unsupported mutable or file
-sources use live resolution. An accepted lock stays unchanged and no index transport is created;
-remote freshness is not checked.
-
-The CLI selects the policy and reports whether the saved lock was reused.
+The CLI chooses when to check a saved solution or pass version preferences to the project resolver.
+See [Lock policies](../reference/lock-policy.md) for the conditions for each behavior.
 
 ## Driving the provider without networking
 
@@ -128,12 +147,18 @@ resolver = Resolver(
 print(resolver.resolve({"app": VersionRange.full()}))
 ```
 
-Here `make_coordinator` supplies an in-memory implementation of `FetchPort`. To use your own HTTP
-session and downloader, provide an implementation of that interface. The fetcher stores queued
-results in the shared index. `materialize_source(request)` returns the source tree and its metadata
-directly. `build_sdist_metadata(...)` returns the built metadata. The provider caches it by sdist
-version and URL and checks it for each target. Use `nab_project.resolve.resolve_for_targets` when
-resolving a project.
+`make_coordinator` supplies an in-memory `FetchPort`. To use your own HTTP session and downloader,
+implement `FetchPort` and publish queued results in the shared index. `materialize_source(request)`
+returns the source tree and metadata directly. `build_sdist_metadata(...)` returns built metadata,
+which the provider caches by sdist version and URL and checks for each target.
+
+| Starting point                        | Entry point                                      |
+| ------------------------------------- | ------------------------------------------------ |
+| Project file and transport            | `nab_project.resolve.resolve_for_targets()`      |
+| Requirements and an open fetch handle | `nab_project.resolve.resolve_with_coordinator()` |
+
+The open handle implements `nab_project.resolve.ProjectFetchPort`. It adds index names, prefetch
+settings and build preparation to `FetchPort`.
 
 ### Collect active dependency declarations
 
@@ -213,9 +238,10 @@ wheel or an archive with a metadata sidecar can supply dependencies without a bu
 
 ### Native fallback after a yanked file
 
-When a file needs yank admission during the ordinary target search, `YankSearchProvider` first tries
-non-yanked files. PubGrub learns conflicts from each exact file's prepared dependencies and uses
-them when revising earlier choices.
+When the ordinary target search encounters a yanked file that needs admission, nab starts a
+`YankSearchProvider` for that target with `from_requirements()`. Each query shares the same
+candidate identities and prepared metadata. The first query tries non-yanked files. PubGrub learns
+conflicts from each file's dependencies and uses them when revising earlier choices.
 
 ```text
 Ordinary target search encounters a file that needs yank admission

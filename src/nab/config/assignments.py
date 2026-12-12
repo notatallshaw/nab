@@ -4,19 +4,21 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab._cli.definition.model",
-    "nab.config.values",
+    "nab.config.errors",
+    "nab.config.values.scalars",
     "nab_index.urls",
     "nab_project.toml_writer",
-    "nab_provider.pep508",
+    "nab_provider.requirements.pep508",
 )
 
 from typing import TYPE_CHECKING
 
 from nab_index.urls import strip_userinfo
 from nab_project.toml_writer import dumps_value
-from nab_provider.pep508 import parse_requirement
+from nab_provider.requirements.pep508 import parse_requirement
 
-from .values import SourceConfigError, parse_toml_value
+from .errors import SourceConfigError
+from .values.scalars import parse_toml_value
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence

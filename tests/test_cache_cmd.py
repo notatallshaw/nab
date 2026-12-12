@@ -13,18 +13,16 @@ from pathlib import Path
 import pytest
 
 from nab import _run as nab_run
-from nab._cache_cmd import cache_command
+from nab._commands.cache import cache_command
 from nab.cli import run
-from nab.config.ladder import SourceRoots
-from nab_index import dependency_input_cache
-from nab_index.cache import (
+from nab.config.discovery import SourceRoots
+from nab_index.cache import CachePolicy, OnDiskCache, dependency_inputs
+from nab_index.cache._parsed_listing import encode as _encode_parsed
+from nab_index.cache._store import (
     CACHE_VERSION_SDIST,
     CACHE_VERSION_SIMPLE,
     CACHE_VERSION_SIMPLE_PARSED,
-    CachePolicy,
-    OnDiskCache,
 )
-from nab_index.parsed_listing import encode as _encode_parsed
 
 # Derived so a bucket-version bump does not need every path updated.
 SIMPLE_BUCKET = f"simple-{CACHE_VERSION_SIMPLE}"
@@ -594,9 +592,9 @@ def test_verify_and_clear_dependency_input_records(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = tmp_path / "cache"
-    bucket = root / dependency_input_cache.BUCKET
+    bucket = root / dependency_inputs.BUCKET
     digest = "a" * 64
-    dependency_input_cache.write_text(bucket, digest, "pyproject.toml", "[project]")
+    dependency_inputs.write_text(bucket, digest, "pyproject.toml", "[project]")
     (record,) = bucket.rglob("*.json")
     notes = root / "notes.txt"
     notes.write_text("keep")

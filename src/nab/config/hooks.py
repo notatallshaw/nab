@@ -8,37 +8,41 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "datetime",
-    "nab.config",
+    "nab.config.errors",
     "nab.config.values",
-    "nab_provider.serialization",
+    "nab_provider.index.config",
 )
 
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from nab_index.file_urls import parse_file_url
 from nab_project.toml_writer import dumps_value
-from nab_provider.records import IndexConfig
-from nab_provider.serialization import SimpleSerialization
+from nab_provider.index.config import IndexConfig, SimpleSerialization
 
-from . import values
-from .values import SourceConfigError
+from .errors import SourceConfigError
+from .values import overrides, scalars, sources, targets
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterable, Mapping, Sequence
     from pathlib import Path
 
-    from nab_provider.policy import (
-        ArchiveSource,
-        LocalSource,
-        VcsSource,
+    from nab_project.conflicts import ConflictSet
+    from nab_project.project_input.workspace import WorkspaceConfig
+    from nab_provider.overrides import IndexOverride, PackageOverride
+    from nab_provider.policy import DistPolicy
+    from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
+    from nab_provider.sources.vcs_admission import VcsConfig
+    from nab_provider.targets.matrix import (
+        ImplementationOverride,
+        Matrix,
+        MatrixInclude,
     )
-    from nab_provider.target import ImplementationOverride, MatrixInclude
 
-    from .values import MatrixConfig
+    from ..flagtypes import EnumValue
 
 __all__ = [
     "declaring_dir",
@@ -61,7 +65,6 @@ __all__ = [
     "render_index_list",
     "render_index_overrides",
     "render_local_sources",
-    "render_marker_environment",
     "render_matrix",
     "render_optional_text",
     "render_package_overrides",
@@ -95,8 +98,10 @@ _INSPECTOR_ANCHOR: ContextVar[datetime | None] = ContextVar(
 
 
 def _current_anchor() -> datetime:
-    """Return the resolve anchor, or the current time for inspection."""
+    """Return the anchor bound for this merge, or use the current time."""
     anchor = _RESOLVE_ANCHOR.get()
+    if anchor is None:
+        anchor = _INSPECTOR_ANCHOR.get()
     return anchor if anchor is not None else datetime.now(timezone.utc)
 
 
@@ -144,7 +149,7 @@ def key_prefix(prefix: str | None) -> Generator[None, None, None]:
         _KEY_PREFIX.reset(token)
 
 
-def parse_uploaded_prior_to(value: Any, where: str) -> Any:
+def parse_uploaded_prior_to(value: object, where: str) -> datetime | str:
     """Parse ``uploaded-prior-to`` without re-anchoring relative durations.
 
     A ``P<n>D`` duration anchors to the lockfile at resolve time, and the
@@ -156,7 +161,7 @@ def parse_uploaded_prior_to(value: Any, where: str) -> Any:
     """
     if (
         isinstance(value, str)
-        and values.DURATION_PATTERN.match(value)
+        and scalars.DURATION_PATTERN.match(value)
         and _RESOLVE_ANCHOR.get() is None
     ):
         # The inspector leaves the anchor unset, so a relative duration is
@@ -164,24 +169,25 @@ def parse_uploaded_prior_to(value: Any, where: str) -> Any:
         # stored value.  The resolve path sets it and falls through, so the
         # duration resolves to the lockfile's cutoff.
         return value
+
     # An absolute datetime ignores the anchor, but the parser requires one.
-    return values.parse_uploaded_prior_to(value, where, anchor=_current_anchor())
+    return scalars.parse_uploaded_prior_to(value, where, anchor=_current_anchor())
 
 
-def parse_local_sources(value: Any, where: str) -> tuple[LocalSource, ...]:
+def parse_local_sources(value: object, where: str) -> tuple[LocalSource, ...]:
     """Return the ``local-sources`` row's sources."""
     # One file's array-of-tables (name, path, editable, subdirectory).  Paths
     # resolve relative to the declaring file's directory (both legal sources
     # share the project dir).  The cross-source local/vcs/archive name check
     # is a whole-config pass on the resolve path.
-    return values.parse_local_sources(
+    return sources.parse_local_sources(
         value, where, pyproject_dir=_current_declaring_dir()
     )
 
 
 def parse_indexes(value: object, where: str) -> tuple[IndexConfig, ...]:
     """Validate file-index URLs and anchor relative paths at their declaring file."""
-    indexes = values.parse_indexes(value, where)
+    indexes = sources.parse_indexes(value, where)
     result = []
     for index in indexes:
         try:
@@ -212,66 +218,57 @@ def _current_declaring_dir() -> Path:
     return base
 
 
-def parse_matrix(value: Any, where: str) -> values.MatrixConfig:
+def parse_matrix(value: object, where: str) -> Matrix:
     """Return the ``matrix`` row's config, its table named for the declaring file."""
     prefix = _KEY_PREFIX.get()
     table = None if prefix is None else f"{prefix}matrix"
-    return values.parse_matrix(value, where, table=table)
+    return targets.parse_matrix(value, where, table=table)
 
 
-def _override_anchor() -> datetime:
-    """Return the resolve anchor, inspector anchor, or current time."""
-    resolve = _RESOLVE_ANCHOR.get()
-    if resolve is not None:
-        return resolve
-    inspector = _INSPECTOR_ANCHOR.get()
-    if inspector is not None:
-        return inspector
-    return datetime.now(timezone.utc)
-
-
-def parse_packages(value: Any, where: str) -> tuple[Any, ...]:
+def parse_packages(value: object, where: str) -> tuple[PackageOverride, ...]:
     """Return the ``packages`` row's overrides, desugared."""
     return _checked_overrides(
-        values.parse_packages_sugar(
-            value, where, anchor=_override_anchor(), key_prefix=_KEY_PREFIX.get()
+        overrides.parse_packages_sugar(
+            value, where, anchor=_current_anchor(), key_prefix=_KEY_PREFIX.get()
         )
     )
 
 
-def parse_package_rules(value: Any, where: str) -> tuple[Any, ...]:
+def parse_package_rules(value: object, where: str) -> tuple[PackageOverride, ...]:
     """Return the ``package-rules`` row's overrides."""
     return _checked_overrides(
-        values.parse_package_rules(
-            value, where, anchor=_override_anchor(), key_prefix=_KEY_PREFIX.get()
+        overrides.parse_package_rules(
+            value, where, anchor=_current_anchor(), key_prefix=_KEY_PREFIX.get()
         )
     )
 
 
-def _checked_overrides(overrides: Iterable[Any]) -> tuple[Any, ...]:
+def _checked_overrides(
+    entries: Iterable[PackageOverride],
+) -> tuple[PackageOverride, ...]:
     """Return one table's overrides after rejecting same-field overlaps."""
-    built = tuple(overrides)
-    values.check_package_override_overlap(built)
+    built = tuple(entries)
+    overrides.check_package_override_overlap(built)
     return built
 
 
-def parse_index_overrides(value: Any, where: str) -> Mapping[str, Any]:
+def parse_index_overrides(value: object, where: str) -> Mapping[str, IndexOverride]:
     """Return the ``index`` row's per-index overrides."""
     # Name-keyed table (``[tool.nab.index.<name>]``).  The body (policy
     # fields) is validated as on the pyproject path; the
     # key-names-a-declared-index check needs the merged indexes and so runs on
     # the resolve path.
-    return values.parse_index_overrides(value, where, anchor=_override_anchor())
+    return overrides.parse_index_overrides(value, where, anchor=_current_anchor())
 
 
-def render_conflicts(value: Sequence[Any]) -> str:
+def render_conflicts(value: Sequence[ConflictSet]) -> str:
     """Render every conflict set, or ``<none>``."""
     if not value:
         return "<none>"
     return "; ".join(str(cs) for cs in value)
 
 
-def render_matrix(value: MatrixConfig | None) -> str:
+def render_matrix(value: Matrix | None) -> str:
     """Render shared matrix axes and the values explicitly supplied by each entry."""
     if value is None:
         return "<none>"
@@ -335,14 +332,14 @@ def _matrix_include_values(
     return bodies
 
 
-def render_package_overrides(value: Sequence[Any]) -> str:
+def render_package_overrides(value: Sequence[PackageOverride]) -> str:
     """Render each override's requirement, or ``<none>``."""
     if not value:
         return "<none>"
     return ", ".join(str(o.requirement) for o in value)
 
 
-def render_index_overrides(value: Mapping[str, Any]) -> str:
+def render_index_overrides(value: Mapping[str, IndexOverride]) -> str:
     """Render the overridden index names, or ``<none>``."""
     if not value:
         return "<none>"
@@ -400,14 +397,7 @@ def render_string_tuple(value: Sequence[str]) -> str:
     return "<none>" if not value else ", ".join(value)
 
 
-def render_marker_environment(value: Mapping[str, str]) -> str:
-    """Render each marker as ``name=value``, or ``<none>``."""
-    if not value:
-        return "<none>"
-    return ", ".join(f"{k}={v}" for k, v in sorted(value.items()))
-
-
-def render_environment(value: Mapping[str, Any]) -> str:
+def render_environment(value: Mapping[str, object]) -> str:
     """Render each axis as ``name=value``, or ``<host>`` when unset."""
     if not value:
         return "<host>"
@@ -416,7 +406,7 @@ def render_environment(value: Mapping[str, Any]) -> str:
     )
 
 
-def _render_environment_axis(value: Any) -> str:
+def _render_environment_axis(value: object) -> str:
     """Render one axis, the platform table as ``id[knob=value, ...]``."""
     if not isinstance(value, dict):
         return str(value)
@@ -425,7 +415,7 @@ def _render_environment_axis(value: Any) -> str:
     return f"{platform_id}[{knobs}]" if knobs else str(platform_id)
 
 
-def render_vcs(value: Any) -> str:
+def render_vcs(value: VcsConfig) -> str:
     """Render the policy and any allow-list or pin rule it carries."""
     parts = [f"policy={value.policy.value}"]
     if value.allowed_schemes:
@@ -437,7 +427,7 @@ def render_vcs(value: Any) -> str:
     return ", ".join(parts)
 
 
-def render_workspace(value: Any) -> str:
+def render_workspace(value: WorkspaceConfig | None) -> str:
     """Render the declared members, or ``<none>``."""
     if value is None:
         return "<none>"
@@ -463,12 +453,12 @@ def render_uv_packages(value: Mapping[str, bool]) -> str:
     return dumps_value(value)
 
 
-def render_uploaded_prior_to(value: Any) -> str:
+def render_uploaded_prior_to(value: datetime | str | None) -> str:
     """Render the cutoff, or ``<none>``."""
     return "<none>" if value is None else str(value)
 
 
-def render_dist_policy(value: Any) -> str:
+def render_dist_policy(value: tuple[DistPolicy, bool]) -> str:
     """Render the policy, naming the sdist-trust flag when it is set."""
     # value is the (policy, trust_unverified_deps) pair the global parser
     # returns; show the trust flag only when it diverges from the default.
@@ -476,26 +466,26 @@ def render_dist_policy(value: Any) -> str:
     return f"{policy.value} (trust-unverified-deps)" if trust else policy.value
 
 
-def render_enum_value(value: Any) -> str:
+def render_enum_value(value: EnumValue) -> str:
     """Render an enum-valued row as its member value."""
-    return str(value.value)
+    return value.value
 
 
-def render_text(value: Any) -> str:
+def render_text(value: str | int) -> str:
     """Render a scalar row's value as plain text."""
     return str(value)
 
 
-def render_optional_text(value: Any) -> str:
+def render_optional_text(value: str | None) -> str:
     """Render a scalar row's value, or ``<none>`` where it is unset."""
-    return "<none>" if value is None else str(value)
+    return "<none>" if value is None else value
 
 
-def render_bool(value: Any) -> str:
+def render_bool(value: bool) -> str:  # noqa: FBT001 - the render hook takes its value positionally
     """Render a boolean row the way TOML spells one."""
     return "true" if value else "false"
 
 
-def render_cache_dir(value: Any) -> str:
+def render_cache_dir(value: Path | None) -> str:
     """Render the cache root, or ``<computed>`` where nab derives it."""
     return "<computed>" if value is None else str(value)

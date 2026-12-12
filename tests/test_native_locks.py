@@ -15,6 +15,8 @@ from nab_provider.testing import make_metadata
 
 from ._local_artifacts import make_wheel_archive, publish_artifacts
 
+_INSTALL_CHECKS = str(Path(__file__).with_name("native_install_checks.py"))
+
 
 def _consumer(name: str) -> Path:
     """Use the executable installed from the consumer's own lock."""
@@ -51,11 +53,33 @@ def native_project(tmp_path: Path, format_name: str) -> Path:
     return project
 
 
-@pytest.mark.parametrize("format_name", ["pdm", "poetry", "uv"])
+@pytest.mark.parametrize(
+    ("format_name", "tool_settings"),
+    [
+        pytest.param("pdm", "", id="pdm"),
+        pytest.param("poetry", "", id="poetry"),
+        pytest.param("uv", "", id="uv"),
+        pytest.param(
+            "pdm",
+            '[tool.pdm.dev-dependencies]\ntools = ["nativeroot"]\n',
+            id="pdm-import",
+        ),
+        pytest.param(
+            "poetry",
+            '[tool.poetry.dependencies]\npython = ">=3.10"\n',
+            id="poetry-import",
+        ),
+    ],
+)
 def test_native_tool_installs_plan_and_transitive_dependency(
-    native_project: Path, tmp_path: Path, format_name: str
+    native_project: Path, tmp_path: Path, format_name: str, tool_settings: str
 ) -> None:
     executable = _consumer(format_name)
+
+    if tool_settings:
+        with native_project.open("a", encoding="utf-8") as project:
+            project.write(f"\n[tool.nab]\nimport-{format_name}-settings = true\n")
+            project.write(tool_settings)
 
     assert run(("lock", str(native_project), "--plan", "install", "--no-cache")) == 0
     output = tmp_path / f"{format_name}.lock"
@@ -96,11 +120,13 @@ def test_native_tool_installs_plan_and_transitive_dependency(
     subprocess.run(  # noqa: S603 - verify fixture wheels in their own interpreter.
         [
             python,
-            "-c",
-            (
-                "import nativeroot, nativeleaf; "
-                "assert nativeroot.__version__ == nativeleaf.__version__ == '1'"
-            ),
+            "-I",
+            _INSTALL_CHECKS,
+            "versions",
+            "nativeroot",
+            "1",
+            "nativeleaf",
+            "1",
         ],
         cwd=tmp_path,
         env=env,
@@ -204,8 +230,11 @@ def test_uv_selects_each_conflicting_extra(
                 "--extra",
                 extra,
                 "python",
-                "-c",
-                f"import nativechoice; assert nativechoice.__version__ == '{version}'",
+                "-I",
+                _INSTALL_CHECKS,
+                "versions",
+                "nativechoice",
+                version,
             ],
             cwd=tmp_path,
             check=True,
@@ -259,12 +288,9 @@ def test_uv_installs_dependencies_of_omitted_workspace_members(
             "--python",
             sys.executable,
             "python",
-            "-c",
-            (
-                "from importlib.metadata import distributions, version; "
-                "assert version('nativeleaf') == '1'; "
-                "assert 'member' not in {d.metadata['Name'] for d in distributions()}"
-            ),
+            "-I",
+            _INSTALL_CHECKS,
+            "without-member",
         ],
         cwd=project,
         check=True,
@@ -349,11 +375,10 @@ def test_uv_sync_reads_groups_of_a_projectless_workspace(
         subprocess.run(  # noqa: S603 - inspect the fixture environment.
             [
                 python,
-                "-c",
-                (
-                    "from importlib.metadata import distributions; "
-                    f"assert {{dist.name for dist in distributions()}} == {packages!r}"
-                ),
+                "-I",
+                _INSTALL_CHECKS,
+                "exact",
+                *sorted(packages),
             ],
             cwd=root,
             check=True,
@@ -448,11 +473,11 @@ def test_uv_sync_reuses_a_root_needed_by_a_dependency(
     subprocess.run(  # noqa: S603 - inspect installed fixture wheel names.
         [
             python,
-            "-c",
-            (
-                "from importlib.metadata import distributions; "
-                "assert {dist.name for dist in distributions()} == {'rootuser', 'nativeleaf'}"
-            ),
+            "-I",
+            _INSTALL_CHECKS,
+            "exact",
+            "rootuser",
+            "nativeleaf",
         ],
         cwd=root,
         check=True,

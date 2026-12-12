@@ -1,31 +1,25 @@
 # Distribution responsibilities
 
-Installing `nab` brings in the libraries used by the CLI.
-
-```text
-nab CLI → nab-project → nab-provider
-                             ├── nab-markersets
-                             ├── nab-candidates → nab-resolver
-                             └── FetchPort → FetchCoordinator → nab-index
-```
-
-The provider uses `FetchPort` to request listings and file metadata. Nab's `FetchCoordinator`
-handles those requests with `nab-index`.
+Installing `nab` brings in the libraries used by the CLI. Libraries such as `nab-resolver` and
+`nab-markersets` can also be installed on their own.
 
 Library APIs can change between 0.0.x releases. Pin the version you tested when embedding a
 component.
 
 ## Package responsibilities
 
-| Distribution     | Owns                                                                                                      |
-| ---------------- | --------------------------------------------------------------------------------------------------------- |
-| `nab-resolver`   | Generic PubGrub solving over abstract versions and ranges; standard library only                          |
-| `nab-markersets` | Marker parsing, composition, algebra and bounded conversion reuse; callers own reuse lifetimes            |
-| `nab-candidates` | Searches releases and individual files, tracks their dependencies, and proves admission for yanked files  |
-| `nab-provider`   | Target and tag compatibility, active requirements, metadata preparation and Nab's file-selection policies |
-| `nab-index`      | Simple API, HTTP cache, wheel range reads, archive/VCS fetches and local indexes                          |
-| `nab-project`    | Fetch coordination, workspaces, PEP 517 builds, locks, downloads and resolve orchestration                |
-| `nab`            | Configuration, CLI commands and output                                                                    |
+| Distribution     | Responsibility                                                                                        | Direct nab dependencies                                    |
+| ---------------- | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `nab-resolver`   | PubGrub solving over abstract versions and ranges                                                     | None                                                       |
+| `nab-markersets` | Parsing and combining PEP 508 markers, with reusable conversions                                      | None                                                       |
+| `nab-candidates` | Release and file searches, dependency tracking and yanked-file admission                              | resolver                                                   |
+| `nab-provider`   | Target and tag compatibility, active requirements, metadata preparation and file selection            | candidates, markersets, resolver                           |
+| `nab-index`      | Simple API, HTTP cache, wheel range reads, archives, repository clones and local indexes              | provider                                                   |
+| `nab-project`    | Fetch coordination, project inputs, PEP 517 builds, resolve orchestration, lock writing and downloads | candidates, markersets, provider, index, resolver          |
+| `nab`            | Configuration, CLI commands and output                                                                | candidates, markersets, provider, index, project, resolver |
+
+`nab-resolver` uses only the standard library. The other distributions use `packaging`. The index
+library also uses urllib3 and truststore for HTTP.
 
 ### Preparing project inputs
 
@@ -39,14 +33,20 @@ component.
 - `nab-index` reads declaration files from archives without extracting a tree and stores them for
   offline use. `nab-provider` expands dependency references between the imported projects and keeps
   the conditions on their extras.
-- `nab-project` combines the selected roots and checks conflicts. Its TOML writer produces locks and
-  synthetic build projects in a fixed layout. Datetimes use a `T` separator.
+- `nab-project` combines the selected roots and checks conflicts.
+
+### Writing a lock
+
+The lock writers use the pins selected for each target. PEP 751, uv, Poetry and PDM share the code
+that groups compatible pins and validates the resulting installation markers. Each writer adds its
+format's fields. Requirements output lists each target's pins, with optional hashes for index
+packages.
 
 ### Matrix ownership
 
 ```python
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import Matrix, MatrixInclude
+from nab_provider.targets.tags import PlatformSpec
+from nab_provider.targets.matrix import Matrix, MatrixInclude
 
 matrix = Matrix(
     python=">=3.10,<3.16",
@@ -60,21 +60,30 @@ The provider expands and deduplicates targets and validates interpreter/ABI comb
 parses and renders the declarations. The project layer checks project metadata and whether the
 results can share a lock.
 
-## Dependencies between packages
+## Index and source interfaces
+
+The project layer gives the provider a `FetchCoordinator` that implements the provider's `FetchPort`
+interface. During resolution, requests travel through those roles in this order.
 
 ```text
-nab-resolver   ->  standard library
-nab-candidates ->  nab-resolver, packaging
-nab-markersets ->  nab-resolver, packaging
-nab-provider   ->  nab-candidates, nab-markersets, nab-resolver, packaging
-nab-index      ->  nab-candidates, nab-provider, nab-resolver, packaging
-nab-project    ->  nab-candidates, nab-markersets, nab-provider, nab-index, nab-resolver, packaging
-nab            ->  nab-candidates, nab-markersets, nab-provider, nab-index, nab-project, nab-resolver
+Provider (nab-provider)
+  │ requests listings and metadata through FetchPort
+  ▼
+FetchCoordinator (nab-project)
+  │ fetches and caches data through index clients
+  ▼
+nab-index
 ```
 
-`nab-index` imports the provider's file records, index configuration and fetch errors. It uses
-`nab_resolver.diagnostics` to report malformed index responses. Candidate and file records share
+Index configuration, file records, and listing reports live in `nab_provider.index`. The index
+client fills these records from remote and cached listings, and the provider uses the listing report
+in its diagnostics. The index reads response headers to choose a decoder, and the provider explains
+how to fix a serialization pin that disagrees with the response. Candidate and file records share
 comparison helpers from `nab_candidates.records`.
+
+Declared source models and URL parsing live in `nab_provider.sources`. The provider checks source
+policy and hands a materialization request to the fetch host. The project layer manages the source
+tree and metadata build, using index code for repository and archive operations.
 
 ## Finding compatible files
 
@@ -83,6 +92,9 @@ comparison helpers from `nab_candidates.records`.
 | `nab-provider`   | Supplies compatible files and active dependencies for the target Python, platform and extras. Applies native ordering and metadata rules. |
 | `nab-candidates` | Checks release and file choices. Tracks the exact pin that can permit a yanked file.                                                      |
 | `nab-resolver`   | Applies the ranges and learns which earlier choices must change when they conflict.                                                       |
+
+The provider's listing filter supplies the evidence behind rejected-file diagnostics. During
+look-ahead, the provider requests the next metadata batch before waiting for the current one.
 
 The native provider and `PythonFileResolution` share the release scan. If the next source file needs
 a build, a conflict from prepared metadata can let the solver revisit an earlier choice first. The
@@ -108,7 +120,9 @@ rendering. Policy decisions stay with their owning packages. Candidate rejection
 for terminal-error reporting.
 
 If several failures suggest the same fix, the CLI prints the suggestion once per command and reports
-each cause. A library can track which suggestions it has shown or format the errors itself.
+each cause. A library can call `nab_resolver.diagnostics.error_message(error).render(verbose=True)`
+to include detailed evidence. Pass a shared `seen` set to `render` to show each suggestion once
+across several errors.
 
 For prefetch controls, saved-version preferences and an offline provider example, see
 [using the provider and fetch coordinator](provider-integration.md).
@@ -116,9 +130,9 @@ For prefetch controls, saved-version preferences and an offline provider example
 ## Python 3.15 imports
 
 ```python
-__lazy_modules__ = ("nab_provider.target",)
+__lazy_modules__ = ("nab_provider.targets.matrix",)
 
-from nab_provider.target import Matrix
+from nab_provider.targets.matrix import Matrix
 ```
 
 Nab uses [explicit lazy-import declarations](https://peps.python.org/pep-0810/#semantics) on Python

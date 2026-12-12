@@ -156,4 +156,4 @@ jobs:
       - name: Verify attestations and published bytes
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: python tasks/verify_published.py "${RELEASE_TAG}" --dist-dir dist
+        run: python -m tasks.verify_published "${RELEASE_TAG}" --dist-dir dist

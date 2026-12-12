@@ -7,6 +7,7 @@ validation stays here because installed distributions omit ``docs``.
 from __future__ import annotations
 
 import argparse
+import ast
 import difflib
 import enum
 import inspect
@@ -19,8 +20,7 @@ from typing import TYPE_CHECKING, Any
 from nab._cli.definition import model
 from nab._cli.definition.model import COMMANDS, UNSET, Kind, Opt
 from nab._cli.definition.options import ALL
-from nab.config.ladder import docs_path
-from nab_provider.value import field_names, is_record
+from nab_candidates.records import Record, record_fields
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -142,9 +142,9 @@ def _check_pages() -> None:
     written.
     """
     for row in ALL:
-        page = docs_path(row)
-        if not (_ROOT / page).is_file():
-            msg = f"{row.name} names {page}, which is not a documentation page"
+        relative = f"docs/{row.docs}"
+        if not (_ROOT / relative).is_file():
+            msg = f"{row.name} names {relative}, which is not a documentation page"
             raise SystemExit(msg)
 
 
@@ -251,10 +251,17 @@ def _paths_block() -> str:
 
 
 def _summary(module: str, function: str) -> str:
-    """Read the command's first docstring line, which the root page prints."""
-    imported = __import__(module, fromlist=(function,))
-    documentation = getattr(imported, function).__doc__ or ""
-    return documentation.strip().splitlines()[0]
+    """Read the command summary without importing the generated tables."""
+    path = _ROOT / "src" / Path(*module.split(".")).with_suffix(".py")
+    tree = ast.parse(path.read_bytes(), filename=str(path))
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == function:
+            documentation = ast.get_docstring(node)
+            if documentation:
+                return documentation.splitlines()[0]
+
+    msg = f"{path.relative_to(_ROOT)} needs a docstring for {function}()"
+    raise SystemExit(msg)
 
 
 def _table_lines(rows: list[Opt], texts: list[str], indent: str) -> list[str]:
@@ -459,7 +466,7 @@ def _spell(value: object, imports: _Imports, row: Opt) -> str:
         return f"({inner},)" if len(value) == 1 else f"({inner})"
     if isinstance(value, MappingProxyType):
         return _proxy(value, imports, row)
-    if is_record(value) and not isinstance(value, type):
+    if isinstance(value, Record):
         return _instance(value, imports, row)
 
     msg = f"{row.name} holds {value!r}, which the generator cannot render"
@@ -481,12 +488,12 @@ def _proxy(value: MappingProxyType[Any, Any], imports: _Imports, row: Opt) -> st
     return f"{call}({{{entries}}})"
 
 
-def _instance(value: object, imports: _Imports, row: Opt) -> str:
+def _instance(value: Record, imports: _Imports, row: Opt) -> str:
     """Write a record as the constructor arguments differing from its defaults."""
     parameters = inspect.signature(type(value)).parameters
     written = ", ".join(
         f"{name}={_spell(getattr(value, name), imports, row)}"
-        for name in field_names(value)
+        for name in record_fields(value)
         if parameters[name].default is inspect.Parameter.empty
         or getattr(value, name) != parameters[name].default
     )

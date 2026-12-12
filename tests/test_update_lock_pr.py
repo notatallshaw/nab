@@ -6,7 +6,6 @@ import base64
 import importlib.util
 import json
 import subprocess
-import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -41,11 +40,12 @@ def task() -> ModuleType:
 def test_failed_command_shows_its_error(
     task: ModuleType, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
-    command = "import sys; sys.exit('update branch has changed')"
-    with pytest.raises(subprocess.CalledProcessError):
-        task.run(tmp_path, sys.executable, "-c", command)
+    missing = "unwritten-lock.toml"
+    with pytest.raises(subprocess.CalledProcessError) as failure:
+        task.run(tmp_path, "git", "hash-object", missing)
 
-    assert capfd.readouterr().err.strip() == "update branch has changed"
+    assert failure.value.cmd == ("git", "hash-object", missing)
+    assert missing in capfd.readouterr().err
 
 
 @pytest.mark.parametrize(

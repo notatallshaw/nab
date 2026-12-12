@@ -31,7 +31,7 @@ PYPROJECT_PATHS = (
     *(REPO_ROOT / name / "pyproject.toml" for name in WORKSPACE_PACKAGES),
 )
 
-SELECTOR = REPO_ROOT / "tasks" / "select_tests.py"
+SELECTOR = REPO_ROOT / "tasks" / "ci" / "select_tests.py"
 PREFIX = "Programming Language :: Python :: "
 
 # A matrix entry may carry an implementation or build tag (pypy3.11, 3.14t);

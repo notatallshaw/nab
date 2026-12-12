@@ -1,6 +1,6 @@
 """Corpus tests for nab_index's filename parsers.
 
-``_parse_wheel_filename`` skips the tag-set parse that
+``nab_parse_wheel_filename`` skips the tag-set parse that
 :func:`packaging.utils.parse_wheel_filename` runs, and interns the canonical
 name and version. It is compared with packaging's filename parser.
 
@@ -17,13 +17,13 @@ from packaging.utils import (
 )
 from packaging.version import InvalidVersion, Version
 
-from nab_index.client import (
+from nab_index.simple._filenames import (
     _canonical_version,
     _intern_name,
-    _parse_files,
-    _parse_sdist_filename,
-    _parse_wheel_filename,
 )
+from nab_index.simple._filenames import parse_sdist_filename as nab_parse_sdist_filename
+from nab_index.simple._filenames import parse_wheel_filename as nab_parse_wheel_filename
+from nab_index.simple._records import parse_files
 from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
@@ -76,7 +76,7 @@ def _packaging_result(filename: str) -> tuple[str, str] | None:
 
 @pytest.mark.parametrize("filename", CORPUS)
 def test_matches_packaging(filename: str) -> None:
-    assert _parse_wheel_filename(filename) == _packaging_result(filename)
+    assert nab_parse_wheel_filename(filename) == _packaging_result(filename)
 
 
 EMPTY_TAG_COMPONENT = [
@@ -93,7 +93,7 @@ EMPTY_TAG_COMPONENT = [
 @pytest.mark.parametrize("filename", EMPTY_TAG_COMPONENT)
 def test_rejects_empty_tag_component(filename: str) -> None:
     """The empty-component rule: the property differential reaches it only sometimes."""
-    assert _parse_wheel_filename(filename) is None
+    assert nab_parse_wheel_filename(filename) is None
 
 
 NON_IDENTIFIER_INTERPRETER = [
@@ -112,7 +112,7 @@ def test_rejects_non_identifier_interpreter(filename: str) -> None:
     A compressed set is rejected whole when one member is not, so ``py3.7``
     sits here beside the bare ``3.7``.
     """
-    assert _parse_wheel_filename(filename) is None
+    assert nab_parse_wheel_filename(filename) is None
     assert _packaging_result(filename) is None
 
 
@@ -126,19 +126,19 @@ NON_IDENTIFIER_ABI_OR_PLATFORM = [
 @pytest.mark.parametrize("filename", NON_IDENTIFIER_ABI_OR_PLATFORM)
 def test_accepts_non_identifier_abi_and_platform(filename: str) -> None:
     """Only the interpreter field is held to the identifier rule."""
-    assert _parse_wheel_filename(filename) == _packaging_result(filename) is not None
+    assert nab_parse_wheel_filename(filename) == _packaging_result(filename) is not None
 
 
 def test_rejects_empty_project_name() -> None:
     filename = "-1.0-py3-none-any.whl"
-    assert _parse_wheel_filename(filename) is None
+    assert nab_parse_wheel_filename(filename) is None
     assert _packaging_result(filename) is None
 
 
 def test_rejects_newline_terminated_project_name() -> None:
     """The name pattern ends with ``\\Z``: ``$`` matches before a trailing newline."""
     filename = "foo\n-1.0-py3-none-any.whl"
-    assert _parse_wheel_filename(filename) is None
+    assert nab_parse_wheel_filename(filename) is None
     with pytest.raises(InvalidWheelFilename):
         parse_wheel_filename(filename)
 
@@ -151,7 +151,7 @@ def test_admits_build_tag_packaging_cannot_convert() -> None:
     keeps the wheel: it reads a build tag only to sort by it.
     """
     filename = f"foo-1.0-{OVERSIZED}-py3-none-any.whl"
-    assert _parse_wheel_filename(filename) == (canonicalize_name("foo"), "1.0")
+    assert nab_parse_wheel_filename(filename) == (canonicalize_name("foo"), "1.0")
     with pytest.raises(ValueError, match="Exceeds the limit"):
         parse_wheel_filename(filename)
 
@@ -183,12 +183,12 @@ def test_admits_build_tag_packaging_cannot_convert() -> None:
     ],
 )
 def test_rejects_oversized_wheel_version(filename: str) -> None:
-    assert _parse_wheel_filename(filename) is None
+    assert nab_parse_wheel_filename(filename) is None
 
 
 @requires_int_limit
 def test_rejects_oversized_sdist_version() -> None:
-    assert _parse_sdist_filename(f"foo-{OVERSIZED}.tar.gz") is None
+    assert nab_parse_sdist_filename(f"foo-{OVERSIZED}.tar.gz") is None
 
 
 @requires_int_limit
@@ -205,20 +205,20 @@ def test_oversized_version_is_skipped(
     )
     index = "https://example.com/"
     entries = [{"filename": filename, "url": f"{index}foo/{filename}"}, wheel_entry]
-    files = _parse_files({"files": entries}, index, "foo")
+    files = parse_files({"files": entries}, index, "foo")
 
     assert [file.filename for file in files] == [wheel_entry["filename"]]
 
 
 def test_accepts_version_at_int_limit() -> None:
-    assert _parse_wheel_filename(f"foo-{AT_LIMIT}-py3-none-any.whl") == (
+    assert nab_parse_wheel_filename(f"foo-{AT_LIMIT}-py3-none-any.whl") == (
         canonicalize_name("foo"),
         AT_LIMIT,
     )
 
 
 def test_canonical_form_and_trailing_zeros() -> None:
-    assert _parse_wheel_filename("Foo.Bar-2.0.0-py3-none-any.whl") == (
+    assert nab_parse_wheel_filename("Foo.Bar-2.0.0-py3-none-any.whl") == (
         canonicalize_name("Foo.Bar"),
         "2.0.0",
     )

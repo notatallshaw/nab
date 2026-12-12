@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = ("json", "packaging.utils", "pathlib", "sysconfig")
+__lazy_modules__ = (
+    "json",
+    "nab_project._build.metadata",
+    "packaging.utils",
+    "pathlib",
+    "sysconfig",
+)
 
 import json
 import sys
@@ -11,6 +17,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from packaging.utils import canonicalize_name
+
+from .metadata import parse_backend_metadata
 
 if TYPE_CHECKING:
     from packaging.version import Version
@@ -48,9 +56,6 @@ class BuildMetadataEntry:
         text = self.cache.get_built_metadata(self.package, self.key)
         if text is None:
             return None
-
-        # Import the PEP 517 frontend only when reading backend output.
-        from .runner import parse_backend_metadata
 
         return parse_backend_metadata(text, Path("METADATA"))
 

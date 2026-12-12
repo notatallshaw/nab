@@ -11,12 +11,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import respx
 from packaging.pylock import Pylock
 
 from nab.cli import run
 from nab_project import resolve, toml_io, toml_writer
-from nab_provider.testing import FakeFetchPort
+from nab_provider.testing import FakeFetchPort, make_metadata
 
+from ._http_server import serve_directory
+from ._local_artifacts import make_wheel_archive, publish_artifacts
 from .lock_registry import Registry
 
 
@@ -37,6 +40,26 @@ def named(registry: Registry) -> Registry:
 def command(value: Registry, *args: str) -> int:
     """Exercise parsing and execution without replacing the lock implementation."""
     return run(("--no-progress", "lock", str(value.project), *args))
+
+
+@pytest.mark.parametrize("version", ["2", '"invalid"'], ids=["number", "invalid-text"])
+def test_uv_invalid_project_version_preserves_the_previous_lock(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], version: str
+) -> None:
+    project = tmp_path / "pyproject.toml"
+    lock = tmp_path / "uv.lock"
+    arguments = ("lock", str(project), "--offline", "--no-cache", "--format", "uv")
+    declaration = '[project]\nname = "app"\ndependencies = []\n'
+    project.write_text(declaration + 'version = "1"\n', encoding="utf-8")
+    assert run((*arguments, "--output", str(lock))) == 0
+    original = lock.read_bytes()
+    capsys.readouterr()
+
+    project.write_text(declaration + f"version = {version}\n", encoding="utf-8")
+
+    assert run((*arguments, "--output", str(lock))) == 1
+    assert "project.version" in capsys.readouterr().err
+    assert lock.read_bytes() == original
 
 
 @pytest.mark.parametrize(
@@ -169,6 +192,36 @@ def test_local_source_groups_are_prepared_without_rebinding_relative_sources(
     assert command(named, "--plan", "dev", "--locked") == 1
 
 
+def test_runtime_only_source_does_not_read_dependency_groups(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "upstream"
+    source.mkdir()
+    (source / "pyproject.toml").write_text(
+        'dependency-groups = 1\n[project]\nname = "upstream"\ndependencies = []\n',
+        encoding="utf-8",
+    )
+    project = tmp_path / "pyproject.toml"
+    project.write_text(
+        '[project]\nname = "app"\nversion = "1"\n'
+        '[tool.nab.input-sources.upstream]\npath = "upstream"\n'
+        "[tool.nab.plans.dev.inputs.upstream]\ndependencies = true\n",
+        encoding="utf-8",
+    )
+    args = ("lock", str(project), "--plan", "dev", "--offline", "--no-cache")
+
+    assert run(args) == 0
+    saved = (tmp_path / "pylock.dev.toml").read_bytes()
+    capsys.readouterr()
+
+    with project.open("a", encoding="utf-8") as stream:
+        stream.write('groups = ["test"]\n')
+
+    assert run(args) == 1
+    assert "[dependency-groups] must be a table" in capsys.readouterr().err
+    assert (tmp_path / "pylock.dev.toml").read_bytes() == saved
+
+
 def test_named_lock_accepts_nan_in_another_tools_settings(named: Registry) -> None:
     with named.project.open("a") as file:
         file.write("[tool.example]\nthreshold = nan\n")
@@ -214,43 +267,74 @@ def test_source_change_during_resolution_preserves_the_previous_lock(
     assert "inputs changed" in capsys.readouterr().err
 
 
-def test_archive_inputs_follow_offline_cache_and_backend_controls(
-    named: Registry, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_lock_imports_and_caches_archive_requirements(
+    hermetic_roots: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    buffer = io.BytesIO()
-    metadata = (
-        b'[project]\nname="upstream"\ndependencies=["a"]\n[build-system]\nrequires=[]\n'
-    )
-    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+    source = hermetic_roots / "source"
+    source.mkdir()
+    archive_path = source / "release.tar.gz"
+    metadata = b'[project]\nname = "upstream"\ndependencies = ["imported"]\n'
+    with tarfile.open(archive_path, mode="w:gz") as archive:
         info = tarfile.TarInfo("release/pyproject.toml")
         info.size = len(metadata)
         archive.addfile(info, io.BytesIO(metadata))
-    data = buffer.getvalue()
-    with named.project.open("a") as file:
-        file.write(
-            '[tool.nab.input-sources.test]\nurl="https://source.example/release.tar.gz"\n'
-            f'sha256="{hashlib.sha256(data).hexdigest()}"\n'
-            "[tool.nab.plans.dev.inputs.test]\n"
+    digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+
+    index = hermetic_roots / "simple"
+    wheel = make_wheel_archive(
+        "imported", "1.0", make_metadata("imported", "1.0"), "py3-none-any"
+    )
+    publish_artifacts(index, "imported", {"imported-1.0-py3-none-any.whl": wheel})
+    project = hermetic_roots / "pyproject.toml"
+    output = hermetic_roots / "pylock.dev.toml"
+    arguments = (
+        "--no-progress",
+        "lock",
+        str(project),
+        "--plan",
+        "dev",
+        "--cache-dir",
+        str(hermetic_roots / "cache"),
+        "--http-backend",
+        "httpx",
+    )
+
+    async def lock_online() -> int:
+        return run(arguments)
+
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    with serve_directory(source) as base_url, respx.mock(using="httpx") as router:
+        url = f"{base_url}/{archive_path.name}"
+        # Observe the selected HTTPX client while the server supplies the bytes.
+        request = router.get(url).pass_through()
+        project.write_text(
+            '[project]\nname = "root"\nversion = "1"\n'
+            "[tool.nab.input-sources.shared]\n"
+            f'url = "{url}"\nsha256 = "{digest}"\n'
+            "[tool.nab.plans.dev.inputs.shared]\n"
+            f'[[tool.nab.indexes]]\nname = "local"\nurl = "{index.as_uri()}"\n',
+            encoding="utf-8",
         )
-    calls = []
 
-    def fetch(url: str, backend: str) -> bytes:
-        calls.append((url, backend))
-        return data
+        assert run((*arguments, "--offline")) == 1
+        assert "not cached" in capsys.readouterr().err
+        assert not output.exists()
+        assert request.call_count == 0
 
-    monkeypatch.setattr("nab._lock._download_input", fetch)
-    cache = named.project.parent / "input-cache"
-    args = ("--plan", "dev", "--cache-dir", str(cache), "--http-backend", "httpx")
-    assert command(named, *args, "--offline") == 1
-    assert not calls
-    assert "not cached" in capsys.readouterr().err
+        assert asyncio.run(lock_online()) == 0
+        assert request.call_count == 1
+        saved = output.read_bytes()
+        lock = Pylock.from_dict(toml_io.loads(saved.decode()))
+        lock.validate()
+        assert [package.name for package in lock.packages] == ["imported"]
 
-    assert command(named, *args) == 0
-    assert calls == [("https://source.example/release.tar.gz", "httpx")]
-    assert command(named, *args, "--locked", "--offline") == 0
-    assert len(calls) == 1
-    assert command(named, *args, "--offline", "--no-cache") == 1
-    assert len(calls) == 1
+        assert run((*arguments, "--locked", "--offline")) == 0
+        assert run((*arguments, "--offline", "--no-cache")) == 1
+        assert "not cached" in capsys.readouterr().err
+        assert request.call_count == 1
+        assert output.read_bytes() == saved
 
 
 @pytest.mark.parametrize(
@@ -405,41 +489,6 @@ def test_a_script_cannot_select_a_plan(named: Registry) -> None:
     script.write_text("# /// script\n# dependencies=[]\n# ///\n")
     assert run(("lock", "--script", str(script), "--plan", "dev")) == 1
     assert command(named, "--plan", "dev", "--build-requirements") == 1
-
-
-def test_configured_http_download_uses_the_selected_transport(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import httpx
-
-    from nab._lock import _download_input
-    from nab_index.response import HttpxResponse
-
-    calls = []
-
-    class Transport:
-        async def get(self, url: str, **kwargs: object) -> HttpxResponse:
-            calls.append(url)
-            return HttpxResponse(
-                httpx.Response(200, request=httpx.Request("GET", url)), b"archive"
-            )
-
-        async def aclose(self) -> None:
-            calls.append("closed")
-
-    def transport(backend: str) -> Transport:
-        calls.append(backend)
-        return Transport()
-
-    monkeypatch.setattr("nab._lock._make_resolve_transport", transport)
-
-    async def fetch() -> None:
-        assert (
-            _download_input("https://source.example/a.tar.gz", "urllib3") == b"archive"
-        )
-
-    asyncio.run(fetch())
-    assert calls == ["urllib3", "https://source.example/a.tar.gz", "closed"]
 
 
 def test_batch_provenance_replays_each_individual_plan(
@@ -1044,8 +1093,8 @@ def test_same_selection_respects_each_outputs_upload_cutoff(named: Registry) -> 
     [
         ("uv", "", "", False),
         ("uv", "[tool.uv]\ndev-dependencies=[]\n", "", False),
-        ("uv", '[tool.uv]\ndev-dependencies=["pytest"]\n', "", True),
-        ("uv", '[tool.uv]\ndev-dependencies=["pytest"]\n', 'dev=["ruff"]\n', True),
+        ("uv", '[tool.uv]\ndev-dependencies=["pytest"]\n', "", False),
+        ("uv", '[tool.uv]\ndev-dependencies=["pytest"]\n', 'dev=["ruff"]\n', False),
         (
             "uv",
             '[tool.uv]\ndev-dependencies=["b", "A >= 1"]\n',
@@ -1147,7 +1196,16 @@ def test_native_lock_warns_about_unmatched_legacy_groups(
         stream.write(legacy)
     original = registry.project.read_bytes()
 
-    assert command(registry, "--format", format_name, "--output", "-") == 0
+    arguments = ("--format", format_name, "--output", "-")
+    assert command(registry, *arguments) == 0
+    assert "requirements without a match" not in capsys.readouterr().err
+
+    opt_in = {
+        "uv": ("--setting", "project.import-uv-packages=true"),
+        "pdm": ("--setting", "project.import-pdm-settings=true"),
+        "poetry": ("--setting", "project.import-poetry-settings=true"),
+    }.get(format_name, ())
+    assert command(registry, *arguments, *opt_in) == 0
 
     captured = capsys.readouterr()
     if warning:
@@ -1165,7 +1223,9 @@ def test_legacy_group_warning_follows_effective_plan_formats(
 ) -> None:
     with named.project.open("a", encoding="utf-8") as stream:
         stream.write(
-            'format="pdm"\n[tool.nab.plans.pdm]\nformat="pdm"\n'
+            'format="pdm"\n[tool.nab.plans.build.settings]\nimport-pdm-settings=true\n'
+            '[tool.nab.plans.pdm]\nformat="pdm"\n[tool.nab.plans.pdm.settings]\n'
+            "import-pdm-settings=true\nimport-poetry-settings=true\n"
             '[tool.pdm.dev-dependencies]\nDev_Tools=["pytest"]\n'
             '[tool.poetry.dev-dependencies]\npytest="*"\n'
         )
@@ -1200,9 +1260,147 @@ def test_advisory_project_read_failure_does_not_abort_a_lock(
     document = toml_io.load_path(registry.project)
 
     with patch(
-        "nab._lock.read_input_document", side_effect=[OSError("unreadable"), document]
+        "nab._commands.lock.read_input_document",
+        side_effect=[OSError("unreadable"), document],
     ):
-        assert command(registry, "--format", "pdm", "--output", "-") == 0
+        assert (
+            command(
+                registry,
+                "--format",
+                "pdm",
+                "--output",
+                "-",
+                "--setting",
+                "project.import-pdm-settings=true",
+            )
+            == 0
+        )
+
+
+@pytest.mark.parametrize(
+    ("format_name", "configuration", "field"),
+    [
+        pytest.param("pdm", "[tool]\npdm=[]\n", "[tool.pdm]", id="pdm-table"),
+        pytest.param(
+            "pdm",
+            "[tool.pdm.resolution]\nexclude-newer = 2026-01-01\n",
+            "PDM content hash",
+            id="pdm-date",
+        ),
+        pytest.param(
+            "poetry",
+            "[tool.poetry.dependencies]\ndemo = 12:30:00\n",
+            "Poetry content hash",
+            id="poetry-time",
+        ),
+        pytest.param(
+            "poetry", "[tool]\npoetry=[]\n", "[tool.poetry]", id="poetry-table"
+        ),
+        pytest.param(
+            "poetry",
+            '[[tool.poetry.source]]\nname="primary"\nurl=42\n',
+            "tool.poetry.source[1]",
+            id="poetry-url",
+        ),
+    ],
+)
+def test_malformed_native_settings_preserve_the_previous_lock(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    format_name: str,
+    configuration: str,
+    field: str,
+) -> None:
+    project = tmp_path / "pyproject.toml"
+    lock = tmp_path / f"{format_name}.lock"
+    declaration = '[project]\nname = "app"\nversion = "1"\ndependencies = []\n'
+    arguments = (
+        "lock",
+        str(project),
+        "--offline",
+        "--no-cache",
+        "--format",
+        format_name,
+        "--output",
+        str(lock),
+    )
+    project.write_text(declaration, encoding="utf-8")
+    assert run(arguments) == 0
+    original = lock.read_bytes()
+    capsys.readouterr()
+
+    project.write_text(declaration + configuration, encoding="utf-8")
+
+    assert run((*arguments, "--locked")) == 0
+    assert run((*arguments, "--reproduce")) == 0
+    assert field not in capsys.readouterr().err
+
+    opt_in = ("--setting", f"project.import-{format_name}-settings=true")
+    assert (
+        run(
+            (
+                "lock",
+                str(project),
+                "--offline",
+                "--no-cache",
+                "--format",
+                "pylock",
+                "--output",
+                str(tmp_path / "pylock.toml"),
+                *opt_in,
+            )
+        )
+        == 0
+    )
+
+    assert run((*arguments, *opt_in)) == 1
+    assert field in capsys.readouterr().err
+    assert lock.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("format_name", "settings"),
+    [
+        ("pdm", "[tool.pdm.resolution]\nrespect-source-order = true\n"),
+        ("poetry", '[tool.poetry.dependencies]\npython = "*"\n'),
+    ],
+)
+def test_native_lock_freshness_uses_only_opted_in_settings(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], format_name: str, settings: str
+) -> None:
+    project = tmp_path / "pyproject.toml"
+    lock = tmp_path / f"{format_name}.lock"
+    declaration = '[project]\nname = "app"\nversion = "1"\ndependencies = []\n'
+    arguments = (
+        "lock",
+        str(project),
+        "--offline",
+        "--no-cache",
+        "--format",
+        format_name,
+        "--output",
+        str(lock),
+    )
+    project.write_text(declaration, encoding="utf-8")
+    assert run(arguments) == 0
+
+    project.write_text(declaration + settings, encoding="utf-8")
+    assert run((*arguments, "--locked")) == 0
+
+    opt_in = tmp_path / "nab.toml"
+    opt_in.write_text(f"import-{format_name}-settings = true\n", encoding="utf-8")
+    assert run((*arguments, "--locked")) == 1
+    assert run(arguments) == 0
+    assert run((*arguments, "--locked")) == 0
+    assert run((*arguments, "--reproduce")) == 0
+    assert run((*arguments, "--lock-policy", "reuse")) == 0
+    assert "Reused consistent lockfile" in capsys.readouterr().err
+
+    project.write_text(declaration, encoding="utf-8")
+
+    assert run((*arguments, "--locked")) == 1
+    assert run((*arguments, "--lock-policy", "reuse")) == 0
+    assert "Reused consistent lockfile" not in capsys.readouterr().err
 
 
 def test_uv_package_type_and_freshness_use_nab_settings(registry: Registry) -> None:

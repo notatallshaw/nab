@@ -5,7 +5,8 @@ from __future__ import annotations
 __lazy_modules__ = (
     "nab_provider.errors",
     "nab_provider.policy",
-    "nab_provider.target",
+    "nab_provider.targets.matrix",
+    "nab_provider.targets.model",
     "nab_resolver.diagnostics",
 )
 
@@ -14,18 +15,41 @@ from typing import TYPE_CHECKING
 
 from nab_provider.errors import ConfigError
 from nab_provider.policy import BuildPolicy
-from nab_provider.target import Matrix
+from nab_provider.targets.matrix import Matrix
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from nab_provider.overrides import IndexOverride, PackageOverride
-    from nab_provider.target import ResolveTarget
+    from nab_provider.targets.model import ResolveTarget
 
-__all__ = ["enforce_build_policy_for_targets"]
+    from .inputs import ResolveInputs
+
+__all__ = ["builds_remote_sdists", "enforce_build_policy_for_targets"]
 
 _logger = logging.getLogger(__name__)
+
+
+def builds_remote_sdists(inputs: ResolveInputs | None) -> bool:
+    """Whether ``inputs`` names ``build-remote`` anywhere.
+
+    Coarser than :meth:`~nab_provider.provider.Provider.effective_build_policy`,
+    which decides per version. Holding sdist archives is a whole-run decision,
+    so an upper bound on what could reach a build is enough.
+    """
+    if inputs is None:
+        return False
+    if inputs.build_policy is BuildPolicy.BUILD_REMOTE:
+        return True
+
+    return any(
+        override.build_policy is BuildPolicy.BUILD_REMOTE
+        for override in inputs.package_overrides
+    ) or any(
+        override.build_policy is BuildPolicy.BUILD_REMOTE
+        for override in inputs.index_overrides.values()
+    )
 
 
 def enforce_build_policy_for_targets(
@@ -45,11 +69,8 @@ def enforce_build_policy_for_targets(
     * A target declaring a ``platform`` or ``implementation`` defaults to
       ``never``. Explicit build policies require an ``assume-universal-deps``
       assertion; the provider checks its effective value for each candidate.
-    * A python-axis-only retarget on the host machine warns and permits:
-      the machine is still the host, so a build can run at all, and
-      refusing every one of them would take the default case with it.  A
-      deliberate deviation from pip.  Set ``build-policy = "never"`` to
-      forbid it.
+    * A Python-only target keeps the selected policy. Warn about host metadata
+      when the project or a scoped override permits a build.
 
     Pass ``None`` for the host default. A matrix declares a platform for
     every target, so its build policy can be checked before expansion.
@@ -95,16 +116,36 @@ def enforce_build_policy_for_targets(
             return build_policy
         return BuildPolicy.NEVER
 
-    if not all(target.host_faithful for target in targets):
+    retargeted = next((target for target in targets if not target.host_faithful), None)
+    if retargeted is None:
+        return build_policy
+
+    suggestions = []
+    if build_policy is not BuildPolicy.NEVER:
+        suggestions.append(Suggestion("set build-policy = 'never' at project level"))
+
+    scoped_builds = _explicit_host_builds(
+        build_policy_set=False,
+        build_policy=build_policy,
+        package_overrides=package_overrides,
+        index_overrides=index_overrides,
+    )
+    if scoped_builds:
+        suggestions.append(
+            Suggestion(
+                "set build-policy = 'never' in the overrides allowing builds "
+                f"({', '.join(scoped_builds)})"
+            )
+        )
+
+    if suggestions:
         _logger.warning(
             DiagnosticMessage(
                 (
-                    f"the resolve targets Python {targets[0].python_full_version} but "
+                    f"the resolve targets Python {retargeted.python_full_version} but "
                     "a build would run on the host interpreter and report its metadata"
                 ),
-                suggestions=(
-                    Suggestion("set build-policy = 'never' to forbid builds"),
-                ),
+                suggestions=tuple(suggestions),
             )
         )
 

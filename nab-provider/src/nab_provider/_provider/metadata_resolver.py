@@ -9,18 +9,19 @@ each ``Requires-Dist`` entry into base deps vs per-extra deps.
 from __future__ import annotations
 
 __lazy_modules__ = (
+    "nab_candidates.records",
     "nab_markersets.marker_syntax",
-    "nab_provider.environment",
     "nab_provider.errors",
     "nab_provider.extra_keys",
+    "nab_provider.fetch_port",
+    "nab_provider.index.files",
+    "nab_provider.index.store",
     "nab_provider.metadata",
     "nab_provider.policy",
-    "nab_provider.project_requirements",
-    "nab_provider.records",
-    "nab_provider.store",
-    "nab_provider.tags",
-    "nab_provider.value",
-    "nab_provider.vcs_admission",
+    "nab_provider.requirements.project",
+    "nab_provider.sources.vcs_admission",
+    "nab_provider.targets.environment",
+    "nab_provider.targets.tags",
     "nab_resolver.diagnostics",
     "packaging.specifiers",
     "packaging.utils",
@@ -37,11 +38,11 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
+from nab_candidates.records import replace_record
 from nab_markersets.marker_syntax import extra_equality_name
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from .._compat import override
-from ..environment import UnevaluableMarkerError, classify_dependency, evaluate_prepared
 from ..errors import (
     ForeignMetadataError,
     IncompatiblePythonError,
@@ -51,6 +52,9 @@ from ..errors import (
     YankAdmissionRequiredError,
 )
 from ..extra_keys import join_extra
+from ..fetch_port import RangeOutcome
+from ..index.files import SdistFile, WheelFile
+from ..index.store import sdist_artifact_key
 from ..metadata import (
     DEPENDENCY_FIELDS,
     WheelMetadata,
@@ -59,7 +63,7 @@ from ..metadata import (
     parse_metadata,
 )
 from ..policy import BuildPolicy
-from ..project_requirements import (
+from ..requirements.project import (
     InvalidProjectRequirementError,
     normalize_project_extra,
     parse_project_requirement,
@@ -68,11 +72,13 @@ from ..project_requirements import (
     project_with_static_requires_python,
     require_string_list,
 )
-from ..records import RangeOutcome, SdistFile, WheelFile
-from ..store import sdist_artifact_key
-from ..tags import python_axis_accepts
-from ..value import replace
-from ..vcs_admission import admit_vcs_url
+from ..sources.vcs_admission import admit_vcs_url
+from ..targets.environment import (
+    UnevaluableMarkerError,
+    classify_dependency,
+    evaluate_prepared,
+)
+from ..targets.tags import python_axis_accepts
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -80,10 +86,10 @@ if TYPE_CHECKING:
     from packaging.markers import Marker
     from packaging.requirements import Requirement
 
+    from ..index.store import InMemoryIndex, WheelMetadataContext
     from ..provider import DistFile, Provider
-    from ..store import InMemoryIndex, WheelMetadataContext
-    from ..tags import TagSet
-    from ..target import ResolveTarget
+    from ..targets.model import ResolveTarget
+    from ..targets.tags import TagSet
 
 TargetDepSignature = tuple[
     dict[str, VersionRange],
@@ -890,7 +896,7 @@ def _dynamic_sdist_remedy(
 ) -> str:
     """Suggest a metadata-policy edit in the declaration that controls it."""
     # listing_diagnosis imports listing, which imports this module.
-    from .listing_diagnosis import OverrideLayer
+    from .listings.diagnostics import OverrideLayer
 
     source = provider.override_source(
         canonical,
@@ -944,7 +950,7 @@ def _assumed_wheel_candidates(
 ) -> list[WheelFile]:
     """Find same-release metadata candidates under the non-tag artifact policies."""
     # listing imports this module for ordinary metadata selection.
-    from .listing import base_distributions
+    from .listings.filtering import base_distributions
 
     files = provider.coordinator.index.get_listing(package) or ()
     with provider.reading_listing(package, files):
@@ -1229,7 +1235,7 @@ def parse_and_cache_metadata(
     :class:`UnsupportedSdistError` under :class:`BuildPolicy.NEVER`.
 
     The parsed :class:`WheelMetadata` is shared via the
-    :class:`~nab_provider.store.InMemoryIndex`, keyed by the text it was
+    :class:`~nab_provider.index.store.InMemoryIndex`, keyed by the text it was
     parsed from, so a universal-mode resolve runs :func:`parse_metadata`
     once per distinct text, however many tuples read it.
 
@@ -1282,7 +1288,8 @@ def _metadata_from_sdist(
 
     if check_python:
         # A cached dependency record may still have the sdist's provisional value.
-        return replace(metadata, requires_python=requires_python)
+        return replace_record(metadata, requires_python=requires_python)
+
     return metadata
 
 
@@ -1716,7 +1723,7 @@ def _tie_sibling_signature(
     at the parse.
 
     A marker nothing decides arrives here as an
-    :class:`~nab_provider.marker_holds.UnevaluableMarkerError` and propagates:
+    :class:`~nab_provider.targets.environment.UnevaluableMarkerError` and propagates:
     skipping would answer the version from the pick alone, which is the
     disagreement this check exists to catch.
     """
@@ -1802,7 +1809,7 @@ def _wheels_tie(
 
     With no tag axis nothing ranks the wheels that :func:`_python_axis_narrowed`
     left standing, so each of them is a real ambiguity.  Otherwise a sibling
-    ties only when its :meth:`~nab_provider.tags.TagSet.wheel_rank` key equals
+    ties only when its :meth:`~nab_provider.targets.tags.TagSet.wheel_rank` key equals
     the pick's and is not None; a sibling the pick ranks strictly below is
     never installed and is exempt.
     """

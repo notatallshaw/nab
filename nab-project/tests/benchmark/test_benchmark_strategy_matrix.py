@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import re
 from collections.abc import Callable, Generator, Mapping
@@ -19,12 +18,14 @@ import pytest
 from packaging.tags import Tag
 from packaging.version import Version
 
-from nab_index.client import WheelFile
-from nab_index.multi_index import IndexConfig
-from nab_project.fetch import IndexRoute
-from nab_provider.provider import Provider, ProviderStats
-from nab_provider.serialization import SimpleSerialization
-from nab_provider.target import ResolveTarget
+from benchmarks.project import canary as canary_runner
+from benchmarks.project import compare, profile_scenario, scenarios
+from benchmarks.project._shared import config
+from nab_provider.index.config import IndexConfig, SimpleSerialization
+from nab_provider.index.files import WheelFile
+from nab_provider.provider import Provider
+from nab_provider.stats import ProviderStats
+from nab_provider.targets.model import ResolveTarget
 from nab_resolver.resolver import ResolverStats
 from nab_test_support.coordinator import make_coordinator
 
@@ -32,13 +33,8 @@ if TYPE_CHECKING:
     from nab_provider.testing import FakeFetchPort
 
 
-# The runner scripts loaded here import their siblings by bare name.
-pytestmark = [
-    pytest.mark.benchmark,
-    pytest.mark.usefixtures("benchmark_import_path"),
-]
+pytestmark = pytest.mark.benchmark
 
-_BENCHMARKS = Path(__file__).resolve().parents[2] / "benchmarks"
 _STANDARD_FILES = 14
 _STANDARD_SCENARIOS = 553
 _RUNNABLE_SCENARIOS = 530
@@ -413,9 +409,9 @@ def _assert_all_runners_reject_scenario(
     message: str,
 ) -> None:
     """Assert the three benchmark runners reject one scenario identically."""
-    standard = _harness("scenarios")
-    canary = _harness("canary")
-    profile = _harness("_profile_runner")
+    standard = scenarios
+    canary = canary_runner
+    profile = profile_scenario
     host = _linux_host(standard)
 
     with pytest.raises(error, match=re.escape(message)):
@@ -497,17 +493,6 @@ def _add_scanned_member(
     monkeypatch.setattr(module.os, "scandir", scandir)
 
 
-def _harness(name: str) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(
-        f"_benchmark_matrix_{name}", _BENCHMARKS / f"{name}.py"
-    )
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def _resolve_dropped_extra(
     monkeypatch: pytest.MonkeyPatch,
     constraint: str,
@@ -517,7 +502,6 @@ def _resolve_dropped_extra(
     The provider and resolver are the real ones, so the summary carries the
     counters a resolve raised rather than fixture values.
     """
-    module = _harness("scenarios")
     coordinator = _dropped_extra_coordinator()
 
     @contextmanager
@@ -526,19 +510,19 @@ def _resolve_dropped_extra(
     ) -> Generator[FakeFetchPort, None, None]:
         yield coordinator
 
-    monkeypatch.setattr(module, "FetchCoordinator", fake_coordinator)
-    monkeypatch.setattr(module, "HttpxAsyncTransport", object)
+    monkeypatch.setattr(scenarios, "FetchCoordinator", fake_coordinator)
+    monkeypatch.setattr(scenarios, "HttpxAsyncTransport", object)
 
-    captured = _linux_host(module)
-    host = module.BenchmarkHost(captured.target, captured.python_runtime, None)
+    captured = _linux_host(scenarios)
+    host = scenarios.BenchmarkHost(captured.target, captured.python_runtime, None)
     admission = host.target_for("3.11", {}, requires_matching_host=False)
     assert admission.target is not None
 
-    return module.resolve_scenario(
-        module.parse_requirements(["aaa[x]"]),
-        module.parse_requirements([constraint]),
-        config=module.build_benchmark_config(
-            indexes=module.DEFAULT_INDEXES,
+    return scenarios.resolve_scenario(
+        scenarios.parse_requirements(["aaa[x]"]),
+        scenarios.parse_requirements([constraint]),
+        config=scenarios.build_benchmark_config(
+            indexes=scenarios.DEFAULT_INDEXES,
             trust_unverified_sdist_deps=False,
         ),
         target=admission.target,
@@ -547,16 +531,14 @@ def _resolve_dropped_extra(
 
 
 def test_scenario_setting_validator_accepts_the_complete_live_vocabulary() -> None:
-    module = _harness("benchmark_config")
 
-    module.validate_scenario_settings(
+    config.validate_scenario_settings(
         "example",
         dict.fromkeys(_LIVE_SCENARIO_SETTINGS),
     )
 
 
 def test_scenario_setting_validator_sorts_unknown_names() -> None:
-    module = _harness("benchmark_config")
     scenario = {
         "trust_unverified_sdist_dependencies": False,
         "output_directory": "results",
@@ -569,7 +551,7 @@ def test_scenario_setting_validator_sorts_unknown_names() -> None:
             "['output_directory', 'trust_unverified_sdist_dependencies']"
         ),
     ):
-        module.validate_scenario_settings("example", scenario)
+        config.validate_scenario_settings("example", scenario)
 
 
 def _matching_host_rows(module: ModuleType) -> dict[str, object]:
@@ -665,7 +647,6 @@ def _run_fake(
     requirement: str = "demo",
     include_other: bool = True,
 ) -> tuple[ModuleType, list[object], Path]:
-    module = _harness("scenarios")
     scenarios_dir = tmp_path / "scenarios"
     results_dir = tmp_path / "results"
     _write_corpus(
@@ -673,16 +654,16 @@ def _run_fake(
         requirement=requirement,
         include_other=include_other,
     )
-    monkeypatch.setattr(module, "SCENARIOS_DIR", scenarios_dir)
-    monkeypatch.setattr(module, "RESULTS_DIR", results_dir)
+    monkeypatch.setattr(scenarios, "SCENARIOS_DIR", scenarios_dir)
+    monkeypatch.setattr(scenarios, "RESULTS_DIR", results_dir)
     effective_source = _CLEAN_SOURCE if source is None else source
     effective_end_source = effective_source if end_source is None else end_source
     source_states = iter((effective_source, effective_end_source))
-    monkeypatch.setattr(module, "get_git_source_state", lambda: next(source_states))
+    monkeypatch.setattr(scenarios, "get_git_source_state", lambda: next(source_states))
     seen: list[object] = []
     captured_hosts: list[object] = []
     captured_host = _host(
-        module,
+        scenarios,
         system="Linux",
         sys_platform="linux",
         machine="x86_64",
@@ -691,11 +672,11 @@ def _run_fake(
     )
 
     def current_host(_cls: type, timeout: int) -> object:
-        assert timeout == module.SCENARIO_WALL_TIMEOUT_SECONDS
+        assert timeout == scenarios.SCENARIO_WALL_TIMEOUT_SECONDS
         captured_hosts.append(captured_host)
         return captured_host
 
-    monkeypatch.setattr(module.BenchmarkHost, "current", classmethod(current_host))
+    monkeypatch.setattr(scenarios.BenchmarkHost, "current", classmethod(current_host))
 
     def process(
         execution: object,
@@ -732,11 +713,13 @@ def _run_fake(
                 json.dumps(payload) + "\n", encoding="utf-8"
             )
         if result_kind == "nested-special":
-            nested = results_dir / commit / "nested" / module.STANDARD_MANIFEST_FILENAME
+            nested = (
+                results_dir / commit / "nested" / scenarios.STANDARD_MANIFEST_FILENAME
+            )
             nested.parent.mkdir()
             nested.write_text(json.dumps(payload) + "\n", encoding="utf-8")
 
-    monkeypatch.setattr(module, "process_scenario", process)
+    monkeypatch.setattr(scenarios, "process_scenario", process)
     argv = ["--commit", "run"]
     if select_quick:
         argv.extend(("--toml", "quick"))
@@ -744,15 +727,14 @@ def _run_fake(
         argv.append("--strategy-matrix")
     if force:
         argv.append("--force")
-    module.main(argv)
+    scenarios.main(argv)
     assert len(captured_hosts) == 1
-    return module, seen, results_dir / "run" / module.STANDARD_MANIFEST_FILENAME
+    return scenarios, seen, results_dir / "run" / scenarios.STANDARD_MANIFEST_FILENAME
 
 
 def test_standard_corpus_is_one_canonical_definition_per_scenario() -> None:
-    module = _harness("scenarios")
-    files = module.standard_scenario_files()
-    rows = module.load_standard_corpus(files)
+    files = scenarios.standard_scenario_files()
+    rows = scenarios.load_standard_corpus(files)
 
     assert len(files) == _STANDARD_FILES
     assert len(rows) == _STANDARD_SCENARIOS
@@ -772,8 +754,7 @@ def _scenario_input_key(definition: dict[str, object]) -> str:
 
 
 def test_runnable_scenarios_do_not_duplicate_unsupported_inputs() -> None:
-    module = _harness("scenarios")
-    rows = module.load_standard_corpus(module.standard_scenario_files())
+    rows = scenarios.load_standard_corpus(scenarios.standard_scenario_files())
     unsupported_inputs = {
         _scenario_input_key(row.definition)
         for row in rows
@@ -791,9 +772,10 @@ def test_runnable_scenarios_do_not_duplicate_unsupported_inputs() -> None:
 
 
 def test_standard_execution_census() -> None:
-    module = _harness("scenarios")
-    rows = module.load_standard_corpus(module.standard_scenario_files())
-    execution_keys = module.standard_execution_keys(rows, module.STANDARD_STRATEGIES)
+    rows = scenarios.load_standard_corpus(scenarios.standard_scenario_files())
+    execution_keys = scenarios.standard_execution_keys(
+        rows, scenarios.STANDARD_STRATEGIES
+    )
 
     assert len(execution_keys) == _TOTAL_EXECUTION_IDENTITIES
 
@@ -868,9 +850,8 @@ def test_standard_plan_applies_explicit_host_requirements(
     host_kwargs: dict[str, str],
     expected: set[str],
 ) -> None:
-    module = _harness("scenarios")
     rows = [
-        module.StandardScenario(
+        scenarios.StandardScenario(
             "test",
             "linux",
             {
@@ -878,7 +859,7 @@ def test_standard_plan_applies_explicit_host_requirements(
                 "platform_system": "Linux",
             },
         ),
-        module.StandardScenario(
+        scenarios.StandardScenario(
             "test",
             "windows",
             {
@@ -886,7 +867,7 @@ def test_standard_plan_applies_explicit_host_requirements(
                 "platform_system": "Windows",
             },
         ),
-        module.StandardScenario(
+        scenarios.StandardScenario(
             "test",
             "windows-amd64",
             {
@@ -902,7 +883,7 @@ def test_standard_plan_applies_explicit_host_requirements(
                 "requires_matching_host": True,
             },
         ),
-        module.StandardScenario(
+        scenarios.StandardScenario(
             "test",
             "mac-arm",
             {
@@ -918,7 +899,7 @@ def test_standard_plan_applies_explicit_host_requirements(
                 "requires_matching_host": True,
             },
         ),
-        module.StandardScenario(
+        scenarios.StandardScenario(
             "test",
             "simulated-windows",
             {
@@ -926,13 +907,13 @@ def test_standard_plan_applies_explicit_host_requirements(
                 "marker_environment": {"platform_system": "Windows"},
             },
         ),
-        module.StandardScenario("test", "neutral", {"python_version": "3.11"}),
+        scenarios.StandardScenario("test", "neutral", {"python_version": "3.11"}),
     ]
 
-    plan = module.standard_run_plan(
+    plan = scenarios.standard_run_plan(
         rows,
-        (module.ResolutionStrategy.HIGHEST,),
-        _host(module, **host_kwargs),
+        (scenarios.ResolutionStrategy.HIGHEST,),
+        _host(scenarios, **host_kwargs),
     )
 
     assert {execution.scenario.name for execution in plan.executions} == expected
@@ -947,14 +928,13 @@ def test_standard_plan_applies_explicit_host_requirements(
 
 
 def test_manifest_matching_host_census_is_explicit() -> None:
-    module = _harness("scenarios")
     rows = [
-        module.StandardScenario(
+        scenarios.StandardScenario(
             "test",
             "shorthand",
             {"python_version": "3.11", "platform_system": "Windows"},
         ),
-        module.StandardScenario(
+        scenarios.StandardScenario(
             "test",
             "nested",
             {
@@ -962,7 +942,7 @@ def test_manifest_matching_host_census_is_explicit() -> None:
                 "marker_environment": {"platform_system": "Windows"},
             },
         ),
-        module.StandardScenario(
+        scenarios.StandardScenario(
             "test",
             "explicit-false",
             {
@@ -971,7 +951,7 @@ def test_manifest_matching_host_census_is_explicit() -> None:
                 "requires_matching_host": False,
             },
         ),
-        module.StandardScenario(
+        scenarios.StandardScenario(
             "test",
             "explicit-true",
             {
@@ -982,16 +962,16 @@ def test_manifest_matching_host_census_is_explicit() -> None:
         ),
     ]
     host = _host(
-        module,
+        scenarios,
         system="Linux",
         sys_platform="linux",
         machine="x86_64",
         os_name="posix",
         platform_tag="manylinux_2_17_x86_64",
     )
-    strategies = (module.ResolutionStrategy.HIGHEST,)
-    plan = module.standard_run_plan(rows, strategies, host)
-    manifest = module.standard_manifest_contract(
+    strategies = (scenarios.ResolutionStrategy.HIGHEST,)
+    plan = scenarios.standard_run_plan(rows, strategies, host)
+    manifest = scenarios.standard_manifest_contract(
         commit="run",
         mode="default",
         all_rows=rows,
@@ -1001,7 +981,7 @@ def test_manifest_matching_host_census_is_explicit() -> None:
         strategies=strategies,
         corpus_hash="a" * 64,
         plan=plan,
-        settings=module.standard_benchmark_settings(host),
+        settings=scenarios.standard_benchmark_settings(host),
     )
 
     assert manifest["requires_matching_host_logical_keys"] == ["test:explicit-true"]
@@ -1016,8 +996,7 @@ def test_matching_host_requirement_accepts_an_interpreter_only_selector(
     implementation: str,
     runs: bool,
 ) -> None:
-    module = _harness("scenarios")
-    row = module.StandardScenario(
+    row = scenarios.StandardScenario(
         "test",
         "pypy",
         {
@@ -1027,7 +1006,7 @@ def test_matching_host_requirement_accepts_an_interpreter_only_selector(
         },
     )
     host = _host(
-        module,
+        scenarios,
         system="Linux",
         sys_platform="linux",
         machine="x86_64",
@@ -1036,9 +1015,9 @@ def test_matching_host_requirement_accepts_an_interpreter_only_selector(
         implementation=implementation,
     )
 
-    plan = module.standard_run_plan(
+    plan = scenarios.standard_run_plan(
         [row],
-        (module.ResolutionStrategy.HIGHEST,),
+        (scenarios.ResolutionStrategy.HIGHEST,),
         host,
     )
 
@@ -1087,10 +1066,9 @@ def test_invalid_target_marker_declarations_are_rejected(
     definition: dict[str, object],
     message: str,
 ) -> None:
-    module = _harness("scenarios")
 
     with pytest.raises(ValueError, match=message):
-        module.parse_marker_environment("invalid", definition)
+        scenarios.parse_marker_environment("invalid", definition)
 
 
 @pytest.mark.parametrize(
@@ -1103,10 +1081,9 @@ def test_invalid_target_marker_declarations_are_rejected(
 def test_target_marker_declarations_require_string_values(
     definition: dict[str, object],
 ) -> None:
-    module = _harness("scenarios")
 
     with pytest.raises(TypeError, match="must be .*string"):
-        module.parse_marker_environment("invalid", definition)
+        scenarios.parse_marker_environment("invalid", definition)
 
 
 @pytest.mark.parametrize(
@@ -1124,27 +1101,25 @@ def test_target_marker_declarations_reject_unknown_variables(
     marker_environment: dict[str, str],
     unknown: list[str],
 ) -> None:
-    module = _harness("scenarios")
 
     with pytest.raises(
         ValueError,
         match=re.escape(f"invalid: unknown marker_environment variables: {unknown!r}"),
     ):
-        module.parse_marker_environment(
+        scenarios.parse_marker_environment(
             "invalid",
             {"marker_environment": marker_environment},
         )
 
 
 def test_target_marker_shape_precedes_unknown_variables() -> None:
-    module = _harness("scenarios")
     definition = {"marker_environment": {"platform_codename": 1}}
 
     with pytest.raises(
         TypeError,
         match="invalid: marker_environment must be a table of strings",
     ):
-        module.parse_marker_environment("invalid", definition)
+        scenarios.parse_marker_environment("invalid", definition)
 
 
 @pytest.mark.parametrize(
@@ -1155,7 +1130,6 @@ def test_target_marker_shape_precedes_unknown_variables() -> None:
 def test_unknown_marker_variables_precede_platform_shorthand_validation(
     platform_system: object,
 ) -> None:
-    module = _harness("scenarios")
     definition = {
         "platform_system": platform_system,
         "marker_environment": {
@@ -1170,7 +1144,7 @@ def test_unknown_marker_variables_precede_platform_shorthand_validation(
             "invalid: unknown marker_environment variables: ['platform_codename']"
         ),
     ):
-        module.parse_marker_environment("invalid", definition)
+        scenarios.parse_marker_environment("invalid", definition)
 
 
 @pytest.mark.parametrize(
@@ -1187,7 +1161,6 @@ def test_unknown_marker_variables_precede_platform_shorthand_validation(
 def test_unknown_marker_variables_precede_supported_target_validation(
     target_markers: dict[str, str],
 ) -> None:
-    module = _harness("scenarios")
     definition = {
         "marker_environment": {
             "platform_codename": "stable",
@@ -1201,11 +1174,10 @@ def test_unknown_marker_variables_precede_supported_target_validation(
             "invalid: unknown marker_environment variables: ['platform_codename']"
         ),
     ):
-        module.parse_marker_environment("invalid", definition)
+        scenarios.parse_marker_environment("invalid", definition)
 
 
 def test_target_marker_declarations_accept_every_pep508_variable() -> None:
-    module = _harness("scenarios")
     # Nonalphabetical order makes an accidental sort visible.
     declared = {
         "platform_system": "Linux",
@@ -1221,7 +1193,7 @@ def test_target_marker_declarations_accept_every_pep508_variable() -> None:
         "platform_python_implementation": "CPython",
     }
 
-    parsed = module.parse_marker_environment(
+    parsed = scenarios.parse_marker_environment(
         "valid",
         {"marker_environment": declared},
     )
@@ -1231,9 +1203,10 @@ def test_target_marker_declarations_accept_every_pep508_variable() -> None:
 
 
 def test_foreign_platform_uses_its_own_os_markers() -> None:
-    module = _harness("scenarios")
-    markers = module.parse_marker_environment("windows", {"platform_system": "Windows"})
-    requirements = module.parse_requirements(
+    markers = scenarios.parse_marker_environment(
+        "windows", {"platform_system": "Windows"}
+    )
+    requirements = scenarios.parse_requirements(
         ['windows-only; sys_platform == "win32"', 'posix-only; os_name == "posix"'],
         marker_environment=markers,
     )
@@ -1242,19 +1215,17 @@ def test_foreign_platform_uses_its_own_os_markers() -> None:
 
 
 def test_interpreter_name_sets_its_display_marker() -> None:
-    module = _harness("scenarios")
-    markers = module.parse_marker_environment(
+    markers = scenarios.parse_marker_environment(
         "pypy", {"marker_environment": {"implementation_name": "pypy"}}
     )
     assert markers["platform_python_implementation"] == "PyPy"
 
 
 def test_target_marker_declarations_accept_partial_known_overlays() -> None:
-    module = _harness("scenarios")
     declared = {"platform_release": "test-release"}
 
     assert (
-        module.parse_marker_environment(
+        scenarios.parse_marker_environment(
             "valid",
             {"marker_environment": declared},
         )
@@ -1295,46 +1266,43 @@ def test_matching_host_requirement_is_explicit(
     definition: dict[str, object],
     expected: bool,
 ) -> None:
-    module = _harness("scenarios")
-    markers = module.parse_marker_environment("example", definition)
+    markers = scenarios.parse_marker_environment("example", definition)
 
     assert (
-        module.parse_requires_matching_host("example", definition, markers) is expected
+        scenarios.parse_requires_matching_host("example", definition, markers)
+        is expected
     )
 
 
 @pytest.mark.parametrize("value", [1, "true", [], {}])
 def test_matching_host_requirement_must_be_boolean(value: object) -> None:
-    module = _harness("scenarios")
     definition = {
         "marker_environment": {"platform_system": "Linux"},
         "requires_matching_host": value,
     }
-    markers = module.parse_marker_environment("invalid", definition)
+    markers = scenarios.parse_marker_environment("invalid", definition)
 
     with pytest.raises(TypeError, match="requires_matching_host must be a boolean"):
-        module.parse_requires_matching_host("invalid", definition, markers)
+        scenarios.parse_requires_matching_host("invalid", definition, markers)
 
 
 def test_matching_host_requirement_needs_target_identity() -> None:
-    module = _harness("scenarios")
     definition = {"requires_matching_host": True}
 
     with pytest.raises(ValueError, match="needs a platform or interpreter marker"):
-        module.parse_requires_matching_host("invalid", definition, {})
+        scenarios.parse_requires_matching_host("invalid", definition, {})
 
 
 def test_standard_plan_reuses_one_admitted_target_across_strategies() -> None:
-    module = _harness("scenarios")
-    row = module.StandardScenario(
+    row = scenarios.StandardScenario(
         "test",
         "neutral",
         {"python_version": "3.11", "requirements": []},
     )
-    plan = module.standard_run_plan(
+    plan = scenarios.standard_run_plan(
         [row],
-        module.STANDARD_STRATEGIES,
-        module.BenchmarkHost.current(120),
+        scenarios.STANDARD_STRATEGIES,
+        scenarios.BenchmarkHost.current(120),
     )
 
     assert len(plan.targets_by_logical_key) == 1
@@ -1346,7 +1314,6 @@ def test_standard_plan_reuses_one_admitted_target_across_strategies() -> None:
 
 
 def test_host_identity_distinguishes_wheel_tag_sets() -> None:
-    module = _harness("scenarios")
     environment = {
         "implementation_name": "cpython",
         "implementation_version": "3.12.0",
@@ -1370,7 +1337,7 @@ def test_host_identity_distinguishes_wheel_tag_sets() -> None:
             env_source=lambda: environment,
             tags_source=lambda: iter(ordered_tags),
         )
-        return module.BenchmarkHost(target, "test-runtime", 120).identity()
+        return scenarios.BenchmarkHost(target, "test-runtime", 120).identity()
 
     identity = identity_for(tags)
     reversed_identity = identity_for(tuple(reversed(tags)))
@@ -1391,16 +1358,15 @@ def test_process_scenario_uses_the_planned_target(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness("scenarios")
     host = _host(
-        module,
+        scenarios,
         system="Linux",
         sys_platform="linux",
         machine="x86_64",
         os_name="posix",
         platform_tag="manylinux_2_17_x86_64",
     )
-    row = module.StandardScenario(
+    row = scenarios.StandardScenario(
         "quick",
         "markers",
         {
@@ -1411,21 +1377,21 @@ def test_process_scenario_uses_the_planned_target(
             ],
         },
     )
-    plan = module.standard_run_plan(
+    plan = scenarios.standard_run_plan(
         [row],
-        (module.ResolutionStrategy.HIGHEST,),
+        (scenarios.ResolutionStrategy.HIGHEST,),
         host,
     )
     execution = plan.executions[0]
     target = plan.targets_by_logical_key[row.logical_key]
-    settings = module.standard_benchmark_settings(host)
-    prepared = module.prepare_standard_execution(
+    settings = scenarios.standard_benchmark_settings(host)
+    prepared = scenarios.prepare_standard_execution(
         execution,
         target,
         commit="run",
         source=dict(_CLEAN_SOURCE),
         corpus_hash="f" * 64,
-        settings_digest=module.settings_hash(settings),
+        settings_digest=scenarios.settings_hash(settings),
     )
     seen: dict[str, object] = {}
 
@@ -1444,9 +1410,9 @@ def test_process_scenario_uses_the_planned_target(
             "stats": stats,
         }
 
-    monkeypatch.setattr(module, "RESULTS_DIR", tmp_path)
-    monkeypatch.setattr(module, "resolve_scenario", resolve)
-    module.process_scenario(
+    monkeypatch.setattr(scenarios, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(scenarios, "resolve_scenario", resolve)
+    scenarios.process_scenario(
         execution,
         "run",
         force=False,
@@ -1465,63 +1431,60 @@ def test_process_scenario_uses_the_planned_target(
 
 
 def test_benchmark_config_combines_routing_and_build_policy() -> None:
-    module = _harness("scenarios")
     indexes = [
         IndexConfig("pypi", "https://pypi.org/simple/"),
         IndexConfig("private", "https://example.test/simple"),
     ]
-    cutoff = module.parse_datetime("2025-01-02 03:04:05")
-    vcs = module.VcsConfig(
-        policy=module.VcsPolicy.ALLOW,
+    cutoff = scenarios.parse_datetime("2025-01-02 03:04:05")
+    vcs = scenarios.VcsConfig(
+        policy=scenarios.VcsPolicy.ALLOW,
         allowed_schemes=frozenset({"git+https"}),
         allowed_repos=("https://example.test/project",),
         require_pin=False,
     )
 
-    config = module.build_benchmark_config(
+    config = scenarios.build_benchmark_config(
         uploaded_prior_to=cutoff,
         indexes=indexes,
-        index_routes=[module.IndexRoute("Demo_Pkg", "private")],
+        index_routes={"Demo_Pkg": "private"},
         build_policy_overrides={
-            "demo-pkg": module.BuildPolicy.BUILD_REMOTE,
-            "build-only": module.BuildPolicy.BUILD_REMOTE,
+            "demo-pkg": scenarios.BuildPolicy.BUILD_REMOTE,
+            "build-only": scenarios.BuildPolicy.BUILD_REMOTE,
         },
-        resolution=module.ResolutionStrategy.LOWEST_DIRECT,
+        resolution=scenarios.ResolutionStrategy.LOWEST_DIRECT,
         trust_unverified_sdist_deps=True,
         vcs=vcs,
     )
 
     assert config.constraints == ()
     assert config.uploaded_prior_to is cutoff
-    assert config.dist_policy is module.DistPolicy.WHEEL_OR_SDIST
-    assert config.build_policy is module.BuildPolicy.NEVER
+    assert config.dist_policy is scenarios.DistPolicy.WHEEL_OR_SDIST
+    assert config.build_policy is scenarios.BuildPolicy.NEVER
     assert config.trust_unverified_sdist_deps is True
     assert config.indexes == tuple(indexes)
     assert config.vcs is vcs
-    assert config.resolution is module.ResolutionStrategy.LOWEST_DIRECT
+    assert config.resolution is scenarios.ResolutionStrategy.LOWEST_DIRECT
 
     overrides = {override.name: override for override in config.package_overrides}
     assert set(overrides) == {"build-only", "demo-pkg"}
     assert overrides["demo-pkg"].index == "private"
-    assert overrides["demo-pkg"].build_policy is module.BuildPolicy.BUILD_REMOTE
+    assert overrides["demo-pkg"].build_policy is scenarios.BuildPolicy.BUILD_REMOTE
     assert overrides["build-only"].index is None
-    assert overrides["build-only"].build_policy is module.BuildPolicy.BUILD_REMOTE
-    assert module.index_routes(config) == [module.IndexRoute("demo-pkg", "private")]
+    assert overrides["build-only"].build_policy is scenarios.BuildPolicy.BUILD_REMOTE
+    assert scenarios.index_routes(config) == {"demo-pkg": "private"}
 
 
 def test_benchmark_config_requires_an_explicit_sdist_trust_policy() -> None:
-    module = _harness("benchmark_config")
 
     with pytest.raises(TypeError, match="trust_unverified_sdist_deps"):
-        module.build_benchmark_config(indexes=module.DEFAULT_INDEXES)
+        config.build_benchmark_config(indexes=config.DEFAULT_INDEXES)
 
 
 def test_scenario_sdist_trust_default_matches_the_product_default() -> None:
-    module = _harness("benchmark_config")
 
     assert (
-        module.DEFAULT_SCENARIO_TRUST_UNVERIFIED_SDIST_DEPS
-        is module.ResolveInputs().trust_unverified_sdist_deps
+        config.DEFAULT_SCENARIO_TRUST_UNVERIFIED_SDIST_DEPS
+        is config.ResolveInputs().trust_unverified_sdist_deps
     )
 
 
@@ -1538,10 +1501,9 @@ def test_parse_trust_unverified_sdist_deps_accepts_exact_booleans(
     scenario: dict[str, object],
     expected: bool,
 ) -> None:
-    module = _harness("benchmark_config")
     original = dict(scenario)
 
-    assert module.parse_trust_unverified_sdist_deps("example", scenario) is expected
+    assert config.parse_trust_unverified_sdist_deps("example", scenario) is expected
     assert scenario == original
 
 
@@ -1562,11 +1524,10 @@ def test_parse_trust_unverified_sdist_deps_rejects_other_types(
     invalid: object,
     type_name: str,
 ) -> None:
-    module = _harness("benchmark_config")
     message = f"example: trust_unverified_sdist_deps must be a boolean, got {type_name}"
 
     with pytest.raises(TypeError, match=message):
-        module.parse_trust_unverified_sdist_deps(
+        config.parse_trust_unverified_sdist_deps(
             "example",
             {"trust_unverified_sdist_deps": invalid},
         )
@@ -1585,10 +1546,9 @@ def test_parse_vcs_require_pin_accepts_exact_booleans(
     scenario: dict[str, object],
     expected: bool,
 ) -> None:
-    module = _harness("benchmark_config")
     original = dict(scenario)
 
-    assert module.parse_vcs_require_pin("example", scenario) is expected
+    assert config.parse_vcs_require_pin("example", scenario) is expected
     assert scenario == original
 
 
@@ -1609,18 +1569,16 @@ def test_parse_vcs_require_pin_rejects_other_types(
     invalid: object,
     type_name: str,
 ) -> None:
-    module = _harness("benchmark_config")
     message = f"example: vcs_require_pin must be a boolean, got {type_name}"
 
     with pytest.raises(TypeError, match=message):
-        module.parse_vcs_require_pin(
+        config.parse_vcs_require_pin(
             "example",
             {"vcs_require_pin": invalid},
         )
 
 
 def test_parse_vcs_policy_normalizes_type_errors() -> None:
-    module = _harness("benchmark_config")
 
     class InvalidPolicy:
         """Make Enum lookup fail while comparing a scenario value."""
@@ -1639,7 +1597,7 @@ def test_parse_vcs_policy_normalizes_type_errors() -> None:
         " ['allow', 'block', 'declared'], got <invalid policy>"
     )
     with pytest.raises(ValueError, match=re.escape(message)) as exc_info:
-        module.parse_vcs_policy("example", {"vcs_policy": InvalidPolicy()})
+        config.parse_vcs_policy("example", {"vcs_policy": InvalidPolicy()})
 
     assert isinstance(exc_info.value.__cause__, TypeError)
 
@@ -1684,11 +1642,10 @@ def test_parse_vcs_allowlists_preserves_declared_values(
     expected_schemes: frozenset[str],
     expected_repos: tuple[str, ...],
 ) -> None:
-    module = _harness("benchmark_config")
     original = deepcopy(scenario)
 
-    schemes = module.parse_vcs_allowed_schemes("example", scenario)
-    repos = module.parse_vcs_allowed_repos("example", scenario)
+    schemes = config.parse_vcs_allowed_schemes("example", scenario)
+    repos = config.parse_vcs_allowed_repos("example", scenario)
 
     assert schemes == expected_schemes
     assert repos == expected_repos
@@ -1750,20 +1707,18 @@ def test_parse_vcs_allowlists_rejects_non_lists_and_non_strings(
     invalid: object,
     message: str,
 ) -> None:
-    module = _harness("benchmark_config")
-    parser = getattr(module, parser_name)
+    parser = getattr(config, parser_name)
 
     with pytest.raises(TypeError, match=re.escape(message)):
         parser("example", {field: invalid})
 
 
 def test_parse_scenario_requirement_strings_returns_fresh_unchanged_lists() -> None:
-    module = _harness("benchmark_config")
     requirements = ["Z_pkg", " demo >= 1 "]
     constraints = ["demo!=2", "Other===local"]
     scenario = {"requirements": requirements, "constraints": constraints}
 
-    parsed = module.parse_scenario_requirement_strings("quick:example", scenario)
+    parsed = config.parse_scenario_requirement_strings("quick:example", scenario)
 
     assert parsed.requirements == requirements
     assert parsed.constraints == constraints
@@ -1779,10 +1734,9 @@ def test_parse_scenario_requirement_strings_returns_fresh_unchanged_lists() -> N
 
 
 def test_parse_scenario_requirement_strings_accepts_empty_lists() -> None:
-    module = _harness("benchmark_config")
     scenario: dict[str, object] = {"requirements": [], "constraints": []}
 
-    parsed = module.parse_scenario_requirement_strings("quick:empty", scenario)
+    parsed = config.parse_scenario_requirement_strings("quick:empty", scenario)
 
     assert parsed.requirements == []
     assert parsed.constraints == []
@@ -1791,18 +1745,16 @@ def test_parse_scenario_requirement_strings_accepts_empty_lists() -> None:
 
 
 def test_parse_scenario_requirement_strings_requires_requirements() -> None:
-    module = _harness("benchmark_config")
 
     with pytest.raises(
         ValueError,
         match="quick:missing: missing required field 'requirements'",
     ):
-        module.parse_scenario_requirement_strings("quick:missing", {})
+        config.parse_scenario_requirement_strings("quick:missing", {})
 
 
 @pytest.mark.parametrize("field", ["requirements", "constraints"])
 def test_parse_scenario_requirement_strings_rejects_scalar_fields(field: str) -> None:
-    module = _harness("benchmark_config")
     scenario: dict[str, object] = {"requirements": []}
     scenario[field] = "demo"
 
@@ -1810,12 +1762,11 @@ def test_parse_scenario_requirement_strings_rejects_scalar_fields(field: str) ->
         TypeError,
         match=rf"quick:scalar: {field} must be a list, got str",
     ):
-        module.parse_scenario_requirement_strings("quick:scalar", scenario)
+        config.parse_scenario_requirement_strings("quick:scalar", scenario)
 
 
 @pytest.mark.parametrize("field", ["requirements", "constraints"])
 def test_parse_scenario_requirement_strings_rejects_mixed_fields(field: str) -> None:
-    module = _harness("benchmark_config")
     scenario: dict[str, object] = {"requirements": []}
     scenario[field] = ["demo", 1]
 
@@ -1823,12 +1774,11 @@ def test_parse_scenario_requirement_strings_rejects_mixed_fields(field: str) -> 
         TypeError,
         match=rf"quick:mixed: {field}\[1\] must be a non-empty string, got int",
     ):
-        module.parse_scenario_requirement_strings("quick:mixed", scenario)
+        config.parse_scenario_requirement_strings("quick:mixed", scenario)
 
 
 @pytest.mark.parametrize("field", ["requirements", "constraints"])
 def test_parse_scenario_requirement_strings_rejects_empty_items(field: str) -> None:
-    module = _harness("benchmark_config")
     scenario: dict[str, object] = {"requirements": []}
     scenario[field] = ["demo", ""]
 
@@ -1836,11 +1786,10 @@ def test_parse_scenario_requirement_strings_rejects_empty_items(field: str) -> N
         ValueError,
         match=rf"quick:empty-item: {field}\[1\] must be a non-empty string$",
     ):
-        module.parse_scenario_requirement_strings("quick:empty-item", scenario)
+        config.parse_scenario_requirement_strings("quick:empty-item", scenario)
 
 
 def test_parse_scenario_project_metadata_returns_fresh_nested_values() -> None:
-    module = _harness("benchmark_config")
     project_extras = ["All_Features", "OpenAI"]
     optional_dependencies = {
         "all.features": ["Eval_Framework[OpenAI]"],
@@ -1853,7 +1802,7 @@ def test_parse_scenario_project_metadata_returns_fresh_nested_values() -> None:
     }
     original = deepcopy(scenario)
 
-    parsed = module.parse_scenario_project_metadata(
+    parsed = config.parse_scenario_project_metadata(
         "ecosystem:eval-framework", scenario
     )
 
@@ -1896,9 +1845,8 @@ def test_parse_scenario_project_metadata_returns_fresh_nested_values() -> None:
 def test_parse_scenario_project_metadata_accepts_partial_forms(
     scenario: dict[str, object],
 ) -> None:
-    module = _harness("benchmark_config")
 
-    parsed = module.parse_scenario_project_metadata(
+    parsed = config.parse_scenario_project_metadata(
         "ecosystem:eval-framework", scenario
     )
 
@@ -1988,22 +1936,19 @@ def test_parse_scenario_project_metadata_rejects_malformed_values(
     error: type[Exception],
     message: str,
 ) -> None:
-    module = _harness("benchmark_config")
 
     with pytest.raises(error, match=re.escape(message)):
-        module.parse_scenario_project_metadata("quick:project", scenario)
+        config.parse_scenario_project_metadata("quick:project", scenario)
 
 
 def test_parse_scenario_indexes_defaults_to_pypi() -> None:
-    module = _harness("benchmark_config")
 
-    assert module.parse_scenario_indexes("quick:indexes", {}) == list(
-        module.DEFAULT_INDEXES
+    assert config.parse_scenario_indexes("quick:indexes", {}) == list(
+        config.DEFAULT_INDEXES
     )
 
 
 def test_parse_scenario_indexes_preserves_declaration_details() -> None:
-    module = _harness("benchmark_config")
     scenario = {
         "indexes": [
             {
@@ -2025,16 +1970,16 @@ def test_parse_scenario_indexes_preserves_declaration_details() -> None:
     }
     original = deepcopy(scenario)
 
-    indexes = module.parse_scenario_indexes("quick:indexes", scenario)
+    indexes = config.parse_scenario_indexes("quick:indexes", scenario)
 
     assert indexes == [
-        module.IndexConfig(
+        config.IndexConfig(
             "Private_Index",
             "not a URL",
             SimpleSerialization.JSON,
         ),
-        module.IndexConfig("", "", SimpleSerialization.HTML),
-        module.IndexConfig(
+        config.IndexConfig("", "", SimpleSerialization.HTML),
+        config.IndexConfig(
             "third",
             "https://example.test/simple",
             SimpleSerialization.NEGOTIATE,
@@ -2044,17 +1989,16 @@ def test_parse_scenario_indexes_preserves_declaration_details() -> None:
 
 
 def test_benchmark_index_settings_omits_only_default_serialization() -> None:
-    module = _harness("benchmark_config")
 
-    settings = module.benchmark_index_settings(
+    settings = config.benchmark_index_settings(
         [
-            module.IndexConfig("default", "https://one.example/simple"),
-            module.IndexConfig(
+            config.IndexConfig("default", "https://one.example/simple"),
+            config.IndexConfig(
                 "pinned",
                 "https://two.example/simple",
                 SimpleSerialization.HTML,
             ),
-            module.IndexConfig(
+            config.IndexConfig(
                 "json",
                 "https://three.example/simple",
                 SimpleSerialization.JSON,
@@ -2081,15 +2025,14 @@ def test_benchmark_index_settings_omits_only_default_serialization() -> None:
 def test_parse_scenario_indexes_defaults_to_negotiated_serialization(
     url: str,
 ) -> None:
-    module = _harness("benchmark_config")
 
-    indexes = module.parse_scenario_indexes(
+    indexes = config.parse_scenario_indexes(
         "quick:indexes",
         {"indexes": [{"name": "default", "url": url}]},
     )
 
     assert indexes == [
-        module.IndexConfig(
+        config.IndexConfig(
             "default",
             url,
             SimpleSerialization.NEGOTIATE,
@@ -2105,7 +2048,6 @@ def test_parse_scenario_indexes_rejects_serialization_for_file_urls(
     url: str,
     serialization: object,
 ) -> None:
-    module = _harness("benchmark_config")
     message = (
         "quick:indexes: indexes[0].serialization must be omitted "
         "for file:// index 'local'"
@@ -2121,7 +2063,7 @@ def test_parse_scenario_indexes_rejects_serialization_for_file_urls(
     }
 
     with pytest.raises(ValueError, match=re.escape(message)):
-        module.parse_scenario_indexes("quick:indexes", scenario)
+        config.parse_scenario_indexes("quick:indexes", scenario)
 
 
 @pytest.mark.parametrize(
@@ -2246,37 +2188,34 @@ def test_parse_scenario_indexes_rejects_malformed_values(
     error: type[Exception],
     message: str,
 ) -> None:
-    module = _harness("benchmark_config")
 
     with pytest.raises(error, match=re.escape(message)):
-        module.parse_scenario_indexes("quick:indexes", {"indexes": indexes})
+        config.parse_scenario_indexes("quick:indexes", {"indexes": indexes})
 
 
 @pytest.mark.parametrize(
     "scenario", [{}, {"index_routes": []}], ids=("missing", "empty")
 )
-def test_parse_scenario_index_routes_returns_a_fresh_empty_list(
+def test_parse_scenario_index_routes_returns_a_fresh_empty_mapping(
     scenario: dict[str, object],
 ) -> None:
-    module = _harness("benchmark_config")
 
-    first = module.parse_scenario_index_routes(
+    first = config.parse_scenario_index_routes(
         "quick:routes",
         scenario,
-        list(module.DEFAULT_INDEXES),
+        list(config.DEFAULT_INDEXES),
     )
-    second = module.parse_scenario_index_routes(
+    second = config.parse_scenario_index_routes(
         "quick:routes",
         scenario,
-        list(module.DEFAULT_INDEXES),
+        list(config.DEFAULT_INDEXES),
     )
 
-    assert first == second == []
+    assert first == second == {}
     assert first is not second
 
 
 def test_parse_scenario_index_routes_preserves_raw_names_and_order() -> None:
-    module = _harness("benchmark_config")
     indexes = [
         IndexConfig("private", "https://one.example/simple"),
         IndexConfig("Private", "https://two.example/simple"),
@@ -2289,11 +2228,11 @@ def test_parse_scenario_index_routes_preserves_raw_names_and_order() -> None:
     }
     original = deepcopy(scenario)
 
-    routes = module.parse_scenario_index_routes("quick:routes", scenario, indexes)
+    routes = config.parse_scenario_index_routes("quick:routes", scenario, indexes)
 
-    assert routes == [
-        IndexRoute("Demo_Pkg", "Private"),
-        IndexRoute("Second.Package", "private"),
+    assert list(routes.items()) == [
+        ("Demo_Pkg", "Private"),
+        ("Second.Package", "private"),
     ]
     assert scenario == original
 
@@ -2385,24 +2324,22 @@ def test_parse_scenario_index_routes_rejects_malformed_values(
     error: type[Exception],
     message: str,
 ) -> None:
-    module = _harness("benchmark_config")
 
     with pytest.raises(error, match=re.escape(message)):
-        module.parse_scenario_index_routes(
+        config.parse_scenario_index_routes(
             "quick:routes",
             {"index_routes": routes},
-            list(module.DEFAULT_INDEXES),
+            list(config.DEFAULT_INDEXES),
         )
 
 
 def test_parse_scenario_index_routes_does_not_coerce_index_references() -> None:
-    module = _harness("benchmark_config")
     scenario = {"index_routes": [{"name": "demo", "index": 123}]}
     indexes = [IndexConfig("123", "https://example.test/simple")]
     message = "quick:routes: index_routes[0].index must be a string, got int"
 
     with pytest.raises(TypeError, match=re.escape(message)):
-        module.parse_scenario_index_routes("quick:routes", scenario, indexes)
+        config.parse_scenario_index_routes("quick:routes", scenario, indexes)
 
 
 @pytest.mark.parametrize(
@@ -2418,17 +2355,16 @@ def test_parse_scenario_index_routes_does_not_coerce_index_references() -> None:
     ids=("empty", "whitespace", "specifier", "extra", "marker", "url"),
 )
 def test_parse_scenario_index_routes_rejects_non_package_names(name: str) -> None:
-    module = _harness("benchmark_config")
     message = (
         "quick:routes: index_routes[0].name must be a valid distribution name, "
         f"got {name!r}"
     )
 
     with pytest.raises(ValueError, match=re.escape(message)):
-        module.parse_scenario_index_routes(
+        config.parse_scenario_index_routes(
             "quick:routes",
             {"index_routes": [{"name": name, "index": "pypi"}]},
-            list(module.DEFAULT_INDEXES),
+            list(config.DEFAULT_INDEXES),
         )
 
 
@@ -2493,14 +2429,13 @@ def test_parse_scenario_index_routes_rejects_invalid_relationships(
     routes: list[dict[str, object]],
     message: str,
 ) -> None:
-    module = _harness("benchmark_config")
     indexes = [
         IndexConfig("pypi", "https://pypi.org/simple/"),
         IndexConfig("Private", "https://example.test/simple"),
     ]
 
     with pytest.raises(ValueError, match=re.escape(message)):
-        module.parse_scenario_index_routes(
+        config.parse_scenario_index_routes(
             "quick:routes",
             {"index_routes": routes},
             indexes,
@@ -2521,17 +2456,16 @@ def test_parse_scenario_index_routes_rejects_invalid_relationships(
 def test_parse_scenario_index_routes_parses_every_entry_before_relationships(
     earlier_routes: list[dict[str, object]],
 ) -> None:
-    module = _harness("benchmark_config")
     routes = [*earlier_routes, {"name": "later", "index": 123}]
     message = (
         f"quick:routes: index_routes[{len(routes) - 1}].index must be a string, got int"
     )
 
     with pytest.raises(TypeError, match=re.escape(message)):
-        module.parse_scenario_index_routes(
+        config.parse_scenario_index_routes(
             "quick:routes",
             {"index_routes": routes},
-            list(module.DEFAULT_INDEXES),
+            list(config.DEFAULT_INDEXES),
         )
 
 
@@ -2541,24 +2475,22 @@ def test_parse_scenario_index_routes_parses_every_entry_before_relationships(
 def test_parse_scenario_build_packages_returns_a_fresh_empty_mapping(
     scenario: dict[str, object],
 ) -> None:
-    module = _harness("benchmark_config")
 
-    first = module.parse_scenario_build_packages("quick:build", scenario)
-    second = module.parse_scenario_build_packages("quick:build", scenario)
+    first = config.parse_scenario_build_packages("quick:build", scenario)
+    second = config.parse_scenario_build_packages("quick:build", scenario)
 
     assert first == second == {}
     assert first is not second
 
 
 def test_parse_scenario_build_packages_preserves_raw_names_and_order() -> None:
-    module = _harness("benchmark_config")
     scenario = {"build_packages": ["Zulu_Pkg", "alpha.pkg", "Demo-Pkg"]}
     original = deepcopy(scenario)
 
-    overrides = module.parse_scenario_build_packages("quick:build", scenario)
+    overrides = config.parse_scenario_build_packages("quick:build", scenario)
 
     assert list(overrides) == ["Zulu_Pkg", "alpha.pkg", "Demo-Pkg"]
-    assert set(overrides.values()) == {module.BuildPolicy.BUILD_REMOTE}
+    assert set(overrides.values()) == {config.BuildPolicy.BUILD_REMOTE}
     assert scenario == original
 
 
@@ -2588,17 +2520,15 @@ def test_parse_scenario_build_packages_rejects_malformed_values(
     error: type[Exception],
     message: str,
 ) -> None:
-    module = _harness("benchmark_config")
 
     with pytest.raises(error, match=re.escape(message)):
-        module.parse_scenario_build_packages(
+        config.parse_scenario_build_packages(
             "quick:build",
             {"build_packages": build_packages},
         )
 
 
 def test_parse_scenario_build_packages_rejects_a_list_subclass() -> None:
-    module = _harness("benchmark_config")
 
     class PackageList(list[str]):
         pass
@@ -2610,7 +2540,7 @@ def test_parse_scenario_build_packages_rejects_a_list_subclass() -> None:
             "got PackageList"
         ),
     ):
-        module.parse_scenario_build_packages(
+        config.parse_scenario_build_packages(
             "quick:build",
             {"build_packages": PackageList(["demo"])},
         )
@@ -2629,14 +2559,13 @@ def test_parse_scenario_build_packages_rejects_a_list_subclass() -> None:
     ids=("empty", "whitespace", "specifier", "extra", "marker", "url"),
 )
 def test_parse_scenario_build_packages_rejects_non_package_names(name: str) -> None:
-    module = _harness("benchmark_config")
     message = (
         "quick:build: build_packages[0] must be a valid distribution name, "
         f"got {name!r}"
     )
 
     with pytest.raises(ValueError, match=re.escape(message)):
-        module.parse_scenario_build_packages(
+        config.parse_scenario_build_packages(
             "quick:build",
             {"build_packages": [name]},
         )
@@ -2661,17 +2590,15 @@ def test_parse_scenario_build_packages_rejects_duplicates(
     build_packages: list[str],
     message: str,
 ) -> None:
-    module = _harness("benchmark_config")
 
     with pytest.raises(ValueError, match=re.escape(message)):
-        module.parse_scenario_build_packages(
+        config.parse_scenario_build_packages(
             "quick:build",
             {"build_packages": build_packages},
         )
 
 
 def test_parse_scenario_build_packages_validates_every_name_before_duplicates() -> None:
-    module = _harness("benchmark_config")
     scenario = {"build_packages": ["Demo_Pkg", "demo-pkg", "later>=1"]}
     message = (
         "quick:build: build_packages[2] must be a valid distribution name, "
@@ -2679,7 +2606,7 @@ def test_parse_scenario_build_packages_validates_every_name_before_duplicates() 
     )
 
     with pytest.raises(ValueError, match=re.escape(message)):
-        module.parse_scenario_build_packages("quick:build", scenario)
+        config.parse_scenario_build_packages("quick:build", scenario)
 
 
 @pytest.mark.parametrize(
@@ -2702,15 +2629,14 @@ def test_benchmark_config_rejects_invalid_index_routes(
     routes: list[tuple[str, str]],
     message: str,
 ) -> None:
-    module = _harness("scenarios")
 
     with pytest.raises(ValueError, match=re.escape(message)):
-        module.build_benchmark_config(
+        scenarios.build_benchmark_config(
             indexes=[
                 IndexConfig("pypi", "https://pypi.org/simple/"),
                 IndexConfig("private", "https://example.test/simple"),
             ],
-            index_routes=[module.IndexRoute(*route) for route in routes],
+            index_routes=dict(routes),
             trust_unverified_sdist_deps=False,
         )
 
@@ -2718,8 +2644,7 @@ def test_benchmark_config_rejects_invalid_index_routes(
 def test_build_benchmark_provider_forwards_project_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    scenarios = _harness("scenarios")
-    config_module = _harness("benchmark_config")
+    config_module = config
     host = _linux_host(scenarios)
     admission = host.target_for("3.11", {}, requires_matching_host=False)
     assert admission.target is not None
@@ -2730,10 +2655,10 @@ def test_build_benchmark_provider_forwards_project_config(
         requirements,
         constraints,
     )
-    config = config_module.build_benchmark_config(
+    settings = config_module.build_benchmark_config(
         uploaded_prior_to=scenarios.parse_datetime("2025-01-02 03:04:05"),
         indexes=[IndexConfig("private", "https://example.test/simple")],
-        index_routes=[scenarios.IndexRoute("demo", "private")],
+        index_routes={"demo": "private"},
         build_policy_overrides={"demo": scenarios.BuildPolicy.BUILD_REMOTE},
         resolution=config_module.ResolutionStrategy.LOWEST_DIRECT,
         trust_unverified_sdist_deps=True,
@@ -2755,7 +2680,7 @@ def test_build_benchmark_provider_forwards_project_config(
     coordinator = object()
     provider = config_module.build_benchmark_provider(
         coordinator,
-        config=config,
+        config=settings,
         target=target,
         inputs=inputs,
     )
@@ -2770,25 +2695,24 @@ def test_build_benchmark_provider_forwards_project_config(
     assert kwargs["constraints"] is inputs.constraints
     assert set(kwargs["constraints"]) == {"demo", "demo[feature]"}
 
-    assert kwargs["uploaded_prior_to"] is config.uploaded_prior_to
-    assert kwargs["dist_policy"] is config.dist_policy
+    assert kwargs["uploaded_prior_to"] is settings.uploaded_prior_to
+    assert kwargs["dist_policy"] is settings.dist_policy
     assert kwargs["build_policy"] is scenarios.BuildPolicy.NEVER
-    assert kwargs["package_overrides"] is config.package_overrides
-    assert kwargs["index_overrides"] is config.index_overrides
+    assert kwargs["package_overrides"] is settings.package_overrides
+    assert kwargs["index_overrides"] is settings.index_overrides
     assert kwargs["trust_unverified_sdist_deps"] is True
-    assert kwargs["vcs_config"] is config.vcs
+    assert kwargs["vcs_config"] is settings.vcs
 
     assert kwargs["local_sources"] is None
     assert kwargs["vcs_sources"] is None
     assert kwargs["archive_sources"] is None
 
-    assert kwargs["resolution_strategy"] is config.resolution
+    assert kwargs["resolution_strategy"] is settings.resolution
     assert kwargs["direct_packages"] == frozenset({"demo", "other"})
 
 
 def test_benchmark_resolver_inputs_copy_constraints_to_extra_proxies() -> None:
-    scenarios = _harness("scenarios")
-    config_module = _harness("benchmark_config")
+    config_module = config
     requirements = scenarios.parse_requirements(["demo[feature]"])
     constraints = scenarios.parse_requirements(["demo<2"])
 
@@ -2811,16 +2735,15 @@ def test_benchmark_resolver_inputs_copy_constraints_to_extra_proxies() -> None:
 def test_resolve_scenario_coordinates_config_target_and_constraints(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness("scenarios")
-    host = _linux_host(module)
+    host = _linux_host(scenarios)
     admission = host.target_for("3.11", {}, requires_matching_host=False)
     assert admission.target is not None
     target = admission.target
-    requirements = module.parse_requirements(["demo[feature]"])
-    constraints = module.parse_requirements(["demo<2"])
-    config = module.build_benchmark_config(
+    requirements = scenarios.parse_requirements(["demo[feature]"])
+    constraints = scenarios.parse_requirements(["demo<2"])
+    config = scenarios.build_benchmark_config(
         indexes=[IndexConfig("private", "https://example.test/simple")],
-        index_routes=[module.IndexRoute("demo", "private")],
+        index_routes={"demo": "private"},
         trust_unverified_sdist_deps=False,
     )
     coordinator = object()
@@ -2861,13 +2784,13 @@ def test_resolve_scenario_coordinates_config_target_and_constraints(
         seen["timeout"] = actual_host
         yield
 
-    monkeypatch.setattr(module, "FetchCoordinator", fake_coordinator)
-    monkeypatch.setattr(module, "HttpxAsyncTransport", object)
-    monkeypatch.setattr(module, "build_benchmark_provider", fake_build_provider)
-    monkeypatch.setattr(module, "Resolver", FakeResolver)
-    monkeypatch.setattr(module.BenchmarkHost, "wall_timeout", wall_timeout)
+    monkeypatch.setattr(scenarios, "FetchCoordinator", fake_coordinator)
+    monkeypatch.setattr(scenarios, "HttpxAsyncTransport", object)
+    monkeypatch.setattr(scenarios, "build_benchmark_provider", fake_build_provider)
+    monkeypatch.setattr(scenarios, "Resolver", FakeResolver)
+    monkeypatch.setattr(scenarios.BenchmarkHost, "wall_timeout", wall_timeout)
 
-    result = module.resolve_scenario(
+    result = scenarios.resolve_scenario(
         requirements,
         constraints,
         config=config,
@@ -2890,8 +2813,8 @@ def test_resolve_scenario_coordinates_config_target_and_constraints(
 
     assert seen["coordinator"] == {
         "indexes": list(config.indexes),
-        "cache_dir": module.CACHE_DIR,
-        "index_routes": module.index_routes(config),
+        "cache_dir": scenarios.CACHE_DIR,
+        "index_routes": scenarios.index_routes(config),
     }
     assert seen["provider_coordinator"] is coordinator
     provider_kwargs = seen["provider"]
@@ -2899,7 +2822,7 @@ def test_resolve_scenario_coordinates_config_target_and_constraints(
     assert provider_kwargs == {
         "config": config,
         "target": target,
-        "inputs": module.build_benchmark_resolver_inputs(
+        "inputs": scenarios.build_benchmark_resolver_inputs(
             requirements,
             constraints,
         ),
@@ -2908,7 +2831,7 @@ def test_resolve_scenario_coordinates_config_target_and_constraints(
     assert seen["resolver_provider"] is provider
     assert seen["resolver_kwargs"] == {
         "format_range": provider.format_range,
-        "range_type": module.VersionRange,
+        "range_type": scenarios.VersionRange,
         "root_version": "0",
     }
     assert seen["resolver_roots"] is requirements
@@ -2923,9 +2846,8 @@ def test_resolve_scenario_coordinates_config_target_and_constraints(
 def test_resolve_scenario_records_no_pins_after_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness("scenarios")
     host = _host(
-        module,
+        scenarios,
         system="Linux",
         sys_platform="linux",
         machine="x86_64",
@@ -2954,14 +2876,14 @@ def test_resolve_scenario_records_no_pins_after_failure(
         def resolve(self, *_args: object, **_kwargs: object) -> dict:
             raise RuntimeError("fixture failure")
 
-    monkeypatch.setattr(module, "FetchCoordinator", fake_coordinator)
-    monkeypatch.setattr(module, "HttpxAsyncTransport", object)
-    monkeypatch.setattr(module, "build_benchmark_provider", fake_build_provider)
-    monkeypatch.setattr(module, "Resolver", FakeResolver)
+    monkeypatch.setattr(scenarios, "FetchCoordinator", fake_coordinator)
+    monkeypatch.setattr(scenarios, "HttpxAsyncTransport", object)
+    monkeypatch.setattr(scenarios, "build_benchmark_provider", fake_build_provider)
+    monkeypatch.setattr(scenarios, "Resolver", FakeResolver)
 
-    result = module.resolve_scenario(
-        module.parse_requirements(["demo"]),
-        config=module.build_benchmark_config(
+    result = scenarios.resolve_scenario(
+        scenarios.parse_requirements(["demo"]),
+        config=scenarios.build_benchmark_config(
             indexes=[],
             trust_unverified_sdist_deps=False,
         ),
@@ -3035,7 +2957,7 @@ def test_resolve_scenario_reports_the_counters_a_real_resolve_raised(
     result = _resolve_dropped_extra(monkeypatch, "aaa==2.0")
     # Check the producer's counters against the shared report format.
     result["input"] = {}
-    assert _harness("scenarios")._standard_result_data_valid(result, {})
+    assert scenarios._standard_result_data_valid(result, {})
 
     stats = dict(result["stats"])
     assert isinstance(stats.pop("wall_time_seconds"), float)
@@ -3068,13 +2990,12 @@ def test_resolve_scenario_reports_the_counters_a_real_resolve_raised(
 
 
 def test_marker_build_scenarios_are_explicitly_unsupported() -> None:
-    module = _harness("scenarios")
-    rows = module.load_standard_corpus(module.standard_scenario_files())
+    rows = scenarios.load_standard_corpus(scenarios.standard_scenario_files())
     marker_build_rows = {
         row.logical_key: row
         for row in rows
-        if module.parse_marker_environment(row.name, row.definition)
-        and module.parse_scenario_build_packages(row.name, row.definition)
+        if scenarios.parse_marker_environment(row.name, row.definition)
+        and scenarios.parse_scenario_build_packages(row.name, row.definition)
     }
 
     assert set(marker_build_rows) == _MARKER_BUILD_SCENARIOS
@@ -3085,8 +3006,7 @@ def test_marker_build_scenarios_are_explicitly_unsupported() -> None:
 
 
 def test_unverified_sdist_metadata_scenarios_are_explicitly_unsupported() -> None:
-    module = _harness("scenarios")
-    rows = module.load_standard_corpus(module.standard_scenario_files())
+    rows = scenarios.load_standard_corpus(scenarios.standard_scenario_files())
     definitions = {row.logical_key: row.definition for row in rows}
     affected = {
         key
@@ -3101,8 +3021,7 @@ def test_unverified_sdist_metadata_scenarios_are_explicitly_unsupported() -> Non
 
 
 def test_matching_host_scenario_census_has_complete_marker_environments() -> None:
-    module = _harness("scenarios")
-    rows = _matching_host_rows(module)
+    rows = _matching_host_rows(scenarios)
 
     assert {
         key: row.definition["marker_environment"] for key, row in rows.items()
@@ -3110,8 +3029,7 @@ def test_matching_host_scenario_census_has_complete_marker_environments() -> Non
 
 
 def test_matching_host_scenarios_retain_their_reviewed_inputs() -> None:
-    module = _harness("scenarios")
-    rows = _matching_host_rows(module)
+    rows = _matching_host_rows(scenarios)
 
     tensorflow = rows["uv:uv-tensorflow-macos"].definition
     assert tensorflow["python_version"] == "3.10.17"
@@ -3162,13 +3080,12 @@ def test_matching_host_scenarios_run_on_matching_hosts(
     logical_key: str,
     host_kwargs: dict[str, str],
 ) -> None:
-    module = _harness("scenarios")
-    row = _matching_host_rows(module)[logical_key]
-    host = _host(module, **host_kwargs)
+    row = _matching_host_rows(scenarios)[logical_key]
+    host = _host(scenarios, **host_kwargs)
 
-    plan = module.standard_run_plan(
+    plan = scenarios.standard_run_plan(
         [row],
-        (module.ResolutionStrategy.HIGHEST,),
+        (scenarios.ResolutionStrategy.HIGHEST,),
         host,
     )
 
@@ -3180,7 +3097,6 @@ def test_matching_host_scenarios_run_on_matching_hosts(
 def test_standard_corpus_rejects_supported_marker_build_policy(
     tmp_path: Path,
 ) -> None:
-    module = _harness("scenarios")
     path = tmp_path / "quick.toml"
     path.write_text(
         """
@@ -3201,13 +3117,12 @@ requires_matching_host = "yes"
             "with a marker environment overlay"
         ),
     ):
-        module.load_standard_corpus([path])
+        scenarios.load_standard_corpus([path])
 
 
 def test_standard_corpus_validates_host_requirement_on_unsupported_rows(
     tmp_path: Path,
 ) -> None:
-    module = _harness("scenarios")
     path = tmp_path / "quick.toml"
     path.write_text(
         """
@@ -3221,7 +3136,7 @@ requires_matching_host = "yes"
     )
 
     with pytest.raises(TypeError, match="requires_matching_host must be a boolean"):
-        module.load_standard_corpus([path])
+        scenarios.load_standard_corpus([path])
 
 
 @pytest.mark.parametrize("value", ["false", '""', '"   "'])
@@ -3232,8 +3147,8 @@ def test_invalid_reason_cannot_skip_a_benchmark(tmp_path: Path, value: str) -> N
         f"unsupported_reason = {value}\n",
         encoding="utf-8",
     )
-    standard = _harness("scenarios")
-    canary = _harness("canary")
+    standard = scenarios
+    canary = canary_runner
     message = "quick:example: unsupported_reason must be a non-empty string"
     with pytest.raises(ValueError, match=message):
         standard.load_standard_corpus([path])
@@ -3251,7 +3166,6 @@ def test_standard_corpus_rejects_unknown_settings_before_other_fields(
     tmp_path: Path,
     unsupported_reason: str | None,
 ) -> None:
-    module = _harness("scenarios")
     path = tmp_path / "quick.toml"
     unsupported_declaration = (
         f'unsupported_reason = "{unsupported_reason}"'
@@ -3277,7 +3191,7 @@ trust_unverified_sdist_dependencies = false
             "['trust_unverified_sdist_dependencies']"
         ),
     ):
-        module.load_standard_corpus([path])
+        scenarios.load_standard_corpus([path])
 
 
 @pytest.mark.parametrize(
@@ -3289,7 +3203,6 @@ def test_standard_corpus_rejects_unknown_marker_variables(
     tmp_path: Path,
     unsupported_reason: str | None,
 ) -> None:
-    module = _harness("scenarios")
     path = tmp_path / "quick.toml"
     unsupported_declaration = (
         f'unsupported_reason = "{unsupported_reason}"'
@@ -3313,48 +3226,45 @@ marker_environment = {{ platform_codename = "Windows" }}
             "example: unknown marker_environment variables: ['platform_codename']"
         ),
     ):
-        module.load_standard_corpus([path])
+        scenarios.load_standard_corpus([path])
 
 
 def test_standard_corpus_rejects_a_strategy_clone(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness("scenarios")
     (tmp_path / "quick.toml").write_text("[example]\n", encoding="utf-8")
     (tmp_path / "quick-lowest.toml").write_text("[example]\n", encoding="utf-8")
-    monkeypatch.setattr(module, "SCENARIOS_DIR", tmp_path)
+    monkeypatch.setattr(scenarios, "SCENARIOS_DIR", tmp_path)
 
     with pytest.raises(ValueError, match="legacy strategy-clone"):
-        module.standard_scenario_files()
+        scenarios.standard_scenario_files()
 
 
 def test_standard_corpus_rejects_a_symlinked_scenario_file(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness("scenarios")
     source = tmp_path / "source.toml"
     source.write_text("[example]\n", encoding="utf-8")
-    scenarios = tmp_path / "scenarios"
-    scenarios.mkdir()
-    (scenarios / "quick.toml").symlink_to(source)
-    monkeypatch.setattr(module, "SCENARIOS_DIR", scenarios)
+    scenario_dir = tmp_path / "scenarios"
+    scenario_dir.mkdir()
+    (scenario_dir / "quick.toml").symlink_to(source)
+    monkeypatch.setattr(scenarios, "SCENARIOS_DIR", scenario_dir)
 
     with pytest.raises(ValueError, match="real top-level portable paths"):
-        module.standard_scenario_files()
+        scenarios.standard_scenario_files()
 
 
 def test_standard_corpus_rejects_a_directory_named_like_a_scenario(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness("scenarios")
     (tmp_path / "ordinary.toml").mkdir()
-    monkeypatch.setattr(module, "SCENARIOS_DIR", tmp_path)
+    monkeypatch.setattr(scenarios, "SCENARIOS_DIR", tmp_path)
 
     with pytest.raises(ValueError, match="real top-level portable paths"):
-        module.standard_scenario_files()
+        scenarios.standard_scenario_files()
 
 
 @pytest.mark.parametrize(
@@ -3366,31 +3276,29 @@ def test_standard_corpus_rejects_a_stem_that_cannot_store_result_directories(
     monkeypatch: pytest.MonkeyPatch,
     filename: str,
 ) -> None:
-    module = _harness("scenarios")
     (tmp_path / filename).write_text("[example]\n", encoding="utf-8")
-    monkeypatch.setattr(module, "SCENARIOS_DIR", tmp_path)
+    monkeypatch.setattr(scenarios, "SCENARIOS_DIR", tmp_path)
 
     with pytest.raises(ValueError, match="real top-level portable paths"):
-        module.standard_scenario_files()
+        scenarios.standard_scenario_files()
 
 
 def test_standard_corpus_rejects_case_insensitive_path_collisions(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness("scenarios")
     entries = tuple(
         _FilesystemEntry(name, tmp_path, "file")
         for name in ("quick.toml", "Quick.toml")
     )
     monkeypatch.setattr(
-        module,
+        scenarios,
         "SCENARIOS_DIR",
         _ScenarioDirectoryListing(tmp_path, entries),
     )
 
     with pytest.raises(ValueError, match="case-insensitive filesystems"):
-        module.standard_scenario_files()
+        scenarios.standard_scenario_files()
 
 
 @pytest.mark.parametrize(
@@ -3406,39 +3314,39 @@ def test_standard_result_path_rejects_unsafe_or_reserved_components(
     toml_stem: str,
     scenario_name: str,
 ) -> None:
-    module = _harness("scenarios")
-    execution = module.StandardExecution(
-        module.StandardScenario(toml_stem, scenario_name, {}),
-        module.ResolutionStrategy.HIGHEST,
+    execution = scenarios.StandardExecution(
+        scenarios.StandardScenario(toml_stem, scenario_name, {}),
+        scenarios.ResolutionStrategy.HIGHEST,
     )
 
     with pytest.raises(ValueError, match="unsafe standard result key"):
-        module._standard_result_path(tmp_path / "run", execution)
+        scenarios._standard_result_path(tmp_path / "run", execution)
 
 
-def test_result_paths_reject_symlinked_namespaces(tmp_path: Path) -> None:
-    module = _harness("scenarios")
+def test_result_paths_reject_symlinked_namespaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     results = tmp_path / "results"
     outside = tmp_path / "outside"
     results.mkdir()
     outside.mkdir()
     (results / "run").symlink_to(outside, target_is_directory=True)
-    module.RESULTS_DIR = results
+    monkeypatch.setattr(scenarios, "RESULTS_DIR", results)
 
     with pytest.raises(ValueError, match="direct, real directory"):
-        module._result_directory("run")
+        scenarios._result_directory("run")
 
     (results / "run").unlink()
     run = results / "run"
     run.mkdir()
     (run / "quick").symlink_to(outside, target_is_directory=True)
-    execution = module.StandardExecution(
-        module.StandardScenario("quick", "example", {}),
-        module.ResolutionStrategy.HIGHEST,
+    execution = scenarios.StandardExecution(
+        scenarios.StandardScenario("quick", "example", {}),
+        scenarios.ResolutionStrategy.HIGHEST,
     )
 
     with pytest.raises(ValueError, match="direct, real child"):
-        module._standard_result_path(run, execution)
+        scenarios._standard_result_path(run, execution)
 
 
 @pytest.mark.parametrize("member", ["quick/example.json", "_provenance.json"])
@@ -3446,24 +3354,22 @@ def test_standard_namespace_rejects_a_directory_at_a_json_path(
     tmp_path: Path,
     member: str,
 ) -> None:
-    module = _harness("scenarios")
     run = tmp_path / "run"
     (run / member).mkdir(parents=True)
 
     with pytest.raises(ValueError, match="JSON result path must be a regular file"):
-        module.prepare_standard_result_namespace(run, {}, [], force=True)
+        scenarios.prepare_standard_result_namespace(run, {}, [], force=True)
 
 
 def test_standard_namespace_rejects_a_file_at_a_reserved_directory(
     tmp_path: Path,
 ) -> None:
-    module = _harness("scenarios")
     run = tmp_path / "run"
     run.mkdir()
     (run / "universal").write_text("not a directory\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match="reserved result namespace"):
-        module.prepare_standard_result_namespace(run, {}, [], force=True)
+        scenarios.prepare_standard_result_namespace(run, {}, [], force=True)
 
 
 @pytest.mark.parametrize(
@@ -3474,7 +3380,6 @@ def test_standard_namespace_rejects_nonportable_reserved_name_casing(
     member: str,
     directory: bool,
 ) -> None:
-    module = _harness("scenarios")
     run = tmp_path / "run"
     run.mkdir()
     path = run / member
@@ -3484,7 +3389,7 @@ def test_standard_namespace_rejects_nonportable_reserved_name_casing(
         path.write_text("{}\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match="non-portable casing"):
-        module.prepare_standard_result_namespace(run, {}, [], force=True)
+        scenarios.prepare_standard_result_namespace(run, {}, [], force=True)
 
 
 @pytest.mark.parametrize(
@@ -3513,7 +3418,6 @@ def test_standard_namespace_rejects_nonportable_members_before_deletion(
     kind: Literal["directory", "file"],
     message: str,
 ) -> None:
-    module = _harness("scenarios")
     run = tmp_path / "run"
     protected = run / "universal" / "fixture.json"
     protected.parent.mkdir(parents=True)
@@ -3522,7 +3426,7 @@ def test_standard_namespace_rejects_nonportable_members_before_deletion(
     standard.parent.mkdir(parents=True)
     standard.write_text("{}\n", encoding="utf-8")
     _add_scanned_member(
-        module,
+        scenarios,
         monkeypatch,
         run,
         name=name,
@@ -3530,7 +3434,7 @@ def test_standard_namespace_rejects_nonportable_members_before_deletion(
     )
 
     with pytest.raises(ValueError, match=message):
-        module.prepare_standard_result_namespace(run, {}, [], force=force)
+        scenarios.prepare_standard_result_namespace(run, {}, [], force=force)
 
     assert protected.read_text() == '{"protected": true}\n'
     assert standard.read_text() == "{}\n"
@@ -3551,7 +3455,6 @@ def test_expected_result_parent_preflight_preserves_existing_evidence(
     blocking_kind: str,
     message: str,
 ) -> None:
-    module = _harness("scenarios")
     run = tmp_path / "run"
     evidence = run / "other" / "kept.json"
     evidence.parent.mkdir(parents=True)
@@ -3563,7 +3466,7 @@ def test_expected_result_parent_preflight_preserves_existing_evidence(
         blocker.write_text("blocking file\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match=message):
-        module.prepare_standard_result_namespace(
+        scenarios.prepare_standard_result_namespace(
             run,
             {},
             ["quick/example.json"],
@@ -3580,14 +3483,13 @@ def test_expected_result_parent_preflight_preserves_existing_evidence(
 def test_expected_result_parents_reject_casefold_collisions_before_deletion(
     tmp_path: Path,
 ) -> None:
-    module = _harness("scenarios")
     run = tmp_path / "run"
     evidence = run / "other" / "kept.json"
     evidence.parent.mkdir(parents=True)
     evidence.write_text("{}\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match="collide on case-insensitive filesystems"):
-        module.prepare_standard_result_namespace(
+        scenarios.prepare_standard_result_namespace(
             run,
             {},
             ["quick/one.json", "Quick/two.json"],
@@ -3617,14 +3519,13 @@ def test_unsafe_expected_result_keys_fail_before_force_deletes_evidence(
     tmp_path: Path,
     result_key: str,
 ) -> None:
-    module = _harness("scenarios")
     run = tmp_path / "run"
     evidence = run / "other" / "kept.json"
     evidence.parent.mkdir(parents=True)
     evidence.write_text("{}\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match="unsafe expected standard result key"):
-        module.prepare_standard_result_namespace(
+        scenarios.prepare_standard_result_namespace(
             run,
             {},
             [result_key],
@@ -3637,14 +3538,13 @@ def test_unsafe_expected_result_keys_fail_before_force_deletes_evidence(
 def test_expected_result_leaf_casefold_collision_fails_before_force_deletion(
     tmp_path: Path,
 ) -> None:
-    module = _harness("scenarios")
     run = tmp_path / "run"
     evidence = run / "other" / "kept.json"
     evidence.parent.mkdir(parents=True)
     evidence.write_text("{}\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match="result keys collide"):
-        module.prepare_standard_result_namespace(
+        scenarios.prepare_standard_result_namespace(
             run,
             {},
             ["quick/Foo.json", "quick/foo.json"],
@@ -3655,16 +3555,14 @@ def test_expected_result_leaf_casefold_collision_fails_before_force_deletion(
 
 
 def test_canonical_scenario_cannot_override_execution_strategy(tmp_path: Path) -> None:
-    module = _harness("scenarios")
     path = tmp_path / "quick.toml"
     path.write_text('[example]\nresolution = "lowest"\n', encoding="utf-8")
 
     with pytest.raises(ValueError, match="declares resolution policy.*example"):
-        module.load_standard_corpus([path])
+        scenarios.load_standard_corpus([path])
 
 
 def test_canonical_scenario_name_must_be_a_portable_filename(tmp_path: Path) -> None:
-    module = _harness("scenarios")
     path = tmp_path / "quick.toml"
     path.write_text(
         '["../escape"]\npython_version = "3.11"\nrequirements = []\n',
@@ -3672,7 +3570,7 @@ def test_canonical_scenario_name_must_be_a_portable_filename(tmp_path: Path) -> 
     )
 
     with pytest.raises(ValueError, match="non-portable scenario name"):
-        module.load_standard_corpus([path])
+        scenarios.load_standard_corpus([path])
 
 
 @pytest.mark.parametrize("name", ["_standard_manifest", "_Provenance"])
@@ -3680,18 +3578,16 @@ def test_canonical_scenario_name_cannot_collide_with_result_metadata(
     tmp_path: Path,
     name: str,
 ) -> None:
-    module = _harness("scenarios")
     path = tmp_path / "quick.toml"
     path.write_text(f"[{name}]\nrequirements = []\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match="non-portable scenario name"):
-        module.load_standard_corpus([path])
+        scenarios.load_standard_corpus([path])
 
 
 def test_canonical_scenario_names_cannot_collide_case_insensitively(
     tmp_path: Path,
 ) -> None:
-    module = _harness("scenarios")
     path = tmp_path / "quick.toml"
     path.write_text(
         '[Example]\npython_version = "3.11"\nrequirements = []\n'
@@ -3700,32 +3596,31 @@ def test_canonical_scenario_names_cannot_collide_case_insensitively(
     )
 
     with pytest.raises(ValueError, match="case-insensitive scenario-name"):
-        module.load_standard_corpus([path])
+        scenarios.load_standard_corpus([path])
 
 
 def test_matrix_uses_historical_result_paths_and_partitions_unsupported() -> None:
-    module = _harness("scenarios")
-    supported = module.StandardScenario(
+    supported = scenarios.StandardScenario(
         "quick", "example", {"python_version": "3.11", "requirements": []}
     )
-    unsupported = module.StandardScenario(
+    unsupported = scenarios.StandardScenario(
         "quick", "unsupported", {"unsupported_reason": "reviewed"}
     )
 
     assert [
         execution.result_key
-        for execution in module.standard_run_plan(
+        for execution in scenarios.standard_run_plan(
             [supported, unsupported],
-            module.STANDARD_STRATEGIES,
-            module.BenchmarkHost.current(120),
+            scenarios.STANDARD_STRATEGIES,
+            scenarios.BenchmarkHost.current(120),
         ).executions
     ] == [
         "quick/example.json",
         "quick-lowest/example.json",
         "quick-lowest-direct/example.json",
     ]
-    assert module.standard_execution_keys(
-        [supported, unsupported], module.STANDARD_STRATEGIES
+    assert scenarios.standard_execution_keys(
+        [supported, unsupported], scenarios.STANDARD_STRATEGIES
     ) == [
         "quick-lowest-direct/example.json",
         "quick-lowest-direct/unsupported.json",
@@ -3748,18 +3643,17 @@ def test_result_validation_rejects_json_type_coercions(
     field_path: tuple[str, ...],
     forged_value: object,
 ) -> None:
-    module = _harness("scenarios")
-    execution = module.StandardExecution(
-        module.StandardScenario(
+    execution = scenarios.StandardExecution(
+        scenarios.StandardScenario(
             "quick",
             "example",
             {"python_version": "3.11", "requirements": ["demo"]},
         ),
-        module.ResolutionStrategy.HIGHEST,
+        scenarios.ResolutionStrategy.HIGHEST,
     )
     payload_source = dict(_CLEAN_SOURCE)
     payload = _result_payload(
-        module,
+        scenarios,
         execution,
         "run",
         payload_source,
@@ -3774,7 +3668,7 @@ def test_result_validation_rejects_json_type_coercions(
         target = nested
     target[field_path[-1]] = forged_value
 
-    assert not module._standard_result_data_valid(
+    assert not scenarios._standard_result_data_valid(
         payload,
         expected_input,
     )
@@ -3833,17 +3727,16 @@ def test_result_validation_rejects_json_type_coercions(
 def test_result_validation_rejects_invalid_pins(
     mutate: Callable[[dict], object],
 ) -> None:
-    module = _harness("scenarios")
-    execution = module.StandardExecution(
-        module.StandardScenario(
+    execution = scenarios.StandardExecution(
+        scenarios.StandardScenario(
             "quick",
             "example",
             {"python_version": "3.11", "requirements": ["demo"]},
         ),
-        module.ResolutionStrategy.HIGHEST,
+        scenarios.ResolutionStrategy.HIGHEST,
     )
     payload = _result_payload(
-        module,
+        scenarios,
         execution,
         "run",
         dict(_CLEAN_SOURCE),
@@ -3854,21 +3747,20 @@ def test_result_validation_rejects_invalid_pins(
 
     mutate(payload)
 
-    assert not module._standard_result_data_valid(payload, expected_input)
+    assert not scenarios._standard_result_data_valid(payload, expected_input)
 
 
 def test_result_validation_accepts_a_failure_without_pins() -> None:
-    module = _harness("scenarios")
-    execution = module.StandardExecution(
-        module.StandardScenario(
+    execution = scenarios.StandardExecution(
+        scenarios.StandardScenario(
             "quick",
             "example",
             {"python_version": "3.11", "requirements": ["demo"]},
         ),
-        module.ResolutionStrategy.HIGHEST,
+        scenarios.ResolutionStrategy.HIGHEST,
     )
     payload = _result_payload(
-        module,
+        scenarios,
         execution,
         "run",
         dict(_CLEAN_SOURCE),
@@ -3883,25 +3775,24 @@ def test_result_validation_accepts_a_failure_without_pins() -> None:
     }
     payload["stats"]["packages_resolved"] = 0
 
-    assert module._standard_result_data_valid(payload, expected_input)
+    assert scenarios._standard_result_data_valid(payload, expected_input)
 
 
 def test_result_cache_identity_includes_the_host_settings_hash() -> None:
-    module = _harness("scenarios")
-    row = module.StandardScenario(
+    row = scenarios.StandardScenario(
         "quick",
         "example",
         {"python_version": "3.11", "requirements": ["demo"]},
     )
-    host = module.BenchmarkHost.current(module.SCENARIO_WALL_TIMEOUT_SECONDS)
-    plan = module.standard_run_plan(
+    host = scenarios.BenchmarkHost.current(scenarios.SCENARIO_WALL_TIMEOUT_SECONDS)
+    plan = scenarios.standard_run_plan(
         [row],
-        (module.ResolutionStrategy.HIGHEST,),
+        (scenarios.ResolutionStrategy.HIGHEST,),
         host,
     )
     execution = plan.executions[0]
     target = plan.targets_by_logical_key[row.logical_key]
-    first = module.prepare_standard_execution(
+    first = scenarios.prepare_standard_execution(
         execution,
         target,
         commit="run",
@@ -3909,7 +3800,7 @@ def test_result_cache_identity_includes_the_host_settings_hash() -> None:
         corpus_hash="f" * 64,
         settings_digest="first-host",
     )
-    second = module.prepare_standard_execution(
+    second = scenarios.prepare_standard_execution(
         execution,
         target,
         commit="run",
@@ -3925,7 +3816,7 @@ def test_result_cache_identity_includes_the_host_settings_hash() -> None:
         "stats": stats,
     }
 
-    assert not module._standard_result_data_valid(payload, second.expected_input)
+    assert not scenarios._standard_result_data_valid(payload, second.expected_input)
 
 
 @pytest.mark.parametrize(
@@ -4022,12 +3913,12 @@ def test_main_reports_host_inapplicable_scenarios(
 def test_host_inapplicable_report_is_bounded(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    module = _harness("scenarios")
     logical_keys = [
-        f"cases:case-{index}" for index in range(module._INAPPLICABLE_KEY_PREVIEW + 2)
+        f"cases:case-{index}"
+        for index in range(scenarios._INAPPLICABLE_KEY_PREVIEW + 2)
     ]
 
-    module._report_host_inapplicable(logical_keys)
+    scenarios._report_host_inapplicable(logical_keys)
 
     assert capsys.readouterr().out.splitlines() == [
         (
@@ -4048,7 +3939,7 @@ def test_standard_runner_output_is_accepted_by_the_comparator(
         monkeypatch,
         matrix=True,
     )
-    comparator = _harness("compare")
+    comparator = compare
 
     run = comparator.load_run(manifest_path.parent)
 
@@ -4262,14 +4153,13 @@ def test_main_rejects_a_traversing_result_label_before_any_write(
     monkeypatch: pytest.MonkeyPatch,
     explicit: bool,
 ) -> None:
-    module = _harness("scenarios")
     results = tmp_path / "results"
-    monkeypatch.setattr(module, "RESULTS_DIR", results)
-    monkeypatch.setattr(module, "get_git_commit", lambda **_kwargs: "../escape")
+    monkeypatch.setattr(scenarios, "RESULTS_DIR", results)
+    monkeypatch.setattr(scenarios, "get_git_commit", lambda **_kwargs: "../escape")
     argv = ["--commit", "../escape"] if explicit else []
 
     with pytest.raises(SystemExit) as exc_info:
-        module.main(argv)
+        scenarios.main(argv)
 
     assert exc_info.value.code == 2
     assert not results.exists()
@@ -4279,14 +4169,13 @@ def test_main_rejects_a_traversing_result_label_before_any_write(
 def test_default_label_without_a_checkout_names_the_option(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    module = _harness("scenarios")
 
     def unavailable(**_kwargs: bool) -> str:
         raise FileNotFoundError
 
-    monkeypatch.setattr(module, "get_git_commit", unavailable)
+    monkeypatch.setattr(scenarios, "get_git_commit", unavailable)
     with pytest.raises(SystemExit) as info:
-        module.main([])
+        scenarios.main([])
     assert info.value.code == 2
     assert "Use --commit to name this run." in capsys.readouterr().err
 
@@ -4306,15 +4195,14 @@ def test_selector_errors_are_actionable(
     arguments: list[str],
     message: str,
 ) -> None:
-    module = _harness("scenarios")
     scenarios_dir = tmp_path / "scenarios"
     _write_corpus(scenarios_dir)
-    monkeypatch.setattr(module, "SCENARIOS_DIR", scenarios_dir)
-    monkeypatch.setattr(module, "RESULTS_DIR", tmp_path / "results")
-    monkeypatch.setattr(module, "get_git_source_state", lambda: _CLEAN_SOURCE)
+    monkeypatch.setattr(scenarios, "SCENARIOS_DIR", scenarios_dir)
+    monkeypatch.setattr(scenarios, "RESULTS_DIR", tmp_path / "results")
+    monkeypatch.setattr(scenarios, "get_git_source_state", lambda: _CLEAN_SOURCE)
 
     with pytest.raises(SystemExit) as exc_info:
-        module.main(["--commit", "run", *arguments])
+        scenarios.main(["--commit", "run", *arguments])
 
     assert exc_info.value.code == 2
     assert re.search(message, capsys.readouterr().err)
@@ -4510,7 +4398,6 @@ def test_unselected_unsupported_definition_fails_before_host_capture_and_result_
     invalid_toml: str,
     message: str,
 ) -> None:
-    module = _harness("scenarios")
     scenarios_dir = tmp_path / "scenarios"
     _write_corpus(scenarios_dir)
     (scenarios_dir / "other.toml").write_text(
@@ -4518,9 +4405,9 @@ def test_unselected_unsupported_definition_fails_before_host_capture_and_result_
         encoding="utf-8",
     )
     results_dir = tmp_path / "results"
-    monkeypatch.setattr(module, "SCENARIOS_DIR", scenarios_dir)
-    monkeypatch.setattr(module, "RESULTS_DIR", results_dir)
-    monkeypatch.setattr(module, "get_git_source_state", lambda: _CLEAN_SOURCE)
+    monkeypatch.setattr(scenarios, "SCENARIOS_DIR", scenarios_dir)
+    monkeypatch.setattr(scenarios, "RESULTS_DIR", results_dir)
+    monkeypatch.setattr(scenarios, "get_git_source_state", lambda: _CLEAN_SOURCE)
 
     def fail_host(*_args: object, **_kwargs: object) -> object:
         pytest.fail("scenario validation reached host capture")
@@ -4528,48 +4415,33 @@ def test_unselected_unsupported_definition_fails_before_host_capture_and_result_
     def fail_result_creation(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("result namespace creation was reached")
 
-    monkeypatch.setattr(module.BenchmarkHost, "current", classmethod(fail_host))
+    monkeypatch.setattr(scenarios.BenchmarkHost, "current", classmethod(fail_host))
     monkeypatch.setattr(
-        module,
+        scenarios,
         "prepare_standard_result_namespace",
         fail_result_creation,
     )
 
     with pytest.raises(SystemExit) as exc_info:
-        module.main(["--commit", "run", "--toml", "quick"])
+        scenarios.main(["--commit", "run", "--toml", "quick"])
 
     assert exc_info.value.code == 2
     assert message in capsys.readouterr().err
     assert not results_dir.exists()
 
 
-def test_strategy_sweep_is_only_a_matrix_forwarder(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    module = _harness("strategy_sweep")
-    seen: list[list[str]] = []
-
-    def capture(argv: list[str]) -> None:
-        seen.append(argv)
-
-    monkeypatch.setattr(module.scenarios, "main", capture)
-
-    module.main(["--toml", "quick", "--force"])
-
-    assert seen == [["--strategy-matrix", "--toml", "quick", "--force"]]
-
-
 def test_profile_runner_accepts_an_explicit_strategy() -> None:
-    module = _harness("_profile_runner")
     scenario = {"python_version": "3.11", "requirements": []}
 
-    default = module.build_inputs("example", scenario)
-    lowest = module.build_inputs(
-        "example", scenario, module.sc.ResolutionStrategy.LOWEST
+    default = profile_scenario.build_inputs("example", scenario)
+    lowest = profile_scenario.build_inputs(
+        "example", scenario, profile_scenario.sc.ResolutionStrategy.LOWEST
     )
 
-    assert default["config"].resolution is module.sc.ResolutionStrategy.HIGHEST
-    assert lowest["config"].resolution is module.sc.ResolutionStrategy.LOWEST
+    assert (
+        default["config"].resolution is profile_scenario.sc.ResolutionStrategy.HIGHEST
+    )
+    assert lowest["config"].resolution is profile_scenario.sc.ResolutionStrategy.LOWEST
 
 
 @pytest.mark.parametrize(
@@ -4640,28 +4512,30 @@ def test_profile_main_validates_schema_before_host_capture(
     value: object,
     message: str,
 ) -> None:
-    module = _harness("_profile_runner")
     scenario = {
         "python_version": "3.11",
         "requirements": [],
         field: value,
     }
-    monkeypatch.setattr(module, "find_scenario", lambda _spec: ("example", scenario))
-    monkeypatch.setattr(module.sys, "argv", ["_profile_runner.py", "example"])
+    monkeypatch.setattr(
+        profile_scenario, "find_scenario", lambda _spec: ("example", scenario)
+    )
 
     def fail_host(*_args: object, **_kwargs: object) -> object:
         pytest.fail("scenario validation reached host capture")
 
-    monkeypatch.setattr(module.sc.BenchmarkHost, "current", classmethod(fail_host))
+    monkeypatch.setattr(
+        profile_scenario.sc.BenchmarkHost, "current", classmethod(fail_host)
+    )
 
     with pytest.raises(SystemExit) as exc:
-        module.main()
+        profile_scenario.main(["example"])
     assert exc.value.code == 2
     assert message in capsys.readouterr().err
 
 
 def test_profile_rejects_an_unsupported_scenario_with_its_reason() -> None:
-    profile = _harness("_profile_runner")
+    profile = profile_scenario
     scenario = {"unsupported_reason": "requires a Windows-only distribution"}
     with pytest.raises(
         SystemExit, match="example:.*requires a Windows-only distribution"
@@ -4675,9 +4549,9 @@ def test_profile_rejects_an_unsupported_scenario_with_its_reason() -> None:
 def test_benchmark_roots_follow_markers_on_project_extras(
     system: str, selected: str
 ) -> None:
-    standard = _harness("scenarios")
-    canary = _harness("canary")
-    profile = _harness("_profile_runner")
+    standard = scenarios
+    canary = canary_runner
+    profile = profile_scenario
     quoted_extra = 'quoted-dep; os_name != "extra"'
     scenario = {
         "python_version": "3.12",
@@ -4715,9 +4589,9 @@ def test_benchmark_roots_follow_markers_on_project_extras(
 
 
 def test_standard_canary_and_profile_build_the_same_project_config() -> None:
-    standard = _harness("scenarios")
-    canary = _harness("canary")
-    profile = _harness("_profile_runner")
+    standard = scenarios
+    canary = canary_runner
+    profile = profile_scenario
     scenario = _runner_parity_scenario()
     original = deepcopy(scenario)
     standard_execution, canary_execution, profile_inputs = _prepare_runner_parity(
@@ -4764,10 +4638,10 @@ def test_standard_canary_and_profile_build_the_same_project_config() -> None:
     assert (
         standard_execution.config.indexes[0].serialization is SimpleSerialization.HTML
     )
-    assert standard.index_routes(standard_execution.config) == [
-        IndexRoute("demo-pkg", "private"),
-        IndexRoute("other-package", "private"),
-    ]
+    assert standard.index_routes(standard_execution.config) == {
+        "demo-pkg": "private",
+        "other-package": "private",
+    }
     assert [
         (override.name, override.build_policy)
         for override in standard_execution.config.package_overrides
@@ -4835,9 +4709,9 @@ def test_all_runners_validate_project_metadata_in_schema_order(
     vcs_settings: dict[str, object],
     message: str,
 ) -> None:
-    standard = _harness("scenarios")
-    canary = _harness("canary")
-    profile = _harness("_profile_runner")
+    standard = scenarios
+    canary = canary_runner
+    profile = profile_scenario
     scenario = {
         "python_version": "3.11",
         "requirements": [],
@@ -4951,9 +4825,9 @@ def test_all_runners_validate_marker_shape_before_build_packages() -> None:
 
 
 def test_unknown_marker_variables_fail_before_runner_host_admission() -> None:
-    standard = _harness("scenarios")
-    canary = _harness("canary")
-    profile = _harness("_profile_runner")
+    standard = scenarios
+    canary = canary_runner
+    profile = profile_scenario
     scenario = {
         "python_version": "3.11",
         "requirements": [],
@@ -4980,9 +4854,9 @@ def test_unknown_marker_variables_fail_before_runner_host_admission() -> None:
 
 
 def test_unknown_scenario_settings_fail_at_every_direct_runner_boundary() -> None:
-    standard = _harness("scenarios")
-    canary = _harness("canary")
-    profile = _harness("_profile_runner")
+    standard = scenarios
+    canary = canary_runner
+    profile = profile_scenario
     scenario = {
         "python_version": "3.11",
         "requirements": [],
@@ -5039,8 +4913,8 @@ def test_all_runners_validate_build_schema_before_compatibility() -> None:
 
 
 def test_build_compatibility_precedes_resolution_and_host_validation() -> None:
-    canary = _harness("canary")
-    profile = _harness("_profile_runner")
+    canary = canary_runner
+    profile = profile_scenario
     scenario = {
         "python_version": "3.11",
         "requirements": [],
@@ -5089,8 +4963,8 @@ def test_canary_and_profile_validate_index_route_relationships_before_host_admis
     routes: list[dict[str, str]],
     message: str,
 ) -> None:
-    canary = _harness("canary")
-    profile = _harness("_profile_runner")
+    canary = canary_runner
+    profile = profile_scenario
     scenario = {
         "python_version": "3.11",
         "requirements": [],
@@ -5110,7 +4984,7 @@ def test_canary_and_profile_validate_index_route_relationships_before_host_admis
 
 
 def test_profile_project_metadata_validation_precedes_host_admission() -> None:
-    profile = _harness("_profile_runner")
+    profile = profile_scenario
     scenario = {
         "python_version": "3.11",
         "requirements": [],
@@ -5141,9 +5015,9 @@ def test_standard_canary_and_profile_use_valid_vcs_pin_settings(
     vcs_setting: dict[str, object],
     expected: bool,
 ) -> None:
-    standard = _harness("scenarios")
-    canary = _harness("canary")
-    profile = _harness("_profile_runner")
+    standard = scenarios
+    canary = canary_runner
+    profile = profile_scenario
     scenario = {
         "python_version": "3.11",
         "requirements": [],
@@ -5177,10 +5051,10 @@ def test_vcs_policy_matches_across_parser_and_runners(
     vcs_setting: dict[str, object],
     expected: str,
 ) -> None:
-    config_parser = _harness("benchmark_config")
-    standard = _harness("scenarios")
-    canary = _harness("canary")
-    profile = _harness("_profile_runner")
+    config_parser = config
+    standard = scenarios
+    canary = canary_runner
+    profile = profile_scenario
     scenario = {
         "python_version": "3.11",
         "requirements": [],
@@ -5206,9 +5080,9 @@ def test_vcs_policy_matches_across_parser_and_runners(
 
 
 def test_sdist_trust_validation_precedes_requirement_and_vcs_validation() -> None:
-    standard = _harness("scenarios")
-    canary = _harness("canary")
-    profile = _harness("_profile_runner")
+    standard = scenarios
+    canary = canary_runner
+    profile = profile_scenario
     scenario = {
         "python_version": "3.11",
         "requirements": "demo",
@@ -5237,9 +5111,9 @@ def test_sdist_trust_validation_precedes_requirement_and_vcs_validation() -> Non
 
 
 def test_standard_canary_and_profile_reject_non_boolean_vcs_require_pin() -> None:
-    standard = _harness("scenarios")
-    canary = _harness("canary")
-    profile = _harness("_profile_runner")
+    standard = scenarios
+    canary = canary_runner
+    profile = profile_scenario
     scenario = {
         "python_version": "3.11",
         "requirements": [],
@@ -5298,9 +5172,9 @@ def test_standard_canary_and_profile_validate_vcs_settings_in_order(
     vcs_settings: dict[str, object],
     message: str,
 ) -> None:
-    standard = _harness("scenarios")
-    canary = _harness("canary")
-    profile = _harness("_profile_runner")
+    standard = scenarios
+    canary = canary_runner
+    profile = profile_scenario
     scenario = {
         "python_version": "3.11",
         "requirements": [],
@@ -5327,7 +5201,7 @@ def test_standard_canary_and_profile_validate_vcs_settings_in_order(
 def test_standard_requirement_list_validation_precedes_vcs_pin_validation(
     field: str,
 ) -> None:
-    standard = _harness("scenarios")
+    standard = scenarios
     scenario: dict[str, object] = {
         "python_version": "3.11",
         "requirements": [],
@@ -5350,7 +5224,7 @@ def test_standard_requirement_list_validation_precedes_vcs_pin_validation(
 def test_canary_requirement_list_validation_precedes_vcs_pin_validation(
     field: str,
 ) -> None:
-    canary = _harness("canary")
+    canary = canary_runner
     scenario: dict[str, object] = {
         "python_version": "3.11",
         "requirements": [],
@@ -5378,7 +5252,7 @@ def test_canary_requirement_list_validation_precedes_vcs_pin_validation(
 def test_profile_requirement_list_validation_precedes_vcs_pin_validation_and_host_admission(
     field: str,
 ) -> None:
-    profile = _harness("_profile_runner")
+    profile = profile_scenario
     scenario: dict[str, object] = {
         "python_version": "3.11",
         "requirements": [],
@@ -5400,8 +5274,8 @@ def test_profile_requirement_list_validation_precedes_vcs_pin_validation_and_hos
 
 
 def test_sdist_trust_validation_precedes_host_admission() -> None:
-    canary = _harness("canary")
-    profile = _harness("_profile_runner")
+    canary = canary_runner
+    profile = profile_scenario
     scenario = {
         "python_version": "3.11",
         "requirements": [],
@@ -5425,9 +5299,9 @@ def test_sdist_trust_validation_precedes_host_admission() -> None:
 
 
 def test_standard_canary_and_profile_prepare_the_same_resolver_inputs() -> None:
-    standard = _harness("scenarios")
-    canary = _harness("canary")
-    profile = _harness("_profile_runner")
+    standard = scenarios
+    canary = canary_runner
+    profile = profile_scenario
     standard_execution, canary_execution, profile_inputs = _prepare_runner_parity(
         standard,
         canary,
@@ -5467,14 +5341,13 @@ def test_standard_canary_and_profile_prepare_the_same_resolver_inputs() -> None:
 
 
 def test_profile_runner_uses_scenario_sdist_trust_policy() -> None:
-    module = _harness("_profile_runner")
     base = {"python_version": "3.11", "requirements": []}
 
-    implicit = module.build_inputs("implicit", base)
-    trusted = module.build_inputs(
+    implicit = profile_scenario.build_inputs("implicit", base)
+    trusted = profile_scenario.build_inputs(
         "trusted", {**base, "trust_unverified_sdist_deps": True}
     )
-    strict = module.build_inputs(
+    strict = profile_scenario.build_inputs(
         "strict", {**base, "trust_unverified_sdist_deps": False}
     )
 
@@ -5484,9 +5357,8 @@ def test_profile_runner_uses_scenario_sdist_trust_policy() -> None:
 
 
 def test_profile_runner_uses_the_admitted_target_for_roots_and_resolution() -> None:
-    module = _harness("_profile_runner")
     physical_host = _host(
-        module.sc,
+        profile_scenario.sc,
         system="Linux",
         sys_platform="linux",
         machine="x86_64",
@@ -5516,7 +5388,7 @@ def test_profile_runner_uses_the_admitted_target_for_roots_and_resolution() -> N
             return admission
 
     host = PlannedHost()
-    inputs = module.build_inputs(
+    inputs = profile_scenario.build_inputs(
         "example",
         {
             "python_version": "3.11",
@@ -5534,7 +5406,6 @@ def test_profile_runner_uses_the_admitted_target_for_roots_and_resolution() -> N
 
 
 def test_profile_runner_rejects_supported_marker_build_policy() -> None:
-    module = _harness("_profile_runner")
     scenario = {
         "python_version": "3.11",
         "requirements": ["demo"],
@@ -5549,11 +5420,10 @@ def test_profile_runner_rejects_supported_marker_build_policy() -> None:
             "with a marker environment overlay"
         ),
     ):
-        module.build_inputs("example", scenario)
+        profile_scenario.build_inputs("example", scenario)
 
 
 def test_profile_runner_rejects_an_inapplicable_host_before_resolution() -> None:
-    module = _harness("_profile_runner")
     scenario = {
         "python_version": "3.11",
         "requirements": [],
@@ -5561,7 +5431,7 @@ def test_profile_runner_rejects_an_inapplicable_host_before_resolution() -> None
         "requires_matching_host": True,
     }
     host = _host(
-        module.sc,
+        profile_scenario.sc,
         system="Linux",
         sys_platform="linux",
         machine="x86_64",
@@ -5570,20 +5440,19 @@ def test_profile_runner_rejects_an_inapplicable_host_before_resolution() -> None
     )
 
     with pytest.raises(SystemExit, match="benchmark is inapplicable"):
-        module.build_inputs("example", scenario, host=host)
+        profile_scenario.build_inputs("example", scenario, host=host)
 
 
 def test_profile_runner_allows_target_only_foreign_overlay() -> None:
-    module = _harness("_profile_runner")
     host = _host(
-        module.sc,
+        profile_scenario.sc,
         system="Linux",
         sys_platform="linux",
         machine="x86_64",
         os_name="posix",
         platform_tag="manylinux_2_17_x86_64",
     )
-    inputs = module.build_inputs(
+    inputs = profile_scenario.build_inputs(
         "example",
         {
             "python_version": "3.11",

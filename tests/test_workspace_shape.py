@@ -12,19 +12,18 @@ left out: they name a subset of the workspace, and
 from __future__ import annotations
 
 import ast
-import importlib.util
 import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import pytest
 import tomli
 from packaging.pylock import Pylock
 from packaging.requirements import Requirement
+from tasks import build_dists
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 NOXFILE = REPO_ROOT / "noxfile.py"
@@ -45,19 +44,6 @@ PACKAGING_REQUIREMENTS = {
     "nab-project": "packaging>=26.4",
 }
 
-
-def _task(filename: str) -> ModuleType:
-    """Load one tasks/ script by path, since tasks/ is not an importable package."""
-    path = REPO_ROOT / "tasks" / filename
-    spec = importlib.util.spec_from_file_location(f"nab_{path.stem}", path)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-build_dists = _task("build_dists.py")
 
 PACKAGES = build_dists.PACKAGES
 
@@ -556,11 +542,9 @@ def test_declared_packaging_ranges_are_the_ones_recorded_here() -> None:
 
 
 def test_the_standalone_session_installs_the_algebra_alone() -> None:
-    """The algebra and shared diagnostic core leave nab-provider absent."""
+    """The algebra's test session installs only its distribution."""
     assert _session_installs("standalone") == [
         "--no-build-isolation",
-        "-e",
-        "nab-resolver",
         "-e",
         "nab-markersets",
     ]

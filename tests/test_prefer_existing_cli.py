@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from shlex import split
@@ -10,15 +11,20 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from nab import _lock
+from nab import _resolve
+from nab._commands import lock as _lock
 from nab.cli import run
 from nab_project import toml_io, toml_writer
-from nab_project.lock_policy import LockPolicy
+from nab_project.lockfile.policy import LockPolicy
 
 from .lock_registry import Registry
 
 if TYPE_CHECKING:
-    from nab_provider.target import ResolveTarget
+    from collections.abc import Callable
+    from contextlib import AbstractContextManager
+
+    from nab.config.model import NabProjectConfig
+    from nab_provider.targets.model import ResolveTarget
 
 
 @pytest.mark.parametrize(
@@ -408,7 +414,7 @@ def test_reuse_keeps_a_valid_file_without_remote_discovery(
     def unexpected_transport(_backend: str) -> None:
         pytest.fail("saved-lock reuse created an index transport")
 
-    monkeypatch.setattr(_lock, "_make_resolve_transport", unexpected_transport)
+    monkeypatch.setattr(_lock, "make_resolve_transport", unexpected_transport)
     registry.output.chmod(0o444)
     try:
         assert registry.command("--lock-policy", "reuse") == 0
@@ -423,24 +429,16 @@ def test_reuse_keeps_a_valid_file_without_remote_discovery(
 
 
 def test_reuse_parses_the_saved_lock_once(
-    registry: Registry, monkeypatch: pytest.MonkeyPatch
+    registry: Registry,
+    record_parses: Callable[[], AbstractContextManager[list[str]]],
 ) -> None:
     assert registry.command() == 0
     saved = registry.output.read_bytes()
-    saved_text = saved.decode("utf-8")
-    parse = toml_io.loads
-    calls = 0
 
-    def count_saved(text: str) -> dict[str, object]:
-        nonlocal calls
-        if text == saved_text:
-            calls += 1
-        return parse(text)
+    with record_parses() as parsed:
+        assert registry.command("--lock-policy", "reuse") == 0
 
-    monkeypatch.setattr(toml_io, "loads", count_saved)
-    assert registry.command("--lock-policy", "reuse") == 0
-
-    assert calls == 1
+    assert parsed.count(saved.decode()) == 1
     assert registry.output.read_bytes() == saved
 
 
@@ -610,15 +608,7 @@ def test_dynamic_root_dependencies_never_use_a_hidden_backend(
 
     marker = registry.project.parent / "backend-ran"
     backend = registry.project.parent / "backend.py"
-    backend.write_text(
-        "from pathlib import Path\n"
-        f"Path({str(marker)!r}).write_text('backend imported')\n"
-        "def prepare_metadata_for_build_wheel(metadata_directory, config_settings=None):\n"
-        "    info = Path(metadata_directory) / 'example-1.dist-info'\n"
-        "    info.mkdir()\n"
-        "    (info / 'METADATA').write_text('Metadata-Version: 2.4\\nName: example\\nVersion: 1\\nRequires-Dist: a\\n')\n"
-        "    return info.name\n"
-    )
+    shutil.copyfile(Path(__file__).with_name("_hidden_backend.py"), backend)
     text = registry.project.read_text().replace(
         'dependencies=["a"]', declared + 'dynamic=["dependencies"]'
     )
@@ -700,15 +690,15 @@ def test_reuse_shares_the_snapshot_target_plan(
 ) -> None:
     assert registry.command() == 0
 
-    original = _lock.plan_targets
+    original = _resolve.plan_targets
     calls = 0
 
-    def counted(config: _lock.NabProjectConfig) -> tuple[ResolveTarget, ...]:
+    def counted(config: NabProjectConfig) -> tuple[ResolveTarget, ...]:
         nonlocal calls
         calls += 1
         return original(config)
 
-    monkeypatch.setattr(_lock, "plan_targets", counted)
+    monkeypatch.setattr(_resolve, "plan_targets", counted)
 
     assert registry.command("--lock-policy", "reuse") == 0
 

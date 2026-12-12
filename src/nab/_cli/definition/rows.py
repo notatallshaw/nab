@@ -10,20 +10,16 @@ from types import GenericAlias
 from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
 
 from ..._compat import override
+from .model import UNSET
 
 if TYPE_CHECKING:
     import enum
     from collections.abc import Callable
 
-    from .model import Scope
+    from .model import Scope, Unset
 
 _ArgumentValue = TypeVar("_ArgumentValue")
 _ConfigValue = TypeVar("_ConfigValue")
-
-# The marker for a field the row does not write.  It is typed Any so an
-# omitted default works for every argument type while a written one is checked;
-# nab._cli.definition.build turns it into the Opt sentinel or into None.
-OMITTED: Any = object()
 
 
 class Layer(Generic[_ConfigValue]):
@@ -36,7 +32,7 @@ class Layer(Generic[_ConfigValue]):
 
     __slots__ = ("label", "parse", "rdefault", "render", "sample")
 
-    def __class_getitem__(cls, item: object) -> type[Layer[Any]]:
+    def __class_getitem__(cls, item: object) -> type[Layer[_ConfigValue]]:
         """Hand the class back: the parameter is the checker's alone."""
         return cls
 
@@ -44,7 +40,7 @@ class Layer(Generic[_ConfigValue]):
         self,
         *,
         rdefault: _ConfigValue,
-        parse: Callable[[Any, str], _ConfigValue],
+        parse: Callable[[object, str], _ConfigValue],
         render: Callable[[_ConfigValue], str],
         label: str = "",
         sample: str = "",
@@ -71,7 +67,6 @@ class Row:
         "alias",
         "argument_type",
         "default",
-        "deprecated",
         "docs",
         "env",
         "environ",
@@ -95,12 +90,11 @@ class Row:
         help: str,  # noqa: A002 - the row's own field name
         docs: str = "",
         short: str = "",
-        default: Any = OMITTED,
+        default: object = UNSET,
         on: tuple[str, ...] = (),
         key: Layer[Any] | None = None,
         negatable: bool = False,
         env: bool = False,
-        deprecated: bool = False,
         required: bool = False,
         mirrors: type[enum.Enum] | None = None,
         action: bool = False,
@@ -120,7 +114,6 @@ class Row:
         self.key = key
         self.negatable = negatable
         self.env = env
-        self.deprecated = deprecated
         self.required = required
         self.mirrors = mirrors
 
@@ -291,13 +284,12 @@ class Value(_TypedRow[_ArgumentValue]):
         self,
         *,
         help: str,  # noqa: A002
-        default: _ArgumentValue = OMITTED,
+        default: _ArgumentValue | Unset = UNSET,
         short: str = "",
         docs: str = "",
         on: tuple[str, ...] = (),
         key: Layer[Any] | None = None,
         env: bool = False,
-        deprecated: bool = False,
         mirrors: type[enum.Enum] | None = None,
         action: bool = False,
         alias: str = "",
@@ -312,7 +304,6 @@ class Value(_TypedRow[_ArgumentValue]):
             on=on,
             key=key,
             env=env,
-            deprecated=deprecated,
             mirrors=mirrors,
             action=action,
             alias=alias,
@@ -437,7 +428,7 @@ class Operand(_TypedRow[_ArgumentValue]):
         self,
         *,
         help: str,  # noqa: A002
-        default: _ArgumentValue = OMITTED,
+        default: _ArgumentValue | Unset = UNSET,
         docs: str = "",
         on: tuple[str, ...] = (),
     ) -> None:
@@ -479,7 +470,6 @@ class Key(Row):
         *,
         help: str,  # noqa: A002
         docs: str = "",
-        deprecated: bool = False,
     ) -> None:
         """Record one row; the table names it and fills its defaults."""
-        super().__init__(help=help, docs=docs, key=layer, deprecated=deprecated)
+        super().__init__(help=help, docs=docs, key=layer)

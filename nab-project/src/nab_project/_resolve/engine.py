@@ -1,10 +1,10 @@
 """The resolve engine: targets and forked requirements in, per-target pins out.
 
 :func:`nab_project.resolve.resolve_with_coordinator` builds the
-:class:`_EngineSettings` one run shares and calls in here; nothing here
+:class:`EngineSettings` one run shares and calls in here; nothing here
 imports it back, so a host can vendor the engine without it.
 ``tasks/check_engine_markersets.py`` walks from
-:func:`_resolve_with_micro_narrowing` and keeps ``nab_markersets`` off
+:func:`resolve_with_micro_narrowing` and keeps ``nab_markersets`` off
 that path.
 """
 
@@ -16,14 +16,17 @@ __lazy_modules__ = (
     "itertools",
     "nab_candidates.admission",
     "nab_index.cache",
-    "nab_project._lockfile.builder",
-    "nab_project.lockfile",
+    "nab_project.lockfile.builder",
+    "nab_project.lockfile.errors",
+    "nab_project.lockfile.model",
+    "nab_provider.diagnostics",
     "nab_provider.errors",
     "nab_provider.policy",
     "nab_provider.provider",
     "nab_provider.ranges",
-    "nab_provider.resolver_inputs",
-    "nab_provider.target",
+    "nab_provider.requirements.inputs",
+    "nab_provider.targets.boundaries",
+    "nab_provider.targets.model",
     "nab_resolver.diagnostics",
     "nab_resolver.errors",
     "nab_resolver.types",
@@ -41,8 +44,9 @@ from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, TypedDict
 from packaging.utils import canonicalize_name
 
 from nab_candidates.admission import UnavailableMetadataError
-from nab_candidates.records import Record
+from nab_candidates.records import Record, replace_record
 from nab_index.cache import ARCHIVE_BUCKET, VCS_BUCKET
+from nab_provider.diagnostics import ResolutionMessage
 from nab_provider.errors import (
     MetadataError,
     MissingExtraError,
@@ -51,23 +55,22 @@ from nab_provider.errors import (
 from nab_provider.policy import BuildPolicy, ResolutionStrategy
 from nab_provider.provider import ListingFilterCache, Provider, join_extra, split_extra
 from nab_provider.ranges import VersionRange
-from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
-from nab_provider.target import MicroBoundaries, micro_boundaries
-from nab_provider.value import FACTORY, FactoryDefault, factory_value, replace
+from nab_provider.requirements.inputs import ProxyConstraints, build_resolver_inputs
+from nab_provider.targets.boundaries import MicroBoundaries, micro_boundaries
+from nab_provider.value import FACTORY, FactoryDefault, factory_value
 from nab_resolver.diagnostics import Suggestion
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 from nab_resolver.resolver import Resolver, ResolverObserver
 from nab_resolver.types import IncompatibilityCause, RootRequirement
 
 from .._compat import override
-from .._lockfile.builder import attach_dependency_requirements
-from ..diagnostics import ResolutionMessage
-from ..lockfile import (
+from ..lockfile.builder import (
     ArtifactMemo,
-    IndexPin,
-    LockValidationError,
+    attach_dependency_requirements,
     build_target_lock,
 )
+from ..lockfile.errors import LockValidationError
+from ..lockfile.model import IndexPin
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -78,17 +81,18 @@ if TYPE_CHECKING:
     from packaging.version import Version
 
     from nab_provider.diagnostics import Diagnostic
-    from nab_provider.policy import ArchiveMaterializations
-    from nab_provider.resolver_inputs import MarkerHolds
-    from nab_provider.target import ResolveTarget
+    from nab_provider.requirements.declarations import DependencyDeclaration
+    from nab_provider.requirements.inputs import MarkerHolds
+    from nab_provider.sources.model import ArchiveMaterializations
+    from nab_provider.targets.model import ResolveTarget
     from nab_resolver.resolver import ResolverStats
     from nab_resolver.types import Incompatibility, RangeProtocol
 
-    from ..declarations import DependencyDeclaration
-    from ..fetch import FetchCoordinator
     from ..inputs import ResolveInputs
-    from ..lock_preferences import SavedPreferences
-    from ..lockfile import TargetLock
+    from ..lockfile.model import TargetLock
+    from ..lockfile.preferences import SavedPreferences
+    from ..project_input.plan import InstallContexts, ResolveFork
+    from .port import ProjectFetchPort
 
 
 _logger = logging.getLogger(__name__)
@@ -155,70 +159,6 @@ class _TrialDecisions(ResolverObserver[str, "Version"]):
         """Deliver only the decisions of an accepted unchanged model."""
         for package, version, level in self._decisions:
             self._observer.on_decision(package, version, level)
-
-
-class InstallContexts(Record):
-    """A fork's requirements, split back into the contexts PEP 751 installs.
-
-    ``project`` is the project's own dependencies, empty in a fork a
-    declared conflict excluded them from.  ``selectors`` holds one
-    requirement list per active extra and group, keyed by its
-    ``(kind, name)`` member, the fork's own ``selection`` included.
-
-    ``name_project`` is set when ``[tool.nab].base-group`` names the
-    project's own dependencies.  The name has to mean the same thing in
-    every lock it appears in, so the roots are walked even with nothing
-    selected.
-    """
-
-    __slots__ = __match_args__ = ("project", "selectors", "name_project")
-
-    project: tuple[Requirement, ...]
-    selectors: Mapping[tuple[str, str], tuple[Requirement, ...]]
-    name_project: bool
-
-    def __init__(
-        self,
-        *,
-        project: tuple[Requirement, ...] = (),
-        selectors: Mapping[tuple[str, str], tuple[Requirement, ...]]
-        | FactoryDefault = FACTORY,
-        name_project: bool = False,
-    ) -> None:
-        self.project = project
-        self.selectors = factory_value(selectors, dict)
-        self.name_project = name_project
-
-
-class ResolveFork(Record):
-    """A conflict fork's resolver input: a selection and its requirements.
-
-    ``selection`` is the conflicting members active in this fork, empty
-    for an unforked resolve; ``requirements`` are the configured contexts
-    this fork carries plus the groups and extras the selection activates.
-    Each fork runs against every target with its ``selection`` stamped on,
-    so the pins land under a distinct label.
-
-    ``contexts`` is that same requirement list split into the install
-    contexts the lock has to distinguish, ``None`` for a caller resolving
-    a bare requirement list with no project to split.
-    """
-
-    __slots__ = __match_args__ = ("selection", "requirements", "contexts")
-
-    selection: tuple[tuple[str, str], ...]
-    requirements: tuple[Requirement, ...]
-    contexts: InstallContexts | None
-
-    def __init__(
-        self,
-        selection: tuple[tuple[str, str], ...],
-        requirements: tuple[Requirement, ...],
-        contexts: InstallContexts | None = None,
-    ) -> None:
-        self.selection = selection
-        self.requirements = requirements
-        self.contexts = contexts
 
 
 class TargetResult(Record):
@@ -319,14 +259,24 @@ class ResolveResult(Record):
     conflict forks ran: they record what a no-member resolve of each
     environment produced.  A failed base pass leaves ``env_base_names``
     incomplete, so it counts against :attr:`success`.
+
+    The requested targets record the input before splitting when the
+    caller supplied patch bounds.
     """
 
-    __match_args__ = ("targets", "target_results", "base_results", "env_base_names")
+    __match_args__ = (
+        "targets",
+        "target_results",
+        "base_results",
+        "env_base_names",
+        "requested_targets",
+    )
 
     targets: tuple[ResolveTarget, ...]
     target_results: list[TargetResult]
     base_results: list[TargetResult]
     env_base_names: dict[EnvSignature, frozenset[str]]
+    requested_targets: tuple[ResolveTarget, ...] | None
 
     def __init__(
         self,
@@ -334,11 +284,14 @@ class ResolveResult(Record):
         target_results: list[TargetResult] | FactoryDefault = FACTORY,
         base_results: list[TargetResult] | FactoryDefault = FACTORY,
         env_base_names: dict[EnvSignature, frozenset[str]] | FactoryDefault = FACTORY,
+        *,
+        requested_targets: tuple[ResolveTarget, ...] | None = None,
     ) -> None:
         self.targets = targets
         self.target_results = factory_value(target_results, list)
         self.base_results = factory_value(base_results, list)
         self.env_base_names = factory_value(env_base_names, dict)
+        self.requested_targets = requested_targets
 
     @property
     def success(self) -> bool:
@@ -382,11 +335,11 @@ _MAX_MICRO_SPLIT_PASSES = 10
 _BINARY_CLAUSE_TERMS = 2
 
 
-def _resolve_with_micro_narrowing(
+def resolve_with_micro_narrowing(
     targets: Sequence[ResolveTarget],
     fork_list: Sequence[ResolveFork],
     constraints: Sequence[Requirement],
-    settings: _EngineSettings,
+    settings: EngineSettings,
     preferences: Mapping[str, Version] | None,
     base_requirements: Sequence[Requirement] | None,
 ) -> ResolveResult:
@@ -439,6 +392,9 @@ def _resolve_with_micro_narrowing(
         _reconcile_resolved_builds(
             combined, fork_list, constraints, settings, base_requirements
         )
+
+    if any(target.micro_clauses for target in targets):
+        combined.requested_targets = tuple(targets)
     return combined
 
 
@@ -446,7 +402,7 @@ def _resolve_slices(
     sliced: Sequence[Sequence[ResolveTarget]],
     fork_list: Sequence[ResolveFork],
     constraints: Sequence[Requirement],
-    settings: _EngineSettings,
+    settings: EngineSettings,
     preferences: Mapping[str, Version] | None,
     base_requirements: Sequence[Requirement] | None,
     first_pass: ResolveResult,
@@ -550,7 +506,7 @@ def _resolve_passes(
     targets: Sequence[ResolveTarget],
     fork_list: Sequence[ResolveFork],
     constraints: Sequence[Requirement],
-    settings: _EngineSettings,
+    settings: EngineSettings,
     preferences: Mapping[str, Version] | None,
     base_requirements: Sequence[Requirement] | None,
 ) -> ResolveResult:
@@ -592,7 +548,7 @@ def _base_pass(
     targets: Sequence[ResolveTarget],
     base_requirements: Sequence[Requirement] | None,
     constraints: Sequence[Requirement],
-    settings: _EngineSettings,
+    settings: EngineSettings,
     preferences: Mapping[str, Version],
 ) -> list[TargetResult]:
     """Resolve the no-member requirements per target, if there are any.
@@ -631,7 +587,7 @@ def env_signature(target: ResolveTarget) -> EnvSignature:
     return tuple(sorted(target.marker_env.items()))
 
 
-class _EngineSettings(Record):
+class EngineSettings(Record):
     """What every per-target resolve in one run shares."""
 
     __slots__ = __match_args__ = (
@@ -654,7 +610,7 @@ class _EngineSettings(Record):
         "lock_preferences",
     )
 
-    coordinator: FetchCoordinator
+    coordinator: ProjectFetchPort
     inputs: ResolveInputs
 
     # Where a declared VCS clone or archive extraction lands, ``None`` when
@@ -691,7 +647,7 @@ class _EngineSettings(Record):
     def __init__(  # noqa: PLR0913 - One argument per record field.
         self,
         *,
-        coordinator: FetchCoordinator,
+        coordinator: ProjectFetchPort,
         inputs: ResolveInputs,
         source_root: Path | None,
         align: bool,
@@ -749,7 +705,7 @@ def _run_pass(
     targets: Sequence[ResolveTarget],
     requirements: Sequence[Requirement],
     constraints: Sequence[Requirement],
-    settings: _EngineSettings,
+    settings: EngineSettings,
     preferences: Mapping[str, Version],
     contexts: InstallContexts | None = None,
     *,
@@ -786,7 +742,7 @@ def _reconcile_resolved_builds(
     result: ResolveResult,
     forks: Sequence[ResolveFork],
     constraints: Sequence[Requirement],
-    settings: _EngineSettings,
+    settings: EngineSettings,
     base_requirements: Sequence[Requirement] | None,
 ) -> None:
     """Repair each install context after resolution and after patch refinement."""
@@ -847,7 +803,7 @@ def _shared_preferences(results: Sequence[TargetResult]) -> list[dict[str, Versi
 
 def _with_trial_cost(result: TargetResult, trial: TargetResult) -> TargetResult:
     """Keep the chosen model while accounting for every attempted resolve."""
-    return replace(
+    return replace_record(
         result,
         consulted=result.consulted | trial.consulted,
         decisions=result.decisions + trial.decisions,
@@ -864,7 +820,7 @@ def _reconcile_build_results(
     results: list[TargetResult],
     requirements: Sequence[Requirement],
     constraints: Sequence[Requirement],
-    settings: _EngineSettings,
+    settings: EngineSettings,
     contexts: InstallContexts | None,
 ) -> None:
     """Retry differing selections only where standard markers cannot separate builds."""
@@ -938,12 +894,12 @@ def _retry_build_group(
     group: list[TargetResult],
     requirements: Sequence[Requirement],
     constraints: Sequence[Requirement],
-    settings: _EngineSettings,
+    settings: EngineSettings,
     contexts: InstallContexts | None,
 ) -> list[TargetResult]:
     """Try observed version choices while retaining only compatible selections."""
     # Prior locks propose versions; they must not override this repair's choices.
-    trial_settings = replace(settings, lock_preferences=None)
+    trial_settings = replace_record(settings, lock_preferences=None)
     accumulated = list(group)
 
     # Try each observed model once, plus their oldest-version combination.
@@ -960,7 +916,7 @@ def _retry_build_group(
             )
             accumulated[index] = _with_trial_cost(accumulated[index], trial)
             if isinstance(trial.error, ResolutionTerminatedError):
-                accumulated[index] = replace(
+                accumulated[index] = replace_record(
                     accumulated[index], success=False, error=trial.error, lock=None
                 )
                 return accumulated
@@ -971,7 +927,7 @@ def _retry_build_group(
             _same_build_selection(trials[0], item) for item in trials[1:]
         ):
             return [
-                replace(previous, pins=trial.pins, lock=trial.lock)
+                replace_record(previous, pins=trial.pins, lock=trial.lock)
                 for previous, trial in zip(accumulated, trials, strict=True)
             ]
 
@@ -979,7 +935,7 @@ def _retry_build_group(
 
 
 def _make_target_provider(
-    settings: _EngineSettings,
+    settings: EngineSettings,
     target: ResolveTarget,
     resolver_requirements: dict[str, VersionRange],
     resolver_constraints: Mapping[str, VersionRange],
@@ -1044,7 +1000,7 @@ def _new_target_resolver(
 
 
 def _preferred_hint(
-    settings: _EngineSettings,
+    settings: EngineSettings,
     preferences: Mapping[str, Version],
     requirements: Sequence[Requirement],
     constraints: Sequence[Requirement],
@@ -1153,7 +1109,7 @@ class _TargetAttempt:
 
 
 def _target_preferences(
-    settings: _EngineSettings,
+    settings: EngineSettings,
     target: ResolveTarget,
     contexts: InstallContexts | None,
     preferences: Mapping[str, Version],
@@ -1192,7 +1148,7 @@ def _resolve_one_target(
     target: ResolveTarget,
     requirements: Sequence[Requirement],
     constraints: Sequence[Requirement],
-    settings: _EngineSettings,
+    settings: EngineSettings,
     preferences: Mapping[str, Version],
     contexts: InstallContexts | None = None,
 ) -> TargetResult:
@@ -1312,7 +1268,6 @@ def _resolve_one_target(
             for package, version in resolved_versions.items()
             if split_extra(package)[1] is None
         }
-        _raise_for_source_python(provider, target, pins)
     except ResolutionError as exc:
         suggestions = _workspace_version_suggestions(exc, provider, inputs, target)
         _augment_resolution_error(exc, provider, suggestions)
@@ -1388,11 +1343,11 @@ def _resolve_yanked_target(
 ) -> tuple[dict[str, Version], Provider]:
     """Preserve the caller's active declarations when restarting with admission."""
     # Load the exact-file proof engine only for resolves that need admission.
-    from nab_provider.yanked_resolution import YankSearchProvider  # noqa: PLC0415
+    from nab_provider.yanked.search import YankSearchProvider  # noqa: PLC0415
 
     active = {root.origin for root in (*roots, *constraint_roots)}
     declarations = [req for req in requirements if str(req) in active]
-    search = YankSearchProvider(
+    search = YankSearchProvider.from_requirements(
         provider,
         factory,
         roots,
@@ -1539,32 +1494,6 @@ def _target_stats(
     return stats
 
 
-def _raise_for_source_python(
-    provider: Provider,
-    target: ResolveTarget,
-    pins: Mapping[str, Version],
-) -> None:
-    """Check the final local, VCS, and archive pins against ``target``."""
-    managed = (
-        provider.local_sources.keys()
-        | provider.vcs_sources.keys()
-        | provider.archive_sources.keys()
-    )
-    if not managed:
-        return
-    for name, version in pins.items():
-        normalized = canonicalize_name(name)
-        if normalized not in managed:
-            continue
-        spec = provider.metadata_cache[(normalized, version)].requires_python
-        if spec is not None and not target.admits_requires_python(spec):
-            msg = (
-                f"{normalized} {version} requires Python {spec} but the"
-                f" {target.label} resolve targets Python {target.python_version}"
-            )
-            raise ResolutionError(msg)
-
-
 def _workspace_version_suggestions(
     error: ResolutionError,
     provider: Provider,
@@ -1671,7 +1600,7 @@ def _can_relax_workspace_bound(
 def _augment_resolution_error(
     exc: ResolutionError, provider: Provider, suggestions: tuple[Suggestion, ...] = ()
 ) -> None:
-    """Attach short and verbose no-versions diagnostics to exc.
+    """Attach package rejection evidence to the resolution error.
 
     Combine repeated packages' ranges before filtering permanent bans.
     Listing causes include the gaps named when the proof was rendered.
@@ -1719,9 +1648,7 @@ def _augment_resolution_error(
     if not entries and not suggestions:
         return
 
-    message = ResolutionMessage(str(exc), tuple(entries), suggestions=suggestions)
-    exc.args = (message,)
-    exc.verbose_message = message.render(verbose=True)
+    exc.args = (ResolutionMessage(str(exc), tuple(entries), suggestions=suggestions),)
 
 
 def _rules_out_candidate(node: Incompatibility[Any, Any]) -> bool:

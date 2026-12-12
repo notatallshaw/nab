@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from typing_extensions import Self
 
 __all__ = [
+    "DecisionPriority",
     "Incompatibility",
     "IncompatibilityCause",
     "IncompatibilityState",
@@ -40,6 +41,15 @@ __all__ = [
 
 PackageType = TypeVar("PackageType")
 VersionType = TypeVar("VersionType", bound=Hashable)
+
+
+class DecisionPriority(Protocol):
+    """A provider's priority key, ordered against keys from the same provider."""
+
+    def __lt__(self, other: Self, /) -> bool:
+        """Return whether this key precedes another key."""
+        ...
+
 
 # Contravariant so packaging.ranges.VersionRange (accepts Version | str)
 # can satisfy RangeProtocol[Version].

@@ -21,7 +21,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from nab_resolver.propagate import term_relation
+from nab_resolver._search.propagate import term_relation
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import SetRelation, Term
 

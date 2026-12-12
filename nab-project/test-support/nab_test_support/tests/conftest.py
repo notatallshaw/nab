@@ -101,8 +101,8 @@ def _record_parses() -> Generator[list[str], None, None]:
     parsed: list[str] = []
     real_loads = toml_io.loads
 
-    def recording_loads(text: str) -> dict[str, Any]:
-        parsed.append(text)
+    def recording_loads(text: str | bytes) -> dict[str, Any]:
+        parsed.append(text.decode() if isinstance(text, bytes) else text)
         return real_loads(text)
 
     with patch.object(toml_io, "loads", recording_loads):

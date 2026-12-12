@@ -29,7 +29,6 @@ dependencies = [
     "nab-project==0.0.33.dev0",
     "nab-index==0.0.33.dev0",
     "tomli>=2.2",
-    "typing_extensions>=4.6",
 ]
 
 [project.optional-dependencies]
@@ -67,13 +66,14 @@ exclude = [
     "tests/test_build_dists.py",
     "tests/test_check_boundaries.py",
     "tests/test_check_engine_markersets.py",
+    "tests/test_check_test_results.py",
     "tests/test_cli_bijection.py",
     "tests/test_classifiers.py",
     "tests/test_cli_docs.py",
     "tests/test_cli_generated.py",
     "tests/test_contributing_docs.py",
     "tests/test_embedding_docs.py",
-    "tests/test_env_layer.py",
+    "tests/config/test_environment.py",
     "tests/test_markerset_docs.py",
     "tests/test_readme_docs.py",
     "tests/test_refresh_locks.py",
@@ -110,7 +110,6 @@ tests = [
 ]
 hatch-test = [
     {include-group = "tests"},
-    "coverage-enable-subprocess==1.0",
     "coverage[toml]~=7.11",
     "pytest~=9.0",
     "pytest-mock>=3.17.0",
@@ -223,7 +222,7 @@ uploaded-prior-to = "P7D"
 
 [tool.nab.matrix]
 python = ">=3.10,<3.16"
-# Platform IDs from nab_provider.target.PLATFORM_MARKERS.
+# Platform IDs from nab_provider.targets.model.PLATFORM_MARKERS.
 platforms = [
     "linux_x86_64",
     "linux_aarch64",
@@ -294,7 +293,7 @@ requires-python = ">=3.8"
 minversion = "9.0"
 # Keep each distribution's tests package distinct during workspace collection.
 consider_namespace_packages = true
-pythonpath = ["nab-project/test-support"]
+pythonpath = [".", "nab-project/test-support"]
 addopts = [
     "-ra",
     "--import-mode=importlib",
@@ -330,6 +329,7 @@ markers = [
 branch = true
 relative_files = true
 parallel = true
+patch = ["subprocess", "_exit"]
 concurrency = ["thread", "multiprocessing"]
 sigterm = true
 # Per-workspace runs import only one workspace, so coverage would warn about
@@ -435,7 +435,6 @@ exclude = [
     "S101",     # Benchmark harness checks
     "T201",     # Print statements (benchmark output)
     "D103",     # Missing docstring in public function
-    "INP001",   # Implicit namespace package (scripts live outside packages)
     "S607",     # subprocess with partial executable path
     "BLE001",   # Blind exception catch (surface every failure mode)
     "C901",     # mccabe complexity (scenario knobs add branches)
@@ -482,9 +481,8 @@ exclude = [
 "nab-project/src/nab_project/_build/*.py" = ["PLC0415"]
 "nab-project/src/nab_project/_lockfile/*.py" = ["PLC0415"]
 
-# The two host-side build paths reach build_backend, which reaches back through
-# _build.env into resolve and fetch, so the import has to be deferred.
-"nab-project/src/nab_project/_sources.py" = ["PLC0415"]
+# The remote build path defers imports that reach back through build requirement
+# resolution into resolve and fetch.
 "nab-project/src/nab_project/_build/remote.py" = ["PLC0415"]
 
 # https://docs.astral.sh/ruff/settings/#lint
@@ -542,6 +540,7 @@ convention = "pep257"
 # https://docs.astral.sh/ruff/settings/#lintisort
 [tool.ruff.lint.isort]
 known-first-party = [
+    "benchmarks",
     "nab",
     "nab_index",
     "nab_markersets",
@@ -609,7 +608,7 @@ reportUnnecessaryIsInstance = "none"
 executionEnvironments = [
     { root = "nab-resolver/tests", reportMissingParameterType = "none", reportMissingTypeArgument = "none", reportUnknownLambdaType = "none" },
 ]
-# Pyright checks generated tests/cli_bijection.py; no command runs it.
+# Include the CLI bijection, CI scripts, and standalone test programs.
 include = [
     "nab-resolver/src",
     "nab-resolver/tests",
@@ -619,16 +618,48 @@ include = [
     "nab-project/src",
     "nab-index/src",
     "src",
+    "tests/_dispatch_fixture.py",
     "tests/cli_bijection.py",
+    "tests/console_shutdown_check.py",
+    "tests/dispatch_order_check.py",
+    "tests/entry_import_failure.py",
+    "tests/_hidden_backend.py",
+    "tests/lazy_import_checks.py",
+    "tasks/ci/check_test_results.py",
+    "tasks/ci/select_tests.py",
+    "tasks/engine_markersets_fixtures/deferred.py",
+    "tasks/engine_markersets_fixtures/eager.py",
+    "nab-project/test-support/nab_test_support/property_budgets.py",
+    "nab-project/tests/data/backends/cache_backend.py",
+    "nab-project/tests/data/backends/inspect_installation.py",
+    "nab-project/tests/data/backends/legacy_backend.py",
+    "nab-project/tests/data/backends/metadata_backend.py",
+    "nab-project/tests/data/backends/project_backend.py",
+    "nab-project/tests/data/backends/sdist_backend.py",
+    "nab-project/tests/data/backends/wheel_backend.py",
+    "nab-project/tests/data/backends/wheels.py",
+    "nab-index/tests/cache/atomic_fd_checks.py",
+    "nab-index/tests/http_backend_install_checks.py",
+    "nab-project/tests/retrieval/test_project_fetch_port.py",
+    "nab-candidates/tests/test_solver_only.py",
+    "nab-provider/tests/test_provider_imports.py",
+    "nab-provider/tests/selection/test_version_candidate_integration.py",
+    "nab-provider/tests/diagnostics/priority_conflict_case.py",
+    "tests/native_install_checks.py",
+    "nab-resolver/tests/ranges/range_hash_seed_checks.py",
 ]
 # Editable installs hide the workspace packages from pyright's auto-detection;
 # point it at the source trees directly so cross-package imports resolve.
+# Include the checkout root for benchmark imports from the resolver test tree.
+# Include the shared test support that pytest loads from the checkout.
 extraPaths = [
+    ".",
     "nab-resolver/src",
     "nab-markersets/src",
     "nab-candidates/src",
     "nab-provider/src",
     "nab-project/src",
+    "nab-project/test-support",
     "nab-index/src",
     "src",
 ]
@@ -637,6 +668,8 @@ extraPaths = [
 [tool.pyrefly]
 preset = "all"
 min-severity = "warn"
+# Resolve imports from isolated build and candidate fixtures.
+search-path = ["nab-candidates", "nab-project/tests/data"]
 project-includes = [
     "nab-resolver/src",
     "nab-markersets/src",
@@ -669,7 +702,7 @@ missing-super-call = "ignore"
 redundant-cast = "ignore"
 
 [[tool.pyrefly.sub-config]]
-matches = "nab-markersets/src/nab_markersets/_markersets.py"
+matches = "nab-markersets/src/nab_markersets/_algebra/formula.py"
 [tool.pyrefly.sub-config.errors]
 # Atom initializes its interned instances in __new__.
 uninitialized-instance-variable = "ignore"
@@ -681,9 +714,9 @@ matches = "nab-markersets/src/nab_markersets/markersets.py"
 uninitialized-instance-variable = "ignore"
 
 [[tool.pyrefly.sub-config]]
-matches = "nab-provider/src/nab_provider/records.py"
+matches = "nab-provider/src/nab_provider/index/files.py"
 [tool.pyrefly.sub-config.errors]
-# Frozen records use slot setters; raw integrity slots are populated on demand.
+# Optional integrity and sidecar cache slots are populated only when needed.
 uninitialized-instance-variable = "ignore"
 
 [[tool.pyrefly.sub-config]]

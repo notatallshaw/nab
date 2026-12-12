@@ -2,30 +2,32 @@
 
 from __future__ import annotations
 
-import os
 from itertools import product
 
 import pytest
-from hypothesis import example, given, settings
+from hypothesis import example, given
 from hypothesis import strategies as st
 from packaging.markers import Marker, default_environment
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from nab_provider.tags import DEFAULT_LIBC, LIBC_MAJOR, Libc, PlatformSpec
-from nab_provider.target import (
-    IMPLEMENTATION_MARKERS,
+from nab_provider.targets.boundaries import (
+    MicroBoundaries,
+)
+from nab_provider.targets.matrix import (
     KNOWN_PYTHON_MINORS,
-    PLATFORM_MARKERS,
     Matrix,
+)
+from nab_provider.targets.model import (
+    IMPLEMENTATION_MARKERS,
+    PLATFORM_MARKERS,
     ResolveTarget,
 )
+from nab_provider.targets.tags import DEFAULT_LIBC, LIBC_MAJOR, Libc, PlatformSpec
+from nab_test_support.property_budgets import property_settings
 
 pytestmark = pytest.mark.property
-PROPERTY_SETTINGS = settings(
-    max_examples=1000 if os.environ.get("HYPOTHESIS_PROFILE") == "deep" else 100,
-    deadline=None,
-)
+PROPERTY_SETTINGS = property_settings(allow_slow=False)
 
 minors = st.sampled_from(KNOWN_PYTHON_MINORS)
 platform_ids = st.sampled_from(sorted(PLATFORM_MARKERS))
@@ -177,6 +179,44 @@ def test_patch_pin_sets_the_cpython_full_version(minor: str, patch: int) -> None
         target.python_full_version
         == target.marker_env["implementation_version"]
         == full
+    )
+
+
+@given(
+    first=st.sets(st.integers(1, 8), max_size=4),
+    later=st.sets(st.integers(1, 8), max_size=4),
+    first_local=st.booleans(),
+    later_local=st.booleans(),
+)
+@example(first={3}, later={1, 5}, first_local=True, later_local=False)
+@example(first=set(), later=set(), first_local=True, later_local=True)
+@PROPERTY_SETTINGS
+def test_refining_each_slice_matches_a_single_partition(
+    first: set[int], later: set[int], first_local: bool, later_local: bool
+) -> None:
+    target = ResolveTarget.for_declared(
+        python_version="3.12", spec=PlatformSpec("linux_x86_64")
+    )
+    local = frozenset({Marker('"+" in python_full_version')})
+    earlier = MicroBoundaries(
+        frozenset(Version(f"3.12.{patch}.dev0") for patch in first),
+        local if first_local else frozenset(),
+    )
+    extra = MicroBoundaries(
+        frozenset(Version(f"3.12.{patch}.dev0") for patch in later),
+        local if later_local else frozenset(),
+    )
+
+    refined = [
+        result
+        for original in earlier.slices(target)
+        for result in extra.slices(original)
+    ]
+    direct = earlier.merge(extra).slices(target)
+
+    assert len(refined) == len({part.label for part in refined})
+    assert sorted(refined, key=lambda part: part.label) == sorted(
+        direct, key=lambda part: part.label
     )
 
 

@@ -1,22 +1,6 @@
-"""CrossHair-driven property tests for ``Range`` and ``Term``.
+"""Check integer ranges and terms with Hypothesis's CrossHair backend.
 
-`CrossHair`_ uses concolic / symbolic execution backed by Z3 to find
-needle-in-haystack counterexamples that random property testing
-(Hypothesis) tends to miss.  It works well on the kind of
-domain-specific Boolean-algebra code that the PubGrub resolver core
-is built on.
-
-This file mirrors a subset of ``test_ranges_set_algebra`` and
-``test_pubgrub_term`` against integer versions, but uses Hypothesis's
-``backend="crosshair"`` shim so each property is checked by Z3
-instead of random sampling.
-
-CrossHair runs much slower than the random backend (5x to 100x) so
-this file is gated behind the ``crosshair`` pytest marker.  Run it
-opt-in with ``pytest -m crosshair``; it is excluded from the default
-property-test suite via :data:`pytestmark`.
-
-.. _CrossHair: https://crosshair.readthedocs.io/
+Run these bounded symbolic checks with ``pytest -m crosshair``.
 """
 
 from __future__ import annotations
@@ -40,22 +24,11 @@ CROSSHAIR_SETTINGS = settings(
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.large_base_example],
 )
-"""Settings for CrossHair-backed property tests.
-
-CrossHair explores path space rather than input space, so a small
-``max_examples`` is usually enough to enumerate every distinct
-execution path.  Per-test budgets in the 30-300 second range are
-typical.
-"""
+"""Limit how many examples the symbolic backend explores per test."""
 
 
 def _int_range_from_kind(kind: int, lo: int, hi: int) -> Range[int]:
-    """Build a ``Range[int]`` from a discrete ``kind`` and two bounds.
-
-    CrossHair handles integer-typed parameters and discrete cases
-    well; constructing the ``Range`` from primitive ints lets Z3
-    enumerate every range shape symbolically.
-    """
+    """Choose a range constructor and apply the given integer bounds."""
     if kind == 0:
         return Range.empty()
     if kind == 1:
@@ -108,12 +81,7 @@ def test_de_morgan_intersection_pointwise(
     hi_b: int,
     probe: int,
 ) -> None:
-    """``~(A & B) == ~A | ~B`` pointwise.
-
-    De Morgan's intersection law.  CrossHair will manufacture
-    interval boundary inputs that random testing would only stumble
-    on by accident.
-    """
+    """Check De Morgan's intersection law at each generated probe."""
     range_a = _int_range_from_kind(kind_a, lo_a, hi_a)
     range_b = _int_range_from_kind(kind_b, lo_b, hi_b)
     left = ~(range_a & range_b)
@@ -192,3 +160,18 @@ def test_complement_partition(kind: int, lo: int, hi: int, probe: int) -> None:
     range_ = _int_range_from_kind(kind, lo, hi)
     complement = ~range_
     assert (probe in range_) is not (probe in complement)
+
+
+@given(
+    lower=st.integers(min_value=-4, max_value=4),
+    upper=st.integers(min_value=-4, max_value=4),
+    limit=st.integers(min_value=0, max_value=6),
+)
+@CROSSHAIR_SETTINGS
+def test_count_across_open_bounds(lower: int, upper: int, limit: int) -> None:
+    """Count a sparse sequence with duplicates using direct integer comparisons."""
+    values = (-3, -1, -1, 0, 3)
+    range_ = Range.greater_than(lower) & Range.less_than(upper)
+    expected = min(limit, sum(lower < value < upper for value in values))
+
+    assert range_.count_sorted_members(values, limit=limit) == expected

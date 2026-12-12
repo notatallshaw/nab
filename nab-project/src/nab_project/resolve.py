@@ -1,9 +1,9 @@
 """Resolve a project's dependencies for the environments it targets.
 
-The host hands in one :class:`~nab_provider.target.ResolveTarget` per
+The host hands in one :class:`~nab_provider.targets.model.ResolveTarget` per
 environment, whether it read a matrix declaring many or a bare project
 declaring none.  Each gets a single-environment resolve against a shared
-:class:`~nab_project.fetch.FetchCoordinator`, so a package's listing is
+:class:`~nab_project.fetch.coordinator.FetchCoordinator`, so a package's listing is
 read once across them, a version's wheel metadata once per wheel they
 pick, and an sdist's ``PKG-INFO`` once per archive URL.
 
@@ -14,8 +14,9 @@ membership clause, so one lock serves both.  A selection that reaches two
 members only transitively (an umbrella extra or group) has no fork to
 carry the second, so it is refused.
 
-This module reads the project, plans the forks and assembles the lock
-input; the search lives in :mod:`nab_project._resolve.engine`.
+Project planning lives in :mod:`nab_project.project_input.plan` and the
+search in :mod:`nab_project._resolve.engine`. This module owns their
+fetch lifetime and assembles the lock input.
 """
 
 from __future__ import annotations
@@ -24,30 +25,24 @@ __lazy_modules__ = (
     "asyncio",
     "collections",
     "concurrent.futures",
-    "itertools",
     "nab_project",
     "nab_project._resolve.cache",
     "nab_project._resolve.engine",
-    "nab_project.conflicts",
+    "nab_project._resolve.port",
     "nab_project.inputs",
     "nab_project.lockfile",
-    "nab_project.workspace",
-    "nab_provider.errors",
-    "nab_provider.marker_holds",
-    "nab_provider.pep508",
+    "nab_project.project_input.plan",
     "nab_provider.provider",
-    "nab_provider.requirements_file",
-    "nab_provider.target",
-    "nab_resolver.errors",
+    "nab_provider.requirements.pep508",
+    "nab_provider.targets.markers",
+    "nab_provider.targets.model",
+    "nab_provider.targets.selectors",
     "packaging.markers",
-    "packaging.ranges",
-    "packaging.utils",
     "pathlib",
     "tempfile",
 )
 
 import asyncio
-import itertools
 import logging
 import tempfile
 from collections import defaultdict
@@ -57,74 +52,41 @@ from contextlib import (
     ExitStack,
     contextmanager,
     nullcontext,
-    suppress,
 )
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING
 
 from packaging.markers import Marker
-from packaging.ranges import VersionRange
-from packaging.utils import canonicalize_name
 
-from nab_candidates.records import HashableRecord, Record
-from nab_provider.errors import ConfigError
-from nab_provider.marker_holds import DependencyMarkerEvaluator, dependency_marker_holds
-from nab_provider.pep508 import parse_requirement
 from nab_provider.provider import ListingFilterCache
-from nab_provider.requirements_file import (
-    InvalidProjectRequirementError,
-    expand_extra_requirements,
-    expand_group_includes,
-    expand_self_extras,
-    iter_group_requirements,
-    self_extra_markers,
-)
-from nab_provider.target import (
+from nab_provider.requirements.pep508 import parse_requirement
+from nab_provider.targets.markers import DependencyMarkerEvaluator
+from nab_provider.targets.selectors import (
     UNBOUNDABLE_MARKER_VARIABLES,
-    MicroBoundaries,
-    NonIntervalMarkerError,
-    ResolveTarget,
     environment_declaration,
     marker_variables,
-    micro_boundaries,
 )
-from nab_provider.value import FACTORY, FactoryDefault, factory_value
-from nab_resolver.errors import ResolutionError
+from nab_provider.value import FACTORY
 
-from . import pyproject_files
 from ._compat import override
 from ._resolve.cache import resolve_cache_scope
 from ._resolve.engine import (
+    EngineSettings,
     EnvSignature,
-    InstallContexts,
     ProgressSink,
-    ResolveFork,
     ResolveResult,
     TargetResult,
-    _EngineSettings,
-    _resolve_with_micro_narrowing,
     env_signature,
+    resolve_with_micro_narrowing,
 )
-from .conflicts import (
-    ConflictFork,
-    ConflictKind,
-    ConflictSelectionError,
-    ConflictSet,
-    conflict_forks,
-    validate_conflict_exclusions,
-    validate_conflict_minimums,
-)
-from .fetch import (
-    DEFAULT_MAX_CONCURRENCY,
-    FetchCoordinator,
-    builds_remote_sdists,
-    index_cache_floors,
-    index_routes,
-)
-from .input_source import InputFormat, read_input_document
+from ._resolve.port import ProjectFetchPort
+from .build_policy import builds_remote_sdists
+from .fetch.coordinator import DEFAULT_MAX_CONCURRENCY, FetchCoordinator
+from .fetch.indexes import index_cache_floors, index_routes
 from .inputs import ResolveInputs
-from .lockfile import LockInput, TargetLock
-from .workspace import workspace_document
+from .lockfile.model import LockInput, TargetLock
+from .project_input.document import InputFormat
+from .project_input.plan import ResolveFork, plan_project_inputs
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Mapping, Sequence
@@ -133,26 +95,25 @@ if TYPE_CHECKING:
     from packaging.version import Version
 
     from nab_index.cache import OnDiskCache
-    from nab_index.transport import AsyncHttpTransport
+    from nab_index.http.transport import AsyncHttpTransport
     from nab_provider.fetch_port import PrefetchSettings
     from nab_provider.provider import ResolutionStrategy
-    from nab_provider.resolver_inputs import MarkerHolds
+    from nab_provider.requirements.inputs import MarkerHolds
+    from nab_provider.targets.model import (
+        ResolveTarget,
+    )
 
-    from .lock_preferences import SavedPreferences
-    from .prepared_input import PreparedProjectInput
+    from .lockfile.preferences import SavedPreferences
+    from .project_input.prepared import PreparedProjectInput
 
 
 __all__ = [
-    "InstallContexts",
     "ProgressSink",
+    "ProjectFetchPort",
     "ResolveBatch",
-    "ResolveFork",
     "ResolveResult",
     "TargetResult",
-    "active_group_names",
     "build_lock_input",
-    "inputs_for_build_requirements",
-    "plan_project_inputs",
     "resolve_for_targets",
     "resolve_with_coordinator",
 ]
@@ -233,6 +194,7 @@ def resolve_for_targets(  # noqa: PLR0913 - the knobs of a project resolve
     prefetch_settings: PrefetchSettings | None = None,
     build_transport_factory: Callable[[], AsyncHttpTransport] | None = None,
     project_input: PreparedProjectInput | None = None,
+    project_document: Mapping[str, object] | None = None,
     prepared_metadata: OnDiskCache | None = None,
     prepare_local_builds: bool = False,
 ) -> ResolveResult:
@@ -240,6 +202,10 @@ def resolve_for_targets(  # noqa: PLR0913 - the knobs of a project resolve
 
     ``targets`` are the environments the host chose to resolve for and
     ``inputs`` the settings it read out of the project.
+    Supply a parsed or generated ``project_document`` to use its declarations
+    without reading ``path``. Keep the document unchanged during resolution.
+    A prepared ``project_input`` takes precedence and checks its source files.
+
     This call owns a supplied transport and closes it even when preparation fails.
     Pass a ResolveBatch to share fetches across sequential calls on one backend.
     ``cache_dir`` and ``offline`` are runtime overrides from the CLI.
@@ -268,11 +234,7 @@ def resolve_for_targets(  # noqa: PLR0913 - the knobs of a project resolve
     """
     try:
         inputs = ResolveInputs() if inputs is None else inputs
-        if build_requirements:
-            _validate_build_selection(groups, extras)
-            inputs = inputs_for_build_requirements(inputs)
-
-        forks, base_requirements = plan_project_inputs(
+        plan = plan_project_inputs(
             path,
             inputs,
             targets,
@@ -281,7 +243,9 @@ def resolve_for_targets(  # noqa: PLR0913 - the knobs of a project resolve
             build_requirements=build_requirements,
             input_format=input_format,
             project_input=project_input,
+            project_document=project_document,
         )
+        inputs = plan.inputs
 
         routes = index_routes(inputs)
         floors = index_cache_floors(inputs)
@@ -341,8 +305,8 @@ def resolve_for_targets(  # noqa: PLR0913 - the knobs of a project resolve
             targets,
             inputs=inputs,
             cache_dir=cache_dir,
-            forks=forks,
-            base_requirements=base_requirements,
+            forks=plan.forks,
+            base_requirements=plan.base_requirements,
             resolution_strategy=resolution_strategy,
             lock_preferences=lock_preferences,
             reconcile_build_variants=reconcile_build_variants,
@@ -352,59 +316,8 @@ def resolve_for_targets(  # noqa: PLR0913 - the knobs of a project resolve
         )
 
 
-def _validate_build_selection(groups: Sequence[str], extras: Sequence[str]) -> None:
-    """Reject group or extra selection for build requirements."""
-    if groups or extras:
-        msg = "a build-requirements resolve has no groups or extras to select"
-        raise ValueError(msg)
-
-
-def plan_project_inputs(
-    path: Path,
-    inputs: ResolveInputs,
-    targets: Sequence[ResolveTarget],
-    *,
-    groups: Sequence[str] = (),
-    extras: Sequence[str] = (),
-    build_requirements: bool = False,
-    input_format: InputFormat = InputFormat.PROJECT,
-    project_input: PreparedProjectInput | None = None,
-) -> tuple[list[ResolveFork], list[Requirement] | None]:
-    """Plan the same project contexts for resolution and saved-solution checks."""
-    if input_format is InputFormat.SCRIPT and (
-        groups
-        or extras
-        or build_requirements
-        or inputs.default_groups
-        or inputs.base_group is not None
-        or inputs.build_group is not None
-        or inputs.conflicts
-    ):
-        message = "script inputs have no project groups, extras or build requirements"
-        raise InvalidProjectRequirementError(message)
-    if build_requirements:
-        _validate_build_selection(groups, extras)
-        inputs = inputs_for_build_requirements(inputs)
-    tables = _project_tables(
-        path,
-        require_static_extras=bool(extras),
-        workspace_members=inputs.workspace_root_members,
-        version_overrides=inputs.local_workspace_versions,
-        build_group=inputs.build_group,
-        build_requirements=build_requirements,
-        input_format=input_format,
-        project_input=project_input,
-    )
-    effective_groups = active_group_names(
-        groups, inputs.default_groups, inputs.base_group, inputs.build_group
-    )
-    return _plan_forks(
-        path, tables, inputs, targets, extras=tuple(extras), groups=effective_groups
-    )
-
-
 def resolve_with_coordinator(  # noqa: PLR0913 - the knobs of a bare resolve
-    coordinator: FetchCoordinator,
+    coordinator: ProjectFetchPort,
     targets: Sequence[ResolveTarget],
     requirements: Sequence[Requirement] = (),
     *,
@@ -455,7 +368,7 @@ def resolve_with_coordinator(  # noqa: PLR0913 - the knobs of a bare resolve
 
     ``marker_holds`` decides whether a root requirement's marker holds for
     a target's environment. Without one, roots use
-    :func:`~nab_provider.marker_holds.dependency_marker_holds` semantics.
+    :func:`~nab_provider.targets.markers.dependency_marker_holds` semantics.
     A host with its own marker machinery passes that instead and keeps
     ``nab_markersets`` off the engine's path.
 
@@ -475,7 +388,7 @@ def resolve_with_coordinator(  # noqa: PLR0913 - the knobs of a bare resolve
         _source_root(cache_dir, inputs) as source_root,
         resolve_cache_scope(cache_dir) as cache,
     ):
-        settings = _EngineSettings(
+        settings = EngineSettings(
             coordinator=coordinator,
             inputs=inputs,
             source_root=source_root,
@@ -523,7 +436,7 @@ def resolve_with_coordinator(  # noqa: PLR0913 - the knobs of a bare resolve
             )
         constraints = [parse_requirement(text) for text in inputs.constraints]
 
-        return _resolve_with_micro_narrowing(
+        return resolve_with_micro_narrowing(
             list(targets),
             fork_list,
             constraints,
@@ -551,27 +464,6 @@ def _source_root(
         prefix="nab-sources-", ignore_cleanup_errors=True
     ) as scratch:
         yield Path(scratch)
-
-
-def active_group_names(
-    groups: Sequence[str],
-    default_groups: Sequence[str],
-    base_group: str | None,
-    build_group: str | None = None,
-) -> tuple[str, ...]:
-    """Return the ``[dependency-groups]`` names this run activates, in order.
-
-    Configured defaults already have roots. Explicit groups must be declared.
-    """
-    configured = {
-        canonicalize_name(name)
-        for name in (base_group, build_group)
-        if name is not None
-    }
-    policy = tuple(
-        name for name in default_groups if canonicalize_name(name) not in configured
-    )
-    return tuple(dict.fromkeys((*groups, *policy)))
 
 
 def build_lock_input(
@@ -607,11 +499,16 @@ def build_lock_input(
         consulted[env_signature(tr.target)] |= tr.consulted
 
     declarations = _declared_environments(declaring, consulted)
+    requested_targets = result.requested_targets
+    if requested_targets is not None and not result.success:
+        requested_targets = tuple(declaring)
+
     return LockInput(
         workspace_version_overrides=inputs.local_workspace_versions,
         uv_packages=inputs.uv_packages,
         workspace_members=inputs.workspace_root_members,
         targets=targets,
+        requested_targets=requested_targets,
         env_base_names=dict(result.env_base_names),
         target_environments=declarations,
         environments=[Marker(text) for text in dict.fromkeys(declarations.values())],
@@ -636,7 +533,7 @@ def _declared_environments(
     so an installer answering one of those markers differently needs a
     different package set.  Each declaration is built from the markers that
     target's resolve read (see
-    :func:`~nab_provider.target.environment_declaration`).
+    :func:`~nab_provider.targets.selectors.environment_declaration`).
     """
     # A matrix consults the same marker on every target it expands to.
     texts = {str(marker) for markers in consulted.values() for marker in markers}
@@ -675,797 +572,3 @@ def _declared_environments(
         target.label: environment_declaration(target, consulted[env_signature(target)])
         for target in declaring
     }
-
-
-class _ProjectTables(Record):
-    """The pyproject tables a resolve reads, read once."""
-
-    __slots__ = __match_args__ = (
-        "dependencies",
-        "groups",
-        "optional",
-        "project_name",
-        "build_requires",
-        "dynamic_extras",
-    )
-
-    dependencies: list[Requirement]
-    groups: Mapping[str, object]
-    optional: Mapping[str, object]
-    project_name: str | None
-    dynamic_extras: bool
-    build_requires: list[Requirement]
-    """``[build-system].requires``, read only when ``[tool.nab].build-group``
-    names a group for them.  A ``--build-requirements`` resolve carries them
-    in ``dependencies`` instead and leaves this empty."""
-
-    def __init__(
-        self,
-        dependencies: list[Requirement],
-        groups: Mapping[str, object],
-        optional: Mapping[str, object],
-        project_name: str | None,
-        build_requires: list[Requirement] | FactoryDefault = FACTORY,
-        *,
-        dynamic_extras: bool = False,
-    ) -> None:
-        self.dependencies = dependencies
-        self.groups = groups
-        self.optional = optional
-        self.project_name = project_name
-        self.build_requires = factory_value(build_requires, list)
-        self.dynamic_extras = dynamic_extras
-
-
-def _carried_by(
-    fork: ConflictFork,
-    inputs: ResolveInputs,
-    project: tuple[Requirement, ...],
-    build: tuple[Requirement, ...],
-) -> tuple[tuple[Requirement, ...], dict[str, tuple[Requirement, ...]]]:
-    """Select the project requirements and named build group carried by this fork."""
-    if (
-        inputs.base_group is not None
-        and inputs.base_group not in fork.active_configured
-    ):
-        project = ()
-
-    selectors = {}
-    if inputs.build_group is not None and inputs.build_group in fork.active_configured:
-        selectors[inputs.build_group] = build
-    return project, selectors
-
-
-def _project_tables(
-    path: Path,
-    *,
-    require_static_extras: bool,
-    workspace_members: Sequence[str],
-    version_overrides: frozenset[str] | None,
-    build_group: str | None,
-    build_requirements: bool,
-    input_format: InputFormat = InputFormat.PROJECT,
-    project_input: PreparedProjectInput | None = None,
-) -> _ProjectTables:
-    """Read every table the resolve needs off one parse of ``path``.
-
-    The document is not returned, so the resolve holds the tables it reads
-    rather than the whole file.
-    """
-    document = read_input_document(
-        path, input_format=input_format, project_input=project_input
-    )
-    if build_requirements:
-        return _tables_for_build_requires(document, path)
-    if version_overrides is not None:
-        document = workspace_document(document, version_overrides)
-    return _ProjectTables(
-        dependencies=(
-            [parse_requirement(name) for name in workspace_members]
-            if workspace_members and "project" not in document
-            else pyproject_files.project_dependencies(document)
-        ),
-        groups=pyproject_files.dependency_groups(document),
-        optional=pyproject_files.project_optional_dependencies(
-            document, require_static=require_static_extras
-        ),
-        project_name=pyproject_files.project_name(document),
-        dynamic_extras="optional-dependencies"
-        in pyproject_files.project_dynamic_fields(document),
-        build_requires=(
-            pyproject_files.build_system_requires(document, path)
-            if build_group is not None
-            else []
-        ),
-    )
-
-
-def complete_project_requirements(
-    path: Path,
-    document: Mapping[str, object],
-    inputs: ResolveInputs,
-    targets: Sequence[ResolveTarget],
-    *,
-    groups: tuple[str, ...],
-    extras: tuple[str, ...],
-    dependencies: bool,
-    build_requirements: bool,
-) -> list[Requirement]:
-    """Return the unconditional installation roots for one complete environment."""
-    if overrides := inputs.local_workspace_versions:
-        document = workspace_document(document, overrides)
-    roots = (
-        pyproject_files.project_dependencies(document)
-        if dependencies and "project" in document
-        else []
-    )
-    if build_requirements:
-        roots.extend(pyproject_files.build_system_requires(document, path))
-
-    # Bind each requested extra before its name disappears from the install context.
-    name = pyproject_files.project_name(document)
-    optional = pyproject_files.project_optional_dependencies(
-        document, require_static=bool(extras)
-    )
-    bound: dict[str, object] = {
-        canonicalize_name(key): value for key, value in optional.items()
-    }
-    for extra in extras:
-        selected = expand_extra_requirements(
-            optional, name, [extra], bind_extra_markers=True
-        )
-        bound[canonicalize_name(extra)] = [str(req) for req in selected]
-
-    tables = _ProjectTables(
-        roots,
-        pyproject_files.dependency_groups(document),
-        bound,
-        name,
-        dynamic_extras="optional-dependencies"
-        in pyproject_files.project_dynamic_fields(document),
-    )
-    forks, _ = _plan_forks(path, tables, inputs, targets, extras=extras, groups=groups)
-    if len(forks) > 1:
-        msg = (
-            "this plan selects mutually exclusive dependencies; use separate lock plans"
-        )
-        raise ValueError(msg)
-    return list(forks[0].requirements)
-
-
-def _tables_for_build_requires(
-    document: Mapping[str, object], path: Path
-) -> _ProjectTables:
-    """Read ``document`` as a project whose dependencies are its build requirements.
-
-    ``[build-system].requires`` is one flat list, so the group and extra
-    tables are empty, and the project name with them: it is read only to
-    expand self-referencing extras.  ``path`` names the file in the errors.
-    """
-    return _ProjectTables(
-        dependencies=pyproject_files.build_system_requires(document, path),
-        groups={},
-        optional={},
-        project_name=None,
-    )
-
-
-def inputs_for_build_requirements(inputs: ResolveInputs) -> ResolveInputs:
-    """Return ``inputs`` with the settings a build-requirements lock cannot use.
-
-    ``default-groups``, ``base-group`` and the conflicts over groups and
-    extras describe a selection ``[build-system].requires`` does not have,
-    and ``build-group``'s roots already are the build requirements.
-    """
-    return inputs.replace(
-        conflicts=(),
-        default_groups=(),
-        base_group=None,
-        build_group=None,
-        workspace_version_overrides=None,
-        workspace_root_members=(),
-    )
-
-
-def _configured_group_names(inputs: ResolveInputs) -> tuple[str, ...]:
-    """Return the group names active by configuration rather than by selection."""
-    return tuple(
-        name for name in (inputs.base_group, inputs.build_group) if name is not None
-    )
-
-
-def _plan_forks(
-    path: Path,
-    tables: _ProjectTables,
-    inputs: ResolveInputs,
-    targets: Sequence[ResolveTarget],
-    *,
-    extras: tuple[str, ...],
-    groups: tuple[str, ...],
-) -> tuple[list[ResolveFork], list[Requirement] | None]:
-    """Plan the resolves a selection needs, plus their base pass.
-
-    An engaged conflict forks: one resolve per choice of member, each
-    carrying its own requirements.  A fork can only carry a member the
-    selection named directly, so the exclusion check below still refuses a
-    selection that reaches two members without naming either.
-
-    The second element is the no-member requirement list, needed only when
-    the plan forked; see :func:`resolve_with_coordinator`.
-    """
-    configured = _configured_group_names(inputs)
-    project_requirements = tuple(tables.dependencies)
-    build_requirements = tuple(tables.build_requires)
-    if inputs.conflicts:
-        _validate_conflict_members_exist(
-            inputs.conflicts, tables.optional, tables.groups, configured
-        )
-        _check_conflict_minimums(
-            inputs.conflicts,
-            tables,
-            extras,
-            [*expand_group_includes(tables.groups, groups), *configured],
-            targets,
-        )
-
-    plan = conflict_forks(extras, groups, inputs.conflicts, configured)
-    forks: list[ResolveFork] = []
-    # Forks of an extra-based conflict share a group selection, so the
-    # group-pair scan runs once per distinct one.
-    scanned_group_selections: set[tuple[str, ...]] = set()
-    for fork in plan:
-        if inputs.conflicts:
-            _check_conflict_exclusions(
-                inputs.conflicts,
-                tables,
-                fork.active_extras,
-                (*fork.active_groups, *fork.active_configured),
-                targets,
-            )
-
-        if (
-            len(fork.active_groups) > 1
-            and fork.active_groups not in scanned_group_selections
-        ):
-            scanned_group_selections.add(fork.active_groups)
-            _check_group_disjointness(
-                _group_requirements_by_group(
-                    tables.groups, fork.active_groups, path, project=tables
-                ),
-                targets,
-            )
-
-        project, carried = _carried_by(
-            fork, inputs, project_requirements, build_requirements
-        )
-        forks.append(
-            ResolveFork(
-                selection=fork.selection,
-                requirements=tuple(
-                    _fork_requirements(
-                        path, tables, fork, project=project, selectors=carried
-                    )
-                ),
-                contexts=InstallContexts(
-                    project=project,
-                    selectors=_selector_requirements(
-                        path, tables, fork, contexts=carried
-                    ),
-                    name_project=inputs.base_group is not None,
-                ),
-            )
-        )
-
-    # With more than one fork the lock writer needs the no-member pins too.
-    base_requirements = None
-    if len(plan) > 1:
-        base_fork = _base_fork(plan[0])
-        base_project, base_carried = _carried_by(
-            base_fork, inputs, project_requirements, build_requirements
-        )
-        base_requirements = _fork_requirements(
-            path, tables, base_fork, project=base_project, selectors=base_carried
-        )
-    return forks, base_requirements
-
-
-def _selector_requirements(
-    path: Path,
-    tables: _ProjectTables,
-    fork: ConflictFork,
-    *,
-    contexts: Mapping[str, tuple[Requirement, ...]],
-) -> dict[tuple[str, str], tuple[Requirement, ...]]:
-    """Split a fork's active extras and groups into one requirement list each.
-
-    The lock writer records the selectors that reach each package, so a
-    package two active selections share has to name both or an install of
-    one alone misses it.  The fork's own ``selection`` is a selector like
-    any other.
-
-    A group named in ``default-groups`` is included, since PEP 751 seeds
-    ``dependency_groups`` from it when the installer selects none.
-
-    A configured context is a selector no run selects, and only the fork
-    that walked it gets one.
-    """
-    selectors = {
-        (ConflictKind.GROUP.value, name): requirements
-        for name, requirements in contexts.items()
-    }
-    for extra in fork.active_extras:
-        member = (ConflictKind.EXTRA.value, str(canonicalize_name(extra)))
-        selectors[member] = tuple(_extra_requirements(tables, [extra], path))
-
-    per_group = _group_requirements_by_group(
-        tables.groups, fork.active_groups, path, project=tables
-    )
-    for group, requirements in per_group.items():
-        member = (ConflictKind.GROUP.value, str(canonicalize_name(group)))
-        selectors[member] = tuple(requirements)
-    return selectors
-
-
-def _fork_requirements(
-    path: Path,
-    tables: _ProjectTables,
-    fork: ConflictFork,
-    *,
-    project: Sequence[Requirement],
-    selectors: Mapping[str, tuple[Requirement, ...]],
-) -> list[Requirement]:
-    """Fold one fork's contexts, groups and extras into one requirement list.
-
-    ``project`` and ``selectors`` are the configured contexts this fork
-    carries, empty where a declared conflict put one in another fork.
-    """
-    requirements = list(project)
-    for group_requirements in selectors.values():
-        requirements.extend(group_requirements)
-    requirements.extend(
-        _group_requirements(tables.groups, fork.active_groups, path, project=tables)
-    )
-    requirements.extend(_extra_requirements(tables, fork.active_extras, path))
-    return requirements
-
-
-def _base_fork(reference: ConflictFork) -> ConflictFork:
-    """Return the no-member fork: a reference fork minus its chosen members.
-
-    Every fork shares the same non-conflicting base selection, so any
-    fork's active sets minus its own chosen members recover it.
-    """
-    chosen = set(reference.selection)
-    rest_extras = tuple(
-        e
-        for e in reference.active_extras
-        if (ConflictKind.EXTRA.value, e) not in chosen
-    )
-    rest_groups = tuple(
-        g
-        for g in reference.active_groups
-        if (ConflictKind.GROUP.value, g) not in chosen
-    )
-    rest_configured = tuple(
-        g
-        for g in reference.active_configured
-        if (ConflictKind.GROUP.value, g) not in chosen
-    )
-    return ConflictFork(
-        selection=(),
-        active_extras=rest_extras,
-        active_groups=rest_groups,
-        active_configured=rest_configured,
-    )
-
-
-def _group_requirements(
-    groups: Mapping[str, object],
-    selected: Sequence[str],
-    path: Path,
-    *,
-    project: _ProjectTables | None = None,
-) -> list[Requirement]:
-    """Combine all selected groups in selection order."""
-    per_group = _group_requirements_by_group(groups, selected, path, project=project)
-    return [requirement for group in selected for requirement in per_group[group]]
-
-
-def _group_requirements_by_group(
-    groups: Mapping[str, object],
-    selected: Sequence[str],
-    path: Path,
-    *,
-    project: _ProjectTables | None = None,
-) -> dict[str, list[Requirement]]:
-    """Read all selected groups from the same dependency table."""
-    if selected and not groups:
-        msg = (
-            "groups requested but [dependency-groups] is missing from"
-            f" {path}: {sorted(selected)!r}"
-        )
-        raise LookupError(msg)
-
-    requirements = iter_group_requirements(groups, selected)
-    if project is None:
-        return dict(requirements)
-
-    optional = None if project.dynamic_extras else project.optional
-    return {
-        group: pyproject_files.expand_group_extras(
-            roots, project.project_name, optional
-        )
-        for group, roots in requirements
-    }
-
-
-def _extra_requirements(
-    tables: _ProjectTables, selected: Sequence[str], path: Path
-) -> list[Requirement]:
-    """Flatten ``selected`` extras to requirements.
-
-    A self-reference (``{project_name}[a, b]`` inside an extra) is walked
-    transitively, and its PEP 508 marker is carried onto the
-    requirements it reaches (see
-    :func:`~nab_provider.requirements_file.expand_extra_requirements`).
-    """
-    if not selected:
-        return []
-    if not tables.optional:
-        msg = (
-            "extras requested but [project.optional-dependencies] is"
-            f" missing from {path}: {sorted(selected)!r}"
-        )
-        raise LookupError(msg)
-    return expand_extra_requirements(
-        tables.optional, tables.project_name, selected, bind_extra_markers=True
-    )
-
-
-def _validate_conflict_members_exist(
-    conflicts: Sequence[ConflictSet],
-    optional: Mapping[str, object],
-    groups: Mapping[str, object],
-    configured_groups: Sequence[str] = (),
-) -> None:
-    """Raise when a declared conflict names an extra/group the project lacks.
-
-    A member naming an undeclared extra or group can never match, so
-    the conflict would be silently inert.  Names compare canonicalised,
-    as ``conflicts`` stores them.
-    """
-    known_extras = {canonicalize_name(name) for name in optional}
-    known_groups = {canonicalize_name(name) for name in groups} | {
-        canonicalize_name(name) for name in configured_groups
-    }
-    unknown: list[str] = []
-    for conflict_set in conflicts:
-        for member in conflict_set.members:
-            known = known_extras if member.kind is ConflictKind.EXTRA else known_groups
-            if member.name not in known:
-                unknown.append(str(member))
-    if unknown:
-        joined = ", ".join(unknown)
-        msg = (
-            f"[tool.nab].conflicts names {joined}, which the project does not"
-            " declare in [project.optional-dependencies] or [dependency-groups],"
-            " and which is not [tool.nab].base-group or [tool.nab].build-group"
-        )
-        raise ConfigError(msg)
-
-
-def _conflict_check_targets(
-    tables: _ProjectTables,
-    selected_extras: Sequence[str],
-    targets: Sequence[ResolveTarget],
-    group_refs: Sequence[Requirement],
-) -> list[ResolveTarget]:
-    """Return ``targets`` split at the micro boundaries a self-ref marker cuts.
-
-    A bare-minor target's ``python_full_version`` is the synthesized
-    ``{minor}.0`` floor, so a self reference gated on ``python_full_version
-    >= "3.10.4"`` answers for the whole minor from that floor and a member
-    reached only above the boundary is never seen.
-    """
-    extras = list(selected_extras)
-    extras.extend(extra for req in group_refs for extra in sorted(req.extras))
-    markers = self_extra_markers(tables.optional, tables.project_name, extras)
-    markers.extend(req.marker for req in group_refs if req.marker is not None)
-    return [
-        sliced
-        for target in targets
-        for sliced in _tileable_boundaries(target, markers).slices(target)
-    ]
-
-
-def _group_extra_references(
-    tables: _ProjectTables, groups: Sequence[str]
-) -> list[Requirement]:
-    """Read selected groups' extra aliases, before evaluating their markers."""
-    declared = {canonicalize_name(name) for name in tables.groups}
-    selected = [name for name in groups if canonicalize_name(name) in declared]
-    return [
-        requirement
-        for _, roots in iter_group_requirements(tables.groups, selected)
-        for requirement in roots
-        if pyproject_files.is_group_extra_reference(requirement, tables.project_name)
-    ]
-
-
-def _conflict_active_extras(
-    tables: _ProjectTables,
-    selected: Sequence[str],
-    group_refs: Sequence[Requirement],
-    target: ResolveTarget,
-) -> list[str]:
-    """Include extras enabled by the selected groups in this environment."""
-    extras = list(selected)
-    for requirement in group_refs:
-        if requirement.marker is None or dependency_marker_holds(
-            requirement.marker, target.marker_env
-        ):
-            extras.extend(sorted(requirement.extras))
-
-    return expand_self_extras(
-        tables.optional, tables.project_name, extras, target.marker_env
-    )
-
-
-def _tileable_boundaries(
-    target: ResolveTarget, markers: Sequence[Marker]
-) -> MicroBoundaries:
-    """Return the boundaries the tileable ``markers`` cut ``target``'s minor at.
-
-    The self-extra closure is walked without an environment, so it carries
-    markers from branches this target never reaches; one that cannot tile the
-    minor is skipped rather than raised on.  A marker a resolve does consult
-    still raises, from the micro-narrowing loop.
-    """
-    boundaries = MicroBoundaries()
-    for marker in markers:
-        with suppress(NonIntervalMarkerError):
-            boundaries = boundaries.merge(micro_boundaries(target, [marker]))
-    return boundaries
-
-
-def _check_conflict_minimums(
-    conflicts: Sequence[ConflictSet],
-    tables: _ProjectTables,
-    selected_extras: Sequence[str],
-    active_groups: Sequence[str],
-    planned: Sequence[ResolveTarget],
-) -> None:
-    """Run the require-one minimums check per target, marker-aware.
-
-    A member behind a marker-gated self reference is active only where that
-    marker holds, so the closure is expanded per environment (see
-    :func:`_conflict_check_targets`).  An environment on which no member is
-    active fails even when another environment satisfies the policy.
-    """
-    group_refs = _group_extra_references(tables, active_groups)
-    targets = _conflict_check_targets(tables, selected_extras, planned, group_refs)
-    for target in targets:
-        active_extras = _conflict_active_extras(
-            tables, selected_extras, group_refs, target
-        )
-        try:
-            validate_conflict_minimums(conflicts, active_extras, active_groups)
-        except ConflictSelectionError as exc:
-            raise _named_for_target(exc, target, targets) from exc
-
-
-def _check_conflict_exclusions(
-    conflicts: Sequence[ConflictSet],
-    tables: _ProjectTables,
-    active_extras: Sequence[str],
-    active_groups: Sequence[str],
-    planned: Sequence[ResolveTarget],
-) -> None:
-    """Run the at-most-one exclusion check per target, marker-aware.
-
-    The closure is expanded per environment (see
-    :func:`_conflict_check_targets`), so members reached under disjoint
-    markers pass and two that co-activate on one environment fail.
-
-    Each fork holds at most one member of an engaged set, so this catches
-    only co-selection an umbrella extra or group reaches transitively:
-    ``conflict_forks`` cannot assign a member the selection did not name to
-    a fork, and leaves it in the shared base where two of them meet.
-    """
-    expanded_groups = expand_group_includes(tables.groups, active_groups)
-    group_refs = _group_extra_references(tables, active_groups)
-    targets = _conflict_check_targets(tables, active_extras, planned, group_refs)
-    for target in targets:
-        expanded_extras = _conflict_active_extras(
-            tables, active_extras, group_refs, target
-        )
-        try:
-            validate_conflict_exclusions(conflicts, expanded_extras, expanded_groups)
-        except ConflictSelectionError as exc:
-            raise _named_for_target(exc, target, targets) from exc
-
-
-def _named_for_target(
-    exc: ConflictSelectionError,
-    target: ResolveTarget,
-    targets: Sequence[ResolveTarget],
-) -> ConflictSelectionError:
-    """Name the offending tuple, when there is more than one to name."""
-    if len(targets) == 1:
-        return exc
-    return ConflictSelectionError(f"{exc} (tuple {target.label})")
-
-
-def _group_package_ranges(
-    requirements: list[Requirement], environment: Mapping[str, str]
-) -> tuple[dict[str, VersionRange], dict[str, list[str]]]:
-    """Fold one group's direct requirements into per-package ranges.
-
-    Filter markers, canonicalise names, and intersect ranges as in
-    :func:`nab_provider.resolver_inputs.build_resolver_inputs`. Skip URL
-    requirements and retain requirement strings for conflict messages.
-    """
-    ranges: dict[str, VersionRange] = {}
-    sources: dict[str, list[str]] = defaultdict(list)
-    for req in requirements:
-        if req.marker is not None and not dependency_marker_holds(
-            req.marker, environment
-        ):
-            continue
-        if req.url is not None:
-            continue
-        name = str(canonicalize_name(req.name))
-        # A bare requirement enters without arbitrary-string admission, so
-        # subset and equality checks stay consistent with algebra-derived
-        # full-bounded terms. The accumulator identity keeps admission, so
-        # === literals survive their first intersection.
-        previous = ranges.get(name, VersionRange.full())
-        term = (
-            req.specifier.to_range()
-            if req.specifier
-            else VersionRange.full(admit_arbitrary=False)
-        )
-        ranges[name] = previous & term
-        sources[name].append(str(req))
-    return ranges, sources
-
-
-class _SelfEmptyGroup(HashableRecord):
-    """One group whose own requirements on a package leave no version."""
-
-    __slots__ = __match_args__ = ("group", "package", "reqs")
-
-    group: Final[str]
-    package: Final[str]
-    reqs: Final[str]
-
-    def __init__(self, group: str, package: str, reqs: str) -> None:
-        self.group = group
-        self.package = package
-        self.reqs = reqs
-
-
-class _GroupConflict(HashableRecord):
-    """One direct group-vs-group conflict on a single package.
-
-    Group names are stored sorted so the conflict has a stable identity.
-    """
-
-    __slots__ = __match_args__ = (
-        "left_group",
-        "right_group",
-        "package",
-        "left_req",
-        "right_req",
-    )
-
-    left_group: Final[str]
-    right_group: Final[str]
-    package: Final[str]
-    left_req: Final[str]
-    right_req: Final[str]
-
-    def __init__(
-        self,
-        left_group: str,
-        right_group: str,
-        package: str,
-        left_req: str,
-        right_req: str,
-    ) -> None:
-        self.left_group = left_group
-        self.right_group = right_group
-        self.package = package
-        self.left_req = left_req
-        self.right_req = right_req
-
-
-def _find_group_conflicts(
-    per_group: Mapping[str, list[Requirement]],
-    environment: Mapping[str, str],
-) -> tuple[list[_SelfEmptyGroup], list[_GroupConflict]]:
-    """Find contradictions within and between groups on this environment."""
-    self_empty: list[_SelfEmptyGroup] = []
-
-    # Index satisfiable ranges by package so only groups that share one are paired.
-    # Group order keeps the two names in each diagnostic stable.
-    requirers: defaultdict[str, list[tuple[str, VersionRange, list[str]]]] = (
-        defaultdict(list)
-    )
-    for group in sorted(per_group):
-        ranges, sources = _group_package_ranges(per_group[group], environment)
-        for package, package_range in ranges.items():
-            if package_range.is_empty:
-                self_empty.append(
-                    _SelfEmptyGroup(group, package, ", ".join(sources[package]))
-                )
-                continue
-            requirers[package].append((group, package_range, sources[package]))
-
-    conflicts: list[_GroupConflict] = []
-    for package, group_ranges in requirers.items():
-        for left, right in itertools.combinations(group_ranges, 2):
-            left_group, left_range, left_sources = left
-            right_group, right_range, right_sources = right
-            if (left_range & right_range).is_empty:
-                conflicts.append(
-                    _GroupConflict(
-                        left_group=left_group,
-                        right_group=right_group,
-                        package=package,
-                        left_req=", ".join(left_sources),
-                        right_req=", ".join(right_sources),
-                    )
-                )
-
-    return self_empty, conflicts
-
-
-def _tuple_scope(labels: set[str], targets: Sequence[ResolveTarget]) -> str:
-    """Name the tuples a finding holds on, when there is more than one."""
-    if len(targets) == 1:
-        return ""
-    return f" for tuple(s) {', '.join(sorted(labels))}"
-
-
-def _check_group_disjointness(
-    per_group: Mapping[str, list[Requirement]],
-    targets: Sequence[ResolveTarget],
-) -> None:
-    """Raise on a group that cannot hold on its own, or on a conflicting pair.
-
-    A finding is reported when it holds on any target.
-    """
-    self_empty: dict[_SelfEmptyGroup, set[str]] = defaultdict(set)
-    affected: dict[_GroupConflict, set[str]] = defaultdict(set)
-    for target in targets:
-        empty_groups, conflicts = _find_group_conflicts(per_group, target.marker_env)
-        for empty in empty_groups:
-            self_empty[empty].add(target.label)
-        for conflict in conflicts:
-            affected[conflict].add(target.label)
-
-    if not self_empty and not affected:
-        return
-
-    clauses: list[str] = []
-    for empty in sorted(self_empty, key=lambda e: (e.group, e.package)):
-        where = _tuple_scope(self_empty[empty], targets)
-        clauses.append(
-            f"Dependency group {empty.group!r} has conflicting requirements on"
-            f" {empty.package!r}{where}: {empty.reqs}."
-        )
-
-    for conflict in sorted(
-        affected,
-        key=lambda c: (c.left_group, c.right_group, c.package),
-    ):
-        where = _tuple_scope(affected[conflict], targets)
-        clauses.append(
-            f"Dependency groups {conflict.left_group!r} and"
-            f" {conflict.right_group!r} conflict on {conflict.package!r}{where}:"
-            f" group {conflict.left_group!r} requires {conflict.left_req} but group"
-            f" {conflict.right_group!r} requires {conflict.right_req}."
-        )
-
-    raise ResolutionError("; ".join(clauses))

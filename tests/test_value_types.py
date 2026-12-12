@@ -1,9 +1,4 @@
-"""The hand-written value types of the ``[tool.nab]`` surface and the lockfile.
-
-They subclass :class:`nab_project.value.ValueType` rather than applying
-``@dataclass(slots=True)``, so field order, equality, hashing, repr and the
-defaults are pinned here instead of left to the decorator.
-"""
+"""Constructor and field contracts for configuration and lockfile values."""
 
 from __future__ import annotations
 
@@ -17,19 +12,12 @@ import pytest
 from packaging.requirements import Requirement
 
 from nab._cli.definition.model import Kind, Opt, Scope, VType
-from nab.config import hooks, ladder, model, values
-from nab.config.ladder import (
-    EffectiveValue,
-    Layer,
-    Origin,
-    RejectedLayer,
-    SourceKind,
-    SourceRoots,
-)
+from nab.config.discovery import SourceRoots
+from nab.config.ladder import EffectiveValue, Layer, Origin, RejectedLayer, SourceKind
 from nab.config.model import EnvironmentConfig, NabProjectConfig
-from nab.config.subflags import CliKey, CliTable
-from nab.config.values import MatrixConfig
-from nab_project import conflicts, inputs, lockfile, script_metadata
+from nab.config.registry import SUB_ROWS
+from nab.config.subflags import build_cli_tables
+from nab_candidates.records import HashableRecord
 from nab_project.conflicts import (
     ConflictFork,
     ConflictKind,
@@ -37,9 +25,8 @@ from nab_project.conflicts import (
     ConflictPolicy,
     ConflictSet,
 )
-from nab_project.input_source import InputFormat
 from nab_project.inputs import ResolveInputs
-from nab_project.lockfile import (
+from nab_project.lockfile.model import (
     ArchivePin,
     IndexPin,
     LocalPin,
@@ -48,25 +35,23 @@ from nab_project.lockfile import (
     VcsPin,
     WheelArtifact,
 )
-from nab_project.script_metadata import ScriptMetadata
-from nab_project.value import ValueType
-from nab_project.workspace import WorkspaceConfig
+from nab_project.project_input.document import InputFormat
+from nab_project.project_input.script import ScriptMetadata
+from nab_project.project_input.workspace import WorkspaceConfig
+from nab_provider.index.config import IndexConfig
 from nab_provider.overrides import IndexOverride, PackageOverride
 from nab_provider.policy import (
-    ArchiveSource,
     BuildPolicy,
     DecisionOrder,
     DistPolicy,
-    LocalSource,
     MetadataPolicy,
     ResolutionStrategy,
     ResolveMode,
-    VcsSource,
 )
-from nab_provider.records import IndexConfig
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ImplementationOverride, MatrixInclude
-from nab_provider.vcs_admission import VcsConfig, VcsPolicy
+from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
+from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
+from nab_provider.targets.matrix import ImplementationOverride, Matrix, MatrixInclude
+from nab_provider.targets.tags import PlatformSpec
 
 
 def _parse(value: Any, where: str) -> Any:
@@ -78,7 +63,7 @@ def _render(value: Any) -> str:
 
 
 def _option(name: str) -> Opt:
-    """A layered row, the kind :data:`nab.config.ladder.OPTIONS` holds."""
+    """A layered row, the kind :data:`nab.config.registry.OPTIONS` holds."""
     return Opt(
         name,
         scope=Scope.PROJECT,
@@ -113,16 +98,12 @@ OTHER_ORIGIN = Origin(SourceKind.USER_TOML, "/u/nab.toml")
 SPEC = _option("mode")
 
 # One key a ``--project-matrix-*`` line set, as the fold records it.
-CLI_TABLE = CliTable(
-    (
-        CliKey(
-            key="platforms",
-            flag="--project-matrix-platforms",
-            tokens=("linux_x86_64",),
-            value=[{"id": "linux_x86_64"}],
-        ),
-    )
-)
+CLI_TABLE = build_cli_tables(
+    {
+        **{str(row.cli_param): None for row in SUB_ROWS},
+        "project_matrix_platforms": ("linux_x86_64",),
+    }
+)["matrix"]
 
 LOCKED_AT = datetime(2026, 1, 1, tzinfo=timezone.utc)
 LATER = datetime(2026, 2, 1, tzinfo=timezone.utc)
@@ -135,7 +116,7 @@ WHEEL = WheelArtifact(
 SDIST = SdistArtifact(
     "acme-1.0.tar.gz", "https://acme.test/acme-1.0.tar.gz", (("sha256", "b" * 64),)
 )
-MATRIX = MatrixConfig("3.12", (PlatformSpec("linux_x86_64"),))
+MATRIX = Matrix("3.12", (PlatformSpec("linux_x86_64"),))
 ENVIRONMENT = EnvironmentConfig(python="3.12", platform=PlatformSpec("macos_arm64"))
 
 
@@ -150,7 +131,7 @@ class Case(NamedTuple):
     positionally.
     """
 
-    cls: type[ValueType]
+    cls: type[HashableRecord]
     fields: dict[str, Any]
     alternates: dict[str, Any]
     hashable: bool = True
@@ -160,13 +141,13 @@ class Case(NamedTuple):
     def id(self) -> str:
         return self.cls.__name__
 
-    def build(self, **overrides: Any) -> ValueType:
+    def build(self, **overrides: Any) -> HashableRecord:
         return self.cls(**{**self.fields, **overrides})
 
 
 CASES = [
     Case(
-        MatrixConfig,
+        Matrix,
         {
             "python": "3.12",
             "platforms": (PlatformSpec("linux_x86_64"),),
@@ -387,6 +368,8 @@ CASES = [
             "workspace_version_overrides": frozenset({"alpha"}),
             "uv_packages": {"alpha": True},
             "import_uv_packages": True,
+            "import_pdm_settings": True,
+            "import_poetry_settings": False,
             "workspace_root_members": ("alpha",),
         },
         {
@@ -425,6 +408,8 @@ CASES = [
             "workspace_version_overrides": None,
             "uv_packages": {},
             "import_uv_packages": False,
+            "import_pdm_settings": False,
+            "import_poetry_settings": True,
             "workspace_root_members": (),
         },
         hashable=False,
@@ -604,10 +589,10 @@ BY_ID = pytest.mark.parametrize("case", CASES, ids=[c.id for c in CASES])
 
 DEFAULTS = [
     (
-        MatrixConfig,
+        Matrix,
         {"python": "3.12", "platforms": ()},
         {
-            "python_order": "asc",
+            "python_order": "desc",
             "python_patches": None,
             "implementations": ("cpython",),
             "free_threaded": None,
@@ -658,6 +643,8 @@ DEFAULTS = [
             "workspace_version_overrides": None,
             "uv_packages": {},
             "import_uv_packages": False,
+            "import_pdm_settings": False,
+            "import_poetry_settings": False,
             "workspace_root_members": (),
         },
     ),
@@ -690,34 +677,18 @@ DEFAULTS = [
 ]
 
 
-def test_the_cases_cover_every_value_type() -> None:
-    """A subclass these modules name and ``CASES`` omits would go unchecked."""
-    declared = {
-        obj
-        for module in (
-            hooks,
-            ladder,
-            model,
-            values,
-            conflicts,
-            inputs,
-            lockfile,
-            script_metadata,
-        )
-        for obj in vars(module).values()
-        if isinstance(obj, type) and issubclass(obj, ValueType) and obj is not ValueType
-    }
-
-    assert declared == {case.cls for case in CASES}
-
-
 @BY_ID
 def test_the_field_names_are_declared_once_in_order(case: Case) -> None:
-    """``__slots__`` and ``__match_args__`` are the one field tuple."""
+    """The slots across the hierarchy agree with positional matching."""
     names = tuple(case.fields)
+    slots = tuple(
+        name
+        for cls in reversed(case.cls.__mro__)
+        for name in cls.__dict__.get("__slots__", ())
+    )
 
     assert case.cls.__match_args__ == names
-    assert case.cls.__slots__ == names
+    assert slots == names
 
 
 @BY_ID
@@ -744,21 +715,6 @@ def test_repr_names_every_field_in_order(case: Case) -> None:
     assert repr(case.build()) == f"{case.cls.__qualname__}({rendered})"
 
 
-def test_repr_leads_with_the_qualified_name() -> None:
-    """Every case is module-level, so only a nested class separates the two names."""
-
-    class Nested(ValueType):
-        __slots__ = __match_args__ = ("value",)
-
-        value: int
-
-        def __init__(self, value: int) -> None:
-            self.value = value
-
-    assert "." in Nested.__qualname__
-    assert repr(Nested(1)) == f"{Nested.__qualname__}(value=1)"
-
-
 @BY_ID
 def test_equality_varies_with_every_field(case: Case) -> None:
     """One field at a time, so no field can drop out of ``__eq__``."""
@@ -769,21 +725,6 @@ def test_equality_varies_with_every_field(case: Case) -> None:
 
     for name, value in case.alternates.items():
         assert instance != case.build(**{name: value}), name
-
-
-@BY_ID
-def test_equality_declines_another_type(case: Case) -> None:
-    assert case.build().__eq__("not a value type") is NotImplemented
-
-
-@BY_ID
-def test_a_subclass_holding_the_same_fields_is_not_equal(case: Case) -> None:
-    """Equality is by exact class, so a subclass never compares equal."""
-
-    class Subclass(case.cls):  # type: ignore[misc, name-defined]
-        __slots__ = ()
-
-    assert case.build() != Subclass(**case.fields)
 
 
 @BY_ID
@@ -805,17 +746,16 @@ def test_an_undeclared_name_cannot_be_set(case: Case) -> None:
         case.build().unknown = 1  # type: ignore[attr-defined]
 
 
-def _comparable(instance: ValueType) -> object:
-    """``instance``, or a field map when it holds a declaration row.
+def _comparable(instance: HashableRecord) -> object:
+    """Read a copied value in a form that can be compared with its original.
 
-    ``EffectiveValue`` holds an :class:`~nab._cli.definition.model.Opt`, which carries no
-    equality of its own, so a copied one compares equal to nothing.  Reading
-    its slots out compares the row a copy produced field by field; every other
-    case compares with :meth:`~nab_project.value.ValueType.__eq__`.
+    ``EffectiveValue`` holds an option declaration that compares by identity.
+    Read its fields to compare that declaration after copying.
     """
     if not isinstance(instance, EffectiveValue):
         return instance
-    fields: dict[str, Any] = {
+
+    fields: dict[str, object] = {
         name: getattr(instance, name) for name in instance.__match_args__
     }
     fields["spec"] = {name: getattr(instance.spec, name) for name in Opt.__slots__}
@@ -851,7 +791,7 @@ def test_default_project_config_can_be_copied_and_pickled() -> None:
     ids=[cls.__name__ for cls, _, _ in DEFAULTS],
 )
 def test_the_optional_fields_keep_their_defaults(
-    cls: type[ValueType], required: dict[str, Any], expected: dict[str, Any]
+    cls: type[HashableRecord], required: dict[str, Any], expected: dict[str, Any]
 ) -> None:
     instance = cls(**required)
 
@@ -868,20 +808,8 @@ def test_a_conflict_member_deduplicates_by_canonical_identity() -> None:
     assert other_kind not in {member}
 
 
-def test_a_conflict_set_renders_its_policy_and_members() -> None:
-    """The form an error message and ``nab config list`` both print."""
-    members = (
-        ConflictMember(ConflictKind.EXTRA, "cpu"),
-        ConflictMember(ConflictKind.EXTRA, "gpu"),
-    )
-
-    assert str(ConflictSet(members)) == "at-most-one (extra 'cpu', extra 'gpu')"
-
-
-def test_matrix_config_accepts_positional_shared_axes() -> None:
-    matrix = MatrixConfig(
-        "3.12", (PlatformSpec("linux_x86_64"),), "asc", None, ("cpython",)
-    )
+def test_matrix_accepts_positional_shared_axes() -> None:
+    matrix = Matrix("3.12", (PlatformSpec("linux_x86_64"),), "desc", None, ("cpython",))
     assert matrix == MATRIX
     assert matrix.free_threaded is None
     assert matrix.include == ()

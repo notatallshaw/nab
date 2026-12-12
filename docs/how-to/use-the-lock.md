@@ -7,33 +7,21 @@ setup.
 
 ## Install from `pylock.toml`
 
-pip 26.1 and newer can install the dependencies selected from a PEP 751 lock:
+With pip 26.1 or newer, run `python -m pip install -r pylock.toml` to install for the current
+interpreter and platform. Pip includes the lock's default groups.
 
-```bash
-python -m pip install -r pylock.toml
-```
+Use pip 26.3 or newer to select extras and named groups. Add the following arguments to
+`python -m pip install`.
 
-This command selects packages for the current interpreter and platform, including the lock's default
-dependency groups.
+| Include these selections                  | Arguments                                       |
+| ----------------------------------------- | ----------------------------------------------- |
+| Default groups and the `cli` extra        | `-r 'pylock.toml[cli]'`                         |
+| The `dev` group                           | `--group pylock.toml:dev`                       |
+| The `dev` group and the `cli` extra       | `--group 'pylock.toml[cli]:dev'`                |
+| Default groups, `dev` and the `cli` extra | `-r 'pylock.toml[cli]' --group pylock.toml:dev` |
 
-With pip 26.3 or newer, add an extra listed in the lock by appending its name in brackets. For
-example, this installs the `cli` extra along with the default groups.
-
-```bash
-python -m pip install -r 'pylock.toml[cli]'
-```
-
-Use `--group` to select a named group in place of the lock’s default groups.
-
-```bash
-python -m pip install --group pylock.toml:dev
-```
-
-To install the `cli` extra, the default groups and the `dev` group together, use both options:
-
-```bash
-python -m pip install -r 'pylock.toml[cli]' --group pylock.toml:dev
-```
+Pip includes eligible packages without extra or group conditions in every case. See
+[pip's group selection guide](https://pip.pypa.io/en/stable/user_guide/#non-default-groups-in-lock-files).
 
 See [Selecting what to lock](../reference/selection.md) before using extras, non-default groups, or
 workspace members.
@@ -49,7 +37,10 @@ From the project directory, write the lock for your installer, then sync from it
 | PDM    | `nab lock --format pdm`    | `pdm sync --no-self`    |
 
 The Poetry and PDM commands install dependencies only. Select matching groups or extras when locking
-and syncing. For a standalone script, follow the [script guide](scripts.md).
+and syncing. To carry settings into the generated lock, opt in to importing
+[uv package choices](../reference/formats.md#import-uvs-package-choices) or
+[PDM or Poetry settings](../reference/formats.md#import-pdm-or-poetry-settings). For a standalone
+script, follow the [script guide](scripts.md).
 
 ## Install from hashed requirements
 
@@ -114,13 +105,13 @@ directly rather than selecting a wheel from `wheelhouse`.
 Run these commands from the project directory. They use `pylock.toml` by default. For a uv, Poetry
 or PDM lock written by nab, pass its [format](../reference/formats.md#--format) each time.
 
-| Task                                                             | Command                                  |
-| ---------------------------------------------------------------- | ---------------------------------------- |
-| Check the committed solution in CI without changing it           | `nab lock --locked`                      |
-| Resolve again and check that the result matches                  | `nab lock --reproduce`                   |
-| Update one dependency while preferring the other locked versions | `nab lock --upgrade-package urllib3`     |
-| Refresh the lock while preferring versions already in it         | `nab lock --lock-policy prefer-existing` |
-| Resolve without preferring locked versions                       | `nab lock --lock-policy resolve`         |
+| Task                                                             | Command                                   |
+| ---------------------------------------------------------------- | ----------------------------------------- |
+| Check the committed solution in CI without changing it           | `nab lock --locked --lock-policy resolve` |
+| Resolve again and check that the result matches                  | `nab lock --reproduce`                    |
+| Update one dependency while preferring the other locked versions | `nab lock --upgrade-package urllib3`      |
+| Refresh the lock while preferring versions already in it         | `nab lock --lock-policy prefer-existing`  |
+| Resolve without preferring locked versions                       | `nab lock --lock-policy resolve`          |
 
 Use the same targets, groups and extras that produced the file. Selective upgrades require
 `resolution = "highest"`. With a relative upload cutoff such as `P7D`, add `--upgrade` when updating

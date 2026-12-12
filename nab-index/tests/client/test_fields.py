@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from nab_index.client import _parse_files
-from nab_provider.records import WheelFile
+from nab_index.simple._records import parse_files
+from nab_provider.index.files import WheelFile
 
 
 @pytest.mark.parametrize(
@@ -28,7 +28,7 @@ from nab_provider.records import WheelFile
 def test_hashes_are_normalized(
     file_entry: dict[str, object], hashes: dict[str, str], expected: dict[str, str]
 ) -> None:
-    files = _parse_files(
+    files = parse_files(
         {"files": [file_entry | {"hashes": hashes}]}, "https://example.com/", "foo"
     )
 
@@ -52,7 +52,7 @@ def test_hashes_are_normalized(
 def test_size(
     file_entry: dict[str, object], value: object, expected: int | None
 ) -> None:
-    files = _parse_files(
+    files = parse_files(
         {"files": [file_entry | {"size": value}]}, "https://example.com/", "foo"
     )
 
@@ -72,7 +72,7 @@ def test_size(
 def test_upload_time(
     file_entry: dict[str, object], value: object, expected: str | None
 ) -> None:
-    files = _parse_files(
+    files = parse_files(
         {"files": [file_entry | {"upload-time": value}]}, "https://example.com/", "foo"
     )
 
@@ -81,7 +81,7 @@ def test_upload_time(
 
 
 def test_absent_optional_fields(file_entry: dict[str, object]) -> None:
-    files = _parse_files({"files": [file_entry]}, "https://example.com/", "foo")
+    files = parse_files({"files": [file_entry]}, "https://example.com/", "foo")
 
     assert len(files) == 1
     assert files[0].size is None
@@ -92,7 +92,7 @@ def test_absent_optional_fields(file_entry: dict[str, object]) -> None:
 def test_non_table_hashes_are_ignored(
     file_entry: dict[str, object], value: object
 ) -> None:
-    files = _parse_files(
+    files = parse_files(
         {"files": [file_entry | {"hashes": value}]}, "https://example.com/", "foo"
     )
 
@@ -120,7 +120,7 @@ def test_core_metadata_preserves_table_and_boolean_meanings(
         "core-metadata": value,
         "dist-info-metadata": {"sha256": "b" * 64},
     }
-    files = _parse_files({"files": [entry]}, "https://example.com/", "foo")
+    files = parse_files({"files": [entry]}, "https://example.com/", "foo")
 
     assert len(files) == 1
     wheel = files[0]

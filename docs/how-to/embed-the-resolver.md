@@ -11,7 +11,9 @@ If you subclass `BaseProvider`, implement these five methods:
 - `has_satisfying_version` returns whether a version fits. The check must preserve subsequent
   version choices.
 - `get_dependencies` returns the dependency range for each package required by this version.
-- `prioritize` returns a sort key for an undecided package. Lower keys go first.
+- `prioritize` returns a sort key for an undecided package. Lower keys go first. Integers, tuples of
+  integers, and other keys supporting `<` satisfy `DecisionPriority`. Use keys that can be compared
+  with one another throughout the solve.
 - `widen_decision` returns a range that can replace the selected version in clauses, or `None` to
   keep the version alone.
 
@@ -143,6 +145,11 @@ When reading metadata can reveal another candidate, pass `availability_generatio
 The callback returns an integer that increases when the provider discovers new choices. The solver
 retries a missing candidate after other packages make progress. Once all queries are exhausted, the
 provider must be able to rule out that candidate whenever the same decisions and requirements hold.
+
+If eligibility depends on earlier choices, implement `receive_partial_solution_hint` to read the
+current positive ranges and selected versions. An optional `receive_decision_scan_hint` gets the
+same kind of snapshot before the readiness checks. Both snapshots contain your provider's package
+keys and stay fixed if you retain them across later decisions or backtracking.
 
 ## Reading a failure
 

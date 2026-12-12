@@ -1,0 +1,1557 @@
+"""Run resolution scenarios against nab-project and record statistics.
+
+Calls nab-project's Python API directly (no subprocess). Each scenario
+uses Provider + Resolver and the production yank-admission search when needed.
+Solver counters and provider I/O metrics are saved as JSON.
+
+Usage:
+    python -m benchmarks.project.scenarios [--commit LABEL] [--force]
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import subprocess
+import sys
+import time
+from functools import partial
+from pathlib import Path
+from typing import TYPE_CHECKING, NamedTuple
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from nab_project.inputs import ResolveInputs
+    from nab_provider.index.config import IndexConfig
+    from nab_provider.targets.model import ResolveTarget
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib  # type: ignore[no-redef]
+
+from packaging.ranges import VersionRange
+from packaging.utils import canonicalize_name
+
+from nab_index.http.httpx import HttpxAsyncTransport
+from nab_project.fetch.coordinator import FetchCoordinator
+from nab_project.fetch.indexes import index_routes
+from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
+from nab_provider.provider import (
+    BuildPolicy,
+    DistPolicy,
+    ResolutionStrategy,
+    split_extra,
+)
+from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
+from nab_resolver.errors import ResolutionError
+from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS, Resolver
+
+from ._shared.config import (
+    DEFAULT_INDEXES,
+    DEFAULT_SCENARIO_TRUST_UNVERIFIED_SDIST_DEPS,
+    YankStats,
+    benchmark_index_settings,
+    build_benchmark_config,
+    build_benchmark_provider,
+    build_benchmark_resolver_inputs,
+    expand_project_extras,
+    parse_requirements,
+    parse_scenario_build_packages,
+    parse_scenario_index_routes,
+    parse_scenario_indexes,
+    parse_scenario_project_metadata,
+    parse_scenario_requirement_strings,
+    parse_scenario_vcs_config,
+    parse_trust_unverified_sdist_deps,
+    parse_unsupported_reason,
+    retry_yanked_resolution,
+    validate_scenario_build_policy,
+    validate_scenario_settings,
+)
+from ._shared.datetime import parse_datetime
+from ._shared.host import (
+    HOST_TAG_MISMATCH_REASON,
+    BenchmarkHost,
+    BenchmarkTimeout,
+    parse_requires_matching_host,
+    parse_target_marker_environment,
+    settings_hash,
+)
+from ._shared.json import read_benchmark_json
+from ._shared.paths import is_portable_path_component, result_directory_label
+from ._shared.source import get_git_commit, get_git_source_state
+from ._shared.standard_result import valid_outcome, valid_statistics
+
+BENCHMARKS_DIR = Path(__file__).parent
+SCENARIOS_DIR = BENCHMARKS_DIR / "scenarios"
+RESULTS_DIR = BENCHMARKS_DIR / "results"
+_LEGACY_STRATEGY_SUFFIXES = ("-lowest", "-lowest-direct")
+STANDARD_MANIFEST_FILENAME = "_standard_manifest.json"
+STANDARD_MANIFEST_SCHEMA = 4
+_INAPPLICABLE_KEY_PREVIEW = 8
+_STANDARD_METADATA_FILENAMES = frozenset(
+    {STANDARD_MANIFEST_FILENAME, "_provenance.json"}
+)
+STANDARD_STRATEGIES = (
+    ResolutionStrategy.HIGHEST,
+    ResolutionStrategy.LOWEST,
+    ResolutionStrategy.LOWEST_DIRECT,
+)
+_LOWER_HEX = frozenset("0123456789abcdef")
+_MAX_STORAGE_COMPONENT_LENGTH = 255
+_RESERVED_RESULT_DIRECTORIES = frozenset({"universal", "universal-selected"})
+_STANDARD_MANIFEST_FIELDS = frozenset(
+    {
+        "benchmark_schema",
+        "commit",
+        "source_start",
+        "source_end",
+        "mode",
+        "strategies",
+        "settings",
+        "corpus_hash",
+        "corpus_files",
+        "selected_files",
+        "available_logical_keys",
+        "selected_logical_keys",
+        "completed_logical_keys",
+        "unsupported_logical_keys",
+        "requires_matching_host_logical_keys",
+        "inapplicable_logical_keys",
+        "available_execution_keys",
+        "selected_execution_keys",
+        "completed_execution_keys",
+        "unsupported_execution_keys",
+        "file_execution_keys",
+        "complete",
+    }
+)
+
+
+def _is_standard_result_directory_component(value: str) -> bool:
+    """Return whether *value* can name a standard result directory."""
+    return bool(
+        is_portable_path_component(value)
+        and not value.casefold().endswith(".json")
+        and value.casefold() not in _RESERVED_RESULT_DIRECTORIES
+    )
+
+
+def _is_standard_result_scenario_name(value: str) -> bool:
+    """Return whether *value* can produce a standard JSON result filename."""
+    filename = f"{value}.json"
+    return bool(
+        is_portable_path_component(value)
+        and is_portable_path_component(
+            filename,
+            max_length=_MAX_STORAGE_COMPONENT_LENGTH,
+        )
+        and filename.casefold() not in _STANDARD_METADATA_FILENAMES
+    )
+
+
+def _casefold_collisions(values: list[str]) -> list[str]:
+    """Return normalized names that collide on case-insensitive filesystems."""
+    seen: set[str] = set()
+    collisions: set[str] = set()
+    for value in values:
+        folded = value.casefold()
+        if folded in seen:
+            collisions.add(folded)
+        seen.add(folded)
+    return sorted(collisions)
+
+
+def _result_directory(label: str) -> Path:
+    """Return a direct, non-symlinked child of the results directory."""
+    if RESULTS_DIR.is_symlink() or (RESULTS_DIR.exists() and not RESULTS_DIR.is_dir()):
+        msg = f"RESULTS_DIR must be a real directory: {RESULTS_DIR}"
+        raise ValueError(msg)
+    results_dir = RESULTS_DIR.resolve()
+    candidate = RESULTS_DIR / label
+    if (
+        candidate.is_symlink()
+        or (candidate.exists() and not candidate.is_dir())
+        or candidate.resolve().parent != results_dir
+    ):
+        msg = f"results directory for {label!r} must be a direct, real directory"
+        raise ValueError(msg)
+    return candidate
+
+
+def _safe_tree_members(root: Path) -> tuple[list[Path], list[Path]]:
+    """Return regular standard members below *root*, rejecting special members."""
+    if not root.exists():
+        return [], []
+    if root.is_symlink() or not root.is_dir():
+        msg = f"result namespace must be a real directory: {root}"
+        raise ValueError(msg)
+    files: list[Path] = []
+    directories: list[Path] = []
+    pending = [(root, True)]
+    while pending:
+        directory, top_level = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                if entry.is_symlink():
+                    msg = f"result namespace contains a symlink: {path}"
+                    raise ValueError(msg)
+                windows_name = entry.name.rstrip(" .").casefold()
+                if (
+                    top_level
+                    and (
+                        windows_name in _RESERVED_RESULT_DIRECTORIES
+                        or windows_name == "_provenance.json"
+                    )
+                    and entry.name != windows_name
+                ):
+                    msg = f"reserved result name has non-portable casing: {path}"
+                    raise ValueError(msg)
+                if top_level and entry.name in _RESERVED_RESULT_DIRECTORIES:
+                    if not entry.is_dir(follow_symlinks=False):
+                        msg = f"reserved result namespace must be a directory: {path}"
+                        raise ValueError(msg)
+                    continue
+                if not is_portable_path_component(
+                    entry.name,
+                    max_length=_MAX_STORAGE_COMPONENT_LENGTH,
+                ):
+                    msg = f"result namespace contains a non-portable member: {path}"
+                    raise ValueError(msg)
+                if entry.is_dir(follow_symlinks=False):
+                    if path.suffix.casefold() == ".json":
+                        msg = f"JSON result path must be a regular file: {path}"
+                        raise ValueError(msg)
+                    directories.append(path)
+                    pending.append((path, False))
+                elif entry.is_file(follow_symlinks=False):
+                    files.append(path)
+                else:
+                    msg = f"result namespace contains a non-regular member: {path}"
+                    raise ValueError(msg)
+    return files, directories
+
+
+def _is_standard_json_path(path: Path, output_dir: Path) -> bool:
+    relative = path.relative_to(output_dir)
+    return bool(
+        path.suffix.casefold() == ".json"
+        and relative.as_posix() != "_provenance.json"
+        and relative.parts[0] not in _RESERVED_RESULT_DIRECTORIES
+    )
+
+
+def _standard_json_paths(output_dir: Path) -> tuple[list[Path], list[Path]]:
+    files, directories = _safe_tree_members(output_dir)
+    return (
+        sorted(path for path in files if _is_standard_json_path(path, output_dir)),
+        directories,
+    )
+
+
+def _preflight_standard_result_parents(
+    output_dir: Path,
+    expected_result_keys: list[str],
+    files: list[Path],
+    directories: list[Path],
+) -> None:
+    """Validate every directory needed by the planned standard results."""
+    expected_parents: dict[str, str] = {}
+    expected_keys: dict[str, str] = {}
+    for key in expected_result_keys:
+        relative = Path(key)
+        canonical = relative.as_posix()
+        parts = relative.parts
+        scenario_name = (
+            parts[1].removesuffix(".json")
+            if len(parts) == 2 and parts[1].endswith(".json")
+            else ""
+        )
+        if (
+            relative.is_absolute()
+            or canonical != key
+            or len(parts) != 2
+            or not _is_standard_result_directory_component(parts[0])
+            or not scenario_name
+            or not _is_standard_result_scenario_name(scenario_name)
+        ):
+            msg = f"unsafe expected standard result key: {key!r}"
+            raise ValueError(msg)
+        folded_key = canonical.casefold()
+        if folded_key in expected_keys:
+            previous_key = expected_keys[folded_key]
+            msg = (
+                "expected standard result keys collide on case-insensitive "
+                "filesystems: "
+                f"{previous_key!r}, {canonical!r}"
+            )
+            raise ValueError(msg)
+        expected_keys[folded_key] = canonical
+
+        parent = parts[0]
+        folded = parent.casefold()
+        previous = expected_parents.setdefault(folded, parent)
+        if previous != parent:
+            msg = (
+                "expected standard result directories collide on "
+                f"case-insensitive filesystems: {previous!r}, {parent!r}"
+            )
+            raise ValueError(msg)
+
+    directory_paths = set(directories)
+    top_level: dict[str, bool] = {}
+    for path in [*files, *directories]:
+        relative = path.relative_to(output_dir)
+        if len(relative.parts) == 1:
+            top_level[relative.parts[0]] = path in directory_paths
+
+    for folded, expected in expected_parents.items():
+        aliases = sorted(name for name in top_level if name.casefold() == folded)
+        if len(aliases) > 1:
+            msg = (
+                "result namespace contains case-insensitive path collisions: "
+                + ", ".join(aliases)
+            )
+            raise ValueError(msg)
+        if not aliases:
+            continue
+        actual = aliases[0]
+        if actual != expected:
+            msg = (
+                f"expected standard result directory {expected!r} has "
+                f"non-portable casing: {actual!r}"
+            )
+            raise ValueError(msg)
+        if not top_level[actual]:
+            parent = output_dir / actual
+            msg = f"expected standard result parent must be a directory: {parent}"
+            raise ValueError(msg)
+
+
+def _strict_json_equal(
+    left: object,
+    right: object,
+) -> bool:
+    """Compare JSON values without Python's bool/int or int/float coercions."""
+    if type(left) is dict and type(right) is dict:
+        if (
+            any(type(key) is not str for key in left)
+            or any(type(key) is not str for key in right)
+            or set(left) != set(right)
+        ):
+            return False
+        return all(_strict_json_equal(left[key], right[key]) for key in left)
+    if type(left) is list and type(right) is list:
+        return len(left) == len(right) and all(
+            _strict_json_equal(left_item, right_item)
+            for left_item, right_item in zip(left, right, strict=True)
+        )
+    if type(left) is float and type(right) is float:
+        return math.isfinite(left) and math.isfinite(right) and left == right
+    if left is None or type(left) in {str, int, bool}:
+        return type(left) is type(right) and left == right
+    return False
+
+
+def standard_scenario_files() -> list[Path]:
+    """Return canonical single-environment scenarios and reject strategy clones."""
+    all_files = sorted(SCENARIOS_DIR.glob("*.toml"))
+    standard_files = [
+        path for path in all_files if not path.stem.casefold().startswith("universal")
+    ]
+    invalid = [
+        path.name
+        for path in standard_files
+        if path.is_symlink()
+        or not path.is_file()
+        or path.resolve().parent != SCENARIOS_DIR.resolve()
+        or not _is_standard_result_directory_component(path.stem)
+    ]
+    if invalid:
+        msg = "scenario files must be real top-level portable paths: " + ", ".join(
+            invalid
+        )
+        raise ValueError(msg)
+    clones = [
+        path.name
+        for path in standard_files
+        if path.stem.casefold().endswith(_LEGACY_STRATEGY_SUFFIXES)
+    ]
+    if clones:
+        msg = "legacy strategy-clone scenario files are not supported: " + ", ".join(
+            clones
+        )
+        raise ValueError(msg)
+    collisions = _casefold_collisions([path.stem for path in standard_files])
+    if collisions:
+        msg = (
+            "scenario file stems collide on case-insensitive filesystems: "
+            + ", ".join(collisions)
+        )
+        raise ValueError(msg)
+    return standard_files
+
+
+class StandardScenario(NamedTuple):
+    """One canonical single-environment scenario definition."""
+
+    toml_stem: str
+    name: str
+    definition: dict
+
+    @property
+    def logical_key(self) -> str:
+        """Return the stable corpus key independent of execution strategy."""
+        return f"{self.toml_stem}:{self.name}"
+
+
+class StandardExecution(NamedTuple):
+    """One scenario and resolution strategy selected for execution."""
+
+    scenario: StandardScenario
+    strategy: ResolutionStrategy
+
+    @property
+    def result_stem(self) -> str:
+        """Return the strategy-specific result-directory stem."""
+        if self.strategy is ResolutionStrategy.HIGHEST:
+            return self.scenario.toml_stem
+        return f"{self.scenario.toml_stem}-{self.strategy.value}"
+
+    @property
+    def result_key(self) -> str:
+        """Return the result path relative to a labeled run directory."""
+        return f"{self.result_stem}/{self.scenario.name}.json"
+
+
+class StandardRunPlan(NamedTuple):
+    """The admitted executions and host-inapplicable scenarios for one run."""
+
+    executions: list[StandardExecution]
+    targets_by_logical_key: dict[str, ResolveTarget]
+    inapplicable_logical_keys: list[str]
+
+
+def _standard_result_path(
+    output_dir: Path,
+    execution: StandardExecution,
+) -> Path:
+    """Return one safe regular result path inside *output_dir*."""
+    if not _is_standard_result_directory_component(
+        execution.result_stem
+    ) or not _is_standard_result_scenario_name(execution.scenario.name):
+        msg = f"unsafe standard result key: {execution.result_key!r}"
+        raise ValueError(msg)
+    if output_dir.is_symlink() or (output_dir.exists() and not output_dir.is_dir()):
+        msg = f"result namespace must be a real directory: {output_dir}"
+        raise ValueError(msg)
+    resolved_output_dir = output_dir.resolve()
+    result_dir = output_dir / execution.result_stem
+    if (
+        result_dir.is_symlink()
+        or (result_dir.exists() and not result_dir.is_dir())
+        or result_dir.resolve().parent != resolved_output_dir
+    ):
+        msg = f"result directory must be a direct, real child: {result_dir}"
+        raise ValueError(msg)
+    output_path = result_dir / f"{execution.scenario.name}.json"
+    if (
+        output_path.is_symlink()
+        or (output_path.exists() and not output_path.is_file())
+        or output_path.resolve().parent != result_dir.resolve()
+    ):
+        msg = (
+            "result path must be a regular file inside its scenario directory: "
+            f"{output_path}"
+        )
+        raise ValueError(msg)
+    return output_path
+
+
+class PreparedStandardExecution(NamedTuple):
+    """Validated inputs shared by cache validation and actual resolution."""
+
+    requirement_strings: list[str]
+    constraint_strings: list[str]
+    config: ResolveInputs
+    target: ResolveTarget
+    expected_input: dict[str, object]
+
+
+def load_standard_corpus(files: list[Path]) -> list[StandardScenario]:
+    """Load canonical scenarios from *files* in stable declaration order."""
+    stem_collisions = _casefold_collisions([path.stem for path in files])
+    if stem_collisions:
+        msg = (
+            "scenario file stems collide on case-insensitive filesystems: "
+            + ", ".join(stem_collisions)
+        )
+        raise ValueError(msg)
+    rows: list[StandardScenario] = []
+    for path in files:
+        generated_stems = [
+            path.stem,
+            f"{path.stem}-{ResolutionStrategy.LOWEST.value}",
+            f"{path.stem}-{ResolutionStrategy.LOWEST_DIRECT.value}",
+        ]
+        if any(
+            not _is_standard_result_directory_component(stem)
+            for stem in generated_stems
+        ):
+            msg = f"scenario file stem must be a portable ASCII filename: {path.stem!r}"
+            raise ValueError(msg)
+        with path.open("rb") as f:
+            scenarios = tomllib.load(f)
+        invalid_names = sorted(
+            name
+            for name in scenarios
+            if not isinstance(name, str) or not _is_standard_result_scenario_name(name)
+        )
+        if invalid_names:
+            msg = f"{path.name} has non-portable scenario name(s): " + ", ".join(
+                repr(name) for name in invalid_names
+            )
+            raise ValueError(msg)
+        name_collisions = _casefold_collisions(list(scenarios))
+        if name_collisions:
+            msg = (
+                f"{path.name} has case-insensitive scenario-name collisions: "
+                + ", ".join(name_collisions)
+            )
+            raise ValueError(msg)
+        declared = sorted(
+            name for name, definition in scenarios.items() if "resolution" in definition
+        )
+        if declared:
+            msg = (
+                f"{path.name} declares resolution policy for canonical scenario(s): "
+                + ", ".join(declared)
+            )
+            raise ValueError(msg)
+        rows.extend(
+            StandardScenario(path.stem, name, definition)
+            for name, definition in scenarios.items()
+        )
+    for row in rows:
+        validate_scenario_settings(row.logical_key, row.definition)
+        parse_trust_unverified_sdist_deps(row.logical_key, row.definition)
+        parse_scenario_requirement_strings(row.logical_key, row.definition)
+        parse_scenario_vcs_config(row.logical_key, row.definition)
+        parse_scenario_project_metadata(row.logical_key, row.definition)
+        indexes = parse_scenario_indexes(row.logical_key, row.definition)
+        parse_scenario_index_routes(row.logical_key, row.definition, indexes)
+        marker_environment = parse_marker_environment(row.name, row.definition)
+        build_policy_overrides = parse_scenario_build_packages(
+            row.name,
+            row.definition,
+        )
+        if parse_unsupported_reason(row.logical_key, row.definition) is None:
+            validate_scenario_build_policy(
+                row.name,
+                marker_environment,
+                build_policy_overrides,
+            )
+        parse_requires_matching_host(row.name, row.definition, marker_environment)
+    return rows
+
+
+def standard_corpus_hash(rows: list[StandardScenario]) -> str:
+    """Hash every parsed canonical definition and its stable logical key."""
+    encoded = json.dumps(
+        {row.logical_key: row.definition for row in rows},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def standard_run_plan(
+    rows: list[StandardScenario],
+    strategies: tuple[ResolutionStrategy, ...],
+    host: BenchmarkHost,
+) -> StandardRunPlan:
+    """Plan each scenario once, then expand admitted targets by strategy."""
+    targets: dict[str, ResolveTarget] = {}
+    inapplicable: list[str] = []
+    for row in rows:
+        if parse_unsupported_reason(row.logical_key, row.definition) is not None:
+            continue
+        marker_environment = parse_marker_environment(row.name, row.definition)
+        requires_matching_host = parse_requires_matching_host(
+            row.name,
+            row.definition,
+            marker_environment,
+        )
+        admission = host.target_for(
+            row.definition["python_version"],
+            marker_environment,
+            requires_matching_host=requires_matching_host,
+        )
+        if admission.target is None:
+            inapplicable.append(row.logical_key)
+            continue
+        targets[row.logical_key] = admission.target
+
+    executions = [
+        StandardExecution(row, strategy)
+        for strategy in strategies
+        for row in rows
+        if row.logical_key in targets
+    ]
+    return StandardRunPlan(executions, targets, sorted(inapplicable))
+
+
+def _report_host_inapplicable(logical_keys: list[str]) -> None:
+    """Print a bounded summary of scenarios this host cannot run faithfully."""
+    if not logical_keys:
+        return
+    count = len(logical_keys)
+    noun = "scenario" if count == 1 else "scenarios"
+    print(f"Host-inapplicable: {count} {noun}; {HOST_TAG_MISMATCH_REASON}.")
+    print("  " + ", ".join(logical_keys[:_INAPPLICABLE_KEY_PREVIEW]))
+    remaining = count - _INAPPLICABLE_KEY_PREVIEW
+    if remaining > 0:
+        print(
+            f"  ... {remaining} more; exact keys are in {STANDARD_MANIFEST_FILENAME}."
+        )
+
+
+def standard_execution_keys(
+    rows: list[StandardScenario],
+    strategies: tuple[ResolutionStrategy, ...],
+) -> list[str]:
+    """Return every logical execution key, including declared unsupported rows."""
+    return sorted(
+        StandardExecution(row, strategy).result_key
+        for strategy in strategies
+        for row in rows
+    )
+
+
+def _requires_matching_host_logical_keys(rows: list[StandardScenario]) -> list[str]:
+    """Return scenarios whose target must match the physical host."""
+    required: list[str] = []
+    for row in rows:
+        marker_environment = parse_marker_environment(row.name, row.definition)
+        if parse_requires_matching_host(
+            row.name,
+            row.definition,
+            marker_environment,
+        ):
+            required.append(row.logical_key)
+    return sorted(required)
+
+
+SCENARIO_WALL_TIMEOUT_SECONDS = 120
+
+
+CACHE_DIR = BENCHMARKS_DIR / "cache"
+
+
+def standard_benchmark_settings(host: BenchmarkHost) -> dict[str, object]:
+    """Return the global settings shared by every standard result."""
+    return {
+        "dist_policy": DistPolicy.WHEEL_OR_SDIST.value,
+        "build_policy": BuildPolicy.NEVER.value,
+        "trust_unverified_sdist_deps_default": (
+            DEFAULT_SCENARIO_TRUST_UNVERIFIED_SDIST_DEPS
+        ),
+        "max_iterations": DEFAULT_MAX_ITERATIONS,
+        "wall_timeout_seconds": host.wall_timeout_seconds,
+        "host": host.identity(),
+    }
+
+
+def _clean_source_identity(source: object) -> bool:
+    if not isinstance(source, dict) or set(source) != {
+        "commit",
+        "dirty",
+        "diff_hash",
+    }:
+        return False
+    commit = source.get("commit")
+    return (
+        isinstance(commit, str)
+        and len(commit) in {40, 64}
+        and all(character in _LOWER_HEX for character in commit)
+        and source.get("dirty") is False
+        and source.get("diff_hash") is None
+    )
+
+
+def _standard_result_data_valid(
+    data: object,
+    expected_input: dict,
+) -> bool:
+    if not isinstance(data, dict) or set(data) != {"input", "result", "stats"}:
+        return False
+    if not _strict_json_equal(data.get("input"), expected_input):
+        return False
+    outcome = data["result"]
+    return valid_outcome(outcome) and valid_statistics(
+        data["stats"], len(outcome["pins"])
+    )
+
+
+def _result_input(
+    execution: StandardExecution,
+    *,
+    commit: str,
+    source: dict[str, str | bool | None],
+    corpus_hash: str,
+    settings_digest: str,
+) -> dict[str, object]:
+    return {
+        "benchmark_schema": STANDARD_MANIFEST_SCHEMA,
+        "commit": commit,
+        "source": source,
+        "corpus_hash": corpus_hash,
+        "logical_key": execution.scenario.logical_key,
+        "execution_key": execution.result_key,
+        "settings_hash": settings_digest,
+    }
+
+
+def _standard_result_files(output_dir: Path) -> list[str]:
+    if not output_dir.is_dir():
+        return []
+    paths, _directories = _standard_json_paths(output_dir)
+    files: list[str] = []
+    for path in paths:
+        key = path.relative_to(output_dir).as_posix()
+        if key == STANDARD_MANIFEST_FILENAME:
+            continue
+        files.append(key)
+    return sorted(files)
+
+
+def _completed_standard_executions(
+    output_dir: Path,
+    executions: list[StandardExecution],
+    prepared_executions: Mapping[str, PreparedStandardExecution],
+) -> list[str]:
+    completed: list[str] = []
+    for execution in executions:
+        path = output_dir / execution.result_key
+        try:
+            data = read_benchmark_json(path)
+        except (OSError, ValueError):
+            continue
+        prepared = prepared_executions[execution.result_key]
+        if _standard_result_data_valid(data, prepared.expected_input):
+            completed.append(execution.result_key)
+    return sorted(completed)
+
+
+def standard_manifest_contract(  # noqa: PLR0913 - explicit contract fields
+    *,
+    commit: str,
+    mode: str,
+    all_rows: list[StandardScenario],
+    selected_rows: list[StandardScenario],
+    corpus_files: list[str],
+    selected_files: list[str],
+    strategies: tuple[ResolutionStrategy, ...],
+    corpus_hash: str,
+    plan: StandardRunPlan,
+    settings: dict[str, object],
+) -> dict[str, object]:
+    """Return the immutable identity of one standard benchmark run."""
+    unsupported_rows = [
+        row for row in selected_rows if "unsupported_reason" in row.definition
+    ]
+    return {
+        "benchmark_schema": STANDARD_MANIFEST_SCHEMA,
+        "commit": commit,
+        "mode": mode,
+        "strategies": [strategy.value for strategy in strategies],
+        "settings": settings,
+        "corpus_hash": corpus_hash,
+        "corpus_files": sorted(corpus_files),
+        "selected_files": sorted(selected_files),
+        "available_logical_keys": sorted(row.logical_key for row in all_rows),
+        "selected_logical_keys": sorted(row.logical_key for row in selected_rows),
+        "unsupported_logical_keys": sorted(row.logical_key for row in unsupported_rows),
+        "requires_matching_host_logical_keys": (
+            _requires_matching_host_logical_keys(selected_rows)
+        ),
+        "inapplicable_logical_keys": plan.inapplicable_logical_keys,
+        "available_execution_keys": standard_execution_keys(all_rows, strategies),
+        "selected_execution_keys": standard_execution_keys(selected_rows, strategies),
+        "unsupported_execution_keys": sorted(
+            StandardExecution(row, strategy).result_key
+            for row in unsupported_rows
+            for strategy in strategies
+        ),
+    }
+
+
+def _standard_manifest_matches_contract(
+    data: object,
+    contract: dict[str, object],
+) -> bool:
+    """Return whether an existing manifest owns this exact run namespace."""
+    return bool(
+        isinstance(data, dict)
+        and set(data) == _STANDARD_MANIFEST_FIELDS
+        and all(
+            key in data and _strict_json_equal(data[key], value)
+            for key, value in contract.items()
+        )
+    )
+
+
+def _clear_standard_result_namespace(
+    paths: list[Path],
+    directories: list[Path],
+) -> None:
+    """Remove standard JSON results and now-empty standard directories."""
+    for path in paths:
+        path.unlink()
+    for directory in sorted(
+        directories,
+        key=lambda path: len(path.parts),
+        reverse=True,
+    ):
+        if any(directory.iterdir()):
+            continue
+        directory.rmdir()
+
+
+def prepare_standard_result_namespace(
+    output_dir: Path,
+    contract: dict[str, object],
+    expected_result_keys: list[str],
+    *,
+    force: bool,
+) -> None:
+    """Validate or safely clear the standard result namespace for one run."""
+    files, directories = _safe_tree_members(output_dir)
+    paths = sorted(path for path in files if _is_standard_json_path(path, output_dir))
+    _preflight_standard_result_parents(
+        output_dir,
+        expected_result_keys,
+        files,
+        directories,
+    )
+    if force:
+        _clear_standard_result_namespace(paths, directories)
+        return
+    if not paths:
+        return
+
+    manifest_path = output_dir / STANDARD_MANIFEST_FILENAME
+    if manifest_path not in paths:
+        msg = (
+            f"existing standard results in {output_dir} have no owning manifest; "
+            "use --force or a new --commit label"
+        )
+        raise ValueError(msg)
+    try:
+        manifest = read_benchmark_json(manifest_path)
+    except (OSError, ValueError) as exc:
+        msg = (
+            f"existing standard manifest is unreadable: {manifest_path}; "
+            "use --force or a new --commit label"
+        )
+        raise ValueError(msg) from exc
+    if not _standard_manifest_matches_contract(manifest, contract):
+        msg = (
+            f"existing standard manifest does not match this run: {manifest_path}; "
+            "use --force or a new --commit label"
+        )
+        raise ValueError(msg)
+
+    expected = set(expected_result_keys)
+    unexpected = sorted(
+        path.relative_to(output_dir).as_posix()
+        for path in paths
+        if path != manifest_path
+        and path.relative_to(output_dir).as_posix() not in expected
+    )
+    if unexpected:
+        msg = (
+            f"existing standard result namespace contains stale files: "
+            f"{', '.join(unexpected)}; use --force or a new --commit label"
+        )
+        raise ValueError(msg)
+
+
+def _is_exact_partition(whole: list[str], *parts: list[str]) -> bool:
+    """Return whether disjoint parts contain every member of whole."""
+    combined = [item for part in parts for item in part]
+    return len(combined) == len(set(combined)) and sorted(combined) == whole
+
+
+class StandardCompletionState(NamedTuple):
+    """Terminal logical keys, execution keys, and files for one standard run."""
+
+    completed_logical_keys: list[str]
+    unsupported_logical_keys: list[str]
+    completed_execution_keys: list[str]
+    unsupported_execution_keys: list[str]
+    inapplicable_execution_keys: list[str]
+    file_execution_keys: list[str]
+
+
+def _standard_completion_state(
+    output_dir: Path,
+    selected_rows: list[StandardScenario],
+    strategies: tuple[ResolutionStrategy, ...],
+    plan: StandardRunPlan,
+    prepared_executions: Mapping[str, PreparedStandardExecution],
+) -> StandardCompletionState:
+    """Derive each terminal partition from the selected rows and result files."""
+    completed_execution_keys = _completed_standard_executions(
+        output_dir,
+        plan.executions,
+        prepared_executions,
+    )
+    completed_set = set(completed_execution_keys)
+    supported_rows = [
+        row
+        for row in selected_rows
+        if "unsupported_reason" not in row.definition
+        and row.logical_key not in plan.inapplicable_logical_keys
+    ]
+    completed_logical_keys = sorted(
+        row.logical_key
+        for row in supported_rows
+        if all(
+            StandardExecution(row, strategy).result_key in completed_set
+            for strategy in strategies
+        )
+    )
+
+    unsupported_rows = [
+        row for row in selected_rows if "unsupported_reason" in row.definition
+    ]
+    unsupported_logical_keys = sorted(row.logical_key for row in unsupported_rows)
+    unsupported_execution_keys = sorted(
+        StandardExecution(row, strategy).result_key
+        for row in unsupported_rows
+        for strategy in strategies
+    )
+
+    inapplicable_rows = [
+        row
+        for row in selected_rows
+        if row.logical_key in plan.inapplicable_logical_keys
+    ]
+    inapplicable_execution_keys = sorted(
+        StandardExecution(row, strategy).result_key
+        for row in inapplicable_rows
+        for strategy in strategies
+    )
+    return StandardCompletionState(
+        completed_logical_keys=completed_logical_keys,
+        unsupported_logical_keys=unsupported_logical_keys,
+        completed_execution_keys=completed_execution_keys,
+        unsupported_execution_keys=unsupported_execution_keys,
+        inapplicable_execution_keys=inapplicable_execution_keys,
+        file_execution_keys=_standard_result_files(output_dir),
+    )
+
+
+def _standard_run_is_complete(
+    state: StandardCompletionState,
+    selected_rows: list[StandardScenario],
+    strategies: tuple[ResolutionStrategy, ...],
+    plan: StandardRunPlan,
+    source_start: dict[str, str | bool | None],
+    source_end: dict[str, str | bool | None] | None,
+    *,
+    finalize: bool,
+) -> bool:
+    """Return whether the terminal state satisfies the standard-run contract."""
+    selected_logical_keys = sorted(row.logical_key for row in selected_rows)
+    selected_execution_keys = standard_execution_keys(selected_rows, strategies)
+    expected_execution_keys = sorted(item.result_key for item in plan.executions)
+    return bool(
+        finalize
+        and _clean_source_identity(source_start)
+        and _clean_source_identity(source_end)
+        and source_end == source_start
+        and _is_exact_partition(
+            selected_logical_keys,
+            state.completed_logical_keys,
+            state.unsupported_logical_keys,
+            plan.inapplicable_logical_keys,
+        )
+        and _is_exact_partition(
+            selected_execution_keys,
+            state.completed_execution_keys,
+            state.unsupported_execution_keys,
+            state.inapplicable_execution_keys,
+        )
+        and state.completed_execution_keys == expected_execution_keys
+        and state.file_execution_keys == expected_execution_keys
+    )
+
+
+def write_standard_manifest(  # noqa: PLR0913 - explicit contract fields
+    path: Path,
+    *,
+    commit: str,
+    source_start: dict[str, str | bool | None],
+    source_end: dict[str, str | bool | None] | None,
+    mode: str,
+    all_rows: list[StandardScenario],
+    selected_rows: list[StandardScenario],
+    corpus_files: list[str],
+    selected_files: list[str],
+    strategies: tuple[ResolutionStrategy, ...],
+    corpus_hash: str,
+    plan: StandardRunPlan,
+    settings: dict[str, object],
+    prepared_executions: Mapping[str, PreparedStandardExecution],
+    finalize: bool,
+) -> bool:
+    """Write the strict standard-suite contract and return its completeness."""
+    output_dir = path.parent
+    contract = standard_manifest_contract(
+        commit=commit,
+        mode=mode,
+        all_rows=all_rows,
+        selected_rows=selected_rows,
+        corpus_files=corpus_files,
+        selected_files=selected_files,
+        strategies=strategies,
+        corpus_hash=corpus_hash,
+        plan=plan,
+        settings=settings,
+    )
+    state = _standard_completion_state(
+        output_dir,
+        selected_rows,
+        strategies,
+        plan,
+        prepared_executions,
+    )
+    complete = _standard_run_is_complete(
+        state,
+        selected_rows,
+        strategies,
+        plan,
+        source_start,
+        source_end,
+        finalize=finalize,
+    )
+    data = {
+        **contract,
+        "source_start": source_start,
+        "source_end": source_end,
+        "completed_logical_keys": state.completed_logical_keys,
+        "completed_execution_keys": state.completed_execution_keys,
+        "file_execution_keys": state.file_execution_keys,
+        "complete": complete,
+    }
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return complete
+
+
+def resolve_scenario(
+    requirements: dict[str, VersionRange],
+    constraints: dict[str, VersionRange] | None = None,
+    *,
+    config: ResolveInputs,
+    target: ResolveTarget,
+    host: BenchmarkHost,
+) -> dict:
+    """Resolve requirements and return stats dict."""
+    inputs = build_benchmark_resolver_inputs(requirements, constraints)
+    with FetchCoordinator(
+        HttpxAsyncTransport(),
+        indexes=list(config.indexes),
+        cache_dir=CACHE_DIR,
+        index_routes=index_routes(config),
+    ) as coordinator:
+        provider = build_benchmark_provider(
+            coordinator,
+            config=config,
+            target=target,
+            inputs=inputs,
+        )
+        resolver = Resolver(
+            provider,
+            range_type=VersionRange,
+            root_version="0",
+            format_range=provider.format_range,
+        )
+
+        pins: dict[str, str] = {}
+        yanked_stats = YankStats()
+        start = time.monotonic()
+        try:
+            with host.wall_timeout():
+                try:
+                    raw = resolver.resolve(
+                        inputs.requirements,
+                        constraints=inputs.constraints,
+                    )
+                except (
+                    ResolutionError,
+                    MissingExtraError,
+                    YankAdmissionRequiredError,
+                ) as exc:
+                    raw, provider = retry_yanked_resolution(
+                        provider,
+                        resolver,
+                        partial(
+                            build_benchmark_provider,
+                            coordinator,
+                            config=config,
+                            target=target,
+                            inputs=inputs,
+                        ),
+                        inputs,
+                        exc,
+                        yanked_stats,
+                    )
+            elapsed = time.monotonic() - start
+            pins = dict(
+                sorted(
+                    (canonicalize_name(name), str(version))
+                    for name, version in raw.items()
+                    if split_extra(name)[1] is None
+                )
+            )
+            success = True
+            error = None
+            packages_resolved = len(pins)
+        except (BenchmarkTimeout, Exception) as exc:
+            elapsed = time.monotonic() - start
+            success = False
+            error = f"{type(exc).__name__}: {exc}"
+            packages_resolved = 0
+
+        rstats = resolver.stats
+        pstats = provider.stats
+        return {
+            "result": {
+                "success": success,
+                "error": error,
+                "pins": pins,
+            },
+            "stats": {
+                "yanked_proxy_rounds": yanked_stats.rounds,
+                "rounds": rstats.rounds,
+                "decisions": rstats.decisions,
+                "conflicts": rstats.conflicts,
+                "derivations": rstats.derivations,
+                "backjumps": rstats.backjumps,
+                "restarts": rstats.restarts,
+                "incompatibilities_learned": rstats.incompatibilities_learned,
+                "listings_fetched": pstats.listings_fetched,
+                "metadata_fetched": pstats.metadata_fetched,
+                "sdist_pkg_info_fetched": pstats.sdist_pkg_info_fetched,
+                "distributions_seen": pstats.distributions_seen,
+                "wheels_seen": pstats.wheels_seen,
+                "sdists_seen": pstats.sdists_seen,
+                "excluded_by_python": pstats.excluded_by_python,
+                "excluded_by_time": pstats.excluded_by_time,
+                "excluded_by_dist_policy": pstats.excluded_by_dist_policy,
+                "excluded_by_build_policy": pstats.excluded_by_build_policy,
+                "sdist_pyproject_fallbacks": pstats.sdist_pyproject_fallbacks,
+                "get_dependencies_calls": pstats.get_dependencies_calls,
+                "choose_version_calls": pstats.choose_version_calls,
+                "prioritize_calls": pstats.prioritize_calls,
+                "look_ahead_rejections": pstats.look_ahead_rejections,
+                "packages_resolved": packages_resolved,
+                "wall_time_seconds": round(elapsed, 3),
+            },
+        }
+
+
+def _expected_input(  # noqa: PLR0913 - assembling the JSON dump key
+    commit: str,
+    python_version: str,
+    requirement_strings: list[str],
+    constraint_strings: list[str],
+    datetime_str: str | None,
+    project_name: str | None,
+    project_extras: list[str],
+    *,
+    vcs_config: VcsConfig,
+    marker_environment: dict[str, str],
+    indexes: list[IndexConfig],
+    index_routes: Mapping[str, str],
+    build_packages: list[str] | None = None,
+    resolution_strategy: ResolutionStrategy = ResolutionStrategy.HIGHEST,
+    trust_unverified_sdist_deps: bool = False,
+) -> dict:
+    """Build the JSON-serialisable ``input`` block describing the scenario."""
+    expected_input: dict = {
+        "commit": commit,
+        "python_version": python_version,
+        "requirements": requirement_strings,
+    }
+    if constraint_strings:
+        expected_input["constraints"] = constraint_strings
+    if datetime_str:
+        expected_input["datetime"] = datetime_str
+    if project_name:
+        expected_input["project_name"] = project_name
+        expected_input["project_extras"] = project_extras
+    if vcs_config.policy is not VcsPolicy.BLOCK:
+        expected_input["vcs_policy"] = vcs_config.policy.value
+        expected_input["vcs_allowed_schemes"] = sorted(vcs_config.allowed_schemes)
+        expected_input["vcs_allowed_repos"] = list(vcs_config.allowed_repos)
+        expected_input["vcs_require_pin"] = vcs_config.require_pin
+    if marker_environment:
+        expected_input["marker_environment"] = dict(sorted(marker_environment.items()))
+    if list(indexes) != list(DEFAULT_INDEXES):
+        expected_input["indexes"] = benchmark_index_settings(indexes)
+    if index_routes:
+        expected_input["index_routes"] = [
+            {"name": name, "index": index} for name, index in index_routes.items()
+        ]
+    if build_packages:
+        expected_input["build_packages"] = list(build_packages)
+    if resolution_strategy is not ResolutionStrategy.HIGHEST:
+        expected_input["resolution"] = resolution_strategy.value
+    if trust_unverified_sdist_deps:
+        expected_input["trust_unverified_sdist_deps"] = True
+    return expected_input
+
+
+def parse_marker_environment(
+    scenario_name: str,
+    scenario: dict,
+) -> dict[str, str]:
+    """Read the ``marker_environment`` table + ``platform_system`` shorthand."""
+    return parse_target_marker_environment(scenario_name, scenario)
+
+
+def prepare_standard_execution(
+    execution: StandardExecution,
+    target: ResolveTarget,
+    *,
+    commit: str,
+    source: dict[str, str | bool | None],
+    corpus_hash: str,
+    settings_digest: str,
+) -> PreparedStandardExecution:
+    """Prepare and identify one execution without performing network work."""
+    scenario_name = execution.scenario.name
+    scenario = execution.scenario.definition
+    validate_scenario_settings(scenario_name, scenario)
+    trust_unverified_sdist_deps = parse_trust_unverified_sdist_deps(
+        scenario_name,
+        scenario,
+    )
+    requirement_inputs = parse_scenario_requirement_strings(scenario_name, scenario)
+    vcs_config = parse_scenario_vcs_config(scenario_name, scenario)
+    project_metadata = parse_scenario_project_metadata(scenario_name, scenario)
+    indexes = parse_scenario_indexes(scenario_name, scenario)
+    index_routes = parse_scenario_index_routes(scenario_name, scenario, indexes)
+    python_version: str = scenario["python_version"]
+    requirement_strings = requirement_inputs.requirements
+    constraint_strings = requirement_inputs.constraints
+    marker_environment = parse_marker_environment(scenario_name, scenario)
+    build_policy_overrides = parse_scenario_build_packages(scenario_name, scenario)
+    if parse_unsupported_reason(scenario_name, scenario) is None:
+        validate_scenario_build_policy(
+            scenario_name,
+            marker_environment,
+            build_policy_overrides,
+        )
+    datetime_str: str | None = scenario.get("datetime")
+    project_name = project_metadata.project_name
+    project_extras = project_metadata.project_extras
+    if project_name:
+        requirement_strings.extend(
+            expand_project_extras(
+                project_name,
+                project_extras,
+                project_metadata.optional_dependencies,
+                marker_environment=target.marker_env,
+            )
+        )
+    uploaded_prior_to = parse_datetime(datetime_str) if datetime_str else None
+    config = build_benchmark_config(
+        uploaded_prior_to=uploaded_prior_to,
+        indexes=indexes,
+        index_routes=index_routes,
+        build_policy_overrides=build_policy_overrides,
+        resolution=execution.strategy,
+        trust_unverified_sdist_deps=trust_unverified_sdist_deps,
+        vcs=vcs_config,
+    )
+    expected_input = {
+        **_expected_input(
+            commit,
+            python_version,
+            requirement_strings,
+            constraint_strings,
+            datetime_str,
+            project_name,
+            project_extras,
+            vcs_config=vcs_config,
+            marker_environment=marker_environment,
+            indexes=indexes,
+            index_routes=index_routes,
+            build_packages=list(build_policy_overrides),
+            resolution_strategy=execution.strategy,
+            trust_unverified_sdist_deps=trust_unverified_sdist_deps,
+        ),
+        **_result_input(
+            execution,
+            commit=commit,
+            source=source,
+            corpus_hash=corpus_hash,
+            settings_digest=settings_digest,
+        ),
+    }
+    return PreparedStandardExecution(
+        requirement_strings=requirement_strings,
+        constraint_strings=constraint_strings,
+        config=config,
+        target=target,
+        expected_input=expected_input,
+    )
+
+
+def process_scenario(
+    execution: StandardExecution,
+    commit: str,
+    *,
+    force: bool,
+    prepared: PreparedStandardExecution,
+    host: BenchmarkHost,
+) -> None:
+    """Resolve one scenario and save results."""
+    scenario_name = execution.scenario.name
+
+    run_dir = _result_directory(commit)
+    output_path = _standard_result_path(run_dir, execution)
+    output_dir = output_path.parent
+
+    if output_path.exists() and not force:
+        try:
+            existing = read_benchmark_json(output_path)
+        except (OSError, ValueError):
+            existing = None
+        if _standard_result_data_valid(existing, prepared.expected_input):
+            return
+
+    print(f"  {scenario_name} ", end="", flush=True)
+
+    requirement_marker_env = dict(prepared.target.marker_env)
+    requirements = parse_requirements(
+        prepared.requirement_strings,
+        vcs_config=prepared.config.vcs,
+        marker_environment=requirement_marker_env,
+    )
+    constraints = (
+        parse_requirements(
+            prepared.constraint_strings,
+            vcs_config=prepared.config.vcs,
+            marker_environment=requirement_marker_env,
+        )
+        if prepared.constraint_strings
+        else None
+    )
+    data = resolve_scenario(
+        requirements,
+        constraints,
+        config=prepared.config,
+        target=prepared.target,
+        host=host,
+    )
+    data["input"] = prepared.expected_input
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(data, indent=2) + "\n")
+
+    stats = data["stats"]
+    if data["result"]["success"]:
+        print(
+            f"ok ({stats['packages_resolved']} pkgs, "
+            f"{stats['decisions']} decisions, "
+            f"{stats['conflicts']} conflicts, "
+            f"{stats['wall_time_seconds']}s)"
+        )
+    else:
+        print(f"FAILED: {data['result']['error']}")
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Run nab resolution scenarios")
+    parser.add_argument(
+        "--commit",
+        type=result_directory_label,
+        default=None,
+        help="Label for this run (default: git short hash of HEAD)",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Clear and replace existing standard results for this label",
+    )
+    parser.add_argument(
+        "--strategy-matrix",
+        action="store_true",
+        help="Run every selected scenario under highest, lowest, and lowest-direct",
+    )
+    parser.add_argument(
+        "--toml",
+        action="append",
+        help="Restrict the canonical corpus to a TOML stem; may be repeated",
+    )
+    args = parser.parse_args(argv)
+
+    commit = args.commit
+    if commit is None:
+        try:
+            commit = result_directory_label(get_git_commit(short=True))
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            parser.error(
+                "cannot read the benchmark checkout's revision. "
+                "Use --commit to name this run."
+            )
+        except argparse.ArgumentTypeError as exc:
+            parser.error(str(exc))
+    source_start = get_git_source_state()
+
+    if not SCENARIOS_DIR.is_dir():
+        print(f"Error: {SCENARIOS_DIR} does not exist")
+        sys.exit(1)
+
+    try:
+        all_files = standard_scenario_files()
+    except ValueError as exc:
+        print(f"Error: {exc}")
+        sys.exit(1)
+    if not all_files:
+        print(f"No scenario files found in {SCENARIOS_DIR}")
+        sys.exit(1)
+
+    if args.toml:
+        duplicates = sorted({stem for stem in args.toml if args.toml.count(stem) > 1})
+        if duplicates:
+            parser.error("duplicate TOML stem(s): " + ", ".join(duplicates))
+        for stem in args.toml:
+            for suffix in ("-lowest-direct", "-lowest"):
+                if stem.endswith(suffix):
+                    canonical = stem.removesuffix(suffix)
+                    parser.error(
+                        f"strategy-clone stem {stem!r} was retired; use --toml "
+                        f"{canonical} --strategy-matrix"
+                    )
+        by_stem = {path.stem: path for path in all_files}
+        missing = sorted(set(args.toml) - by_stem.keys())
+        if missing:
+            parser.error("unknown TOML stem(s): " + ", ".join(missing))
+        selected_files = [by_stem[stem] for stem in args.toml]
+    else:
+        selected_files = all_files
+
+    try:
+        all_rows = load_standard_corpus(all_files)
+    except (TypeError, ValueError) as exc:
+        parser.error(str(exc))
+    selected_stems = {path.stem for path in selected_files}
+    selected_rows = [row for row in all_rows if row.toml_stem in selected_stems]
+    strategies = (
+        STANDARD_STRATEGIES if args.strategy_matrix else (ResolutionStrategy.HIGHEST,)
+    )
+    mode = "strategy-matrix" if args.strategy_matrix else "default"
+    corpus_hash = standard_corpus_hash(all_rows)
+    host = BenchmarkHost.current(SCENARIO_WALL_TIMEOUT_SECONDS)
+    plan = standard_run_plan(selected_rows, strategies, host)
+    execution_plan = plan.executions
+    settings = standard_benchmark_settings(host)
+    settings_digest = settings_hash(settings)
+    prepared_executions = {
+        execution.result_key: prepare_standard_execution(
+            execution,
+            plan.targets_by_logical_key[execution.scenario.logical_key],
+            commit=commit,
+            source=source_start,
+            corpus_hash=corpus_hash,
+            settings_digest=settings_digest,
+        )
+        for execution in execution_plan
+    }
+    contract = standard_manifest_contract(
+        commit=commit,
+        mode=mode,
+        all_rows=all_rows,
+        selected_rows=selected_rows,
+        corpus_files=[path.stem for path in all_files],
+        selected_files=[path.stem for path in selected_files],
+        strategies=strategies,
+        corpus_hash=corpus_hash,
+        plan=plan,
+        settings=settings,
+    )
+    try:
+        output_dir = _result_directory(commit)
+        prepare_standard_result_namespace(
+            output_dir,
+            contract,
+            sorted(execution.result_key for execution in execution_plan),
+            force=args.force,
+        )
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    manifest_path = output_dir / STANDARD_MANIFEST_FILENAME
+    manifest_kwargs = {
+        "commit": commit,
+        "source_start": source_start,
+        "mode": mode,
+        "all_rows": all_rows,
+        "selected_rows": selected_rows,
+        "corpus_files": [path.stem for path in all_files],
+        "selected_files": [path.stem for path in selected_files],
+        "strategies": strategies,
+        "corpus_hash": corpus_hash,
+        "plan": plan,
+        "settings": settings,
+        "prepared_executions": prepared_executions,
+    }
+    write_standard_manifest(
+        manifest_path,
+        **manifest_kwargs,
+        source_end=None,
+        finalize=False,
+    )
+
+    print(f"Running scenarios for commit: {commit} ({mode})")
+    _report_host_inapplicable(plan.inapplicable_logical_keys)
+    previous_stem: str | None = None
+    for execution in execution_plan:
+        if execution.result_stem != previous_stem:
+            print(f"\n--- {execution.result_stem} ---")
+            previous_stem = execution.result_stem
+        process_scenario(
+            execution,
+            commit,
+            force=args.force,
+            prepared=prepared_executions[execution.result_key],
+            host=host,
+        )
+
+    complete = write_standard_manifest(
+        manifest_path,
+        **manifest_kwargs,
+        source_end=get_git_source_state(),
+        finalize=True,
+    )
+    if not complete:
+        print(f"Error: standard benchmark manifest is incomplete: {manifest_path}")
+        raise SystemExit(1)
+
+    print(f"\nResults saved to {output_dir}/")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,4 +1,4 @@
-"""Property tests for :class:`nab_project.fetch.FetchCoordinator`.
+"""Property tests for :class:`nab_project.fetch.coordinator.FetchCoordinator`.
 
 Drives the real coordinator (real thread, real event loop, real queue)
 with a fake async index client that completes requests in randomised
@@ -32,9 +32,10 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from nab_index.client import SdistFile, WheelFile
-from nab_project.fetch import FetchCoordinator
-from nab_provider.store import sdist_artifact_key
+from nab_project.fetch.coordinator import FetchCoordinator
+from nab_provider.index.files import SdistFile, WheelFile
+from nab_provider.index.listing import ListingResult
+from nab_provider.index.store import sdist_artifact_key
 
 pytestmark = pytest.mark.property
 
@@ -110,29 +111,14 @@ class FakeClient:
             msg = f"boom {key}"
             raise RuntimeError(msg)
 
-    async def get_files(self, package: str) -> list[WheelFile | SdistFile]:
+    async def get_listing(self, package: str) -> ListingResult:
         await self._common(("listing", package))
         has_meta = self.listing_has_metadata.get(package, False)
         files: list[WheelFile | SdistFile] = [
             _wheel(package, v, has_metadata=has_meta) for v in VERSIONS
         ]
         files.append(_sdist(package, VERSIONS[0]))
-        return files
-
-    def served_unreadable_only(self, package: str) -> bool:
-        return False
-
-    def served_unreachable_only(self, package: str) -> bool:
-        return False
-
-    def served_no_usable_file(self, package: str) -> bool:
-        return False
-
-    def served_all_yanked(self, package: str) -> bool:
-        return False
-
-    def served_zip_sdists(self, package: str) -> frozenset[str]:
-        return frozenset()
+        return ListingResult(files)
 
     async def get_metadata_text(
         self,

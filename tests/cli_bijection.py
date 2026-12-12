@@ -9,7 +9,6 @@ signature.
 
 from __future__ import annotations
 
-from nab._cache_cmd import cache_command
 from nab._cli.definition.options import (
     CacheWords,
     ConfigWords,
@@ -19,9 +18,10 @@ from nab._cli.definition.options import (
     RunFlags,
     UserKeys,
 )
-from nab._config_cmd import config_command
-from nab._download import download
-from nab._lock import lock
+from nab._commands.cache import cache_command
+from nab._commands.config import config_command
+from nab._commands.download import download
+from nab._commands.lock import lock
 
 
 def _cache_command() -> None:

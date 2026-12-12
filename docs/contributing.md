@@ -66,6 +66,10 @@ and consumer outcomes, such as a parsed index record reaching a lockfile. Scope 
 smallest suite that uses them; return fresh mutable data for each case. Test lint settings are
 shared through `tests/ruff.toml`.
 
+Use real objects, files and public operations where they let a test observe the result. Use a test
+double for a boundary the test needs to control, such as a network response, a clock or a filesystem
+error that cannot be produced reliably on all supported platforms.
+
 Reuse `nab_provider.testing.make_wheel`, `make_sdist` and `make_metadata` for ordinary record and
 metadata setup. They construct real objects; targets, policies and the dependency scenario belong at
 the caller. Project lock tests can use the artifact factories in
@@ -125,6 +129,10 @@ before reporting:
 .venv/bin/python -m coverage report       # fails below 100 percent
 ```
 
+Coverage also measures the worker and CLI commands that tests start in subprocesses. Tests that
+inspect startup imports run their child interpreter with coverage disabled to keep that observation
+focused on nab's imports.
+
 ### Test native lockfiles
 
 The root `pyproject.toml` declares a dependency group and a lock plan for each native reader. The
@@ -152,16 +160,47 @@ single workspace, or all of them, with:
 ```bash
 .venv/bin/nox -s tests                    # every workspace, each gated
 .venv/bin/nox -s tests -- project         # just one workspace
-.venv/bin/nox -s standalone               # nab-markersets without nab-provider
+.venv/bin/nox -s standalone               # marker algebra alone
 ```
 
 `standalone` checks the marker algebra with only its own dependencies installed.
 
-Property-based tests are opt-in via marker:
+The `All tests pass` check reports each job in the Test workflow. A skipped job satisfies the check
+only when test selection allows that skip. A cancelled or abandoned job leaves the check
+unsuccessful.
 
-```bash
-.venv/bin/python -m pytest -m property    # Hypothesis-only suites
-```
+Use `.venv/bin/nox -s dists` to test built wheels and source distributions. This session imports the
+resolver in a standalone install and checks the CLI's missing HTTP backend messages in a default nab
+install.
+
+Keep subprocess test programs in Python files so the normal tools can check them. Pass test inputs
+as arguments or fixture files.
+
+- For import checks, observe what a fresh interpreter loads.
+- For CLI exit and stream behavior, run the entry point in a child process and check its status and
+  output. Coverage collects results from commands that end through `os._exit`.
+
+### Run generated tests
+
+| Suite      | Command                                                      | What it checks                                               |
+| ---------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
+| Hypothesis | `.venv/bin/python -m pytest -m property`                     | Generated inputs and sequences of operations against a model |
+| CrossHair  | `.venv/bin/python -m pytest -m crosshair nab-resolver/tests` | Symbolic inputs for bounded solver and range properties      |
+
+- Install the `crosshair` group from `pylock.dev.toml` in a Python 3.15 development environment to
+  use the same backend as the dedicated CI job.
+- CI sets `HYPOTHESIS_PROFILE=ci` for repeatable inputs. For a longer local search, pass
+  `--hypothesis-profile=deep` to pytest or set `HYPOTHESIS_PROFILE=deep`.
+- Add `--hypothesis-show-statistics` to see each test's example count. Both profiles print a
+  `@reproduce_failure` decorator when a failing case can be replayed. Keep a reduced failing input
+  as a regular case or a Hypothesis `@example` when it belongs in the regression suite.
+
+Use a plain calculation or a small model to check a property independently of the implementation.
+Use a state machine when the result depends on a sequence, such as replacing or removing a cache
+entry. Keep a separate example for a known boundary or failure that needs an explicit expected
+result.
+
+### Run static checks
 
 Lint and format with ruff, out of the `lint` environment:
 
@@ -238,8 +277,5 @@ When code is unreachable from the default suite, prefer:
 - `# pragma: no cover` for a platform-specific or defensively unreachable line.
 - `raise RuntimeError("Bug: unreachable")` style guards: `coverage` excludes those automatically via
   the `raise RuntimeError.*unreachable` pattern in `[tool.coverage.report].exclude_also`.
-
-Code under `_build/env.py` and the CLI typically mocks subprocesses, network calls, and venv
-creation rather than lowering coverage.
 
 [hatch]: https://hatch.pypa.io/

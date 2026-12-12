@@ -14,9 +14,9 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "functools",
+    "nab_markersets._algebra.clauses",
+    "nab_markersets._algebra.rows",
     "nab_markersets.errors",
-    "nab_markersets.python_versions",
-    "nab_resolver.diagnostics",
     "packaging.markers",
 )
 
@@ -25,19 +25,18 @@ from typing import TYPE_CHECKING, ParamSpec, TypeVar, overload
 
 from packaging.markers import Marker
 
-from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
-
-from . import _markersets
+from ._algebra import clauses, environment, formula, operations, rendering, rows
+from ._algebra.formula import variable_names
 from ._compat import override
-from ._markersets import variable_names
 from .errors import IntractableMarkerSet, UnserializableMarkerSet
-from .python_versions import validate_python_environment
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
     from collections.abc import Set as AbstractSet
 
-    from ._markersets import Formula
+    from typing_extensions import Self
+
+    from ._algebra.formula import Formula
 
 # Resource caps, not semantic parameters: no answer depends on their value, so
 # neither reaches the public surface. `_MAX_CELLS` bounds one decision and
@@ -89,7 +88,7 @@ def _bounded(
     return wrapper
 
 
-class DecisionStore(_markersets.Memo):
+class DecisionStore(operations.Memo):
     """Scratch several decisions can share, for one piece of work.
 
     Related sets repartition the same axes, and one store keeps that work.
@@ -197,7 +196,7 @@ def factor_membership_marker(marker: str | Marker) -> str:
     """
     text = str(marker)
     try:
-        return _markersets.factor_membership_marker(text, _MAX_WORK)
+        return clauses.factor_membership_marker(text, _MAX_WORK)
     except (
         IntractableMarkerSet,
         UnserializableMarkerSet,
@@ -252,18 +251,11 @@ class MarkerSet:
     #: The normalised op-tree this set denotes.
     _tree: Formula
 
-    # NoReturn is the truthful annotation and mypy then reads every class-level
-    # access as Never.
-    def __new__(cls, *_args: object, **_kwargs: object) -> MarkerSet:  # noqa: PYI034
+    def __new__(cls, *_args: object, **_kwargs: object) -> Self:
         """Refuse direct construction, naming the three factories instead."""
-        msg = DiagnosticMessage(
-            "cannot create 'MarkerSet' instances directly",
-            suggestions=(
-                Suggestion(
-                    "use MarkerSet.from_marker(), MarkerSet.full(), or "
-                    "MarkerSet.empty()"
-                ),
-            ),
+        msg = (
+            "cannot create 'MarkerSet' instances directly. "
+            "Use MarkerSet.from_marker(), MarkerSet.full(), or MarkerSet.empty()."
         )
         raise TypeError(msg)
 
@@ -292,7 +284,7 @@ class MarkerSet:
             ``~=`` literal overruns the interpreter's integer-string limit.
             Under the other operators that surfaces on the first decision.
         """
-        return cls._wrap(_markersets.parse(marker))
+        return cls._wrap(formula.parse(marker))
 
     @classmethod
     @_bounded
@@ -304,38 +296,36 @@ class MarkerSet:
         Names include variables removed by normalization, as in ``variable_names``.
         Marker objects are rendered once. Conversion failures match ``from_marker``.
         """
-        tree, names = _markersets.parse_with_variables(marker)
+        tree, names = formula.parse_with_variables(marker)
         return cls._wrap(tree), names
 
     @classmethod
     def full(cls) -> MarkerSet:
         """Return the full set: every environment (an absent, always-true marker)."""
-        return cls._wrap(_markersets.TRUE)
+        return cls._wrap(formula.TRUE)
 
     @classmethod
     def empty(cls) -> MarkerSet:
         """Return the empty set: no environment (a contradiction)."""
-        return cls._wrap(_markersets.FALSE)
+        return cls._wrap(formula.FALSE)
 
     # ---- algebra
 
     def intersection(self, other: MarkerSet) -> MarkerSet:
         """Return the set of environments in both this set and ``other``."""
-        return self._wrap(_markersets.make_and((self._tree, other._tree)))
+        return self._wrap(formula.make_and((self._tree, other._tree)))
 
     def union(self, other: MarkerSet) -> MarkerSet:
         """Return the set of environments in either this set or ``other``."""
-        return self._wrap(_markersets.make_or((self._tree, other._tree)))
+        return self._wrap(formula.make_or((self._tree, other._tree)))
 
     def complement(self) -> MarkerSet:
         """Return the set of environments this set excludes."""
-        return self._wrap(_markersets.make_not(self._tree))
+        return self._wrap(formula.make_not(self._tree))
 
     def difference(self, other: MarkerSet) -> MarkerSet:
         """Return the set of environments in this set and not in ``other``."""
-        return self._wrap(
-            _markersets.make_and((self._tree, _markersets.make_not(other._tree)))
-        )
+        return self._wrap(formula.make_and((self._tree, formula.make_not(other._tree))))
 
     def __and__(self, other: object) -> MarkerSet:
         """Operator alias for :meth:`intersection`."""
@@ -404,7 +394,7 @@ class MarkerSet:
         :raises IntractableMarkerSet: if deciding the set exceeds the internal
             cell budget, or the marker nests past the stack.
         """
-        return _markersets.is_empty(self._tree, _MAX_CELLS, store)
+        return operations.is_empty(self._tree, _MAX_CELLS, store)
 
     @_bounded
     def is_full(self, *, store: DecisionStore | None = None) -> bool:
@@ -414,7 +404,7 @@ class MarkerSet:
 
         :raises IntractableMarkerSet: see :meth:`is_empty`.
         """
-        return _markersets.is_empty(_markersets.make_not(self._tree), _MAX_CELLS, store)
+        return operations.is_empty(formula.make_not(self._tree), _MAX_CELLS, store)
 
     @_bounded
     def is_disjoint(
@@ -426,8 +416,8 @@ class MarkerSet:
 
         :raises IntractableMarkerSet: see :meth:`is_empty`.
         """
-        return _markersets.is_empty(
-            _markersets.make_and((self._tree, other._tree)), _MAX_CELLS, store
+        return operations.is_empty(
+            formula.make_and((self._tree, other._tree)), _MAX_CELLS, store
         )
 
     @_bounded
@@ -441,8 +431,8 @@ class MarkerSet:
 
         :raises IntractableMarkerSet: see :meth:`is_empty`.
         """
-        return _markersets.is_empty(
-            _markersets.make_and((self._tree, _markersets.make_not(other._tree))),
+        return operations.is_empty(
+            formula.make_and((self._tree, formula.make_not(other._tree))),
             _MAX_CELLS,
             store,
         )
@@ -470,12 +460,12 @@ class MarkerSet:
         """
         if store is None:
             store = DecisionStore()
-        return _markersets.is_empty(
-            _markersets.make_and((self._tree, _markersets.make_not(other._tree))),
+        return operations.is_empty(
+            formula.make_and((self._tree, formula.make_not(other._tree))),
             _MAX_CELLS,
             store,
-        ) and _markersets.is_empty(
-            _markersets.make_and((other._tree, _markersets.make_not(self._tree))),
+        ) and operations.is_empty(
+            formula.make_and((other._tree, formula.make_not(self._tree))),
             _MAX_CELLS,
             store,
         )
@@ -494,7 +484,7 @@ class MarkerSet:
 
         :raises IntractableMarkerSet: see :meth:`is_empty`.
         """
-        return _markersets.equivalent_within_rows(
+        return rows.equivalent_within_rows(
             self._tree, other._tree, within._tree, _MAX_CELLS, store, max_work=_MAX_WORK
         )
 
@@ -517,10 +507,8 @@ class MarkerSet:
         :raises IntractableMarkerSet: if a version literal or value overruns the
             integer-string limit, or the marker nests past the stack.
         """
-        prepared = _markersets.prepare_environment(env)
-        _markersets.reject_oversized_literals(self._tree, prepared)
-        validate_python_environment(prepared)
-        return self._wrap(_markersets.restrict_tree(self._tree, prepared))
+        prepared = environment.prepare_environment(self._tree, env)
+        return self._wrap(environment.restrict_tree(self._tree, prepared))
 
     @_bounded
     def with_cpython_implementation_version(self) -> MarkerSet:
@@ -529,7 +517,7 @@ class MarkerSet:
         The caller supplies the interpreter choice. Other marker variables keep
         their original meaning.
         """
-        return self._wrap(_markersets.with_cpython_implementation_version(self._tree))
+        return self._wrap(formula.with_cpython_implementation_version(self._tree))
 
     @_bounded
     def set_memberships(self) -> frozenset[tuple[str, str]]:
@@ -541,7 +529,7 @@ class MarkerSet:
         >>> sorted(MarkerSet.from_marker('extra == "GPU"').set_memberships())
         [('extra', 'gpu')]
         """
-        return _markersets.membership_literals_of(self._tree)
+        return formula.membership_literals_of(self._tree)
 
     # ---- evaluation and witness
 
@@ -563,10 +551,8 @@ class MarkerSet:
         :raises IntractableMarkerSet: if a version literal or value overruns the
             integer-string limit, or the marker nests past the stack.
         """
-        prepared = _markersets.prepare_environment(env)
-        _markersets.reject_oversized_literals(self._tree, prepared)
-        validate_python_environment(prepared)
-        return _markersets.evaluate_tree(self._tree, prepared)
+        prepared = environment.prepare_environment(self._tree, env)
+        return environment.evaluate_tree(self._tree, prepared)
 
     def __contains__(self, env: Mapping[str, str | AbstractSet[str]]) -> bool:
         """Operator alias for :meth:`evaluate`, so ``env in marker_set`` reads."""
@@ -589,7 +575,7 @@ class MarkerSet:
 
         :raises IntractableMarkerSet: see :meth:`is_empty`.
         """
-        return _markersets.witness(self._tree, _MAX_CELLS, store)
+        return operations.witness(self._tree, _MAX_CELLS, store)
 
     # ---- simplification
 
@@ -622,13 +608,11 @@ class MarkerSet:
             cell budget, if simplification exceeds the internal work budget,
             or if the marker nests past the stack.
         """
-        if _markersets.universe_is_empty(within._tree, _MAX_CELLS, store):
+        if rows.universe_is_empty(within._tree, _MAX_CELLS, store):
             msg = "within must not be the empty set"
             raise ValueError(msg)
         return self._wrap(
-            _markersets.simplify_within(
-                self._tree, within._tree, _MAX_CELLS, _MAX_WORK, store
-            )
+            rows.simplify_within(self._tree, within._tree, _MAX_CELLS, _MAX_WORK, store)
         )
 
     # ---- serialisation
@@ -658,7 +642,7 @@ class MarkerSet:
             msg = "the empty set has no marker string"
             raise UnserializableMarkerSet(msg)
 
-        text = _markersets.serialize(_markersets.to_nnf(self._tree))
+        text = rendering.serialize(rendering.to_nnf(self._tree))
         rebuilt = MarkerSet.from_marker(text)
         if not self.equivalent(rebuilt, store=store):
             msg = "serialisation is not round-trip sound"
@@ -668,4 +652,4 @@ class MarkerSet:
     @override
     def __repr__(self) -> str:
         """Return a short summary of the set."""
-        return f"<{type(self).__name__} {_markersets.describe(self._tree)!r}>"
+        return f"<{type(self).__name__} {rendering.describe(self._tree)!r}>"

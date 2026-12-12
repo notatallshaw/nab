@@ -6,7 +6,7 @@ contains fields nab cannot read statically, run_build_backend:
 
 1. Reads ``[build-system].requires`` and ``[build-system].build-backend``
    (defaulting to ``setuptools.build_meta:__legacy__`` per PEP 517).
-2. Opens a :class:`~nab_project._build.env.NabBuildEnv` populated with
+2. Opens a :class:`~nab_project._build.env.environment.NabBuildEnv` populated with
    those requirements.
 3. Calls the backend's wheel metadata hook with the venv's interpreter.
    When that optional hook is absent, builds a wheel and reads its METADATA.
@@ -22,20 +22,17 @@ covered by skipping the prepare step for that combination; see
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "email",
-    "nab_index.local_index",
-    "nab_project._build.env",
+    "nab_index.wheel.metadata",
+    "nab_project._build.env.environment",
+    "nab_project._build.env.requirements",
     "nab_project._build.errors",
+    "nab_project._build.metadata",
     "nab_project._build.pyproject",
     "nab_project.paths",
     "nab_provider.errors",
-    "nab_provider.metadata",
-    "nab_provider.pep508",
     "nab_resolver.diagnostics",
     "nab_resolver.errors",
-    "packaging.specifiers",
     "packaging.utils",
-    "packaging.version",
     "pathlib",
     "pyproject_hooks",
     "subprocess",
@@ -48,43 +45,35 @@ import subprocess
 import tempfile
 import zipfile
 from contextlib import contextmanager
-from email import message_from_string
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pyproject_hooks
-from packaging.specifiers import SpecifierSet
-from packaging.utils import canonicalize_name, parse_wheel_filename
-from packaging.version import Version
+from packaging.utils import parse_wheel_filename
 
-from nab_index.local_index import wheel_metadata_member
+from nab_index.wheel.metadata import wheel_metadata_member
 from nab_provider.errors import UnsupportedWheelError
-from nab_provider.metadata import (
-    WheelMetadata,
-    check_metadata_version,
-    validate_specifier_versions,
-)
-from nab_provider.pep508 import parse_requirement
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion, error_message
 from nab_resolver.errors import ResolutionError
 
 from ..paths import path_state
-from .env import BuildChain, BuildEnvError, NabBuildEnv, needs_build_install
-from .errors import BuildBackendError
+from .env.environment import NabBuildEnv
+from .env.requirements import needs_build_install
+from .errors import BuildBackendError, BuildEnvError
+from .metadata import parse_backend_metadata
 from .pyproject import build_system, read_build_pyproject
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Mapping, Sequence
 
-    from packaging.requirements import Requirement
-
-    from nab_index.transport import AsyncHttpTransport
+    from nab_index.http.transport import AsyncHttpTransport
+    from nab_provider.metadata import WheelMetadata
 
     from ..inputs import ResolveInputs
+    from .env.requirements import BuildChain
 
 __all__ = [
-    "BuildBackendError",
     "build_wheel_for_install",
     "run_build_backend",
 ]
@@ -119,7 +108,7 @@ def run_build_backend(
     for build-dependency resolution and downloads.
 
     ``chain`` names the builds this one is nested inside; see
-    :data:`~nab_project._build.env.BuildChain`.
+    :data:`~nab_project._build.env.requirements.BuildChain`.
     """
     data = read_build_pyproject(source_dir)
 
@@ -302,7 +291,7 @@ def _install_extra_requires(
 ) -> None:
     """Install hook requirements that were absent from the bootstrap resolve."""
     with _hook_errors(backend, "get_requires_for_build_wheel"):
-        requested = project.get_requires_for_build_wheel()
+        requested: object = project.get_requires_for_build_wheel()
 
     if not isinstance(requested, list):
         msg = (
@@ -311,31 +300,17 @@ def _install_extra_requires(
         )
         raise BuildBackendError(msg)
 
-    _validate_extra_requires(requested, backend=backend)
-    extra = sorted(set(requested).difference(requires))
-    if not needs_build_install(extra):
-        return
+    validated: set[str] = set()
+    for item in requested:
+        if not isinstance(item, str):
+            msg = (
+                f"build backend {backend!r} returned a non-string build"
+                f" requirement from get_requires_for_build_wheel: {item!r}"
+            )
+            raise BuildBackendError(msg)
 
-    logger.debug("build backend asked for extras: %s", extra)
-    env.install(extra)
-
-
-def _validate_extra_requires(extra: list[Any], *, backend: str) -> None:
-    """Reject a hook result the build env cannot install.
-
-    PEP 517 requires strings, and the build env writes each one into the
-    UTF-8 pyproject its inner resolve reads.
-    """
-    non_str = [item for item in extra if not isinstance(item, str)]
-    if non_str:
-        msg = (
-            f"build backend {backend!r} returned a non-string build"
-            f" requirement from get_requires_for_build_wheel: {non_str!r}"
-        )
-        raise BuildBackendError(msg)
-
-    for item in extra:
         try:
+            # The inner resolver reads these strings from a UTF-8 pyproject.toml.
             item.encode("utf-8")
         except UnicodeEncodeError as exc:
             msg = (
@@ -344,6 +319,12 @@ def _validate_extra_requires(extra: list[Any], *, backend: str) -> None:
                 f" UTF-8: {item!r}"
             )
             raise BuildBackendError(msg) from exc
+        validated.add(item)
+
+    extra = sorted(validated.difference(requires))
+    if needs_build_install(extra):
+        logger.debug("build backend asked for extras: %s", extra)
+        env.install(extra)
 
 
 def _should_skip_prepare(backend: str, data: Mapping[str, object]) -> bool:
@@ -450,68 +431,3 @@ def _parse_metadata(
     if on_metadata is not None:
         on_metadata(metadata, text)
     return metadata
-
-
-def parse_backend_metadata(text: str, display_path: Path) -> WheelMetadata:
-    """Read the dependency fields produced by a build backend."""
-    msg_obj = message_from_string(text)
-
-    name_raw = msg_obj.get("Name")
-    version_raw = msg_obj.get("Version")
-    if not name_raw or not version_raw:
-        msg = (
-            f"backend METADATA at {display_path} is missing Name or Version"
-            f" (Name={name_raw!r}, Version={version_raw!r})"
-        )
-        raise BuildBackendError(msg)
-
-    try:
-        check_metadata_version(msg_obj.get("Metadata-Version"), name_raw, version_raw)
-    except ValueError as exc:
-        raise BuildBackendError(str(exc)) from exc
-
-    try:
-        version = Version(version_raw)
-    except ValueError as exc:
-        # InvalidVersion, or int() refusing a digit run past CPython's limit.
-        msg = f"backend METADATA has invalid Version {version_raw!r}: {exc}"
-        raise BuildBackendError(msg) from exc
-
-    requires_python_raw = msg_obj.get("Requires-Python")
-    requires_python = None
-    if requires_python_raw:
-        try:
-            requires_python = SpecifierSet(requires_python_raw)
-            validate_specifier_versions(requires_python)
-        except ValueError as exc:
-            msg = (
-                f"backend METADATA has invalid Requires-Python "
-                f"{requires_python_raw!r}: {exc}"
-            )
-            raise BuildBackendError(msg) from exc
-
-    requires_dist: list[Requirement] = []
-    for raw in msg_obj.get_all("Requires-Dist") or ():
-        try:
-            req = parse_requirement(raw)
-            validate_specifier_versions(req.specifier)
-        except ValueError as exc:
-            msg = f"backend METADATA has an invalid Requires-Dist: {exc}"
-            raise BuildBackendError(msg) from exc
-        requires_dist.append(req)
-
-    provides_extra: list[str] = sorted(
-        {
-            canonicalize_name(stripped)
-            for extra in msg_obj.get_all("Provides-Extra") or ()
-            if (stripped := extra.strip())
-        }
-    )
-
-    return WheelMetadata(
-        name=canonicalize_name(name_raw.strip()),
-        version=version,
-        requires_python=requires_python,
-        requires_dist=requires_dist,
-        provides_extra=provides_extra,
-    )

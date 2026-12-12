@@ -14,7 +14,7 @@ __lazy_modules__ = ("copy", "tomli")
 import copy
 from collections.abc import Mapping
 from math import isnan
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import tomli
 
@@ -31,13 +31,17 @@ __all__ = [
     "load_path",
     "loads",
     "loads_if_valid",
+    "require_table",
     "tool_nab_section",
     "values_match",
 ]
 
 
-def loads(text: str) -> dict[str, Any]:
-    """Parse ``text`` as a TOML document."""
+def loads(text: str | bytes) -> dict[str, object]:
+    """Parse TOML text or UTF-8 bytes."""
+    if isinstance(text, bytes):
+        text = text.decode()
+
     try:
         return tomli.loads(text)
     except tomli.TOMLDecodeError:
@@ -55,14 +59,12 @@ def loads_if_valid(text: str) -> dict[str, object] | None:
         return None
 
 
-def load(f: BinaryIO) -> dict[str, Any]:
+def load(f: BinaryIO) -> dict[str, object]:
     """Parse the TOML document in the binary file ``f``.
 
-    Reading and decoding here rather than calling :func:`tomli.load` routes the
-    parse through :func:`loads`.  Bytes that are not UTF-8 still raise
-    :class:`UnicodeDecodeError`.
+    Bytes that are not UTF-8 raise :class:`UnicodeDecodeError`.
     """
-    return loads(f.read().decode())
+    return loads(f.read())
 
 
 class ReadCache:
@@ -72,19 +74,19 @@ class ReadCache:
 
     def __init__(self) -> None:
         """Start without a document."""
-        self._last: tuple[bytes, dict[str, Any]] | None = None
+        self._last: tuple[bytes, dict[str, object]] | None = None
 
-    def parse(self, raw: bytes) -> dict[str, Any]:
+    def parse(self, raw: bytes) -> dict[str, object]:
         """Reuse the table only if the bytes still match."""
         if self._last is not None and raw == self._last[0]:
             return self._last[1]
 
-        document = loads(raw.decode())
+        document = loads(raw)
         self._last = (raw, document)
         return document
 
 
-def load_path(path: Path, *, cache: ReadCache | None = None) -> dict[str, Any]:
+def load_path(path: Path, *, cache: ReadCache | None = None) -> dict[str, object]:
     """Parse the TOML document in the file at ``path``.
 
     Failures reach the caller unwrapped: :class:`OSError` for an unreadable
@@ -111,6 +113,15 @@ def tool_nab_section(document: Mapping[str, object]) -> object:
 def is_table(value: object) -> TypeGuard[dict[str, object]]:
     """Return whether a value is a table with string keys."""
     return isinstance(value, dict) and all(isinstance(key, str) for key in value)
+
+
+def require_table(value: object, where: str) -> dict[str, object]:
+    """Validate a TOML table before interpreting its declarations."""
+    if not is_table(value):
+        msg = f"{where} must be a table"
+        raise ValueError(msg)
+
+    return value
 
 
 def _copy_value(

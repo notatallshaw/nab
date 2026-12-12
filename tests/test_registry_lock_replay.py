@@ -4,22 +4,26 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import shutil
+import subprocess
+import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, NamedTuple
+from typing import NamedTuple
 from unittest.mock import patch
 
 import pytest
 
-from nab import _lock, _registry_lock
+import nab_candidates
+from nab._commands import _registry_lock
+from nab._commands import lock as _lock
 from nab.cli import run
 from nab_index.cache import CachePolicy, LockResultCache, OnDiskCache
-from nab_index.parsed_listing import encode
+from nab_index.cache._parsed_listing import encode
 from nab_project import toml_io, toml_writer
 from nab_provider.testing import make_metadata, make_wheel
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 class WarmRegistry(NamedTuple):
@@ -94,14 +98,75 @@ def test_reuse_restores_a_missing_registry_lock(
         solve.assert_called_once()
 
 
+def test_registry_result_tracks_changes_to_candidate_selection(
+    warm_registry: WarmRegistry, tmp_path: Path
+) -> None:
+    target, result, args = warm_registry
+    original = toml_io.load_path(target)
+    cached = result.read()
+    assert cached is not None
+    assert nab_candidates.__file__ is not None
+
+    # Run the CLI with a private editable copy of the candidate package.
+    source_root = tmp_path / "sources"
+    candidate = source_root / "nab_candidates"
+    shutil.copytree(
+        Path(nab_candidates.__file__).parent,
+        candidate,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            filter(None, (str(source_root), os.environ.get("PYTHONPATH")))
+        ),
+        "XDG_CONFIG_HOME": str(tmp_path / "usr"),
+    }
+    command = [sys.executable, "-m", "nab", *args]
+
+    target.unlink()
+    subprocess.run(  # noqa: S603 - run the installed CLI with the unedited copy
+        command, cwd=target.parent, env=env, check=True, timeout=30
+    )
+    assert result.read() == cached
+
+    source = candidate / "__init__.py"
+    source.write_text(
+        source.read_text(encoding="utf-8") + "\n# A local source edit.\n",
+        encoding="utf-8",
+    )
+    target.unlink()
+    subprocess.run(  # noqa: S603 - run the same CLI after the isolated edit
+        command, cwd=target.parent, env=env, check=True, timeout=30
+    )
+
+    refreshed = result.read()
+    assert refreshed is not None
+    assert (
+        json.loads(refreshed.split(b"\n", 1)[0])[0]
+        != json.loads(cached.split(b"\n", 1)[0])[0]
+    )
+    assert toml_io.load_path(target)["packages"] == original["packages"]
+
+
 @pytest.mark.parametrize(
     "change",
-    ["header", "selection", "provenance", "inputs", "solver", "evidence", "timestamp"],
+    [
+        "header",
+        "selection",
+        "provenance",
+        "provenance-table",
+        "inputs",
+        "solver",
+        "evidence",
+        "timestamp",
+    ],
 )
 def test_reuse_resolves_again_when_the_saved_result_cannot_be_verified(
     warm_registry: WarmRegistry, change: str
 ) -> None:
     target, result, args = warm_registry
+    packages = toml_io.load_path(target)["packages"]
     cached = result.read()
     assert cached is not None
     header, raw = cached.split(b"\n", 1)
@@ -110,11 +175,18 @@ def test_reuse_resolves_again_when_the_saved_result_cannot_be_verified(
         data[1] = ["different selection"]
     elif change == "provenance":
         lock = toml_io.loads(raw.decode())
-        lock["tool"]["nab"]["input-path"] = "other.toml"
+        provenance = toml_io.require_table(toml_io.tool_nab_section(lock), "provenance")
+        provenance["input-path"] = "other.toml"
+        raw = toml_writer.dumps(lock).encode()
+    elif change == "provenance-table":
+        lock = toml_io.loads(raw.decode())
+        lock["tool"] = {"nab": "not a table"}
         raw = toml_writer.dumps(lock).encode()
     elif change == "inputs":
         lock = toml_io.loads(raw.decode())
-        lock["tool"]["nab"]["validation"]["all-inputs-sha256"] = "stale"
+        provenance = toml_io.require_table(toml_io.tool_nab_section(lock), "provenance")
+        validation = toml_io.require_table(provenance["validation"], "validation")
+        validation["all-inputs-sha256"] = "stale"
         raw = toml_writer.dumps(lock).encode()
     elif change == "solver":
         data[0] = "different solver"
@@ -123,14 +195,16 @@ def test_reuse_resolves_again_when_the_saved_result_cannot_be_verified(
     elif change == "timestamp":
         raw = raw.replace(b"\ncreated-at =", b'\n"created-at" =')
     header = b"not valid JSON" if change == "header" else json.dumps(data).encode()
-    result.write(header + b"\n" + raw)
+    invalid = header + b"\n" + raw
+    result.write(invalid)
     target.unlink()
 
-    with patch.object(
-        _lock, "_resolved_lock_input", wraps=_lock._resolved_lock_input
-    ) as solve:
-        assert run(args) == 0
-        solve.assert_called_once()
+    assert run(args) == 0
+
+    refreshed = result.read()
+    assert refreshed is not None
+    assert refreshed != invalid
+    assert toml_io.load_path(target)["packages"] == packages
 
 
 def test_reuse_checks_freshness_after_staging(

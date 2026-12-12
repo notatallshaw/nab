@@ -1,7 +1,7 @@
 """Test a provider with package listings and metadata supplied in memory.
 
 :func:`make_coordinator` builds a :class:`FakeFetchPort` that answers the
-provider's fetch requests using an :class:`~nab_provider.store.InMemoryIndex`.
+provider's fetch requests using an :class:`~nab_provider.index.store.InMemoryIndex`.
 Preloaded listings are available immediately. Use ``pending_listings`` to
 publish a listing when the provider waits for it.
 
@@ -14,10 +14,12 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab_provider.errors",
+    "nab_provider.fetch_port",
+    "nab_provider.index.config",
+    "nab_provider.index.files",
+    "nab_provider.index.store",
     "nab_provider.overrides",
-    "nab_provider.pep508",
-    "nab_provider.records",
-    "nab_provider.store",
+    "nab_provider.requirements.pep508",
     "packaging.utils",
 )
 
@@ -29,16 +31,11 @@ from packaging.utils import canonicalize_name
 from ._compat import override
 from .errors import IndexAccessError
 from .fetch_port import PrefetchSettings
+from .index.config import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexConfig
+from .index.files import SdistFile, WheelFile
+from .index.store import InMemoryIndex, sdist_artifact_key
 from .overrides import PackageOverride
-from .pep508 import parse_requirement
-from .records import (
-    DEFAULT_INDEX_NAME,
-    DEFAULT_INDEX_URL,
-    IndexConfig,
-    SdistFile,
-    WheelFile,
-)
-from .store import InMemoryIndex, sdist_artifact_key
+from .requirements.pep508 import parse_requirement
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -48,15 +45,10 @@ if TYPE_CHECKING:
     from packaging.requirements import Requirement
     from typing_extensions import Unpack
 
+    from .fetch_port import RangeMetadataResult
     from .metadata import WheelMetadata
-    from .policy import (
-        BuildPolicy,
-        DistPolicy,
-        MetadataPolicy,
-        SourceMaterialization,
-        SourceRequest,
-    )
-    from .records import RangeMetadataResult
+    from .policy import BuildPolicy, DistPolicy, MetadataPolicy
+    from .sources.model import SourceMaterialization, SourceRequest
 
 __all__ = [
     "REQUESTS",
@@ -279,7 +271,7 @@ def _make_sdist_server(
     *,
     sdist_pkg_info: str | None,
     sdist_pkg_info_by_version: Mapping[str, str | None] | None,
-    sdist_pyproject: Mapping[str, Any] | None,
+    sdist_pyproject: Mapping[str, object] | None,
 ) -> Callable[[str, str, str], None]:
     """Return the callable that writes an sdist fetch's result into ``index``."""
 
@@ -380,6 +372,11 @@ class FakeFetchPort:
 
         self._calls: dict[str, list[tuple[object, ...]]] = {n: [] for n in REQUESTS}
         self._overrides: dict[str, Callable[..., Any]] = {}
+
+    @property
+    def can_prepare_build_metadata(self) -> bool:
+        """Build metadata is prepared on request through this port's handler."""
+        return False
 
     def calls_to(self, name: str) -> list[tuple[object, ...]]:
         """Return the arguments of each call to request ``name``, oldest first."""
@@ -637,7 +634,7 @@ def make_coordinator(  # noqa: PLR0913 - one keyword per index slot a test pre-l
     auto_metadata: bool = False,
     sdist_pkg_info: str | None = None,
     sdist_pkg_info_by_version: Mapping[str, str | None] | None = None,
-    sdist_pyproject: Mapping[str, Any] | None = None,
+    sdist_pyproject: Mapping[str, object] | None = None,
     range_result: RangeMetadataResult | None = None,
     range_error: BaseException | None = None,
     range_by_url: Mapping[str, RangeMetadataResult] | None = None,

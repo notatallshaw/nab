@@ -10,10 +10,11 @@ from typing import TYPE_CHECKING, TypeVar
 import pytest
 from packaging.version import Version
 
-from nab_provider.records import WheelFile
-from nab_provider.target import ResolveTarget
-from nab_provider.yanked_resolution import YankSearchProvider
-from nab_provider.yanking import mark_yanked
+from benchmarks.project import canary, scenarios
+from nab_provider.index.files import WheelFile
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.yanked.files import mark_yanked
+from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver.errors import (
     ResolutionInvariantError,
     ResolutionLimitError,
@@ -25,7 +26,6 @@ from nab_resolver.types import Incompatibility, IncompatibilityCause
 from nab_test_support.coordinator import make_coordinator
 
 from ..yanked_releases import make_release_coordinator
-from .test_benchmark_parse_requirements import _harness
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from nab_provider.testing import FakeFetchPort
     from nab_resolver.types import RangeProtocol, RootRequirement
 
-pytestmark = [pytest.mark.benchmark, pytest.mark.usefixtures("benchmark_import_path")]
+pytestmark = pytest.mark.benchmark
 
 PackageT = TypeVar("PackageT")
 VersionT = TypeVar("VersionT")
@@ -56,7 +56,7 @@ SOLVER_COUNTERS = (
 def test_benchmark_termination_does_not_start_yanked_fallback(
     runner: str, error_type: type[ResolutionTerminatedError]
 ) -> None:
-    module = _harness(runner)
+    module = canary if runner == "canary" else scenarios
     port = make_release_coordinator([("dep", "1", False, []), ("dep", "1", True, [])])
     inputs = module.build_benchmark_resolver_inputs(
         module.parse_requirements(["dep==1"]), None
@@ -110,7 +110,7 @@ def test_runners_admit_only_original_exact_pins(
     success: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = _harness(runner)
+    module = canary if runner == "canary" else scenarios
     proxy_decisions: list[int] = []
     original_resolve = YankSearchProvider.resolve
 
@@ -185,7 +185,7 @@ def test_runners_admit_only_original_exact_pins(
 def test_retry_counters_include_every_actual_solve(
     runner: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    module = _harness(runner)
+    module = canary if runner == "canary" else scenarios
     observed: list[dict[str, int]] = []
     original_resolve = Resolver.resolve
 

@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from nab_index.client import (
+from nab_index.simple._records import parse_files
+from nab_provider.errors import (
+    HttpError,
+    IndexAccessError,
     MalformedSimpleResponseError,
-    SdistFile,
-    WheelFile,
-    _parse_files,
 )
-from nab_index.transport import HttpError
-from nab_provider.errors import IndexAccessError
+from nab_provider.index.files import SdistFile, WheelFile
+from nab_provider.index.json_values import JsonValue
 
 INDEX = "https://example.com/"
 
@@ -30,7 +30,7 @@ def test_malformed_body_raises_index_error(body: object) -> None:
     with pytest.raises(
         MalformedSimpleResponseError, match="malformed Simple-API"
     ) as caught:
-        _parse_files(body, INDEX, "foo")
+        parse_files(body, INDEX, "foo")
 
     assert isinstance(caught.value, HttpError)
 
@@ -40,21 +40,20 @@ def test_newer_repository_major_version_is_refused(version: str) -> None:
     with pytest.raises(
         IndexAccessError, match=f"requires Simple API version {version}"
     ):
-        _parse_files({"meta": {"api-version": version}, "files": []}, INDEX, "foo")
+        parse_files({"meta": {"api-version": version}, "files": []}, INDEX, "foo")
 
 
 @pytest.mark.parametrize("version", ["1", "1.0rc1", 2])
 def test_invalid_repository_versions_are_reported(version: str | int) -> None:
     with pytest.raises(IndexAccessError, match="invalid Simple API version"):
-        _parse_files({"meta": {"api-version": version}, "files": []}, INDEX, "foo")
+        parse_files({"meta": {"api-version": version}, "files": []}, INDEX, "foo")
 
 
 def test_newer_minor_version_warns_and_reads_the_listing(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     assert (
-        _parse_files({"meta": {"api-version": "01.05"}, "files": []}, INDEX, "foo")
-        == []
+        parse_files({"meta": {"api-version": "01.05"}, "files": []}, INDEX, "foo") == []
     )
     assert "Simple API version 01.05" in caplog.text
 
@@ -62,16 +61,16 @@ def test_newer_minor_version_warns_and_reads_the_listing(
 def test_missing_version_in_metadata_keeps_the_files() -> None:
     filename = "foo-1.0-py3-none-any.whl"
     data = {"meta": {}, "files": [{"filename": filename, "url": filename}]}
-    (wheel,) = _parse_files(data, INDEX, "foo")
+    (wheel,) = parse_files(data, INDEX, "foo")
     assert wheel.filename == filename
 
 
 def test_empty_listing() -> None:
-    assert _parse_files({"files": []}, INDEX, "foo") == []
+    assert parse_files({"files": []}, INDEX, "foo") == []
 
 
 def test_valid_entry(file_entry: dict[str, object]) -> None:
-    files = _parse_files({"files": [file_entry]}, INDEX, "foo")
+    files = parse_files({"files": [file_entry]}, INDEX, "foo")
 
     assert len(files) == 1
     expected_type = (
@@ -106,7 +105,7 @@ def test_malformed_entry_is_skipped(
     wheel_entry: dict[str, object], bad_entry: object, bad_first: bool
 ) -> None:
     entries = [bad_entry, wheel_entry] if bad_first else [wheel_entry, bad_entry]
-    files = _parse_files({"files": entries}, INDEX, "foo")
+    files = parse_files({"files": entries}, INDEX, "foo")
 
     assert [file.filename for file in files] == [wheel_entry["filename"]]
 
@@ -125,6 +124,171 @@ def test_malformed_entry_is_skipped(
 )
 def test_unusable_url_is_skipped(file_entry: dict[str, object], bad_url: str) -> None:
     entries = [file_entry | {"url": bad_url}, file_entry]
-    files = _parse_files({"files": entries}, INDEX, "foo")
+    files = parse_files({"files": entries}, INDEX, "foo")
 
     assert [file.url for file in files] == [file_entry["url"]]
+
+
+@pytest.mark.parametrize(
+    ("fields", "advertised", "digest"),
+    [
+        pytest.param({}, False, None, id="absent"),
+        pytest.param({"core-metadata": False}, False, None, id="false"),
+        pytest.param({"core-metadata": True}, True, None, id="boolean"),
+        pytest.param({"dist-info-metadata": True}, True, None, id="legacy-boolean"),
+        pytest.param(
+            {"dist-info-metadata": {"sha256": "ab"}},
+            True,
+            ("sha256", "ab"),
+            id="legacy-digest",
+        ),
+        pytest.param(
+            {"core-metadata": False, "dist-info-metadata": {"sha256": "ab"}},
+            False,
+            None,
+            id="false-over-legacy-digest",
+        ),
+        pytest.param(
+            {"core-metadata": True, "dist-info-metadata": False},
+            True,
+            None,
+            id="true-over-legacy-false",
+        ),
+        pytest.param(
+            {"core-metadata": True, "dist-info-metadata": {"sha256": "ab"}},
+            True,
+            None,
+            id="true-over-legacy-digest",
+        ),
+        pytest.param(
+            {
+                "core-metadata": {"sha256": "AAAA"},
+                "dist-info-metadata": {"sha256": "BBBB"},
+            },
+            True,
+            ("sha256", "aaaa"),
+            id="modern-over-legacy-digest",
+        ),
+        pytest.param(
+            {"core-metadata": {"SHA256": "ABCD"}},
+            True,
+            ("sha256", "abcd"),
+            id="uppercase",
+        ),
+        pytest.param(
+            {"core-metadata": {"blake2b": "ab"}}, True, None, id="unsupported"
+        ),
+        pytest.param(
+            {"core-metadata": {"sha512": "ABCD"}},
+            True,
+            ("sha512", "abcd"),
+            id="sha512",
+        ),
+        pytest.param(
+            {"core-metadata": {"sha384": "ABCD"}},
+            True,
+            ("sha384", "abcd"),
+            id="sha384",
+        ),
+        pytest.param(
+            {"core-metadata": {"sha512": "aaaa", "sha256": "bbbb"}},
+            True,
+            ("sha256", "bbbb"),
+            id="prefer-sha256",
+        ),
+        pytest.param(
+            {"core-metadata": {"sha512": "aaaa", "sha384": "bbbb"}},
+            True,
+            ("sha384", "bbbb"),
+            id="prefer-sha384",
+        ),
+        pytest.param(
+            {"core-metadata": {"blake2b": "aaaa", "sha512": "bbbb"}},
+            True,
+            ("sha512", "bbbb"),
+            id="skip-unsupported",
+        ),
+        pytest.param({"core-metadata": {"sha256": ""}}, True, None, id="empty-digest"),
+        pytest.param(
+            {"core-metadata": {"sha256": "not-a-digest"}},
+            True,
+            None,
+            id="nonhex-digest",
+        ),
+        pytest.param(
+            {"core-metadata": {"sha256": "", "sha512": "a" * 128}},
+            True,
+            ("sha512", "a" * 128),
+            id="skip-empty-digest",
+        ),
+    ],
+)
+def test_listing_advertises_and_binds_wheel_metadata(
+    fields: dict[str, JsonValue], advertised: bool, digest: tuple[str, str] | None
+) -> None:
+    name = "foo-1.0-py3-none-any.whl"
+    (wheel,) = parse_files(
+        {"files": [{"filename": name, "url": name, **fields}]}, INDEX, "foo"
+    )
+
+    assert isinstance(wheel, WheelFile)
+    assert wheel.has_metadata is advertised
+    assert wheel.metadata_hash == digest
+
+
+def test_listing_retains_unparsed_integrity_tables() -> None:
+    data = {
+        "files": [
+            {
+                "filename": "foo-1.0-py3-none-any.whl",
+                "url": "https://example.com/foo-1.0-py3-none-any.whl",
+                "hashes": {"SHA256": "A" * 64},
+                "core-metadata": {"sha256": "b" * 64},
+            },
+            {
+                "filename": "foo-1.0.tar.gz",
+                "url": "https://example.com/foo-1.0.tar.gz",
+                "hashes": {"sha256": "c" * 64},
+            },
+        ],
+    }
+
+    wheel, sdist = parse_files(data, INDEX, "foo")
+    assert isinstance(wheel, WheelFile)
+    assert isinstance(sdist, SdistFile)
+
+    assert wheel.raw_hashes() == {"SHA256": "A" * 64}
+    assert wheel.raw_sidecar() == {"sha256": "b" * 64}
+    assert sdist.raw_hashes() == {"sha256": "c" * 64}
+
+    assert wheel.hashes == (("sha256", "a" * 64),)
+    assert wheel.metadata_hash == ("sha256", "b" * 64)
+    assert sdist.hashes == (("sha256", "c" * 64),)
+
+
+@pytest.mark.parametrize(
+    ("flag", "reason"),
+    [
+        pytest.param({}, False, id="absent"),
+        pytest.param({"yanked": False}, False, id="false"),
+        pytest.param({"yanked": ""}, False, id="empty-reason"),
+        pytest.param({"yanked": True}, True, id="true"),
+        pytest.param({"yanked": "release withdrawn"}, "release withdrawn", id="reason"),
+    ],
+)
+def test_listing_keeps_withdrawal_reason_per_file(
+    flag: dict[str, JsonValue], reason: bool | str
+) -> None:
+    first = "foo-1.0-py3-none-any.whl"
+    second = "foo-2.0-py3-none-any.whl"
+    entries: list[JsonValue] = [
+        {"filename": first, "url": first, **flag},
+        {"filename": second, "url": second},
+    ]
+
+    files = parse_files({"files": entries}, INDEX, "foo")
+
+    assert [(file.filename, file.yanked) for file in files] == [
+        (first, reason),
+        (second, False),
+    ]

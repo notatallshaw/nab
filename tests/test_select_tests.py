@@ -3,23 +3,16 @@
 from __future__ import annotations
 
 import ast
-import importlib.util
 import json
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from tasks.ci import select_tests
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location(
-    "nab_select_tests", REPO_ROOT / "tasks" / "select_tests.py"
-)
-assert _spec is not None
-assert _spec.loader is not None
-select_tests = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(select_tests)
-WORKSPACES = select_tests.workspace_inputs(REPO_ROOT)
+WORKSPACES = select_tests.workspace_inputs(REPO_ROOT / "noxfile.py")
 GIT = shutil.which("git")
 assert GIT is not None
 
@@ -42,7 +35,7 @@ assert GIT is not None
             ["candidates", "provider", "project", "umbrella"],
         ),
         ("nab-candidates/tests/test_preference_core.py", ["candidates"]),
-        ("nab-index/src/nab_index/client.py", ["project", "umbrella"]),
+        ("nab-index/src/nab_index/simple/client.py", ["project", "umbrella"]),
         (
             "nab-project/tests/property_python/test_alignment.py",
             ["project"],
@@ -60,7 +53,7 @@ assert GIT is not None
         ("noxfile.py", list(WORKSPACES)),
         ("pylock.dev.toml", list(WORKSPACES)),
         (".github/workflows/test.yml", list(WORKSPACES)),
-        ("tasks/select_tests.py", list(WORKSPACES)),
+        ("tasks/ci/select_tests.py", list(WORKSPACES)),
         ("new-package/src/new_package/__init__.py", list(WORKSPACES)),
         ("nab-resolver-other/file.py", list(WORKSPACES)),
     ],
@@ -70,7 +63,7 @@ def test_changed_path_selects_its_consumers(path: str, expected: list[str]) -> N
 
 
 def test_code_changes_run_one_python_per_job_on_all_platforms() -> None:
-    paths = ["nab-index/src/nab_index/client.py"]
+    paths = ["nab-index/src/nab_index/simple/client.py"]
     outputs = select_tests.job_outputs(["project", "umbrella"], WORKSPACES, paths)
     cells = json.loads(outputs["test-matrix"])["include"]
 
@@ -89,10 +82,19 @@ def test_code_changes_run_one_python_per_job_on_all_platforms() -> None:
 
 
 @pytest.mark.parametrize(
-    "path", ["docs/index.md", "nab-project/benchmarks/scenarios/universal.toml"]
+    ("path", "workspaces"),
+    [
+        ("docs/index.md", ["project", "umbrella"]),
+        ("benchmarks/project/scenarios/universal.toml", ["project", "umbrella"]),
+        ("benchmarks/resolver/range_scenarios.py", list(WORKSPACES)),
+    ],
 )
-def test_docs_and_benchmark_inputs_use_one_ordinary_linux_job(path: str) -> None:
-    outputs = select_tests.job_outputs(list(WORKSPACES), WORKSPACES, [path])
+def test_docs_and_benchmark_inputs_use_one_ordinary_linux_job(
+    path: str, workspaces: list[str]
+) -> None:
+    selected = select_tests.select_workspaces([path], WORKSPACES)
+    assert selected == workspaces
+    outputs = select_tests.job_outputs(selected, WORKSPACES, [path])
     assert json.loads(outputs["test-matrix"])["include"] == [
         {"os": "ubuntu", "python": "3.15"}
     ]
@@ -132,7 +134,7 @@ def test_install_closure_changes_affect_selection() -> None:
         "host": (["nab-resolver", "nab-index"], ["host/tests"], []),
     }
     assert select_tests.select_workspaces(
-        ["nab-index/src/nab_index/client.py"], workspaces
+        ["nab-index/src/nab_index/simple/client.py"], workspaces
     ) == ["project", "umbrella", "host"]
 
 
@@ -231,14 +233,13 @@ def test_git_diff_uses_merge_base(repository: Path) -> None:
 
 @pytest.mark.parametrize("base", [None, "missing-ref"])
 def test_main_and_failed_comparisons_run_everything(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base: str | None
+    tmp_path: Path, base: str | None
 ) -> None:
     output = tmp_path / "output"
-    args = ["select_tests.py", "--output", str(output)]
+    args = ["--output", str(output)]
     if base is not None:
         args.extend(["--base", base])
-    monkeypatch.setattr("sys.argv", args)
-    select_tests.main()
+    select_tests.main(args)
     assert output.read_text(encoding="utf-8").splitlines() == [
         f"{key}={value}"
         for key, value in select_tests.job_outputs(
@@ -248,14 +249,14 @@ def test_main_and_failed_comparisons_run_everything(
 
 
 def test_missing_workspace_definition_fails(tmp_path: Path) -> None:
-    (tmp_path / "noxfile.py").write_text("", encoding="utf-8")
+    noxfile = tmp_path / "noxfile.py"
+    noxfile.write_text("", encoding="utf-8")
+
     with pytest.raises(ValueError, match="defines no WORKSPACES"):
-        select_tests.workspace_inputs(tmp_path)
+        select_tests.workspace_inputs(noxfile)
 
 
-def test_pr_comparison_writes_selected_arguments(
-    repository: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_pr_comparison_writes_selected_arguments(repository: Path) -> None:
     (repository / "noxfile.py").write_text(
         f"WORKSPACES = {WORKSPACES!r}\n", encoding="utf-8"
     )
@@ -267,11 +268,7 @@ def test_pr_comparison_writes_selected_arguments(
     _git(repository, "add", ".")
     _git(repository, "commit", "-m", "Change index")
     output = repository / "output"
-    monkeypatch.setattr(select_tests, "REPO_ROOT", repository)
-    monkeypatch.setattr(
-        "sys.argv", ["select_tests.py", "--base", "main", "--output", str(output)]
-    )
-    select_tests.main()
+    select_tests.main(["--base", "main", "--output", str(output)], root=repository)
     lines = output.read_text(encoding="utf-8").splitlines()
     matrices = dict(line.split("=", 1) for line in lines if "-matrix=" in line)
     assert set(matrices) == {"test-matrix", "benchmark-matrix"}
@@ -294,9 +291,13 @@ def test_pr_comparison_writes_selected_arguments(
         (None, {"benchmarks", "dists", "standalone"}),
         ([], {"benchmarks", "dists", "standalone"}),
         (["docs/index.md"], set()),
-        (["nab-index/src/nab_index/client.py"], {"benchmarks", "dists"}),
+        (["nab-index/src/nab_index/simple/client.py"], {"benchmarks", "dists"}),
+        (["nab-candidates/tests/test_solver_only.py"], {"dists"}),
+        (["nab-index/tests/http_backend_install_checks.py"], {"dists"}),
+        (["nab-provider/tests/test_provider_imports.py"], {"dists"}),
+        (["nab-resolver/tests/test_import_footprint.py"], {"dists"}),
         (["nab-markersets/tests/test_sets.py"], {"standalone"}),
-        (["nab-project/benchmarks/scenarios.py"], {"benchmarks"}),
+        (["benchmarks/project/scenarios.py"], {"benchmarks"}),
         (
             ["nab-project/test-support/nab_test_support/tests/conftest.py"],
             {"benchmarks", "dists", "standalone"},
@@ -339,6 +340,8 @@ def test_auxiliary_jobs_and_allowed_skips(
     ],
 )
 def test_invalid_workspace_table_fails(tmp_path: Path, value: str) -> None:
-    (tmp_path / "noxfile.py").write_text(f"WORKSPACES = {value}\n", encoding="utf-8")
+    noxfile = tmp_path / "noxfile.py"
+    noxfile.write_text(f"WORKSPACES = {value}\n", encoding="utf-8")
+
     with pytest.raises(ValueError, match="WORKSPACES|workspace"):
-        select_tests.workspace_inputs(tmp_path)
+        select_tests.workspace_inputs(noxfile)

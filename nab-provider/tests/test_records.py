@@ -9,14 +9,13 @@ from collections.abc import Callable
 
 import pytest
 
-from nab_provider.records import (
+from nab_candidates.records import record_fields
+from nab_provider.index.files import (
     SdistFile,
     WheelFile,
-    parse_hash_table,
     rehydrated_sdist,
     rehydrated_wheel,
 )
-from nab_provider.value import field_names
 
 WHEEL_URL = "https://pypi.example/pkg-1.0-py3-none-any.whl"
 
@@ -119,7 +118,7 @@ def test_init_takes_the_fields_in_order(record: type[WheelFile | SdistFile]) -> 
     parameters = list(inspect.signature(record.__init__).parameters)
 
     assert parameters[0] == "self"
-    assert parameters[1:] == list(field_names(record))
+    assert parameters[1:] == list(record_fields(record))
 
 
 @pytest.mark.parametrize("record", HAND_WRITTEN_INIT_RECORDS)
@@ -144,8 +143,8 @@ def test_minimal_constructor_uses_expected_defaults(
 
 
 def test_withdrawn_wheel_releases_the_original_record_slots() -> None:
-    from nab_provider.records import release_wheel_payload
-    from nab_provider.yanking import mark_yanked
+    from nab_provider.index.files import release_wheel_payload
+    from nab_provider.yanked.files import mark_yanked
 
     wheel = WheelFile(
         filename="pkg-1-py3-none-any.whl",
@@ -205,16 +204,7 @@ def test_rehydrated_compact_hashes_keep_raw_and_parsed_values(digest: str) -> No
     assert wheel.raw_sidecar() == {"sha256": digest}
 
 
-def test_compact_rehydration_defers_hash_parsing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    parsed: list[object] = []
-
-    def observe(value: object) -> tuple[tuple[str, str], ...]:
-        parsed.append(value)
-        return parse_hash_table(value)
-
-    monkeypatch.setattr("nab_provider.records.parse_hash_table", observe)
+def test_compact_rehydration_defers_hash_parsing() -> None:
     sdist = rehydrated_sdist(
         filename="pkg-1.0.tar.gz",
         url="https://pypi.example/pkg-1.0.tar.gz",
@@ -224,8 +214,13 @@ def test_compact_rehydration_defers_hash_parsing(
         hashes="ABCD",
         size=None,
     )
-    assert not parsed
-    assert sdist.hashes == (("sha256", "abcd"),)
-    assert parsed == [{"sha256": "ABCD"}]
-    assert sdist.hashes == (("sha256", "abcd"),)
-    assert len(parsed) == 1
+    assert sdist.hashes_for_rehydration() == "ABCD"
+    # Read the slot directly so the check does not trigger deferred parsing.
+    with pytest.raises(AttributeError):
+        object.__getattribute__(sdist, "hashes")
+
+    hashes = sdist.hashes
+
+    assert hashes == (("sha256", "abcd"),)
+    assert object.__getattribute__(sdist, "hashes") is hashes
+    assert sdist.hashes is hashes

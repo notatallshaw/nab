@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from nab_project.lockfile import SdistArtifact, WheelArtifact
+from nab_project.lockfile.model import SdistArtifact, WheelArtifact
 
 
 def make_wheel_artifact(

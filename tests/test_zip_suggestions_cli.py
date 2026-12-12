@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import io
-import zipfile
 from typing import TYPE_CHECKING
 
 import pytest
@@ -11,21 +9,10 @@ import pytest
 from nab.cli import run
 from nab_provider.testing import make_metadata
 
-from ._local_artifacts import make_wheel_archive, publish_artifacts
+from ._local_artifacts import make_wheel_archive, make_zip_sdist, publish_artifacts
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-
-def _zip_sdist(version: str) -> bytes:
-    """Return static metadata for a release available only as a ZIP sdist."""
-    content = io.BytesIO()
-    with zipfile.ZipFile(content, "w") as archive:
-        archive.writestr(
-            f"pkg-{version}/PKG-INFO",
-            make_metadata("pkg", version, metadata_version="2.2"),
-        )
-    return content.getvalue()
 
 
 @pytest.mark.parametrize("outcome", ["fallback", "unrelated", "zip-failure"])
@@ -37,7 +24,8 @@ def test_wide_resolve_emits_one_relevant_zip_action_per_command(
 ) -> None:
     index = hermetic_roots / "index"
     releases = {
-        f"pkg-{version}.zip": _zip_sdist(version) for version in ("2", "3", "4")
+        f"pkg-{version}.zip": make_zip_sdist("pkg", version)
+        for version in ("2", "3", "4")
     }
     if outcome != "zip-failure":
         releases["pkg-1-py3-none-any.whl"] = make_wheel_archive(
@@ -67,7 +55,7 @@ def test_wide_resolve_emits_one_relevant_zip_action_per_command(
         f'[[tool.nab.indexes]]\nname = "local"\nurl = "{index.as_uri()}"\n'
     )
     for _ in range(2):
-        status = run(["lock", str(project), "--offline", "--no-cache", "--output", "-"])
+        status = run(("lock", str(project), "--offline", "--no-cache", "--output", "-"))
         assert status == (0 if outcome == "fallback" else 1)
         captured = capsys.readouterr()
         if outcome == "zip-failure":

@@ -13,12 +13,13 @@ between 0.0.x releases. Other module paths are internal.
     nab_resolver.proofs     DependencyCause, dependency_terms, external_clauses,
                             select_dependency_causes
     nab_resolver.resolver   BaseProvider, DEFAULT_MAX_ITERATIONS, Resolver,
-                            ResolverObserver, ResolverProvider, Solution
+                            ResolverObserver, ResolverProvider, ResolverStats,
+                            Solution
     nab_resolver.result     IncompleteSelectionError, walk_selected
     nab_resolver.root       ROOT, RootPackage
     nab_resolver.testing    ProviderConformanceError, ProviderScenario, check_provider,
                             check_provider_scenarios
-    nab_resolver.types      Incompatibility, IncompatibilityCause,
+    nab_resolver.types      DecisionPriority, Incompatibility, IncompatibilityCause,
                             RangeProtocol, RootRequirement, Term
 
 The package root binds no names, so importing ``nab_resolver`` pulls in no

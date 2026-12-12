@@ -11,7 +11,7 @@ from packaging.utils import canonicalize_name
 from nab_resolver.errors import ResolutionInvariantError
 
 from ._compat import override
-from .records import CandidateIdentity, HashableRecord, Record
+from .records import CandidateIdentity, HashableRecord, Record, replace_record
 
 if TYPE_CHECKING:
     from collections.abc import Hashable, Sequence
@@ -32,7 +32,8 @@ __all__ = [
 class VersionCandidate(HashableRecord, CandidateIdentity):
     """A package choice identified by its name, version label and yanked status.
 
-    Subclasses retain the ``(package, version, *, yanked)`` constructor.
+    Subclasses with additional constructor inputs declare their names in
+    ``__record_init_fields__`` to preserve them when dropping extras.
     """
 
     __record_fields__: ClassVar[tuple[str, ...] | None]
@@ -174,7 +175,11 @@ class VersionCandidateCatalogue(ABC, Generic[CandidateType, CandidateDataType]):
         if base == candidate.package:
             return candidate
 
-        return type(candidate)(base, candidate.version, yanked=candidate.yanked)
+        # Keep the direct constructor for candidates with only the default fields.
+        if candidate.__record_init_fields__ is VersionCandidate.__record_init_fields__:
+            return type(candidate)(base, candidate.version, yanked=candidate.yanked)
+
+        return replace_record(candidate, package=base)
 
     def candidate_prereleases(self, package: str) -> bool | None:
         """Return the listing prerelease policy, or None for automatic selection."""

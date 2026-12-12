@@ -31,15 +31,14 @@ parsing by tag suffix for bulk listings.
 
 ## Value records
 
-Nab's record constructors declare their fields explicitly. `nab_provider.value` shares value
-comparison and copying across the provider, index and project layers. Fixed fields use `Final`
-annotations; assignment is not checked at runtime. `replace()` calls the concrete constructor,
-including validation and derived fields:
+Nab's record constructors declare their fields explicitly. Use
+`nab_candidates.records.replace_record` to copy a record with updated values. It runs the
+constructor to validate inputs and recompute derived fields.
 
 ```python
-from nab_provider.tags import PlatformSpec
-from nab_provider.value import replace
+from nab_candidates.records import replace_record
+from nab_provider.targets.tags import PlatformSpec
 
 platform = PlatformSpec("linux_x86_64")
-platform = replace(platform, runs_on_libc=(2, 28))
+platform = replace_record(platform, runs_on_libc=(2, 28))
 ```

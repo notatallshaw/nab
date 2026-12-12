@@ -23,7 +23,8 @@ dependencies = ["requests>=2,<3"]
 
 The lock records selected versions and their sources, including artifact hashes. Commit it alongside
 `pyproject.toml` to share that selection with development machines and CI. Installing from the lock
-reuses the recorded versions. Running nab again performs a fresh resolve.
+reuses the recorded versions. With the default `resolve` policy, each lock command selects versions
+from the current requirements and index records.
 
 nab does not create virtual environments, install dependencies or switch your Python interpreter.
 Use your environment tools and an installer such as pip for those steps.
@@ -63,9 +64,8 @@ without a Mac.
 
 ## How nab chooses the lock's coverage
 
-nab resolves the Python versions and platforms listed in `[tool.nab.matrix]`. It uses CPython unless
-`implementations` selects another interpreter. You choose the environments to cover, because
-explicit is better than implicit; nab does not add deployment targets you have not configured. See
+The matrix determines which Python versions and platforms the lock covers. Nab selects CPython by
+default. Set `implementations` to select PyPy or both interpreters. See
 [Target matrix](../reference/target-matrix.md) for the settings and their defaults.
 
 With `mode` omitted, nab chooses `universal` when that matrix expands to multiple targets and

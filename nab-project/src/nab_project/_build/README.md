@@ -9,9 +9,9 @@ must supply its own current metadata.
 | ------------- | ------------------------------------------------------------------------------------------ |
 | `pyproject`   | Read the source manifest, convert static project fields and validate backend declarations. |
 | `remote`      | Fetch the selected registry sdist, verify its hash and build it in temporary storage.      |
-| `runner`      | Call the PEP 517 hooks in the isolated interpreter and read the resulting wheel metadata.  |
-| `wheel_image` | Install and verify cached wheel files in fresh build environments.                         |
-| `env`         | Resolve for the host interpreter, install build wheels and enforce the nested-build depth. |
+| `runner`      | Call the PEP 517 hooks and read the resulting metadata file.                               |
+| `metadata`    | Interpret fresh and cached build output with the provider's core metadata parser.          |
+| [`env`](env/) | Resolve build requirements and install their wheels in a temporary interpreter.            |
 | `preparation` | Fetch verified inputs for upcoming local builds while the current backend runs.            |
 | `cache`       | Read and write backend metadata for source identities eligible for reuse.                  |
 | `source_tree` | Fingerprint the inputs to an explicitly cacheable local build.                             |

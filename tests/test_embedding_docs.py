@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from nab_index.multi_index import IndexConfig
 from nab_project.inputs import ResolveInputs
+from nab_provider.index.config import IndexConfig
 from nab_resolver.errors import ResolutionError
 
 from ._local_artifacts import make_wheel_archive, publish_artifacts

@@ -1,7 +1,16 @@
-"""Immutable declaration values exported by successful resolves."""
+"""Deprecated import for DependencyDeclaration."""
 
-__lazy_modules__ = ("nab_provider.declarations",)
+from __future__ import annotations
 
-from nab_provider.declarations import DependencyDeclaration
+import warnings
+
+from nab_provider.requirements.declarations import DependencyDeclaration
 
 __all__ = ["DependencyDeclaration"]
+
+warnings.warn(
+    "nab_project.declarations is deprecated. "
+    "Import DependencyDeclaration from nab_provider.requirements.declarations instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)

@@ -23,17 +23,17 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from nab_project.lockfile import IndexPin, TargetLock
+from nab_project.lockfile.model import IndexPin, TargetLock
 from nab_project.resolve import (
     ResolveResult,
     TargetResult,
     build_lock_input,
 )
-from nab_provider.marker_holds import dependency_marker_holds
-from nab_provider.provider import VcsConfig
-from nab_provider.resolver_inputs import build_resolver_inputs
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.requirements.inputs import build_resolver_inputs
+from nab_provider.sources.vcs_admission import VcsConfig
+from nab_provider.targets.markers import dependency_marker_holds
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 
 from .strategies import LINUX_TARGET, PROPERTY_SETTINGS
 

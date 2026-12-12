@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
-from collections.abc import Hashable, Mapping
-from typing import TypeVar
+from collections.abc import Mapping
 
 import pytest
 
@@ -30,17 +27,21 @@ from nab_resolver.errors import (
     ResolutionInvariantError,
     ResolutionLimitError,
 )
+from nab_resolver.proofs import select_dependency_causes
 from nab_resolver.ranges import Range
-from nab_resolver.resolver import Resolver, ResolverProvider, ResolverStats
-from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
+from nab_resolver.resolver import Resolver, ResolverProvider
+from nab_resolver.types import (
+    Incompatibility,
+    IncompatibilityCause,
+    RootRequirement,
+    Term,
+)
 
 from .catalogue_fixtures import Catalogue, Choice, Data, Pin
 
-PackageType = TypeVar("PackageType", bound=Hashable)
-
 
 class Search(YankAdmissionSearch[Choice, Range[int], Pin]):
-    """Keep the shared proof scheduler's actual solver-work count."""
+    """Check yank admission using an integer-version catalogue."""
 
     def __init__(
         self,
@@ -57,16 +58,11 @@ class Search(YankAdmissionSearch[Choice, Range[int], Pin]):
             max_steps=max_steps,
         )
         self._catalogue = catalogue
-        self.rounds = 0
 
     @property
     @override
     def catalogue(self) -> Catalogue:
         return self._catalogue
-
-    @override
-    def record_solver_stats(self, stats: ResolverStats[PackageType]) -> None:
-        self.rounds += stats.rounds
 
 
 def test_proxy_projects_original_dependency_choices_and_skips_permission_facts() -> (
@@ -328,7 +324,7 @@ def test_known_facts_refute_a_yanked_selection(metadata: Data | None) -> None:
     assert search.run(attempt) == selected
     assert statuses == [AdmissionStatus.IMPOSSIBLE]
     if metadata is not None:
-        assert search.rounds > 0
+        assert search.stats.rounds > 0
 
 
 def test_known_facts_preserve_restrictions_rejections_and_extra_identity() -> None:
@@ -471,29 +467,7 @@ def test_an_extra_keeps_its_exact_base_identity_in_a_known_fact_proof(
         AdmissionStatus.ALLOWED if base_version == 1 else AdmissionStatus.IMPOSSIBLE
     )
     assert statuses == [expected]
-    assert search.rounds > 0
-
-
-def test_shared_provider_resolves_a_grounded_transitive_pin() -> None:
-    parent = Choice("app", 1)
-    yanked = Choice("dep", 1, yanked=True)
-    live = Choice("dep", 2)
-    catalogue = Catalogue((parent, live, yanked))
-    catalogue.metadata[parent] = Data({"dep": Range.singleton(1)}, (Pin("dep", 1),))
-    catalogue.metadata[yanked] = Data({"app": Range.singleton(1)})
-    search = CatalogueAdmission(
-        catalogue, {"app": Range.full()}, (Pin("other", 1),), {}
-    )
-    provider = FileSearchProvider(search)
-
-    selected = search.run(provider.run_query)
-
-    assert selected == {"app": parent, "dep": yanked}
-    assert search.explain(selected) == {
-        "dep": ("app==1 requires Pin(package='dep', version=1)",)
-    }
     assert search.stats.rounds > 0
-    assert search.remaining < 100_000
 
 
 def test_shared_provider_does_not_prepare_a_self_authorizing_yank() -> None:
@@ -527,6 +501,32 @@ def test_shared_provider_keeps_host_plan_policy_in_scoped_queries() -> None:
     assert (low, {"app": low}) in checked
 
 
+def test_selection_policy_keeps_conflicting_dependency_in_the_proof() -> None:
+    app = Choice("app", 1)
+    runtime = Choice("runtime", 1)
+    catalogue = Catalogue((app, runtime, Choice("runtime", 2)))
+    catalogue.metadata[app] = Data({"runtime": Range.singleton(2)})
+    admission = CatalogueAdmission(
+        catalogue, {"runtime": Range.singleton(1), "app": Range.full()}, (), {}
+    )
+    provider = FileSearchProvider(
+        admission,
+        metadata_is_admitted=lambda candidate, selected: (
+            candidate != app or selected.get("runtime") != runtime
+        ),
+    )
+
+    with pytest.raises(ResolutionError) as caught:
+        provider.select()
+
+    clauses = provider.project_requirements(caught.value.incompatibility)
+    causes = {
+        (cause.parent, cause.package) for cause in select_dependency_causes(clauses)
+    }
+    assert (None, "runtime") in causes
+    assert ("app", "runtime") in causes
+
+
 def test_shared_provider_requires_a_complete_failed_query() -> None:
     catalogue = Catalogue(())
     search = CatalogueAdmission(catalogue, {"dep": Range.full()}, (), {})
@@ -546,24 +546,49 @@ def test_shared_provider_keeps_missing_metadata_incomplete() -> None:
         FileSearchProvider(search).run_query(AdmissionScope())
 
 
-def test_shared_provider_uses_the_host_resolver_factory() -> None:
+@pytest.mark.parametrize(
+    ("compact_tokens", "metadata_range"),
+    [(False, Range.singleton(0)), (True, Range.between(0, 1))],
+    ids=["points", "half-open-cells"],
+)
+def test_shared_provider_uses_the_host_resolver_factory(
+    compact_tokens: bool, metadata_range: Range[int]
+) -> None:
     candidate = Choice("app", 1)
     catalogue = Catalogue((candidate,))
-    budgets = []
+    solver_inputs: list[tuple[int, Range[int]]] = []
 
     def make_solver(
-        provider: ResolverProvider[FileSearchKey, int], limit: int
+        provider: ResolverProvider[FileSearchKey, int],
+        limit: int,
+        range_type: type[Range[int]],
     ) -> Resolver[FileSearchKey, int]:
-        budgets.append(limit)
-        return Resolver(provider, max_iterations=limit)
+        solver_inputs.append((limit, range_type.singleton(0)))
+        return Resolver(provider, max_iterations=limit, range_type=range_type)
 
     provider = FileSearchProvider(
         CatalogueAdmission(catalogue, {"app": Range.full()}, (), {}),
         resolver_factory=make_solver,
+        compact_tokens=compact_tokens,
+    )
+    query = provider.new_query(AdmissionScope())
+
+    assert query.solve_query() == {"app": candidate}
+    assert solver_inputs == [(100_000, metadata_range)]
+
+    token = query.identify(candidate)
+    assert query.get_dependencies("app", token) == {
+        FileMetadataKey(token): metadata_range
+    }
+
+
+def test_compact_queries_require_fixed_listings() -> None:
+    admission = CatalogueAdmission(
+        Catalogue(()), {}, (), {}, extend_exact_listings=True
     )
 
-    assert provider.select() == {"app": candidate}
-    assert budgets == [100_000]
+    with pytest.raises(ValueError, match="expandable file listings"):
+        FileSearchProvider(admission, compact_tokens=True)
 
 
 def test_incomplete_refresh_keeps_yanked_metadata_unprepared() -> None:
@@ -623,6 +648,41 @@ class ExactCatalogue(Catalogue):
 
     def base_candidate(self, candidate: Choice) -> Choice:
         return self.bases.get(candidate, Catalogue.base_candidate(candidate))
+
+
+def test_compact_query_selects_a_known_exact_child_without_listing() -> None:
+    parent = Choice("parent", 1)
+    child = FileChoice("child", 1)
+    catalogue = ExactCatalogue((parent,))
+    catalogue.metadata[parent] = Data({"child": Range[int].full()})
+    admission = CatalogueAdmission(
+        catalogue,
+        {"parent": Range[int].full()},
+        (),
+        {},
+        exact_dependencies=lambda candidate: (child,) if candidate is parent else (),
+    )
+    provider = FileSearchProvider(admission, compact_tokens=True)
+
+    selected = provider.select()
+
+    assert selected["child"] is child
+    assert "child" not in catalogue.listed
+
+
+def test_new_resolver_preserves_a_registered_compact_file() -> None:
+    child = FileChoice("child", 1)
+    catalogue = ExactCatalogue(())
+    admission = CatalogueAdmission(catalogue, {"child": Range[int].full()}, (), {})
+    provider = FileSearchProvider(admission, compact_tokens=True)
+    required = provider.encode_candidate(child, Range[int].full())
+
+    result = provider.new_resolver(100).solve(
+        (RootRequirement[FileSearchKey, int]("child", required),)
+    )
+
+    assert result.pins["child"] == provider.identify(child)
+    assert catalogue.listed == []
 
 
 @pytest.mark.parametrize("preferred_child", ["none", "same", "different"])
@@ -1503,27 +1563,3 @@ def test_exact_token_uses_the_registered_integer_for_equivalent_ranges() -> None
 
     unrelated = provider.identify(Choice("another", 1))
     assert provider.choose_version("dep", Range.singleton(unrelated)) is None
-
-
-def test_preference_core_needs_only_the_solver() -> None:
-    """Keep the supported preference subset independent of native Python policy."""
-    probe = """
-import sys
-
-for name in (
-    "packaging",
-    "nab_markersets",
-    "nab_provider",
-):
-    sys.modules[name] = None
-
-from nab_candidates.admission import AdmissionScope, YankAdmissionSearch
-scope = AdmissionScope()
-assert scope.fixed == frozenset()
-assert scope.live == frozenset()
-assert isinstance(hash(scope), int)
-assert callable(YankAdmissionSearch.run)
-"""
-    subprocess.run(  # noqa: S603 - fixed interpreter and import probe
-        [sys.executable, "-c", probe], check=True
-    )

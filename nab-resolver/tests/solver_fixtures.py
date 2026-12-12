@@ -8,19 +8,24 @@ from typing import Any, ClassVar
 from nab_resolver._compat import override
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 from nab_resolver.ranges import Range
-from nab_resolver.types import Incompatibility, RangeProtocol, RangeRelation
+from nab_resolver.resolver import BaseProvider, ResolverObserver
+from nab_resolver.types import DecisionPriority, RangeProtocol, RangeRelation
 
 
-class DictProvider:
+class DictProvider(BaseProvider[str, int]):
     """In-memory provider for testing. Packages are strings, versions are ints."""
 
-    def __init__(self, packages: dict[str, dict[int, dict[str, Range]]]) -> None:
+    def __init__(
+        self,
+        packages: Mapping[str, Mapping[int, Mapping[str, RangeProtocol[int]]]],
+        *,
+        widened: RangeProtocol[int] | None = None,
+    ) -> None:
         self._packages = packages
+        self._widened = widened
 
     def _get_versions(self, package: str) -> list[int]:
-        if package not in self._packages:
-            return []
-        return sorted(self._packages[package].keys(), reverse=True)
+        return sorted(self._packages.get(package, ()), reverse=True)
 
     def choose_version(
         self, package: str, version_range: RangeProtocol[int]
@@ -35,11 +40,10 @@ class DictProvider:
     ) -> bool:
         return any(v in version_range for v in self._get_versions(package))
 
-    def get_dependencies(self, package: str, version: int) -> dict[str, Range]:
+    def get_dependencies(
+        self, package: str, version: int
+    ) -> Mapping[str, RangeProtocol[int]]:
         return self._packages.get(package, {}).get(version, {})
-
-    def begin_decision_scan(self) -> None:
-        """No-op: nothing in this stub moves under a scan."""
 
     def prioritize(
         self,
@@ -47,38 +51,54 @@ class DictProvider:
         version_range: RangeProtocol[int],
         conflict_counts: Mapping[str, int],
         culprit_counts: Mapping[str, int] | None = None,
-    ) -> object:
+    ) -> DecisionPriority:
         versions = self._get_versions(package)
         return sum(1 for v in versions if v in version_range)
 
-    def is_ready(self, package: str) -> bool:
-        """All packages decidable immediately in tests."""
-        return True
-
-    def receive_partial_solution_hint(
-        self,
-        positive_ranges: Mapping[str, RangeProtocol[int]],
-        decisions: Mapping[str, int],
-    ) -> None:
-        """No-op: test provider does not use partial solution state."""
-
-    def consume_pending_clauses(self) -> list[Incompatibility[str, int]]:
-        """No queued clauses for this in-memory provider."""
-        return []
-
-    def consume_force_backtrack_targets(self) -> list[str]:
-        """No force-backtrack signal from this provider."""
-        return []
-
     def widen_decision(self, package: str, version: int) -> RangeProtocol[int] | None:
-        """No widening: dependency clauses keep the exact decided version."""
-        return None
+        """Return the supplied range for clauses that can share a version span."""
+        return self._widened
 
-    def narrow_for_display(
-        self, package: str, constraint: RangeProtocol[int]
-    ) -> RangeProtocol[int]:
-        """Identity: constraints render as stored."""
-        return constraint
+
+LogEntry = tuple[str, str, int | None]
+
+
+class CallLogProvider(DictProvider):
+    """DictProvider that appends the questions it is asked to a shared log."""
+
+    def __init__(
+        self,
+        packages: Mapping[str, Mapping[int, Mapping[str, Range]]],
+        log: list[LogEntry],
+    ) -> None:
+        super().__init__(packages)
+        self._log = log
+
+    @override
+    def choose_version(
+        self, package: str, version_range: RangeProtocol[int]
+    ) -> int | None:
+        chosen = super().choose_version(package, version_range)
+        self._log.append(("choose_version", package, chosen))
+        return chosen
+
+    @override
+    def get_dependencies(
+        self, package: str, version: int
+    ) -> Mapping[str, RangeProtocol[int]]:
+        self._log.append(("get_dependencies", package, version))
+        return super().get_dependencies(package, version)
+
+
+class DecisionLogObserver(ResolverObserver[str, int]):
+    """Writes decisions into the provider's log so the two interleave."""
+
+    def __init__(self, log: list[LogEntry]) -> None:
+        self._log = log
+
+    @override
+    def on_decision(self, package: str, version: int, level: int) -> None:
+        self._log.append(("decide", package, version))
 
 
 class FlaggedRange:

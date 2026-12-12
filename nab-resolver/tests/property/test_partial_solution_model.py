@@ -20,7 +20,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from nab_resolver.partial_solution import PartialSolution
+from nab_resolver._search.partial_solution import PartialSolution
 from nab_resolver.types import Term
 
 from .rep_model import (
@@ -43,7 +43,7 @@ pytestmark = pytest.mark.property
 
 def _check_trail_invariants(ps: PartialSolution[str, int], model: ModelPS) -> None:
     """Trail levels, indices, and decision counts match the model."""
-    trail = ps._assignments
+    trail = ps.assignments
     levels = [a.decision_level for a in trail]
     assert levels == sorted(levels), "trail levels must be non-decreasing"
     assert all(lv <= model.level for lv in levels)
@@ -130,7 +130,7 @@ def test_backtrack_removes_only_above_target(ops: list[tuple[object, ...]]) -> N
     model = ModelPS()
     for op in ops:
         if op[0] == "backtrack":
-            before = list(ps._assignments)
+            before = list(ps.assignments)
             raw = op[1]
             assert isinstance(raw, int)
             target = raw % (model.level + 1)
@@ -139,5 +139,5 @@ def test_backtrack_removes_only_above_target(ops: list[tuple[object, ...]]) -> N
             expected = None
         apply_op(ps, model, op)
         if expected is not None:
-            assert ps._assignments == expected
-            assert all(a.decision_level <= ps.decision_level for a in ps._assignments)
+            assert ps.assignments == expected
+            assert all(a.decision_level <= ps.decision_level for a in ps.assignments)

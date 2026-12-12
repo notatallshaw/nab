@@ -30,16 +30,21 @@ from nab_resolver.ranges import Range
 class File(VersionCandidate):
     __slots__ = ("filename",)
     __record_compare_fields__ = ("package", "version", "yanked", "label", "filename")
+    __record_init_fields__ = ("package", "version", "yanked", "filename")
 
     def __init__(
         self,
         package: str,
-        version: str,
+        version: str | Version,
         filename: str = "wheel",
         *,
         yanked: bool = False,
     ) -> None:
-        super().__init__(package, Version(version), yanked=yanked)
+        super().__init__(
+            package,
+            Version(version) if isinstance(version, str) else version,
+            yanked=yanked,
+        )
         self.filename = filename
 
 
@@ -50,16 +55,6 @@ class Wheels(VersionCandidateCatalogue[File, VersionCandidateMetadata]):
             f: VersionCandidateMetadata({}, ()) for f in files
         }
         self.reads: list[File] = []
-
-    @staticmethod
-    @override
-    def base_candidate(candidate: File) -> File:
-        return File(
-            candidate.base,
-            candidate.label,
-            candidate.filename,
-            yanked=candidate.yanked,
-        )
 
     @override
     def read_choices(self, package: str) -> tuple[File, ...]:
@@ -375,6 +370,44 @@ def test_source_conflicts_keep_release_search_with_a_small_budget() -> None:
     )
 
     assert session.solve().candidates == {"app": sources[0], "runtime": runtime}
+
+
+def test_reconsidering_a_source_keeps_selected_extra_metadata() -> None:
+    feature = File("feature", "1")
+    extra = File("feature[x]", "1")
+    runtime = File("runtime", "1")
+    runtime_latest = File("runtime", "2")
+    newer = File("app", "2", "sdist")
+    older = File("app", "1", "sdist")
+    catalogue = ArchiveCatalogue(feature, extra, runtime, runtime_latest, newer, older)
+    catalogue.metadata.update(
+        dict.fromkeys(
+            (newer, older),
+            VersionCandidateMetadata(
+                {"runtime": VersionRange.singleton(runtime.version)}, ()
+            ),
+        )
+    )
+    full = VersionRange.full()
+    session = PythonFileResolution.from_catalogue(
+        catalogue,
+        {
+            "feature[x]": full,
+            "runtime": full,
+            "app": full,
+        },
+        (),
+        {},
+        try_live=True,
+    )
+
+    assert session.solve().candidates == {
+        "feature": feature,
+        "feature[x]": extra,
+        "runtime": runtime,
+        "app": newer,
+    }
+    assert catalogue.reads.index(extra) < catalogue.reads.index(newer)
 
 
 @pytest.mark.parametrize("max_rounds", [60, 1_000])
@@ -1015,6 +1048,29 @@ def test_file_order_restores_an_excluded_prefix_when_the_domain_widens() -> None
     assert provider.candidate_token("app", narrowed) == second_token
     assert provider.candidate_token("app", Range.empty()) is None
     assert provider.candidate_token("app", allowed) == first_token
+
+
+@pytest.mark.property
+@given(
+    registration_order=st.permutations(tuple(range(1, 9))),
+    domains=st.lists(st.sets(st.integers(1, 8)), min_size=2, max_size=8),
+)
+def test_file_order_respects_each_new_token_domain(
+    registration_order: list[int], domains: list[set[int]]
+) -> None:
+    files = {version: File("app", str(version)) for version in registration_order}
+    session = PythonFileResolution.from_catalogue(
+        Wheels(*files.values()), {"app": VersionRange.full()}, (), {}
+    )
+    provider = session.provider
+    # File identities can be registered before the catalogue supplies release order.
+    tokens = {version: provider.identify(file) for version, file in files.items()}
+
+    for domain in domains:
+        allowed = Range.from_versions(tokens[version] for version in domain)
+        expected = tokens[max(domain)] if domain else None
+
+        assert provider.candidate_token("app", allowed) == expected
 
 
 def test_fallback_ranks_prereleases_using_the_selected_dependency() -> None:

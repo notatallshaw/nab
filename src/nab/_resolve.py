@@ -13,18 +13,19 @@ from __future__ import annotations
 __lazy_modules__ = (
     "functools",
     "gc",
-    "importlib.util",
     "nab._run",
     "nab.config.model",
     "nab.output",
-    "nab_project.lockfile",
-    "nab_project.pyproject_files",
+    "nab_project.lockfile.errors",
+    "nab_project.project_input.pyproject",
+    "nab_project.project_input.workspace",
     "nab_project.resolve",
-    "nab_project.workspace",
     "nab_provider.errors",
     "nab_provider.provider",
-    "nab_provider.requirements_file",
-    "nab_provider.target",
+    "nab_provider.requirements.project",
+    "nab_provider.targets.boundaries",
+    "nab_provider.targets.environment",
+    "nab_provider.targets.markers",
     "nab_resolver.diagnostics",
     "nab_resolver.errors",
     "sys",
@@ -35,21 +36,26 @@ import gc
 import sys
 from contextlib import contextmanager
 from functools import partial
-from importlib.util import find_spec
 from typing import TYPE_CHECKING
 
 import tomli
 
-from nab_index.transport import prefetch_settings_for_backend
-from nab_project.input_source import InputChangedError, InputFormat, ScriptMetadataError
-from nab_project.lockfile import MissingHashError, MissingSdistError
-from nab_project.pyproject_files import (
-    MissingProjectTableError,
-    read_pyproject_groups,
-    read_pyproject_optional_dependencies,
+from nab_index.http.transport import (
+    DeferredHttpTransport,
+    prefetch_settings_for_backend,
 )
+from nab_project.lockfile.errors import MissingSdistError
+from nab_project.project_input.document import InputFormat
+from nab_project.project_input.errors import InputChangedError, ScriptMetadataError
+from nab_project.project_input.pyproject import (
+    InvalidProjectTableError,
+    MissingProjectTableError,
+    dependency_groups,
+    project_optional_dependencies,
+)
+from nab_project.project_input.workspace import WorkspaceDiscoveryError
 from nab_project.resolve import ResolveBatch, resolve_for_targets
-from nab_project.workspace import WorkspaceDiscoveryError
+from nab_project.toml_io import load_path
 from nab_provider.errors import (
     IndexAccessError,
     MetadataHashMismatchError,
@@ -62,16 +68,17 @@ from nab_provider.provider import (
     MissingExtraError,
     SiblingMetadataDivergenceError,
     SourceNameMismatchError,
-    UnsupportedVcsError,
 )
-from nab_provider.requirements_file import (
-    InvalidProjectRequirementError,
-    InvalidProjectTableError,
-)
-from nab_provider.target import (
-    IntractableMarkerError,
+from nab_provider.requirements.project import InvalidProjectRequirementError
+from nab_provider.sources.vcs_admission import UnsupportedVcsError
+from nab_provider.targets.boundaries import (
     NonIntervalMarkerError,
+)
+from nab_provider.targets.environment import (
     UnevaluableMarkerError,
+)
+from nab_provider.targets.markers import (
+    IntractableMarkerError,
 )
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 from nab_resolver.errors import ResolutionError
@@ -87,94 +94,88 @@ from .config.model import (
 from .output import Verbosity, printer
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Mapping
+    from collections.abc import Generator, Mapping
     from datetime import datetime
     from pathlib import Path
 
-    from nab_index.transport import AsyncHttpTransport, HttpResponse
-    from nab_project.declarations import DependencyDeclaration
-    from nab_project.lock_preferences import SavedPreferences
-    from nab_project.prepared_input import PreparedProjectInput
+    from nab_index.http.transport import AsyncHttpTransport
+    from nab_project.inputs import ResolveInputs
+    from nab_project.lockfile.preferences import SavedPreferences
+    from nab_project.project_input.prepared import PreparedProjectInput
     from nab_project.resolve import ResolveResult
-    from nab_provider.provider import ResolutionStrategy
+    from nab_provider.requirements.declarations import DependencyDeclaration
+    from nab_provider.targets.model import ResolveTarget
 
     from .config.ladder import Layer
     from .output import ProgressReporter
 
 
-def _read_selection_table_or_exit(
+def resolve_project_selection(
     path: Path,
-    reader: Callable[[Path], Mapping[str, object]],
-) -> Mapping[str, object]:
-    """Read the table a selection flag expands over, exiting 1 on a bad file.
+    *,
+    groups: tuple[str, ...] = (),
+    all_groups: bool = False,
+    extras: tuple[str, ...] = (),
+    all_extras: bool = False,
+    project_document: Mapping[str, object] | None = None,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Validate and expand group and extra selections from one project read."""
+    document = project_document
+    selected: list[tuple[str, ...]] = []
+    for name, options, include_all, reader in (
+        ("groups", groups, all_groups, dependency_groups),
+        ("extras", extras, all_extras, project_optional_dependencies),
+    ):
+        if include_all and options:
+            printer().error(f"--all-{name} and --{name} are mutually exclusive")
+            raise SystemExit(1)
+        if not (include_all or options):
+            selected.append(())
+            continue
 
-    ``nab download`` selects groups and extras before it loads the config, so
-    this read can be the first to touch the pyproject and runs the path guards
-    itself rather than relying on the config load having run.
-    """
-    require_pyproject_file(path)
+        if document is None:
+            document = _load_selection_document_or_exit(path)
 
+        try:
+            defined = reader(document)
+        except (TypeError, InvalidProjectRequirementError) as e:
+            printer().error(e, prefix=f"in {path}: ")
+            raise SystemExit(1) from None
+
+        selected.append(
+            tuple(defined) if include_all else tuple(dict.fromkeys(options))
+        )
+
+    selected_groups, selected_extras = selected
+    return selected_groups, selected_extras
+
+
+def _load_selection_document_or_exit(path: Path) -> Mapping[str, object]:
+    document = require_pyproject_file(path)
+    if document is not None:
+        return document
+
+    # The input guard defers read and parse diagnostics to its caller.
     try:
-        return reader(path)
+        return load_path(path)
     except OSError as e:
         printer().error(f"cannot read {path}: {e}")
         raise SystemExit(1) from None
     except (UnicodeDecodeError, tomli.TOMLDecodeError) as e:
         printer().error(f"{path} is not valid TOML: {e}")
         raise SystemExit(1) from None
-    except (TypeError, InvalidProjectRequirementError) as e:
-        printer().error(e, prefix=f"in {path}: ")
-        raise SystemExit(1) from None
-
-
-def resolve_group_selection(
-    path: Path,
-    *,
-    groups: tuple[str, ...],
-    all_groups: bool,
-) -> tuple[str, ...]:
-    """Return selected groups in declaration or CLI order, without duplicates.
-
-    ``all_groups`` selects every declared group and cannot be combined with
-    ``groups``.
-    """
-    if all_groups and groups:
-        printer().error("--all-groups and --groups are mutually exclusive")
-        sys.exit(1)
-    if not (all_groups or groups):
-        return ()
-
-    defined = _read_selection_table_or_exit(path, read_pyproject_groups)
-    return tuple(defined.keys()) if all_groups else tuple(dict.fromkeys(groups))
-
-
-def resolve_extra_selection(
-    path: Path,
-    *,
-    extras: tuple[str, ...],
-    all_extras: bool,
-) -> tuple[str, ...]:
-    """Return the canonical, deduplicated extras selection for this run."""
-    if all_extras and extras:
-        printer().error("--all-extras and --extras are mutually exclusive")
-        sys.exit(1)
-    if not (all_extras or extras):
-        return ()
-
-    defined = _read_selection_table_or_exit(path, read_pyproject_optional_dependencies)
-    return tuple(defined.keys()) if all_extras else tuple(dict.fromkeys(extras))
 
 
 def _make_urllib3_transport() -> AsyncHttpTransport:
     """Return a urllib3 transport, importing urllib3 and truststore to build it."""
-    from nab_index.urllib3_async_transport import (  # noqa: PLC0415
+    from nab_index.http.urllib3 import (  # noqa: PLC0415
         Urllib3AsyncTransport,
     )
 
     return Urllib3AsyncTransport()
 
 
-def _make_transport(backend: str) -> AsyncHttpTransport:
+def make_transport(backend: str) -> AsyncHttpTransport:
     """Return the transport for ``backend``.
 
     Optional transports are imported only when selected.
@@ -182,74 +183,54 @@ def _make_transport(backend: str) -> AsyncHttpTransport:
     if backend not in {"httpx", "httpx2"}:
         return _make_urllib3_transport()
 
-    for package in (backend, "h2"):
-        if sys.modules.get(package) is not None or find_spec(package) is not None:
-            continue
-        message = (
-            f"{backend} is not installed"
-            if package == backend
-            else f"{backend} is installed without HTTP/2 support"
-        )
-        hint = f"install 'nab[{backend}]' in the environment that runs Nab"
-        printer().error(DiagnosticMessage(message, suggestions=(Suggestion(hint),)))
-        raise SystemExit(1)
-
     try:
         if backend == "httpx":
-            from nab_index.httpx_async_transport import (  # noqa: PLC0415 - optional dependency
+            from nab_index.http.httpx import (  # noqa: PLC0415 - optional dependency
                 HttpxAsyncTransport,
             )
 
             return HttpxAsyncTransport()
-        from nab_index.httpx2_async_transport import (  # noqa: PLC0415 - optional dependency
+
+        from nab_index.http.httpx2 import (  # noqa: PLC0415 - optional dependency
             Httpx2AsyncTransport,
         )
 
         return Httpx2AsyncTransport()
     except Exception as exc:
-        printer().error(f"cannot initialize {backend} transport: {exc}")
+        printer().error(_transport_error(backend, exc))
         raise SystemExit(1) from exc
 
 
-class _DeferredUrllib3Transport:
-    """Transport that builds a urllib3 transport on the first request.
+def _transport_error(backend: str, exc: Exception) -> DiagnosticMessage:
+    """Keep initialization errors and missing optional dependencies distinct."""
+    missing = exc.name if isinstance(exc, ModuleNotFoundError) else None
+    if missing not in {backend, "h2"}:
+        return DiagnosticMessage(f"cannot initialize {backend} transport: {exc}")
 
-    Building one imports urllib3 and truststore, which a resolve answered
-    entirely from the cache never needs.
-    """
-
-    def __init__(self) -> None:
-        self._transport: AsyncHttpTransport | None = None
-        self.prefetch_settings = prefetch_settings_for_backend("urllib3")
-
-    async def get(
-        self, url: str, *, headers: dict[str, str] | None = None
-    ) -> HttpResponse:
-        if self._transport is None:
-            self._transport = _make_urllib3_transport()
-        return await self._transport.get(url, headers=headers)
-
-    async def aclose(self) -> None:
-        if self._transport is not None:
-            await self._transport.aclose()
-
-    def close_without_loop(self) -> bool:
-        """Close synchronously when the default transport was never needed."""
-        return self._transport is None
+    message = (
+        f"{backend} is not installed"
+        if missing == backend
+        else f"{backend} is installed without HTTP/2 support"
+    )
+    hint = f"install 'nab[{backend}]' in the environment that runs Nab"
+    return DiagnosticMessage(message, suggestions=(Suggestion(hint),))
 
 
-def _make_resolve_transport(backend: str) -> AsyncHttpTransport:
+def make_resolve_transport(backend: str) -> AsyncHttpTransport:
     """Defer the default client; initialize optional backends before resolution.
 
     Missing optional dependencies exit the CLI, so those clients must be built on
     the main thread. Cached resolutions need no default HTTP client.
     """
     if backend == "urllib3":
-        return _DeferredUrllib3Transport()
-    return _make_transport(backend)
+        return DeferredHttpTransport(
+            _make_urllib3_transport, prefetch_settings_for_backend("urllib3")
+        )
+
+    return make_transport(backend)
 
 
-def _load_config(
+def load_config_or_exit(
     path: Path,
     *,
     discover_workspace: bool = True,
@@ -257,9 +238,11 @@ def _load_config(
     cli_overrides: Mapping[str, object] | None = None,
     input_format: InputFormat = InputFormat.PROJECT,
     project_input: PreparedProjectInput | None = None,
+    project_document: Mapping[str, object] | None = None,
     plan_settings: Layer | None = None,
 ) -> NabProjectConfig:
-    require_pyproject_file(path, input_format=input_format)
+    if project_document is None:
+        project_document = require_pyproject_file(path, input_format=input_format)
 
     try:
         return read_pyproject_config(
@@ -269,6 +252,7 @@ def _load_config(
             cli_overrides=cli_overrides,
             input_format=input_format,
             project_input=project_input,
+            project_document=project_document,
             plan_settings=plan_settings,
         )
     except (ConfigError, InputChangedError) as exc:
@@ -279,17 +263,17 @@ def _load_config(
         raise SystemExit(1) from None
 
 
-def _check_targets_or_exit(config: NabProjectConfig) -> None:
-    """Exit 1 when the declaration admits no target, before anything else reads it.
+def plan_targets_or_exit(config: NabProjectConfig) -> tuple[ResolveTarget, ...]:
+    """Plan and validate targets before consulting a saved lock or opening a transport.
 
     ``nab lock --reproduce`` would otherwise report a stale lock and print a
     refresh command carrying the value that was refused.
     """
     try:
-        plan_targets(config)
+        return plan_targets(config)
     except ConfigError as exc:
         printer().error(exc)
-        sys.exit(1)
+        raise SystemExit(1) from None
 
 
 @contextmanager
@@ -310,10 +294,11 @@ def _collector_paused() -> Generator[None, None, None]:
         gc.enable()
 
 
-def _resolve(  # noqa: PLR0913, PLR0912, C901 - one wrapper per resolve_for_targets kwarg / exit-mapped error
+def resolve_or_exit(  # noqa: PLR0913 - one argument per resolve_for_targets keyword
     path: Path,
     *,
-    config: NabProjectConfig,
+    inputs: ResolveInputs,
+    targets: tuple[ResolveTarget, ...],
     cache_dir: Path | None,
     offline: bool,
     transport: AsyncHttpTransport | ResolveBatch,
@@ -323,13 +308,13 @@ def _resolve(  # noqa: PLR0913, PLR0912, C901 - one wrapper per resolve_for_targ
     extras: tuple[str, ...] = (),
     build_requirements: bool = False,
     input_format: InputFormat = InputFormat.PROJECT,
-    resolution_strategy: ResolutionStrategy | None = None,
     lock_preferences: SavedPreferences | None = None,
     reconcile_build_variants: bool = False,
     include_dependency_requirements: bool = False,
     progress: ProgressReporter | None = None,
     max_concurrency: int,
     project_input: PreparedProjectInput | None = None,
+    project_document: Mapping[str, object] | None = None,
 ) -> ResolveResult:
     """Run the resolver and map known user-facing failures to process exits.
 
@@ -343,13 +328,12 @@ def _resolve(  # noqa: PLR0913, PLR0912, C901 - one wrapper per resolve_for_targ
     """
     try:
         try:
-            targets = plan_targets(config)
             with _collector_paused():
                 result = resolve_for_targets(
                     path,
                     transport,
                     targets=targets,
-                    inputs=config.resolve_inputs(),
+                    inputs=inputs,
                     lock_preferences=lock_preferences,
                     reconcile_build_variants=reconcile_build_variants,
                     include_dependency_requirements=include_dependency_requirements
@@ -357,7 +341,7 @@ def _resolve(  # noqa: PLR0913, PLR0912, C901 - one wrapper per resolve_for_targ
                     build_transport_factory=(
                         transport.transport_factory
                         if isinstance(transport, ResolveBatch)
-                        else partial(_make_transport, http_backend)
+                        else partial(make_transport, http_backend)
                     ),
                     prepare_local_builds=(
                         http_backend == "urllib3"
@@ -369,16 +353,16 @@ def _resolve(  # noqa: PLR0913, PLR0912, C901 - one wrapper per resolve_for_targ
                     extras=extras,
                     build_requirements=build_requirements,
                     input_format=input_format,
-                    resolution_strategy=resolution_strategy,
                     progress=progress,
                     max_concurrency=max_concurrency,
                     project_input=project_input,
+                    project_document=project_document,
                 )
         finally:
             if progress is not None:
                 progress.clear()
     except ResolutionError as e:
-        printer().error(f"resolution failed: {_error_text(e)}")
+        printer().error(e, prefix="resolution failed: ")
         sys.exit(1)
     except (
         ScriptMetadataError,
@@ -390,11 +374,15 @@ def _resolve(  # noqa: PLR0913, PLR0912, C901 - one wrapper per resolve_for_targ
         NonIntervalMarkerError,
         UnevaluableMarkerError,
         IntractableMarkerError,
+        MissingSdistError,
+        MetadataError,
+        MetadataHashMismatchError,
+        SdistHashMismatchError,
+        WheelHashMismatchError,
+        NotImplementedError,
+        IndexAccessError,
     ) as e:
         printer().error(e, prefix=f"{failure_prefix}: ")
-        sys.exit(1)
-    except InvalidUploadTimeError as e:
-        printer().error(e)
         sys.exit(1)
     except MissingProjectTableError:
         printer().error(f"{path} has no [project] table")
@@ -402,30 +390,13 @@ def _resolve(  # noqa: PLR0913, PLR0912, C901 - one wrapper per resolve_for_targ
     except InvalidProjectTableError as e:
         printer().error(e, prefix=f"in {path}: ")
         sys.exit(1)
-    except InvalidProjectRequirementError as e:
-        printer().error(e)
-        sys.exit(1)
-    except LookupError as e:
-        printer().error(e)
-        sys.exit(1)
     except (
-        MissingHashError,
-        MissingSdistError,
-        MetadataError,
-        MetadataHashMismatchError,
-        SdistHashMismatchError,
-        WheelHashMismatchError,
+        InvalidUploadTimeError,
+        InvalidProjectRequirementError,
+        LookupError,
+        ConfigError,
     ) as e:
-        printer().error(e, prefix=f"{failure_prefix}: ")
-        sys.exit(1)
-    except NotImplementedError as e:
-        printer().error(e, prefix=f"{failure_prefix}: ")
-        sys.exit(1)
-    except ConfigError as e:
         printer().error(e)
-        sys.exit(1)
-    except IndexAccessError as e:
-        printer().error(e, prefix=f"{failure_prefix}: ")
         sys.exit(1)
 
     if not result.success:
@@ -481,7 +452,7 @@ def _report_failures(result: ResolveResult) -> None:
     """
     if len(result.target_results) <= 1:
         first = next(tr.error for tr in result.every_result if tr.error is not None)
-        printer().error(f"resolution failed: {_error_text(first)}")
+        printer().error(first, prefix="resolution failed: ")
         return
 
     blocks: list[str] = []
@@ -507,16 +478,8 @@ def _report_failures(result: ResolveResult) -> None:
 
 def _error_lines(error: ResolutionError | None) -> list[str]:
     """Render a failed target's error as commented block lines."""
-    text = f"{type(error).__name__}: {_error_text(error)}" if error is not None else ""
-    return [f"#   {line}" for line in text.splitlines()]
+    if error is None:
+        return []
 
-
-def _error_text(error: ResolutionError) -> str:
-    """Render a structured error, retaining legacy hosts' verbose report fallback."""
-    if (
-        printer().verbosity >= Verbosity.VERBOSE
-        and error.verbose_message is not None
-        and isinstance(error.args[0], str)
-    ):
-        return error.verbose_message
-    return printer().format_message(error)
+    report = f"{type(error).__name__}: {printer().format_message(error)}"
+    return [f"#   {line}" for line in report.splitlines()]

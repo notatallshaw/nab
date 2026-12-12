@@ -2,8 +2,8 @@
 
 # Target environment
 
-nab resolves for the interpreter it is running on. The host is the target, like pip: the same lock
-command on a Python 3.14 machine resolves the markers a Python 3.14 install evaluates.
+Nab resolves for the interpreter running the command by default. On a Python 3.14 machine, the
+resolve evaluates the markers for that interpreter and platform.
 
 `[tool.nab.environment]` selects a different target. A `python` setting alone changes the Python
 version while keeping the host platform. A `platform` setting makes nab model that platform, using
@@ -57,9 +57,9 @@ PEP 508 markers condition dependencies; PEP 425 tags filter wheels. A version wi
 wheels and no sdist is not a candidate (`pywin32` on Linux). The lockfile records only wheels the
 target can install.
 
-Tags filter wheels only, so a `.tar.gz` sdist keeps a version alive for any target. Legacy `.zip`
-sdists do the same when `allow-zip-sdists` is enabled. Without it, a release that ships only a
-`.zip` sdist and no wheel is not a candidate either (`pyreadline==2.1`).
+Tags filter wheels. A compatible `.tar.gz` sdist can supply a release whose wheels are incompatible
+with the target. Enable `allow-zip-sdists` to include legacy `.zip` source archives such as
+`pyreadline==2.1`.
 
 The lock records this single target in PEP 751 `environments`; an installer rejects it on other
 platforms. See [Lockfiles](lockfile.md). `mode = "universal"` lets nab resolve several targets
@@ -70,38 +70,37 @@ together.
 `[tool.nab.environment]` and `[tool.nab.matrix]` cannot both be set: the matrix already declares one
 environment per target. The rule holds however each was declared, in a file or by a flag.
 
-## `[tool.nab.marker-environment]` (deprecated)
+## Replace a marker overlay
 
-The old overlay could combine one declared marker with the rest of the host, producing a machine
-that does not exist. It is translated to `[tool.nab.environment]` with a warning. An unknown axis or
-unmapped `(sys_platform, platform_machine)` pair is a config error.
+Replace `[tool.nab.marker-environment]` with `[tool.nab.environment]`. Use `[environment]` in
+`nab.toml`. Set `python` from `python_full_version` or `python_version`, and select the
+[platform ID](platform-tags.md) for the previous OS and machine pair. Set `platform-release` and
+`platform-version` inside the platform table when a dependency tests those markers.
 
-`platform_release` and `platform_version` describe the declared platform, so they translate into the
-platform table (`platform-release`, `platform-version`) and need the pair alongside them.
+```toml
+[tool.nab.environment]
+python = "3.12.4"
+platform = { id = "linux_x86_64", platform-release = "6.8.0" }
+```
 
 ## Python settings
 
-- `[tool.nab].requires-python` (or `[project].requires-python`): the range the project supports. A
-  declaration. It is recorded as the lockfile's top-level `requires-python` and checked against the
-  resolve target; it does not choose that target.
+| Setting                                                     | What it controls                                                                                                                          |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `[tool.nab].requires-python` or `[project].requires-python` | Declares the project's supported range. Nab checks each target and records the range in the lock's top-level `requires-python`.           |
+| `[tool.nab.environment].python`                             | Selects one Python version and defaults to the host's. Set it for one run with `--python` or `--project-environment-python`.              |
+| `[tool.nab.matrix].python`                                  | Selects a range of minors, paired with the matrix's platforms and implementations. Use `python-patches` to pin a minor to a full version. |
 
-  The check reads the declaration at the language version, the same way a candidate's
-  `Requires-Python` is read, so `==3.13` and `>=3.13.2` both admit a 3.13 target however precisely
-  that target names its interpreter, and `!=3.13` excludes one however it is named.
+Nab checks `requires-python` at the language minor, as it does for a candidate's `Requires-Python`.
+For example, `==3.13` and `>=3.13.2` both admit a 3.13 target, including one pinned to a patch
+release. `!=3.13` excludes the entire minor.
 
-  A declaration that excludes the target is a config error naming the setting to change:
-  `[tool.nab.environment] python` for a single-environment resolve, `[tool.nab.matrix].python` and
-  `[tool.nab.matrix.python-patches]` for a matrix target, since neither `--python` nor
-  `[tool.nab.environment]` is allowed alongside a matrix.
+A PEP 751 installer checks the full Python version against each selected package's recorded
+requirement. If the lock records `>=3.13.2` for a package, installation on 3.13.1 fails even though
+the lock covers Python 3.13.
 
-- `[tool.nab.environment].python`: the Python to resolve for, defaulting to the host's. A single
-  version, not a specifier. `--python X.Y` and `--project-environment-python X.Y` set it for one
-  run.
-
-- `[tool.nab.matrix].python`: a range like `>=3.11,<3.14`, expanded into one target per minor
-  version. Pair with `[tool.nab.matrix].platforms`, `[tool.nab.matrix].implementations`,
-  per-implementation overrides and (optionally) `[tool.nab.matrix].python-patches` to select targets
-  and their lockfile markers.
+If a declaration excludes the target, the diagnostic names the environment or matrix settings that
+select it.
 
 A matrix with one effective target defaults to `specific` and resolves that declared target. A
 matrix with multiple targets defaults to `universal`; an explicit `specific` at the same precedence

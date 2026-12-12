@@ -79,6 +79,10 @@ such as `--setting 'user.groups=[]'`, to clear a configured selection.
 `base-group`, or `build-group`. An engaged set forks the run once per allowed member combination;
 see [Conflicting extras and groups](../explanation/conflicts.md).
 
+Nab checks the selected groups' direct version requirements in each target. A target declared as one
+Python minor covers its patch releases. A conflict on a later patch can prevent the lock even when
+the groups agree on the first patch.
+
 nab adds a `'X' in extras` or `'X' in dependency_groups` marker to a package needed only by a
 selected extra or group. An installer omits that package when the selection is inactive; see
 [Lockfiles](lockfile.md).

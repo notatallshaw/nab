@@ -12,7 +12,7 @@ import pytest
 
 from nab.cli import run
 from nab.config.model import read_pyproject_config
-from nab_index.client import WheelFile
+from nab_provider.index.files import WheelFile
 from nab_test_support.coordinator import make_coordinator
 
 

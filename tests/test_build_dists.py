@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import io
 import json
 import subprocess
@@ -13,30 +12,12 @@ import urllib.error
 import zipfile
 from email.message import Message
 from pathlib import Path
-from types import ModuleType
 
 import pytest
+from tasks import build_dists
+from tasks import verify_published as published
 
-_PATH = Path(__file__).resolve().parents[1] / "tasks" / "build_dists.py"
-_spec = importlib.util.spec_from_file_location("nab_build_dists", _PATH)
-assert _spec is not None
-assert _spec.loader is not None
-build_dists = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(build_dists)
-
-
-@pytest.fixture
-def published(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    """Load the published-file verifier with its real release helpers."""
-    monkeypatch.syspath_prepend(str(_PATH.parent))
-    monkeypatch.setitem(sys.modules, "build_dists", build_dists)
-    path = _PATH.with_name("verify_published.py")
-    spec = importlib.util.spec_from_file_location("nab_verify_published", path)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+_CHECK_INSTALLED = Path(__file__).resolve().parents[1] / "tasks" / "check_installed.py"
 
 
 @pytest.fixture
@@ -111,8 +92,7 @@ def test_smoke_installs_every_built_wheel_and_checks_both_entries(
     assert installs[0][4:] == [str(wheel) for wheel in wheels]
 
     assert any(
-        command[1:]
-        == ["-I", str(_PATH.with_name("check_installed.py")), *build_dists.PACKAGES]
+        command[1:] == ["-I", str(_CHECK_INSTALLED), *build_dists.PACKAGES]
         for command in calls
     )
 
@@ -135,7 +115,7 @@ def test_installed_check_requires_the_package_typing_marker(
         return subprocess.run(  # noqa: S603 - The script and fixture name are fixed.
             [
                 sys.executable,
-                str(_PATH.with_name("check_installed.py")),
+                str(_CHECK_INSTALLED),
                 "typed-fixture",
             ],
             check=False,
@@ -194,7 +174,7 @@ def test_smoke_requires_one_wheel_for_every_package(
 
 @pytest.mark.parametrize("copies", [0, 2])
 def test_published_verification_requires_one_local_artifact(
-    tmp_path: Path, published: ModuleType, monkeypatch: pytest.MonkeyPatch, copies: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, copies: int
 ) -> None:
     filename = "nab-0.0.3.tar.gz"
     for index in range(copies):
@@ -217,7 +197,7 @@ def test_published_verification_requires_one_local_artifact(
 
 
 def test_release_checks_all_local_artifacts_before_remote_work(
-    tmp_path: Path, published: ModuleType, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     files = published.expected_files("0.0.3")
     for _, filename in files[:-1]:
@@ -237,7 +217,7 @@ def test_release_checks_all_local_artifacts_before_remote_work(
 
 
 def test_published_verification_preserves_attestation_only_mode(
-    published: ModuleType, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[tuple[str, str]] = []
     monkeypatch.setattr(
@@ -253,7 +233,6 @@ def test_published_verification_preserves_attestation_only_mode(
 @pytest.mark.parametrize("matches", [False, True])
 def test_published_verification_compares_the_built_bytes(
     tmp_path: Path,
-    published: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     matches: bool,
 ) -> None:
@@ -342,7 +321,7 @@ def _json_response(entries: list[tuple[str, str | None]]) -> io.BytesIO:
 
 
 def test_release_reuses_package_json_but_not_across_runs(
-    tmp_path: Path, published: ModuleType, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     files = published.expected_files("0.0.3rc1")
     digest = hashlib.sha256(b"built").hexdigest()
@@ -364,10 +343,7 @@ def test_release_reuses_package_json_but_not_across_runs(
         "_verify_attestation",
         lambda filename, repository: attestations.append(filename),
     )
-    monkeypatch.setattr(
-        sys, "argv", ["verify_published", "v0.0.3-rc1", "--dist-dir", str(tmp_path)]
-    )
-    published.main()
+    published.main(["v0.0.3-rc1", "--dist-dir", str(tmp_path)])
     assert len(requests) == len(build_dists.PACKAGES)
     assert attestations == [filename for _, filename in files]
 
@@ -377,7 +353,7 @@ def test_release_reuses_package_json_but_not_across_runs(
 
 
 def test_missing_file_refreshes_json_on_every_retry(
-    tmp_path: Path, published: ModuleType, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sdist, wheel = "nab-0.0.3.tar.gz", "nab-0.0.3-py3-none-any.whl"
     digest = hashlib.sha256(b"built").hexdigest()
@@ -410,7 +386,7 @@ def test_missing_file_refreshes_json_on_every_retry(
 
 @pytest.mark.parametrize("failure", ["404", "network"])
 def test_transient_json_failures_are_not_cached(
-    published: ModuleType, monkeypatch: pytest.MonkeyPatch, failure: str
+    monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     calls = []
 
@@ -436,7 +412,6 @@ def test_transient_json_failures_are_not_cached(
 @pytest.mark.parametrize("digest", [None, "wrong"])
 def test_invalid_published_digest_never_waits(
     tmp_path: Path,
-    published: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     digest: str | None,
 ) -> None:
@@ -458,7 +433,7 @@ def test_invalid_published_digest_never_waits(
 
 
 def test_pending_json_still_obeys_the_shared_deadline(
-    tmp_path: Path, published: ModuleType, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     filename = "nab-0.0.3.tar.gz"
     (tmp_path / filename).write_bytes(b"built")

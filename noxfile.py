@@ -94,10 +94,38 @@ TYPED_TREES = [
     "src",
 ]
 
-# The generated bijection goes to every checker, not to pyright alone: it
-# exists to be read by one, and a row typed wrong for its parameter is an
-# error in whichever reads it first.
-CHECKED = [*TYPED_TREES, "tests/cli_bijection.py"]
+# Check the CLI bijection, CI scripts, and standalone test programs.
+TYPED_TEST_FILES = [
+    "tests/_dispatch_fixture.py",
+    "tests/cli_bijection.py",
+    "tests/console_shutdown_check.py",
+    "tests/dispatch_order_check.py",
+    "tests/entry_import_failure.py",
+    "tests/_hidden_backend.py",
+    "tests/lazy_import_checks.py",
+    "tests/native_install_checks.py",
+    "tasks/ci/check_test_results.py",
+    "tasks/ci/select_tests.py",
+    "tasks/engine_markersets_fixtures/deferred.py",
+    "tasks/engine_markersets_fixtures/eager.py",
+    "nab-candidates/tests/test_solver_only.py",
+    "nab-index/tests/cache/atomic_fd_checks.py",
+    "nab-index/tests/http_backend_install_checks.py",
+    "nab-project/tests/data/backends/cache_backend.py",
+    "nab-project/tests/data/backends/inspect_installation.py",
+    "nab-project/tests/data/backends/legacy_backend.py",
+    "nab-project/tests/data/backends/metadata_backend.py",
+    "nab-project/tests/data/backends/project_backend.py",
+    "nab-project/tests/data/backends/sdist_backend.py",
+    "nab-project/tests/data/backends/wheel_backend.py",
+    "nab-project/tests/data/backends/wheels.py",
+    "nab-project/tests/retrieval/test_project_fetch_port.py",
+    "nab-provider/tests/test_provider_imports.py",
+    "nab-provider/tests/selection/test_version_candidate_integration.py",
+    "nab-provider/tests/diagnostics/priority_conflict_case.py",
+    "nab-resolver/tests/ranges/range_hash_seed_checks.py",
+]
+CHECKED = [*TYPED_TREES, *TYPED_TEST_FILES]
 
 # ty's directory discovery omits _build even when ignore files are disabled.
 TYPED_FILES = sorted(
@@ -117,7 +145,7 @@ TYPE_CHECKERS = {
         "check",
         "--no-respect-ignore-files",
         *TYPED_FILES,
-        "tests/cli_bijection.py",
+        *TYPED_TEST_FILES,
     ],
     "pyrefly": ["pyrefly", "check", *CHECKED],
     "zuban": ["zuban", "check", *CHECKED],
@@ -271,13 +299,11 @@ def tests(session: nox.Session) -> None:
 
 @nox.session
 def standalone(session: nox.Session) -> None:
-    """Run nab-markersets' suite with nab-provider absent."""
+    """Run nab-markersets' suite with no other nab distributions installed."""
     _install_lock(session, "tests")
 
     # Let pip resolve the marker algebra's declared dependencies.
-    session.install(
-        "--no-build-isolation", "-e", "nab-resolver", "-e", "nab-markersets"
-    )
+    session.install("--no-build-isolation", "-e", "nab-markersets")
 
     session.run("python", "-m", "pytest", "-n", "auto", "nab-markersets/tests")
 
@@ -285,8 +311,7 @@ def standalone(session: nox.Session) -> None:
 @nox.session
 def benchmarks(session: nox.Session) -> None:
     """Run the benchmark-harness tests the workspace sessions deselect."""
-    # These cover the scripts under nab-resolver/benchmarks and
-    # nab-project/benchmarks, which no coverage check owns.
+    # These exercise the checkout-only benchmark commands.
     _install(
         session,
         "tests",
@@ -332,4 +357,4 @@ def locks(session: nox.Session) -> None:
 def dists(session: nox.Session) -> None:
     """Build every distribution and prove each sdist and wheel installs."""
     _install_lock(session, "dists")
-    session.run("python", "tasks/check_dists.py")
+    session.run("python", "-m", "tasks.check_dists")

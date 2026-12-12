@@ -9,15 +9,15 @@ from packaging import tags as upstream_tags
 from packaging import utils as upstream_utils
 from packaging.utils import BuildTag
 
-from nab_provider.records import WheelFile
-from nab_provider.tags import (
+from nab_candidates.records import replace_record
+from nab_provider.index.files import WheelFile
+from nab_provider.targets.tags import (
     _MACOS_TAG_FLOOR,
     _PLATFORM_ARCH,
     PlatformSpec,
     TagSet,
     _platform_tags_for_spec,
 )
-from nab_provider.value import replace
 
 from .settings import PROPERTY_SETTINGS
 
@@ -132,7 +132,7 @@ class TestTagOrderMatchesUpstream:
     ) -> None:
         """Nab tag order equals the upstream-rebuilt order."""
         if implementation == "pypy":
-            spec = replace(spec, pypy_abi="pp73")
+            spec = replace_record(spec, pypy_abi="pp73")
         platforms = _platform_tags_for_spec(spec)
         got = _triples(
             TagSet.for_spec(
@@ -222,7 +222,7 @@ class TestSelectWheelMinimizesUpstreamRank:
     ) -> None:
         """The selected wheel's best upstream rank is the minimum over all wheels."""
         if implementation == "pypy":
-            spec = replace(spec, pypy_abi="pp73")
+            spec = replace_record(spec, pypy_abi="pp73")
         platforms = _platform_tags_for_spec(spec)
         order = _oracle_tags_in_order(
             python_version,

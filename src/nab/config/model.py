@@ -11,15 +11,18 @@ from __future__ import annotations
 __lazy_modules__ = (
     "datetime",
     "nab.config.assignments",
+    "nab.config.discovery",
     "nab.config.hooks",
     "nab.config.ladder",
-    "nab.config.values",
+    "nab.config.values.overrides",
+    "nab.config.values.scalars",
+    "nab.config.values.targets",
     "nab_project",
     "nab_project.build_policy",
     "nab_project.conflicts",
     "nab_project.inputs",
     "nab_project.paths",
-    "nab_project.workspace",
+    "nab_project.project_input.workspace",
     "nab_provider.errors",
     "nab_resolver.diagnostics",
     "packaging.specifiers",
@@ -28,15 +31,15 @@ __lazy_modules__ = (
     "tomli",
 )
 
-import logging
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import tomli
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from nab_candidates.records import HashableRecord, replace_record
 from nab_project import toml_io
 from nab_project.build_policy import enforce_build_policy_for_targets
 from nab_project.conflicts import (
@@ -46,15 +49,11 @@ from nab_project.conflicts import (
     ConflictSet,
     conflict_exclusion_groups,
 )
-from nab_project.input_source import (
-    InputFormat,
-    ScriptMetadataError,
-    read_input_document,
-)
 from nab_project.inputs import ResolveInputs
 from nab_project.paths import realpath
-from nab_project.value import ValueType
-from nab_project.workspace import (
+from nab_project.project_input.document import InputFormat, read_input_document
+from nab_project.project_input.errors import ScriptMetadataError
+from nab_project.project_input.workspace import (
     WorkspaceConfig,
     discover_workspace_root,
     merge_workspace_local_sources,
@@ -62,65 +61,66 @@ from nab_project.workspace import (
     workspace_local_sources,
 )
 from nab_provider.errors import ConfigError
+from nab_provider.index.config import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexConfig
 from nab_provider.policy import (
-    ArchiveSource,
     BuildPolicy,
     DecisionOrder,
     DistPolicy,
-    LocalSource,
     MetadataPolicy,
     ResolutionStrategy,
     ResolveMode,
-    VcsSource,
 )
-from nab_provider.records import DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexConfig
-from nab_provider.target import (
+from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
+from nab_provider.targets.environment import (
+    host_environment,
+)
+from nab_provider.targets.model import (
     PLATFORM_MARKERS,
     ResolveTarget,
-    check_free_threaded,
-    host_environment,
+)
+from nab_provider.targets.python import (
     names_a_micro,
     python_axis_environment,
 )
+from nab_provider.targets.tags import (
+    check_free_threaded,
+)
 from nab_provider.value import FACTORY, FactoryDefault, factory_value
-from nab_provider.vcs_admission import VcsConfig, VcsPolicy
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
 from .assignments import CliSetting
+from .discovery import (
+    SourceRoots,
+    discover_layers,
+    read_env_layer,
+    reject_user_keys_in_pyproject,
+)
 from .hooks import resolve_anchor
 from .ladder import (
     EffectiveValue,
     Origin,
     SourceKind,
-    SourceRoots,
     build_cli_layer,
-    discover_layers,
     project_key_path,
     pyproject_registry_keys,
-    read_env_layer,
-    reject_user_keys_in_pyproject,
     resolve_config,
 )
-from .values import (
-    ENVIRONMENT_KEYS,
-    MatrixConfig,
-    check_package_override_overlap,
-    environment_platform_spec,
-    matrix_from_config,
-    parse_requires_python,
-    validate_environment_values,
-)
+from .values.overrides import check_package_override_overlap
+from .values.scalars import parse_requires_python
+from .values.targets import parse_platform
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from pathlib import Path
 
-    from nab_project.prepared_input import PreparedProjectInput
+    from nab_project.project_input.prepared import PreparedProjectInput
     from nab_provider.overrides import IndexOverride, PackageOverride
-    from nab_provider.tags import PlatformSpec
-    from nab_provider.target import Matrix
+    from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
+    from nab_provider.targets.matrix import Matrix
+    from nab_provider.targets.tags import PlatformSpec
 
     from .ladder import Layer
+    from .values.targets import EnvironmentAxes
 
 
 __all__ = [
@@ -144,7 +144,7 @@ _DEFAULT_INDEXES = (IndexConfig(DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL),)
 _DEFAULT_VCS = VcsConfig()
 
 
-class EnvironmentConfig(ValueType):
+class EnvironmentConfig(HashableRecord):
     """The axes declared by ``[tool.nab.environment]``.
 
     Unset axes use the host. ``platform`` accepts a matrix ``PlatformSpec``.
@@ -168,7 +168,7 @@ class EnvironmentConfig(ValueType):
         self.implementation = implementation
 
 
-class NabProjectConfig(ValueType):
+class NabProjectConfig(HashableRecord):
     """Everything ``[tool.nab]`` says about how to resolve this project."""
 
     __slots__ = __match_args__ = (
@@ -207,6 +207,8 @@ class NabProjectConfig(ValueType):
         "workspace_version_overrides",
         "uv_packages",
         "import_uv_packages",
+        "import_pdm_settings",
+        "import_poetry_settings",
         "workspace_root_members",
     )
 
@@ -244,7 +246,7 @@ class NabProjectConfig(ValueType):
     local_sources: tuple[LocalSource, ...]
     vcs_sources: tuple[VcsSource, ...]
     archive_sources: tuple[ArchiveSource, ...]
-    matrix: MatrixConfig | None
+    matrix: Matrix | None
     resolution: ResolutionStrategy
     decision_order: DecisionOrder
     workspace: WorkspaceConfig | None
@@ -254,7 +256,7 @@ class NabProjectConfig(ValueType):
     # order.  Version-scoped: a policy field applies only to candidate
     # versions inside its requirement's range.  Routing entries (those
     # that set ``index``) are also projected into coordinator routes by
-    # ``nab_project.fetch.index_routes``.
+    # ``nab_project.fetch.indexes.index_routes``.
     package_overrides: tuple[PackageOverride, ...]
     # Per-index overrides from ``[tool.nab.index.<name>]``, keyed by
     # declared index name.  Each applies to every package served from
@@ -268,6 +270,8 @@ class NabProjectConfig(ValueType):
     workspace_version_overrides: frozenset[str] | None
     uv_packages: Mapping[str, bool]
     import_uv_packages: bool
+    import_pdm_settings: bool
+    import_poetry_settings: bool
     workspace_root_members: tuple[str, ...]
 
     def __init__(  # noqa: PLR0913 - one keyword per [tool.nab] key
@@ -297,7 +301,7 @@ class NabProjectConfig(ValueType):
         local_sources: tuple[LocalSource, ...] = (),
         vcs_sources: tuple[VcsSource, ...] = (),
         archive_sources: tuple[ArchiveSource, ...] = (),
-        matrix: MatrixConfig | None = None,
+        matrix: Matrix | None = None,
         resolution: ResolutionStrategy = ResolutionStrategy.HIGHEST,
         decision_order: DecisionOrder = DecisionOrder.STABLE,
         workspace: WorkspaceConfig | None = None,
@@ -308,6 +312,8 @@ class NabProjectConfig(ValueType):
         workspace_version_overrides: frozenset[str] | None = None,
         uv_packages: Mapping[str, bool] | FactoryDefault = FACTORY,
         import_uv_packages: bool = False,
+        import_pdm_settings: bool = False,
+        import_poetry_settings: bool = False,
         workspace_root_members: tuple[str, ...] = (),
     ) -> None:
         """Record the settings, each defaulting to what a bare project gets."""
@@ -346,15 +352,13 @@ class NabProjectConfig(ValueType):
         self.workspace_version_overrides = workspace_version_overrides
         self.uv_packages = factory_value(uv_packages, dict)
         self.import_uv_packages = import_uv_packages
+        self.import_pdm_settings = import_pdm_settings
+        self.import_poetry_settings = import_poetry_settings
         self.workspace_root_members = workspace_root_members
 
     def replace(self, **changes: object) -> NabProjectConfig:
-        """Return a copy with ``changes`` applied, as ``dataclasses.replace`` would."""
-        kept: dict[str, Any] = {
-            name: getattr(self, name) for name in self.__match_args__
-        }
-        kept.update(changes)
-        return NabProjectConfig(**kept)
+        """Copy this record with the supplied fields updated."""
+        return replace_record(self, **changes)
 
     def resolve_inputs(self) -> ResolveInputs:
         """Return the settings nab-project resolves this project under."""
@@ -368,9 +372,10 @@ def read_pyproject_config(
     *,
     discover_workspace: bool = True,
     anchor: datetime | None = None,
-    cli_overrides: Mapping[str, Any] | None = None,
+    cli_overrides: Mapping[str, object] | None = None,
     input_format: InputFormat = InputFormat.PROJECT,
     project_input: PreparedProjectInput | None = None,
+    project_document: Mapping[str, object] | None = None,
     plan_settings: Layer | None = None,
 ) -> NabProjectConfig:
     """Read the project's effective :class:`NabProjectConfig`.
@@ -384,6 +389,11 @@ def read_pyproject_config(
     ``anchor`` fixes the instant used by ``P<n>D`` durations. It defaults to
     the current UTC time; the lock CLI may reuse a lock's recorded timestamp.
 
+    Pass a parsed ``project_document`` to use the same declarations for
+    configuration, workspace discovery and resolution. The directory of
+    ``path`` still anchors relative paths and the search for other files.
+    A prepared ``project_input`` takes precedence and checks its source files.
+
     By default, workspace discovery finds the declared or nearest ancestor
     workspace and adds its members as local sources, with explicit sources
     winning name collisions. It does not relax ``build-policy``. Pass
@@ -396,29 +406,32 @@ def read_pyproject_config(
     """
     if anchor is None:
         anchor = datetime.now(timezone.utc)
+
     pyproject_dir = realpath(path.parent)
-    document = _read_pyproject_document(
-        path, input_format=input_format, project_input=project_input
-    )
-    _reject_unknown_pyproject_keys(
+    if project_document is not None and project_input is None:
+        document = project_document
+    else:
+        document = _read_pyproject_document(
+            path, input_format=input_format, project_input=project_input
+        )
+
+    _validate_project_settings(
         document,
         kind=SourceKind.SCRIPT
         if input_format is InputFormat.SCRIPT
         else SourceKind.PYPROJECT,
     )
     project_requires_python = _read_project_requires_python(document)
-    # Point the pyproject root at ``pyproject_dir / path.name`` (not
-    # ``realpath(path)``) so the registry's declaring directory is the
-    # symlink's own directory, which is what a relative local-source path
-    # and the project-dir nab.toml lookup resolve against.  ``open`` still
-    # follows the symlink, so the same file is read.
+
+    # A symlink declares sources and workspace membership beside the link.
+    project_path = pyproject_dir / path.name
     roots = SourceRoots(
         project_dir=pyproject_dir,
-        pyproject=pyproject_dir / path.name,
+        pyproject=project_path,
         input_format=input_format,
     )
     with resolve_anchor(anchor):
-        layers = discover_layers(roots, project_input=project_input)
+        layers = discover_layers(roots, project_document=document)
         if plan_settings is not None:
             layers.append(plan_settings)
         cli_layer = build_cli_layer(cli_overrides or {})
@@ -457,10 +470,10 @@ def read_pyproject_config(
         )
     elif discover_workspace:
         config = _apply_workspace_discovery(
-            path,
+            project_path,
             config,
+            document,
             declared_in=effective["workspace"].origin.label,
-            projectless="project" not in document,
         )
     if project_input is not None and config.workspace_version_overrides is not None:
         # Plan preparation already substituted the workspace declarations before
@@ -513,7 +526,7 @@ def _config_from_effective(
     mode_value = effective["mode"]
     matrix_value = effective["matrix"]
     mode: ResolveMode = mode_value.value
-    matrix: MatrixConfig | None = matrix_value.value
+    matrix: Matrix | None = matrix_value.value
     if mode is ResolveMode.UNIVERSAL and matrix is None:
         raise ConfigError(
             _missing_matrix_message(mode_value, input_format=input_format)
@@ -522,7 +535,7 @@ def _config_from_effective(
     if mode is ResolveMode.SPECIFIC and matrix is not None:
         if mode_value.origin.outranks(matrix_value.origin):
             matrix = None
-        elif matrix_from_config(matrix).target_count() > 1:
+        elif matrix.target_count() > 1:
             raise ConfigError(_specific_mode_message(matrix_value))
 
     dist_policy, trust_unverified = effective["dist-policy"].value
@@ -539,15 +552,14 @@ def _config_from_effective(
     index_overrides: Mapping[str, IndexOverride] = effective["index"].value
     _validate_index_overrides_declared(index_overrides, declared_index_names)
 
-    environment = _environment_from_effective(effective)
+    environment_value = effective["environment"]
+    environment = _declared_environment(environment_value)
     if matrix is not None and environment is not None:
-        raise ConfigError(
-            _matrix_environment_message(matrix_value, _environment_source(effective))
-        )
+        raise ConfigError(_matrix_environment_message(matrix_value, environment_value))
 
     targets: Matrix | tuple[ResolveTarget, ...] | None = None
     if matrix is not None:
-        targets = matrix_from_config(matrix)
+        targets = matrix
     elif environment is not None:
         targets = _plan_targets(None, environment)
 
@@ -618,6 +630,8 @@ def _config_from_effective(
         workspace=effective["workspace"].value,
         uv_packages=effective["uv-packages"].value,
         import_uv_packages=effective["import-uv-packages"].value,
+        import_pdm_settings=effective["import-pdm-settings"].value,
+        import_poetry_settings=effective["import-poetry-settings"].value,
         conflicts=conflicts,
         package_overrides=package_overrides,
         index_overrides=index_overrides,
@@ -792,11 +806,12 @@ def _validate_index_overrides_declared(
             raise ConfigError(msg)
 
 
-_logger = logging.getLogger(__name__)
-
-
 def _apply_workspace_discovery(
-    path: Path, config: NabProjectConfig, *, declared_in: str, projectless: bool
+    path: Path,
+    config: NabProjectConfig,
+    document: Mapping[str, object],
+    *,
+    declared_in: str,
 ) -> NabProjectConfig:
     """Materialise the workspace members as local sources.
 
@@ -808,7 +823,7 @@ def _apply_workspace_discovery(
     """
     workspace = config.workspace
     if workspace is None:
-        root_file = discover_workspace_root(path)
+        root_file = discover_workspace_root(path, include_member=False)
         if root_file is None:
             return config
 
@@ -825,6 +840,7 @@ def _apply_workspace_discovery(
         root_dir=root,
         declared_in=declared_in,
         strict_names=explicit_names,
+        documents={path: document},
     )
     if not discovered:
         return config
@@ -836,7 +852,7 @@ def _apply_workspace_discovery(
     root_overrides: frozenset[str] | None = (
         discovered[0].workspace_version_overrides or frozenset()
     )
-    directory = realpath(path.parent)
+    directory = path.parent
     if directory != root and not any(
         src.path == str(directory) and canonicalize_name(src.name) in member_names
         for src in discovered
@@ -852,7 +868,7 @@ def _apply_workspace_discovery(
         workspace_version_overrides=root_overrides,
         workspace_root_members=(
             tuple(sorted(canonicalize_name(src.name) for src in discovered))
-            if projectless and directory == root
+            if "project" not in document and directory == root
             else ()
         ),
     )
@@ -863,7 +879,7 @@ def _read_pyproject_document(
     *,
     input_format: InputFormat = InputFormat.PROJECT,
     project_input: PreparedProjectInput | None = None,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """Parse ``path``, reporting an unreadable or malformed file as ``ConfigError``."""
     try:
         return read_input_document(
@@ -879,27 +895,17 @@ def _read_pyproject_document(
         raise ConfigError(msg) from exc
 
 
-def _reject_unknown_pyproject_keys(
-    document: Mapping[str, Any], *, kind: SourceKind | None = None
+def _validate_project_settings(
+    document: Mapping[str, object], *, kind: SourceKind
 ) -> None:
-    """Reject a USER-scope or unknown key in pyproject ``[tool.nab]``.
-
-    Run before the registry merge so the resolve reports a typo'd
-    ``[tool.nab]`` key and a USER-scope key set in pyproject with the
-    established messages.  A USER-scope option (``offline``, ``cache-dir``)
-    surfaces the category error; an unknown key fails loud rather than being
-    silently dropped.
-    """
+    """Validate the project's Nab table before folding its settings."""
     raw = toml_io.tool_nab_section(document)
-    if not isinstance(raw, dict):
+    if not toml_io.is_table(raw):
         msg = f"[tool.nab] must be a table, got {type(raw).__name__}"
         raise ConfigError(msg)
-    # Parser fold: a USER-scope registry option in pyproject [tool.nab]
-    # surfaces the registry category error before the generic unknown-key
-    # error below.
-    reject_user_keys_in_pyproject(
-        raw, kind=SourceKind.PYPROJECT if kind is None else kind
-    )
+
+    # Recognized user settings get the scope error before the unknown-key check.
+    reject_user_keys_in_pyproject(raw, kind=kind)
     known = pyproject_registry_keys()
     unknown = sorted(set(raw) - known)
     if unknown:
@@ -944,7 +950,7 @@ def plan_targets(config: NabProjectConfig) -> tuple[ResolveTarget, ...]:
 
 
 def _plan_targets(
-    matrix: MatrixConfig | None, environment: EnvironmentConfig | None
+    matrix: Matrix | None, environment: EnvironmentConfig | None
 ) -> tuple[ResolveTarget, ...]:
     """Plan the targets from the two declaring surfaces, pre-assembly.
 
@@ -953,7 +959,7 @@ def _plan_targets(
     assembling one.
     """
     if matrix is not None:
-        return tuple(matrix_from_config(matrix).expand())
+        return tuple(matrix.expand())
     if environment is not None:
         if environment.platform is not None:
             return (declared_target(environment),)
@@ -1028,7 +1034,7 @@ def _check_requires_python_admits_target(
     target: ResolveTarget,
     *,
     source: str,
-    matrix: MatrixConfig | None,
+    matrix: Matrix | None,
     declarations: tuple[tuple[str, str], ...] = (),
 ) -> None:
     """Reject a ``requires-python`` declaration that excludes the resolve target.
@@ -1039,7 +1045,7 @@ def _check_requires_python_admits_target(
     rejects, so it fails loud and names the knob that moves the target.
 
     The declaration goes through
-    :meth:`~nab_provider.target.ResolveTarget.admits_requires_python`, the
+    :meth:`~nab_provider.targets.model.ResolveTarget.admits_requires_python`, the
     comparison every candidate's ``Requires-Python`` takes, so it is read at
     the language minor and a micro floor like ``>= "3.11.4"`` admits a 3.11
     target. The error names the shared Python setting or the implementation
@@ -1110,7 +1116,7 @@ def _option_label(value: EffectiveValue) -> str:
     return value.spec.cli_flag
 
 
-def _declared_group_names(document: Mapping[str, Any]) -> tuple[str, ...]:
+def _declared_group_names(document: Mapping[str, object]) -> tuple[str, ...]:
     """Return the group names the project declares in ``[dependency-groups]``."""
     groups = document.get("dependency-groups")
     if not isinstance(groups, dict):
@@ -1151,7 +1157,7 @@ def _validate_uv_package_mode(
 def _validate_configured_groups(
     base_group: EffectiveValue,
     build_group: EffectiveValue,
-    document: Mapping[str, Any],
+    document: Mapping[str, object],
 ) -> None:
     """Check ``base-group`` and ``build-group`` against each other and the file.
 
@@ -1223,7 +1229,7 @@ def _validate_build_group_is_free(
     _reject_declared_group_collision(build_group, declared)
 
 
-def _read_project_requires_python(document: Mapping[str, Any]) -> str | None:
+def _read_project_requires_python(document: Mapping[str, object]) -> str | None:
     """Read ``[project].requires-python``, the fallback declaration source.
 
     ``[tool.nab].requires-python`` (and ``--project-requires-python``) wins
@@ -1236,196 +1242,23 @@ def _read_project_requires_python(document: Mapping[str, Any]) -> str | None:
     return parse_requires_python(project["requires-python"], _PROJECT_REQUIRES_PYTHON)
 
 
-# The deprecated marker-environment keys, per environment axis, in the
-# order they are read: the more precise key wins.
-_MARKER_PYTHON_KEYS = ("python_full_version", "python_version")
-_MARKER_IMPLEMENTATION_KEYS = ("implementation_name", "platform_python_implementation")
-_MARKER_PLATFORM_KEYS = ("sys_platform", "platform_machine")
-# The platform id names these too, so an overlay may repeat them as long as it
-# agrees with the machine the pair identifies.
-_MARKER_PLATFORM_IMPLIED_KEYS = ("platform_system", "os_name")
-# The kernel markers, which are knobs of the platform the pair names.
-_MARKER_PLATFORM_KNOBS = {
-    "platform_release": "platform-release",
-    "platform_version": "platform-version",
-}
-
-# The platform id each (sys_platform, platform_machine) pair names.
-_PLATFORM_ID_BY_MARKERS: dict[tuple[str, str], str] = {
-    (markers["sys_platform"], markers["platform_machine"]): platform_id
-    for platform_id, markers in PLATFORM_MARKERS.items()
-}
-
-
-def _environment_from_marker_environment(
-    marker_environment: Mapping[str, str],
-) -> dict[str, Any]:
-    """Translate the deprecated ``[tool.nab.marker-environment]`` overlay.
-
-    The overlay set PEP 508 marker variables one by one, which let a
-    partial declaration (``sys_platform`` alone) leave the rest of the
-    environment on the host and resolve for a machine that does not exist.
-    The replacement declares whole axes, so every overlay key must name one:
-    an unmappable ``(sys_platform, platform_machine)`` pair, or a key no
-    axis can carry, is an error rather than a silently-wrong resolve.  The
-    kernel markers name no axis of their own; they are knobs of the platform
-    the pair names, and translate into its table.
-    """
-    _logger.warning(
-        "[tool.nab.marker-environment] is deprecated and will be removed;"
-        " declare [tool.nab.environment] with python/platform/implementation"
-        " instead.  Translating the overlay for this run."
-    )
-
-    translatable = {
-        *_MARKER_PYTHON_KEYS,
-        *_MARKER_IMPLEMENTATION_KEYS,
-        *_MARKER_PLATFORM_KEYS,
-        *_MARKER_PLATFORM_IMPLIED_KEYS,
-        *_MARKER_PLATFORM_KNOBS,
-    }
-    untranslatable = sorted(set(marker_environment) - translatable)
-    if untranslatable:
-        msg = (
-            f"[tool.nab.marker-environment] variable(s) {untranslatable!r} cannot"
-            " be translated to [tool.nab.environment], whose axes are"
-            f" {sorted(ENVIRONMENT_KEYS)!r}.  The platform id carries the"
-            " OS and machine markers; declare it as environment.platform."
-        )
-        raise ConfigError(msg)
-
-    environment: dict[str, Any] = {}
-    for key in _MARKER_PYTHON_KEYS:
-        if key in marker_environment:
-            environment["python"] = marker_environment[key]
-            break
-    for key in _MARKER_IMPLEMENTATION_KEYS:
-        if key in marker_environment:
-            # platform_python_implementation is title-cased ("CPython").
-            environment["implementation"] = marker_environment[key].lower()
-            break
-
-    needs_platform = [
-        k
-        for k in (*_MARKER_PLATFORM_IMPLIED_KEYS, *_MARKER_PLATFORM_KNOBS)
-        if k in marker_environment
-    ]
-    if needs_platform and not any(
-        k in marker_environment for k in _MARKER_PLATFORM_KEYS
-    ):
-        msg = (
-            f"[tool.nab.marker-environment] sets {needs_platform!r} without"
-            " (sys_platform, platform_machine), which is the pair that names"
-            " the machine.  Declare [tool.nab.environment] platform instead:"
-            " half a machine would keep the other half of the host's."
-        )
-        raise ConfigError(msg)
-
-    if any(key in marker_environment for key in _MARKER_PLATFORM_KEYS):
-        pair = (
-            marker_environment.get("sys_platform", ""),
-            marker_environment.get("platform_machine", ""),
-        )
-        platform_id = _PLATFORM_ID_BY_MARKERS.get(pair)
-        if platform_id is None:
-            valid = sorted(PLATFORM_MARKERS)
-            msg = (
-                "[tool.nab.marker-environment] sets (sys_platform,"
-                f" platform_machine) = {pair!r}, which names no platform nab"
-                f" models.  Declare [tool.nab.environment] platform = one of"
-                f" {valid!r}; both markers must name one machine, because half"
-                " a machine would keep the other half of the host's."
-            )
-            raise ConfigError(msg)
-        _check_implied_platform_markers(marker_environment, platform_id)
-        environment["platform"] = {
-            "id": platform_id,
-            **{
-                knob: marker_environment[key]
-                for key, knob in _MARKER_PLATFORM_KNOBS.items()
-                if key in marker_environment
-            },
-        }
-    validate_environment_values(environment)
-    return environment
-
-
-def _check_implied_platform_markers(
-    marker_environment: Mapping[str, str], platform_id: str
-) -> None:
-    """Reject an overlay whose implied markers contradict the platform it names.
-
-    The platform id carries ``platform_system`` and ``os_name``, so an overlay
-    that repeats them is translatable; one that disagrees with them names two
-    machines at once.
-    """
-    declared = PLATFORM_MARKERS[platform_id]
-    conflicting = {
-        key: marker_environment[key]
-        for key in _MARKER_PLATFORM_IMPLIED_KEYS
-        if key in marker_environment and marker_environment[key] != declared[key]
-    }
-    if conflicting:
-        expected = {key: declared[key] for key in conflicting}
-        msg = (
-            f"[tool.nab.marker-environment] sets {conflicting!r}, which"
-            f" contradicts platform {platform_id!r}, where they are"
-            f" {expected!r}.  One overlay names one machine."
-        )
-        raise ConfigError(msg)
-
-
-def _environment_from_effective(
-    effective: Mapping[str, EffectiveValue],
-) -> EnvironmentConfig | None:
-    """Fold the environment surfaces into the one declared environment.
-
-    ``[tool.nab.environment]`` is the surface;
-    ``[tool.nab.marker-environment]`` is its deprecated predecessor and is
-    translated into it.  Declaring both in a file is an error: the two would
-    have to agree, and a silent precedence between them is exactly the
-    ambiguity the replacement removes.  The command line writes keys of the
-    one environment rather than a second table, so its keys lay over the
-    translation the way they lay over a declared table.  Returns ``None``
-    when neither is declared, which is the host.
-    """
-    entry = effective["environment"]
-    declared: Mapping[str, Any] = entry.value
-    marker_environment: Mapping[str, str] = effective["marker-environment"].value
-    if marker_environment:
-        file_origin = _environment_file_origin(entry)
-        if file_origin is not None:
-            environment_table = project_key_path("environment", file_origin.kind)
-            marker_table = _declared_table(effective["marker-environment"])
-            report = DiagnosticMessage(
-                (
-                    f"[{environment_table}] and the deprecated [{marker_table}] are "
-                    "both set"
-                ),
-                suggestions=(Suggestion("drop the marker-environment table"),),
-            )
-            raise ConfigError(report)
-        declared = {
-            **_environment_from_marker_environment(marker_environment),
-            **declared,
-        }
-
+def _declared_environment(entry: EffectiveValue) -> EnvironmentConfig | None:
+    """Build the target from the selected environment or leave it to the host."""
+    declared: EnvironmentAxes = entry.value
     if not declared:
         return None
 
     platform = declared.get("platform")
     environment = EnvironmentConfig(
         python=declared.get("python"),
-        platform=None if platform is None else environment_platform_spec(platform),
+        platform=None
+        if platform is None
+        else parse_platform(platform, "environment.platform"),
         implementation=declared.get("implementation"),
     )
 
     if environment.implementation is not None and environment.platform is None:
-        # The message asks for environment.platform, so name that table even
-        # when the deprecated overlay is what declared it.
-        origin = _environment_file_origin(entry)
-        if origin is None:
-            origin = _environment_source(effective).origin
+        origin = _environment_file_origin(entry) or entry.origin
         table = project_key_path("environment", origin.kind)
 
         valid = sorted(PLATFORM_MARKERS)
@@ -1458,10 +1291,8 @@ def _environment_from_effective(
 def _environment_file_origin(entry: EffectiveValue) -> Origin | None:
     """Return the file layer that declared ``[tool.nab.environment]``, if any.
 
-    Read off the stack rather than the effective value: the command line
-    folds its keys into the same key, and a flag narrowing the deprecated
-    overlay is not a second declaration of the table.  The origin rather than
-    a bare yes, so a message can name the table the way that file writes it.
+    CLI flags can narrow a file table and become the effective origin. The
+    repair still needs the file's table name.
     """
     stack: Sequence[tuple[Origin, object]] = entry.stack
     for origin, value in reversed(stack):
@@ -1482,7 +1313,7 @@ def _reject_duplicate_source_names(
     time like every other config error.
     """
     seen: dict[str, str] = {}
-    # The three types share only SlottedValue, which declares no name, so the
+    # The three types share only HashableRecord, which declares no name, so the
     # joined tuple needs an explicit element union.
     declared: tuple[LocalSource | VcsSource | ArchiveSource, ...] = (
         *local_sources,
@@ -1499,14 +1330,6 @@ def _reject_duplicate_source_names(
             )
             raise ConfigError(msg)
         seen[canonical] = source.name
-
-
-def _environment_source(
-    effective: Mapping[str, EffectiveValue],
-) -> EffectiveValue:
-    """Return the surface the environment came from, table or deprecated overlay."""
-    environment = effective["environment"]
-    return environment if environment.value else effective["marker-environment"]
 
 
 def _declared_table(value: EffectiveValue) -> str:

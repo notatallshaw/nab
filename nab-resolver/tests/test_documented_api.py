@@ -3,24 +3,6 @@
 from __future__ import annotations
 
 import importlib
-import subprocess
-import sys
-from types import ModuleType
-
-import nab_resolver
-
-_PACKAGE_ROOT_PROBE = """
-import sys
-
-import nab_resolver
-
-bound = sorted(name for name in vars(nab_resolver) if not name.startswith("_"))
-assert bound == [], f"bound names: {bound}"
-
-loaded = sorted(name for name in sys.modules if name.startswith("nab_resolver."))
-assert loaded == [], f"imported submodules: {loaded}"
-"""
-
 
 SUPPORTED_API = {
     "nab_resolver.diagnostics": {
@@ -50,6 +32,7 @@ SUPPORTED_API = {
         "Resolver",
         "ResolverObserver",
         "ResolverProvider",
+        "ResolverStats",
         "Solution",
     },
     "nab_resolver.proofs": {
@@ -61,6 +44,7 @@ SUPPORTED_API = {
     "nab_resolver.result": {"IncompleteSelectionError", "walk_selected"},
     "nab_resolver.root": {"ROOT", "RootPackage"},
     "nab_resolver.types": {
+        "DecisionPriority",
         "Incompatibility",
         "IncompatibilityCause",
         "RangeFactory",
@@ -72,14 +56,12 @@ SUPPORTED_API = {
 
 # Module exports beyond the supported embedding API.
 EXTRA_EXPORTS = {
-    "nab_resolver.result": {"build_solution_data"},
     "nab_resolver.ranges": {
         "NEGATIVE_INFINITY",
         "POSITIVE_INFINITY",
         "Bound",
         "Interval",
     },
-    "nab_resolver.resolver": {"IncompatibilityState", "ResolverStats", "SetRelation"},
     "nab_resolver.types": {
         "IncompatibilityState",
         "PackageType",
@@ -107,26 +89,6 @@ def test_supported_names_are_importable() -> None:
 
 
 def test_public_exports_are_accounted_for() -> None:
-    supported = set().union(*SUPPORTED_API.values())
     for module, names in SUPPORTED_API.items():
         declared = set(importlib.import_module(module).__all__)
-        assert names <= declared
-        assert declared - supported == EXTRA_EXPORTS.get(module, set())
-
-
-def test_package_root_exports_nothing() -> None:
-    """Submodules bind themselves onto the package, so only those are allowed."""
-    bound = {
-        name
-        for name, value in vars(nab_resolver).items()
-        if not name.startswith("_") and not isinstance(value, ModuleType)
-    }
-
-    assert bound == set(), f"the package root must re-export nothing, found: {bound}"
-
-
-def test_package_root_import_binds_no_names_and_loads_no_submodules() -> None:
-    """Inspect the root import in a fresh interpreter."""
-    subprocess.run(  # noqa: S603
-        [sys.executable, "-c", _PACKAGE_ROOT_PROBE], check=True
-    )
+        assert declared == names | EXTRA_EXPORTS.get(module, set()), module

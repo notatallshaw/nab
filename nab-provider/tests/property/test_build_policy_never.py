@@ -32,7 +32,7 @@ from nab_provider.provider import (
     Provider,
     UnsupportedSdistError,
 )
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
 from nab_provider.testing import make_coordinator, make_sdist
 
 from .settings import PROPERTY_SETTINGS

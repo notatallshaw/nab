@@ -73,6 +73,9 @@ per-file bookkeeping solely to improve a failure message.
 
 ## Code readability
 
+Use explicit constructors for value records in shipped code. The `@dataclass` decorator generates
+methods at import time and adds to startup work.
+
 Before opening or updating a pull request, read each changed function in full after formatting.
 Separate validation, setup, cache access, state changes and output with blank lines where they are
 independent steps. Keep a cohesive call, literal or sequence of field assignments together. Tests
@@ -81,6 +84,9 @@ need the same separation between setup, the operation and assertion groups.
 Add a short comment when novel code relies on a non-obvious cache, ownership or concurrency rule.
 Explain why the step is needed; avoid repeating what the statement says. A function docstring and a
 formatter cannot replace this review of the body.
+
+Limit a `try` block that translates errors to the operation that raises them. Perform independent
+setup and validation first.
 
 Review each stacked pull request against its own parent. Put readability fixes on the pull request
 that introduces or changes the function, then rebase its descendants. Keep behavior, failure order,
@@ -102,13 +108,17 @@ existing configuration key or registered environment form.
 Mark input/output selectors and one-run actions explicitly. A scalar preference cannot be marked as
 an action to bypass layering.
 
-Register each option that affects saved-lock checks in `nab_project.lock_validation` with the value
-it would have had before it was added. An option at that value contributes nothing to the input
-hashes. Keep the registered value if the resolver's default later changes. For a scoped override,
-the default is usually `None` (inherit), so explicit `false` and empty lists still count. The
-validation tests pin records for fixed inputs. If an existing input must acquire different hashes or
-an existing record would be interpreted differently, increment `VALIDATION_VERSION`, add
-compatibility cases for the new version and refresh the repository locks.
+Register each option that affects saved-lock checks in `nab_project.lockfile.evidence` with the
+value it would have had before it was added. An option at that value contributes nothing to the
+input hashes. Keep the registered value if the resolver's default later changes. For a scoped
+override, the default is usually `None` (inherit), so explicit `false` and empty lists still count.
+
+The validation tests pin records for fixed inputs. When an input's hashes or the meaning of a saved
+record changes, follow this order.
+
+1. Increment `VALIDATION_VERSION`.
+2. Add compatibility cases for the new version.
+3. Refresh the repository locks.
 
 Regenerate both projections after changing the declaration:
 
@@ -119,7 +129,7 @@ python tasks/gen_bijection.py --write
 
 Keep behavior tests for source precedence, actual command consumption and replay. The surface checks
 belong in `tests/test_option_surfaces.py`; configuration assignments are exercised in
-`tests/test_setting_overrides.py`.
+`tests/config/test_overrides.py`.
 
 ## Markdown source
 

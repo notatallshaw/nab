@@ -1,8 +1,7 @@
 """Check that the resolve engine does not reach nab's marker sets.
 
-The marker algebra is its own distribution, ``nab-markersets``. Keeping the
-engine from calling into it, and holding the modules that do import it to a
-named list, is what lets the resolve path be read as one piece.
+The marker algebra is its own distribution, ``nab-markersets``. Hosts can
+use the resolve engine without importing that algebra.
 
 Two rules, both computed statically over the shipped ``src`` trees.
 
@@ -13,9 +12,8 @@ Two rules, both computed statically over the shipped ``src`` trees.
 ``import``
     Importing a module runs its module-level imports, so a module in the
     engine's import closure that imports marker sets makes a host vendoring
-    the engine take nab-markersets with it, even when nothing calls it. Every
-    such module must be on ``EXEMPT``, and an exemption that no longer fires is
-    an error too.
+    the engine take nab-markersets with it, even when nothing calls it.
+    Reject such eager imports.
 
 The walk follows name loads and explicit imports inside reached definitions.
 
@@ -50,7 +48,7 @@ TREES = {
 MARKER_SET_MODULES = frozenset(
     {
         "nab_markersets.markersets",
-        "nab_markersets._markersets",
+        "nab_markersets._algebra",
         "nab_markersets.conversions",
     }
 )
@@ -58,36 +56,21 @@ MARKER_SET_MODULES = frozenset(
 # The engine entry point: what the walk reaches from here is what a host takes
 # with it.
 ENGINE_MODULE = "nab_project._resolve.engine"
-ENGINE_ENTRY = "_resolve_with_micro_narrowing"
+ENGINE_ENTRY = "resolve_with_micro_narrowing"
 
 # Empty: every definition in the engine module is walked.
 ENGINE_GROUP = frozenset()
-
-# Modules in the engine's import closure that import marker sets, each with
-# why it is on the path. No other module may.
-EXEMPT = {
-    "nab_provider.target": (
-        "variable_names serves marker_variables, which only the lock writer "
-        "calls. The engine imports target for the micro-boundary helpers, so "
-        "the module stays on the path either way."
-    ),
-    "nab_project._lockfile.disjointness": (
-        "Reached from the engine only through build_target_lock."
-    ),
-    "nab_project._lockfile.pylock": ("Same edge as _lockfile.disjointness."),
-    "nab_project._lockfile.coverage": ("Same edge as _lockfile.disjointness."),
-    "nab_provider.marker_holds": (
-        "Where the marker-set dependency lives so the engine does not import "
-        "it. Reached here through target, requirements_file, "
-        "_provider.metadata_resolver and _lockfile.validate."
-    ),
-}
 
 
 def _is_type_checking(test: ast.expr) -> bool:
     return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
         isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
     )
+
+
+def _is_marker_set_module(name: str) -> bool:
+    """Recognize the public marker API and its internal algebra modules."""
+    return name in MARKER_SET_MODULES or name.startswith("nab_markersets._algebra.")
 
 
 def _name_loads(node: ast.AST) -> set[str]:
@@ -162,7 +145,7 @@ class Module:
         for alias in node.names:
             bound = alias.asname or alias.name
             submodule = f"{target}.{alias.name}"
-            if submodule in MARKER_SET_MODULES:
+            if _is_marker_set_module(submodule):
                 yield bound, submodule, "*module*"
             else:
                 yield bound, target, alias.name
@@ -255,30 +238,30 @@ class Walk:
                     self.follow_import(module.name, bound, target, original)
 
 
-def main() -> int:
-    """Run both rules and report; non-zero when either fails."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("-v", "--verbose", action="store_true")
-    args = parser.parse_args()
-
-    modules = load_modules()
+def check_engine(
+    modules: dict[str, Module],
+    *,
+    entry: str = ENGINE_ENTRY,
+    verbose: bool = False,
+) -> int:
+    """Check the engine's reachable imports and definitions."""
     walk = Walk(modules, ENGINE_GROUP)
-    walk.run(ENGINE_MODULE, ENGINE_ENTRY)
+    walk.run(ENGINE_MODULE, entry)
 
     used = sorted(
         f"{source}.{bound} -> {target}.{original}"
         for source, bound, target, original in walk.uses
-        if target in MARKER_SET_MODULES
+        if _is_marker_set_module(target)
     )
     importers = {
         name: line
         for name in sorted(walk.imported)
         for target, line in modules[name].top_imports
-        if target in MARKER_SET_MODULES
+        if _is_marker_set_module(target)
     }
 
-    if args.verbose:
-        print(f"entry point:      {ENGINE_MODULE}.{ENGINE_ENTRY}")
+    if verbose:
+        print(f"entry point:      {ENGINE_MODULE}.{entry}")
         print(f"modules imported: {len(walk.imported)}")
         print(f"definitions used: {len(walk.visited)}")
 
@@ -287,28 +270,24 @@ def main() -> int:
         failures.append("the engine uses marker-set definitions:")
         failures += [f"  {entry}" for entry in used]
 
-    unexpected = sorted(set(importers) - set(EXEMPT))
-    if unexpected:
-        failures.append("marker sets imported by a module with no exemption:")
-        failures += [f"  {name}:{importers[name]}" for name in unexpected]
-
-    stale = sorted(set(EXEMPT) - set(importers))
-    if stale:
-        failures.append("EXEMPT names a module that no longer imports marker sets:")
-        failures += [f"  {name}" for name in stale]
+    if importers:
+        failures.append("marker sets imported by an engine dependency:")
+        failures += [f"  {name}:{line}" for name, line in importers.items()]
 
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
 
-    print(
-        f"engine at {ENGINE_MODULE}.{ENGINE_ENTRY} uses no marker-set definition; "
-        f"{len(importers)} exempt modules import them, all accounted for."
-    )
-    if args.verbose:
-        for name in sorted(importers):
-            print(f"  {name}:{importers[name]}  {EXEMPT[name]}")
+    print(f"engine at {ENGINE_MODULE}.{entry} neither imports nor uses marker sets.")
     return 0
+
+
+def main() -> int:
+    """Check the import boundary for the workspace engine."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("-v", "--verbose", action="store_true")
+    args = parser.parse_args()
+    return check_engine(load_modules(), verbose=args.verbose)
 
 
 if __name__ == "__main__":

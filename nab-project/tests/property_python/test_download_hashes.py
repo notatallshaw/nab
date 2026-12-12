@@ -19,9 +19,9 @@ from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from nab_project.download import DownloadError, download_lock
-from nab_project.lockfile import IndexPin, LockInput, TargetLock, WheelArtifact
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_project.lockfile.model import IndexPin, LockInput, TargetLock, WheelArtifact
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 
 from .strategies import PROPERTY_SETTINGS
 
@@ -50,9 +50,6 @@ class _FakeResponse:
     @property
     def text(self) -> str:
         return self.content.decode()
-
-    def json(self) -> object:
-        return None
 
     def raise_for_status(self) -> None:
         pass

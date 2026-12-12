@@ -8,18 +8,21 @@ import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_index.client import WheelFile
-from nab_project.lock_preferences import LockPreferences
-from nab_project.lockfile import LockValidationError, build_pylock
-from nab_project.resolve import (
+from nab_project.lockfile.errors import LockValidationError
+from nab_project.lockfile.preferences import LockPreferences
+from nab_project.lockfile.pylock import build_pylock
+from nab_project.project_input.plan import (
     InstallContexts,
     ResolveFork,
+)
+from nab_project.resolve import (
     build_lock_input,
     resolve_with_coordinator,
 )
+from nab_provider.index.files import WheelFile
 from nab_provider.provider import Provider
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import (
     FakeFetchPort,
     make_coordinator,

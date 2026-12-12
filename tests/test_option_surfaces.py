@@ -11,7 +11,8 @@ from nab._cli.definition.build import build_options
 from nab._cli.definition.model import Scope
 from nab._cli.definition.rows import Eager, Key, Layer, Many, Switch, Tri, Value
 from nab._cli.definition.tables import Table
-from nab.config import hooks, values
+from nab.config import hooks
+from nab.config.values import scalars
 
 
 def test_scalar_setting_cannot_be_cli_only() -> None:
@@ -47,7 +48,7 @@ def test_config_key_without_dedicated_flag_requires_assignment_parser() -> None:
         enabled = Key(
             Layer[bool](
                 rdefault=False,
-                parse=values.parse_bool,
+                parse=scalars.parse_bool,
                 render=hooks.render_bool,
                 label="bool",
             ),
@@ -97,7 +98,7 @@ def test_alias_cannot_name_an_unknown_table_field() -> None:
         enabled = Tri(
             help="enable a feature",
             key=Layer[bool](
-                rdefault=False, parse=values.parse_bool, render=hooks.render_bool
+                rdefault=False, parse=scalars.parse_bool, render=hooks.render_bool
             ),
         )
 

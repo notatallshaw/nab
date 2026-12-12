@@ -1,6 +1,6 @@
 """Property tests for :mod:`nab_index` sdist archive handling and file URLs.
 
-``_extract_sdist_files`` never raises on arbitrary bytes; for well-formed
+``read_sdist_metadata`` never raises on arbitrary bytes; for well-formed
 sdists it returns PKG-INFO and pyproject.toml from the single top-level
 directory that carries a PKG-INFO, and only for files one level below it.
 ``extract_sdist_archive`` must never write outside the
@@ -23,27 +23,14 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from nab_index.client import _extract_sdist_files, extract_sdist_archive
+from nab_index.archive.extract import extract_sdist_archive
+from nab_index.archive.sdist import read_sdist_metadata
 from nab_index.file_urls import parse_file_url
 
+from ..archives import build_tarball
 from .settings import PROPERTY_SETTINGS
 
 pytestmark = pytest.mark.property
-
-
-def make_targz(members: list[tuple[str, bytes | None]]) -> bytes:
-    """Build a .tar.gz; value ``None`` makes a directory, bytes a regular file."""
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for name, content in members:
-            info = tarfile.TarInfo(name=name)
-            if content is None:
-                info.type = tarfile.DIRTYPE
-                tar.addfile(info)
-            else:
-                info.size = len(content)
-                tar.addfile(info, io.BytesIO(content))
-    return buf.getvalue()
 
 
 texts = st.text(min_size=0, max_size=30)
@@ -98,7 +85,7 @@ def sdist_archives(draw: st.DrawFn) -> tuple[bytes, str | None, str | None]:
         expected_pkginfo = None
         expected_pyproject = None
 
-    return make_targz(members), expected_pkginfo, expected_pyproject
+    return build_tarball(members), expected_pkginfo, expected_pyproject
 
 
 @given(data=sdist_archives())
@@ -108,17 +95,15 @@ def test_extract_sdist_files_single_root_rule(
 ) -> None:
     """PKG-INFO and pyproject.toml come from one top-level root, depth 1."""
     archive, expected_pkginfo, expected_pyproject = data
-    pkg_info, pyproject = _extract_sdist_files(archive)
-    assert pkg_info == expected_pkginfo
-    assert pyproject == expected_pyproject
+    assert read_sdist_metadata(archive) == (expected_pkginfo, expected_pyproject)
 
 
 @given(blob=st.binary(max_size=200))
-@example(blob=make_targz([("pkg-1/PKG-INFO", b"Name: pkg\n")]))
+@example(blob=build_tarball([("pkg-1/PKG-INFO", b"Name: pkg\n")]))
 @PROPERTY_SETTINGS
 def test_only_archives_can_yield_metadata(blob: bytes) -> None:
-    pkg_info, pyproject = _extract_sdist_files(blob)
-    if pkg_info is not None or pyproject is not None:
+    metadata = read_sdist_metadata(blob)
+    if metadata is not None and any(value is not None for value in metadata):
         assert tarfile.is_tarfile(io.BytesIO(blob)) or zipfile.is_zipfile(
             io.BytesIO(blob)
         )
@@ -130,7 +115,7 @@ _PKG_INFO = "Metadata-Version: 2.2\nName: pkg\nVersion: 1.0\n"
 @st.composite
 def truncated_archives(draw: st.DrawFn) -> bytes:
     """A well-formed sdist cut short at a random byte."""
-    archive = make_targz([("pkg-1.0/PKG-INFO", _PKG_INFO.encode())])
+    archive = build_tarball([("pkg-1.0/PKG-INFO", _PKG_INFO.encode())])
     cut = draw(st.integers(min_value=1, max_value=len(archive) - 1))
     return archive[:cut]
 
@@ -139,9 +124,7 @@ def truncated_archives(draw: st.DrawFn) -> bytes:
 @PROPERTY_SETTINGS
 def test_extract_sdist_files_never_raises_on_truncated_archive(blob: bytes) -> None:
     """A truncated archive yields whole metadata or none, never an exception."""
-    pkg_info, pyproject = _extract_sdist_files(blob)
-    assert pkg_info in (None, _PKG_INFO)
-    assert pyproject is None
+    assert read_sdist_metadata(blob) in (None, (None, None), (_PKG_INFO, None))
 
 
 hostile_names = st.sampled_from(
@@ -177,7 +160,7 @@ def mixed_archives(draw: st.DrawFn) -> bytes:
         hostile = draw(st.booleans())
         name = draw(hostile_names) if hostile else draw(benign_names)
         members.append((name, b"x"))
-    return make_targz(members)
+    return build_tarball(members)
 
 
 @given(archive=mixed_archives())

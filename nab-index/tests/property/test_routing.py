@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-import os
 
 import httpx
 import pytest
-from hypothesis import example, given, settings
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from nab_index.cache import NullCache
-from nab_index.cached_client import CachedAsyncSimpleClient
-from nab_index.multi_index import MultiIndexClient
-from nab_index.response import HttpxResponse
+from nab_index.http._response import HttpxResponse
+from nab_index.simple.cached import CachedAsyncSimpleClient
+from nab_index.simple.routing import MultiIndexClient
+from nab_test_support.property_budgets import property_settings
 
 pytestmark = pytest.mark.property
 
@@ -60,10 +60,7 @@ def index_layouts(draw: st.DrawFn) -> tuple[list[bool], int]:
 @example(layout=([True, True], 1), stem="both")
 @example(layout=([True, False], 1), stem="missing")
 @example(layout=([False, False], 1), stem="absent")
-@settings(
-    max_examples=1000 if os.environ.get("HYPOTHESIS_PROFILE") == "deep" else 100,
-    deadline=None,
-)
+@property_settings(allow_slow=False)
 def test_listing_and_metadata_follow_the_selected_index(
     layout: tuple[list[bool], int], stem: str, *, use_override: bool
 ) -> None:
@@ -102,13 +99,13 @@ def test_listing_and_metadata_follow_the_selected_index(
 
     async def check() -> None:
         async with router:
-            files = await router.get_files(requested)
+            files = (await router.get_listing(requested)).files
             assert [f.url for f in files] == expected_urls
             assert requests == first_lookup
             assert router.route_for(repeated) == (selected if has_route else None)
 
             requests.clear()
-            files = await router.get_files(repeated)
+            files = (await router.get_listing(repeated)).files
             assert [f.url for f in files] == expected_urls
             assert requests == ([selected] if has_route else order)
 

@@ -3,7 +3,7 @@
 The provider reaches the world only through this interface: the index, the
 directory read, the VCS clone, the archive download and the :pep:`517` build
 all sit behind it.  nab's own implementation is
-:class:`~nab_project.fetch.FetchCoordinator`, which fetches on a background
+:class:`~nab_project.fetch.coordinator.FetchCoordinator`, which fetches on a background
 asyncio thread; the tests use :class:`~nab_provider.testing.FakeFetchPort`,
 which serves from memory.
 
@@ -11,27 +11,30 @@ The source, build and two archive requests are reached only through a declared
 source or a remote sdist build, so a host that offers neither may raise
 :class:`NotImplementedError` from them.
 
-Queued fetches publish their results in :class:`~nab_provider.store.InMemoryIndex`.
+Queued fetches publish results in :class:`~nab_provider.index.store.InMemoryIndex`.
 Declared sources and build metadata are returned directly to the caller.
 
-A queued request registers its waiter under a pending key.
-:func:`~nab_provider.store.metadata_pending_key` and
-:func:`~nab_provider.store.range_pending_key` build the ``metadata:`` and
-``range:`` keys; the ``listing:``, ``sdist:`` and ``sdist-archive:`` keys have
-no builder.
+A queued request registers its waiter under a
+:data:`~nab_provider.index.store.PendingKey`. The tuple starts with the
+operation and package. Source requests also use the artifact's cache key.
+Metadata and range requests include the version and URL so sibling files
+of a release have separate waiters.
 """
 
 from __future__ import annotations
 
+import enum
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
+
+from nab_candidates.records import Record
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
+    from .index.files import WheelFile
+    from .index.store import InMemoryIndex
     from .metadata import WheelMetadata
-    from .policy import SourceMaterialization, SourceRequest
-    from .records import WheelFile
-    from .store import InMemoryIndex
+    from .sources.model import SourceMaterialization, SourceRequest
 
 __all__ = [
     "BoundedListingPrefetch",
@@ -41,6 +44,8 @@ __all__ = [
     "MetadataPrefetchDeferral",
     "MetadataPrefetchHints",
     "PrefetchSettings",
+    "RangeMetadataResult",
+    "RangeOutcome",
     "RequiredWheelPrefetch",
     "Waitable",
 ]
@@ -223,7 +228,7 @@ class FetchPort(Protocol):
         """Request the PKG-INFO of the sdist at ``url``.
 
         Publish metadata and pyproject slots using
-        :func:`~nab_provider.store.sdist_artifact_key` on ``version`` and ``url``.
+        :func:`~nab_provider.index.store.sdist_artifact_key` on ``version`` and ``url``.
         """
         ...
 
@@ -237,7 +242,7 @@ class FetchPort(Protocol):
         """Request the bytes of the sdist at ``url``, for a local build.
 
         Publish the archive slot using
-        :func:`~nab_provider.store.sdist_artifact_key` on ``version`` and ``url``.
+        :func:`~nab_provider.index.store.sdist_artifact_key` on ``version`` and ``url``.
         """
         ...
 
@@ -269,3 +274,26 @@ class FetchPort(Protocol):
         ``cache_built_metadata``.
         """
         ...
+
+
+class RangeOutcome(enum.Enum):
+    """How a read obtained a remote wheel's metadata."""
+
+    PARTIAL = "partial"
+    FULL_BODY = "full-body"
+    UNSUPPORTED = "unsupported"
+    MISSING = "missing"
+
+
+class RangeMetadataResult(Record):
+    """The recovered METADATA text and the outcome that produced it."""
+
+    __slots__ = __match_args__ = ("text", "outcome")
+
+    text: str | None
+    outcome: RangeOutcome
+
+    def __init__(self, text: str | None, outcome: RangeOutcome) -> None:
+        """Pair recovered metadata with its acquisition outcome."""
+        self.text = text
+        self.outcome = outcome

@@ -10,7 +10,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "contextlib",
     "logging",
-    "nab_provider.pep508",
+    "nab_provider.requirements.pep508",
     "packaging.requirements",
     "packaging.specifiers",
     "packaging.version",
@@ -20,7 +20,7 @@ import logging
 import re
 from contextlib import suppress
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
@@ -28,7 +28,7 @@ from packaging.version import InvalidVersion, Version
 
 from nab_candidates.records import Record
 
-from .pep508 import parse_requirement
+from .requirements.pep508 import parse_requirement
 from .value import FACTORY, FactoryDefault, factory_value
 
 if TYPE_CHECKING:
@@ -39,7 +39,6 @@ if TYPE_CHECKING:
 __all__ = [
     "DEPENDENCY_FIELDS",
     "WheelMetadata",
-    "check_metadata_version",
     "intern_version",
     "metadata_deps_are_static",
     "metadata_header_block",
@@ -56,7 +55,9 @@ __all__ = [
 _DYNAMIC_FIELD_BLOCKERS = frozenset({"dependencies", "optional-dependencies"})
 
 
-def static_project_from_table(data: Mapping[str, Any]) -> dict[str, Any] | None:
+def static_project_from_table(
+    data: Mapping[str, object],
+) -> Mapping[str, object] | None:
     """Return ``data``'s ``[project]`` table when it can be trusted as static.
 
     Returns ``None`` when the ``[project]`` table is missing or
@@ -103,7 +104,7 @@ DEPENDENCY_FIELDS = frozenset({"requires-dist", "provides-extra"})
 _MIN_STATIC_METADATA_VERSION = (2, 2)
 
 
-def check_metadata_version(value: str | None, name: str, version: str) -> None:
+def _check_metadata_version(value: str | None, name: str, version: str) -> None:
     """Reject newer major Core Metadata formats and warn about newer minor versions."""
     if value is None:
         return
@@ -168,7 +169,8 @@ def _intern_marker(marker: Marker) -> Marker:
 @lru_cache(maxsize=16384)
 def _requirement_template(text: str) -> tuple[Requirement, str]:
     """Parse recurring wheel dependencies once and keep the template private."""
-    req = parse_requirement(text)
+    # The header reader retains folded line endings and their indentation.
+    req = parse_requirement(text.replace("\r", "").replace("\n", ""))
     validate_specifier_versions(req.specifier)
     if req.marker is not None:
         req.marker = _intern_marker(req.marker)
@@ -387,20 +389,24 @@ def parse_metadata(data: str | bytes) -> WheelMetadata:
     # Nothing here reads the long description.
     fields = _read_header_fields(metadata_header_block(data))
 
-    name = _first(fields, "name")
-    if name is None:
+    name = (_first(fields, "name") or "").strip()
+    if not name:
         err = "METADATA missing required Name field"
         raise ValueError(err)
-    # RFC 822 makes the whitespace around a header value insignificant.
-    name = name.strip()
 
     version_str = _first(fields, "version")
-    if version_str is None:
+    if not version_str:
         err = "METADATA missing required Version field"
         raise ValueError(err)
 
     metadata_version = _first(fields, "metadata-version")
-    check_metadata_version(metadata_version, name, version_str)
+    _check_metadata_version(metadata_version, name, version_str)
+
+    try:
+        version = intern_version(version_str)
+    except ValueError as exc:
+        err = f"METADATA for {name} has invalid Version {version_str!r}: {exc}"
+        raise ValueError(err) from exc
 
     requires_python_str = _first(fields, "requires-python")
     requires_python = None
@@ -417,7 +423,11 @@ def parse_metadata(data: str | bytes) -> WheelMetadata:
             )
             raise ValueError(err) from exc
 
-    requires_dist = [_read_requirement(r) for r in fields.get("requires-dist", ())]
+    try:
+        requires_dist = [_read_requirement(r) for r in fields.get("requires-dist", ())]
+    except ValueError as exc:
+        err = f"METADATA for {name}=={version_str} has an invalid Requires-Dist: {exc}"
+        raise ValueError(err) from exc
 
     provides_extra = [e.strip() for e in fields.get("provides-extra", ())]
 
@@ -427,7 +437,7 @@ def parse_metadata(data: str | bytes) -> WheelMetadata:
 
     return WheelMetadata(
         name=name,
-        version=intern_version(version_str),
+        version=version,
         requires_python=requires_python,
         requires_dist=requires_dist,
         provides_extra=provides_extra,

@@ -12,17 +12,17 @@ from packaging.version import Version
 
 from nab_candidates.file_search import FileMetadataKey, YankAdmissionKey
 from nab_provider.errors import YankAdmissionRequiredError
-from nab_provider.marker_holds import dependency_marker_holds
+from nab_provider.index.files import WheelFile
 from nab_provider.policy import ExtrasMode
 from nab_provider.provider import Provider
-from nab_provider.records import WheelFile
-from nab_provider.resolver_inputs import ProxyConstraints, build_resolver_inputs
-from nab_provider.tags import PlatformSpec
-from nab_provider.target import ResolveTarget
-from nab_provider.vcs_admission import VcsConfig
-from nab_provider.yank_catalogue import Candidate
-from nab_provider.yanked_resolution import YankSearchProvider
-from nab_provider.yanking import mark_yanked
+from nab_provider.requirements.inputs import ProxyConstraints, build_resolver_inputs
+from nab_provider.sources.vcs_admission import VcsConfig
+from nab_provider.targets.markers import dependency_marker_holds
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.tags import PlatformSpec
+from nab_provider.yanked.catalogue import Candidate
+from nab_provider.yanked.files import mark_yanked
+from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver.errors import ResolutionError
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from nab_candidates.admission import AdmissionScope
-    from nab_provider.yank_catalogue import CandidateMetadata
+    from nab_provider.yanked.catalogue import CandidateMetadata
 
 TARGETS = {
     "linux": ResolveTarget.for_declared(
@@ -59,8 +59,10 @@ class Observation:
         search: YankSearchProvider,
         candidate: Candidate,
         artifacts: dict[Key, Artifact],
+        *,
+        live_trial: bool,
     ) -> None:
-        self.live_trial = search.live_trial
+        self.live_trial = live_trial
         # Metadata requests have a single solver value, zero.
         self.metadata_requested = any(
             isinstance(package, FileMetadataKey)
@@ -154,7 +156,7 @@ class Harness:
             extras_mode=ExtrasMode.BACKTRACK,
             defer_yanked=True,
         )
-        self.search = YankSearchProvider(
+        self.search = YankSearchProvider.from_requirements(
             factory(),
             factory,
             prepared.roots,
@@ -167,21 +169,24 @@ class Harness:
         )
         self.original_clauses = YankSearchProvider.consume_pending_clauses
         self.original_new_query = self.search.new_query
-        self.current_query = self.search
+        self.current_query = self.search, False
         self.observations: list[Observation] = []
         self.clauses: list[tuple[AdmissionScope[Candidate], Incompatibility]] = []
         self.error: ResolutionError | None = None
 
     def prepare(self, candidate: Candidate) -> CandidateMetadata | None:
+        query, live_trial = self.current_query
         self.observations.append(
-            Observation(self.current_query, candidate, self.artifacts)
+            Observation(query, candidate, self.artifacts, live_trial=live_trial)
         )
         return self.original_prepare(candidate)
 
-    def new_query(self, scope: AdmissionScope[Candidate]) -> YankSearchProvider:
+    def new_query(
+        self, scope: AdmissionScope[Candidate], *, live_trial: bool = False
+    ) -> YankSearchProvider:
         """Observe the actual query that owns each preparation and conflict."""
-        query = self.original_new_query(scope)
-        self.current_query = query
+        query = self.original_new_query(scope, live_trial=live_trial)
+        self.current_query = query, live_trial
         return query
 
     def consume_clauses(self, query: YankSearchProvider) -> list[Incompatibility]:

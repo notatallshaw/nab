@@ -14,8 +14,8 @@ flowchart TD
 ## Following `nab lock --offline`
 
 [`nab.cli`](../cli.py) passes the command-line words to `parse.py`. The parser identifies `lock` and
-converts `--offline` to `True`. `dispatch.py` then calls [`nab._lock.lock`](../_lock.py), passing
-`offline=True` among its arguments.
+converts `--offline` to `True`. `dispatch.py` then calls
+[`nab._commands.lock.lock`](../_commands/lock.py), passing `offline=True` among its arguments.
 
 The command function reads project configuration and uses `nab_project` to resolve dependencies and
 write the lock. [The package overview](../../../docs/explanation/packages.md) explains the resolver

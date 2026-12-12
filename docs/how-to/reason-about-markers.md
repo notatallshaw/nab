@@ -1,13 +1,19 @@
 # Reason about markers
 
-`nab-markersets` represents a PEP 508 marker as a set of environments. It can check whether two
-markers overlap, whether one implies another, or whether a marker is always true or always false.
-`packaging` evaluates a marker against one environment; nab-markersets compares the sets they
-select.
+`nab-markersets` represents a PEP 508 marker as a set of environments. Use it to check whether two
+markers can apply together, whether one implies another, or whether a marker can ever apply.
 
-Install it with `pip install nab-markersets`. A set comes from `MarkerSet.from_marker`,
-`MarkerSet.full` or `MarkerSet.empty`; `intersection`, `union`, `complement` and `difference` are
-also available as `&`, `|`, `~` and `-`.
+Install it with `pip install nab-markersets`. Create a set with `MarkerSet.from_marker()`,
+`MarkerSet.full()` or `MarkerSet.empty()`. Combine sets with `&` for intersection, `|` for union,
+`~` for complement and `-` for difference.
+
+| Question                                          | Method                                                               |
+| ------------------------------------------------- | -------------------------------------------------------------------- |
+| Can both markers apply to one environment?        | `left.is_disjoint(right)` returns `True` when it proves they cannot. |
+| Does every environment in `left` satisfy `right`? | `left.is_subset(right)`                                              |
+| Do the markers select the same environments?      | `left.equivalent(right)`                                             |
+| Can the marker ever apply?                        | `is_empty()` can prove that it cannot.                               |
+| Which concrete environment satisfies it?          | `witness()`                                                          |
 
 ## Check whether two markers can both apply
 
@@ -110,9 +116,16 @@ result may be longer than the input.
 
 ## Write a set back out
 
-`to_marker_string` returns `None` for the full set and raises for the empty set and for a complement
-PEP 508 cannot express. `simplify` raises the same way: factoring pushes complements down to the
-leaves first, and that step cannot always be represented in PEP 508.
+| Set                                 | `to_marker_string()` result                     |
+| ----------------------------------- | ----------------------------------------------- |
+| All environments                    | `None`, meaning the requirement needs no marker |
+| No environments                     | Raises `UnserializableMarkerSet`                |
+| A nonempty set that fits in PEP 508 | The marker text                                 |
+| A set PEP 508 cannot express        | Raises `UnserializableMarkerSet`                |
+
+`simplify()` can also raise `UnserializableMarkerSet` when factoring exposes a complement the
+grammar cannot express. Both methods raise `IntractableMarkerSet` if the check exceeds its work
+budget.
 
 ```pycon
 >>> MarkerSet.full().to_marker_string() is None
@@ -169,12 +182,12 @@ False
 
 ## List the variables a marker names
 
-`variable_names` builds no set, so it answers for markers `from_marker` refuses.
+`variable_names()` reads the marker's syntax without checking which environments satisfy it.
 
 ```pycon
 >>> from nab_markersets.markersets import variable_names
->>> sorted(variable_names('python_full_version === "3.11"'))
-['python_full_version']
+>>> sorted(variable_names('sys_platform == "linux" and python_version >= "3.11"'))
+['python_version', 'sys_platform']
 ```
 
 ## When a marker is too complex
@@ -218,9 +231,10 @@ and detects the contradiction:
 True
 ```
 
-`is_empty()` returning `True` proves the set is empty; `False` can include the false positives
-above. `witness` and `evaluate` validate concrete environments. A returned witness satisfies the
-marker, but `witness()` returning `None` does not prove emptiness.
+`is_empty()` returning `True` proves the set is empty. In cases like the first example, `False`
+leaves emptiness unresolved. Use `witness()` to look for a concrete environment that satisfies the
+marker. Use `evaluate()` to check an environment you already have. If `witness()` returns `None`,
+use `is_empty()` to find out whether emptiness is proven.
 
 ## The supported API
 

@@ -24,8 +24,8 @@ __lazy_modules__ = (
     "bisect",
     "collections",
     "itertools",
-    "nab_provider._provider.listing",
-    "nab_provider._provider.listing_diagnosis",
+    "nab_provider._provider.listings.diagnostics",
+    "nab_provider._provider.listings.filtering",
     "nab_provider.errors",
     "nab_resolver.types",
     "packaging.ranges",
@@ -44,8 +44,8 @@ from nab_candidates.lookahead import DecisionConflict, find_dependency_conflict
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 
 from ..errors import MetadataError
-from .listing import dropped_versions
-from .listing_diagnosis import MetadataBlock
+from .listings.diagnostics import MetadataBlock
+from .listings.filtering import dropped_versions
 
 if TYPE_CHECKING:
     from collections.abc import Iterable

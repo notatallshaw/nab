@@ -6,7 +6,8 @@ import subprocess
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
-from nab_index.vcs import VcsRequest, prepare_clone
+from nab_index.vcs import prepare_clone
+from nab_provider.sources.vcs_request import VcsRequest
 
 if TYPE_CHECKING:
     from pathlib import Path

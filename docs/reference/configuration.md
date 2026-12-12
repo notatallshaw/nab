@@ -42,13 +42,14 @@ environment fields, see [target overrides](cli.md#project-overrides).
 | ----------------------------------------------------------------------------------------- | ----------------------------------------------------- |
 | [`mode`](target-matrix.md#choose-a-mode)<br>`--project-mode`                              | `specific`, `universal`                               |
 | [`environment`](target-environment.md)                                                    | Table of Python, platform and implementation          |
-| [`marker-environment`](target-environment.md)                                             | Marker names mapped to strings (deprecated)           |
 | [`matrix`](target-matrix.md)                                                              | Table of target groups and overrides                  |
 | [`requires-python`](resolution-settings.md#python-support)<br>`--project-requires-python` | Python version specifier                              |
 | [`plans`](lock-plans.md)                                                                  | Plan names mapped to selections and settings          |
 | [`input-sources`](lock-plans.md#import-requirements-from-another-project)                 | Source names mapped to directories or pinned archives |
 | [`uv-packages`](formats.md#choose-which-local-packages-uv-installs)                       | Package names mapped to booleans                      |
 | [`import-uv-packages`](formats.md#import-uvs-package-choices)                             | Boolean                                               |
+| [`import-pdm-settings`](formats.md#import-pdm-or-poetry-settings)                         | Boolean                                               |
+| [`import-poetry-settings`](formats.md#import-pdm-or-poetry-settings)                      | Boolean                                               |
 
 ### Package sources
 

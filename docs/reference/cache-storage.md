@@ -4,9 +4,8 @@ To inspect or clear cached data, see [on-disk cache commands](cache.md#verifying
 
 ## Layout
 
-Each record nab writes is one file under a versioned bucket directory. Bumping a bucket's version
-suffix retires the old records: the stale directory is harmless and `nab cache clear` reclaims it.
-Older `sdist-v2/` and `sdist-v1/` records are carried forward when the current bucket misses.
+Versioned bucket directories group entries by record type. When nab retires a format, use
+`nab cache clear` to remove its old bucket.
 
 | Bucket                      | Holds                                                      |
 | --------------------------- | ---------------------------------------------------------- |
@@ -20,21 +19,22 @@ Older `sdist-v2/` and `sdist-v1/` records are carried forward when the current b
 | `sdist-v3/`                 | an sdist's `PKG-INFO` and `pyproject.toml`, immutable      |
 | `sdist-v2/`                 | the retired binary records                                 |
 | `sdist-v1/`                 | the same records in the retired JSON format                |
+| `dependency-inputs-v1/`     | dependency declarations read from source archives          |
+| `lock-results-v1/`          | saved PEP 751 results from eligible registry-only resolves |
+| `vcs-v1/`                   | repository checkouts                                       |
+| `archive-v2/`               | extracted direct archives                                  |
 
-Named lock plans that import dependency declarations from a source archive also use
-`dependency-inputs-v1/`. Each record holds one declaration file, keyed by the archive hash and the
+Each dependency-input record holds one declaration file. Nab keys it by the archive hash and the
 file's relative path. `nab cache verify` checks that identity and the content checksum.
-`nab cache clear` removes these records along with the index cache.
 
 ### Index records
 
 A matching `sdist-v2/` binary record or `sdist-v1/` JSON record is copied into `sdist-v3/` when the
 current bucket misses. The original remains available to older Nab versions.
 
-Current response records carry a format marker and SHA-256 checksum around their payload. Writes use
-buffered atomic replacement, and reads reject incomplete or changed records. After an abrupt
-shutdown a cache entry may need rebuilding or refetching. Lockfile write synchronization is
-unchanged.
+Current response records carry a format marker and a SHA-256 checksum. Nab replaces files atomically
+and rejects incomplete or changed records on read. After an abrupt shutdown, nab may need to rebuild
+or refetch an entry.
 
 Index response records are keyed per index, so two indexes never share an entry. Enabling
 [`cache-built-metadata`](package-policy.md#cache-built-metadata) also caches the backend's validated
@@ -73,20 +73,18 @@ installer.
 
 ### Source checkouts
 
-A declared VCS or archive source (see [Dependency sources](dependency-sources.md)) fills a bucket of
-its own:
+A declared [VCS or archive source](dependency-sources.md) has a cache entry keyed by its revision or
+digest.
 
-| Bucket        | Holds                                                     |
-| ------------- | --------------------------------------------------------- |
-| `vcs-v1/`     | a shallow clone, at `vcs-v1/vcs/<repo key>/<commit sha>/` |
-| `archive-v2/` | an extracted archive, at `archive-v2/<archive digest>/`   |
+| Source  | Cache entry                           |
+| ------- | ------------------------------------- |
+| VCS     | `vcs-v1/vcs/<repo key>/<commit sha>/` |
+| Archive | `archive-v2/<archive digest>/`        |
 
 Both store upstream files independently of the index. Their bucket versions let nab retire trees
 whose reuse rules have changed.
 
-Resolves ignore the older unversioned `vcs/` and `archive/` buckets, while `nab cache clear`
-continues to remove them. Under `--no-cache` there is no root to write to, so the run materialises
-source trees in a temporary directory and discards them at the end.
+`nab cache clear` also removes the retired `vcs/`, `archive/`, and `archive-v1/` directories.
 
 ## Parsed-listing accelerator
 
@@ -107,14 +105,18 @@ On a cache hit, nab reads the parsed listing from `simple-parsed-v2/` without op
 response body. If the entry has expired, a `304 Not Modified` response from the original page lets
 nab reuse those records.
 
-Nab can save a package’s file filters in a `.filters` record for the remote index that supplied its
-listing. Fresh locks reuse the candidate files for the same target, distribution policy, upload
-cutoff and release range. A different platform can reuse a filter when both platforms accept every
-wheel that passed the other filters. For wheels that differ between targets, nab can keep earlier
-target filters within a budget based on the number of files in the source listing. A changed page
-requires a fresh filter. The resolver still checks dependency metadata and chooses versions for the
-current project. An error report can read all the original files, including wheels that none of the
-targets can install.
+Nab stores file selections in a `.filters` record for the remote index that supplied the listing.
+Reuse depends on the page and on how nab selects files.
+
+- The same target, distribution policy, upload cutoff, and release range can reuse the saved
+  selection.
+- Across platforms, nab can reuse a selection when both admit every wheel that meets the other
+  filters.
+- Nab limits how many earlier selections it keeps according to the number of files in the listing.
+
+When the page changes, nab filters its files again. The resolver checks dependency metadata and
+chooses versions for the current project on each run. Diagnostics can inspect the complete listing,
+including files excluded by the saved selection.
 
 ### When a parsed listing is rebuilt
 

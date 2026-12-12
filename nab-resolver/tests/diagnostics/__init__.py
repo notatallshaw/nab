@@ -1,0 +1,1 @@
+"""Diagnostics and proofs tests."""
