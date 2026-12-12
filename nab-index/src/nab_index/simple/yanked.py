@@ -11,37 +11,14 @@ if TYPE_CHECKING:
 from .files import SdistFile, WheelFile, defer_hashes, defer_sidecar_hash
 
 
-# Explicit slots avoid Python 3.10 duplicating inherited record fields.
+# Both files inherit positional matching. Copies and comparisons also need the reason.
 class YankedWheelFile(WheelFile):
     """A withdrawn wheel and its optional reason."""
 
     __record_fields__: ClassVar[tuple[str, ...] | None] = (
-        "filename",
-        "url",
-        "version",
-        "requires_python",
-        "has_metadata",
-        "upload_time",
-        "hashes",
-        "size",
-        "local_path",
-        "metadata_hash",
+        *WheelFile.__match_args__,
         "yanked",
     )
-
-    __match_args__ = (
-        "filename",
-        "url",
-        "version",
-        "requires_python",
-        "has_metadata",
-        "upload_time",
-        "hashes",
-        "size",
-        "local_path",
-        "metadata_hash",
-    )
-
     __slots__ = ("yanked",)
 
     yanked: bool | str
@@ -81,28 +58,9 @@ class YankedSdistFile(SdistFile):
     """A withdrawn source distribution and its optional reason."""
 
     __record_fields__: ClassVar[tuple[str, ...] | None] = (
-        "filename",
-        "url",
-        "version",
-        "requires_python",
-        "upload_time",
-        "hashes",
-        "size",
-        "local_path",
+        *SdistFile.__match_args__,
         "yanked",
     )
-
-    __match_args__ = (
-        "filename",
-        "url",
-        "version",
-        "requires_python",
-        "upload_time",
-        "hashes",
-        "size",
-        "local_path",
-    )
-
     __slots__ = ("yanked",)
 
     yanked: bool | str

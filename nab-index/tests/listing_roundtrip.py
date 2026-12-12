@@ -16,7 +16,7 @@ def _assert_record_equal(got: object, want: object) -> None:
     assert type(got) is type(want)
     assert isinstance(got, (WheelFile, SdistFile))
     assert isinstance(want, (WheelFile, SdistFile))
-    for field in got.fields():
+    for field in got.record_fields():
         g = getattr(got, field)
         w = getattr(want, field)
         assert g == w, field

@@ -492,10 +492,9 @@ def _proxy(value: MappingProxyType[Any, Any], imports: _Imports, row: Opt) -> st
 def _instance(value: Record | IndexConfig, imports: _Imports, row: Opt) -> str:
     """Write a record as the constructor arguments differing from its defaults."""
     parameters = inspect.signature(type(value)).parameters
-    fields = value.fields() if isinstance(value, IndexConfig) else record_fields(value)
     written = ", ".join(
         f"{name}={_spell(getattr(value, name), imports, row)}"
-        for name in fields
+        for name in record_fields(value)
         if parameters[name].default is inspect.Parameter.empty
         or getattr(value, name) != parameters[name].default
     )

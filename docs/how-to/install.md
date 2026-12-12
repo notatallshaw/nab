@@ -14,8 +14,11 @@ replace `nab` in the guides with `pipx run nab` or `uvx nab`.
 
 ## Picking an HTTP backend
 
-`nab-index` uses urllib3 by default. To use httpx2, install the extra with the same tool you used to
-install Nab:
+The CLI installs urllib3 by default. If you use the index library directly, install
+`nab-index[http]` for urllib3. The base `nab-index` package works with local files or a transport
+you supply.
+
+To use httpx2 with the CLI, install the extra with the same tool you used to install nab.
 
 | Installation               | Command                              |
 | -------------------------- | ------------------------------------ |

@@ -472,6 +472,6 @@ DistFile = WheelFile | SdistFile
 
 def with_requires_python(file: DistFile, requires_python: str | None) -> DistFile:
     """Copy a distribution file with the supplied Python requirement."""
-    fields = {name: getattr(file, name) for name in file.fields()}
+    fields = {name: getattr(file, name) for name in file.record_fields()}
     fields["requires_python"] = requires_python
     return type(file)(**fields)

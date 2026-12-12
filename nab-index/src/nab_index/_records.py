@@ -13,14 +13,18 @@ class Record:  # noqa: PLW1641 - Mutable results are unhashable.
     __slots__ = ()
     __match_args__: ClassVar[tuple[str, ...]] = ()
     __record_fields__: ClassVar[tuple[str, ...] | None] = None
-    __record_init_fields__: ClassVar[tuple[str, ...] | None] = None
 
-    def fields(self) -> tuple[str, ...]:
+    @classmethod
+    def record_fields(cls) -> tuple[str, ...]:
         """Yanked files include the withdrawal reason outside positional matches."""
-        return self.__record_fields__ or self.__match_args__
+        return (
+            cls.__match_args__
+            if cls.__record_fields__ is None
+            else cls.__record_fields__
+        )
 
     def _values(self) -> tuple[object, ...]:
-        return tuple(getattr(self, name) for name in self.fields())
+        return tuple(getattr(self, name) for name in self.record_fields())
 
     @override
     def __eq__(self, other: object) -> bool:
@@ -31,7 +35,9 @@ class Record:  # noqa: PLW1641 - Mutable results are unhashable.
 
     @override
     def __repr__(self) -> str:
-        fields = ", ".join(f"{name}={getattr(self, name)!r}" for name in self.fields())
+        fields = ", ".join(
+            f"{name}={getattr(self, name)!r}" for name in self.record_fields()
+        )
         return f"{type(self).__qualname__}({fields})"
 
 
