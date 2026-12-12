@@ -1,6 +1,6 @@
 [project]
 name = "nab-markersets"
-version = "0.0.33.dev0"
+version = "0.0.33"
 description = "PEP 508 marker algebra: markers as sets of environments"
 readme = "README.md"
 license = "MIT"

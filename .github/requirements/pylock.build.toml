@@ -211,7 +211,7 @@ size = 14232
 sha256 = "8b1ff4f9c191b1040b71c37f1e445ab99732911e3cd91de52838453a854d7a17"
 
 [tool.nab]
-nab-version = "0.0.33.dev0"
+nab-version = "0.0.33"
 created-at = 2026-12-10T17:20:35.292277+00:00
 command-line = [
     "nab",
@@ -240,6 +240,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "80b96ba1230c8d0db4ae001a251ea34dfa4413bcf5185ce1adc0e263b54c441a"
+all-inputs-sha256 = "200cd21bee7a387e787bb977a2dcf46b032465f376885965a0b437ca3fa83c4c"
 selection-inputs-sha256 = "9ef2e6762ca65ecaac6fca444519a1e0db2b6bfd5f8368918c7a06e485e72158"
 contents-sha256 = "2bc31c3694c6742c5adc2a11b67720312d78c13f0dfc72a74a8ad0006cb588b9"
