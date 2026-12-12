@@ -13,13 +13,13 @@ __lazy_modules__ = (
     "collections",
     "datetime",
     "hashlib",
+    "nab_index.digest",
     "nab_index.urls",
     "nab_project",
     "nab_project.lockfile.errors",
     "nab_project.lockfile.groups",
     "nab_project.lockfile.model",
     "nab_project.paths",
-    "nab_provider.digest",
     "nab_provider.errors",
     "nab_provider.extra_keys",
     "nab_provider.index.config",
@@ -52,8 +52,8 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
 from nab_candidates.records import replace_record
+from nab_index.digest import is_hex_digest
 from nab_index.urls import strip_userinfo
-from nab_provider.digest import is_hex_digest
 from nab_provider.errors import IndexAccessError
 from nab_provider.extra_keys import split_extra
 from nab_provider.index.config import DEFAULT_INDEX_URL

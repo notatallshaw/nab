@@ -29,7 +29,12 @@ import urllib3
 from urllib3.util.retry import RequestHistory
 
 from nab_index.cache import NullCache, OnDiskCache
-from nab_index.http._retry import GET_RETRY, next_delay
+from nab_index.errors import (
+    HttpError,
+    MalformedSimpleResponseError,
+    UnserveableUrlError,
+)
+from nab_index.http._retry import next_delay
 from nab_index.http._retry_limits import MAX_REDIRECTS, MAX_RETRIES, RETRY_STATUSES
 from nab_index.http._wire import (
     DEFAULT_HEADERS,
@@ -43,6 +48,7 @@ from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.http.httpx2 import Httpx2AsyncTransport
 from nab_index.http.transport import IDENTITY_HEADERS, AsyncHttpTransport, HttpResponse
 from nab_index.http.urllib3 import (
+    GET_RETRY,
     Urllib3AsyncTransport,
     _FinalStatusResponse,
     _SSLContext,
@@ -50,12 +56,7 @@ from nab_index.http.urllib3 import (
 )
 from nab_index.simple.cached import CachedAsyncSimpleClient
 from nab_index.simple.client import AsyncSimpleClient
-from nab_provider.errors import (
-    HttpError,
-    MalformedSimpleResponseError,
-    UnserveableUrlError,
-)
-from nab_provider.index.files import SdistFile, WheelFile
+from nab_index.simple.files import SdistFile, WheelFile
 from nab_test_support import get_int_max_str_digits
 
 from ..archives import build_tarball
@@ -473,8 +474,17 @@ class TestRetryPolicy:
         assert len(delays) > 1
         assert all(0.5 <= d < 0.5 + GET_RETRY.backoff_jitter for d in delays)
 
-    def test_retry_after_overrides_backoff(self) -> None:
-        assert next_delay(1, "2") == 2.0
+    @pytest.mark.parametrize("header", ["2", " \t002 "])
+    def test_retry_after_overrides_backoff(self, header: str) -> None:
+        assert next_delay(1, header) == 2.0
+
+    @pytest.mark.parametrize(("now", "expected"), [(0, 10), (56, 4), (61, 0)])
+    def test_retry_after_http_date(self, now: int, expected: int) -> None:
+        header = "Thu, 01 Jan 1970 00:01:00 GMT"
+
+        with patch("time.time", return_value=now):
+            assert next_delay(2, header) == expected
+            assert GET_RETRY.get_retry_after(_urllib3_response(429, header)) == expected
 
     def test_retry_after_is_bounded(self) -> None:
         """A long Retry-After cannot park the resolve."""

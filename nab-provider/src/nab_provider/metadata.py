@@ -27,6 +27,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 from nab_candidates.records import Record
+from nab_index.artifacts import intern_version
 
 from .requirements.pep508 import parse_requirement
 from .value import FACTORY, FactoryDefault, factory_value
@@ -189,18 +190,6 @@ def _read_requirement(text: str) -> Requirement:
     req.extras = template.extras.copy()
     req.specifier = SpecifierSet(specifiers)
     return req
-
-
-@lru_cache(maxsize=65536)
-def intern_version(version_str: str) -> Version:
-    """Return a shared :class:`Version` for ``version_str``.
-
-    The same version string recurs across a project's per-platform
-    wheels, so sharing the parsed object saves the PEP 440 regex walk on
-    every duplicate.  ``Version`` is immutable in ``packaging``, so the
-    shared instance is safe.
-    """
-    return Version(version_str)
 
 
 class WheelMetadata(Record):

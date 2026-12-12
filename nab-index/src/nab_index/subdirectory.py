@@ -38,5 +38,7 @@ def decode_subdirectory(value: str) -> str:
     path = unquote(value, errors="strict")
     if "\0" in path or subdirectory_escapes(path):
         msg = f"invalid source subdirectory {path!r}"
+
         raise ValueError(msg)
+
     return path

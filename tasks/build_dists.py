@@ -30,8 +30,8 @@ PACKAGES = (
     "nab-resolver",
     "nab-markersets",
     "nab-candidates",
-    "nab-provider",
     "nab-index",
+    "nab-provider",
     "nab-project",
     "nab",
 )

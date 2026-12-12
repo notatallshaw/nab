@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 __lazy_modules__ = (
+    "nab_index.errors",
     "nab_index.simple._filenames",
-    "nab_provider.errors",
     "packaging.utils",
 )
 
@@ -12,8 +12,7 @@ from typing import TYPE_CHECKING
 
 from packaging.utils import canonicalize_name
 
-from nab_provider.errors import UnsupportedWheelError
-
+from ..errors import UnsupportedWheelError
 from ..simple._filenames import parse_wheel_filename
 
 if TYPE_CHECKING:

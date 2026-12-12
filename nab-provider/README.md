@@ -4,7 +4,8 @@ Apply Python packaging rules during dependency resolution. This package supplies
 and their dependency constraints to [`nab-resolver`](https://pypi.org/project/nab-resolver/),
 including environment markers and build, distribution, and VCS policies.
 
-It performs no networking, file access, or subprocess calls.
+It uses the file and listing types from the base `nab-index` package. Installing `nab-provider` does
+not install any HTTP backend. The provider performs no networking, file access or subprocess calls.
 
 ## When to use it
 

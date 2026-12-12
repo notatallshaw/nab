@@ -2,6 +2,28 @@
 
 Supported imports:
 
+    nab_index.artifacts  intern_version, sdist_artifact_key
+    nab_index.digest  is_hex_digest
+    nab_index.errors  HttpError, IndexAccessError, MalformedSimpleResponseError,
+                      MetadataHashMismatchError, SdistHashMismatchError,
+                      SerializationMismatchError,
+                      UnserveableUrlError, UnsupportedWheelError, WheelHashMismatchError
+    nab_index.fetch  PrefetchSettings, RangeMetadataResult, RangeOutcome
+    nab_index.simple.config  DEFAULT_INDEX_NAME, DEFAULT_INDEX_URL, IndexConfig,
+                             SimpleSerialization
+    nab_index.simple.files  DistFile, SdistFile, WheelFile, defer_hashes,
+                            defer_sidecar_hash, rehydrated_sdist, rehydrated_wheel,
+                            release_wheel_payload, with_requires_python
+    nab_index.simple.hashes  ACCEPTED_HASH_ALGORITHMS, parse_hash_table,
+                             select_artifact_hash, sidecar_hash
+    nab_index.simple.listing  ListingDiagnostics, ListingResult
+    nab_index.simple.snapshot  FileFilterCounts, FileFilterKey, FileFilterResult,
+                               ListingSnapshot
+    nab_index.simple.yanked  YankedListing, YankedSdistFile, YankedWheelFile,
+                             append_yanked_file, mark_yanked
+    nab_index.subdirectory  decode_subdirectory, subdirectory_escapes
+    nab_index.vcs_request  FULL_GIT_SHA_RE, VcsClone, VcsCloneError, VcsRequest,
+                           is_mercurial_node, mercurial_transport
     nab_index.archive.extract  extract_sdist_archive
     nab_index.archive.files  read_archive_files, source_relative_path
     nab_index.archive.sdist  read_sdist_metadata, verify_sdist_hash

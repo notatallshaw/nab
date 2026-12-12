@@ -10,12 +10,21 @@ from packaging.ranges import VersionRange
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
+from nab_candidates.records import record_fields, replace_record
+from nab_index.simple.config import IndexConfig
+from nab_index.simple.files import WheelFile
 from nab_provider.provider import Provider
 from nab_provider.testing import make_coordinator, make_wheel
 from nab_resolver.resolver import Resolver
 
 _CONTEXT_MODULES = {
-    "nab_index",
+    "nab_index.http",
+    "nab_index.cache",
+    "nab_index.simple.client",
+    "nab_index.vcs._checkout",
+    "nab_index.vcs._mercurial",
+    "truststore",
+    "urllib3",
     "nab_markersets._algebra",
     "nab_markersets.conversions",
     "nab_markersets.markersets",
@@ -53,6 +62,20 @@ def solve_declarations() -> None:
     assert solution.edges == (("demo[speed]", "demo"),)
     assert solution.roots == ("demo", "demo[speed]")
     assert not _CONTEXT_MODULES & sys.modules.keys()
+
+
+def test_copy_index_records() -> None:
+    config = IndexConfig("primary", "https://example.org/simple/")
+    wheel = make_wheel()
+
+    mirror: IndexConfig = replace_record(config, url="https://mirror.example.org/")
+    updated: WheelFile = replace_record(wheel, requires_python=">=3.11")
+
+    assert mirror.name == config.name
+    assert mirror.url != config.url
+    assert updated.requires_python == ">=3.11"
+    assert wheel.requires_python is None
+    assert record_fields(updated) == record_fields(WheelFile)
 
 
 def test_solve_without_project_or_marker_algebra() -> None:

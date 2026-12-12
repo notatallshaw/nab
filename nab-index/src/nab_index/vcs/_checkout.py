@@ -23,7 +23,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "hashlib",
     "nab_index.vcs._mercurial",
-    "nab_provider.sources.vcs_request",
+    "nab_index.vcs_request",
     "os",
     "pathlib",
     "shutil",
@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from nab_provider.sources.vcs_request import (
+from ..vcs_request import (
     FULL_GIT_SHA_RE,
     VcsClone,
     VcsCloneError,
@@ -50,7 +50,6 @@ from nab_provider.sources.vcs_request import (
     is_mercurial_node,
     mercurial_transport,
 )
-
 from . import _mercurial
 
 if TYPE_CHECKING:

@@ -8,12 +8,12 @@ import ssl
 import httpx2
 import pytest
 
+from nab_index.errors import HttpError
 from nab_index.http import httpx2 as module
 from nab_index.http._optional import require_backend
 from nab_index.http._retry_limits import MAX_REDIRECTS
 from nab_index.http.httpx2 import Httpx2AsyncTransport
 from nab_index.http.transport import IdleClosableTransport
-from nab_provider.errors import HttpError
 
 
 @pytest.fixture

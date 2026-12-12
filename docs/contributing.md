@@ -269,8 +269,9 @@ installing `nab-provider`.
 
 `nab_index` and `nab_provider` are checked in the `project` workspace; reaching every line of both
 takes `nab-project/tests` as well as `nab-provider/tests`. The `provider` workspace runs
-`nab-markersets/tests` and `nab-provider/tests` without `nab-index` installed, and checks
-`nab_markersets`.
+`nab-markersets/tests` and `nab-provider/tests` with the base index records and checks
+`nab_markersets`. The distribution checks install `nab-index` and `nab-provider` separately without
+HTTP backends.
 
 When code is unreachable from the default suite, prefer:
 

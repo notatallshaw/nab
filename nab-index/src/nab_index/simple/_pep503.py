@@ -10,8 +10,8 @@ from __future__ import annotations
 __lazy_modules__ = (
     "hashlib",
     "json",
+    "nab_index.digest",
     "nab_index.simple._filenames",
-    "nab_provider.digest",
     "urllib.parse",
 )
 
@@ -20,8 +20,7 @@ import json
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
-from nab_provider.digest import is_hex_digest
-
+from ..digest import is_hex_digest
 from ._filenames import is_readable_filename
 from ._urljoin import join_url
 

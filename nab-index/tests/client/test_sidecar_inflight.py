@@ -12,13 +12,13 @@ import pytest
 import urllib3
 
 from nab_index.cache import NullCache, OnDiskCache
-from nab_index.http.urllib3 import _Urllib3Response
-from nab_index.simple.cached import CachedAsyncSimpleClient
-from nab_provider.errors import (
+from nab_index.errors import (
     HttpError,
     MalformedSimpleResponseError,
     MetadataHashMismatchError,
 )
+from nab_index.http.urllib3 import _Urllib3Response
+from nab_index.simple.cached import CachedAsyncSimpleClient
 
 if TYPE_CHECKING:
     from pathlib import Path

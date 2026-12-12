@@ -11,12 +11,12 @@ import httpx2
 import pytest
 import truststore
 
+from nab_index.errors import HttpError
 from nab_index.http._retry_limits import MAX_REDIRECTS, MAX_RETRIES
 from nab_index.http._wire import USER_AGENT
 from nab_index.http.httpx2 import Httpx2AsyncTransport
 from nab_index.http.transport import IDENTITY_HEADERS
 from nab_index.simple.client import AsyncSimpleClient
-from nab_provider.errors import HttpError
 
 Connect = Callable[[Callable[[httpx2.Request], httpx2.Response]], Httpx2AsyncTransport]
 

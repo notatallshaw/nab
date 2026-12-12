@@ -15,17 +15,16 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import packaging
 
-from nab_provider.index.snapshot import (
+from .._json_decode import decode_json, json_array, json_bool, json_text
+from .._version import __version__
+from ..artifacts import intern_version
+from ..simple.snapshot import (
     FileFilterCounts,
     FileFilterKey,
     FileFilterResult,
     ListingSnapshot,
 )
-from nab_provider.metadata import intern_version
-from nab_provider.yanked.files import YankedListing
-
-from .._json_decode import decode_json, json_array, json_bool, json_text
-from .._version import __version__
+from ..simple.yanked import YankedListing
 from . import _parsed_listing
 from ._policy import CachePolicy, parse_body_digest
 
@@ -34,10 +33,9 @@ if TYPE_CHECKING:
 
     from packaging.version import Version
 
-    from nab_provider.index.files import DistFile
-    from nab_provider.index.json_values import JsonValue
-    from nab_provider.index.listing import ListingDiagnostics
-
+    from ..simple.files import DistFile
+    from ..simple.json_values import JsonValue
+    from ..simple.listing import ListingDiagnostics
     from ._store import OnDiskCache
 
 __all__ = ["PreparedListing", "PreparedListingCache"]

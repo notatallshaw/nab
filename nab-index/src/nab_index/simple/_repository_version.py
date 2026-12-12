@@ -5,8 +5,7 @@ from __future__ import annotations
 import logging
 import re
 
-from nab_provider.errors import IndexAccessError
-
+from ..errors import IndexAccessError
 from ..urls import strip_userinfo
 
 _LOGGER = logging.getLogger(__name__)

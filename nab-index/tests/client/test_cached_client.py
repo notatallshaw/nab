@@ -19,6 +19,7 @@ import pytest
 from packaging.utils import canonicalize_name
 from urllib3 import HTTPHeaderDict
 
+from nab_index.artifacts import sdist_artifact_key
 from nab_index.cache import (
     CacheBackend,
     CachePolicy,
@@ -29,6 +30,14 @@ from nab_index.cache import (
 from nab_index.cache import _store as cache_mod
 from nab_index.cache._parsed_listing import encode as encode_parsed
 from nab_index.cache.prepared_listing import PreparedListing, PreparedListingCache
+from nab_index.errors import (
+    HttpError,
+    MalformedSimpleResponseError,
+    MetadataHashMismatchError,
+    SdistHashMismatchError,
+    WheelHashMismatchError,
+)
+from nab_index.fetch import RangeMetadataResult, RangeOutcome
 from nab_index.http.transport import AsyncHttpTransport
 from nab_index.simple import _records
 from nab_index.simple._links import normalize_url
@@ -43,20 +52,11 @@ from nab_index.simple.cached import (
     _freshness_lifetime,
     _parse_age,
 )
+from nab_index.simple.config import SimpleSerialization
+from nab_index.simple.files import SdistFile, WheelFile
+from nab_index.simple.json_values import JsonValue
+from nab_index.simple.listing import ListingResult
 from nab_index.wheel.range import WheelRangeReader
-from nab_provider.errors import (
-    HttpError,
-    MalformedSimpleResponseError,
-    MetadataHashMismatchError,
-    SdistHashMismatchError,
-    WheelHashMismatchError,
-)
-from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
-from nab_provider.index.config import SimpleSerialization
-from nab_provider.index.files import SdistFile, WheelFile
-from nab_provider.index.json_values import JsonValue
-from nab_provider.index.listing import ListingResult
-from nab_provider.index.store import sdist_artifact_key
 from nab_provider.metadata import parse_metadata
 from nab_test_support import get_int_max_str_digits
 

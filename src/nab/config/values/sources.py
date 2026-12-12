@@ -5,10 +5,10 @@ from __future__ import annotations
 __lazy_modules__ = (
     "nab.config.values.scalars",
     "nab_index.file_urls",
+    "nab_index.subdirectory",
     "nab_project.paths",
     "nab_provider.index.config",
     "nab_provider.sources.archive",
-    "nab_provider.sources.subdirectory",
     "nab_provider.sources.vcs_admission",
     "nab_resolver.diagnostics",
     "packaging.utils",
@@ -21,11 +21,11 @@ from urllib.parse import urlsplit
 from packaging.utils import InvalidName, canonicalize_name
 
 from nab_index.file_urls import is_file_url
+from nab_index.subdirectory import subdirectory_escapes
 from nab_project.paths import resolve_path
 from nab_provider.index.config import IndexConfig, SimpleSerialization
 from nab_provider.sources.archive import ArchiveRequest, ArchiveRequestError
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
-from nab_provider.sources.subdirectory import subdirectory_escapes
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy, known_vcs_schemes
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 

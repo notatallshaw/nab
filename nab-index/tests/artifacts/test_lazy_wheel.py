@@ -11,6 +11,12 @@ from typing import TYPE_CHECKING
 import pytest
 from packaging.utils import canonicalize_name
 
+from nab_index.errors import (
+    HttpError,
+    MalformedSimpleResponseError,
+    WheelHashMismatchError,
+)
+from nab_index.fetch import RangeMetadataResult, RangeOutcome
 from nab_index.wheel import range as wheel_range
 from nab_index.wheel.range import (
     _DEFAULT_TAIL,
@@ -18,12 +24,6 @@ from nab_index.wheel.range import (
     _parse_content_range,
     _SparseFile,
 )
-from nab_provider.errors import (
-    HttpError,
-    MalformedSimpleResponseError,
-    WheelHashMismatchError,
-)
-from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
 from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(

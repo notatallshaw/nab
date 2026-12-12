@@ -12,10 +12,10 @@ __lazy_modules__ = (
     "bisect",
     "hashlib",
     "io",
+    "nab_index.errors",
+    "nab_index.fetch",
     "nab_index.http.transport",
     "nab_index.wheel.metadata",
-    "nab_provider.errors",
-    "nab_provider.fetch_port",
     "urllib.parse",
 )
 
@@ -29,13 +29,12 @@ import re
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from nab_provider.errors import (
+from ..errors import (
     MalformedSimpleResponseError,
     UnsupportedWheelError,
     WheelHashMismatchError,
 )
-from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
-
+from ..fetch import RangeMetadataResult, RangeOutcome
 from ..http.transport import IDENTITY_HEADERS
 from .metadata import wheel_metadata_member
 
@@ -612,9 +611,9 @@ class WheelRangeReader:
         ranged read is left unverified, even one whose window grew to cover the
         whole file.
 
-        Raises :class:`~nab_provider.errors.WheelHashMismatchError` when a full-body
+        Raises :class:`~nab_index.errors.WheelHashMismatchError` when a full-body
         wheel fails ``wheel_hash``, and
-        :class:`~nab_provider.errors.MalformedSimpleResponseError` when the recovered
+        :class:`~nab_index.errors.MalformedSimpleResponseError` when the recovered
         METADATA is not valid UTF-8.  Re-raises a transport error when the wheel URL
         itself cannot be served (a 404, a failing plain GET).  A refused Range
         mechanism is stepped down, not raised.  Every other failure to obtain

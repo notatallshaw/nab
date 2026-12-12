@@ -11,7 +11,6 @@ import sys
 
 import pytest
 
-from nab_candidates.records import replace_record
 from nab_index.cache import CachePolicy
 from nab_index.cache._parsed_listing import (
     _TAG_SDIST,
@@ -23,14 +22,15 @@ from nab_index.cache._parsed_listing import (
     decode_listing,
     encode,
 )
-from nab_provider.index.files import (
+from nab_index.simple.files import (
     SdistFile,
     WheelFile,
     defer_hashes,
     defer_sidecar_hash,
     rehydrated_wheel,
+    with_requires_python,
 )
-from nab_provider.index.json_values import JsonValue
+from nab_index.simple.json_values import JsonValue
 
 DIGEST = "a" * 64
 
@@ -170,7 +170,7 @@ def test_lone_surrogate_in_field_round_trips() -> None:
     ``json.loads`` accepts an unpaired ``\\udXXX`` escape, so a listing can put
     one in ``requires-python``, which ``_parse_files`` keeps verbatim.
     """
-    record = replace_record(SDIST_FULL, requires_python=f"{RP}\ud800")
+    record = with_requires_python(SDIST_FULL, f"{RP}\ud800")
 
     assert _roundtrip([record]) == [record]
 
@@ -526,7 +526,7 @@ def test_a_row_is_the_same_whether_or_not_the_record_was_read() -> None:
 def test_withdrawal_roundtrip_keeps_reason_and_deferred_integrity(
     reason: bool | str,
 ) -> None:
-    from nab_provider.yanked.files import YankedListing, mark_yanked
+    from nab_index.simple.yanked import YankedListing, mark_yanked
 
     wheel = _deferred_wheel({"sha256": DIGEST}, sidecar={"sha256": DIGEST})
     files = [mark_yanked(wheel, reason=reason), mark_yanked(SDIST_BARE, reason=reason)]

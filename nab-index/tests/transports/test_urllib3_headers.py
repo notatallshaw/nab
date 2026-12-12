@@ -13,6 +13,7 @@ import pytest
 import urllib3
 
 from nab_index.cache import OnDiskCache
+from nab_index.errors import HttpError
 from nab_index.http.urllib3 import (
     Urllib3AsyncTransport,
     _FinalStatusResponse,
@@ -20,7 +21,6 @@ from nab_index.http.urllib3 import (
     _HTTPSConnection,
 )
 from nab_index.simple.cached import CachedAsyncSimpleClient
-from nab_provider.errors import HttpError
 
 METADATA = b"Metadata-Version: 2.1\nName: demo\nVersion: 1.0\nRequires-Dist: leaf\n"
 COMPLETE = (

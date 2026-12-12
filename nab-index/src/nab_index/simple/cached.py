@@ -16,16 +16,16 @@ __lazy_modules__ = (
     "hashlib",
     "nab_index._json_decode",
     "nab_index.archive.sdist",
+    "nab_index.artifacts",
     "nab_index.cache",
     "nab_index.cache._parsed_listing",
+    "nab_index.fetch",
     "nab_index.http.transport",
     "nab_index.simple._records",
     "nab_index.simple._response",
+    "nab_index.simple.hashes",
     "nab_index.urls",
     "nab_index.wheel.range",
-    "nab_provider.fetch_port",
-    "nab_provider.index.hashes",
-    "nab_provider.index.store",
     "time",
 )
 
@@ -38,15 +38,9 @@ import time
 from datetime import timezone
 from typing import TYPE_CHECKING, ParamSpec, overload
 
-from nab_provider.errors import MalformedSimpleResponseError, MetadataHashMismatchError
-from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
-from nab_provider.index.config import DEFAULT_INDEX_URL, SimpleSerialization
-from nab_provider.index.hashes import ACCEPTED_HASH_ALGORITHMS, select_artifact_hash
-from nab_provider.index.listing import ListingResult
-from nab_provider.index.store import sdist_artifact_key
-
 from .._json_decode import decode_json
 from ..archive.sdist import read_sdist_metadata, verify_sdist_hash
+from ..artifacts import sdist_artifact_key
 from ..cache import (
     CacheBackend,
     CachePolicy,
@@ -63,6 +57,8 @@ from ..cache._parsed_listing import (
 from ..cache._parsed_listing import (
     encode as _encode_parsed,
 )
+from ..errors import MalformedSimpleResponseError, MetadataHashMismatchError
+from ..fetch import RangeMetadataResult, RangeOutcome
 from ..http.transport import IDENTITY_HEADERS, raise_unless_ok
 from ..urls import url_for_diagnostic
 from ..wheel.range import WheelRangeReader
@@ -74,6 +70,9 @@ from ._response import (
     listing_url,
     simple_accept_header,
 )
+from .config import DEFAULT_INDEX_URL, SimpleSerialization
+from .hashes import ACCEPTED_HASH_ALGORITHMS, select_artifact_hash
+from .listing import ListingResult
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -81,10 +80,9 @@ if TYPE_CHECKING:
     from packaging.utils import NormalizedName
     from typing_extensions import Self
 
-    from nab_provider.index.json_values import JsonValue
-
     from ..cache.prepared_listing import PreparedListing, PreparedListingCache
     from ..http.transport import AsyncHttpTransport, HttpResponse
+    from .json_values import JsonValue
 
 __all__ = [
     "CachedAsyncSimpleClient",

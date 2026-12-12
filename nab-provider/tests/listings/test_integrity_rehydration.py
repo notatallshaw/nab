@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
+from nab_index.simple import files as records
+from nab_index.simple.json_values import JsonObject
 from nab_provider._compat import override
-from nab_provider.index import files as records
 from nab_provider.index.files import (
     SdistFile,
     WheelFile,
@@ -14,7 +15,6 @@ from nab_provider.index.files import (
     release_wheel_payload,
 )
 from nab_provider.index.hashes import parse_hash_table, sidecar_hash
-from nab_provider.index.json_values import JsonObject
 from nab_provider.testing import make_wheel
 
 DIGEST = "ab" * 32

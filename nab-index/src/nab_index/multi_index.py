@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import warnings
 
-from nab_provider.index.config import IndexConfig
+from .simple.config import IndexConfig
 
 __all__ = ["IndexConfig"]
 
 warnings.warn(
     "nab_index.multi_index is deprecated. "
-    "Import IndexConfig from nab_provider.index.config instead.",
+    "Import IndexConfig from nab_index.simple.config instead.",
     DeprecationWarning,
     stacklevel=2,
 )

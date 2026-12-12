@@ -1,8 +1,4 @@
-"""Retry budgets and the statuses that are retried.
-
-Separate from :mod:`.retry` so :mod:`.transport` can classify a status without
-importing urllib3.
-"""
+"""Retry budgets and statuses shared by the transports and response checks."""
 
 from __future__ import annotations
 
@@ -13,8 +9,8 @@ __all__ = [
 ]
 
 MAX_RETRIES = 3
-"""Retries after the first attempt: :data:`~.retry.GET_RETRY` counts them per
-failure class; the transports' own retry loops count them across all failures."""
+"""Retries after the first attempt. urllib3 budgets each failure class separately.
+The HTTPX adapters share one budget across all failures."""
 
 MAX_REDIRECTS = 20
 """Redirects followed per GET, matching httpx's default."""

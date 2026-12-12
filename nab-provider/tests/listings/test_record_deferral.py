@@ -7,7 +7,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from nab_provider.index import files as records
+from nab_index.simple import files as records
+from nab_index.simple.json_values import JsonObject, JsonValue
 from nab_provider.index.files import (
     SdistFile,
     WheelFile,
@@ -16,7 +17,6 @@ from nab_provider.index.files import (
     rehydrated_wheel,
     release_wheel_payload,
 )
-from nab_provider.index.json_values import JsonObject, JsonValue
 from nab_provider.testing import make_wheel
 
 DIGEST = "a" * 64

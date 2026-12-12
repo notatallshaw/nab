@@ -10,6 +10,7 @@ import pytest
 
 from nab.cli import run
 from nab.output import Printer, Verbosity, _LevelFormatter, install_log_handler
+from nab_index.simple.config import SimpleSerialization
 from nab_provider.diagnostics import Diagnostic, ResolutionMessage
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 from nab_resolver.errors import ResolutionError
@@ -33,6 +34,22 @@ def test_errors_emit_shared_advice_once_at_every_verbosity(
     assert "error: first" in stderr.getvalue()
     assert "error: operation: second" in stderr.getvalue()
     assert stderr.getvalue().count("try: change policy") == 1
+
+
+def test_index_format_advice_is_shared_across_packages() -> None:
+    stream = io.StringIO()
+    printer = Printer(stderr=stream)
+
+    for package in ("first", "second"):
+        error = SimpleSerialization.JSON.mismatch_error(
+            "https://example.org/simple/", package, "text/html", served_html=True
+        )
+        printer.error(error)
+
+    output = stream.getvalue()
+    assert "first" in output
+    assert "second" in output
+    assert output.count("try: drop the pin") == 1
 
 
 def test_suppressed_warnings_do_not_consume_later_error_suggestions() -> None:

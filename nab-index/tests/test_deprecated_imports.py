@@ -2,11 +2,11 @@ import pytest
 
 from nab_index.http.transport import AsyncHttpTransport
 from nab_index.http.urllib3 import Urllib3AsyncTransport
-from nab_provider.index.config import IndexConfig
+from nab_index.simple.config import IndexConfig
 
 
 def test_deprecated_multi_index_import() -> None:
-    with pytest.warns(DeprecationWarning, match=r"nab_provider\.index\.config"):
+    with pytest.warns(DeprecationWarning, match=r"nab_index\.simple\.config"):
         from nab_index.multi_index import IndexConfig as OldIndexConfig
 
     assert OldIndexConfig is IndexConfig

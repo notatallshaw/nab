@@ -20,11 +20,10 @@ classifiers = [
     "Programming Language :: Python :: 3.15",
     "Typing :: Typed",
 ]
-# The provider does no IO, so it takes nothing that fetches, builds, or parses
-# a config file. A host that supplies its own IO takes this, the solver and the
-# marker algebra, and none of nab's HTTP client, cache, or build machinery.
+# Hosts supply their own fetch port. Only the base index records are needed.
 dependencies = [
     "packaging>=26.4",
+    "nab-index==0.0.33.dev0",
     "nab-candidates==0.0.33.dev0",
     "nab-markersets==0.0.33.dev0",
     "nab-resolver==0.0.33.dev0",

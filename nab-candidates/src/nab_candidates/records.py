@@ -43,6 +43,13 @@ class CandidateIdentity(Hashable, Protocol):
         ...
 
 
+class _CopyableRecord(Protocol):
+    """The constructor information shared by candidate and index records."""
+
+    @classmethod
+    def record_fields(cls) -> tuple[str, ...]: ...
+
+
 class Record:  # noqa: PLW1641 - Mutable records are intentionally unhashable.
     """A value whose constructor and field names are written by its owner."""
 
@@ -52,6 +59,15 @@ class Record:  # noqa: PLW1641 - Mutable records are intentionally unhashable.
     __record_compare_fields__: ClassVar[tuple[str, ...] | None] = None
     __record_repr_fields__: ClassVar[tuple[str, ...] | None] = None
     __record_init_fields__: ClassVar[tuple[str, ...] | None] = None
+
+    @classmethod
+    def record_fields(cls) -> tuple[str, ...]:
+        """Return the declared fields, including an explicitly empty selection."""
+        return (
+            cls.__match_args__
+            if cls.__record_fields__ is None
+            else cls.__record_fields__
+        )
 
     def _comparison_values(self) -> tuple[object, ...]:
         """Read the fields participating in equality and hashing."""
@@ -96,22 +112,18 @@ class HashableRecord(Record):
         return hash(self._comparison_values())
 
 
-def record_fields(value: Record | type[Record]) -> tuple[str, ...]:
+def record_fields(value: _CopyableRecord | type[_CopyableRecord]) -> tuple[str, ...]:
     """Return the fields a record exposes for inspection."""
-    return (
-        value.__match_args__
-        if value.__record_fields__ is None
-        else value.__record_fields__
-    )
+    return value.record_fields()
 
 
-_RecordType = TypeVar("_RecordType", bound=Record)
+_RecordType = TypeVar("_RecordType", bound=_CopyableRecord)
 
 
 def replace_record(value: _RecordType, /, **changes: object) -> _RecordType:
     """Reconstruct a record with changes to its declared constructor arguments."""
     fields = record_fields(value)
-    init_fields = value.__record_init_fields__
+    init_fields = value.__record_init_fields__ if isinstance(value, Record) else None
     if init_fields is None:
         init_fields = fields
     else:

@@ -15,13 +15,13 @@ from nab_index.cache import (
     OnDiskCache,
 )
 from nab_index.cache.prepared_listing import PreparedListing, PreparedListingCache
+from nab_index.fetch import RangeMetadataResult, RangeOutcome
 from nab_index.simple.cached import CachedAsyncSimpleClient
+from nab_index.simple.config import IndexConfig
+from nab_index.simple.files import SdistFile, WheelFile
+from nab_index.simple.listing import ListingResult
 from nab_index.simple.local import LocalIndexClient
 from nab_index.simple.routing import MultiIndexClient
-from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
-from nab_provider.index.config import IndexConfig
-from nab_provider.index.files import SdistFile, WheelFile
-from nab_provider.index.listing import ListingResult
 from nab_provider.testing import make_wheel
 
 if TYPE_CHECKING:

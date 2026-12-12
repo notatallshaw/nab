@@ -35,7 +35,10 @@ assert GIT is not None
             ["candidates", "provider", "project", "umbrella"],
         ),
         ("nab-candidates/tests/test_preference_core.py", ["candidates"]),
-        ("nab-index/src/nab_index/simple/client.py", ["project", "umbrella"]),
+        (
+            "nab-index/src/nab_index/simple/client.py",
+            ["provider", "project", "umbrella"],
+        ),
         (
             "nab-project/tests/property_python/test_alignment.py",
             ["project"],
@@ -135,7 +138,7 @@ def test_install_closure_changes_affect_selection() -> None:
     }
     assert select_tests.select_workspaces(
         ["nab-index/src/nab_index/simple/client.py"], workspaces
-    ) == ["project", "umbrella", "host"]
+    ) == ["provider", "project", "umbrella", "host"]
 
 
 def test_selected_pytest_paths_keep_downstream_properties() -> None:
@@ -274,8 +277,8 @@ def test_pr_comparison_writes_selected_arguments(repository: Path) -> None:
     assert set(matrices) == {"test-matrix", "benchmark-matrix"}
     assert all(json.loads(value)["include"] for value in matrices.values())
     assert [line for line in lines if "-matrix=" not in line] == [
-        "workspaces=project umbrella",
-        "test-paths=nab-provider/tests nab-project/tests nab-index/tests tests",
+        "workspaces=provider project umbrella",
+        "test-paths=nab-markersets/tests nab-provider/tests nab-project/tests nab-index/tests tests",
         "resolver=false",
         "benchmarks=true",
         "dists=true",
@@ -294,6 +297,7 @@ def test_pr_comparison_writes_selected_arguments(repository: Path) -> None:
         (["nab-index/src/nab_index/simple/client.py"], {"benchmarks", "dists"}),
         (["nab-candidates/tests/test_solver_only.py"], {"dists"}),
         (["nab-index/tests/http_backend_install_checks.py"], {"dists"}),
+        (["nab-index/tests/test_standalone.py"], {"dists"}),
         (["nab-provider/tests/test_provider_imports.py"], {"dists"}),
         (["nab-resolver/tests/test_import_footprint.py"], {"dists"}),
         (["nab-markersets/tests/test_sets.py"], {"standalone"}),

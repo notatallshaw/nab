@@ -11,12 +11,10 @@ from __future__ import annotations
 __lazy_modules__ = (
     "asyncio",
     "base64",
-    "nab_index.http._retry",
-    "nab_index.http._retry_limits",
+    "nab_index.errors",
     "nab_index.http._wire",
     "nab_index.http.transport",
     "nab_index.urls",
-    "nab_provider.errors",
     "ssl",
     "threading",
     "time",
@@ -36,13 +34,18 @@ import truststore
 import urllib3
 import urllib3.connection
 
-from nab_provider.errors import HttpError
-
 from .._compat import override
+from ..errors import HttpError
 from ..urls import url_for_diagnostic
 from ._response import ResponseBody
-from ._retry import GET_RETRY, next_delay
-from ._retry_limits import MAX_RETRIES
+from ._retry import (
+    BACKOFF_FACTOR,
+    BACKOFF_JITTER,
+    is_certificate_error,
+    next_delay,
+    retry_after_seconds,
+)
+from ._retry_limits import MAX_REDIRECTS, MAX_RETRIES, RETRY_STATUSES
 from ._wire import (
     ContentDecodingError,
     accepts_gzip,
@@ -57,6 +60,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from io import BufferedReader
 
+    from urllib3.util.retry import RequestHistory
+
 __all__ = [
     "Urllib3AsyncTransport",
 ]
@@ -64,6 +69,38 @@ __all__ = [
 
 # urllib3's default read timeout is None, so bound it against a stalled index.
 _DEFAULT_TIMEOUT_SECONDS = 5.0
+
+
+class _BoundedRetry(urllib3.Retry):
+    """Cap Retry-After delays and ignore malformed values."""
+
+    @override
+    def is_exhausted(self) -> bool:
+        history: tuple[RequestHistory, ...] = self.history
+        return super().is_exhausted() or (
+            bool(history) and is_certificate_error(history[-1].error)
+        )
+
+    @override
+    def get_retry_after(self, response: urllib3.BaseHTTPResponse) -> float | None:
+        value = response.headers.get("Retry-After")
+        return None if value is None else retry_after_seconds(value)
+
+
+GET_RETRY = _BoundedRetry(
+    # A shared total would count redirects against the transient budget.
+    total=None,
+    connect=MAX_RETRIES,
+    read=MAX_RETRIES,
+    status=MAX_RETRIES,
+    other=MAX_RETRIES,
+    redirect=MAX_REDIRECTS,
+    status_forcelist=RETRY_STATUSES,
+    backoff_factor=BACKOFF_FACTOR,
+    backoff_jitter=BACKOFF_JITTER,
+    # Return the final HTTP status to the caller when retries run out.
+    raise_on_status=False,
+)
 
 
 class _SSLContext(truststore.SSLContext):

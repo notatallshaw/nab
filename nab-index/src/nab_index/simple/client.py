@@ -6,13 +6,10 @@ __lazy_modules__ = (
     "nab_index.http.transport",
     "nab_index.simple._records",
     "nab_index.simple._response",
-    "nab_provider.index.config",
+    "nab_index.simple.config",
 )
 
 from typing import TYPE_CHECKING
-
-from nab_provider.index.config import DEFAULT_INDEX_URL, SimpleSerialization
-from nab_provider.index.listing import ListingResult
 
 from ..http.transport import IDENTITY_HEADERS, raise_unless_ok
 from ._records import parse_listing_bytes
@@ -22,6 +19,8 @@ from ._response import (
     listing_url,
     simple_accept_header,
 )
+from .config import DEFAULT_INDEX_URL, SimpleSerialization
+from .listing import ListingResult
 
 if TYPE_CHECKING:
     from typing_extensions import Self
@@ -64,7 +63,7 @@ class AsyncSimpleClient:
         """Fetch all distribution files for a package.
 
         A malformed project page raises
-        :class:`~nab_provider.errors.MalformedSimpleResponseError`.
+        :class:`~nab_index.errors.MalformedSimpleResponseError`.
         """
         url = listing_url(self._index_url, package)
         accept = simple_accept_header(SimpleSerialization.NEGOTIATE)
