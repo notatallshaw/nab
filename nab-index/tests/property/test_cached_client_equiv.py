@@ -23,10 +23,10 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from nab_index.cache import CachePolicy
+from nab_index.errors import MetadataHashMismatchError
 from nab_index.simple._records import parse_files
 from nab_index.simple.cached import CachedAsyncSimpleClient
 from nab_index.simple.client import AsyncSimpleClient
-from nab_provider.errors import MetadataHashMismatchError
 
 from .settings import PROPERTY_SETTINGS
 

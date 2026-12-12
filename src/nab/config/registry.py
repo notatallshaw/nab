@@ -25,8 +25,8 @@ from ..config.values import (
     sources,
     targets,
 )
+from nab_index.simple.config import IndexConfig
 from nab_project.lockfile.policy import LockPolicy
-from nab_provider.index.config import IndexConfig
 from nab_provider.policy import (
     BuildPolicy,
     DecisionOrder,

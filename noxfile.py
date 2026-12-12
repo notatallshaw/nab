@@ -35,11 +35,8 @@ BUILD_LOCK = ".github/requirements/pylock.build.toml"
 # Order matters: each entry extends the packages of the one above it, so the
 # tests session can run them all in one environment.
 #
-# Check nab-index and nab-provider with the project workspace:
-# nab-project is nab-index's only consumer, and full coverage of nab_provider
-# needs nab-project's tests. The provider entry checks nab_markersets
-# installs only what nab-provider needs, proving a host can take the provider
-# without nab-index or nab-project.
+# Provider tests use the base index records. Full coverage of the provider
+# and index clients also needs the project workspace and its fetch tests.
 WORKSPACES = {
     "resolver": (
         ["nab-resolver"],
@@ -52,7 +49,13 @@ WORKSPACES = {
         ["nab_candidates"],
     ),
     "provider": (
-        ["nab-resolver", "nab-candidates", "nab-markersets", "nab-provider"],
+        [
+            "nab-resolver",
+            "nab-candidates",
+            "nab-markersets",
+            "nab-index",
+            "nab-provider",
+        ],
         ["nab-markersets/tests", "nab-provider/tests"],
         ["nab_markersets"],
     ),
@@ -61,8 +64,8 @@ WORKSPACES = {
             "nab-resolver",
             "nab-candidates",
             "nab-markersets",
-            "nab-provider",
             "nab-index",
+            "nab-provider",
             "nab-project",
         ],
         ["nab-provider/tests", "nab-project/tests", "nab-index/tests"],
@@ -73,8 +76,8 @@ WORKSPACES = {
             "nab-resolver",
             "nab-candidates",
             "nab-markersets",
-            "nab-provider",
             "nab-index",
+            "nab-provider",
             "nab-project",
             ".",
         ],
@@ -319,8 +322,8 @@ def benchmarks(session: nox.Session) -> None:
             "nab-resolver",
             "nab-candidates",
             "nab-markersets",
-            "nab-provider",
             "nab-index",
+            "nab-provider",
             "nab-project",
         ],
     )

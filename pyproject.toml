@@ -27,7 +27,7 @@ dependencies = [
     "nab-candidates==0.0.33.dev0",
     "nab-provider==0.0.33.dev0",
     "nab-project==0.0.33.dev0",
-    "nab-index==0.0.33.dev0",
+    "nab-index[http]==0.0.33.dev0",
     "tomli>=2.2",
 ]
 
@@ -714,7 +714,7 @@ matches = "nab-markersets/src/nab_markersets/markersets.py"
 uninitialized-instance-variable = "ignore"
 
 [[tool.pyrefly.sub-config]]
-matches = "nab-provider/src/nab_provider/index/files.py"
+matches = "nab-index/src/nab_index/simple/files.py"
 [tool.pyrefly.sub-config.errors]
 # Optional integrity and sidecar cache slots are populated only when needed.
 uninitialized-instance-variable = "ignore"

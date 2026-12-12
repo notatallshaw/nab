@@ -12,16 +12,16 @@ own scheme; which archives are permitted is a policy decision in
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "nab_provider.digest",
+    "nab_index.digest",
+    "nab_index.subdirectory",
     "nab_provider.index.hashes",
-    "nab_provider.sources.subdirectory",
 )
 
 from nab_candidates.records import HashableRecord
+from nab_index.digest import is_hex_digest
+from nab_index.subdirectory import decode_subdirectory
 
-from ..digest import is_hex_digest
 from ..index.hashes import ACCEPTED_HASH_ALGORITHMS
-from .subdirectory import decode_subdirectory
 
 __all__ = [
     "ArchiveRequest",

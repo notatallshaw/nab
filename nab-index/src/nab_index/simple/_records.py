@@ -7,7 +7,7 @@ __lazy_modules__ = (
     "nab_index.simple._links",
     "nab_index.simple._repository_version",
     "nab_index.simple._response",
-    "nab_provider.index.files",
+    "nab_index.simple.files",
     "packaging.utils",
     "sys",
 )
@@ -17,25 +17,24 @@ from typing import TYPE_CHECKING
 
 from packaging.utils import canonicalize_name
 
-from nab_provider.index.files import (
+from ._filenames import is_readable_filename, parse_sdist_filename, parse_wheel_filename
+from ._links import listing_base_url, resolve_file_url
+from ._repository_version import check_repository_version
+from ._response import decode_listing_json, malformed_listing_error
+from .files import (
     SdistFile,
     WheelFile,
     defer_hashes,
     rehydrated_wheel,
 )
-from nab_provider.index.listing import ListingDiagnostics, ListingResult
-
-from ._filenames import is_readable_filename, parse_sdist_filename, parse_wheel_filename
-from ._links import listing_base_url, resolve_file_url
-from ._repository_version import check_repository_version
-from ._response import decode_listing_json, malformed_listing_error
+from .listing import ListingDiagnostics, ListingResult
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from packaging.utils import NormalizedName
 
-    from nab_provider.index.json_values import JsonValue
+    from .json_values import JsonValue
 
 
 # The pre-PEP 714 key.  PEP 714 defines no ``data-`` prefixed JSON key,
@@ -179,7 +178,7 @@ def parse_files(
 
     Skip entries with a missing filename or unusable URL so other files on the
     page remain available. An invalid body raises
-    :class:`~nab_provider.errors.MalformedSimpleResponseError` and stops routing.
+    :class:`~nab_index.errors.MalformedSimpleResponseError` and stops routing.
     An empty listing lets the router proceed to the next index.
     """
     expected = canonicalize_name(package)
@@ -232,7 +231,7 @@ def _with_yanked_file(
 ) -> list[WheelFile | SdistFile]:
     """Retain a withdrawn file without adding storage to ordinary records."""
     # Load withdrawal record classes only when the page contains a yank.
-    from nab_provider.yanked.files import append_yanked_file  # noqa: PLC0415
+    from .yanked import append_yanked_file  # noqa: PLC0415
 
     return append_yanked_file(
         files, file, reason=reason if isinstance(reason, str) else True

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "gzip",
+    "nab_index.errors",
     "nab_index.http._retry_limits",
     "nab_index.urls",
-    "nab_provider.errors",
     "zlib",
 )
 
@@ -14,9 +14,8 @@ import gzip
 import zlib
 from typing import TYPE_CHECKING, Final
 
-from nab_provider.errors import HttpError, UnserveableUrlError
-
 from .._version import __version__
+from ..errors import HttpError, UnserveableUrlError
 from ..urls import url_for_diagnostic
 from ._retry_limits import RETRY_STATUSES
 

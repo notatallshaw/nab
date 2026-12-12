@@ -8,7 +8,7 @@ import json
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from nab_provider.index.json_values import JsonValue
+    from .simple.json_values import JsonValue
 
 __all__ = ["decode_json", "json_array", "json_bool", "json_text"]
 

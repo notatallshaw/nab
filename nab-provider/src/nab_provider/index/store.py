@@ -1,23 +1,20 @@
 """Shared store for fetched package data.
 
-No network, no filesystem, no import of the index client at runtime.
+The store uses index records without loading a transport.
 """
 
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "hashlib",
     "nab_provider.index.snapshot",
     "nab_provider.metadata",
-    "packaging.utils",
 )
 
 import threading
 from contextlib import contextmanager
-from hashlib import sha256
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypeAlias
 
-from packaging.utils import canonicalize_version
+from nab_index.artifacts import sdist_artifact_key
 
 from ..metadata import metadata_header_block, metadata_without_description
 from .listing import ListingDiagnostics
@@ -49,12 +46,6 @@ PendingKey: TypeAlias = (
 # Every published key shares this one set event rather than keeping its own.
 _PUBLISHED = threading.Event()
 _PUBLISHED.set()
-
-
-def sdist_artifact_key(version: str, url: str) -> str:
-    """Key an sdist by its normalized version and archive URL."""
-    version = canonicalize_version(version)
-    return "artifact-" + sha256(f"{version}\0{url}".encode()).hexdigest()
 
 
 def _project_table_only(data: Mapping[str, object]) -> dict[str, object]:

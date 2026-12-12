@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = ("hashlib", "io", "nab_provider.errors", "stat", "zlib")
+__lazy_modules__ = ("hashlib", "io", "nab_index.errors", "stat", "zlib")
 
 import hashlib
 import io
 import stat
 import zlib
 
-from nab_provider.errors import SdistHashMismatchError
+from ..errors import SdistHashMismatchError
 
 __all__ = ["read_sdist_metadata", "verify_sdist_hash"]
 

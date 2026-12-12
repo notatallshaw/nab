@@ -11,12 +11,12 @@ from __future__ import annotations
 __lazy_modules__ = (
     "asyncio",
     "base64",
+    "nab_index.errors",
     "nab_index.http._retry",
     "nab_index.http._retry_limits",
     "nab_index.http._wire",
     "nab_index.http.transport",
     "nab_index.urls",
-    "nab_provider.errors",
     "ssl",
     "threading",
     "time",
@@ -36,9 +36,8 @@ import truststore
 import urllib3
 import urllib3.connection
 
-from nab_provider.errors import HttpError
-
 from .._compat import override
+from ..errors import HttpError
 from ..urls import url_for_diagnostic
 from ._response import ResponseBody
 from ._retry import GET_RETRY, next_delay

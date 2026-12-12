@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = ("json", "nab_index._json_decode", "nab_provider.digest", "time")
+__lazy_modules__ = ("json", "nab_index._json_decode", "nab_index.digest", "time")
 
 import json
 import time
 from typing import TYPE_CHECKING, Final, final
 
-from nab_provider.digest import is_hex_digest
-
 from .._compat import override
 from .._json_decode import decode_json
+from ..digest import is_hex_digest
 
 if TYPE_CHECKING:
-    from nab_provider.index.json_values import JsonValue
+    from ..simple.json_values import JsonValue
 
 
 @final

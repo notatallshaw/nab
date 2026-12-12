@@ -17,8 +17,10 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 import pytest
 
+from nab_index.errors import HttpError, IndexAccessError, UnsupportedWheelError
 from nab_index.file_urls import parse_file_url
 from nab_index.simple import local as local_index
+from nab_index.simple.files import SdistFile, WheelFile
 from nab_index.simple.local import (
     LocalIndexClient,
     LocalIndexError,
@@ -29,8 +31,6 @@ from nab_index.simple.local import (
     _read_sdist_requires_python,
 )
 from nab_index.wheel.metadata import read_wheel_metadata
-from nab_provider.errors import HttpError, IndexAccessError, UnsupportedWheelError
-from nab_provider.index.files import SdistFile, WheelFile
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

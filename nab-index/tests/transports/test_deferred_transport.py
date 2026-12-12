@@ -11,9 +11,9 @@ import pytest
 
 from nab_index._compat import override
 from nab_index.cache import CachePolicy, OnDiskCache
+from nab_index.fetch import PrefetchSettings
 from nab_index.http.transport import DeferredHttpTransport
 from nab_index.simple.cached import CachedAsyncSimpleClient
-from nab_provider.fetch_port import PrefetchSettings
 from nab_test_support.http import FixtureResponse
 
 if TYPE_CHECKING:

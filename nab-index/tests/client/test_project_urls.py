@@ -14,11 +14,11 @@ from packaging.version import Version
 from nab_index.cache import CachePolicy, OfflineError, OnDiskCache
 from nab_index.cache import _store as cache_module
 from nab_index.cache._parsed_listing import decode_listing, encode
+from nab_index.errors import HttpError, IndexAccessError
 from nab_index.simple.cached import CachedAsyncSimpleClient
 from nab_index.simple.client import AsyncSimpleClient
+from nab_index.simple.files import SdistFile, WheelFile
 from nab_index.simple.routing import MultiIndexClient
-from nab_provider.errors import HttpError, IndexAccessError
-from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.provider import Provider
 from nab_provider.testing import make_coordinator, make_wheel
 

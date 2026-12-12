@@ -771,6 +771,11 @@ class TagSet(HashableRecord):
             rank_index = self._place(wheel_tags)
         return rank_index is not None
 
+    def accepts_listing_wheel(self, filename: str) -> bool:
+        """Check a bulk listing without retaining every wheel filename."""
+        group = parse_wheel_tag_set(filename)
+        return group is not None and self.accepts_tags(group)
+
     def accepts_tags(self, wheel_tags: frozenset[Tag]) -> bool:
         """Whether an already-parsed wheel tag group matches this target."""
         rank_index = self._placed.get(wheel_tags, _UNPLACED)

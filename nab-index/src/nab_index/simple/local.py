@@ -4,8 +4,8 @@ Two flavours, both keyed off a ``file://`` URL pointing at a directory:
 
 * PEP 503 directory: ``<root>/<package>/index.html`` HTML listings,
   same anchor-tag shape that pip and uv recognise. Synthesised
-  :class:`~nab_provider.index.files.WheelFile` /
-  :class:`~nab_provider.index.files.SdistFile` records mirror what an HTTPS
+  :class:`~nab_index.simple.files.WheelFile` /
+  :class:`~nab_index.simple.files.SdistFile` records mirror what an HTTPS
   Simple API returns.
 * Flat wheelhouse: a directory containing ``.whl``, ``.tar.gz`` and ``.zip``
   files at the top level (pip's ``--find-links ./wheels`` shape).
@@ -21,13 +21,13 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab_index.archive.sdist",
+    "nab_index.fetch",
     "nab_index.file_urls",
     "nab_index.simple._filenames",
     "nab_index.simple._links",
     "nab_index.simple._pep503",
+    "nab_index.simple.files",
     "nab_index.wheel.metadata",
-    "nab_provider.fetch_port",
-    "nab_provider.index.files",
     "os",
     "packaging.utils",
     "pathlib",
@@ -44,12 +44,9 @@ from urllib.parse import unquote, urljoin, urlparse, urlsplit
 
 from packaging.utils import canonicalize_name as _canonical
 
-from nab_provider.errors import IndexAccessError, UnsupportedWheelError
-from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
-from nab_provider.index.files import SdistFile, WheelFile, with_requires_python
-from nab_provider.index.listing import ListingDiagnostics, ListingResult
-
 from ..archive.sdist import read_sdist_metadata
+from ..errors import IndexAccessError, UnsupportedWheelError
+from ..fetch import RangeMetadataResult, RangeOutcome
 from ..file_urls import _parsed_file_url_path, parse_file_url
 from ..wheel.metadata import read_wheel_metadata, read_wheel_requires_python
 from ._filenames import (
@@ -59,6 +56,8 @@ from ._filenames import (
 )
 from ._links import normalize_url
 from ._pep503 import hash_fragment, metadata_declaration, read_page
+from .files import SdistFile, WheelFile, with_requires_python
+from .listing import ListingDiagnostics, ListingResult
 
 if TYPE_CHECKING:
     from packaging.utils import NormalizedName
@@ -260,7 +259,7 @@ def _append_record(
     """Keep the ordinary list representation until a withdrawn record is retained."""
     if yanked:
         # Load withdrawal record classes only when the page contains a yank.
-        from nab_provider.yanked.files import append_yanked_file  # noqa: PLC0415
+        from .yanked import append_yanked_file  # noqa: PLC0415
 
         return append_yanked_file(files, record, reason=yanked)
     files.append(record)
