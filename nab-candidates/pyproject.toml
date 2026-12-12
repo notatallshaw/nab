@@ -1,6 +1,6 @@
 [project]
 name = "nab-candidates"
-version = "0.0.33"
+version = "0.0.34.dev0"
 description = "Choose compatible Python package files using metadata from your installer"
 readme = "README.md"
 license = "MIT"
@@ -20,7 +20,7 @@ classifiers = [
     "Programming Language :: Python :: 3.15",
     "Typing :: Typed",
 ]
-dependencies = ["nab-resolver==0.0.33", "packaging>=26.4"]
+dependencies = ["nab-resolver==0.0.34.dev0", "packaging>=26.4"]
 
 [project.urls]
 Homepage = "https://github.com/notatallshaw/nab"
