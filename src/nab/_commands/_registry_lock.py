@@ -58,11 +58,13 @@ def _solver_identity() -> str:
             raise ValueError(msg)
 
         source = Path(spec.origin).parent
-        for path in sorted(source.rglob("*")):
-            if path.suffix in (".py", ".so", ".pyd"):
-                key = path.relative_to(source).as_posix()
-                identity.update(f"{name}/{key}\0".encode())
-                identity.update(hashlib.sha256(path.read_bytes()).digest())
+        modules = (
+            path for path in source.rglob("*") if path.suffix in (".py", ".so", ".pyd")
+        )
+        for path in sorted(modules):
+            key = path.relative_to(source).as_posix()
+            identity.update(f"{name}/{key}\0".encode())
+            identity.update(hashlib.sha256(path.read_bytes()).digest())
 
     return identity.hexdigest()
 
