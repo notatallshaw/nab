@@ -95,6 +95,10 @@ Nab checks `requires-python` at the language minor, as it does for a candidate's
 For example, `==3.13` and `>=3.13.2` both admit a 3.13 target, including one pinned to a patch
 release. `!=3.13` excludes the entire minor.
 
+A PEP 751 installer checks the full Python version against each selected package's recorded
+requirement. If the lock records `>=3.13.2` for a package, installation on 3.13.1 fails even though
+the lock covers Python 3.13.
+
 If a declaration excludes the target, the diagnostic names the environment or matrix settings that
 select it.
 

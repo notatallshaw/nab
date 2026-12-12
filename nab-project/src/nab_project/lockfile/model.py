@@ -499,24 +499,18 @@ class TargetLock(HashableRecord):
     Metadata overrides supply their effective declarations.
     ``None`` means collection was omitted; an empty mapping has no edges.
 
+    The writer reads the markers and
+    :attr:`~nab_provider.targets.model.ResolveTarget.selection` from
+    the same ``target`` used to resolve the pins.
 
-    ``target`` is the environment the pins hold for.  The writer reads
-    its markers and its
-    :attr:`~nab_provider.targets.model.ResolveTarget.selection` rather than being
-    handed a projection of them, so a lock entry and the environment it
-    was resolved for cannot drift apart.
+    ``package_gates`` maps each package to the extras and groups that
+    reach it, including the conflict fork's selection. Each ``(kind, name)``
+    pair gives one way to select the package.
 
-    ``package_gates`` maps a package this target locked to every install
-    context that reaches it, as ``(kind, name)`` members: each selected
-    extra and group, including the conflict fork's own selection, and
-    :data:`~nab_project.lockfile.groups.BASE_MEMBER` for the project's own dependencies,
-    which the
-    writer renames to ``[tool.nab].base-group``.  The writer disjoins
-    them into ``'name' in extras`` / ``'name' in dependency_groups``
-    clauses on that package's marker.  With no ``base-group`` set there
-    is no name to give the project's own dependencies, so the writer
-    removes the membership condition from each reached package, leaving
-    it unconditional.
+    :data:`~nab_project.lockfile.groups.BASE_MEMBER` represents the
+    project's own dependencies. The writer replaces it with the configured
+    ``base-group``. Without a base group, packages reached through those
+    dependencies need no membership condition.
     """
 
     __record_fields__: ClassVar[tuple[str, ...] | None]

@@ -39,7 +39,8 @@ library also uses urllib3 and truststore for HTTP.
 
 The lock writers use the pins selected for each target. PEP 751, uv, Poetry and PDM share the code
 that groups compatible pins and validates the resulting installation markers. Each writer adds its
-format's fields. Requirements output lists the selected files for each target.
+format's fields. Requirements output lists each target's pins, with optional hashes for index
+packages.
 
 ### Matrix ownership
 

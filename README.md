@@ -1,8 +1,7 @@
 # nab
 
 Nab resolves dependencies for the Python versions and platforms you declare. It writes one PEP 751
-`pylock.toml` that an installer such as pip can use in any of those environments. Nab is
-experimental.
+`pylock.toml` for all those targets. Nab is experimental.
 
 [Documentation](https://nab.readthedocs.io/en/stable/) ·
 [What nab locks](https://nab.readthedocs.io/en/stable/explanation/locking.html) ·
