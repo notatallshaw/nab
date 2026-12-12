@@ -12,8 +12,6 @@ from pathlib import Path
 from pkgutil import walk_packages
 
 _HTTP_MODULES = {
-    "nab_index.http._httpx",
-    "nab_index.http._retry",
     "nab_index.http.urllib3",
     "nab_index.urllib3_async_transport",
 }

@@ -27,7 +27,7 @@ dependencies = [
     "nab-candidates==0.0.33.dev0",
     "nab-provider==0.0.33.dev0",
     "nab-project==0.0.33.dev0",
-    "nab-index[http]==0.0.33.dev0",
+    "nab-index[urllib3]==0.0.33.dev0",
     "tomli>=2.2",
 ]
 

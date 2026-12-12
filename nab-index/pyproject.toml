@@ -25,9 +25,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-http = ["truststore>=0.10", "urllib3>=2.0"]
-httpx = ["truststore>=0.10", "urllib3>=2.0", "httpx[http2]>=0.28"]
-httpx2 = ["truststore>=0.10", "urllib3>=2.0", "httpx2[http2]>=2.0"]
+urllib3 = ["truststore>=0.10", "urllib3>=2.0"]
+httpx = ["truststore>=0.10", "httpx[http2]>=0.28"]
+httpx2 = ["truststore>=0.10", "httpx2[http2]>=2.0"]
 
 [project.urls]
 Homepage = "https://github.com/notatallshaw/nab"

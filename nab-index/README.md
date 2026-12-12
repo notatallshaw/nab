@@ -5,7 +5,7 @@ Simple API and caches responses on disk for [`nab-project`](https://pypi.org/pro
 and [`nab`](https://pypi.org/project/nab/).
 
 Install `nab-index` for local wheelhouses or a client that uses your own HTTP transport. The base
-package requires only `packaging`. Install `nab-index[http]` for the urllib3 transport, or
+package requires only `packaging`. Install `nab-index[urllib3]` for the urllib3 transport, or
 `nab-index[httpx]` or `nab-index[httpx2]` for an HTTPX backend.
 
 It provides:

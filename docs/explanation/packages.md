@@ -20,7 +20,7 @@ component.
 
 `nab-resolver` uses only the standard library. The other distributions use `packaging`. The base
 index library works with local files or a caller's transport. The CLI and project library install
-`nab-index[http]` for urllib3 and truststore.
+`nab-index[urllib3]` for urllib3 and truststore.
 
 ### Preparing project inputs
 

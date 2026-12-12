@@ -14,7 +14,7 @@ live in the parent package.
 | `_response.py`                  | Adapt native response metadata and buffered bodies.                                                      |
 
 Import a backend from `nab_index.http.urllib3`, `nab_index.http.httpx` or `nab_index.http.httpx2`.
-Install `nab-index[http]` for urllib3, `nab-index[httpx]` for HTTPX or `nab-index[httpx2]` for
+Install `nab-index[urllib3]` for urllib3, `nab-index[httpx]` for HTTPX or `nab-index[httpx2]` for
 HTTPX2.
 
 Each adapter returns the status, final URL after redirects and buffered body. The caller checks the

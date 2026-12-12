@@ -87,11 +87,21 @@ def _install_each_sdist(dist_root: Path, scratch: Path) -> None:
         if package == "nab-index":
             test = build_dists.REPO_ROOT / "nab-index/tests/test_standalone.py"
             _run([str(python), "-I", str(test)])
+            _check_index_backends(dist_root, python)
         if package == "nab-provider":
             test = build_dists.REPO_ROOT / "nab-provider/tests/test_provider_imports.py"
             _run([str(python), "-I", str(test)])
         if package == "nab":
             _check_optional_backends(dist_root, python)
+
+
+def _check_index_backends(dist_root: Path, python: Path) -> None:
+    """Exercise the HTTPX adapters without the default CLI transport installed."""
+    wheel = build_dists.wheel_file(dist_root, "nab-index")
+    test = build_dists.REPO_ROOT / "nab-index/tests/http_backend_install_checks.py"
+    extras = f"nab-index[httpx,httpx2] @ {wheel.as_uri()}"
+    _run([str(python), "-m", "pip", "install", extras])
+    _run([str(python), "-I", str(test), "--with-http2", "--without-urllib3"])
 
 
 def _check_optional_backends(dist_root: Path, python: Path) -> None:

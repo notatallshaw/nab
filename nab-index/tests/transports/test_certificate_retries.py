@@ -10,8 +10,9 @@ import pytest
 import urllib3
 
 from nab_index.errors import HttpError
-from nab_index.http._retry import GET_RETRY, is_certificate_error
+from nab_index.http._retry import is_certificate_error
 from nab_index.http.httpx import HttpxAsyncTransport
+from nab_index.http.urllib3 import GET_RETRY
 
 
 @pytest.mark.parametrize("attribute", ["__cause__", "__context__"])

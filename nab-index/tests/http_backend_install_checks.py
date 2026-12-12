@@ -75,4 +75,7 @@ def check_installed_backends(*, http2: bool) -> None:
 
 
 if __name__ == "__main__":
+    if "--without-urllib3" in sys.argv[1:]:
+        assert find_spec("urllib3") is None
+
     check_installed_backends(http2="--with-http2" in sys.argv[1:])
