@@ -1282,6 +1282,18 @@ def test_advisory_project_read_failure_does_not_abort_a_lock(
     [
         pytest.param("pdm", "[tool]\npdm=[]\n", "[tool.pdm]", id="pdm-table"),
         pytest.param(
+            "pdm",
+            "[tool.pdm.resolution]\nexclude-newer = 2026-01-01\n",
+            "PDM content hash",
+            id="pdm-date",
+        ),
+        pytest.param(
+            "poetry",
+            "[tool.poetry.dependencies]\ndemo = 12:30:00\n",
+            "Poetry content hash",
+            id="poetry-time",
+        ),
+        pytest.param(
             "poetry", "[tool]\npoetry=[]\n", "[tool.poetry]", id="poetry-table"
         ),
         pytest.param(

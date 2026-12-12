@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
@@ -25,6 +23,7 @@ from .common import (
     distribution_files,
     file_digest,
     install_contexts,
+    project_content_hash,
     tool_configuration,
 )
 from .projection import project_packages
@@ -68,7 +67,7 @@ def poetry_content_hash(
     else:
         content = {**dict.fromkeys(legacy), **settings}
 
-    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+    return project_content_hash(content, "Poetry")
 
 
 def _source(

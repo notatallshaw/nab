@@ -24,6 +24,7 @@ from nab_project.lockfile.model import (
     TargetLock,
     WheelArtifact,
 )
+from nab_project.lockfile.native.identity import native_project_identity
 from nab_project.lockfile.native.pdm import write_pdm_lock
 from nab_project.lockfile.native.poetry import write_poetry_lock
 from nab_project.lockfile.native.saved import NativeSolution, decode_native_solution
@@ -33,6 +34,16 @@ from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
 
 _HASH = (("sha256", "ab" * 32),)
+
+
+@pytest.mark.parametrize("format_name", ["pdm", "poetry"])
+def test_native_content_hash_rejects_dates_in_unselected_groups(
+    format_name: str,
+) -> None:
+    document = toml_io.loads("[dependency-groups]\nunused = [2026-01-01]\n")
+
+    with pytest.raises(LockValidationError, match="content hash"):
+        native_project_identity(format_name, document)
 
 
 @pytest.mark.parametrize(

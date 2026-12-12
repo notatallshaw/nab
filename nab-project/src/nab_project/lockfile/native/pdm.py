@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import sysconfig
 from typing import TYPE_CHECKING
 
@@ -19,6 +17,7 @@ from .common import (
     distribution_files,
     file_digest,
     install_contexts,
+    project_content_hash,
     tool_configuration,
 )
 from .projection import project_packages
@@ -76,7 +75,7 @@ def pdm_content_hash(
         "resolution": settings.get("resolution", {}),
     }
 
-    digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+    digest = project_content_hash(inputs, "PDM")
     return f"sha256:{digest}"
 
 

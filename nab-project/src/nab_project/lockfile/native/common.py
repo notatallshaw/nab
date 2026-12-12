@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import TYPE_CHECKING
 
 from nab_markersets.markersets import MarkerSet
@@ -29,6 +31,18 @@ def tool_configuration(document: Mapping[str, object], name: str) -> dict[str, o
     """Read the requested tool's settings, defaulting to an empty table."""
     tool = configuration_table(document.get("tool", {}), "[tool]")
     return configuration_table(tool.get(name, {}), f"[tool.{name}]")
+
+
+def project_content_hash(inputs: Mapping[str, object], tool: str) -> str:
+    """Hash project settings using the JSON encoding shared by PDM and Poetry."""
+    # TOML can contain dates and times that JSON cannot represent.
+    try:
+        content = json.dumps(inputs, sort_keys=True)
+    except (TypeError, ValueError, RecursionError) as exc:
+        msg = f"cannot compute the {tool} content hash: {exc}"
+        raise LockValidationError(msg) from exc
+
+    return hashlib.sha256(content.encode()).hexdigest()
 
 
 def distribution_files(package: Package) -> Iterator[PackageWheel | PackageSdist]:
