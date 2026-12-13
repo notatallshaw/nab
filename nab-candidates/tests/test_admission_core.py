@@ -1347,6 +1347,32 @@ def test_input_pin_needs_a_path_to_a_transitive_yank(*, direct: bool) -> None:
     assert provider.get_dependencies(key, proof) == expected
 
 
+def test_yanked_parents_prove_the_next_yank_and_reach_live_children() -> None:
+    app = Choice("app", 1)
+    first = Choice("first", 1, yanked=True)
+    second = Choice("second", 1, yanked=True)
+    leaf = Choice("leaf", 1)
+    catalogue = Catalogue((app, first, second, leaf))
+    catalogue.facts[app] = Data({"first": Range.singleton(1)}, (Pin("first", 1),))
+    catalogue.facts[first] = Data({"second": Range.singleton(1)}, (Pin("second", 1),))
+    catalogue.facts[second] = Data({"leaf": Range.full()})
+    provider = FileSearchProvider(
+        CatalogueAdmission(catalogue, {"app": Range.full()}, (), {})
+    )
+    decisions = {item.package: provider.identify(item) for item in catalogue.items}
+    key = YankAdmissionKey(decisions["second"])
+
+    provider.receive_decision_scan_hint({}, decisions)
+    proof = provider.choose_version(key, Range[int].full())
+
+    assert proof is not None
+    assert provider.get_dependencies(key, proof) == {
+        "app": Range.singleton(decisions["app"]),
+        "first": Range.singleton(decisions["first"]),
+    }
+    assert provider.is_ready(FileMetadataKey(decisions["leaf"]))
+
+
 def test_live_grounding_marks_only_reachable_metadata_ready() -> None:
     app, middle, leaf, orphan = (
         Choice(name, 1) for name in ("app", "middle", "leaf", "orphan")

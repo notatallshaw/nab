@@ -614,6 +614,11 @@ class FileSearchProvider(
         """Derive permission from input pins and already-permitted parents."""
         catalogue = self.catalogue
         empty: Support = frozenset()
+        unproven = {
+            token
+            for name, token in self.decisions.items()
+            if isinstance(name, str) and self.tokens.files[token].yanked
+        }
         demand = dict.fromkeys(self.roots, empty)
         pins: defaultdict[str, list[tuple[PinnedRequirementType, Support]]] = (
             defaultdict(list)
@@ -642,25 +647,29 @@ class FileSearchProvider(
                     continue
 
                 admitted[token] = support
+                unproven.discard(token)
+
                 data = catalogue.facts.get(candidate)
                 if data is None:
                     continue
 
-                support = support | {token}
+                # Once all yanked files have a proof, the rest of the walk
+                # only needs to mark reachable files ready for metadata.
+                support = support | {token} if unproven else empty
                 for child in dependency_names(package, base, data.dependencies):
                     if child not in demand:
                         demand[child] = support
                         children.append(child)
 
+                if not unproven:
+                    continue
+
                 for pin in data.pins:
                     pins[catalogue.pin_project(pin)].append((pin, support))
                     new_pins = True
 
-            if not children and not new_pins:
-                break
-
             # Previously requested files precede new children in discovery order.
-            pending = waiting + children
+            pending = waiting + children if children or new_pins else []
 
         return admitted
 
