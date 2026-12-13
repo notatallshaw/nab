@@ -600,16 +600,6 @@ class FileSearchProvider(
         self._grounded_choices = choices
         self._grounded_revision = revision
 
-    def _index_pins(
-        self,
-        pins: defaultdict[str, list[tuple[PinnedRequirementType, Support]]],
-        declarations: Sequence[PinnedRequirementType],
-        support: Support,
-    ) -> None:
-        """Index pins by project in declaration order."""
-        for pin in declarations:
-            pins[self.catalogue.pin_project(pin)].append((pin, support))
-
     def ground(self) -> dict[int, Support]:
         """Derive permission from input pins and already-permitted parents."""
         catalogue = self.catalogue
@@ -618,7 +608,6 @@ class FileSearchProvider(
         pins: defaultdict[str, list[tuple[PinnedRequirementType, Support]]] = (
             defaultdict(list)
         )
-        self._index_pins(pins, self.input_pins, empty)
         admitted: dict[int, Support] = {}
 
         # Decisions and metadata stay fixed for this walk. Only a yanked file
@@ -653,8 +642,8 @@ class FileSearchProvider(
                         demand[child] = support
                         children.append(child)
 
-                if data.pins:
-                    self._index_pins(pins, data.pins, support)
+                for pin in data.pins:
+                    pins[catalogue.pin_project(pin)].append((pin, support))
                     new_pins = True
 
             if not children and not new_pins:
@@ -697,7 +686,7 @@ class FileSearchProvider(
         pins: Sequence[tuple[PinnedRequirementType, Support]],
     ) -> Support | None:
         """Combine the parents requiring a candidate with those supplying its pin."""
-        if not candidate.yanked:
+        if not candidate.yanked or self.admission.input_pin_allows(candidate):
             return demand
 
         for requirement, support in pins:

@@ -1280,6 +1280,24 @@ def test_contextual_metadata_refusal_keeps_its_selected_parent_guard() -> None:
     )
 
 
+@pytest.mark.parametrize("versions", [(1, 2), (2, 1)])
+def test_input_pin_matches_do_not_survive_a_search(versions: tuple[int, int]) -> None:
+    dep = Choice("dep", 1, yanked=True)
+    catalogue = Catalogue((dep,))
+    pins = [Pin("dep", versions[0])]
+    provider = FileSearchProvider(
+        CatalogueAdmission(catalogue, {"dep": Range.full()}, pins, {})
+    )
+
+    for version in versions:
+        pins[0] = Pin("dep", version)
+        if version == dep.version:
+            assert provider.select() == {"dep": dep}
+        else:
+            with pytest.raises(ResolutionError):
+                provider.select()
+
+
 def test_yanked_root_waits_for_the_first_matching_parent_pin() -> None:
     dep = Choice("dep", 1, yanked=True)
     other = Choice("other", 1)
