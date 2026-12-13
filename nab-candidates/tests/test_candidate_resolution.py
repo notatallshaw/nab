@@ -729,6 +729,7 @@ def test_selection_callback_is_cache_only_and_ignores_unreachable_metadata() -> 
     assert observed == []
 
     catalogue.facts[dep] = Data({})
+    catalogue.facts[other] = Data({})
     assert check(other, {"app": app, "dep": dep, "other": other}) is True
     assert observed == []
     assert check(app, {"app": app, "dep": dep, "other": other}) is False

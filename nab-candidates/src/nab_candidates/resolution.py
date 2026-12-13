@@ -406,6 +406,15 @@ class _SelectedAdmission(Generic[CandidateType, RangeType, PinnedRequirementType
     def __call__(
         self, candidate: CandidateType, selected: Mapping[str, CandidateType]
     ) -> bool:
+        # An unselected dependency makes the plan incomplete if this file
+        # is reachable. An unreachable file cannot trigger the policy either.
+        if len(selected) < len(self.roots):
+            return True
+
+        children = self._dependency_names(candidate.package, candidate)
+        if children is None or any(child not in selected for child in children):
+            return True
+
         try:
             reachable = {
                 name: choice
@@ -416,9 +425,10 @@ class _SelectedAdmission(Generic[CandidateType, RangeType, PinnedRequirementType
         except IncompleteSelectionError:
             return True
 
-        return candidate not in reachable.values() or self.selection_is_admitted(
-            reachable
-        )
+        if reachable.get(candidate.package) != candidate:
+            return True
+
+        return self.selection_is_admitted(reachable)
 
 
 class _PreferredProvider(
