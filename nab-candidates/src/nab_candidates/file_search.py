@@ -1132,15 +1132,41 @@ class FileSearchProvider(
             except CatalogueExpandedError:  # noqa: PERF203 - Rebuild the solver trail.
                 continue
 
+    def _has_fixed_listings(self) -> bool:
+        """Whether the default file search can prove absence from listings alone."""
+        return (
+            not self.extend_exact_listings
+            and self._query_is_complete is None
+            and self.resolver_factory is None
+        )
+
+    def check_cached_root(self, package: str) -> None:
+        """Report a known root conflict before fetching unrelated listings."""
+        if not self._has_fixed_listings():
+            return
+
+        catalogue = self.catalogue
+        listed = catalogue.cached_choices(package)
+        if listed is None or package in catalogue.missing_listings:
+            return
+
+        # A missing preference or a filtered order alone cannot prove absence.
+        allowed = self._bounded_range(package, catalogue.full_range())
+        if any(catalogue.range_contains(file, allowed) for file in listed):
+            return
+
+        # Use the ordinary solver to retain the proof and charge its rounds.
+        query = self.new_query(AdmissionScope())
+        query.roots = {package: self.roots[package]}
+        query.solve_query()
+
     def can_reuse_live_failure(
         self,
         live_query: FileSearchProvider[CandidateType, RangeType, PinnedRequirementType],
     ) -> bool:
         """Check whether the live proof covers the ordinary query's file domains."""
         if (
-            self.extend_exact_listings
-            or self._query_is_complete is not None
-            or self.resolver_factory is not None
+            not self._has_fixed_listings()
             or live_query.incomplete
             or live_query._filtered_domains
         ):

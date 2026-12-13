@@ -306,6 +306,90 @@ def test_preferred_trial_preserves_per_file_admission() -> None:
     assert catalogue.listed == []
 
 
+def test_cached_root_conflict_does_not_list_a_satisfied_root() -> None:
+    client, app = Choice("client", 1), Choice("app", 1)
+    catalogue = ObservedCatalogue((client, app))
+    requested = Range.singleton(2)
+    catalogue.choices("app")
+    session = CandidateResolution.from_catalogue(
+        catalogue,
+        {"client": Range.full(), "app": requested},
+        (),
+        {},
+        preferred_candidate={"client": client}.get,
+        extend_exact_listings=False,
+        try_live=True,
+    )
+
+    initial_budget = session.remaining_rounds
+    with pytest.raises(ResolutionError) as caught:
+        session.solve()
+
+    proof = caught.value.incompatibility
+    assert proof is not None
+    assert [
+        requirement
+        for clause in proof.walk()
+        for requirement in session.provider.empty_requirements(clause)
+    ] == [("app", requested)]
+    assert "client" not in catalogue.listed
+    assert session.stats.rounds > 0
+    assert session.remaining_rounds == initial_budget - session.stats.rounds
+
+
+def test_cached_yanked_root_can_still_satisfy_a_pin() -> None:
+    app = Choice("app", 1, yanked=True)
+    catalogue = Catalogue((app,))
+    catalogue.choices("app")
+    session = CandidateResolution.from_catalogue(
+        catalogue,
+        {"app": Range.singleton(1)},
+        (Pin("app", 1),),
+        {},
+        preferred_candidate=lambda _: None,
+        extend_exact_listings=False,
+        try_live=True,
+    )
+
+    assert session.solve().candidates == {"app": app}
+
+
+def test_cached_root_listing_can_grow_from_an_exact_dependency() -> None:
+    app, dep = Choice("app", 1), Choice("dep", 2)
+    catalogue = Catalogue((app,))
+    catalogue.metadata[app] = Data({"dep": Range.singleton(2)})
+    assert catalogue.choices("dep") == ()
+    session = CandidateResolution.from_catalogue(
+        catalogue,
+        {"dep": Range.full(), "app": Range.full()},
+        (),
+        {},
+        preferred_candidate={"app": app}.get,
+        exact_dependencies=lambda parent: (dep,) if parent == app else (),
+        try_live=True,
+    )
+
+    assert session.solve().candidates == {"app": app, "dep": dep}
+
+
+def test_failed_root_listing_cannot_prove_absence() -> None:
+    catalogue = Catalogue(())
+    catalogue.choices("app")
+    catalogue.missing_listings.add("app")
+    session = CandidateResolution.from_catalogue(
+        catalogue,
+        {"app": Range.full()},
+        (),
+        {},
+        preferred_candidate=lambda _: None,
+        extend_exact_listings=False,
+        try_live=True,
+    )
+
+    with pytest.raises(IncompleteAdmissionError):
+        session.solve()
+
+
 def test_preferred_graph_needs_no_full_listing() -> None:
     app = Choice("app", 1)
     dep = Choice("dep", 1)

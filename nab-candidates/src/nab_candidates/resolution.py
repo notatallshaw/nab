@@ -148,7 +148,7 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         return self.provider.admission.remaining
 
     def _try_preferred(self) -> dict[str, CandidateType] | None:
-        """Validate a disposable incumbent-only view without proving global absence."""
+        """Try one preferred plan before searching the full catalogue."""
         preferred = self.preferred_candidate
         if preferred is None or not self.provider.roots:
             return None
@@ -167,6 +167,7 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         for package, allowed in self.provider.roots.items():
             encoded = trial.encode_range(package, allowed)
             if encoded.is_empty:
+                self.provider.check_cached_root(package)
                 return None
 
             roots[package] = encoded
