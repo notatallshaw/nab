@@ -32,6 +32,10 @@ def check_resolver_imports(*, stdlib_only: bool) -> None:
     assert bound == [], f"bound names: {bound}"
     assert loaded == [], f"imported submodules: {loaded}"
 
+    import_module("nab_resolver.resolver")
+    assert "nab_resolver._search.conflict" not in sys.modules
+    assert "nab_resolver._search.deferred" not in sys.modules
+
     modules = sorted(
         module.name for module in walk_packages(resolver.__path__, "nab_resolver.")
     )

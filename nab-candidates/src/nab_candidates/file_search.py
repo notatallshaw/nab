@@ -14,7 +14,6 @@ from nab_resolver.errors import (
     ResolutionTerminatedError,
 )
 from nab_resolver.priority import compute_tier
-from nab_resolver.proofs import external_clauses
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import BaseProvider, Resolver
 from nab_resolver.root import ROOT
@@ -386,6 +385,8 @@ class FileSearchProvider(
         left_first: bool = True,
     ) -> list[Incompatibility[str | RootPackage, int]]:
         """Recover package requirements from a conflict, retaining file identities."""
+        from nab_resolver.proofs import external_clauses  # noqa: PLC0415 - failure diagnostics only.
+
         projected: list[Incompatibility[str | RootPackage, int]] = []
         for clause in external_clauses(derivation, left_first=left_first):
             if clause.cause not in {

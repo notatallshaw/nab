@@ -33,9 +33,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Generic, Protocol, TypeVar
 
 from ._compat import override
-from ._search import conflict, decide, incompat_index, propagate
+from ._search import decide, incompat_index, propagate
 from ._search.decision_queue import DecisionQueue
-from ._search.deferred import DeferredChoices
 from ._search.partial_solution import PartialSolution
 from ._search.solution import build_solution_data
 from .errors import ResolutionLimitError
@@ -694,11 +693,14 @@ class Resolver(Generic[PackageType, VersionType]):
         self.provider = provider
         self.preferred_trial_consumed = False
         self.availability_support = availability_support
-        self.deferred = (
-            None
-            if availability_generation is None
-            else DeferredChoices[PackageType](availability_generation)
-        )
+        if availability_generation is not None:
+            from ._search.deferred import DeferredChoices  # noqa: PLC0415 - dynamic availability only.
+
+            self.deferred: DeferredChoices[PackageType] | None = DeferredChoices(
+                availability_generation
+            )
+        else:
+            self.deferred = None
 
         # Recording the provider rather than a flag keeps the answer tied to
         # the object it was asked about, so a provider swapped into
@@ -1147,6 +1149,8 @@ class Resolver(Generic[PackageType, VersionType]):
         restarts_remaining: int,
     ) -> tuple[object, int, int]:
         """Run conflict resolution, targeted backtrack, and restart phases."""
+        from ._search import conflict  # noqa: PLC0415 - only needed for backtracking.
+
         if self.deferred is not None:
             self.deferred.clear()
         self.stats.conflicts += 1
@@ -1183,6 +1187,8 @@ class Resolver(Generic[PackageType, VersionType]):
         # blockers before the candidate is decided.
         force_targets = list(self.provider.consume_force_backtrack_targets())
         if force_targets:
+            from ._search import conflict  # noqa: PLC0415 - provider requested backtracking.
+
             self.priority_epoch += 1
             triggering = conflict.force_targeted_backtrack(self, force_targets)
             if triggering is not None:
