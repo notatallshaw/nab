@@ -878,7 +878,11 @@ class Provider:
         if isinstance(self.coordinator, MetadataPrefetchAdmission):
             target = self.target
             admission = (
-                partial(_listing.metadata_prefetch_admitted, target=target)
+                partial(
+                    _listing.metadata_prefetch_admitted,
+                    target=target,
+                    cutoff=self.uploaded_prior_to,
+                )
                 if type(self) is Provider
                 and not self.has_overrides
                 and target is not None

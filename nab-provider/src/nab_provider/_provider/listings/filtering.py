@@ -1062,10 +1062,15 @@ def _admits_python_requirement(target: ResolveTarget, requirement: str) -> bool:
         return True
 
 
-def metadata_prefetch_admitted(wheels: list[WheelFile], target: ResolveTarget) -> bool:
-    """Admit a group unless every candidate's Python support excludes the target."""
+def metadata_prefetch_admitted(
+    wheels: list[WheelFile], target: ResolveTarget, cutoff: datetime | None
+) -> bool:
+    """Admit a group if one wheel passes both the cutoff and Python checks."""
     excluded: set[str] = set()
     for wheel in wheels:
+        if cutoff is not None and upload_time_cause(wheel, cutoff) is not None:
+            continue
+
         requirement = wheel.requires_python
         if requirement is None or requirement == "":
             return True

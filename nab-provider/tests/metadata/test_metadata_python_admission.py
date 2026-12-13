@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import weakref
 from collections.abc import Callable
+from datetime import datetime, timezone
 
 import pytest
 
@@ -98,6 +99,25 @@ def test_admission_preserves_existing_requires_python_minor_semantics(
     assert port.admit is not None
 
     assert port.admit([make_wheel("2", requires_python=">=3.10.9")])
+
+
+def test_same_wheel_must_meet_the_cutoff_and_python_bound() -> None:
+    port = AdmissionPort()
+    Provider(
+        port,
+        target=ResolveTarget.for_declared(
+            python_version="3.10", spec=PlatformSpec("linux_x86_64")
+        ),
+        uploaded_prior_to=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+    assert port.admit is not None
+
+    early = "2025-12-31T23:59:59Z"
+    incompatible = make_wheel("1", upload_time=early, requires_python=">=3.11")
+    late = make_wheel("1", upload_time="2026-01-01T00:00:00Z", tag="py2.py3-none-any")
+
+    assert not port.admit([incompatible, late])
+    assert port.admit([late, make_wheel("1", upload_time=early)])
 
 
 def test_admission_does_not_retain_provider() -> None:
