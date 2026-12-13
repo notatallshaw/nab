@@ -1280,6 +1280,31 @@ def test_contextual_metadata_refusal_keeps_its_selected_parent_guard() -> None:
     )
 
 
+def test_yanked_root_waits_for_the_first_matching_parent_pin() -> None:
+    dep = Choice("dep", 1, yanked=True)
+    other = Choice("other", 1)
+    grant = Choice("grant", 1)
+    later = Choice("later", 1)
+    choices = (dep, other, grant, later)
+    catalogue = Catalogue(choices)
+    catalogue.facts[other] = Data({"dep": Range.singleton(2)}, (Pin("dep", 2),))
+    catalogue.facts[grant] = Data({"dep": Range.singleton(1)}, (Pin("dep", 1),))
+    catalogue.facts[later] = Data({"dep": Range.singleton(1)}, (Pin("dep", 1),))
+    catalogue.facts[dep] = Data({"grant": Range.singleton(1)}, (Pin("grant", 1),))
+    roots = {item.package: Range[int].full() for item in choices}
+    provider = FileSearchProvider(CatalogueAdmission(catalogue, roots, (), {}))
+    decisions = {item.package: provider.identify(item) for item in choices}
+    key = YankAdmissionKey(decisions["dep"])
+
+    provider.receive_decision_scan_hint({}, decisions)
+    proof = provider.choose_version(key, Range[int].full())
+
+    assert proof is not None
+    assert provider.get_dependencies(key, proof) == {
+        "grant": Range.singleton(decisions["grant"])
+    }
+
+
 def test_live_grounding_marks_only_reachable_metadata_ready() -> None:
     app, middle, leaf, orphan = (
         Choice(name, 1) for name in ("app", "middle", "leaf", "orphan")

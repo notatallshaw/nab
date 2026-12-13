@@ -600,47 +600,70 @@ class FileSearchProvider(
         self._grounded_choices = choices
         self._grounded_revision = revision
 
+    def _index_pins(
+        self,
+        pins: defaultdict[str, list[tuple[PinnedRequirementType, Support]]],
+        declarations: Sequence[PinnedRequirementType],
+        support: Support,
+    ) -> None:
+        """Index pins by project in declaration order."""
+        for pin in declarations:
+            pins[self.catalogue.pin_project(pin)].append((pin, support))
+
     def ground(self) -> dict[int, Support]:
         """Derive permission from input pins and already-permitted parents."""
-        demand: dict[str, Support] = {name: frozenset() for name in self.roots}
-        pins: list[tuple[PinnedRequirementType, Support]] = [
-            (req, frozenset()) for req in self.input_pins
-        ]
+        catalogue = self.catalogue
+        empty: Support = frozenset()
+        demand = dict.fromkeys(self.roots, empty)
+        pins: defaultdict[str, list[tuple[PinnedRequirementType, Support]]] = (
+            defaultdict(list)
+        )
+        self._index_pins(pins, self.input_pins, empty)
         admitted: dict[int, Support] = {}
-        expanded: set[int] = set()
-        while True:
-            changed = False
-            for package, demand_support in tuple(demand.items()):
+
+        # Decisions and metadata stay fixed for this walk. Only a yanked file
+        # waiting for a pin can become eligible in a later pass.
+        pending = list(demand)
+        while pending:
+            waiting: list[str] = []
+            children: list[str] = []
+            new_pins = False
+            for package in pending:
                 token = self.decisions.get(package)
                 if token is None:
                     continue
 
                 candidate = self.tokens.files[token]
-                if token not in admitted:
-                    support = self.admission_support(candidate, demand_support, pins)
-                    if support is None:
-                        continue
-
-                    admitted[token] = support
-                    changed = True
-
-                data = self.catalogue.facts.get(candidate)
-                if token in expanded or data is None:
+                base = candidate.base
+                support = self.admission_support(
+                    candidate, demand[package], pins.get(base, ())
+                )
+                if support is None:
+                    waiting.append(package)
                     continue
 
-                expanded.add(token)
-                support = admitted[token] | {token}
+                admitted[token] = support
+                data = catalogue.facts.get(candidate)
+                if data is None:
+                    continue
 
-                base = candidate.base
+                support = support | {token}
                 for child in dependency_names(package, base, data.dependencies):
                     if child not in demand:
                         demand[child] = support
-                        changed = True
-                pins.extend((req, support) for req in data.pins)
-                changed |= bool(data.pins)
+                        children.append(child)
 
-            if not changed:
-                return admitted
+                if data.pins:
+                    self._index_pins(pins, data.pins, support)
+                    new_pins = True
+
+            if not children and not new_pins:
+                break
+
+            # Previously requested files precede new children in discovery order.
+            pending = waiting + children
+
+        return admitted
 
     def _ground_live(self) -> dict[int, Support]:
         """Mark reachable live files ready without building yank proofs."""
