@@ -625,6 +625,28 @@ class TestPrefetchWalkAhead:
         # fetch_versions already prefetched the newest version.
         assert versions == ["2.0"]
 
+    @pytest.mark.parametrize(
+        ("bound", "expected"),
+        [
+            ("", ["1"]),
+            (">=1rc1", ["2rc1", "1"]),
+            (">1,<3", ["2rc1"]),
+        ],
+    )
+    def test_prefetch_respects_prerelease_admission(
+        self, bound: str, expected: list[str]
+    ) -> None:
+        wheels = [make_wheel(v) for v in ("3", "2rc1", "1")]
+        coordinator = make_coordinator(wheels, package="foo")
+        provider = Provider(coordinator)
+        provider.fetch_versions("foo")
+        coordinator.reset()
+
+        provider._prefetch_walk_ahead("foo", SpecifierSet(bound).to_range())
+
+        items = coordinator.calls_to("request_metadata_batch")[-1][0]
+        assert [item[1] for item in items] == expected
+
     def test_out_of_range_version_still_fills_its_window_slot(self) -> None:
         """The window stays the first ``DEEP_PREFETCH_COUNT`` listing versions.
 

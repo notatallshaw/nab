@@ -27,11 +27,9 @@ from ..metadata_resolver import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    from collections.abc import Mapping
 
     from packaging.ranges import VersionRange
-
-    from nab_resolver.types import RangeProtocol
 
     from ...fetch_port import Waitable
     from ...provider import DistFile, Provider
@@ -271,7 +269,7 @@ def _prefetch_transitive_best(
 def prefetch_walk_ahead(
     provider: Provider,
     normalized: str,
-    version_range: RangeProtocol[Version],
+    version_range: VersionRange,
     deep_count: int,
 ) -> None:
     """Queue sidecar requests in the next ``deep_count`` distinct listing releases.
@@ -281,21 +279,23 @@ def prefetch_walk_ahead(
     would pick and skip versions whose dependencies or sidecars are cached.
     """
     versions_list = provider.versions_cache.get(normalized)
-    if not versions_list:
+    if not versions_list or not deep_count:
         return
 
     picked = version_dists(provider, normalized, versions_list).picked
     coordinator_index = provider.coordinator.index
 
-    # Reverse out of place: ``versions_list`` is the shared cached listing.
-    ordered = (
-        list(reversed(versions_list))
+    # Limit the distinct releases before filtering so excluded versions still
+    # occupy a slot. Filter them together to honor prerelease fallback.
+    versions = provider.versions_only(normalized, versions_list)
+    window = (
+        reversed(versions[-deep_count:])
         if provider.wants_lowest(normalized)
-        else versions_list
+        else versions[:deep_count]
     )
 
     items: list[tuple[str, str, str, tuple[str, str] | None]] = []
-    for version in _walk_ahead_window(ordered, version_range, deep_count):
+    for version in version_range.filter(window):
         if (normalized, version) in provider.deps_cache:
             continue
 
@@ -314,28 +314,6 @@ def prefetch_walk_ahead(
         items.append((normalized, dist.version, url, dist.metadata_hash))
     if items:
         provider.coordinator.request_metadata_batch(items)
-
-
-def _walk_ahead_window(
-    ordered: Sequence[tuple[Version, DistFile]],
-    version_range: RangeProtocol[Version],
-    deep_count: int,
-) -> Iterator[Version]:
-    """Yield the in-range versions among the first ``deep_count`` distinct ones.
-
-    An excluded version still consumes its slot, so the window covers the
-    same stretch of the listing whatever the range is.
-    """
-    seen: set[Version] = set()
-    for version, _ in ordered:
-        if version in seen:
-            continue
-
-        seen.add(version)
-        if len(seen) > deep_count:
-            return
-        if version in version_range:
-            yield version
 
 
 def prefetch_batch(

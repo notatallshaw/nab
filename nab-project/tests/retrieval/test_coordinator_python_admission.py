@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 import httpx
@@ -36,12 +37,16 @@ def python_index(
     routes = {}
     files = []
     with respx.mock(assert_all_called=False) as router:
-        for version, requirement in (("1.0", None), ("2.0", bound)):
+        for version, requirement, uploaded in (
+            ("1.0", None, "2026-01-01T00:00:00Z"),
+            ("2.0", bound, "2026-01-02T00:00:00Z"),
+        ):
             wheel = make_wheel(version)
             entry = {
                 "filename": wheel.filename,
                 "url": wheel.url,
                 "core-metadata": True,
+                "upload-time": uploaded,
             }
             if requirement is not None:
                 entry["requires-python"] = requirement
@@ -84,6 +89,27 @@ def test_declared_python_skips_only_unusable_speculative_sidecar(
         provider.get_dependencies("pkg", selected)
 
     assert {version: route.call_count for version, route in routes.items()} == counts
+
+
+def test_cutoff_skips_metadata_for_the_newer_release() -> None:
+    with (
+        python_index() as routes,
+        FetchCoordinator(HttpxAsyncTransport()) as coordinator,
+    ):
+        provider = Provider(
+            coordinator,
+            target=ResolveTarget.for_declared(
+                python_version="3.11", spec=PlatformSpec("linux_x86_64")
+            ),
+            uploaded_prior_to=datetime(2026, 1, 2, tzinfo=timezone.utc),
+        )
+
+        selected = provider.choose_version("pkg", SpecifierSet("").to_range())
+        assert selected == Version("1.0")
+        provider.get_dependencies("pkg", selected)
+
+    assert routes["1.0"].call_count == 1
+    assert routes["2.0"].call_count == 0
 
 
 @pytest.mark.parametrize(

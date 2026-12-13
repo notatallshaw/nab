@@ -193,7 +193,13 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         if not isinstance(package, str):
             return (-1,)
 
+        # The solver applies constraints after ranking. Count eligible root
+        # files here so a missing input precedes unrelated metadata reads.
         allowed = self._version_range(version_range)
+        constraint = self.constraints.get(package)
+        if constraint is not None and package in self.roots:
+            allowed &= constraint
+
         base = self.catalogue.base_name(package)
         tier = compute_tier(
             package,
