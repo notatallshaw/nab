@@ -1529,6 +1529,24 @@ def test_constraint_can_hide_every_live_release() -> None:
     assert not host.reads
 
 
+def test_constrained_root_conflict_avoids_unrelated_metadata() -> None:
+    catalogue = Wheels(File("app", "1"), File("lib", "1"), File("lib", "3"))
+    session = PythonFileResolution.from_catalogue(
+        catalogue,
+        {"app": VersionRange.full(), "lib": VersionRange.full()},
+        (),
+        {"lib": VersionRange.singleton(Version("2"))},
+        extend_exact_listings=False,
+        try_live=True,
+    )
+
+    with pytest.raises(ResolutionError) as failure:
+        session.solve()
+
+    assert failure.value.incompatibility is not None
+    assert not catalogue.reads
+
+
 def test_unread_extra_files_share_the_same_base_version_conflict() -> None:
     base = File("app", "1")
     extra = File("app[x]", "1")
