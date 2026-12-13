@@ -588,14 +588,24 @@ class FileSearchProvider(
         if choices == self._grounded_choices and revision == self._grounded_revision:
             return
 
-        if any(self.tokens.files[token].yanked for token in choices.values()):
-            self.supports = self.ground()
-            for token, support in self.supports.items():
-                if self.tokens.files[token].yanked:
-                    proofs = self.proofs.setdefault(YankAdmissionKey(token), {})
-                    proofs.setdefault(support, len(proofs) + 1)
+        # Only directly requested files with an input pin can skip the
+        # parent proof. A constraint can pin a file without requiring it.
+        files = self.tokens.files
+        yanked = [token for token in choices.values() if files[token].yanked]
+        if all(
+            files[token].package in self.roots
+            and self.admission.input_pin_allows(files[token])
+            for token in yanked
+        ):
+            self.supports = self._unconditional_supports(choices)
         else:
-            self.supports = self._ground_live()
+            self.supports = self.ground()
+
+        for token in yanked:
+            support = self.supports.get(token)
+            if support is not None:
+                proofs = self.proofs.setdefault(YankAdmissionKey(token), {})
+                proofs.setdefault(support, len(proofs) + 1)
 
         self._grounded_choices = choices
         self._grounded_revision = revision
@@ -654,15 +664,18 @@ class FileSearchProvider(
 
         return admitted
 
-    def _ground_live(self) -> dict[int, Support]:
-        """Mark reachable live files ready without building yank proofs."""
+    def _unconditional_supports(self, choices: dict[str, int]) -> dict[int, Support]:
+        """Mark reachable files ready when no permission depends on a parent."""
+        support: Support = frozenset()
+        if choices.keys() <= self.roots.keys():
+            return dict.fromkeys(choices.values(), support)
+
         demanded = set(self.roots)
         pending = deque(self.roots)
         admitted: dict[int, Support] = {}
-        support: Support = frozenset()
         while pending:
             package = pending.popleft()
-            token = self.decisions.get(package)
+            token = choices.get(package)
             if token is None:
                 continue
 

@@ -1323,6 +1323,30 @@ def test_yanked_root_waits_for_the_first_matching_parent_pin() -> None:
     }
 
 
+@pytest.mark.parametrize("direct", [False, True])
+def test_input_pin_needs_a_path_to_a_transitive_yank(*, direct: bool) -> None:
+    app = Choice("app", 1)
+    dep = Choice("dep", 1, yanked=True)
+    catalogue = Catalogue((app, dep))
+    catalogue.facts[app] = Data({"dep": Range.full()})
+    roots = {"app": Range[int].full()}
+    if direct:
+        roots["dep"] = Range.full()
+
+    provider = FileSearchProvider(
+        CatalogueAdmission(catalogue, roots, (Pin("dep", 1),), {})
+    )
+    app_token, dep_token = provider.identify(app), provider.identify(dep)
+    key = YankAdmissionKey(dep_token)
+
+    provider.receive_decision_scan_hint({}, {"app": app_token, "dep": dep_token})
+    proof = provider.choose_version(key, Range[int].full())
+
+    assert proof is not None
+    expected = {} if direct else {"app": Range.singleton(app_token)}
+    assert provider.get_dependencies(key, proof) == expected
+
+
 def test_live_grounding_marks_only_reachable_metadata_ready() -> None:
     app, middle, leaf, orphan = (
         Choice(name, 1) for name in ("app", "middle", "leaf", "orphan")
