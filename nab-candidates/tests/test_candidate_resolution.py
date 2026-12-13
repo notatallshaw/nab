@@ -257,6 +257,55 @@ def test_unknown_metadata_does_not_hide_a_known_live_solution() -> None:
     assert unknown not in catalogue.facts
 
 
+def test_preferred_trial_checks_a_cached_plan_once() -> None:
+    app, dep = Choice("app", 1), Choice("dep", 1)
+    preferred = {"app": app, "dep": dep}
+    catalogue = ObservedCatalogue((app, dep))
+    catalogue.facts[app] = Data({"dep": Range.singleton(1)})
+    catalogue.facts[dep] = Data({})
+    observed: list[dict[str, Choice]] = []
+
+    def policy(selected: Mapping[str, Choice]) -> bool:
+        observed.append(dict(selected))
+        return True
+
+    session = CandidateResolution.from_catalogue(
+        catalogue,
+        {"app": Range.full(), "dep": Range.full()},
+        (),
+        {},
+        preferred_candidate=preferred.get,
+        selection_policy=policy,
+    )
+
+    assert session.solve().candidates == preferred
+    assert observed == [preferred]
+    assert catalogue.listed == []
+
+
+def test_preferred_trial_preserves_per_file_admission() -> None:
+    app, dep = Choice("app", 1), Choice("dep", 1)
+    preferred = {"app": app, "dep": dep}
+    catalogue = ObservedCatalogue((app, dep))
+    catalogue.metadata[app] = Data({"dep": Range.singleton(1)})
+    observed: list[dict[str, Choice]] = []
+
+    def policy(candidate: Choice, selected: Mapping[str, Choice]) -> bool:
+        assert selected[candidate.package] == candidate
+        observed.append(dict(selected))
+        return True
+
+    provider = FileSearchProvider(
+        CatalogueAdmission(catalogue, {"app": Range.full()}, (), {}),
+        metadata_is_admitted=policy,
+    )
+    session = CandidateResolution(provider, preferred_candidate=preferred.get)
+
+    assert session.solve().candidates == preferred
+    assert observed == [{"app": app}, preferred]
+    assert catalogue.listed == []
+
+
 def test_preferred_graph_needs_no_full_listing() -> None:
     app = Choice("app", 1)
     dep = Choice("dep", 1)

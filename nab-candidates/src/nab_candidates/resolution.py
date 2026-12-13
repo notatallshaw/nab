@@ -153,10 +153,14 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         if preferred is None or not self.provider.roots:
             return None
 
+        # The preferred trial only grows one plan. Keep per-file callbacks
+        # during preparation and check a whole-plan policy once at the end.
+        admission = self.provider.metadata_is_admitted
+        check_plan = isinstance(admission, _SelectedAdmission)
         trial = _PreferredProvider(
             self.provider.admission,
             preferred,
-            metadata_is_admitted=self.provider.metadata_is_admitted,
+            metadata_is_admitted=None if check_plan else admission,
             on_candidate_considered=self.provider.on_candidate_considered,
         )
         roots: dict[FileSearchKey, RangeProtocol[int]] = {}
@@ -181,11 +185,15 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         if selected is None:
             return None
 
-        return {
+        choices = {
             package: trial.tokens.files[token]
             for package, token in selected.items()
             if isinstance(package, str)
         }
+        if check_plan and not self.admits_selection(choices):
+            return None
+
+        return choices
 
     def try_live_candidates(self) -> dict[str, CandidateType] | None:
         """Try live choices, yielding to admission proofs when an exact pin matters."""
@@ -458,8 +466,15 @@ class _PreferredProvider(
         positive_ranges: Mapping[FileSearchKey, RangeProtocol[int]],
         decisions: Mapping[FileSearchKey, int],
     ) -> None:
-        """Preferred validation queries directly instead of running a package scan."""
-        self.receive_decision_scan_hint(positive_ranges, decisions)
+        """Only per-file admission needs the decisions made so far."""
+        del positive_ranges
+        self.decisions = decisions
+
+    @override
+    def is_ready(self, package: FileSearchKey) -> bool:
+        """Every preferred file is non-yanked and reached from a root."""
+        del package
+        return True
 
     @override
     def encode_range(self, package: str, allowed: RangeType) -> Range[int]:
