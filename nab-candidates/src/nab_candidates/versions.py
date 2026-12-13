@@ -108,6 +108,7 @@ CandidateDataType = TypeVar(
     "CandidateDataType", bound="DependencyMetadata[VersionRange, Requirement]"
 )
 _FULL_VERSION_RANGE = VersionRange.full()
+_PARSED_VERSIONS = VersionRange.full(admit_arbitrary=False)
 
 
 class VersionCandidateCatalogue(ABC, Generic[CandidateType, CandidateDataType]):
@@ -134,7 +135,7 @@ class VersionCandidateCatalogue(ABC, Generic[CandidateType, CandidateDataType]):
     @staticmethod
     def full_range() -> VersionRange:
         """Return a range that allows every version."""
-        return VersionRange.full()
+        return _FULL_VERSION_RANGE
 
     @staticmethod
     def intersect_ranges(left: VersionRange, right: VersionRange) -> VersionRange:
@@ -210,12 +211,18 @@ class VersionCandidateCatalogue(ABC, Generic[CandidateType, CandidateDataType]):
         choices: Sequence[CandidateType],
     ) -> list[CandidateType]:
         """Apply prerelease rules to each group, trying non-yanked files first."""
+        # Every candidate already has a Version. There are no arbitrary
+        # strings to match in an unrestricted listing.
+        if allowed == _FULL_VERSION_RANGE:
+            allowed = _PARSED_VERSIONS
+
         prereleases = self.candidate_prereleases(package)
+        live = [item for item in choices if not item.yanked]
+        yanked = [item for item in choices if item.yanked]
+
         result: list[CandidateType] = []
-        for yanked in (False, True):
-            remaining = [
-                candidate for candidate in choices if candidate.yanked == yanked
-            ]
+        for group in (live, yanked):
+            remaining = group
             while remaining:
                 accepted = list(
                     allowed.filter(

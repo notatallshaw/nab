@@ -203,6 +203,18 @@ def test_release_batches_preserve_host_prerelease_policy_and_label_order(
     assert catalogue.order_candidates("sample", VersionRange.empty(), choices) == []
 
 
+@pytest.mark.parametrize("previews", [False, True])
+def test_unbounded_order_preserves_configured_prereleases(previews: bool) -> None:
+    catalogue = Catalogue()
+    stable = VersionCandidate("sample", Version("1"), yanked=False)
+    preview = VersionCandidate("sample", Version("2rc1"), yanked=False)
+    allowed = VersionRange.full(prereleases=previews)
+
+    ordered = catalogue.order_candidates("sample", allowed, [stable, preview])
+
+    assert ordered == ([preview, stable] if previews else [stable])
+
+
 def test_automatic_fallback_skips_prereleases_admitted_with_finals() -> None:
     catalogue = Catalogue()
     choices = [
