@@ -32,6 +32,7 @@ from .admission import (
     PinnedRequirementType,
     RangeType,
     YankAdmissionSearch,
+    check_candidate_package,
     dependency_names,
     encode_dependencies,
 )
@@ -1049,6 +1050,7 @@ class FileSearchProvider(
         """Return dependencies for a candidate or selected permission reason."""
         if isinstance(package, str):
             candidate = self.tokens.files[version]
+            check_candidate_package(package, candidate)
             catalogue = self.catalogue
             result: dict[FileSearchKey, Range[int]] = {
                 FileMetadataKey(version): self._metadata_version,

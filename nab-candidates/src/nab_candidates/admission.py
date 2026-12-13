@@ -129,6 +129,13 @@ class AdmissionCatalogue(Protocol[CandidateType, RangeType, PinnedRequirementTyp
         ...
 
 
+def check_candidate_package(package: str, candidate: CandidateIdentity) -> None:
+    """Require the metadata identity to include the requested extras."""
+    if candidate.package != package:
+        message = f"Expected a candidate for {package!r}, got {candidate.package!r}"
+        raise ResolutionInvariantError(message)
+
+
 def dependency_names(
     package: str, base: str, dependencies: Collection[str]
 ) -> Collection[str]:

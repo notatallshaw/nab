@@ -82,6 +82,36 @@ class DirectFileCatalogue(Wheels):
         )
 
 
+@pytest.mark.parametrize("trial", ["preferred", "release", "file"])
+def test_base_file_cannot_stand_in_for_extra_metadata(trial: str) -> None:
+    class BaseOnly(Wheels):
+        @override
+        def read_choices(self, package: str) -> tuple[File, ...]:
+            return super().read_choices(self.base_name(package))
+
+    base = File("app", "1")
+    if trial == "preferred":
+        catalogue = Wheels(base, File("app[feature]", "1"))
+        preferred = {"app[feature]": base, "app": base}.get
+    else:
+        catalogue = BaseOnly(base)
+        preferred = None
+
+    session = PythonFileResolution.from_catalogue(
+        catalogue,
+        {"app[feature]": VersionRange.full()},
+        (),
+        {},
+        preferred_candidate=preferred,
+        try_live=trial == "release",
+    )
+
+    with pytest.raises(ResolutionInvariantError, match=r"app\[feature\]"):
+        session.solve()
+
+    assert not catalogue.reads
+
+
 @pytest.mark.parametrize("try_live", [False, True])
 def test_unlisted_exact_base_satisfies_an_ordinary_root(*, try_live: bool) -> None:
     base = File("app", "1", "direct")
