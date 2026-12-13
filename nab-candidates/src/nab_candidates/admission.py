@@ -129,6 +129,13 @@ class AdmissionCatalogue(Protocol[CandidateType, RangeType, PinnedRequirementTyp
         ...
 
 
+def check_candidate_package(package: str, candidate: CandidateIdentity) -> None:
+    """Require the metadata identity to include the requested extras."""
+    if candidate.package != package:
+        message = f"Expected a candidate for {package!r}, got {candidate.package!r}"
+        raise ResolutionInvariantError(message)
+
+
 def dependency_names(
     package: str, base: str, dependencies: Collection[str]
 ) -> Collection[str]:
@@ -273,6 +280,8 @@ class YankAdmissionSearch(
         self.open_file_domains: set[str] = set()
         self.stats: ResolverStats[Hashable] = ResolverStats()
 
+        self._input_by_project: dict[str, list[PinnedRequirementType]] | None = None
+        self._input_matches: dict[CandidateType, bool] | None = None
         self.outcomes: dict[AdmissionScope[CandidateType], AdmissionStatus] = {}
         self.incomplete_facts: dict[AdmissionScope[CandidateType], int] = {}
         self.refuted: set[_Context[CandidateType]] = set()
@@ -303,6 +312,35 @@ class YankAdmissionSearch(
         """Accumulate scalar and per-package work across all scoped queries."""
         stats.accumulate_into(self.stats)
 
+    def input_pin_allows(self, candidate: CandidateType) -> bool:
+        """Match the fixed input pins separately from selected parents' pins."""
+        if not self.input_pins:
+            return False
+        if self._input_matches is None:
+            return any(
+                self.catalogue.pin_allows(pin, candidate) for pin in self.input_pins
+            )
+
+        cached = self._input_matches.get(candidate)
+        if cached is not None:
+            return cached
+
+        # Build the index only when a yanked file needs permission.
+        by_project = self._input_by_project
+        if by_project is None:
+            by_project = {}
+            for pin in self.input_pins:
+                name = self.catalogue.pin_project(pin)
+                by_project.setdefault(name, []).append(pin)
+            self._input_by_project = by_project
+
+        matches = any(
+            self.catalogue.pin_allows(pin, candidate)
+            for pin in by_project.get(candidate.base, ())
+        )
+        self._input_matches[candidate] = matches
+        return matches
+
     def parents(
         self, candidate: CandidateType, selected: Mapping[str, CandidateType]
     ) -> frozenset[CandidateType]:
@@ -328,9 +366,6 @@ class YankAdmissionSearch(
         demanded = set(self.roots)
         pending = deque(self.roots)
         pins: dict[str, list[PinnedRequirementType]] = {}
-        for pin in self.input_pins:
-            pins.setdefault(self.catalogue.pin_project(pin), []).append(pin)
-
         waiting: dict[str, list[str]] = {}
         while pending:
             name = pending.popleft()
@@ -347,8 +382,12 @@ class YankAdmissionSearch(
                 continue
 
             # A later reachable parent can supply the pin this package needs.
-            if parent.yanked and not any(
-                self.catalogue.pin_allows(pin, parent) for pin in pins.get(base, ())
+            if (
+                parent.yanked
+                and not self.input_pin_allows(parent)
+                and not any(
+                    self.catalogue.pin_allows(pin, parent) for pin in pins.get(base, ())
+                )
             ):
                 waiting.setdefault(base, []).append(name)
                 continue
@@ -495,6 +534,19 @@ class YankAdmissionSearch(
         callback: Callable[[AdmissionScope[CandidateType]], dict[str, CandidateType]],
     ) -> dict[str, CandidateType]:
         """Retry scopes after failed proofs and return a complete solution."""
+        # Only original pins survive changes to the selected parents. Keep
+        # their matches across retries, never across independent searches.
+        self._input_matches = {}
+        try:
+            return self._run_scopes(callback)
+        finally:
+            self._input_matches = None
+            self._input_by_project = None
+
+    def _run_scopes(
+        self,
+        callback: Callable[[AdmissionScope[CandidateType]], dict[str, CandidateType]],
+    ) -> dict[str, CandidateType]:
         stack = [AdmissionScope[CandidateType]()]
         while True:
             self.require_remaining_rounds()

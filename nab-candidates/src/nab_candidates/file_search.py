@@ -14,7 +14,6 @@ from nab_resolver.errors import (
     ResolutionTerminatedError,
 )
 from nab_resolver.priority import compute_tier
-from nab_resolver.proofs import external_clauses
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import BaseProvider, Resolver
 from nab_resolver.root import ROOT
@@ -33,6 +32,7 @@ from .admission import (
     PinnedRequirementType,
     RangeType,
     YankAdmissionSearch,
+    check_candidate_package,
     dependency_names,
     encode_dependencies,
 )
@@ -386,6 +386,8 @@ class FileSearchProvider(
         left_first: bool = True,
     ) -> list[Incompatibility[str | RootPackage, int]]:
         """Recover package requirements from a conflict, retaining file identities."""
+        from nab_resolver.proofs import external_clauses  # noqa: PLC0415 - failure diagnostics only.
+
         projected: list[Incompatibility[str | RootPackage, int]] = []
         for clause in external_clauses(derivation, left_first=left_first):
             if clause.cause not in {
@@ -586,69 +588,103 @@ class FileSearchProvider(
         if choices == self._grounded_choices and revision == self._grounded_revision:
             return
 
-        if any(self.tokens.files[token].yanked for token in choices.values()):
-            self.supports = self.ground()
-            for token, support in self.supports.items():
-                if self.tokens.files[token].yanked:
-                    proofs = self.proofs.setdefault(YankAdmissionKey(token), {})
-                    proofs.setdefault(support, len(proofs) + 1)
+        # Only directly requested files with an input pin can skip the
+        # parent proof. A constraint can pin a file without requiring it.
+        files = self.tokens.files
+        yanked = [token for token in choices.values() if files[token].yanked]
+        if all(
+            files[token].package in self.roots
+            and self.admission.input_pin_allows(files[token])
+            for token in yanked
+        ):
+            self.supports = self._unconditional_supports(choices)
         else:
-            self.supports = self._ground_live()
+            self.supports = self.ground()
+
+        for token in yanked:
+            support = self.supports.get(token)
+            if support is not None:
+                proofs = self.proofs.setdefault(YankAdmissionKey(token), {})
+                proofs.setdefault(support, len(proofs) + 1)
 
         self._grounded_choices = choices
         self._grounded_revision = revision
 
     def ground(self) -> dict[int, Support]:
         """Derive permission from input pins and already-permitted parents."""
-        demand: dict[str, Support] = {name: frozenset() for name in self.roots}
-        pins: list[tuple[PinnedRequirementType, Support]] = [
-            (req, frozenset()) for req in self.input_pins
-        ]
+        catalogue = self.catalogue
+        empty: Support = frozenset()
+        unproven = {
+            token
+            for name, token in self.decisions.items()
+            if isinstance(name, str) and self.tokens.files[token].yanked
+        }
+        demand = dict.fromkeys(self.roots, empty)
+        pins: defaultdict[str, list[tuple[PinnedRequirementType, Support]]] = (
+            defaultdict(list)
+        )
         admitted: dict[int, Support] = {}
-        expanded: set[int] = set()
-        while True:
-            changed = False
-            for package, demand_support in tuple(demand.items()):
+
+        # Decisions and metadata stay fixed for this walk. Only a yanked file
+        # waiting for a pin can become eligible in a later pass.
+        pending = list(demand)
+        while pending:
+            waiting: list[str] = []
+            children: list[str] = []
+            new_pins = False
+            for package in pending:
                 token = self.decisions.get(package)
                 if token is None:
                     continue
 
                 candidate = self.tokens.files[token]
-                if token not in admitted:
-                    support = self.admission_support(candidate, demand_support, pins)
-                    if support is None:
-                        continue
-
-                    admitted[token] = support
-                    changed = True
-
-                data = self.catalogue.facts.get(candidate)
-                if token in expanded or data is None:
+                base = candidate.base
+                support = self.admission_support(
+                    candidate, demand[package], pins.get(base, ())
+                )
+                if support is None:
+                    waiting.append(package)
                     continue
 
-                expanded.add(token)
-                support = admitted[token] | {token}
+                admitted[token] = support
+                unproven.discard(token)
 
-                base = candidate.base
+                data = catalogue.facts.get(candidate)
+                if data is None:
+                    continue
+
+                # Once all yanked files have a proof, the rest of the walk
+                # only needs to mark reachable files ready for metadata.
+                support = support | {token} if unproven else empty
                 for child in dependency_names(package, base, data.dependencies):
                     if child not in demand:
                         demand[child] = support
-                        changed = True
-                pins.extend((req, support) for req in data.pins)
-                changed |= bool(data.pins)
+                        children.append(child)
 
-            if not changed:
-                return admitted
+                if not unproven:
+                    continue
 
-    def _ground_live(self) -> dict[int, Support]:
-        """Mark reachable live files ready without building yank proofs."""
+                for pin in data.pins:
+                    pins[catalogue.pin_project(pin)].append((pin, support))
+                    new_pins = True
+
+            # Previously requested files precede new children in discovery order.
+            pending = waiting + children if children or new_pins else []
+
+        return admitted
+
+    def _unconditional_supports(self, choices: dict[str, int]) -> dict[int, Support]:
+        """Mark reachable files ready when no permission depends on a parent."""
+        support: Support = frozenset()
+        if choices.keys() <= self.roots.keys():
+            return dict.fromkeys(choices.values(), support)
+
         demanded = set(self.roots)
         pending = deque(self.roots)
         admitted: dict[int, Support] = {}
-        support: Support = frozenset()
         while pending:
             package = pending.popleft()
-            token = self.decisions.get(package)
+            token = choices.get(package)
             if token is None:
                 continue
 
@@ -672,7 +708,7 @@ class FileSearchProvider(
         pins: Sequence[tuple[PinnedRequirementType, Support]],
     ) -> Support | None:
         """Combine the parents requiring a candidate with those supplying its pin."""
-        if not candidate.yanked:
+        if not candidate.yanked or self.admission.input_pin_allows(candidate):
             return demand
 
         for requirement, support in pins:
@@ -1048,6 +1084,7 @@ class FileSearchProvider(
         """Return dependencies for a candidate or selected permission reason."""
         if isinstance(package, str):
             candidate = self.tokens.files[version]
+            check_candidate_package(package, candidate)
             catalogue = self.catalogue
             result: dict[FileSearchKey, Range[int]] = {
                 FileMetadataKey(version): self._metadata_version,
@@ -1131,15 +1168,41 @@ class FileSearchProvider(
             except CatalogueExpandedError:  # noqa: PERF203 - Rebuild the solver trail.
                 continue
 
+    def _has_fixed_listings(self) -> bool:
+        """Whether the default file search can prove absence from listings alone."""
+        return (
+            not self.extend_exact_listings
+            and self._query_is_complete is None
+            and self.resolver_factory is None
+        )
+
+    def check_cached_root(self, package: str) -> None:
+        """Report a known root conflict before fetching unrelated listings."""
+        if not self._has_fixed_listings():
+            return
+
+        catalogue = self.catalogue
+        listed = catalogue.cached_choices(package)
+        if listed is None or package in catalogue.missing_listings:
+            return
+
+        # A missing preference or a filtered order alone cannot prove absence.
+        allowed = self._bounded_range(package, catalogue.full_range())
+        if any(catalogue.range_contains(file, allowed) for file in listed):
+            return
+
+        # Use the ordinary solver to retain the proof and charge its rounds.
+        query = self.new_query(AdmissionScope())
+        query.roots = {package: self.roots[package]}
+        query.solve_query()
+
     def can_reuse_live_failure(
         self,
         live_query: FileSearchProvider[CandidateType, RangeType, PinnedRequirementType],
     ) -> bool:
         """Check whether the live proof covers the ordinary query's file domains."""
         if (
-            self.extend_exact_listings
-            or self._query_is_complete is not None
-            or self.resolver_factory is not None
+            not self._has_fixed_listings()
             or live_query.incomplete
             or live_query._filtered_domains
         ):

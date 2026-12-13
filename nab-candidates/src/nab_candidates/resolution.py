@@ -148,21 +148,26 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         return self.provider.admission.remaining
 
     def _try_preferred(self) -> dict[str, CandidateType] | None:
-        """Validate a disposable incumbent-only view without proving global absence."""
+        """Try one preferred plan before searching the full catalogue."""
         preferred = self.preferred_candidate
         if preferred is None or not self.provider.roots:
             return None
 
+        # The preferred trial only grows one plan. Keep per-file callbacks
+        # during preparation and check a whole-plan policy once at the end.
+        admission = self.provider.metadata_is_admitted
+        check_plan = isinstance(admission, _SelectedAdmission)
         trial = _PreferredProvider(
             self.provider.admission,
             preferred,
-            metadata_is_admitted=self.provider.metadata_is_admitted,
+            metadata_is_admitted=None if check_plan else admission,
             on_candidate_considered=self.provider.on_candidate_considered,
         )
         roots: dict[FileSearchKey, RangeProtocol[int]] = {}
         for package, allowed in self.provider.roots.items():
             encoded = trial.encode_range(package, allowed)
             if encoded.is_empty:
+                self.provider.check_cached_root(package)
                 return None
 
             roots[package] = encoded
@@ -181,11 +186,15 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         if selected is None:
             return None
 
-        return {
+        choices = {
             package: trial.tokens.files[token]
             for package, token in selected.items()
             if isinstance(package, str)
         }
+        if check_plan and not self.admits_selection(choices):
+            return None
+
+        return choices
 
     def try_live_candidates(self) -> dict[str, CandidateType] | None:
         """Try live choices, yielding to admission proofs when an exact pin matters."""
@@ -397,6 +406,15 @@ class _SelectedAdmission(Generic[CandidateType, RangeType, PinnedRequirementType
     def __call__(
         self, candidate: CandidateType, selected: Mapping[str, CandidateType]
     ) -> bool:
+        # An unselected dependency makes the plan incomplete if this file
+        # is reachable. An unreachable file cannot trigger the policy either.
+        if len(selected) < len(self.roots):
+            return True
+
+        children = self._dependency_names(candidate.package, candidate)
+        if children is None or any(child not in selected for child in children):
+            return True
+
         try:
             reachable = {
                 name: choice
@@ -407,9 +425,10 @@ class _SelectedAdmission(Generic[CandidateType, RangeType, PinnedRequirementType
         except IncompleteSelectionError:
             return True
 
-        return candidate not in reachable.values() or self.selection_is_admitted(
-            reachable
-        )
+        if reachable.get(candidate.package) != candidate:
+            return True
+
+        return self.selection_is_admitted(reachable)
 
 
 class _PreferredProvider(
@@ -458,8 +477,15 @@ class _PreferredProvider(
         positive_ranges: Mapping[FileSearchKey, RangeProtocol[int]],
         decisions: Mapping[FileSearchKey, int],
     ) -> None:
-        """Preferred validation queries directly instead of running a package scan."""
-        self.receive_decision_scan_hint(positive_ranges, decisions)
+        """Only per-file admission needs the decisions made so far."""
+        del positive_ranges
+        self.decisions = decisions
+
+    @override
+    def is_ready(self, package: FileSearchKey) -> bool:
+        """Every preferred file is non-yanked and reached from a root."""
+        del package
+        return True
 
     @override
     def encode_range(self, package: str, allowed: RangeType) -> Range[int]:

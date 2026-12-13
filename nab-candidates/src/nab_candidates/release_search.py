@@ -21,6 +21,7 @@ from nab_resolver.resolver import BaseProvider, Resolver
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 
 from ._compat import override
+from .admission import check_candidate_package
 from .lookahead import (
     DecisionConflict,
     RangeConflict,
@@ -317,6 +318,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
     def _live_files(self, package: str, allowed: VersionRange) -> Iterator[_Choice]:
         """Keep a stable file identity for each version in this search."""
         for choice in self.catalogue.ordered(package, allowed):
+            check_candidate_package(package, choice)
             if choice.yanked:
                 if self._matches_pin(choice):
                     raise _NeedsFileSearchError

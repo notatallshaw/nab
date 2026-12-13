@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from importlib.util import find_spec
 
 from nab_candidates.file_search import CatalogueAdmission, FileSearchProvider
@@ -33,6 +34,8 @@ def test_shared_provider_resolves_a_grounded_transitive_pin() -> None:
 
 
 if __name__ == "__main__":
+    assert "nab_resolver.proofs" not in sys.modules
+
     for module in ("packaging", "nab_markersets", "nab_provider", "typing_extensions"):
         assert find_spec(module) is None, module
 

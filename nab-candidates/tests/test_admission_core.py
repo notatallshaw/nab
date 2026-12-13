@@ -1280,6 +1280,99 @@ def test_contextual_metadata_refusal_keeps_its_selected_parent_guard() -> None:
     )
 
 
+@pytest.mark.parametrize("versions", [(1, 2), (2, 1)])
+def test_input_pin_matches_do_not_survive_a_search(versions: tuple[int, int]) -> None:
+    dep = Choice("dep", 1, yanked=True)
+    catalogue = Catalogue((dep,))
+    pins = [Pin("dep", versions[0])]
+    provider = FileSearchProvider(
+        CatalogueAdmission(catalogue, {"dep": Range.full()}, pins, {})
+    )
+
+    for version in versions:
+        pins[0] = Pin("dep", version)
+        if version == dep.version:
+            assert provider.select() == {"dep": dep}
+        else:
+            with pytest.raises(ResolutionError):
+                provider.select()
+
+
+def test_yanked_root_waits_for_the_first_matching_parent_pin() -> None:
+    dep = Choice("dep", 1, yanked=True)
+    other = Choice("other", 1)
+    grant = Choice("grant", 1)
+    later = Choice("later", 1)
+    choices = (dep, other, grant, later)
+    catalogue = Catalogue(choices)
+    catalogue.facts[other] = Data({"dep": Range.singleton(2)}, (Pin("dep", 2),))
+    catalogue.facts[grant] = Data({"dep": Range.singleton(1)}, (Pin("dep", 1),))
+    catalogue.facts[later] = Data({"dep": Range.singleton(1)}, (Pin("dep", 1),))
+    catalogue.facts[dep] = Data({"grant": Range.singleton(1)}, (Pin("grant", 1),))
+    roots = {item.package: Range[int].full() for item in choices}
+    provider = FileSearchProvider(CatalogueAdmission(catalogue, roots, (), {}))
+    decisions = {item.package: provider.identify(item) for item in choices}
+    key = YankAdmissionKey(decisions["dep"])
+
+    provider.receive_decision_scan_hint({}, decisions)
+    proof = provider.choose_version(key, Range[int].full())
+
+    assert proof is not None
+    assert provider.get_dependencies(key, proof) == {
+        "grant": Range.singleton(decisions["grant"])
+    }
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_input_pin_needs_a_path_to_a_transitive_yank(*, direct: bool) -> None:
+    app = Choice("app", 1)
+    dep = Choice("dep", 1, yanked=True)
+    catalogue = Catalogue((app, dep))
+    catalogue.facts[app] = Data({"dep": Range.full()})
+    roots = {"app": Range[int].full()}
+    if direct:
+        roots["dep"] = Range.full()
+
+    provider = FileSearchProvider(
+        CatalogueAdmission(catalogue, roots, (Pin("dep", 1),), {})
+    )
+    app_token, dep_token = provider.identify(app), provider.identify(dep)
+    key = YankAdmissionKey(dep_token)
+
+    provider.receive_decision_scan_hint({}, {"app": app_token, "dep": dep_token})
+    proof = provider.choose_version(key, Range[int].full())
+
+    assert proof is not None
+    expected = {} if direct else {"app": Range.singleton(app_token)}
+    assert provider.get_dependencies(key, proof) == expected
+
+
+def test_yanked_parents_prove_the_next_yank_and_reach_live_children() -> None:
+    app = Choice("app", 1)
+    first = Choice("first", 1, yanked=True)
+    second = Choice("second", 1, yanked=True)
+    leaf = Choice("leaf", 1)
+    catalogue = Catalogue((app, first, second, leaf))
+    catalogue.facts[app] = Data({"first": Range.singleton(1)}, (Pin("first", 1),))
+    catalogue.facts[first] = Data({"second": Range.singleton(1)}, (Pin("second", 1),))
+    catalogue.facts[second] = Data({"leaf": Range.full()})
+    provider = FileSearchProvider(
+        CatalogueAdmission(catalogue, {"app": Range.full()}, (), {})
+    )
+    decisions = {item.package: provider.identify(item) for item in catalogue.items}
+    key = YankAdmissionKey(decisions["second"])
+
+    provider.receive_decision_scan_hint({}, decisions)
+    proof = provider.choose_version(key, Range[int].full())
+
+    assert proof is not None
+    assert provider.get_dependencies(key, proof) == {
+        "app": Range.singleton(decisions["app"]),
+        "first": Range.singleton(decisions["first"]),
+    }
+    assert provider.is_ready(FileMetadataKey(decisions["leaf"]))
+
+
 def test_live_grounding_marks_only_reachable_metadata_ready() -> None:
     app, middle, leaf, orphan = (
         Choice(name, 1) for name in ("app", "middle", "leaf", "orphan")
