@@ -203,6 +203,22 @@ def test_release_batches_preserve_host_prerelease_policy_and_label_order(
     assert catalogue.order_candidates("sample", VersionRange.empty(), choices) == []
 
 
+def test_automatic_fallback_skips_prereleases_admitted_with_finals() -> None:
+    catalogue = Catalogue()
+    choices = [
+        VersionCandidate("sample", Version(label), yanked=False)
+        for label in ("1", "2rc1", "4", "5rc1")
+    ]
+    allowed = (
+        Requirement("sample>=2rc1,<3").specifier.to_range()
+        | Requirement("sample>=4").specifier.to_range()
+    )
+
+    ordered = catalogue.order_candidates("sample", allowed, choices)
+
+    assert [item.label for item in ordered] == ["4", "2rc1", "5rc1"]
+
+
 def test_ordered_listing_tracks_prerelease_policy_and_replaced_listing() -> None:
     class ChangingCatalogue(Catalogue):
         prereleases: bool | None = None

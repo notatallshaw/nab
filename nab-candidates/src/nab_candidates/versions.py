@@ -227,14 +227,19 @@ class VersionCandidateCatalogue(ABC, Generic[CandidateType, CandidateDataType]):
                 if not accepted:
                     break
 
-                # Automatic prerelease fallback is reconsidered after each batch.
                 result.extend(self.order_candidate_batch(package, accepted))
-                if len(accepted) == len(remaining):
+                if prereleases is not None or len(accepted) == len(remaining):
                     break
 
-                exhausted = set(accepted)
+                # Only prereleases can become eligible after removing the finals.
+                # Some may already have been admitted by an explicit bound.
+                admitted = {
+                    item.label for item in accepted if item.version.is_prerelease
+                }
                 remaining = [
-                    candidate for candidate in remaining if candidate not in exhausted
+                    item
+                    for item in remaining
+                    if item.version.is_prerelease and item.label not in admitted
                 ]
         return result
 
