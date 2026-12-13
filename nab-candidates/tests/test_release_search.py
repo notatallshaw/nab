@@ -55,6 +55,7 @@ class Wheels(VersionCandidateCatalogue[File, VersionCandidateMetadata]):
             f: VersionCandidateMetadata({}, ()) for f in files
         }
         self.reads: list[File] = []
+        self.ordering_inputs = 0
 
     @override
     def read_choices(self, package: str) -> tuple[File, ...]:
@@ -64,6 +65,13 @@ class Wheels(VersionCandidateCatalogue[File, VersionCandidateMetadata]):
     def read_candidate(self, candidate: File) -> VersionCandidateMetadata | None:
         self.reads.append(candidate)
         return self.metadata[candidate]
+
+    @override
+    def order_candidates(
+        self, package: str, allowed: VersionRange, choices: Sequence[File]
+    ) -> list[File]:
+        self.ordering_inputs += len(choices)
+        return super().order_candidates(package, allowed, choices)
 
 
 class ArchiveCatalogue(Wheels):
@@ -339,21 +347,11 @@ def test_literal_extra_bound_can_discover_its_direct_base_file() -> None:
 def test_repeated_source_conflicts_do_not_rescan_the_release_listing(
     *, alternating: bool, use_constraints: bool
 ) -> None:
-    class CountedArchives(ArchiveCatalogue):
-        ordering_inputs = 0
-
-        @override
-        def order_candidates(
-            self, package: str, allowed: VersionRange, choices: Sequence[File]
-        ) -> list[File]:
-            self.ordering_inputs += len(choices)
-            return super().order_candidates(package, allowed, choices)
-
     sources = [File("app", str(version), "sdist") for version in range(32)]
     runtimes = [File("runtime-a", "1")]
     if alternating:
         runtimes.append(File("runtime-b", "1"))
-    catalogue = CountedArchives(*sources, *runtimes)
+    catalogue = ArchiveCatalogue(*sources, *runtimes)
 
     for index, file in enumerate(sources[1:]):
         name = runtimes[index % len(runtimes)].package
@@ -444,18 +442,8 @@ def test_reconsidering_a_source_keeps_selected_extra_metadata() -> None:
 def test_wide_listing_with_an_absent_dependency_finds_an_older_release(
     max_rounds: int,
 ) -> None:
-    class CountedWheels(Wheels):
-        ordering_inputs = 0
-
-        @override
-        def order_candidates(
-            self, package: str, allowed: VersionRange, choices: Sequence[File]
-        ) -> list[File]:
-            self.ordering_inputs += len(choices)
-            return super().order_candidates(package, allowed, choices)
-
     files = [File("app", str(version)) for version in range(16)]
-    catalogue = CountedWheels(*files)
+    catalogue = Wheels(*files)
     full = VersionRange.full()
     rejected = VersionCandidateMetadata({"absent": full}, ())
     catalogue.metadata.update(dict.fromkeys(files[1:], rejected))
@@ -1529,11 +1517,31 @@ def test_constraint_can_hide_every_live_release() -> None:
     assert not host.reads
 
 
-def test_constrained_root_conflict_avoids_unrelated_metadata() -> None:
-    catalogue = Wheels(File("app", "1"), File("lib", "1"), File("lib", "3"))
+def test_successful_root_check_reuses_the_order_for_both_listings() -> None:
+    app, lib = File("app", "1"), File("lib", "1")
+    files = (app, lib, File("lib", "2"))
+    catalogue = Wheels(*files)
     session = PythonFileResolution.from_catalogue(
         catalogue,
-        {"app": VersionRange.full(), "lib": VersionRange.full()},
+        dict.fromkeys(("app", "lib"), VersionRange.full()),
+        (),
+        {"lib": VersionRange.singleton(lib.version)},
+        extend_exact_listings=False,
+        try_live=True,
+    )
+
+    assert session.solve().candidates == {"app": app, "lib": lib}
+    assert catalogue.ordering_inputs == len(files)
+
+
+def test_constrained_root_conflict_stops_before_later_listings() -> None:
+    catalogue = Wheels(
+        File("app", "1"), File("lib", "1"), File("lib", "3"), File("later", "1")
+    )
+    roots = dict.fromkeys(("app", "lib", "later"), VersionRange.full())
+    session = PythonFileResolution.from_catalogue(
+        catalogue,
+        roots,
         (),
         {"lib": VersionRange.singleton(Version("2"))},
         extend_exact_listings=False,
@@ -1544,7 +1552,40 @@ def test_constrained_root_conflict_avoids_unrelated_metadata() -> None:
         session.solve()
 
     assert failure.value.incompatibility is not None
+    assert catalogue.cached_choices("later") is None
     assert not catalogue.reads
+
+
+@pytest.mark.parametrize("failure", [ResolutionError, ResolutionLimitError])
+def test_root_listing_error_keeps_the_file_search_fallback(
+    failure: type[ResolutionError],
+) -> None:
+    class Interrupted(Wheels):
+        failed = False
+
+        @override
+        def read_choices(self, package: str) -> tuple[File, ...]:
+            if not self.failed:
+                self.failed = True
+                raise failure("listing unavailable")
+
+            return super().read_choices(package)
+
+    app, lib = File("app", "1"), File("lib", "1")
+    session = PythonFileResolution.from_catalogue(
+        Interrupted(app, lib),
+        dict.fromkeys(("app", "lib"), VersionRange.full()),
+        (),
+        {},
+        extend_exact_listings=False,
+        try_live=True,
+    )
+
+    if failure is ResolutionLimitError:
+        with pytest.raises(ResolutionLimitError):
+            session.solve()
+    else:
+        assert session.solve().candidates == {"app": app, "lib": lib}
 
 
 def test_unread_extra_files_share_the_same_base_version_conflict() -> None:
