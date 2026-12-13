@@ -1556,7 +1556,7 @@ class Provider:
         )
 
     def _prefetch_walk_ahead(
-        self, normalized: str, version_range: RangeProtocol[Version]
+        self, normalized: str, version_range: VersionRange
     ) -> None:
         """See :func:`nab_provider._provider.listings.prefetch.prefetch_walk_ahead`."""
         _prefetch.prefetch_walk_ahead(
@@ -2136,7 +2136,7 @@ class Provider:
         wheel_by_version: Mapping[Version, DistFile],
         package: str,
         all_versions: list[Version],
-        version_range: RangeProtocol[Version],
+        version_range: VersionRange,
     ) -> Version | None:
         """Run the decision-aware look-ahead scan over candidates.
 
@@ -2189,7 +2189,7 @@ class Provider:
         remaining: Iterator[Version],
         wheel_by_version: Mapping[Version, DistFile],
         broad_rejections: int,
-        version_range: RangeProtocol[Version],
+        version_range: VersionRange,
         *,
         first_candidate: Version | None = None,
     ) -> Version | None:
