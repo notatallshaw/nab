@@ -121,18 +121,18 @@ sha256 = "cf09d55b1e85a89576b036aeb71550bfd68320f3f21761ca329eadadad918638"
 
 [[packages]]
 name = "filelock"
-version = "4.3.2"
+version = "4.3.3"
 requires-python = ">=3.11"
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "filelock-4.3.2-py3-none-any.whl"
-upload-time = 2026-11-27T22:58:31.010906+00:00
-url = "https://files.pythonhosted.org/packages/d7/4f/6429bb372197194e65bb33885cd112c7008c2b9cf7496285874aa274e506/filelock-4.3.2-py3-none-any.whl"
-size = 244905
+name = "filelock-4.3.3-py3-none-any.whl"
+upload-time = 2026-12-04T18:20:47.249748+00:00
+url = "https://files.pythonhosted.org/packages/89/27/26e0ff3ad56081f0b33527ca308ff7ca75bbb6783013f63ba4f1f6cfa894/filelock-4.3.3-py3-none-any.whl"
+size = 245561
 
 [packages.wheels.hashes]
-sha256 = "02a8801bc6b2a80921bf3d7895c63084d53bae2a3c86783adce5ae2b89a1825b"
+sha256 = "a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3"
 
 [[packages]]
 name = "findpython"
@@ -170,7 +170,7 @@ sha256 = "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86"
 
 [[packages]]
 name = "hishel"
-version = "2.0.0"
+version = "2.1.0"
 requires-python = ">=3.10"
 dependencies = [
     { name = "anyio" },
@@ -182,17 +182,17 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "hishel-2.0.0-py3-none-any.whl"
-upload-time = 2026-11-05T14:10:40.115928+00:00
-url = "https://files.pythonhosted.org/packages/01/9e/3657bc96268326f911952e2b6d67494344ef0c49220db342f1d625cb2cf3/hishel-2.0.0-py3-none-any.whl"
-size = 81878
+name = "hishel-2.1.0-py3-none-any.whl"
+upload-time = 2026-12-05T15:04:53.714625+00:00
+url = "https://files.pythonhosted.org/packages/19/f6/2d6d2cb39a45b65d4fc5d4915bff6d56529cec859e8747d469ec5410b5a1/hishel-2.1.0-py3-none-any.whl"
+size = 82506
 
 [packages.wheels.hashes]
-sha256 = "3e96613d05a13d08d4ee22621dff3aebcdffbe41472efc2b5d4d01d6bd254983"
+sha256 = "4cd9d1666779aa31a4be7194e28db3e723778a9aab2be42cb9b7c4f5ef7fbe7b"
 
 [[packages]]
 name = "httpcore2"
-version = "2.17.1"
+version = "2.18.1"
 requires-python = ">=3.11"
 dependencies = [
     { name = "h11" },
@@ -201,17 +201,17 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "httpcore2-2.17.1-py3-none-any.whl"
-upload-time = 2026-12-03T14:47:38.673052+00:00
-url = "https://files.pythonhosted.org/packages/41/b8/9d380c914fa04858b241e4a83e3b45f6f0518a839d221e4f4472498aedb9/httpcore2-2.17.1-py3-none-any.whl"
-size = 86783
+name = "httpcore2-2.18.1-py3-none-any.whl"
+upload-time = 2026-12-07T12:51:52.188690+00:00
+url = "https://files.pythonhosted.org/packages/3a/99/f09b0debe5548a1c72bda118309d664b281d463670d7afc54094e21784ab/httpcore2-2.18.1-py3-none-any.whl"
+size = 87299
 
 [packages.wheels.hashes]
-sha256 = "b2c2d4eea12e99def2ff6df2b3c79db51a443af605ba05aff597dea495a0a5f8"
+sha256 = "7efa2a2bb6ee1c499859276252e65083b7ac434f9781a96c9a6d7178b9eec252"
 
 [[packages]]
 name = "httpx2"
-version = "2.17.1"
+version = "2.18.1"
 requires-python = ">=3.11"
 dependencies = [
     { name = "anyio" },
@@ -223,13 +223,13 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "httpx2-2.17.1-py3-none-any.whl"
-upload-time = 2026-12-03T14:47:39.842644+00:00
-url = "https://files.pythonhosted.org/packages/06/8f/c27911a14599cf1193f7a23bae6cf8c0cbed6526dc2919a44c5fbf355237/httpx2-2.17.1-py3-none-any.whl"
-size = 99038
+name = "httpx2-2.18.1-py3-none-any.whl"
+upload-time = 2026-12-07T12:51:53.786035+00:00
+url = "https://files.pythonhosted.org/packages/ec/bc/be583006efe6a5bd50d64d3bbbea90d2bd42a5541868eda4d13359e17d18/httpx2-2.18.1-py3-none-any.whl"
+size = 99428
 
 [packages.wheels.hashes]
-sha256 = "8bfe9522275b4ba60161493b4cd22d2c397ad31e52e99a594c46c91a519beae6"
+sha256 = "72412b3d2491b60287ed0d261b197e3b1b884212a2054925cc486a8f3d878372"
 
 [[packages]]
 name = "id"
@@ -251,18 +251,18 @@ sha256 = "f5ec41ed2629a508f5d0988eda142e190c9c6da971100612c4de9ad9f9b237ca"
 
 [[packages]]
 name = "idna"
-version = "3.20"
-requires-python = ">=3.9"
+version = "3.21"
+requires-python = ">=3.10"
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "idna-3.20-py3-none-any.whl"
-upload-time = 2026-09-17T14:11:03.168153+00:00
-url = "https://files.pythonhosted.org/packages/58/a2/bb081bab032533a855d44de1d56f8e8426114ff1ba5d1f07a438a0a654f8/idna-3.20-py3-none-any.whl"
-size = 69583
+name = "idna-3.21-py3-none-any.whl"
+upload-time = 2026-12-04T01:41:55.252470+00:00
+url = "https://files.pythonhosted.org/packages/1a/b2/3b613e8a32f9de30d202ae40031f4946248eb716797a3ecb4fc9d9610ef5/idna-3.21-py3-none-any.whl"
+size = 69750
 
 [packages.wheels.hashes]
-sha256 = "ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c"
+sha256 = "387ab0bbea1ee7a196ea5b24eb007bad0242cc3127fe96713939942bc9e720d7"
 
 [[packages]]
 name = "installer"
@@ -446,7 +446,7 @@ sha256 = "5fc53fdac9f7bd63fbcdc868fb5f90b4784d78a53a3d3388cd738b807441a20b"
 
 [[packages]]
 name = "python-discovery"
-version = "1.9.9"
+version = "1.9.10"
 requires-python = ">=3.9"
 dependencies = [
     { name = "filelock" },
@@ -454,13 +454,13 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "python_discovery-1.9.9-py3-none-any.whl"
-upload-time = 2026-11-30T15:50:30.413870+00:00
-url = "https://files.pythonhosted.org/packages/1c/63/22938d0afd3aff802a052c9d56fd118d305b752ef17f52e49e5d89f493d5/python_discovery-1.9.9-py3-none-any.whl"
-size = 100440
+name = "python_discovery-1.9.10-py3-none-any.whl"
+upload-time = 2026-12-04T15:44:01.173986+00:00
+url = "https://files.pythonhosted.org/packages/e7/2d/2ad82a254f697b28910aa18f461ad417c900e49d66c057b8cc8fcc72746c/python_discovery-1.9.10-py3-none-any.whl"
+size = 100527
 
 [packages.wheels.hashes]
-sha256 = "a69460fe821973cbe7586c6ddb6ccf2261debf2c05691b82c5c31a847615c309"
+sha256 = "c58a4bdba347a890db32a2d715025aa7445436dddd117614f1199de00a3d04b9"
 
 [[packages]]
 name = "python-dotenv"
@@ -622,8 +622,8 @@ sha256 = "0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3"
 
 [[packages]]
 name = "virtualenv"
-version = "21.15.14"
-requires-python = ">=3.9"
+version = "21.16.0"
+requires-python = ">=3.10"
 dependencies = [
     { name = "distlib" },
     { name = "filelock" },
@@ -634,17 +634,17 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "virtualenv-21.15.14-py3-none-any.whl"
-upload-time = 2026-11-27T23:02:25.785683+00:00
-url = "https://files.pythonhosted.org/packages/7e/71/1c7c4f72f4df10ef3cfe443631cdc0bae881a8abcb6bc87f2f442113dbd8/virtualenv-21.15.14-py3-none-any.whl"
-size = 5751246
+name = "virtualenv-21.16.0-py3-none-any.whl"
+upload-time = 2026-12-05T04:35:34.370827+00:00
+url = "https://files.pythonhosted.org/packages/54/9e/8fdc6e0fcd22b79a51f527651db33235c377fb0e56f7f0c465da57aca472/virtualenv-21.16.0-py3-none-any.whl"
+size = 3010829
 
 [packages.wheels.hashes]
-sha256 = "816503d7826a2269abc03f7f0dd48ffd3b63db1958a7a3cbeea5a70dd7fe0ff1"
+sha256 = "99bff8fa0105f9a18ce53d2e5e64c9c5a9014c085df3789634f794e347677623"
 
 [tool.nab]
 nab-version = "0.0.35.dev0"
-created-at = 2026-12-10T17:20:35.668170+00:00
+created-at = 2026-12-14T23:02:12.051108+00:00
 command-line = [
     "nab",
     "lock",
@@ -665,6 +665,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "9ffbb84c56ca7a7dd394c25d5a50848cdf3dbcccce2dd09ead88fdad3b0d799e"
-selection-inputs-sha256 = "7e10c655661f0416cd524a2a00d599cb518a0b5236fbd02a62fba4f14583ffc7"
-contents-sha256 = "158ae9f3d955d2d1a7c1f321f685167d48c3e405c5577d22ee18007dc27eda04"
+all-inputs-sha256 = "4aba2ad2f02ef4360b32038a9bd17cd8dd7a17395b980419618bfad2d191f07c"
+selection-inputs-sha256 = "4ca5f9637e6a2fea69acad0e5eb8835ca466e2b9d0cd155c1957eccece7d4c56"
+contents-sha256 = "eb60d5da7e5336c10466c09378267a5088e0b1954ce13bd9292eea6331f35fda"
