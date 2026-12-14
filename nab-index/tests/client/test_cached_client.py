@@ -3760,6 +3760,71 @@ class TestSdistArchiveHold:
 
 
 class TestGetSdistArchive:
+    @pytest.mark.parametrize("algorithm", ["sha256", "sha512"])
+    def test_reuse_held_archive_across_builds(
+        self, tmp_path: Path, algorithm: str
+    ) -> None:
+        url = "https://x/pkg.tar.gz"
+        body = build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
+        hashes = ((algorithm, hashlib.new(algorithm, body).hexdigest()),)
+        transport = _FakeTransport([_FakeResponse(body)])
+        cache = _make_cache(tmp_path)
+
+        async def go() -> None:
+            async with CachedAsyncSimpleClient(
+                transport, cache, sdist_archive_hold=SdistArchiveHold()
+            ) as client:
+                await client.get_sdist_files("pkg", "1.0", url, hashes)
+                assert (
+                    cache.get_build_sdist(
+                        "pkg", sdist_artifact_key("1.0", url), hashes[0]
+                    )
+                    is None
+                )
+                assert await client.get_sdist_archive("pkg", "1.0", url, hashes) == body
+
+            async with CachedAsyncSimpleClient(
+                transport, _make_cache(tmp_path)
+            ) as client:
+                assert await client.get_sdist_archive("pkg", "1", url, hashes) == body
+
+        asyncio.run(go())
+        assert len(transport.calls) == 1
+        archive = next(tmp_path.rglob("*.archive"))
+        assert cache.read_cache_entry(archive) is None
+        assert cache.clear_cache(kind="sdist")
+        assert not archive.exists()
+
+    @pytest.mark.parametrize(
+        "change", ["hash", "url", "index", "corruption", "unhashed"]
+    )
+    def test_cache_miss_refetches_the_archive(
+        self, tmp_path: Path, change: str
+    ) -> None:
+        async def read(cache: OnDiskCache, url: str, digest: bytes | None) -> bytes:
+            hashes = (("sha256", hashlib.sha256(digest).hexdigest()),) if digest else ()
+            async with CachedAsyncSimpleClient(transport, cache) as client:
+                return await client.get_sdist_archive("pkg", "1", url, hashes)
+
+        url = "https://x/pkg.tar.gz"
+        cache = _make_cache(tmp_path)
+        expected = b"second" if change in ("hash", "unhashed") else b"first"
+        transport = _FakeTransport([_FakeResponse(b"first"), _FakeResponse(expected)])
+        assert asyncio.run(read(cache, url, b"first")) == b"first"
+
+        if change == "url":
+            url = "https://x/other.tar.gz"
+        elif change == "index":
+            cache = OnDiskCache(tmp_path, "https://other/simple/")
+        elif change == "corruption":
+            archive = next(tmp_path.rglob("*.archive"))
+            archive.write_bytes(b"damaged")
+            assert cache.read_cache_entry(archive) is not None
+
+        digest = None if change == "unhashed" else expected
+        assert asyncio.run(read(cache, url, digest)) == expected
+        assert len(transport.calls) == 2
+
     def test_matching_hash_returns_bytes(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         body = build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])

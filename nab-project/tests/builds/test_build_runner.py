@@ -214,16 +214,23 @@ def _build_remote_python_requirement(
 
 
 @respx.mock
-def test_build_metadata_reuse_follows_the_archive_and_clear(tmp_path: Path) -> None:
+def test_build_metadata_reuse_follows_the_archive_and_clear(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     archive = tmp_path / "demo-1.0.zip"
     url = "https://files.example.com/demo-1.0.zip"
-    _make_buildable_sdist(archive, "demo", "1.0", requires_python=">=3.10")
+    monkeypatch.setenv("NAB_TEST_BUILD_TRACE", str(tmp_path / "builds.txt"))
+    monkeypatch.setenv("NAB_TEST_PYTHON_1.0", ">=3.10")
+    _make_buildable_sdist(
+        archive, "demo", "1.0", requires_python=">=3.10", trace_build=True
+    )
     data = archive.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     source = respx.get(url).mock(return_value=httpx.Response(200, content=data))
     build = partial(_build_remote_python_requirement, tmp_path / "cache", url)
 
     assert build(digest) == ">=3.10"
+    monkeypatch.setenv("NAB_TEST_PYTHON_1.0", ">=3.11")
     assert build(digest) == ">=3.10"
     assert source.call_count == 1
 
@@ -233,15 +240,15 @@ def test_build_metadata_reuse_follows_the_archive_and_clear(tmp_path: Path) -> N
     cache.clear_cache(kind="build-metadata")
 
     assert cache.get_metadata("other", wheel_url) == "Name: other\n"
-    assert build(digest) == ">=3.10"
-    assert source.call_count == 2
+    assert build(digest) == ">=3.11"
+    assert source.call_count == 1
 
     _make_buildable_sdist(archive, "demo", "1.0", requires_python=">=3.12")
     updated = archive.read_bytes()
     source.mock(return_value=httpx.Response(200, content=updated))
 
     assert build(hashlib.sha256(updated).hexdigest()) == ">=3.12"
-    assert source.call_count == 3
+    assert source.call_count == 2
 
 
 @respx.mock
@@ -250,24 +257,33 @@ def test_build_metadata_reuse_follows_the_archive_and_clear(tmp_path: Path) -> N
     [(False, True, "demo"), (True, False, "demo"), (True, True, "other")],
 )
 def test_metadata_is_rebuilt_without_a_matching_cache_identity(
-    tmp_path: Path, *, enabled: bool, hashed: bool, name: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    enabled: bool,
+    hashed: bool,
+    name: str,
 ) -> None:
     archive = tmp_path / "demo-1.0.zip"
     url = "https://files.example.com/demo-1.0.zip"
-    _make_buildable_sdist(archive, "demo", "1.0", requires_python=">=3.10")
+    monkeypatch.setenv("NAB_TEST_BUILD_TRACE", str(tmp_path / "builds.txt"))
+    _make_buildable_sdist(
+        archive, "demo", "1.0", requires_python=">=3.10", trace_build=True
+    )
     data = archive.read_bytes()
     digest = hashlib.sha256(data).hexdigest() if hashed else ""
     source = respx.get(url).mock(return_value=httpx.Response(200, content=data))
 
-    for _ in range(2):
+    for required in (">=3.10", ">=3.11"):
+        monkeypatch.setenv("NAB_TEST_PYTHON_1.0", required)
         assert (
             _build_remote_python_requirement(
                 tmp_path / "cache", url, digest, enabled=enabled, name=name
             )
-            == ">=3.10"
+            == required
         )
 
-    assert source.call_count == 2
+    assert source.call_count == (1 if hashed else 2)
 
 
 @respx.mock

@@ -37,7 +37,7 @@ Use `nab cache clear KIND` to remove one kind of cached data, including its olde
 | `build-wheels`      | Downloaded wheels and unpacked files for isolated builds |
 | `dependency-inputs` | Cached dependency declarations from source archives      |
 | `metadata`          | Wheel metadata                                           |
-| `sdist`             | Source distribution records                              |
+| `sdist`             | Source distribution metadata and cached build archives   |
 | `simple`            | Raw and parsed index listings and cached misses          |
 | `vcs`               | Repository clones                                        |
 
@@ -59,7 +59,8 @@ cache flags override those sources.
 | -------------------------- | --------------------------------------------------------------- |
 | Index listing              | Reuse during its freshness window. Revalidate after it expires. |
 | Index 404                  | Reuse during a freshness window of at most 600 seconds.         |
-| Metadata and sdist records | Reuse by artifact without revalidation.                         |
+| Package metadata           | Reuse by artifact without revalidation.                         |
+| Source archives for builds | Check the archive against the hash in the index listing.        |
 
 Nab sends `If-None-Match` for a stale listing with a usable ETag and a recorded page URL. A
 `304 Not Modified` from that page refreshes the cached listing. If a redirect leads to a different
