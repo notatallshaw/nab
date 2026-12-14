@@ -305,43 +305,30 @@ class TestSpeculativePrefetch:
         deps = provider.get_dependencies("foo", V("1.0"))
         assert "bar" in deps
 
-    def test_root_requirement_prefetches_within_range(self) -> None:
-        """The root batch holds the newest in-range versions, PREFETCH_BATCH of them."""
-        wheels = [make_wheel(f"{n}.0") for n in range(20, 0, -1)]
-        coordinator = make_coordinator(wheels, package="foo")
-        root_reqs = {"foo": SpecifierSet("<15.0").to_range()}
-        provider = Provider(coordinator, target=_PY312, root_requirements=root_reqs)
-        provider.fetch_versions("foo")
-        newest_first = [f"{n}.0" for n in range(14, 0, -1)]
-        assert (
-            _prefetched_batch_versions(coordinator)
-            == newest_first[: Provider.PREFETCH_BATCH]
-        )
-
     @pytest.mark.parametrize(
-        "strategy",
-        [ResolutionStrategy.LOWEST, ResolutionStrategy.LOWEST_DIRECT],
+        ("strategy", "expected"),
+        [
+            (ResolutionStrategy.HIGHEST, "3.0"),
+            (ResolutionStrategy.LOWEST, "2.0"),
+            (ResolutionStrategy.LOWEST_DIRECT, "2.0"),
+        ],
     )
-    def test_root_batch_is_oldest_first_under_lowest(
-        self, strategy: ResolutionStrategy
+    def test_root_prefetch_starts_with_one_in_range_release(
+        self, strategy: ResolutionStrategy, expected: str
     ) -> None:
-        """Under a lowest strategy the batch follows choose_version: oldest first."""
-        wheels = [make_wheel(f"{n}.0") for n in range(20, 0, -1)]
+        wheels = [make_wheel(f"{n}.0") for n in range(4, 0, -1)]
         coordinator = make_coordinator(wheels, package="foo")
-        root_reqs = {"foo": SpecifierSet("<15.0").to_range()}
         provider = Provider(
             coordinator,
             target=_PY312,
-            root_requirements=root_reqs,
+            root_requirements={"foo": SpecifierSet(">=2,<4").to_range()},
             resolution_strategy=strategy,
             direct_packages=frozenset({"foo"}),
         )
+
         provider.fetch_versions("foo")
-        oldest_first = [f"{n}.0" for n in range(1, 15)]
-        assert (
-            _prefetched_batch_versions(coordinator)
-            == oldest_first[: Provider.PREFETCH_BATCH]
-        )
+
+        assert _prefetched_batch_versions(coordinator) == [expected]
 
     def test_no_prefetch_when_no_versions(self) -> None:
         """No speculative prefetch for empty package listings."""
@@ -434,6 +421,7 @@ class TestSidecarDigestForwarding:
         provider = Provider(
             coordinator,
             target=_PY312,
+            root_metadata_versions=2,
             root_requirements={"foo": SpecifierSet(">=1.0").to_range()},
         )
 
@@ -544,23 +532,31 @@ class TestBatchPrefetchUrlDepRefusal:
 
 
 class TestSpeculativePrefetchBatchLimit:
-    def test_batch_limit_stops_at_prefetch_batch(self) -> None:
-        """Prefetch stops collecting items once PREFETCH_BATCH is reached."""
-        # Create more wheels than PREFETCH_BATCH
-        wheels = [make_wheel(f"{i}.0") for i in range(40, 0, -1)]
-        coordinator = make_coordinator(
-            wheels,
-            metadata_text="Metadata-Version: 2.1\nName: foo\nVersion: 1.0\n",
-            package="foo",
+    @pytest.mark.parametrize(
+        ("strategy", "expected"),
+        [
+            (ResolutionStrategy.HIGHEST, ["4.0", "3.0"]),
+            (ResolutionStrategy.LOWEST, ["2.0", "3.0"]),
+            (ResolutionStrategy.LOWEST_DIRECT, ["2.0", "3.0"]),
+        ],
+    )
+    def test_explicit_root_window_follows_resolution_order(
+        self, strategy: ResolutionStrategy, expected: list[str]
+    ) -> None:
+        wheels = [make_wheel(f"{n}.0") for n in range(5, 0, -1)]
+        coordinator = make_coordinator(wheels, package="foo")
+        provider = Provider(
+            coordinator,
+            target=_PY312,
+            root_requirements={"foo": SpecifierSet(">=2,<5").to_range()},
+            root_metadata_versions=2,
+            resolution_strategy=strategy,
+            direct_packages=frozenset({"foo"}),
         )
-        root_reqs = {"foo": SpecifierSet(">=1.0").to_range()}
-        provider = Provider(coordinator, target=_PY312, root_requirements=root_reqs)
+
         provider.fetch_versions("foo")
-        newest_first = [f"{i}.0" for i in range(40, 0, -1)]
-        assert (
-            _prefetched_batch_versions(coordinator)
-            == newest_first[: Provider.PREFETCH_BATCH]
-        )
+
+        assert _prefetched_batch_versions(coordinator) == expected
 
     def test_batch_skips_already_cached_deps(self) -> None:
         """Prefetch skips versions with deps already in cache."""

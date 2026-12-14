@@ -4728,7 +4728,7 @@ def test_backend_repeats_bootstrap_requirement(
 
 
 @pytest.mark.parametrize("additional_root", [False, True])
-def test_single_build_requirement_prefetches_one_root_sidecar(
+def test_build_prefetches_one_sidecar_even_with_other_requirements(
     build_index_url: str, tmp_path: Path, additional_root: bool
 ) -> None:
     index = tmp_path / "index"
@@ -4761,11 +4761,9 @@ def test_single_build_requirement_prefetches_one_root_sidecar(
         pass
 
     resolve, download = factory.clients
-    expected = ("1.0", "2.0", "3.0") if additional_root else ("3.0",)
-    assert {url for url in resolve.requests if url.endswith(".metadata")} == {
-        f"{build_index_url}basedep/basedep-{version}-py3-none-any.whl.metadata"
-        for version in expected
-    }
+    assert [url for url in resolve.requests if url.endswith(".metadata")] == [
+        f"{build_index_url}basedep/basedep-3.0-py3-none-any.whl.metadata"
+    ]
     assert any(
         url.endswith("/basedep-3.0-py3-none-any.whl") for url in download.requests
     )

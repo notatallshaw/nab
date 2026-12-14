@@ -35,9 +35,8 @@ if TYPE_CHECKING:
     from ...provider import DistFile, Provider
 
 
-# Matched to the provider's look-ahead abort threshold: prefetching 8 versions
-# covers the worst-case abort scan without overshooting.  Used by the
-# speculative root-batch prefetch and by the pipelined scan's batch.
+# After a rejection, fetch alternatives in batches that match the number of
+# candidates the provider checks before reconsidering a common blocker.
 PREFETCH_BATCH = 8
 
 
@@ -52,9 +51,8 @@ def speculative_prefetch(
 
     Called from fetch_versions and prioritize when a listing
     first becomes available. For constrained root requirements,
-    batch-prefetch the first N candidates within the root range
-    so choose_version's look-ahead finds them cached. For
-    transitive deps, just prefetch the single best candidate.
+    use the configured window of in-range candidates. For transitive
+    dependencies, prefetch the single best candidate.
     """
     if provider.checking_aligned_releases:
         return

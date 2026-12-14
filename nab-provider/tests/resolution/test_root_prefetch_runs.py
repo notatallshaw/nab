@@ -37,7 +37,9 @@ def test_repeated_versions_share_queries_without_deduplicating_files(
     port = make_coordinator(
         [dist for _, dist in rows], auto_metadata=True, package="demo"
     )
-    provider = Provider(port, resolution_strategy=strategy)
+    provider = Provider(
+        port, resolution_strategy=strategy, root_metadata_versions=len(rows)
+    )
     root_range = SpecifierSet("==2").to_range()
     queries: list[Version] = []
     original = VersionRange.__contains__

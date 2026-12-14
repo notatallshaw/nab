@@ -528,10 +528,10 @@ class Provider:
             raise ValueError(msg)
 
         self._lookahead_versions = lookahead_versions
+        # Try one release per root before spending requests on alternatives.
+        # A rejected candidate still starts the full pipelined scan.
         self.root_metadata_versions = (
-            _prefetch.PREFETCH_BATCH
-            if root_metadata_versions is None
-            else root_metadata_versions
+            1 if root_metadata_versions is None else root_metadata_versions
         )
 
         self.coordinator = coordinator
