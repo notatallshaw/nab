@@ -3448,12 +3448,31 @@ class Provider:
         The coming scan re-reads the index, then holds any name it finds still
         in flight that way until the next call.
 
-        Offers no probe under :attr:`DecisionOrder.STABLE`, where a scan waits
-        for a listing instead of ranking its absence and so has nothing to wait
-        on between scans.
+        Stable scans wait for registry listings, but declared sources have no
+        listing until the provider materializes them.
         """
         self._scan_generation += 1
-        return None if self.settle_listings else self._listing_landed
+        if not self.settle_listings:
+            return self._listing_landed
+
+        if type(self) is Provider and (
+            self.local_sources or self.vcs_sources or self.archive_sources
+        ):
+            return self._stable_key_changed
+        return None
+
+    def _stable_key_changed(self, package: str) -> bool:
+        """Reuse the single-candidate priority until a declared source is ready."""
+        _, _, name = self.split_and_normalize(package)
+        if (
+            name in self.local_sources
+            or name in self.vcs_sources
+            or name in self.archive_sources
+        ):
+            return self.is_ready(package)
+
+        # A failed or incomplete registry lookup still needs the regular scan.
+        return True
 
     def _listing_landed(self, package: str) -> bool:
         """Return whether the listing ``package``'s key waits on has arrived.
