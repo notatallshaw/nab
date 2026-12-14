@@ -594,7 +594,11 @@ class Provider:
             canonicalize_name(name): version
             for name, version in (preferences or {}).items()
         }
-        self._package_overrides = tuple(package_overrides)
+
+        # A package can have several rules for different fields or version ranges.
+        self._package_overrides: dict[str, list[PackageOverride]] = {}
+        for rule in package_overrides:
+            self._package_overrides.setdefault(rule.name, []).append(rule)
         self._index_overrides: Mapping[str, IndexOverride] = index_overrides or {}
 
         # With no override on either surface, every lookup is the global default.
@@ -604,7 +608,7 @@ class Provider:
         # listing filter can skip the per-candidate dispatch otherwise.
         self.overrides_set_time = any(
             o.uploaded_prior_to is not None or o.uploaded_prior_to_disabled
-            for o in self._package_overrides
+            for o in package_overrides
         ) or any(
             o.uploaded_prior_to is not None or o.uploaded_prior_to_disabled
             for o in self._index_overrides.values()
@@ -978,7 +982,7 @@ class Provider:
         # A subclass can supply a policy for files outside the configured rules.
         if type(self) is not Provider:
             return self.has_overrides
-        if any(override.name == package for override in self._package_overrides):
+        if package in self._package_overrides:
             return True
 
         index = (
@@ -1032,25 +1036,24 @@ class Provider:
         bare-name requirement (full range); a version-scoped override does
         not govern such a source's build decision.
         """
+        rules = self._package_overrides.get(canonical_name, ())
         assume_universal = self.assume_universal_deps
-        for override in self._package_overrides:
-            if (
-                override.name == canonical_name
-                and override.assume_universal_deps is not None
-                and not str(override.requirement.specifier)
+        for override in rules:
+            if override.assume_universal_deps is not None and not str(
+                override.requirement.specifier
             ):
                 assume_universal = override.assume_universal_deps
+
         if (
             self.target is not None
             and self.target.platform_spec is not None
             and not assume_universal
         ):
             return BuildPolicy.NEVER
-        for override in self._package_overrides:
-            if (
-                override.name == canonical_name
-                and override.build_policy is not None
-                and not str(override.requirement.specifier)
+
+        for override in rules:
+            if override.build_policy is not None and not str(
+                override.requirement.specifier
             ):
                 return override.build_policy
         return self.build_policy
@@ -1274,9 +1277,7 @@ class Provider:
         deps: tuple[Requirement, ...] | None = None
         requires_python: str | None = None
         provides_extra: tuple[str, ...] | None = None
-        for override in self._package_overrides:
-            if override.name != canonical_name:
-                continue
+        for override in self._package_overrides.get(canonical_name, ()):
             if str(override.requirement.specifier):
                 continue
             if deps is None and override.dependencies is not None:
@@ -1320,9 +1321,7 @@ class Provider:
         At most one matches because the parse-time non-overlap check
         forbids two same-field entries with overlapping ranges.
         """
-        for override in self._package_overrides:
-            if override.name != canonical_name:
-                continue
+        for override in self._package_overrides.get(canonical_name, ()):
             if version not in override.version_range:
                 continue
             if sets_field(override) is not _Unset.FIELD:
@@ -2919,7 +2918,8 @@ class Provider:
         return len(
             {
                 override.name
-                for override in self._package_overrides
+                for rules in self._package_overrides.values()
+                for override in rules
                 if override.source_label == label
             }
         )
@@ -2934,8 +2934,8 @@ class Provider:
         """Suggest a standard selector outside existing ranges setting the field."""
         scoped = [
             override
-            for override in self._package_overrides
-            if override.name == canonical_name and value(override) is not _Unset.FIELD
+            for override in self._package_overrides.get(canonical_name, ())
+            if value(override) is not _Unset.FIELD
         ]
         if not scoped:
             return None
@@ -2968,12 +2968,8 @@ class Provider:
         ``[[package-rules]]`` entry is an array element rather than that
         table, so it does not collide.
         """
-        for override in self._package_overrides:
-            if (
-                override.name_keyed
-                and override.name == canonical_name
-                and str(override.requirement) == canonical_name
-            ):
+        for override in self._package_overrides.get(canonical_name, ()):
+            if override.name_keyed and str(override.requirement) == canonical_name:
                 return override
         return None
 
