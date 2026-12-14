@@ -264,7 +264,9 @@ class FetchCoordinator:
         self.prefetch_settings = resolve_prefetch_settings(transport, prefetch_settings)
         self._metadata_prefetch_filters: dict[str, Callable[[str], bool]] = {}
         self._metadata_prefetch_defer: Callable[[str], bool] | None = None
-        self._metadata_prefetch_admit: Callable[[list[WheelFile]], bool] | None = None
+        self._metadata_prefetch_admission: tuple[
+            Callable[[list[WheelFile]], bool] | None, frozenset[str]
+        ] = (None, frozenset())
         self._metadata_prefetch_selector: (
             Callable[[list[WheelFile]], WheelFile] | None
         ) = None
@@ -1399,9 +1401,17 @@ class FetchCoordinator:
         self, admit: Callable[[list[WheelFile]], bool] | None
     ) -> None:
         """Apply automatic admission only within the default version window."""
-        self._metadata_prefetch_admit = (
-            admit if self.prefetch_settings.metadata_versions is None else None
-        )
+        self.set_scoped_metadata_prefetch_admission(admit, frozenset())
+
+    def set_scoped_metadata_prefetch_admission(
+        self,
+        admit: Callable[[list[WheelFile]], bool] | None,
+        exceptions: frozenset[str],
+    ) -> None:
+        """Publish a single snapshot for the fetch thread to read per listing."""
+        if self.prefetch_settings.metadata_versions is not None:
+            admit = None
+        self._metadata_prefetch_admission = admit, exceptions
 
     @property
     def _prefetch_count(self) -> int:
@@ -1433,7 +1443,10 @@ class FetchCoordinator:
         # Keep one target's ranking for this listing's speculative requests.
         selector = self._metadata_prefetch_selector
         defer = self._metadata_prefetch_defer
-        admit = self._metadata_prefetch_admit
+        admit, exceptions = self._metadata_prefetch_admission
+        if package in exceptions:
+            admit = None
+
         for wheels in reversed(newest.values()):
             # Ranking ties keep the listing's original wheel order.
             wheels.reverse()

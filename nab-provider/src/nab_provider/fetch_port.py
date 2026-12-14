@@ -46,6 +46,7 @@ __all__ = [
     "RangeMetadataResult",
     "RangeOutcome",
     "RequiredWheelPrefetch",
+    "ScopedMetadataPrefetchAdmission",
     "Waitable",
 ]
 
@@ -69,6 +70,19 @@ class MetadataPrefetchAdmission(Protocol):
         self, admit: Callable[[list[WheelFile]], bool] | None
     ) -> None:
         """Use a pure candidate-group predicate; explicit windows take priority."""
+        ...
+
+
+@runtime_checkable
+class ScopedMetadataPrefetchAdmission(MetadataPrefetchAdmission, Protocol):
+    """Apply the default metadata check only to names without package overrides."""
+
+    def set_scoped_metadata_prefetch_admission(
+        self,
+        admit: Callable[[list[WheelFile]], bool] | None,
+        exceptions: frozenset[str],
+    ) -> None:
+        """Replace the candidate check and its canonical package exceptions together."""
         ...
 
 

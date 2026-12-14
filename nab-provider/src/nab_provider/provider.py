@@ -94,6 +94,7 @@ from .fetch_port import (
     MetadataPrefetchAdmission,
     MetadataPrefetchDeferral,
     MetadataPrefetchHints,
+    ScopedMetadataPrefetchAdmission,
 )
 from .index.files import DistFile, SdistFile, WheelFile
 from .index.snapshot import (
@@ -888,10 +889,21 @@ class Provider:
                     cutoff=self.uploaded_prior_to,
                 )
                 if type(self) is Provider
-                and not self.has_overrides
+                and not self._index_overrides
                 and target is not None
                 else None
             )
+
+            # A package rule can relax the cutoff or Python requirement for its
+            # own releases. Older coordinators cannot distinguish those names.
+            if admission is not None and self._package_overrides:
+                if isinstance(self.coordinator, ScopedMetadataPrefetchAdmission):
+                    self.coordinator.set_scoped_metadata_prefetch_admission(
+                        admission, frozenset(self._package_overrides)
+                    )
+                    return
+                admission = None
+
             self.coordinator.set_metadata_prefetch_admission(admission)
 
     def _prefetch_root_listings(self) -> None:

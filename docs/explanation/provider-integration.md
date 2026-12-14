@@ -57,9 +57,9 @@ The fetch coordinator can use these optional interfaces to decide what to prefet
   requirements.
 - `MetadataArtifactHints` chooses a wheel within each release using the provider's wheel ranking for
   the target.
-- `MetadataPrefetchAdmission` skips a release when every candidate wheel for that request rules out
-  the target Python. Missing or malformed Python bounds allow the request. A skipped release leaves
-  its place in the window empty. See
+- `MetadataPrefetchAdmission` skips a release if no wheel meets both the upload cutoff and the
+  target Python version. Missing or malformed Python bounds pass the Python check. A skipped release
+  leaves its place in the window empty. See
   [how Nab compares Python versions](../reference/target-environment.md).
 - `MetadataPrefetchDeferral` lets Nab wait for a dependency's version range before prefetching a
   prerelease. `first_matching_version` then applies the same selection rules as a required request,
@@ -71,8 +71,11 @@ The fetch coordinator can use these optional interfaces to decide what to prefet
 
 Custom fetch coordinators can implement just the interfaces they use. With the built-in provider:
 
-- Automatic prerelease deferral and Python-bound admission apply to the default prefetch window.
-- Package overrides disable the Python-bound check.
+- Automatic prerelease deferral and the Python and upload checks apply to the default prefetch
+  window.
+- With `ScopedMetadataPrefetchAdmission`, a package override disables the Python and upload checks
+  only for that package. Coordinators without this interface disable both checks for all packages
+  when any package has an override. An index override always disables both checks for all packages.
 - A version preference postpones default prefetch for transitive dependencies. Package overrides and
   lowest-version ordering skip that postponement.
 
