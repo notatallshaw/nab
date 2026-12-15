@@ -1289,6 +1289,20 @@ class TestGetFiles:
             "pkg-1.0.zip",
         ]
 
+    def test_repeated_304_reuses_the_rebuilt_listing(self, tmp_path: Path) -> None:
+        cache = _make_cache(tmp_path)
+        cache.put_simple("pkg", LISTING_BYTES, _stale_etag_policy(max_age=0))
+        transport = _FakeTransport([_FakeResponse(b"", status=304) for _ in range(2)])
+        stats = ParsedCacheStats()
+
+        first = _run_get_files(transport, cache, "pkg", parsed_stats=stats)
+        second = _run_get_files(transport, cache, "pkg", parsed_stats=stats)
+
+        assert first == second
+        assert [file.filename for file in second] == ["pkg-1.0-py3-none-any.whl"]
+        assert len(transport.calls) == 2
+        assert stats.hit == 1
+
     def test_304_parses_the_cached_body_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -3429,25 +3443,20 @@ class TestGetSdistFiles:
 
         assert asyncio.run(go()) == ("Name: pkg\n", None)
 
-    @pytest.mark.parametrize("files", [("Name: pkg\n", None), (None, None)])
-    def test_legacy_sdist_key_is_promoted_for_equivalent_versions(
-        self, tmp_path: Path, files: tuple[str | None, str | None]
-    ) -> None:
+    def test_offline_miss_for_unnormalized_sdist_key(self, tmp_path: Path) -> None:
         url = "https://x/pkg-1.0.tar.gz"
-        legacy_key = "artifact-" + hashlib.sha256(f"1.0\0{url}".encode()).hexdigest()
+        key = "artifact-" + hashlib.sha256(f"1.0\0{url}".encode()).hexdigest()
         cache = _make_cache(tmp_path)
-        cache.put_sdist_files("pkg", legacy_key, *files)
-        transport = _FakeTransport()
+        cache.put_sdist_files("pkg", key, "Name: pkg\n", None)
 
         async def read() -> None:
             async with CachedAsyncSimpleClient(
-                transport, cache, offline=True
+                _FakeTransport(), cache, offline=True
             ) as client:
-                assert await client.get_sdist_files("pkg", "1.0", url) == files
-                assert await client.get_sdist_files("pkg", "1", url) == files
+                await client.get_sdist_files("pkg", "1.0", url)
 
-        asyncio.run(read())
-        assert transport.calls == []
+        with pytest.raises(OfflineError):
+            asyncio.run(read())
 
     def test_cold_cache_fetches_and_stores_both(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
@@ -4215,7 +4224,7 @@ class TestGetRangeMetadata:
         assert result.text == _RANGE_META.decode()
         assert result.outcome is RangeOutcome.PARTIAL
         assert transport.calls > 0
-        # Recovered METADATA lands in the metadata-v1 store keyed by wheel URL.
+        # Recovered METADATA lands in the metadata store keyed by wheel URL.
         assert cache.get_metadata("pkg", _WHEEL_URL) == _RANGE_META.decode()
 
     def test_warm_range_cache_returns_without_transport(self, tmp_path: Path) -> None:
@@ -4640,6 +4649,24 @@ class TestNegativeCaching:
         with pytest.raises(OfflineError, match="absent"):
             _run_get_files(transport, cache, "absent", offline=True)
         assert transport.calls == []
+
+    @pytest.mark.parametrize("offline", [False, True])
+    def test_404_replaces_an_expired_listing(
+        self, tmp_path: Path, *, offline: bool
+    ) -> None:
+        cache = _make_cache(tmp_path)
+        transport = _FakeTransport(
+            [
+                _FakeResponse(LISTING_BYTES, headers={"cache-control": "max-age=0"}),
+                _FakeResponse(b"", status=404, headers={"cache-control": "max-age=60"}),
+            ]
+        )
+
+        assert _run_get_files(transport, cache, "pkg")
+        assert _run_get_files(transport, cache, "pkg") == []
+
+        assert _run_get_files(transport, cache, "pkg", offline=offline) == []
+        assert len(transport.calls) == 2
 
     def test_revalidate_404_writes_sentinel(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
@@ -5272,7 +5299,17 @@ def _revalidation_client(
     cache: OnDiskCache, requests: int = 1
 ) -> CachedAsyncSimpleClient:
     """Seed a stale listing and return a client whose requests all revalidate it."""
-    cache.put_simple("pkg", LISTING_BYTES, _stale_etag_policy(max_age=0, etag="old"))
+    # Seed both records so only the policy needs writing during revalidation.
+    policy = _stale_etag_policy(max_age=0, etag="old")
+    digest = cache.put_simple("pkg", LISTING_BYTES, policy)
+    assert digest is not None
+    files = parse_files(
+        LISTING, "https://pypi.org/simple/", "pkg", page_url=policy.page_url
+    )
+    cache.put_simple_parsed(
+        "pkg", encode_parsed(files, digest, page_url=policy.page_url)
+    )
+
     responses = [
         _FakeResponse(b"", status=304, headers={"cache-control": "max-age=0"})
         for _ in range(requests)

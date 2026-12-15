@@ -39,7 +39,7 @@ Supported imports:
                               raise_unless_ok
     nab_index.http.urllib3  Urllib3AsyncTransport
     nab_index.simple.cached  CachedAsyncSimpleClient, ParsedCacheStats,
-                             SdistArchiveHold, read_fresh_listing
+                             SdistArchiveHold, read_bound_listing, read_fresh_listing
     nab_index.simple.client  AsyncSimpleClient
     nab_index.simple.local  LocalIndexClient, UnreadableLocalIndexError
     nab_index.simple.routing  IndexClient, MultiIndexClient

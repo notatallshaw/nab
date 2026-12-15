@@ -28,7 +28,6 @@ from nab_index.cache._store import (
     CACHE_VERSION_METADATA,
     CACHE_VERSION_SDIST,
     CACHE_VERSION_SIMPLE,
-    CACHE_VERSION_SIMPLE_NEG,
     CACHE_VERSION_SIMPLE_PARSED,
     _add_owner_mode,
     _index_dirname,
@@ -40,7 +39,6 @@ from nab_index.vcs_request import VcsRequest
 
 # Derived so a bucket-version bump does not need every path updated.
 SIMPLE_BUCKET = f"simple-{CACHE_VERSION_SIMPLE}"
-NEG_BUCKET = f"simple-neg-{CACHE_VERSION_SIMPLE_NEG}"
 METADATA_BUCKET = f"metadata-{CACHE_VERSION_METADATA}"
 SDIST_BUCKET = f"sdist-{CACHE_VERSION_SDIST}"
 PARSED_BUCKET = f"simple-parsed-{CACHE_VERSION_SIMPLE_PARSED}"
@@ -385,21 +383,6 @@ class TestOnDiskCache:
         cache.put_sdist_files("foo", "1.0", "Name: \ud800\n", None)
         assert cache.get_sdist_files("foo", "1.0") == ("Name: \ud800\n", None)
 
-    def test_sdist_json_record_is_carried_over(self, tmp_path: Path) -> None:
-        """A record the retired bucket holds is a hit, and is rewritten here."""
-        cache = self._make(tmp_path)
-        legacy = cache._sdist_json_path("foo", "1.0")
-        legacy.parent.mkdir(parents=True, exist_ok=True)
-        legacy.write_text(
-            json.dumps({"pkg_info": "Name: foo\n", "pyproject": None}),
-            encoding="utf-8",
-        )
-
-        assert cache.get_sdist_files("foo", "1.0") == ("Name: foo\n", None)
-
-        assert cache._sdist_path("foo", "1.0").exists()
-        assert legacy.exists()
-
     @pytest.mark.parametrize(
         "raw",
         [
@@ -424,37 +407,6 @@ class TestOnDiskCache:
         path = cache._sdist_path("foo", "1.0")
         path.parent.mkdir(parents=True, exist_ok=True)
         write_record(path, b"otherfmt1 5 -1\nhello")
-        assert cache.get_sdist_files("foo", "1.0") is None
-
-    def test_sdist_json_record_not_json_is_a_miss(self, tmp_path: Path) -> None:
-        cache = self._make(tmp_path)
-        path = cache._sdist_json_path("foo", "1.0")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("not-json", encoding="utf-8")
-        assert cache.get_sdist_files("foo", "1.0") is None
-
-    @pytest.mark.parametrize(
-        "record",
-        [
-            {"pkg_info": 5, "pyproject": None},
-            {"pkg_info": [], "pyproject": None},
-            {"pkg_info": "Name: foo\n", "pyproject": 5},
-        ],
-    )
-    def test_sdist_json_record_non_text_field_is_a_miss(
-        self, tmp_path: Path, record: dict[str, object]
-    ) -> None:
-        cache = self._make(tmp_path)
-        path = cache._sdist_json_path("foo", "1.0")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(record), encoding="utf-8")
-        assert cache.get_sdist_files("foo", "1.0") is None
-
-    def test_sdist_json_record_not_an_object_is_a_miss(self, tmp_path: Path) -> None:
-        cache = self._make(tmp_path)
-        path = cache._sdist_json_path("foo", "1.0")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('["Name: foo\\n", null]', encoding="utf-8")
         assert cache.get_sdist_files("foo", "1.0") is None
 
     def test_put_metadata_rejects_multi_segment_package(self, tmp_path: Path) -> None:
@@ -483,10 +435,30 @@ class TestOnDiskCache:
         cache.put_negative("foo", policy)
         assert cache.get_negative("foo") == policy
 
-    def test_negative_layout_uses_neg_bucket(self, tmp_path: Path) -> None:
+    def test_failed_negative_write_keeps_the_listing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         cache = self._make(tmp_path)
-        cache.put_negative("foo", CachePolicy(fetched_at=1, max_age=1, etag=None))
-        assert (tmp_path / NEG_BUCKET / "pypi" / "foo.neg").exists()
+        cache.put_simple("foo", b"{}", CachePolicy(0, 0, None))
+
+        def deny_write(path: Path, _data: bytes) -> bytes:
+            raise PermissionError(path)
+
+        monkeypatch.setattr("nab_index.cache._store.write_record", deny_write)
+        cache.put_negative("foo", CachePolicy(1, 60, None))
+
+        assert cache.get_simple("foo") is not None
+
+    def test_listing_replaces_a_cached_absence(self, tmp_path: Path) -> None:
+        cache = self._make(tmp_path)
+        cache.put_negative("foo", _FRESH)
+
+        cache.put_simple("foo", b"{}", _FRESH)
+
+        assert cache.get_negative("foo") is None
+
+        cache.drop_negative("foo")
+        assert cache.get_simple("foo") is not None
 
     def test_negative_miss_when_absent(self, tmp_path: Path) -> None:
         cache = self._make(tmp_path)
@@ -505,7 +477,7 @@ class TestOnDiskCache:
 
     def test_negative_miss_on_corrupt_neg(self, tmp_path: Path) -> None:
         cache = self._make(tmp_path)
-        path = cache._neg_path("foo")
+        path = cache._simple_paths("foo")[1]
         path.parent.mkdir(parents=True, exist_ok=True)
         write_record(path, b"not-json")
         assert cache.get_negative("foo") is None
@@ -517,7 +489,7 @@ class TestOnDiskCache:
                 "foo/../../elsewhere",
                 CachePolicy(fetched_at=1, max_age=1, etag=None),
             )
-        assert list(tmp_path.rglob("*.neg")) == []
+        assert list(tmp_path.rglob("*.policy")) == []
 
 
 class TestUnwritableRoot:
@@ -700,7 +672,7 @@ class TestCorruptEntryLogging:
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         cache = self._make(tmp_path)
-        path = cache._neg_path("foo")
+        path = cache._simple_paths("foo")[1]
         path.parent.mkdir(parents=True, exist_ok=True)
         write_record(path, b"not-json")
         with caplog.at_level(logging.WARNING, logger="nab_index.cache"):
@@ -716,19 +688,6 @@ class TestCorruptEntryLogging:
         path = cache._sdist_path("foo", "1.0")
         path.parent.mkdir(parents=True, exist_ok=True)
         write_record(path, b"not a record")
-        with caplog.at_level(logging.WARNING, logger="nab_index.cache"):
-            assert cache.get_sdist_files("foo", "1.0") is None
-        warnings = _warnings(caplog)
-        assert len(warnings) == 1
-        assert str(path) in warnings[0].getMessage()
-
-    def test_non_text_sdist_json_field_logs_one_warning(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        cache = self._make(tmp_path)
-        path = cache._sdist_json_path("foo", "1.0")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('{"pkg_info": 5, "pyproject": null}', encoding="utf-8")
         with caplog.at_level(logging.WARNING, logger="nab_index.cache"):
             assert cache.get_sdist_files("foo", "1.0") is None
         warnings = _warnings(caplog)
@@ -751,22 +710,6 @@ class TestCorruptEntryLogging:
         warnings = _warnings(caplog)
         assert len(warnings) == 1
         assert str(policy_path) in warnings[0].getMessage()
-
-    def test_over_nested_sdist_json_record_logs_one_warning(
-        self,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-        over_nested_json: bytes,
-    ) -> None:
-        cache = self._make(tmp_path)
-        path = cache._sdist_json_path("foo", "1.0")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(over_nested_json)
-        with caplog.at_level(logging.WARNING, logger="nab_index.cache"):
-            assert cache.get_sdist_files("foo", "1.0") is None
-        warnings = _warnings(caplog)
-        assert len(warnings) == 1
-        assert str(path) in warnings[0].getMessage()
 
     def test_non_utf8_sdist_record_is_logged_miss(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -959,7 +902,7 @@ class TestReadCacheEntry:
 
     def test_corrupt_negative(self, tmp_path: Path) -> None:
         cache = self._cache(tmp_path)
-        path = tmp_path / NEG_BUCKET / "pypi" / "bar.neg"
+        path = tmp_path / SIMPLE_BUCKET / "pypi" / "bar.policy"
         path.parent.mkdir(parents=True)
         write_record(path, b"nope")
         assert cache.read_cache_entry(path) is not None
@@ -1023,13 +966,6 @@ class TestReadCacheEntry:
         path = tmp_path / SIMPLE_BUCKET / "pypi" / "foo.json"
         assert cache.read_cache_entry(path) is None
 
-    def test_sdist_json_record_missing_fields(self, tmp_path: Path) -> None:
-        cache = self._cache(tmp_path)
-        path = cache._sdist_json_path("foo", "1.0")
-        path.parent.mkdir(parents=True)
-        path.write_bytes(b'{"pkg_info": "x"}')
-        assert cache.read_cache_entry(path) is not None
-
     def test_valid_sdist_record(self, tmp_path: Path) -> None:
         cache = self._cache(tmp_path)
         cache.put_sdist_files("foo", "1.0", "info", None)
@@ -1081,7 +1017,7 @@ class TestIterCacheEntries:
         names = {e.name for e in cache.iter_cache_entries()}
         assert "foo.json" in names
         assert "foo.policy" in names
-        assert "bar.neg" in names
+        assert "bar.policy" in names
         assert "x.json" not in names
         assert "link.json" not in names
 
@@ -1152,7 +1088,6 @@ class TestClearCache:
         removed = cache.clear_cache()
         assert set(removed) == {
             SIMPLE_BUCKET,
-            NEG_BUCKET,
             METADATA_BUCKET,
             SDIST_BUCKET,
         }
@@ -1174,7 +1109,7 @@ class TestClearCache:
     def test_leaves_bucket_named_file(self, tmp_path: Path) -> None:
         root = tmp_path / "cache"
         root.mkdir()
-        foreign = root / "metadata-notes.txt"
+        foreign = root / METADATA_BUCKET
         foreign.write_text("mine")
         cache = OnDiskCache(root, "https://pypi.org/simple")
         assert cache.clear_cache() == []
@@ -1312,7 +1247,7 @@ class TestSerializationPartition:
         cache.put_negative("bar", _FRESH)
         assert (tmp_path / SIMPLE_BUCKET / "pypi" / "foo.json").exists()
         assert (tmp_path / SIMPLE_BUCKET / "pypi" / "foo.policy").exists()
-        assert (tmp_path / NEG_BUCKET / "pypi" / "bar.neg").exists()
+        assert (tmp_path / SIMPLE_BUCKET / "pypi" / "bar.policy").exists()
 
     @pytest.mark.parametrize(
         ("serialization", "dirname"),
@@ -1328,7 +1263,7 @@ class TestSerializationPartition:
         cache.put_simple("foo", b"{}", _FRESH)
         cache.put_negative("bar", _FRESH)
         assert (tmp_path / SIMPLE_BUCKET / dirname / "foo.json").exists()
-        assert (tmp_path / NEG_BUCKET / dirname / "bar.neg").exists()
+        assert (tmp_path / SIMPLE_BUCKET / dirname / "bar.policy").exists()
         assert not (tmp_path / SIMPLE_BUCKET / "pypi").exists()
 
     def test_metadata_and_sdist_records_are_shared(self, tmp_path: Path) -> None:

@@ -15,7 +15,6 @@ from ._records import (
     CacheReadEvidence,
     capture_cache_reads,
     invalidate_cache_reads,
-    verify_cache_reads,
 )
 from ._store import (
     ARCHIVE_BUCKET,
@@ -26,6 +25,7 @@ from ._store import (
     OfflineError,
     OnDiskCache,
     is_recognized_bucket,
+    verify_cache_reads,
 )
 
 __all__ = [

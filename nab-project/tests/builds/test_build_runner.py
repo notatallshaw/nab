@@ -4672,6 +4672,36 @@ def test_isolated_builds_reuse_index_records_and_verified_wheels(
     assert any(url.endswith(".whl") for url in uncached)
 
 
+def test_offline_build_installs_only_verified_cached_wheels(
+    build_index_url: str, tmp_path: Path
+) -> None:
+    _make_local_index(tmp_path / "index", "basedep", "1.0")
+    config = ResolveInputs(indexes=(IndexConfig("fixture", build_index_url),))
+    directory = tmp_path / "cache"
+    cache = OnDiskCache(directory, build_index_url)
+    factory = _BuildTransportFactory(Urllib3AsyncTransport)
+
+    offline = partial(
+        NabBuildEnv, ["basedep"], config=config, offline=True, transport_factory=factory
+    )
+    with resolve_cache_scope(directory):
+        with NabBuildEnv(["basedep"], config=config):
+            pass
+
+        with offline() as env:
+            assert _inspect_installation(env, "version", "basedep") == "1.0"
+
+        cache.clear_cache(kind="build-wheels")
+        with pytest.raises(BuildEnvError, match="offline mode"), offline():
+            pass
+
+        cache.clear_cache(kind="simple")
+        with pytest.raises(ResolutionError), offline():
+            pass
+
+    assert all(not client.requests for client in factory.clients)
+
+
 @pytest.mark.parametrize("stage", ["bootstrap", "hook"])
 def test_build_skips_requirements_excluded_on_the_host(
     stage: str, tmp_path: Path

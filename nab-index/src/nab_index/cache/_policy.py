@@ -31,9 +31,8 @@ class CachePolicy:
     sentinel, which has no body, and for an entry cached without it.
 
     ``body_digest`` is the sha256 hex of the raw body this policy governs, and
-    binds a parsed-listing blob to that body. It is ``None`` for an older
-    policy or a bodyless negative entry. A stored value that is not 64 hex
-    characters is dropped.
+    binds a parsed-listing blob to that body. A negative entry has no body.
+    A stored value that is not 64 hex characters is dropped.
     """
 
     __slots__ = ("body_digest", "etag", "fetched_at", "max_age", "page_url")
@@ -96,8 +95,6 @@ def encode_policy(policy: CachePolicy) -> bytes:
         "etag": _policy_etag(policy.etag),
         "page_url": policy.page_url,
     }
-    # Emit only when set so an older policy or a bodyless negative entry keeps
-    # its previous form; absence decodes back to None.
     if policy.body_digest is not None:
         doc["body_digest"] = policy.body_digest
     return json.dumps(doc).encode("utf-8")

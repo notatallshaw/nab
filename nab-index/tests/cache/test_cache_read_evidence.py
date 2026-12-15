@@ -40,6 +40,31 @@ def test_cache_read_evidence_detects_changed_presence(tmp_path: Path) -> None:
     assert verify_cache_reads(tmp_path, evidence.records) is None
 
 
+def test_a_listing_invalidates_evidence_of_a_404(tmp_path: Path) -> None:
+    cache = OnDiskCache(tmp_path, INDEX)
+    now = int(time.time())
+    cache.put_negative("pkg", CachePolicy(now, 60, None))
+
+    with capture_cache_reads(tmp_path) as evidence:
+        assert cache.get_negative("pkg") is not None
+
+    assert verify_cache_reads(tmp_path, evidence.records) == (now, now + 60)
+
+    cache.put_simple("pkg", b"listing", CachePolicy(now, 60, None))
+    assert verify_cache_reads(tmp_path, evidence.records) is None
+
+
+def test_replay_rejects_missing_records_in_retired_buckets(tmp_path: Path) -> None:
+    cache = OnDiskCache(tmp_path, INDEX)
+    cache.put_simple("pkg", b"listing", CachePolicy(int(time.time()), 100, None))
+
+    with capture_cache_reads(tmp_path) as evidence:
+        assert cache.get_simple_policy("pkg") is not None
+
+    evidence.records["metadata-v1/pkg/missing.metadata"] = None
+    assert verify_cache_reads(tmp_path, evidence.records) is None
+
+
 def test_cache_read_evidence_declines_expired_or_corrupt_records(
     tmp_path: Path,
 ) -> None:
@@ -120,7 +145,9 @@ def test_cache_read_evidence_declines_reads_outside_its_scope(tmp_path: Path) ->
     assert not evidence.reusable
 
 
-@pytest.mark.parametrize("relative", ["", "../above", "/absolute"])
+@pytest.mark.parametrize(
+    "relative", ["", "../above", "/absolute", "metadata-v2/../above"]
+)
 def test_cache_read_evidence_refuses_paths_outside_the_cache(
     tmp_path: Path, relative: str
 ) -> None:

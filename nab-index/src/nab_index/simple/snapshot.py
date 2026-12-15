@@ -79,15 +79,13 @@ class ListingSnapshot:
 
     def __init__(
         self,
-        load: Callable[[], list[WheelFile | SdistFile]],
+        load: Callable[[], list[WheelFile | SdistFile]] | list[WheelFile | SdistFile],
         *,
         withdrawn_versions: frozenset[str] = frozenset(),
         filters: dict[FileFilterKey, FileFilterResult] | None = None,
     ) -> None:
-        """Bind the decoder to this page's bytes before publishing it."""
-        self._source: (
-            Callable[[], list[WheelFile | SdistFile]] | list[WheelFile | SdistFile]
-        ) = load
+        """Bind the decoded files or the loader for this page before publishing it."""
+        self._source = load
         self._lock = threading.Lock()
         self.withdrawn_versions = withdrawn_versions
         self._filters: dict[FileFilterKey, FileFilterResult] = (
@@ -151,6 +149,11 @@ class ListingSnapshot:
 
             # Write older scopes first so the next replacement prefers recent ones.
             return dict(reversed(older.items())) | self._used
+
+    def loaded_files(self) -> list[WheelFile | SdistFile] | None:
+        """Return the complete files only if this operation already decoded them."""
+        source = self._source
+        return source if isinstance(source, list) else None
 
     def complete(self) -> list[WheelFile | SdistFile]:
         """Return one shared complete listing, including rejected artifacts."""

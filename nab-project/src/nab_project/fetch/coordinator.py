@@ -17,6 +17,7 @@ __lazy_modules__ = (
     "nab_index.cache.prepared_listing",
     "nab_index.http.transport",
     "nab_index.simple.cached",
+    "nab_index.simple.listing",
     "nab_index.simple.local",
     "nab_index.simple.routing",
     "nab_index.wheel.range",
@@ -68,8 +69,9 @@ from nab_index.simple.cached import (
     CachedAsyncSimpleClient,
     ParsedCacheStats,
     SdistArchiveHold,
-    read_fresh_listing,
+    read_bound_listing,
 )
+from nab_index.simple.listing import ListingResult
 from nab_index.simple.local import LocalIndexClient
 from nab_index.simple.routing import MultiIndexClient
 from nab_index.wheel.range import WheelRangeReader
@@ -96,7 +98,7 @@ from ._prefetch import (
     metadata_prefetch_groups,
     resolve_prefetch_settings,
 )
-from .indexes import coordinator_cache, disk_index_cache, resolve_indexes
+from .indexes import coordinator_caches, resolve_indexes
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -115,7 +117,6 @@ if TYPE_CHECKING:
     from nab_provider.fetch_port import PrefetchSettings, Waitable
     from nab_provider.index.config import IndexConfig
     from nab_provider.index.files import SdistFile, WheelFile
-    from nab_provider.index.listing import ListingResult
     from nab_provider.metadata import WheelMetadata
     from nab_provider.sources.model import (
         LocalSource,
@@ -345,11 +346,10 @@ class FetchCoordinator:
         self._offline = offline
         self._start_on_demand = start_on_demand
 
-        self._cache = coordinator_cache(
+        self._cache, self._stores = coordinator_caches(
             self.indexes, cache_backend=cache_backend, cache_dir=cache_dir
         )
 
-        self._cache_dir = cache_dir
         self._index_routes = dict(index_routes or {})
         self._index_cache_floors = dict(index_cache_floors or {})
 
@@ -360,7 +360,7 @@ class FetchCoordinator:
         self._holds_sdist_archives = builds_remote_sdists(build_config)
         self._sdist_archive_hold: SdistArchiveHold | None = None
 
-        self._sync_listing_enabled, self._sync_metadata_enabled, self._file_filters = (
+        self._sync_listing_enabled, self._inline_cache, self._file_filters = (
             self._cache_reads(cache_backend, cache_file_filters=cache_file_filters)
         )
 
@@ -391,7 +391,7 @@ class FetchCoordinator:
 
     def _cache_reads(
         self, cache_backend: CacheBackend | None, *, cache_file_filters: bool
-    ) -> tuple[bool, bool, dict[str, PreparedListingCache]]:
+    ) -> tuple[bool, OnDiskCache | None, dict[str, PreparedListingCache]]:
         """Select cache reads whose routing matches this coordinator's index."""
         # Inline listing reads require one unrouted remote index.
         sync_listings = (
@@ -400,21 +400,24 @@ class FetchCoordinator:
             and not is_file_url(self.indexes[0].url)
             and isinstance(self._cache, OnDiskCache)
         )
-        sync_metadata = (
+
+        # An explicit backend can serve inline listings while the worker
+        # uses a different cache directory. Only the worker can confirm misses.
+        inline = None
+        if (
             sync_listings
             and type(self._cache) is OnDiskCache
-            and not (cache_backend is not None and self._cache_dir is not None)
-        )
+            and not (cache_backend is not None and self._stores)
+        ):
+            inline = self._cache
 
         filters = {}
-        if cache_file_filters and cache_backend is None and self._cache_dir is not None:
-            for cfg in self.indexes:
-                if not is_file_url(cfg.url):
-                    disk = disk_index_cache(self._cache_dir, cfg)
-                    filters[cfg.name] = PreparedListingCache(
-                        disk, self._prefetch_count, listing_prefetch_window
-                    )
-        return sync_listings, sync_metadata, filters
+        if cache_file_filters and cache_backend is None:
+            for name, disk in self._stores.items():
+                filters[name] = PreparedListingCache(
+                    disk, self._prefetch_count, listing_prefetch_window
+                )
+        return sync_listings, inline, filters
 
     @property
     def offline(self) -> bool:
@@ -427,7 +430,7 @@ class FetchCoordinator:
 
         if (
             self._start_on_demand
-            and self._sync_metadata_enabled
+            and self._inline_cache is not None
             and not self._started
             and self._idle_transport is None
             and isinstance(transport, IdleClosableTransport)
@@ -658,33 +661,35 @@ class FetchCoordinator:
         raise RuntimeError(msg)
 
     def _try_listing_sync(self, package: str) -> ListingResult | PreparedListing | None:
-        """Read a fresh parsed listing on the caller's thread, or ``None``.
-
-        ``read_fresh_listing`` never raises, so the caller's pending is
-        never stranded. On a decline the policy is re-read to attribute a reason
-        counter rather than threading it out of the pure helper.
-        """
+        """Use the same response policy for lookup and decline statistics."""
         stats = self._warm_sync_stats
         if not self._sync_listing_enabled:
             stats.declined_ineligible += 1
             return None
 
-        filters = self._file_filters.get(self.indexes[0].name)
-        parsed = (
-            filters.read(package, offline=self._offline)
-            if filters is not None
-            else read_fresh_listing(self._cache, package, offline=self._offline)
-        )
-        if parsed is not None:
-            return parsed
-        policy = self._cache.get_simple_policy(package)
+        if self._inline_cache is None:
+            policy = self._cache.get_simple_policy(package)
+        else:
+            policy, missing = self._inline_cache.get_response_policy(package)
+            if missing is not None and (self._offline or missing.is_fresh()):
+                return ListingResult([])
+
         if policy is None:
             stats.declined_no_policy += 1
-        elif not (policy.is_fresh() or self._offline):
+            return None
+        if not (self._offline or policy.is_fresh()):
             stats.declined_stale_online += 1
-        else:
+            return None
+
+        filters = self._file_filters.get(self.indexes[0].name)
+        parsed = (
+            filters.read_confirmed(package, policy)
+            if filters is not None
+            else read_bound_listing(self._cache, package, policy)
+        )
+        if parsed is None:
             stats.declined_no_blob += 1
-        return None
+        return parsed
 
     def _overlap_gate_admits(self, package: str) -> bool:
         """Whether a warm listing may be served inline, or must go async.
@@ -776,10 +781,10 @@ class FetchCoordinator:
 
     def _try_metadata_sync(self, package: str, version: str, url: str) -> bool:
         """Fulfill a claimed metadata request from the owned immutable cache."""
-        if not self._sync_metadata_enabled:
+        if self._inline_cache is None:
             return False
 
-        text = self._cache.get_metadata(package, url)
+        text = self._inline_cache.get_metadata(package, url)
         if text is None:
             return False
 
@@ -1057,16 +1062,10 @@ class FetchCoordinator:
         """
         self._check_alive()
         cache = None
-        if (
-            cache_built_metadata
-            and self._build_config is not None
-            and self._cache_dir is not None
-        ):
+        if cache_built_metadata and self._build_config is not None:
             serving_index = self.index.get_listing_index(package)
-            for cfg in self.indexes:
-                if cfg.name == serving_index and not is_file_url(cfg.url):
-                    cache = OnDiskCache(self._cache_dir, cfg.url)
-                    break
+            if serving_index is not None:
+                cache = self._stores.get(serving_index)
 
         return build_remote_sdist(
             self,
@@ -1176,11 +1175,7 @@ class FetchCoordinator:
         if is_file_url(cfg.url):
             return LocalIndexClient(cfg.url)
 
-        backend: CacheBackend
-        if self._cache_dir is not None:
-            backend = disk_index_cache(self._cache_dir, cfg)
-        else:
-            backend = self._cache
+        backend = self._stores.get(cfg.name, self._cache)
         return CachedAsyncSimpleClient(
             self._transport,
             backend,

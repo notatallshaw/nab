@@ -13,6 +13,7 @@ __lazy_modules__ = (
     "pathlib",
     "shutil",
     "stat",
+    "time",
 )
 
 import hashlib
@@ -21,6 +22,7 @@ import os
 import shutil
 import stat
 import threading
+import time
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -37,10 +39,10 @@ from ._records import (
     verify_opaque_record,
     write_record,
 )
-from ._sdist import decode_json_sdist_record, decode_sdist_record, encode_sdist_record
+from ._sdist import decode_sdist_record, encode_sdist_record
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator, Mapping
 
     from ._policy import CachePolicy
 
@@ -50,21 +52,13 @@ _STORE_FAILURE_LOCK = threading.Lock()
 
 CACHE_VERSION_SIMPLE = "v5"
 CACHE_VERSION_SIMPLE_PARSED = "v2"
-CACHE_VERSION_SIMPLE_NEG = "v1"
 CACHE_VERSION_METADATA = "v2"
 CACHE_VERSION_BUILD_METADATA = "v1"
 CACHE_VERSION_BUILD_WHEELS = "v1"
 CACHE_VERSION_SDIST = "v3"
-# Retired bucket of JSON sdist records, read when the current bucket misses
-# and rewritten there, since rebuilding one costs an archive download.
-_CACHE_VERSION_SDIST_JSON = "v1"
-_CACHE_VERSION_SDIST_LEGACY_RECORD = "v2"
 CACHE_VERSION_VCS = "v1"
 CACHE_VERSION_ARCHIVE = "v2"
 _LOCK_RESULTS_BUCKET = "lock-results-v1"
-
-# Buckets of nab-written records. simple-neg-* is covered by the simple- prefix.
-ENTRY_BUCKET_PREFIXES = ("simple-", "metadata-", "sdist-")
 
 # These buckets contain files from source trees and wheels. Only the selected
 # artifact supplies the metadata needed to validate its individual files.
@@ -72,8 +66,29 @@ VCS_BUCKET = f"vcs-{CACHE_VERSION_VCS}"
 ARCHIVE_BUCKET = f"archive-{CACHE_VERSION_ARCHIVE}"
 UNPACKED_WHEEL_BUCKET = "build-wheels-unpacked-v1"
 SOURCE_BUCKETS = (VCS_BUCKET, ARCHIVE_BUCKET, UNPACKED_WHEEL_BUCKET)
-_LEGACY_SOURCE_BUCKETS = ("vcs", "archive", "archive-v1")
-_RECOGNIZED_SOURCE_BUCKETS = SOURCE_BUCKETS + _LEGACY_SOURCE_BUCKETS
+
+# Keep these names for clearing. Prefix matches could remove unrelated directories.
+_RETIRED_BUCKETS = frozenset(
+    {
+        "vcs",
+        "archive",
+        "archive-v1",
+        "simple-v0",
+        "simple-v1",
+        "simple-v2",
+        "simple-v3",
+        "simple-v4",
+        "simple-parsed-v0",
+        "simple-parsed-v1",
+        "simple-neg-v0",
+        "simple-neg-v1",
+        "metadata-v0",
+        "metadata-v1",
+        "sdist-v0",
+        "sdist-v1",
+        "sdist-v2",
+    }
+)
 
 DEFAULT_PYPI_URLS = frozenset(
     [
@@ -87,7 +102,6 @@ _CHECKED_RECORD_BUCKETS = frozenset(
     {
         f"simple-{CACHE_VERSION_SIMPLE}",
         f"simple-parsed-{CACHE_VERSION_SIMPLE_PARSED}",
-        f"simple-neg-{CACHE_VERSION_SIMPLE_NEG}",
         f"metadata-{CACHE_VERSION_METADATA}",
         f"build-metadata-{CACHE_VERSION_BUILD_METADATA}",
         f"build-wheels-{CACHE_VERSION_BUILD_WHEELS}",
@@ -95,6 +109,12 @@ _CHECKED_RECORD_BUCKETS = frozenset(
         _LOCK_RESULTS_BUCKET,
     }
 )
+_ENTRY_BUCKETS = _CHECKED_RECORD_BUCKETS | {dependency_inputs.BUCKET}
+
+
+# A response has one policy slot. The prefix distinguishes a 404 from a
+# listing whose body digest is missing or damaged.
+_NOT_FOUND = b"404\n"
 
 
 class OfflineError(Exception):
@@ -111,19 +131,49 @@ def _entry_mode(path: Path, on_error: Callable[[OSError], None] | None) -> int |
         return None
 
 
-def _is_entry_bucket(name: str) -> bool:
-    """Whether ``name`` is a bucket of records nab writes and parses."""
-    return name in (
-        dependency_inputs.BUCKET,
-        f"build-metadata-{CACHE_VERSION_BUILD_METADATA}",
-        f"build-wheels-{CACHE_VERSION_BUILD_WHEELS}",
-        _LOCK_RESULTS_BUCKET,
-    ) or name.startswith(ENTRY_BUCKET_PREFIXES)
-
-
 def is_recognized_bucket(name: str) -> bool:
-    """Whether ``name`` is a bucket directory nab owns under a cache root."""
-    return _is_entry_bucket(name) or name in _RECOGNIZED_SOURCE_BUCKETS
+    """Whether nab owns this directory and can clear it."""
+    return name in _ENTRY_BUCKETS or name in SOURCE_BUCKETS or name in _RETIRED_BUCKETS
+
+
+def verify_cache_reads(
+    directory: Path, records: Mapping[str, str | None]
+) -> tuple[int, int] | None:
+    """Return the common freshness window while all recorded reads still match."""
+    start = 0
+    expires: int | None = None
+    now = int(time.time())
+    for name, expected in records.items():
+        relative = Path(name)
+        if (
+            relative.anchor
+            or not relative.parts
+            or relative.parts[0] not in _CHECKED_RECORD_BUCKETS
+            or ".." in relative.parts
+        ):
+            return None
+
+        try:
+            result = read_checked_record(directory / relative)
+        except FileNotFoundError:
+            if expected is None:
+                continue
+            return None
+        except OSError:
+            return None
+        if result is None or result[1].hex() != expected:
+            return None
+
+        if relative.suffix == ".policy":
+            policy = decode_policy(result[0].removeprefix(_NOT_FOUND))
+            if policy is None or not policy.is_fresh(now):
+                return None
+
+            start = max(start, policy.fetched_at)
+            deadline = policy.fetched_at + policy.max_age
+            expires = deadline if expires is None else min(expires, deadline)
+
+    return None if expires is None else (start, expires)
 
 
 def _index_dirname(index_url: str) -> str:
@@ -152,6 +202,12 @@ def _require_single_segment(component: str) -> str:
         msg = f"cache key component is not a single path segment: {component!r}"
         raise ValueError(msg)
     return component
+
+
+def _listing_file(directory: Path, package: str, suffix: str) -> str:
+    """Build just the filename needed for a single listing read."""
+    segment = _require_single_segment(package)
+    return os.path.join(str(directory), segment + suffix)  # noqa: PTH118
 
 
 def _add_owner_mode(path: Path, bits: int) -> None:
@@ -284,13 +340,11 @@ class OnDiskCache(_RecordStore):
         self._parsed_dir = (
             root / f"simple-parsed-{CACHE_VERSION_SIMPLE_PARSED}" / simple_index
         )
-        self._neg_dir = root / f"simple-neg-{CACHE_VERSION_SIMPLE_NEG}" / simple_index
         self._metadata_dir = root / f"metadata-{CACHE_VERSION_METADATA}" / self._index
         self._built_metadata_dir = (
             root / f"build-metadata-{CACHE_VERSION_BUILD_METADATA}" / self._index
         )
         self._sdist_dir = root / f"sdist-{CACHE_VERSION_SDIST}" / self._index
-        self._sdist_json_dir = root / f"sdist-{_CACHE_VERSION_SDIST_JSON}" / self._index
 
     def _simple_paths(self, package: str) -> tuple[Path, Path]:
         segment = _require_single_segment(package)
@@ -302,19 +356,10 @@ class OnDiskCache(_RecordStore):
         segment = _require_single_segment(package)
         return self._parsed_dir / f"{segment}.parsed"
 
-    def _neg_path(self, package: str) -> Path:
-        segment = _require_single_segment(package)
-        return self._neg_dir / f"{segment}.neg"
-
     def _sdist_path(self, package: str, version: str) -> Path:
         package_segment = _require_single_segment(package)
         version_segment = _require_single_segment(version)
         return self._sdist_dir / package_segment / f"{version_segment}.record"
-
-    def _sdist_json_path(self, package: str, version: str) -> Path:
-        package_segment = _require_single_segment(package)
-        version_segment = _require_single_segment(version)
-        return self._sdist_json_dir / package_segment / f"{version_segment}.json"
 
     def _metadata_file(self, package: str, metadata_url: str) -> str:
         """Return the path of the file holding the sidecar at ``metadata_url``.
@@ -342,6 +387,9 @@ class OnDiskCache(_RecordStore):
             policy_bytes = read_record(policy_path)
         except OSError:
             return None
+        if policy_bytes is not None and policy_bytes.startswith(_NOT_FOUND):
+            return None
+
         policy = decode_policy(policy_bytes) if policy_bytes is not None else None
 
         # Keep corrupt-body reporting even when the policy cannot be decoded.
@@ -352,15 +400,13 @@ class OnDiskCache(_RecordStore):
             )
         except OSError:
             return None
-        if policy_bytes is None:
-            return None
-        if policy is None:
+
+        if policy is None and policy_bytes is not None:
             logger.warning(
                 "Corrupt cache policy %s: not decodable; treating as a miss",
                 policy_path,
             )
-            return None
-        if body is None or policy.body_digest is None:
+        if body is None or policy is None or policy.body_digest is None:
             return None
         return (body, policy)
 
@@ -400,27 +446,48 @@ class OnDiskCache(_RecordStore):
                 policy = policy.with_body_digest(previous.body_digest)
         self._store(policy_path, encode_policy(policy))
 
-    def get_simple_policy(self, package: str) -> CachePolicy | None:
-        """Return the freshness policy for a cached Simple entry, without its body.
-
-        The parsed-cache read path needs only the policy on a hit, so this reads
-        the small sidecar without the body. A corrupt policy logs and misses,
-        matching :meth:`get_simple`.
-        """
-        _, policy_path = self._simple_paths(package)
+    def get_response_policy(
+        self, package: str
+    ) -> tuple[CachePolicy | None, CachePolicy | None]:
+        """Read the listing and 404 policies together. At most one exists."""
+        path = _listing_file(self._simple_dir, package, ".policy")
         try:
-            policy_bytes = read_record(policy_path)
+            raw = read_record(path)
         except OSError:
-            return None
-        if policy_bytes is None:
-            return None
-        policy = decode_policy(policy_bytes)
+            return None, None
+        if raw is None:
+            return None, None
+
+        policy = decode_policy(raw.removeprefix(_NOT_FOUND))
         if policy is None:
             logger.warning(
-                "Corrupt cache policy %s: not decodable; treating as a miss",
-                policy_path,
+                "Corrupt cache policy %s: not decodable; treating as a miss", path
             )
-        return policy
+        return (None, policy) if raw.startswith(_NOT_FOUND) else (policy, None)
+
+    def get_simple_policy(self, package: str) -> CachePolicy | None:
+        """Read the policy of a cached listing without opening its body."""
+        return self.get_response_policy(package)[0]
+
+    def get_negative(self, package: str) -> CachePolicy | None:
+        """Read the policy of a cached 404."""
+        return self.get_response_policy(package)[1]
+
+    def put_negative(self, package: str, policy: CachePolicy) -> None:
+        """Replace a missing or expired listing with a single checked 404."""
+        listing = self.get_simple_policy(package)
+        if listing is not None and listing.is_fresh():
+            return
+
+        _, path = self._simple_paths(package)
+        self._store(path, _NOT_FOUND + encode_policy(policy))
+
+    def drop_negative(self, package: str) -> None:
+        """Discard a cached 404 without discarding a listing."""
+        if self.get_negative(package) is not None:
+            _, path = self._simple_paths(package)
+            with suppress(OSError):
+                path.unlink()
 
     def get_simple_parsed(self, package: str) -> bytes | None:
         """Return the opaque parsed listing for ``package``, or ``None``.
@@ -429,14 +496,16 @@ class OnDiskCache(_RecordStore):
         ``parsed_listing``. An absent blob is a silent miss.
         """
         try:
-            return read_record(self._parsed_path(package))
+            return read_record(_listing_file(self._parsed_dir, package, ".parsed"))
         except OSError:
             return None
 
     def get_parsed_source(self, package: str) -> tuple[bytes, str] | None:
         """Return the full parsed page and the checksum verified for these bytes."""
         try:
-            checked = read_checked_record(self._parsed_path(package))
+            checked = read_checked_record(
+                _listing_file(self._parsed_dir, package, ".parsed")
+            )
         except OSError:
             return None
         if checked is None:
@@ -448,7 +517,7 @@ class OnDiskCache(_RecordStore):
     def get_file_filters(self, package: str) -> bytes | None:
         """Read one checked record of prepared candidate views."""
         try:
-            return read_record(self._parsed_path(package).with_suffix(".filters"))
+            return read_record(_listing_file(self._parsed_dir, package, ".filters"))
         except OSError:
             return None
 
@@ -549,7 +618,7 @@ class OnDiskCache(_RecordStore):
         try:
             raw = read_record(path)
         except OSError:
-            return self._carry_over_sdist_record(package, version)
+            return None
         if raw is None:
             return None
         record = decode_sdist_record(raw)
@@ -558,52 +627,6 @@ class OnDiskCache(_RecordStore):
                 "Corrupt sdist cache record %s: not decodable; treating as a miss",
                 path,
             )
-        return record
-
-    def _carry_over_sdist_record(
-        self, package: str, version: str
-    ) -> tuple[str | None, str | None] | None:
-        """Carry the previous durable record into the checked format."""
-        path = (
-            self._root
-            / f"sdist-{_CACHE_VERSION_SDIST_LEGACY_RECORD}"
-            / self._index
-            / _require_single_segment(package)
-            / f"{_require_single_segment(version)}.record"
-        )
-        try:
-            raw = path.read_bytes()
-        except OSError:
-            return self._carry_over_json_record(package, version)
-        record = decode_sdist_record(raw)
-        if record is None:
-            logger.warning(
-                "Corrupt sdist cache record %s: not decodable; treating as a miss", path
-            )
-            return None
-        self.put_sdist_files(package, version, *record)
-        return record
-
-    def _carry_over_json_record(
-        self, package: str, version: str
-    ) -> tuple[str | None, str | None] | None:
-        """Return a record from the retired JSON bucket, rewriting it in this one.
-
-        Rebuilding an sdist record means downloading the archive again, so a
-        cache filled before the format change stays warm. The JSON record is
-        left in place, so a downgrade still reads it.
-        """
-        path = self._sdist_json_path(package, version)
-        try:
-            raw = path.read_bytes()
-        except OSError:
-            return None
-        try:
-            record = decode_json_sdist_record(raw)
-        except ValueError as exc:
-            logger.warning("Ignoring corrupt sdist cache record %s (%s)", path, exc)
-            return None
-        self.put_sdist_files(package, version, *record)
         return record
 
     def put_sdist_files(
@@ -618,37 +641,6 @@ class OnDiskCache(_RecordStore):
             self._sdist_path(package, version),
             encode_sdist_record(pkg_info, pyproject_toml),
         )
-
-    def get_negative(self, package: str) -> CachePolicy | None:
-        """Return the freshness policy of a cached name-level 404, or ``None``."""
-        neg_path = self._neg_path(package)
-        try:
-            neg_bytes = read_record(neg_path)
-        except OSError:
-            return None
-        if neg_bytes is None:
-            return None
-        policy = decode_policy(neg_bytes)
-        if policy is None:
-            logger.warning(
-                "Corrupt negative cache entry %s: not decodable; treating as a miss",
-                neg_path,
-            )
-        return policy
-
-    def put_negative(self, package: str, policy: CachePolicy) -> None:
-        """Record that ``package`` returned a name-level 404 from this index."""
-        self._store(self._neg_path(package), encode_policy(policy))
-
-    def drop_negative(self, package: str) -> None:
-        """Remove any negative entry for ``package``.
-
-        A miss is not an error, and neither is a root that refuses the
-        unlink: there is nothing cached to contradict the fresh listing
-        the caller just fetched.
-        """
-        with suppress(OSError):
-            self._neg_path(package).unlink(missing_ok=True)
 
     def _root_children(self) -> list[Path]:
         try:
@@ -666,16 +658,6 @@ class OnDiskCache(_RecordStore):
             child for child in self._root_children() if is_recognized_bucket(child.name)
         ]
 
-    def _entry_bucket_dirs(self) -> list[Path]:
-        """Return the bucket entries holding records nab wrote.
-
-        The source buckets are excluded: they hold upstream files, not
-        nab records.
-        """
-        return [
-            child for child in self._root_children() if _is_entry_bucket(child.name)
-        ]
-
     def iter_cache_entries(
         self, *, on_error: Callable[[OSError], None] | None = None
     ) -> Iterator[Path]:
@@ -685,13 +667,16 @@ class OnDiskCache(_RecordStore):
         out of the tree. If supplied, on_error receives directory read failures.
         """
         try:
-            buckets = self._entry_bucket_dirs()
+            buckets = self._root_children()
         except OSError as exc:
             if on_error is not None:
                 on_error(exc)
             return
 
         for bucket in buckets:
+            if bucket.name not in _ENTRY_BUCKETS:
+                continue
+
             mode = _entry_mode(bucket, on_error)
             if mode is None or not stat.S_ISDIR(mode):
                 continue
@@ -708,15 +693,16 @@ class OnDiskCache(_RecordStore):
     def read_cache_entry(self, path: Path) -> str | None:
         """Return a corruption reason for a cache entry, or ``None`` if it parses.
 
-        Parses by suffix, matching each kind's read path: ``.policy`` and
-        ``.neg`` decode as a policy, ``.metadata`` as UTF-8, ``.record`` as an
-        sdist record, ``.wheel`` and ``.archive`` as build inputs, and ``.json``
-        as JSON (including retired sdist records). A ``.parsed`` entry holds
-        a parsed-listing blob. Lock results are checked as opaque records.
+        Decodes ``.policy`` as a listing or 404 policy, ``.metadata`` as UTF-8,
+        ``.record`` as an sdist record and ``.json`` as JSON. Wheels and archives
+        are build inputs. Lock results are checked as opaque records.
         Unknown suffixes are skipped.
         """
         suffix = path.suffix
         bucket = self._bucket_of(path)
+        if bucket not in _ENTRY_BUCKETS:
+            return None
+
         build_wheel = (
             bucket == f"build-wheels-{CACHE_VERSION_BUILD_WHEELS}"
             and suffix == ".wheel"
@@ -747,8 +733,6 @@ class OnDiskCache(_RecordStore):
                 dependency_inputs.verify_record(
                     path.relative_to(self._root / bucket), raw
                 )
-            elif bucket.startswith("sdist-"):
-                decode_json_sdist_record(raw)
             else:
                 decode_json(raw)
         except ValueError as exc:
@@ -809,7 +793,8 @@ def _read_metadata_reason(raw: bytes) -> str | None:
 
 
 def _read_policy_reason(raw: bytes) -> str | None:
-    return None if decode_policy(raw) is not None else "policy not decodable"
+    policy = decode_policy(raw.removeprefix(_NOT_FOUND))
+    return None if policy is not None else "policy not decodable"
 
 
 def _entry_reader(suffix: str) -> Callable[[bytes], str | None] | None:
@@ -828,7 +813,6 @@ def _entry_reader(suffix: str) -> Callable[[bytes], str | None] | None:
 # These formats can be checked from the record payload alone.
 _ENTRY_READERS: dict[str, Callable[[bytes], str | None]] = {
     ".policy": _read_policy_reason,
-    ".neg": _read_policy_reason,
     ".metadata": _read_metadata_reason,
     ".record": _read_sdist_reason,
 }

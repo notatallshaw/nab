@@ -1,9 +1,9 @@
 """Store native file filters beside the complete parsed Simple API page.
 
 A record starts with a JSON line identifying the source and the scopes observed
-during one resolve. The remaining bytes are an ordinary parsed listing shared
-by the prefetch window and all saved filters. Each filter references its files
-by position and retains its ordering, canonical versions and exclusion counts.
+during one resolve. Filters and prefetch share positions in one file list.
+Dense selections refer to the checked source page. Sparse selections carry
+their own smaller file pool to avoid decoding rejected files.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 __all__ = ["PreparedListing", "PreparedListingCache"]
 
 # Bump the version if a file filter changes its admission, ordering or counters.
-_FORMAT = (1, __version__, _parsed_listing.FORMAT_VERSION, packaging.__version__)
+_FORMAT = (2, __version__, _parsed_listing.FORMAT_VERSION, packaging.__version__)
 
 
 class PreparedListing(NamedTuple):
@@ -71,10 +71,6 @@ def _count(value: JsonValue) -> int:
 
 def _filter_key(value: JsonValue) -> FileFilterKey:
     fields = json_array(value)
-    # Earlier records could only be written without an upload cutoff.
-    if len(fields) == len(FileFilterKey._fields) - 1:
-        fields = [*fields, None]
-
     python, tags, dist, metadata, allow_zip, release, cutoff = fields
     return FileFilterKey(
         json_text(python),
@@ -115,6 +111,7 @@ class _DecodedViews(NamedTuple):
     withdrawn: frozenset[str]
     prefetch: list[DistFile]
     diagnostics: ListingDiagnostics
+    complete: list[DistFile] | None
 
 
 def _file_pairs(
@@ -141,7 +138,17 @@ def _file_pairs(
     ]
 
 
-def _unpack(saved: bytes, expected: _PageKey | None) -> _DecodedViews | None:
+def _check_slots(slots: JsonValue, size: int) -> None:
+    """Verify source references without opening another file during cache verify."""
+    for slot in json_array(slots):
+        if _count(slot) >= size:
+            msg = "invalid source position"
+            raise ValueError(msg)
+
+
+def _unpack(
+    saved: bytes, expected: _PageKey | None, source: bytes | None
+) -> _DecodedViews | None:
     header, pool = saved.split(b"\n", 1)
     stamp, origin, withdrawn, tail, aliases, views = json_array(decode_json(header))
     if stamp != list(_FORMAT):
@@ -151,13 +158,27 @@ def _unpack(saved: bytes, expected: _PageKey | None) -> _DecodedViews | None:
     if expected is not None and key != expected:
         return None
 
-    policy = CachePolicy(0, 0, None, key.page_url, key.body_digest)
-    decoded = _parsed_listing.decode_listing(pool, policy)
-    if decoded is None:
-        msg = "invalid file pool"
+    # A decimal row count in place of a pool refers to the checked source.
+    shared = pool.isdigit()
+    size = int(pool) if shared else 0
+    decoded = None
+    files: list[DistFile] = []
+    if shared and json_array(aliases):
+        msg = "unexpected source aliases"
         raise ValueError(msg)
 
-    files = decoded.files
+    payload = source if shared else pool
+    if payload is None:
+        _check_slots(tail, size)
+    else:
+        policy = CachePolicy(0, 0, None, key.page_url, key.body_digest)
+        decoded = _parsed_listing.decode_listing(payload, policy)
+        if decoded is None or (shared and len(decoded.files) != size):
+            msg = "invalid file pool"
+            raise ValueError(msg)
+
+        files = decoded.files
+
     pairs = _file_pairs(files, aliases)
 
     filters = {}
@@ -167,26 +188,53 @@ def _unpack(saved: bytes, expected: _PageKey | None) -> _DecodedViews | None:
         for entry in json_array(rejected):
             version_text, count = json_array(entry)
             tag_counts.append((intern_version(json_text(version_text)), _count(count)))
-        filters[_filter_key(scope)] = FileFilterResult(
-            tuple(pairs[_count(slot)] for slot in json_array(slots)),
-            FileFilterCounts(*(_count(n) for n in json_array(delta))),
-            tuple(tag_counts),
-        )
+
+        filter_key = _filter_key(scope)
+        counts = FileFilterCounts(*(_count(n) for n in json_array(delta)))
+        if decoded is None:
+            _check_slots(slots, size)
+        else:
+            filters[filter_key] = FileFilterResult(
+                tuple(pairs[_count(slot)] for slot in json_array(slots)),
+                counts,
+                tuple(tag_counts),
+            )
+
+    versions = frozenset(json_text(v) for v in json_array(withdrawn))
+    if decoded is None:
+        return None
+
     return _DecodedViews(
         filters,
-        frozenset(json_text(v) for v in json_array(withdrawn)),
+        versions,
         [files[_count(i)] for i in json_array(tail)],
         decoded.diagnostics,
+        files if shared else None,
     )
 
 
 def corruption_reason(blob: bytes) -> str | None:
     """Check a stored filter record without requiring the page to remain fresh."""
     try:
-        _unpack(blob, None)
+        _unpack(blob, None, None)
     except (ValueError, IndexError, TypeError, OverflowError):
         return "invalid file filter record"
     return None
+
+
+def _source_positions(
+    full: list[DistFile], records: list[DistFile]
+) -> list[int] | None:
+    """Reuse the full page when decoding it adds at most 5% more rows."""
+    if len(full) - len(records) > len(records) // 20:
+        return None
+
+    # A retained selection can still reference a separately decoded pool.
+    positions = {id(file): i for i, file in enumerate(full)}
+    try:
+        return [positions[id(file)] for file in records]
+    except KeyError:
+        return None
 
 
 def _pack(page: PreparedListing, key: _PageKey) -> bytes:
@@ -211,6 +259,22 @@ def _pack(page: PreparedListing, key: _PageKey) -> bytes:
         rows = [slot(file, str(v)) for v, file in result.files]
         rejected = [(str(v), n) for v, n in result.tag_exclusions]
         views.append((scope, rows, result.counters, rejected))
+
+    full = page.snapshot.loaded_files()
+    order = None if aliases or full is None else _source_positions(full, records)
+    if full is None or order is None:
+        pool = _parsed_listing.encode(
+            records,
+            key.body_digest,
+            page_url=key.page_url,
+            all_yanked=page.diagnostics.all_yanked,
+        )
+    else:
+        pool = str(len(full)).encode()
+        prefetch = [order[i] for i in prefetch]
+        for _, rows, _, _ in views:
+            rows[:] = [order[i] for i in rows]
+
     header = (
         _FORMAT,
         key,
@@ -218,12 +282,6 @@ def _pack(page: PreparedListing, key: _PageKey) -> bytes:
         prefetch,
         aliases,
         views,
-    )
-    pool = _parsed_listing.encode(
-        records,
-        key.body_digest,
-        page_url=key.page_url,
-        all_yanked=page.diagnostics.all_yanked,
     )
     return json.dumps(header, separators=(",", ":")).encode() + b"\n" + pool
 
@@ -268,10 +326,11 @@ class PreparedListingCache:
         page = None
         if saved is not None:
             with suppress(ValueError, IndexError, TypeError, OverflowError):
-                decoded = _unpack(saved, key)
+                decoded = _unpack(saved, key, source)
                 if decoded is not None:
+                    full = decoded.complete
                     snapshot = ListingSnapshot(
-                        partial(_complete, source, policy),
+                        partial(_complete, source, policy) if full is None else full,
                         withdrawn_versions=decoded.withdrawn,
                         filters=decoded.filters,
                     )
@@ -285,7 +344,7 @@ class PreparedListingCache:
 
             files = listing.files
             snapshot = ListingSnapshot(
-                lambda: files,
+                files,
                 withdrawn_versions=(
                     frozenset(files.withdrawn_versions)
                     if isinstance(files, YankedListing)

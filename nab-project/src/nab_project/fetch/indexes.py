@@ -4,6 +4,7 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab_index.cache",
+    "nab_index.file_urls",
     "nab_provider.index.config",
     "nab_resolver.diagnostics",
 )
@@ -11,6 +12,7 @@ __lazy_modules__ = (
 from typing import TYPE_CHECKING
 
 from nab_index.cache import NullCache, OnDiskCache
+from nab_index.file_urls import is_file_url
 from nab_provider.index.config import (
     DEFAULT_INDEX_NAME,
     DEFAULT_INDEX_URL,
@@ -64,18 +66,13 @@ def resolve_indexes(indexes: list[IndexConfig] | None) -> list[IndexConfig]:
     return list(indexes)
 
 
-def disk_index_cache(cache_dir: Path, index: IndexConfig) -> OnDiskCache:
-    """Use the same listing namespace for an index client and its file filters."""
-    return OnDiskCache(cache_dir, index.url, serialization=index.serialization)
-
-
-def coordinator_cache(
+def coordinator_caches(
     indexes: Sequence[IndexConfig],
     *,
     cache_backend: CacheBackend | None,
     cache_dir: Path | None,
-) -> CacheBackend:
-    """Validate an explicit backend or build the first index's cache."""
+) -> tuple[CacheBackend, dict[str, OnDiskCache]]:
+    """Return the caller's backend and one disk store per remote index."""
     if cache_backend is not None and len(indexes) > 1:
         report = DiagnosticMessage(
             "explicit cache_backend is incompatible with more than one index",
@@ -98,10 +95,15 @@ def coordinator_cache(
         )
         raise ValueError(report)
 
-    if cache_backend is not None:
-        return cache_backend
-
+    stores = {}
     if cache_dir is not None:
-        return disk_index_cache(cache_dir, indexes[0])
+        for index in indexes:
+            if not is_file_url(index.url):
+                stores[index.name] = OnDiskCache(
+                    cache_dir, index.url, serialization=index.serialization
+                )
 
-    return NullCache()
+    if cache_backend is not None:
+        return cache_backend, stores
+
+    return stores.get(indexes[0].name, NullCache()), stores

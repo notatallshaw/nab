@@ -52,9 +52,7 @@ Nab reads Simple API version 1 pages. An unversioned page is treated as version 
 version produces a warning. A higher major version stops the lock, even if another configured index
 has the package.
 
-Nab checks HTML pages when it downloads them. Listings cached by older releases contain the file
-records without the original HTML version tag. That tag can be checked the next time Nab downloads
-the page.
+Nab checks the HTML version tag when it downloads the page.
 
 ### HTML limitations
 

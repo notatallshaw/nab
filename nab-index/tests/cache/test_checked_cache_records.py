@@ -11,7 +11,7 @@ import httpx
 import pytest
 import respx
 
-from nab_index.atomic import atomic_write, atomic_write_chunks, atomic_write_text
+from nab_index.atomic import atomic_write_chunks, atomic_write_text
 from nab_index.cache import BuildWheelCache, CachePolicy, OnDiskCache
 from nab_index.cache._sdist import encode_sdist_record
 from nab_index.http.httpx import HttpxAsyncTransport
@@ -20,12 +20,6 @@ from nab_index.simple.cached import CachedAsyncSimpleClient
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
-
-
-def _write_legacy(path: Path, raw: bytes) -> None:
-    """Create an older synchronized entry without the new record envelope."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(path, raw)
 
 
 INDEX = "https://pypi.org/simple/"
@@ -117,16 +111,25 @@ def test_revalidation_retains_the_body_binding(tmp_path: Path) -> None:
     assert stored[1].etag == '"new"'
 
 
-def test_legacy_sdist_is_carried_forward_without_changing_it(tmp_path: Path) -> None:
-    legacy = tmp_path / "sdist-v2/pypi/demo/1.record"
-    original = encode_sdist_record(TEXT, None)
-    _write_legacy(legacy, original)
+@pytest.mark.parametrize(
+    ("name", "data"),
+    [
+        ("sdist-v1/pypi/demo/1.json", b'{"pkg_info":"demo","pyproject":null}'),
+        ("sdist-v2/pypi/demo/1.record", encode_sdist_record(TEXT, None)),
+    ],
+)
+def test_retired_sdist_records_are_ignored(
+    tmp_path: Path, name: str, data: bytes
+) -> None:
+    path = tmp_path / name
+    path.parent.mkdir(parents=True)
+    path.write_bytes(data)
     cache = OnDiskCache(tmp_path, INDEX)
 
-    assert cache.get_sdist_files("demo", "1") == (TEXT, None)
-    assert legacy.read_bytes() == original
-    assert cache._sdist_path("demo", "1").is_file()
-    assert cache.read_cache_entry(cache._sdist_path("demo", "1")) is None
+    assert cache.get_sdist_files("demo", "1") is None
+    assert list(cache.iter_cache_entries()) == []
+    assert cache.read_cache_entry(path) is None
+    assert path.read_bytes() == data
 
 
 def test_streaming_failure_preserves_the_previous_file(tmp_path: Path) -> None:
@@ -150,13 +153,13 @@ def test_damaged_records_are_misses_for_each_reader(tmp_path: Path, kind: str) -
     cache.put_simple("demo", b'{"files": []}', policy)
     cache.put_sdist_files("demo", "1", TEXT, None)
     cache.put_simple_parsed("demo", b"parsed payload")
-    cache.put_negative("demo", policy)
+    cache.put_negative("missing", policy)
     paths = {
         "body": cache._simple_paths("demo")[0],
         "parsed": cache._parsed_path("demo"),
         "policy": cache._simple_paths("demo")[1],
         "sdist": cache._sdist_path("demo", "1"),
-        "negative": cache._neg_path("demo"),
+        "negative": cache._simple_paths("missing")[1],
     }
     path = paths[kind]
     path.write_bytes(path.read_bytes()[:5])
@@ -170,19 +173,7 @@ def test_damaged_records_are_misses_for_each_reader(tmp_path: Path, kind: str) -
     elif kind == "sdist":
         assert cache.get_sdist_files("demo", "1") is None
     else:
-        assert cache.get_negative("demo") is None
-
-
-def test_corrupt_legacy_sdist_does_not_fall_back_to_older_json(tmp_path: Path) -> None:
-    cache = OnDiskCache(tmp_path, INDEX)
-    legacy = tmp_path / "sdist-v2/pypi/demo/1.record"
-    _write_legacy(legacy, b"nabsdist1 partial")
-    _write_legacy(
-        cache._sdist_json_path("demo", "1"), b'{"pkg_info":"older", "pyproject":null}'
-    )
-
-    assert cache.get_sdist_files("demo", "1") is None
-    assert not cache._sdist_path("demo", "1").exists()
+        assert cache.get_negative("missing") is None
 
 
 def test_truncated_metadata_is_refetched_before_use(tmp_path: Path) -> None:
@@ -206,25 +197,6 @@ def test_truncated_metadata_is_refetched_before_use(tmp_path: Path) -> None:
         assert asyncio.run(read()) == TEXT
         assert route.call_count == 1
     assert cache.get_metadata("demo", URL) == TEXT
-
-
-@pytest.mark.parametrize(
-    ("raw", "field"),
-    [
-        (b'{"pkg_info":false,"pyproject":null}', "pkg_info"),
-        (b'{"pkg_info":null,"pyproject":{}}', "pyproject"),
-    ],
-)
-def test_verify_reports_an_unreadable_legacy_sdist_field(
-    tmp_path: Path, raw: bytes, field: str
-) -> None:
-    cache = OnDiskCache(tmp_path, "https://pypi.org/simple")
-    path = cache._sdist_json_path("demo", "1")
-    _write_legacy(path, raw)
-
-    assert cache.read_cache_entry(path) == f"sdist record {field} must be text or null"
-    assert cache.get_sdist_files("demo", "1") is None
-    assert path.read_bytes() == raw
 
 
 def test_build_wheel_requires_the_current_artifact_digest(tmp_path: Path) -> None:

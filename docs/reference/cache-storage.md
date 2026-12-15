@@ -4,21 +4,17 @@ To inspect or clear cached data, see [on-disk cache commands](cache.md#verifying
 
 ## Layout
 
-Versioned bucket directories group entries by record type. When nab retires a format, use
-`nab cache clear` to remove its old bucket.
+Versioned bucket directories group entries by record type.
 
 | Bucket                      | Holds                                                      |
 | --------------------------- | ---------------------------------------------------------- |
-| `simple-v5/`                | the Simple-API listing body and a `.policy` sidecar        |
+| `simple-v5/`                | the listing body and the policy for a listing or 404       |
 | `simple-parsed-v2/`         | the parsed listing and reusable target file filters        |
-| `simple-neg-v1/`            | a short-lived record that a name returned a 404            |
 | `metadata-v2/`              | PEP 658 metadata and recovered wheel `METADATA`, immutable |
 | `build-metadata-v1/`        | generated metadata for opted-in source builds              |
 | `build-wheels-v1/`          | verified wheel downloads for isolated builds               |
 | `build-wheels-unpacked-v1/` | unpacked library files for isolated builds                 |
 | `sdist-v3/`                 | sdist metadata and verified archives for source builds     |
-| `sdist-v2/`                 | the retired binary records                                 |
-| `sdist-v1/`                 | the same records in the retired JSON format                |
 | `dependency-inputs-v1/`     | dependency declarations read from source archives          |
 | `lock-results-v1/`          | saved PEP 751 results from eligible registry-only resolves |
 | `vcs-v1/`                   | repository checkouts                                       |
@@ -29,12 +25,12 @@ file's relative path. `nab cache verify` checks that identity and the content ch
 
 ### Index records
 
-A matching `sdist-v2/` binary record or `sdist-v1/` JSON record is copied into `sdist-v3/` when the
-current bucket misses. The original remains available to older Nab versions.
+Each package has one `.policy` file per index and serialization. A 404 replaces an expired listing's
+policy. The next listing replaces the 404 in the same file.
 
-Current response records carry a format marker and a SHA-256 checksum. Nab replaces files atomically
-and rejects incomplete or changed records on read. After an abrupt shutdown, nab may need to rebuild
-or refetch an entry.
+Response records carry a format marker and a SHA-256 checksum. Nab replaces files atomically and
+rejects incomplete or changed records on read. After an abrupt shutdown, nab may need to rebuild or
+refetch an entry.
 
 Index response records are keyed per index, so two indexes never share an entry. Enabling
 [`cache-built-metadata`](package-policy.md#cache-built-metadata) also caches the backend's validated
@@ -47,13 +43,9 @@ hash. On later online builds, nab checks the cached bytes against the current ha
 them. The backend still runs unless you opt into metadata reuse. Source archives can be large. Run
 `nab cache clear sdist` to remove them and their cached metadata.
 
-For the same archive URL, equivalent versions such as `1` and `1.0` share an sdist record. Older
-artifact records are reused when the requested version text matches their stored key, then made
-available to equivalent versions.
-
-After upgrading, nab may need to download source archives again even if an older version cached
-them. If an offline resolve reports missing source metadata, run the same command without
-`--offline` once before trying offline again.
+For the same archive URL, equivalent versions such as `1` and `1.0` share an sdist record. If an
+offline resolve reports missing source metadata, run the same command without `--offline` once
+before trying offline again.
 
 A listing body is stored as PEP 691 JSON; when the index answers in PEP 503 HTML the stored body is
 nab's own JSON rendering of the page. An index pinned to one `serialization` gets its own listing
@@ -65,6 +57,9 @@ Nab resolves build requirements using the configured indexes and the same index 
 resolve. It verifies cached wheel bytes against the current artifact hash before installing them
 into a fresh build environment. The backend still runs. Local wheels are read from their declared
 paths. Use `--no-cache` to disable both index and wheel reuse.
+
+With `--offline`, nab can install build requirements from cached index records and verified wheels.
+If a required record or wheel is missing, rerun the build online.
 
 For a wheel that installs into one library directory and supplies SHA-256 hashes in `RECORD`, nab
 can reuse its unpacked files. It checks each file against the selected wheel during installation. If
@@ -86,10 +81,7 @@ digest.
 | VCS     | `vcs-v1/vcs/<repo key>/<commit sha>/` |
 | Archive | `archive-v2/<archive digest>/`        |
 
-Both store upstream files independently of the index. Their bucket versions let nab retire trees
-whose reuse rules have changed.
-
-`nab cache clear` also removes the retired `vcs/`, `archive/`, and `archive-v1/` directories.
+Both store upstream files independently of the index.
 
 ## Parsed-listing accelerator
 
@@ -111,7 +103,9 @@ response body. If the entry has expired, a `304 Not Modified` response from the 
 nab reuse those records.
 
 Nab stores file selections in a `.filters` record for the remote index that supplied the listing.
-Reuse depends on the page and on how nab selects files.
+When nearly all files qualify, nab can save their positions in the parsed listing. For smaller
+selections it stores the selected files together so it can skip decoding the rest. Reuse depends on
+the page and on how nab selects files.
 
 - The same target, distribution policy, upload cutoff, and release range can reuse the saved
   selection.
