@@ -8,9 +8,8 @@ Versioned bucket directories group entries by record type.
 
 | Bucket                      | Holds                                                      |
 | --------------------------- | ---------------------------------------------------------- |
-| `simple-v5/`                | the Simple-API listing body and a `.policy` sidecar        |
+| `simple-v5/`                | the listing body and the policy for a listing or 404       |
 | `simple-parsed-v2/`         | the parsed listing and reusable target file filters        |
-| `simple-neg-v1/`            | a short-lived record that a name returned a 404            |
 | `metadata-v2/`              | PEP 658 metadata and recovered wheel `METADATA`, immutable |
 | `build-metadata-v1/`        | generated metadata for opted-in source builds              |
 | `build-wheels-v1/`          | verified wheel downloads for isolated builds               |
@@ -26,9 +25,12 @@ file's relative path. `nab cache verify` checks that identity and the content ch
 
 ### Index records
 
-Current response records carry a format marker and a SHA-256 checksum. Nab replaces files atomically
-and rejects incomplete or changed records on read. After an abrupt shutdown, nab may need to rebuild
-or refetch an entry.
+Each package has one `.policy` file per index and serialization. A 404 replaces an expired listing's
+policy. The next listing replaces the 404 in the same file.
+
+Response records carry a format marker and a SHA-256 checksum. Nab replaces files atomically and
+rejects incomplete or changed records on read. After an abrupt shutdown, nab may need to rebuild or
+refetch an entry.
 
 Index response records are keyed per index, so two indexes never share an entry. Enabling
 [`cache-built-metadata`](package-policy.md#cache-built-metadata) also caches the backend's validated

@@ -159,7 +159,7 @@ def test_damaged_records_are_misses_for_each_reader(tmp_path: Path, kind: str) -
         "parsed": cache._parsed_path("demo"),
         "policy": cache._simple_paths("demo")[1],
         "sdist": cache._sdist_path("demo", "1"),
-        "negative": cache._neg_path("missing"),
+        "negative": cache._simple_paths("missing")[1],
     }
     path = paths[kind]
     path.write_bytes(path.read_bytes()[:5])

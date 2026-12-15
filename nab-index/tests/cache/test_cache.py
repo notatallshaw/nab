@@ -28,7 +28,6 @@ from nab_index.cache._store import (
     CACHE_VERSION_METADATA,
     CACHE_VERSION_SDIST,
     CACHE_VERSION_SIMPLE,
-    CACHE_VERSION_SIMPLE_NEG,
     CACHE_VERSION_SIMPLE_PARSED,
     _add_owner_mode,
     _index_dirname,
@@ -40,7 +39,6 @@ from nab_index.vcs_request import VcsRequest
 
 # Derived so a bucket-version bump does not need every path updated.
 SIMPLE_BUCKET = f"simple-{CACHE_VERSION_SIMPLE}"
-NEG_BUCKET = f"simple-neg-{CACHE_VERSION_SIMPLE_NEG}"
 METADATA_BUCKET = f"metadata-{CACHE_VERSION_METADATA}"
 SDIST_BUCKET = f"sdist-{CACHE_VERSION_SDIST}"
 PARSED_BUCKET = f"simple-parsed-{CACHE_VERSION_SIMPLE_PARSED}"
@@ -437,19 +435,30 @@ class TestOnDiskCache:
         cache.put_negative("foo", policy)
         assert cache.get_negative("foo") == policy
 
-    def test_failed_negative_write_keeps_the_listing(self, tmp_path: Path) -> None:
+    def test_failed_negative_write_keeps_the_listing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         cache = self._make(tmp_path)
         cache.put_simple("foo", b"{}", CachePolicy(0, 0, None))
-        cache._neg_path("foo").mkdir(parents=True)
 
+        def deny_write(path: Path, _data: bytes) -> bytes:
+            raise PermissionError(path)
+
+        monkeypatch.setattr("nab_index.cache._store.write_record", deny_write)
         cache.put_negative("foo", CachePolicy(1, 60, None))
 
         assert cache.get_simple("foo") is not None
 
-    def test_negative_layout_uses_neg_bucket(self, tmp_path: Path) -> None:
+    def test_listing_replaces_a_cached_absence(self, tmp_path: Path) -> None:
         cache = self._make(tmp_path)
-        cache.put_negative("foo", CachePolicy(fetched_at=1, max_age=1, etag=None))
-        assert (tmp_path / NEG_BUCKET / "pypi" / "foo.neg").exists()
+        cache.put_negative("foo", _FRESH)
+
+        cache.put_simple("foo", b"{}", _FRESH)
+
+        assert cache.get_negative("foo") is None
+
+        cache.drop_negative("foo")
+        assert cache.get_simple("foo") is not None
 
     def test_negative_miss_when_absent(self, tmp_path: Path) -> None:
         cache = self._make(tmp_path)
@@ -468,7 +477,7 @@ class TestOnDiskCache:
 
     def test_negative_miss_on_corrupt_neg(self, tmp_path: Path) -> None:
         cache = self._make(tmp_path)
-        path = cache._neg_path("foo")
+        path = cache._simple_paths("foo")[1]
         path.parent.mkdir(parents=True, exist_ok=True)
         write_record(path, b"not-json")
         assert cache.get_negative("foo") is None
@@ -480,7 +489,7 @@ class TestOnDiskCache:
                 "foo/../../elsewhere",
                 CachePolicy(fetched_at=1, max_age=1, etag=None),
             )
-        assert list(tmp_path.rglob("*.neg")) == []
+        assert list(tmp_path.rglob("*.policy")) == []
 
 
 class TestUnwritableRoot:
@@ -663,7 +672,7 @@ class TestCorruptEntryLogging:
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         cache = self._make(tmp_path)
-        path = cache._neg_path("foo")
+        path = cache._simple_paths("foo")[1]
         path.parent.mkdir(parents=True, exist_ok=True)
         write_record(path, b"not-json")
         with caplog.at_level(logging.WARNING, logger="nab_index.cache"):
@@ -893,7 +902,7 @@ class TestReadCacheEntry:
 
     def test_corrupt_negative(self, tmp_path: Path) -> None:
         cache = self._cache(tmp_path)
-        path = tmp_path / NEG_BUCKET / "pypi" / "bar.neg"
+        path = tmp_path / SIMPLE_BUCKET / "pypi" / "bar.policy"
         path.parent.mkdir(parents=True)
         write_record(path, b"nope")
         assert cache.read_cache_entry(path) is not None
@@ -1008,7 +1017,7 @@ class TestIterCacheEntries:
         names = {e.name for e in cache.iter_cache_entries()}
         assert "foo.json" in names
         assert "foo.policy" in names
-        assert "bar.neg" in names
+        assert "bar.policy" in names
         assert "x.json" not in names
         assert "link.json" not in names
 
@@ -1079,7 +1088,6 @@ class TestClearCache:
         removed = cache.clear_cache()
         assert set(removed) == {
             SIMPLE_BUCKET,
-            NEG_BUCKET,
             METADATA_BUCKET,
             SDIST_BUCKET,
         }
@@ -1239,7 +1247,7 @@ class TestSerializationPartition:
         cache.put_negative("bar", _FRESH)
         assert (tmp_path / SIMPLE_BUCKET / "pypi" / "foo.json").exists()
         assert (tmp_path / SIMPLE_BUCKET / "pypi" / "foo.policy").exists()
-        assert (tmp_path / NEG_BUCKET / "pypi" / "bar.neg").exists()
+        assert (tmp_path / SIMPLE_BUCKET / "pypi" / "bar.policy").exists()
 
     @pytest.mark.parametrize(
         ("serialization", "dirname"),
@@ -1255,7 +1263,7 @@ class TestSerializationPartition:
         cache.put_simple("foo", b"{}", _FRESH)
         cache.put_negative("bar", _FRESH)
         assert (tmp_path / SIMPLE_BUCKET / dirname / "foo.json").exists()
-        assert (tmp_path / NEG_BUCKET / dirname / "bar.neg").exists()
+        assert (tmp_path / SIMPLE_BUCKET / dirname / "bar.policy").exists()
         assert not (tmp_path / SIMPLE_BUCKET / "pypi").exists()
 
     def test_metadata_and_sdist_records_are_shared(self, tmp_path: Path) -> None:

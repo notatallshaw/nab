@@ -453,6 +453,10 @@ class CachedAsyncSimpleClient:
         self._transport = transport
         self._owns_transport = owns_transport
         self._cache = cache
+        # Subclasses can override individual reads or require caller-thread writes.
+        self._disk_cache: OnDiskCache | None = (
+            cache if type(cache) is OnDiskCache else None
+        )
         self._prepared_metadata = prepared_metadata
         base_url = DEFAULT_INDEX_URL if index_url is None else index_url
         self._index_url = base_url.rstrip("/") + "/"
@@ -528,7 +532,12 @@ class CachedAsyncSimpleClient:
         :class:`OfflineError` offline. A cold offline cache also raises that
         error.
         """
-        policy = self._cache.get_simple_policy(package)
+        if self._disk_cache is not None:
+            policy, negative = self._disk_cache.get_response_policy(package)
+        else:
+            policy = self._cache.get_simple_policy(package)
+            negative = None
+
         corrupt_positive = False
         if policy is not None:
             serve_cached = (
@@ -555,14 +564,14 @@ class CachedAsyncSimpleClient:
                     return listing
                 corrupt_positive = True
 
-        if not corrupt_positive:
+        if self._disk_cache is None and not corrupt_positive:
             negative = self._cache.get_negative(package)
-            if negative is not None and (
-                negative.is_fresh()
-                or self._offline
-                or self._floor_keeps_fresh(negative, package, "absent-name sentinel")
-            ):
-                return ListingResult([])
+        if negative is not None and (
+            negative.is_fresh()
+            or self._offline
+            or self._floor_keeps_fresh(negative, package, "absent-name sentinel")
+        ):
+            return ListingResult([])
 
         if self._offline:
             msg = f"No cached listing for {package} (offline mode)"
@@ -879,7 +888,7 @@ class CachedAsyncSimpleClient:
     ) -> None:
         """Own a disk write until completion, including after caller cancellation."""
         # Custom backends keep their thread contract; close admits no new workers.
-        if type(self._cache) is not OnDiskCache or self._closed:
+        if self._disk_cache is None or self._closed:
             operation(*args, **kwargs)
             return
 
@@ -928,7 +937,10 @@ class CachedAsyncSimpleClient:
         """Store the body before its parsed records and negative-entry removal."""
         digest = self._cache.put_simple(package, body, policy)
         self._store_parsed(package, digest, listing, page_url=policy.page_url)
-        self._cache.drop_negative(package)
+
+        # Publishing the disk policy already replaced any 404 in the same slot.
+        if self._disk_cache is None:
+            self._cache.drop_negative(package)
 
     async def get_metadata_text(
         self,
@@ -1188,7 +1200,7 @@ class CachedAsyncSimpleClient:
         source_key = sdist_artifact_key(version, sdist_url)
         content = self._held_archive(package, source_key)
         selected = select_artifact_hash(sdist_hashes)
-        cache = self._cache if type(self._cache) is OnDiskCache else None
+        cache = self._disk_cache
 
         if content is None:
             if self._offline:

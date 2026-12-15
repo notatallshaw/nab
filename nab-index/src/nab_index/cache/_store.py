@@ -52,7 +52,6 @@ _STORE_FAILURE_LOCK = threading.Lock()
 
 CACHE_VERSION_SIMPLE = "v5"
 CACHE_VERSION_SIMPLE_PARSED = "v2"
-CACHE_VERSION_SIMPLE_NEG = "v1"
 CACHE_VERSION_METADATA = "v2"
 CACHE_VERSION_BUILD_METADATA = "v1"
 CACHE_VERSION_BUILD_WHEELS = "v1"
@@ -82,6 +81,7 @@ _RETIRED_BUCKETS = frozenset(
         "simple-parsed-v0",
         "simple-parsed-v1",
         "simple-neg-v0",
+        "simple-neg-v1",
         "metadata-v0",
         "metadata-v1",
         "sdist-v0",
@@ -102,7 +102,6 @@ _CHECKED_RECORD_BUCKETS = frozenset(
     {
         f"simple-{CACHE_VERSION_SIMPLE}",
         f"simple-parsed-{CACHE_VERSION_SIMPLE_PARSED}",
-        f"simple-neg-{CACHE_VERSION_SIMPLE_NEG}",
         f"metadata-{CACHE_VERSION_METADATA}",
         f"build-metadata-{CACHE_VERSION_BUILD_METADATA}",
         f"build-wheels-{CACHE_VERSION_BUILD_WHEELS}",
@@ -111,6 +110,11 @@ _CHECKED_RECORD_BUCKETS = frozenset(
     }
 )
 _ENTRY_BUCKETS = _CHECKED_RECORD_BUCKETS | {dependency_inputs.BUCKET}
+
+
+# A response has one policy slot. The prefix distinguishes a 404 from a
+# listing whose body digest is missing or damaged.
+_NOT_FOUND = b"404\n"
 
 
 class OfflineError(Exception):
@@ -160,8 +164,8 @@ def verify_cache_reads(
         if result is None or result[1].hex() != expected:
             return None
 
-        if relative.suffix in (".policy", ".neg"):
-            policy = decode_policy(result[0])
+        if relative.suffix == ".policy":
+            policy = decode_policy(result[0].removeprefix(_NOT_FOUND))
             if policy is None or not policy.is_fresh(now):
                 return None
 
@@ -336,7 +340,6 @@ class OnDiskCache(_RecordStore):
         self._parsed_dir = (
             root / f"simple-parsed-{CACHE_VERSION_SIMPLE_PARSED}" / simple_index
         )
-        self._neg_dir = root / f"simple-neg-{CACHE_VERSION_SIMPLE_NEG}" / simple_index
         self._metadata_dir = root / f"metadata-{CACHE_VERSION_METADATA}" / self._index
         self._built_metadata_dir = (
             root / f"build-metadata-{CACHE_VERSION_BUILD_METADATA}" / self._index
@@ -352,10 +355,6 @@ class OnDiskCache(_RecordStore):
     def _parsed_path(self, package: str) -> Path:
         segment = _require_single_segment(package)
         return self._parsed_dir / f"{segment}.parsed"
-
-    def _neg_path(self, package: str) -> Path:
-        segment = _require_single_segment(package)
-        return self._neg_dir / f"{segment}.neg"
 
     def _sdist_path(self, package: str, version: str) -> Path:
         package_segment = _require_single_segment(package)
@@ -388,6 +387,9 @@ class OnDiskCache(_RecordStore):
             policy_bytes = read_record(policy_path)
         except OSError:
             return None
+        if policy_bytes is not None and policy_bytes.startswith(_NOT_FOUND):
+            return None
+
         policy = decode_policy(policy_bytes) if policy_bytes is not None else None
 
         # Keep corrupt-body reporting even when the policy cannot be decoded.
@@ -398,15 +400,13 @@ class OnDiskCache(_RecordStore):
             )
         except OSError:
             return None
-        if policy_bytes is None:
-            return None
-        if policy is None:
+
+        if policy is None and policy_bytes is not None:
             logger.warning(
                 "Corrupt cache policy %s: not decodable; treating as a miss",
                 policy_path,
             )
-            return None
-        if body is None or policy.body_digest is None:
+        if body is None or policy is None or policy.body_digest is None:
             return None
         return (body, policy)
 
@@ -446,27 +446,48 @@ class OnDiskCache(_RecordStore):
                 policy = policy.with_body_digest(previous.body_digest)
         self._store(policy_path, encode_policy(policy))
 
-    def get_simple_policy(self, package: str) -> CachePolicy | None:
-        """Return the freshness policy for a cached Simple entry, without its body.
-
-        The parsed-cache read path needs only the policy on a hit, so this reads
-        the small sidecar without the body. A corrupt policy logs and misses,
-        matching :meth:`get_simple`.
-        """
-        policy_path = _listing_file(self._simple_dir, package, ".policy")
+    def get_response_policy(
+        self, package: str
+    ) -> tuple[CachePolicy | None, CachePolicy | None]:
+        """Read the listing and 404 policies together. At most one exists."""
+        path = _listing_file(self._simple_dir, package, ".policy")
         try:
-            policy_bytes = read_record(policy_path)
+            raw = read_record(path)
         except OSError:
-            return None
-        if policy_bytes is None:
-            return None
-        policy = decode_policy(policy_bytes)
+            return None, None
+        if raw is None:
+            return None, None
+
+        policy = decode_policy(raw.removeprefix(_NOT_FOUND))
         if policy is None:
             logger.warning(
-                "Corrupt cache policy %s: not decodable; treating as a miss",
-                policy_path,
+                "Corrupt cache policy %s: not decodable; treating as a miss", path
             )
-        return policy
+        return (None, policy) if raw.startswith(_NOT_FOUND) else (policy, None)
+
+    def get_simple_policy(self, package: str) -> CachePolicy | None:
+        """Read the policy of a cached listing without opening its body."""
+        return self.get_response_policy(package)[0]
+
+    def get_negative(self, package: str) -> CachePolicy | None:
+        """Read the policy of a cached 404."""
+        return self.get_response_policy(package)[1]
+
+    def put_negative(self, package: str, policy: CachePolicy) -> None:
+        """Replace a missing or expired listing with a single checked 404."""
+        listing = self.get_simple_policy(package)
+        if listing is not None and listing.is_fresh():
+            return
+
+        _, path = self._simple_paths(package)
+        self._store(path, _NOT_FOUND + encode_policy(policy))
+
+    def drop_negative(self, package: str) -> None:
+        """Discard a cached 404 without discarding a listing."""
+        if self.get_negative(package) is not None:
+            _, path = self._simple_paths(package)
+            with suppress(OSError):
+                path.unlink()
 
     def get_simple_parsed(self, package: str) -> bytes | None:
         """Return the opaque parsed listing for ``package``, or ``None``.
@@ -621,46 +642,6 @@ class OnDiskCache(_RecordStore):
             encode_sdist_record(pkg_info, pyproject_toml),
         )
 
-    def get_negative(self, package: str) -> CachePolicy | None:
-        """Return the freshness policy of a cached name-level 404, or ``None``."""
-        neg_path = self._neg_path(package)
-        try:
-            neg_bytes = read_record(neg_path)
-        except OSError:
-            return None
-        if neg_bytes is None:
-            return None
-        policy = decode_policy(neg_bytes)
-        if policy is None:
-            logger.warning(
-                "Corrupt negative cache entry %s: not decodable; treating as a miss",
-                neg_path,
-            )
-        return policy
-
-    def put_negative(self, package: str, policy: CachePolicy) -> None:
-        """Record that ``package`` returned a name-level 404 from this index."""
-        if self._store(self._neg_path(package), encode_policy(policy)) is None:
-            return
-
-        # A listing needs its policy. Retire the policy after publishing
-        # the 404 so an expired page cannot answer the next offline lookup.
-        listing = self.get_simple_policy(package)
-        if listing is not None and not listing.is_fresh():
-            _, policy_path = self._simple_paths(package)
-            with suppress(OSError):
-                policy_path.unlink()
-
-    def drop_negative(self, package: str) -> None:
-        """Remove any negative entry for ``package``.
-
-        A miss is not an error, and neither is a root that refuses the
-        unlink: there is nothing cached to contradict the fresh listing
-        the caller just fetched.
-        """
-        with suppress(OSError):
-            self._neg_path(package).unlink(missing_ok=True)
-
     def _root_children(self) -> list[Path]:
         try:
             return list(self._root.iterdir())
@@ -712,10 +693,9 @@ class OnDiskCache(_RecordStore):
     def read_cache_entry(self, path: Path) -> str | None:
         """Return a corruption reason for a cache entry, or ``None`` if it parses.
 
-        Parses by suffix, matching each kind's read path: ``.policy`` and
-        ``.neg`` decode as a policy, ``.metadata`` as UTF-8, ``.record`` as an
-        sdist record, ``.wheel`` and ``.archive`` as build inputs, and ``.json``
-        as JSON. Lock results are checked as opaque records.
+        Decodes ``.policy`` as a listing or 404 policy, ``.metadata`` as UTF-8,
+        ``.record`` as an sdist record and ``.json`` as JSON. Wheels and archives
+        are build inputs. Lock results are checked as opaque records.
         Unknown suffixes are skipped.
         """
         suffix = path.suffix
@@ -813,7 +793,8 @@ def _read_metadata_reason(raw: bytes) -> str | None:
 
 
 def _read_policy_reason(raw: bytes) -> str | None:
-    return None if decode_policy(raw) is not None else "policy not decodable"
+    policy = decode_policy(raw.removeprefix(_NOT_FOUND))
+    return None if policy is not None else "policy not decodable"
 
 
 def _entry_reader(suffix: str) -> Callable[[bytes], str | None] | None:
@@ -832,7 +813,6 @@ def _entry_reader(suffix: str) -> Callable[[bytes], str | None] | None:
 # These formats can be checked from the record payload alone.
 _ENTRY_READERS: dict[str, Callable[[bytes], str | None]] = {
     ".policy": _read_policy_reason,
-    ".neg": _read_policy_reason,
     ".metadata": _read_metadata_reason,
     ".record": _read_sdist_reason,
 }
