@@ -11,6 +11,7 @@ __lazy_modules__ = (
     "contextlib",
     "logging",
     "nab_provider.requirements.pep508",
+    "packaging.markers",
     "packaging.requirements",
     "packaging.specifiers",
     "packaging.version",
@@ -22,6 +23,7 @@ from contextlib import suppress
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
+from packaging.markers import Marker
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.version import InvalidVersion, Version
@@ -34,8 +36,6 @@ from .value import FACTORY, FactoryDefault, factory_value
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-
-    from packaging.markers import Marker
 
 __all__ = [
     "DEPENDENCY_FIELDS",
@@ -154,27 +154,50 @@ def metadata_deps_are_static(metadata: WheelMetadata) -> bool:
     return not (DEPENDENCY_FIELDS & metadata.dynamic)
 
 
-@lru_cache(maxsize=8192)
-def _intern_marker(marker: Marker) -> Marker:
-    """Return a shared :class:`Marker` for an equal marker expression.
+# Bound the original text and its normalized representation equally.
+_MARKER_CACHE_SIZE = 8192
 
-    ``Marker`` hashes and compares by its text, so one expression like
-    ``extra == "test"`` parses to a separate object in each of the
-    hundreds of dep strings that carry it.  Sharing one object per
-    expression lets a cache keyed on ``id(marker)`` hit across
-    candidates.  Markers are read-only, so sharing is safe.
+
+@lru_cache(maxsize=_MARKER_CACHE_SIZE)
+def _intern_marker(marker: Marker) -> Marker:
+    """Share equivalent markers across quote styles and direct references.
+
+    The provider keys its evaluation cache on marker identity.
     """
     return marker
+
+
+@lru_cache(maxsize=_MARKER_CACHE_SIZE)
+def _parse_marker(text: str) -> Marker:
+    """Reuse the parse when several requirements carry the same marker text."""
+    return _intern_marker(Marker(text))
+
+
+def _parse_dependency(text: str) -> Requirement:
+    """Keep direct URLs and invalid requirement diagnostics with the full parser."""
+    requirement, separator, marker = text.partition(";")
+    # A semicolon can be part of a direct URL.
+    if separator and "@" not in requirement:
+        try:
+            req = parse_requirement(requirement)
+            req.marker = _parse_marker(marker)
+        except (ValueError, RecursionError):
+            # Report errors against the original line, including the marker.
+            return parse_requirement(text)
+        return req
+
+    req = parse_requirement(text)
+    if req.marker is not None:
+        req.marker = _intern_marker(req.marker)
+    return req
 
 
 @lru_cache(maxsize=16384)
 def _requirement_template(text: str) -> tuple[Requirement, str]:
     """Parse recurring wheel dependencies once and keep the template private."""
     # The header reader retains folded line endings and their indentation.
-    req = parse_requirement(text.replace("\r", "").replace("\n", ""))
+    req = _parse_dependency(text.replace("\r", "").replace("\n", ""))
     validate_specifier_versions(req.specifier)
-    if req.marker is not None:
-        req.marker = _intern_marker(req.marker)
     return req, str(req.specifier)
 
 

@@ -214,6 +214,36 @@ def test_equal_markers_are_interned() -> None:
     assert ruff_marker is not pytest_marker
 
 
+def test_same_marker_preserves_distinct_requirements_and_direct_urls() -> None:
+    text = (
+        "Name: example\nVersion: 1\n"
+        'Requires-Dist: first[async]>=2; extra == "docs"\n'
+        'Requires-Dist: second<4; extra == "docs"\n'
+        'Requires-Dist: third @ https://example.org/a;b.whl ; extra == "docs"\n'
+        "Requires-Dist: fourth @ https://example.org/a;extra=='docs'\n"
+    )
+
+    first, second, direct, plain_url = parse_metadata(text).requires_dist
+
+    assert first.extras == {"async"}
+    assert first.specifier == SpecifierSet(">=2")
+    assert second.specifier == SpecifierSet("<4")
+    assert direct.url == "https://example.org/a;b.whl"
+    assert first.marker is second.marker is direct.marker
+    assert first.marker is not None
+    assert first.marker.evaluate({"extra": "docs"})
+    assert not first.marker.evaluate({"extra": "test"})
+    assert plain_url.url == "https://example.org/a;extra=='docs'"
+    assert plain_url.marker is None
+
+
+def test_invalid_marker_reports_the_entire_dependency() -> None:
+    text = 'Name: example\nVersion: 1\nRequires-Dist: pkg>=2; unknown == "x"\n'
+
+    with pytest.raises(ValueError, match='pkg>=2; unknown == "x"'):
+        parse_metadata(text)
+
+
 def test_markerless_requirement_keeps_none_marker() -> None:
     """A dep without a marker is unaffected by interning."""
     md = parse_metadata(
