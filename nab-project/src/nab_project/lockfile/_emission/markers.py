@@ -179,7 +179,7 @@ def selection_marker(
     co_members: set[tuple[str, str]] = set()
     for group in exclusion_groups:
         if group & selected:
-            co_members |= group - selected
+            co_members.update(group - selected)
 
     clauses = []
     for kind, name in sorted(selected):

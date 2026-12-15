@@ -550,7 +550,7 @@ def _project_fork(
             continue
 
         candidate = (*varying, index)
-        candidate_erased = frozenset(group) if not varying else erased | group
+        candidate_erased = frozenset(group) if not varying else erased.union(group)
         peers = memo.peers(
             signature, selection - candidate_erased, candidate, candidate_erased
         )
@@ -562,7 +562,7 @@ def _project_fork(
             continue
         varying = candidate
         erased = candidate_erased
-        dropped |= member
+        dropped = dropped.union(member)
         gate = merged
 
     # A member-only package with nothing left to name would fire in the
