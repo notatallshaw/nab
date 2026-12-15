@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 import pytest
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 from nab_provider._provider.listings.prefetch import prefetch_root_batch
-from nab_provider.fetch_port import RangeOutcome
+from nab_provider._provider.metadata_resolver import fetch_sdist_metadata
+from nab_provider.fetch_port import RangeOutcome, Waitable
 from nab_provider.index.files import DistFile
 from nab_provider.index.store import InMemoryIndex
-from nab_provider.policy import ResolutionStrategy
+from nab_provider.metadata import WheelMetadata
+from nab_provider.policy import DecisionOrder, ResolutionStrategy
 from nab_provider.provider import Provider
+from nab_provider.sources.model import LocalSource
 from nab_provider.testing import (
     FakeFetchPort,
     make_coordinator,
@@ -56,6 +59,23 @@ class DeferringPort(FakeFetchPort):
     ) -> bool:
         self.defer = defer
         return defer is not None
+
+
+class WorkspacePort(DeferringPort):
+    def workspace_metadata_while_waiting(
+        self, waiter: Waitable, members: Iterator[LocalSource]
+    ) -> Iterator[WheelMetadata]:
+        pytest.fail("arrival order must not start extra workspace reads")
+
+
+def test_arrival_order_skips_workspace_lookahead() -> None:
+    port = WorkspacePort([])
+    provider = Provider(port, decision_order=DecisionOrder.ARRIVAL)
+    sdist = make_sdist()
+
+    fetch_sdist_metadata(provider, "pkg", sdist.version, sdist)
+
+    assert len(port.calls_to("request_sdist")) == 1
 
 
 class RangePrefetchPort(DeferringPort):

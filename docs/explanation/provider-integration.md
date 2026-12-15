@@ -68,6 +68,10 @@ The fetch coordinator can use these optional interfaces to decide what to prefet
 - `RequiredWheelPrefetch` lets the provider offer the only admissible remote wheel for a required
   package when the index supplies no metadata sidecar. The coordinator overlaps these reads after
   the origin has served a partial wheel read and there is spare fetch capacity.
+- `WorkspaceMetadataHints` lets nab read static dependencies of direct workspace members while a
+  source archive downloads. With stable decision order and the default prefetch window, nab starts
+  this scan only if the fetcher has spare capacity. It skips dynamic projects and reads each member
+  again when the resolver needs it.
 
 Custom fetch coordinators can implement just the interfaces they use. With the built-in provider:
 

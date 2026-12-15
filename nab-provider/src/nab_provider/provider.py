@@ -874,6 +874,18 @@ class Provider:
 
             self.coordinator.set_metadata_prefetch_selector(select)
 
+        # Each target visits its direct workspace members at most once, even
+        # when several short downloads interrupt the scan.
+        self.workspace_prefetch_members = iter(
+            [
+                source
+                for name, source in self.local_sources.items()
+                if name in self.root_requirements
+                and source.workspace_member_path is not None
+                and source.subdirectory is None
+            ]
+        )
+
         self._configure_metadata_admission()
 
         self._prefetch_root_listings()

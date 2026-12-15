@@ -20,6 +20,8 @@ __lazy_modules__ = (
     "nab_index.simple.local",
     "nab_index.simple.routing",
     "nab_index.wheel.range",
+    "nab_project._build.errors",
+    "nab_project._build.pyproject",
     "nab_project._build.remote",
     "nab_project._sources.materialize",
     "nab_project.build_policy",
@@ -42,6 +44,7 @@ import threading
 from collections import defaultdict
 from functools import partial
 from itertools import islice
+from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -73,9 +76,14 @@ from nab_provider.errors import IndexAccessError
 from nab_provider.fetch_port import RangeOutcome
 from nab_provider.index.store import InMemoryIndex, sdist_artifact_key
 from nab_provider.metadata import static_project_from_table
-from nab_provider.requirements.project import project_with_static_requires_python
+from nab_provider.requirements.project import (
+    InvalidProjectRequirementError,
+    project_with_static_requires_python,
+)
 from nab_provider.yanked.files import YankedListing
 
+from .._build.errors import BuildBackendError
+from .._build.pyproject import extract_static_metadata
 from .._build.remote import build_remote_sdist
 from .._concurrency import validate_max_concurrency
 from .._sources.materialize import materialize_source
@@ -90,19 +98,22 @@ from ._prefetch import (
 from .indexes import coordinator_cache, disk_index_cache, resolve_indexes
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
-    from pathlib import Path
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
     from typing_extensions import Self
 
     from nab_index.cache import CacheBackend
     from nab_index.http.transport import AsyncHttpTransport
-    from nab_provider.fetch_port import PrefetchSettings
+    from nab_provider.fetch_port import PrefetchSettings, Waitable
     from nab_provider.index.config import IndexConfig
     from nab_provider.index.files import SdistFile, WheelFile
     from nab_provider.index.listing import ListingResult
     from nab_provider.metadata import WheelMetadata
-    from nab_provider.sources.model import SourceMaterialization, SourceRequest
+    from nab_provider.sources.model import (
+        LocalSource,
+        SourceMaterialization,
+        SourceRequest,
+    )
 
     from ..inputs import ResolveInputs
 
@@ -817,6 +828,33 @@ class FetchCoordinator:
                 )
             )
         return event
+
+    def workspace_metadata_while_waiting(
+        self, waiter: Waitable, members: Iterator[LocalSource]
+    ) -> Iterator[WheelMetadata]:
+        """Read one manifest at a time while the fetch worker is busy."""
+        if self._offline or not isinstance(waiter, threading.Event):
+            return
+
+        # A full queue already overlaps the download. Leave the members for a
+        # later wait so their requests do not delay the next required download.
+        with self._submission_lock:
+            if len(self._outstanding) >= self._max_concurrency:
+                return
+
+        while not waiter.is_set():
+            member = next(members, None)
+            if member is None:
+                return
+
+            # Never start a backend or report a speculative read as a build error.
+            try:
+                metadata = extract_static_metadata(Path(member.path))
+            except (BuildBackendError, InvalidProjectRequirementError):
+                continue
+
+            if metadata is not None and metadata.name == member.name:
+                yield metadata
 
     def request_sdist(
         self,
