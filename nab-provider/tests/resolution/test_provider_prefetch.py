@@ -916,6 +916,40 @@ class TestPipelinedScanDefersUnreadMetadata:
         provider.solution_decisions["bar"] = V("1.0")
         return provider
 
+    @pytest.mark.parametrize("order", [DecisionOrder.STABLE, DecisionOrder.ARRIVAL])
+    def test_only_the_selected_fallback_starts_dependency_lookups(
+        self, order: DecisionOrder
+    ) -> None:
+        metadata = {
+            "4": make_metadata("foo", "4", "bar>=2"),
+            "3": make_metadata("foo", "3", "bar>=2", "rejected"),
+            "2": make_metadata("foo", "2", "first", "second"),
+            "1": make_metadata("foo", "1", "unread"),
+        }
+        coordinator = make_coordinator(
+            [make_wheel(v, package="foo") for v in metadata],
+            package="foo",
+            metadata_by_version=metadata,
+        )
+        provider = Provider(
+            coordinator,
+            root_requirements={"bar": SpecifierSet("<2").to_range()},
+            decision_order=order,
+        )
+        coordinator.reset()
+
+        assert provider.choose_version("foo", _ANY_VERSION) == V("2")
+
+        children = {"first", "second", "rejected", "unread"}
+        requests = [
+            name
+            for name, _ in coordinator.calls_to("request_listing")
+            if name in children
+        ]
+        assert requests == (
+            ["first", "second"] if order is DecisionOrder.STABLE else []
+        )
+
     def test_batch_below_the_pick_stays_undecoded(self) -> None:
         """Versions the scan never reaches are queued, not parsed."""
         provider = self._provider_over_twelve_versions()

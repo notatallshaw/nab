@@ -2288,6 +2288,18 @@ class Provider:
             stats=self.stats,
         )
 
+        # Only the chosen release needs dependency lookups. Other releases in
+        # the batch may have been rejected or never examined.
+        if (
+            selected is not None
+            and self.settle_listings
+            and not self._probing_satisfiable
+            and not self.checking_aligned_releases
+        ):
+            deps = self.deps_cache.get((normalized, selected))
+            if deps:
+                self.prefetch_new_deps(deps)
+
         return (first_candidate if reconsidered else selected), broad_rejections
 
     def _discard_shared_range_block(self) -> bool:
