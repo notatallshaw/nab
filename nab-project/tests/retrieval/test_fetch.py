@@ -43,6 +43,7 @@ from nab_project.fetch.coordinator import (
     _WARM_SYNC_MIN_BLOB_BYTES,
     FetchCoordinator,
     WarmSyncStats,
+    _FetchSlots,
 )
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_for_targets
@@ -72,6 +73,62 @@ from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_metadata, make_wheel, pkg_override
 from nab_provider.yanked.files import mark_yanked
 from nab_test_support.http import FixtureResponse
+
+
+async def _take_slot(
+    slots: _FetchSlots, request: fetch_requests.FetchRequest, order: list[str]
+) -> None:
+    async with slots.slot(request):
+        order.append(request.package)
+        await asyncio.sleep(0)
+
+
+def test_required_archives_pass_waiting_listings_in_submission_order() -> None:
+    async def run() -> list[str]:
+        slots = _FetchSlots(1)
+        order: list[str] = []
+        requests = [
+            fetch_requests.Listing("one"),
+            fetch_requests.SdistMetadata("source", "1", "https://example.org/s"),
+            fetch_requests.Listing("two"),
+            fetch_requests.DirectArchive("archive", "1", "https://example.org/a"),
+        ]
+        async with slots.slot(fetch_requests.Listing("active")):
+            tasks = [asyncio.create_task(_take_slot(slots, r, order)) for r in requests]
+            await asyncio.sleep(0)
+            assert not order
+
+        await asyncio.gather(*tasks)
+        return order
+
+    assert asyncio.run(run()) == ["source", "archive", "one", "two"]
+
+
+@pytest.mark.parametrize("before_release", [True, False])
+def test_cancelled_archive_does_not_lose_a_fetch_slot(*, before_release: bool) -> None:
+    async def run() -> None:
+        slots = _FetchSlots(1)
+        order: list[str] = []
+        archive = fetch_requests.SdistArchive("source", "1", "https://example.org/s")
+
+        async with slots.slot(fetch_requests.Listing("active")):
+            pending = asyncio.create_task(_take_slot(slots, archive, order))
+            next_read = asyncio.create_task(
+                _take_slot(slots, fetch_requests.Listing("next"), order)
+            )
+            await asyncio.sleep(0)
+            if before_release:
+                pending.cancel()
+
+        # No task has resumed yet, even if the slot has changed hands.
+        if not before_release:
+            pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        await asyncio.wait_for(next_read, timeout=5)
+        assert order == ["next"]
+
+    asyncio.run(run())
 
 
 def _coord(**kwargs: object) -> FetchCoordinator:
@@ -1045,7 +1102,7 @@ class TestFetchCoordinator:
                 self,
                 item: fetch_requests.FetchRequest | list[fetch_requests.FetchRequest],
                 client: object,
-                sem: asyncio.Semaphore,
+                slots: _FetchSlots,
                 tasks: set[asyncio.Task],
             ) -> NoReturn:
                 msg = "dispatch failed"

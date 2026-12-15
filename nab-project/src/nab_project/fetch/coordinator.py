@@ -41,7 +41,8 @@ __lazy_modules__ = (
 import asyncio
 import logging
 import threading
-from collections import defaultdict
+from collections import defaultdict, deque
+from contextlib import asynccontextmanager
 from functools import partial
 from itertools import islice
 from pathlib import Path
@@ -98,7 +99,14 @@ from ._prefetch import (
 from .indexes import coordinator_cache, disk_index_cache, resolve_indexes
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+    from collections.abc import (
+        AsyncGenerator,
+        Callable,
+        Iterable,
+        Iterator,
+        Mapping,
+        Sequence,
+    )
 
     from typing_extensions import Self
 
@@ -192,6 +200,59 @@ class WarmSyncStats(Record):
 
 # Queue items: single request, batch of requests, or None (shutdown).
 _QueueItem = fetch_requests.FetchRequest | list[fetch_requests.FetchRequest] | None
+
+
+class _FetchSlots:
+    """Share a fixed number of fetch slots, serving required archives first."""
+
+    def __init__(self, limit: int) -> None:
+        self._free = limit
+        self._archives: deque[asyncio.Future[None]] = deque()
+        self._other: deque[asyncio.Future[None]] = deque()
+
+    @asynccontextmanager
+    async def slot(
+        self, request: fetch_requests.FetchRequest
+    ) -> AsyncGenerator[None, None]:
+        """Keep both queues in submission order without interrupting active reads."""
+        if self._free:
+            self._free -= 1
+        else:
+            waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+            # Archive requests block the caller. Listings, sidecars and wheel
+            # ranges can be speculative and may already fill the queue.
+            if isinstance(
+                request,
+                (
+                    fetch_requests.SdistMetadata,
+                    fetch_requests.SdistArchive,
+                    fetch_requests.DirectArchive,
+                ),
+            ):
+                self._archives.append(waiter)
+            else:
+                self._other.append(waiter)
+
+            try:
+                await waiter
+            except asyncio.CancelledError:
+                # A cancellation can arrive after a slot has been handed over.
+                if not waiter.cancelled():
+                    self._release()
+                raise
+
+        try:
+            yield
+        finally:
+            self._release()
+
+    def _release(self) -> None:
+        while self._archives or self._other:
+            waiter = (self._archives or self._other).popleft()
+            if not waiter.cancelled():
+                waiter.set_result(None)
+                return
+        self._free += 1
 
 
 class _RangePrefetch:
@@ -1160,7 +1221,7 @@ class FetchCoordinator:
         )
 
         queue: asyncio.Queue[_QueueItem] = asyncio.Queue()
-        sem = asyncio.Semaphore(self._max_concurrency)
+        slots = _FetchSlots(self._max_concurrency)
         tasks: set[asyncio.Task[None]] = set()
 
         try:
@@ -1191,7 +1252,7 @@ class FetchCoordinator:
                 if item is None:
                     stopping = True
                 else:
-                    self._dispatch(item, client, sem, tasks)
+                    self._dispatch(item, client, slots, tasks)
         finally:
             await client.aclose()
 
@@ -1199,13 +1260,13 @@ class FetchCoordinator:
         self,
         item: fetch_requests.FetchRequest | list[fetch_requests.FetchRequest],
         client: CachedAsyncSimpleClient | LocalIndexClient | MultiIndexClient,
-        sem: asyncio.Semaphore,
+        slots: _FetchSlots,
         tasks: set[asyncio.Task[None]],
     ) -> None:
         """Create async tasks for a single request or a batch."""
         batch = item if isinstance(item, list) else (item,)
         for request in batch:
-            handler = self._handle(client, request, sem)
+            handler = self._handle(client, request, slots)
             try:
                 task = asyncio.create_task(handler)
             except BaseException as exc:
@@ -1248,10 +1309,10 @@ class FetchCoordinator:
         self,
         client: CachedAsyncSimpleClient | LocalIndexClient | MultiIndexClient,
         req: fetch_requests.FetchRequest,
-        sem: asyncio.Semaphore,
+        slots: _FetchSlots,
     ) -> None:
         """Run one limited request and record fetch failures for its waiter."""
-        async with sem:
+        async with slots.slot(req):
             try:
                 if isinstance(req, fetch_requests.Listing):
                     await self._fetch_listing(client, req)
