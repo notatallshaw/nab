@@ -1289,6 +1289,20 @@ class TestGetFiles:
             "pkg-1.0.zip",
         ]
 
+    def test_repeated_304_reuses_the_rebuilt_listing(self, tmp_path: Path) -> None:
+        cache = _make_cache(tmp_path)
+        cache.put_simple("pkg", LISTING_BYTES, _stale_etag_policy(max_age=0))
+        transport = _FakeTransport([_FakeResponse(b"", status=304) for _ in range(2)])
+        stats = ParsedCacheStats()
+
+        first = _run_get_files(transport, cache, "pkg", parsed_stats=stats)
+        second = _run_get_files(transport, cache, "pkg", parsed_stats=stats)
+
+        assert first == second
+        assert [file.filename for file in second] == ["pkg-1.0-py3-none-any.whl"]
+        assert len(transport.calls) == 2
+        assert stats.hit == 1
+
     def test_304_parses_the_cached_body_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -5267,7 +5281,17 @@ def _revalidation_client(
     cache: OnDiskCache, requests: int = 1
 ) -> CachedAsyncSimpleClient:
     """Seed a stale listing and return a client whose requests all revalidate it."""
-    cache.put_simple("pkg", LISTING_BYTES, _stale_etag_policy(max_age=0, etag="old"))
+    # Seed both records so only the policy needs writing during revalidation.
+    policy = _stale_etag_policy(max_age=0, etag="old")
+    digest = cache.put_simple("pkg", LISTING_BYTES, policy)
+    assert digest is not None
+    files = parse_files(
+        LISTING, "https://pypi.org/simple/", "pkg", page_url=policy.page_url
+    )
+    cache.put_simple_parsed(
+        "pkg", encode_parsed(files, digest, page_url=policy.page_url)
+    )
+
     responses = [
         _FakeResponse(b"", status=304, headers={"cache-control": "max-age=0"})
         for _ in range(requests)

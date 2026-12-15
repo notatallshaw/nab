@@ -111,8 +111,7 @@ class ParsedCacheStats:
     present but was not served (a stale digest, a different build, corruption,
     or no records in it).
 
-    ``rebuild`` says the blob did not answer, not that one was written: on a
-    304 the fallback reparses the raw body and leaves the blob in place.
+    A ``rebuild`` counts the rejected blob even if writing its replacement fails.
     """
 
     __slots__ = ("hit", "miss", "rebuild")
@@ -768,7 +767,14 @@ class CachedAsyncSimpleClient:
         data = self._decode_cached_listing(body, package)
         if data is None:
             return None
-        return parse_listing(data, self._index_url, package, page_url=policy.page_url)
+
+        listing = parse_listing(
+            data, self._index_url, package, page_url=policy.page_url
+        )
+        self._store_parsed(
+            package, policy.body_digest, listing, page_url=policy.page_url
+        )
+        return listing
 
     async def _revalidate_simple(
         self,
@@ -784,7 +790,7 @@ class CachedAsyncSimpleClient:
         url = listing_url(self._index_url, package)
         headers = {"Accept": simple_accept_header(self._serialization)}
 
-        # Older cache entries may have an ETag without the page that supplied it.
+        # Only send a validator when we can check which page it confirms.
         if (
             policy.page_url is not None
             and policy.etag is not None
