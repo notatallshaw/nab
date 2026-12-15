@@ -271,3 +271,103 @@ def test_replacing_filters_retains_only_observed_contexts(tmp_path: Path) -> Non
     assert final.snapshot.lookup(KEY) is None
     assert final.snapshot.lookup(other) == saved
     assert final.snapshot.lookup(latest) == saved
+
+
+def _save_selection(cache: OnDiskCache, count: int) -> None:
+    _source(cache, [make_wheel(str(i)) for i in range(21)])
+    manager = PreparedListingCache(cache, 1, _window)
+    page = manager.read("pkg", offline=True)
+    assert page is not None
+    files = page.snapshot.complete()
+    admitted = tuple((Version(f.version), f) for f in reversed(files[-count:]))
+    page.snapshot.remember(
+        KEY,
+        FileFilterResult(
+            admitted, FileFilterCounts(21, 21, 0, 0, 21 - count, 0, 0, 0, 0), ()
+        ),
+    )
+    manager.flush()
+
+
+@pytest.mark.parametrize("count", [19, 20, 21])
+def test_selection_preserves_order_and_shares_a_dense_page(
+    tmp_path: Path, count: int
+) -> None:
+    cache = OnDiskCache(tmp_path, URL)
+    _save_selection(cache, count)
+
+    record = cache.get_file_filters("pkg")
+    assert record is not None
+    assert corruption_reason(record) is None
+    page = PreparedListingCache(cache, 1, _window).read("pkg", offline=True)
+    assert page is not None
+    saved = page.snapshot.lookup(KEY)
+    assert saved is not None
+
+    assert [str(v) for v, _ in saved.files] == [
+        str(i) for i in range(20, 20 - count, -1)
+    ]
+    assert saved.counters.excluded_by_python == 21 - count
+    assert page.prefetch[0] is saved.files[0][1]
+    if count >= 20:
+        assert page.snapshot.complete()[-1] is page.prefetch[0]
+        assert page.prefetch[0].filename.encode() not in record
+    else:
+        assert page.snapshot.loaded_files() is None
+
+    assert len(page.snapshot.complete()) == 21
+
+
+@pytest.mark.parametrize("damage", ["prefetch", "selection", "aliases", "size"])
+def test_invalid_source_reference_recomputes_the_selection(
+    tmp_path: Path, damage: str
+) -> None:
+    cache = OnDiskCache(tmp_path, URL)
+    _save_selection(cache, 21)
+    record = cache.get_file_filters("pkg")
+    assert record is not None
+    head, pool = record.split(b"\n", 1)
+    header = json.loads(head)
+    if damage == "prefetch":
+        header[3][0] = 21
+    elif damage == "selection":
+        header[-1][0][1][0] = 21
+    elif damage == "aliases":
+        header[-2] = [[1, "1"]]
+    else:
+        pool = b"22"
+
+    damaged = json.dumps(header).encode() + b"\n" + pool
+    cache.put_file_filters("pkg", damaged)
+    page = PreparedListingCache(cache, 1, _window).read("pkg", offline=True)
+
+    assert page is not None
+    assert page.snapshot.lookup(KEY) is None
+    assert len(page.snapshot.complete()) == 21
+    if damage != "size":
+        assert corruption_reason(damaged) is not None
+
+
+def test_saved_subset_can_be_reused_with_a_new_complete_view(tmp_path: Path) -> None:
+    cache = OnDiskCache(tmp_path, URL)
+    _save_selection(cache, 2)
+    manager = PreparedListingCache(cache, 1, _window)
+    page = manager.read("pkg", offline=True)
+    assert page is not None
+    earlier = page.snapshot.lookup(KEY)
+    assert earlier is not None
+    files = page.snapshot.complete()
+    other = KEY._replace(python_version="3.13")
+    result = FileFilterResult(
+        tuple((Version(f.version), f) for f in files),
+        FileFilterCounts(21, 21, 0, 0, 0, 0, 0, 0, 0),
+        (),
+    )
+
+    page.snapshot.remember(other, result)
+    manager.flush()
+    restored = manager.read("pkg", offline=True)
+
+    assert restored is not None
+    assert restored.snapshot.lookup(KEY) == earlier
+    assert restored.snapshot.lookup(other) == result

@@ -103,7 +103,9 @@ response body. If the entry has expired, a `304 Not Modified` response from the 
 nab reuse those records.
 
 Nab stores file selections in a `.filters` record for the remote index that supplied the listing.
-Reuse depends on the page and on how nab selects files.
+When nearly all files qualify, nab can save their positions in the parsed listing. For smaller
+selections it stores the selected files together so it can skip decoding the rest. Reuse depends on
+the page and on how nab selects files.
 
 - The same target, distribution policy, upload cutoff, and release range can reuse the saved
   selection.
