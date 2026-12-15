@@ -3312,10 +3312,7 @@ class Provider:
             or normalized in self.vcs_sources
             or normalized in self.archive_sources
         ):
-            _metadata_resolver.cache_deps_from_metadata(
-                self, cache_key, self.metadata_cache[cache_key]
-            )
-            return self.deps_cache[cache_key]
+            return self._declared_dependencies(cache_key)
 
         # Skip-fetch: a complete ``dependencies`` override (even an empty
         # tuple) supplies the deps, so no METADATA fetch or build is needed.
@@ -3349,6 +3346,21 @@ class Provider:
         deps = self._checked_index_dependencies(cache_key, versions)
         self.stats.metadata_fetched += 1
         self.prefetch_new_deps(deps)
+        return deps
+
+    def _declared_dependencies(
+        self, cache_key: tuple[str, Version]
+    ) -> dict[str, VersionRange]:
+        """Read dependencies of a materialized local, VCS or archive source."""
+        _metadata_resolver.cache_deps_from_metadata(
+            self, cache_key, self.metadata_cache[cache_key]
+        )
+        deps = self.deps_cache[cache_key]
+
+        # Stable ranking needs the release counts. Start the listings together
+        # before it waits for the first one.
+        if self.settle_listings and not self.checking_aligned_releases:
+            self.prefetch_new_deps(deps)
         return deps
 
     def _checked_index_dependencies(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -15,6 +16,8 @@ from packaging.version import Version
 from nab_provider._provider.listings.prefetch import parse_prefetched_metadata
 from nab_provider.errors import MetadataHashMismatchError
 from nab_provider.index.files import SdistFile, WheelFile
+from nab_provider.metadata import WheelMetadata
+from nab_provider.policy import DecisionOrder
 from nab_provider.provider import (
     BuildPolicy,
     DistPolicy,
@@ -23,6 +26,7 @@ from nab_provider.provider import (
     ResolutionStrategy,
     UnsupportedSdistError,
 )
+from nab_provider.sources.model import LocalSource, SourceMaterialization
 from nab_provider.sources.vcs_admission import UnsupportedVcsError, VcsConfig, VcsPolicy
 from nab_provider.targets.environment import UnevaluableMarkerError
 from nab_provider.testing import (
@@ -105,6 +109,43 @@ class TestPrefetchListings:
         provider.prefetch_new_deps({"foo": SpecifierSet(">=1.0").to_range()})
         versions = [v for v, _ in provider.fetch_versions("foo")]
         assert versions == [V("1.0")]
+
+    @pytest.mark.parametrize(
+        ("order", "requests"),
+        [
+            (DecisionOrder.STABLE, [("first", True), ("second", True)]),
+            (DecisionOrder.ARRIVAL, []),
+        ],
+    )
+    def test_local_project_starts_sibling_listings(
+        self, tmp_path: Path, order: DecisionOrder, requests: list[tuple[str, bool]]
+    ) -> None:
+        metadata = WheelMetadata(
+            name="app",
+            version=V("1"),
+            requires_dist=[
+                Requirement("first"),
+                Requirement("local"),
+                Requirement("unused; python_version < '3'"),
+                Requirement("second>=2"),
+            ],
+        )
+        coordinator = make_coordinator(
+            materialize=lambda *_: SourceMaterialization(tmp_path, metadata, None)
+        )
+        provider = Provider(
+            coordinator,
+            target=_PY312,
+            local_sources=[
+                LocalSource(name, str(tmp_path)) for name in ("app", "local")
+            ],
+            decision_order=order,
+        )
+
+        deps = provider.get_dependencies("app", V("1"))
+
+        assert set(deps) == {"first", "local", "second"}
+        assert coordinator.calls_to("request_listing") == requests
 
     def test_prefetch_new_deps_requests_listing_speculatively(self) -> None:
         """The prefetch cascade marks its listing requests speculative (S-CRIT)."""
