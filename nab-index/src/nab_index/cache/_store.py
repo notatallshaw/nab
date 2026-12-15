@@ -200,6 +200,12 @@ def _require_single_segment(component: str) -> str:
     return component
 
 
+def _listing_file(directory: Path, package: str, suffix: str) -> str:
+    """Build just the filename needed for a single listing read."""
+    segment = _require_single_segment(package)
+    return os.path.join(str(directory), segment + suffix)  # noqa: PTH118
+
+
 def _add_owner_mode(path: Path, bits: int) -> None:
     """Add ``bits`` to ``path``'s mode, leaving a symlink untouched."""
     if path.is_symlink():
@@ -447,7 +453,7 @@ class OnDiskCache(_RecordStore):
         the small sidecar without the body. A corrupt policy logs and misses,
         matching :meth:`get_simple`.
         """
-        _, policy_path = self._simple_paths(package)
+        policy_path = _listing_file(self._simple_dir, package, ".policy")
         try:
             policy_bytes = read_record(policy_path)
         except OSError:
@@ -469,14 +475,16 @@ class OnDiskCache(_RecordStore):
         ``parsed_listing``. An absent blob is a silent miss.
         """
         try:
-            return read_record(self._parsed_path(package))
+            return read_record(_listing_file(self._parsed_dir, package, ".parsed"))
         except OSError:
             return None
 
     def get_parsed_source(self, package: str) -> tuple[bytes, str] | None:
         """Return the full parsed page and the checksum verified for these bytes."""
         try:
-            checked = read_checked_record(self._parsed_path(package))
+            checked = read_checked_record(
+                _listing_file(self._parsed_dir, package, ".parsed")
+            )
         except OSError:
             return None
         if checked is None:
@@ -488,7 +496,7 @@ class OnDiskCache(_RecordStore):
     def get_file_filters(self, package: str) -> bytes | None:
         """Read one checked record of prepared candidate views."""
         try:
-            return read_record(self._parsed_path(package).with_suffix(".filters"))
+            return read_record(_listing_file(self._parsed_dir, package, ".filters"))
         except OSError:
             return None
 
