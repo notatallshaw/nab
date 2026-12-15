@@ -350,6 +350,22 @@ class TestTheArrivalProbe:
 
         assert decide.choose_package_to_decide(resolver) == "local[docs]"
 
+    def test_stable_probe_shares_local_arrivals_across_names(self) -> None:
+        provider = Provider(
+            _coordinator({"local-pkg": [make_wheel(package="local-pkg")]}),
+            local_sources=[LocalSource("local-pkg", "/unused")],
+        )
+
+        # The first read publishes the listing. Both names must wait one scan.
+        probe = provider.begin_decision_scan()
+        assert probe is not None
+        assert not probe("local-pkg")
+        assert not probe("Local_Pkg")
+
+        probe = provider.begin_decision_scan()
+        assert probe is not None
+        assert probe("local-pkg")
+
     def test_stable_probe_waits_for_cached_versions_only_for_the_extra(self) -> None:
         coordinator = make_coordinator()
         provider = Provider(

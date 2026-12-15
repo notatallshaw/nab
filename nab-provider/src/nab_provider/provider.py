@@ -3511,6 +3511,11 @@ class Provider:
 
     def _stable_key_changed(self, package: str) -> bool:
         """Reuse the single-candidate priority until a declared source is ready."""
+        # The local source map already has canonical keys. An extra still
+        # needs its base version cache, even if a listing has arrived.
+        if package in self.local_sources and "[" not in package:
+            return self._is_ready(package, None)
+
         _, extra, name = self.split_and_normalize(package)
         if (
             name in self.local_sources
