@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import io
 import stat
-import tarfile
-import zipfile
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, TypeVar
 
@@ -14,7 +12,7 @@ if TYPE_CHECKING:
 
 __all__ = ["read_archive_files", "source_relative_path"]
 
-_ArchiveMember = TypeVar("_ArchiveMember", tarfile.TarInfo, zipfile.ZipInfo)
+_ArchiveMember = TypeVar("_ArchiveMember")
 
 
 def source_relative_path(value: str) -> str:
@@ -61,6 +59,9 @@ def read_archive_files(data: bytes, paths: Sequence[str]) -> dict[str, str]:
 
     A single enclosing directory becomes the source root.
     """
+    # Named lock plans also use source_relative_path for local inputs.
+    import zipfile  # noqa: PLC0415 - only an archive needs a reader
+
     requested = [source_relative_path(path) for path in paths]
     if zipfile.is_zipfile(io.BytesIO(data)):
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -77,6 +78,8 @@ def read_archive_files(data: bytes, paths: Sequence[str]) -> dict[str, str]:
                     raise ValueError(msg)
                 result[path] = archive.read(zip_entry).decode("utf-8")
             return result
+
+    import tarfile  # noqa: PLC0415 - ZIP inputs need no tar reader
 
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as archive:
         tar_members = _members(
