@@ -540,16 +540,21 @@ def _project_fork(
 
     dropped = _NO_MEMBERS
     gate = own_gate
-    varying: list[int] = []
+    varying: tuple[int, ...] = ()
     erased = _NO_MEMBERS
     for index, group in enumerate(axes.exclusion_groups):
         member = group & selection & limit
         if len(member) != 1:
             continue
 
-        candidate_erased = erased | group if varying else group
+        candidate: tuple[int, ...] = (index,)
+        candidate_erased = group
+        if varying:
+            candidate = varying + candidate
+            candidate_erased = erased | group
+
         peers = memo.peers(
-            signature, selection - candidate_erased, (*varying, index), candidate_erased
+            signature, selection - candidate_erased, candidate, candidate_erased
         )
         if peers is None or not same_pin.issuperset(peers.labels):
             continue
@@ -558,7 +563,7 @@ def _project_fork(
         if merged is None:
             continue
 
-        varying.append(index)
+        varying = candidate
         erased = candidate_erased
         dropped |= member
         gate = merged
