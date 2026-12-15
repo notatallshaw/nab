@@ -5,25 +5,21 @@ from __future__ import annotations
 __lazy_modules__ = (
     "hashlib",
     "nab_index.atomic",
-    "nab_index.cache._policy",
     "pathlib",
-    "time",
 )
 
 import hashlib
 import io
 import logging
-import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..atomic import atomic_write_chunks
-from ._policy import decode_policy
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Mapping
+    from collections.abc import Generator
 
 logger = logging.getLogger("nab_index.cache")
 
@@ -171,38 +167,3 @@ def verify_opaque_record(path: Path) -> str | None:
         return "cache record checksum invalid"
 
     return None
-
-
-def verify_cache_reads(
-    directory: Path, records: Mapping[str, str | None]
-) -> tuple[int, int] | None:
-    """Return the common freshness window while all recorded reads still match."""
-    start = 0
-    expires: int | None = None
-    now = int(time.time())
-    for name, expected in records.items():
-        relative = Path(name)
-        if not relative.parts or relative.anchor or ".." in relative.parts:
-            return None
-
-        try:
-            result = read_checked_record(directory / relative)
-        except FileNotFoundError:
-            if expected is None:
-                continue
-            return None
-        except OSError:
-            return None
-        if result is None or result[1].hex() != expected:
-            return None
-
-        if relative.suffix in (".policy", ".neg"):
-            policy = decode_policy(result[0])
-            if policy is None or not policy.is_fresh(now):
-                return None
-
-            start = max(start, policy.fetched_at)
-            deadline = policy.fetched_at + policy.max_age
-            expires = deadline if expires is None else min(expires, deadline)
-
-    return None if expires is None else (start, expires)

@@ -385,21 +385,6 @@ class TestOnDiskCache:
         cache.put_sdist_files("foo", "1.0", "Name: \ud800\n", None)
         assert cache.get_sdist_files("foo", "1.0") == ("Name: \ud800\n", None)
 
-    def test_sdist_json_record_is_carried_over(self, tmp_path: Path) -> None:
-        """A record the retired bucket holds is a hit, and is rewritten here."""
-        cache = self._make(tmp_path)
-        legacy = cache._sdist_json_path("foo", "1.0")
-        legacy.parent.mkdir(parents=True, exist_ok=True)
-        legacy.write_text(
-            json.dumps({"pkg_info": "Name: foo\n", "pyproject": None}),
-            encoding="utf-8",
-        )
-
-        assert cache.get_sdist_files("foo", "1.0") == ("Name: foo\n", None)
-
-        assert cache._sdist_path("foo", "1.0").exists()
-        assert legacy.exists()
-
     @pytest.mark.parametrize(
         "raw",
         [
@@ -424,37 +409,6 @@ class TestOnDiskCache:
         path = cache._sdist_path("foo", "1.0")
         path.parent.mkdir(parents=True, exist_ok=True)
         write_record(path, b"otherfmt1 5 -1\nhello")
-        assert cache.get_sdist_files("foo", "1.0") is None
-
-    def test_sdist_json_record_not_json_is_a_miss(self, tmp_path: Path) -> None:
-        cache = self._make(tmp_path)
-        path = cache._sdist_json_path("foo", "1.0")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("not-json", encoding="utf-8")
-        assert cache.get_sdist_files("foo", "1.0") is None
-
-    @pytest.mark.parametrize(
-        "record",
-        [
-            {"pkg_info": 5, "pyproject": None},
-            {"pkg_info": [], "pyproject": None},
-            {"pkg_info": "Name: foo\n", "pyproject": 5},
-        ],
-    )
-    def test_sdist_json_record_non_text_field_is_a_miss(
-        self, tmp_path: Path, record: dict[str, object]
-    ) -> None:
-        cache = self._make(tmp_path)
-        path = cache._sdist_json_path("foo", "1.0")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(record), encoding="utf-8")
-        assert cache.get_sdist_files("foo", "1.0") is None
-
-    def test_sdist_json_record_not_an_object_is_a_miss(self, tmp_path: Path) -> None:
-        cache = self._make(tmp_path)
-        path = cache._sdist_json_path("foo", "1.0")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('["Name: foo\\n", null]', encoding="utf-8")
         assert cache.get_sdist_files("foo", "1.0") is None
 
     def test_put_metadata_rejects_multi_segment_package(self, tmp_path: Path) -> None:
@@ -722,19 +676,6 @@ class TestCorruptEntryLogging:
         assert len(warnings) == 1
         assert str(path) in warnings[0].getMessage()
 
-    def test_non_text_sdist_json_field_logs_one_warning(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        cache = self._make(tmp_path)
-        path = cache._sdist_json_path("foo", "1.0")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('{"pkg_info": 5, "pyproject": null}', encoding="utf-8")
-        with caplog.at_level(logging.WARNING, logger="nab_index.cache"):
-            assert cache.get_sdist_files("foo", "1.0") is None
-        warnings = _warnings(caplog)
-        assert len(warnings) == 1
-        assert str(path) in warnings[0].getMessage()
-
     def test_over_nested_policy_logs_one_warning(
         self,
         tmp_path: Path,
@@ -751,22 +692,6 @@ class TestCorruptEntryLogging:
         warnings = _warnings(caplog)
         assert len(warnings) == 1
         assert str(policy_path) in warnings[0].getMessage()
-
-    def test_over_nested_sdist_json_record_logs_one_warning(
-        self,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-        over_nested_json: bytes,
-    ) -> None:
-        cache = self._make(tmp_path)
-        path = cache._sdist_json_path("foo", "1.0")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(over_nested_json)
-        with caplog.at_level(logging.WARNING, logger="nab_index.cache"):
-            assert cache.get_sdist_files("foo", "1.0") is None
-        warnings = _warnings(caplog)
-        assert len(warnings) == 1
-        assert str(path) in warnings[0].getMessage()
 
     def test_non_utf8_sdist_record_is_logged_miss(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -1023,13 +948,6 @@ class TestReadCacheEntry:
         path = tmp_path / SIMPLE_BUCKET / "pypi" / "foo.json"
         assert cache.read_cache_entry(path) is None
 
-    def test_sdist_json_record_missing_fields(self, tmp_path: Path) -> None:
-        cache = self._cache(tmp_path)
-        path = cache._sdist_json_path("foo", "1.0")
-        path.parent.mkdir(parents=True)
-        path.write_bytes(b'{"pkg_info": "x"}')
-        assert cache.read_cache_entry(path) is not None
-
     def test_valid_sdist_record(self, tmp_path: Path) -> None:
         cache = self._cache(tmp_path)
         cache.put_sdist_files("foo", "1.0", "info", None)
@@ -1174,7 +1092,7 @@ class TestClearCache:
     def test_leaves_bucket_named_file(self, tmp_path: Path) -> None:
         root = tmp_path / "cache"
         root.mkdir()
-        foreign = root / "metadata-notes.txt"
+        foreign = root / METADATA_BUCKET
         foreign.write_text("mine")
         cache = OnDiskCache(root, "https://pypi.org/simple")
         assert cache.clear_cache() == []

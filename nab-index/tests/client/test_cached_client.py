@@ -3429,25 +3429,20 @@ class TestGetSdistFiles:
 
         assert asyncio.run(go()) == ("Name: pkg\n", None)
 
-    @pytest.mark.parametrize("files", [("Name: pkg\n", None), (None, None)])
-    def test_legacy_sdist_key_is_promoted_for_equivalent_versions(
-        self, tmp_path: Path, files: tuple[str | None, str | None]
-    ) -> None:
+    def test_offline_miss_for_unnormalized_sdist_key(self, tmp_path: Path) -> None:
         url = "https://x/pkg-1.0.tar.gz"
-        legacy_key = "artifact-" + hashlib.sha256(f"1.0\0{url}".encode()).hexdigest()
+        key = "artifact-" + hashlib.sha256(f"1.0\0{url}".encode()).hexdigest()
         cache = _make_cache(tmp_path)
-        cache.put_sdist_files("pkg", legacy_key, *files)
-        transport = _FakeTransport()
+        cache.put_sdist_files("pkg", key, "Name: pkg\n", None)
 
         async def read() -> None:
             async with CachedAsyncSimpleClient(
-                transport, cache, offline=True
+                _FakeTransport(), cache, offline=True
             ) as client:
-                assert await client.get_sdist_files("pkg", "1.0", url) == files
-                assert await client.get_sdist_files("pkg", "1", url) == files
+                await client.get_sdist_files("pkg", "1.0", url)
 
-        asyncio.run(read())
-        assert transport.calls == []
+        with pytest.raises(OfflineError):
+            asyncio.run(read())
 
     def test_cold_cache_fetches_and_stores_both(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
@@ -4215,7 +4210,7 @@ class TestGetRangeMetadata:
         assert result.text == _RANGE_META.decode()
         assert result.outcome is RangeOutcome.PARTIAL
         assert transport.calls > 0
-        # Recovered METADATA lands in the metadata-v1 store keyed by wheel URL.
+        # Recovered METADATA lands in the metadata store keyed by wheel URL.
         assert cache.get_metadata("pkg", _WHEEL_URL) == _RANGE_META.decode()
 
     def test_warm_range_cache_returns_without_transport(self, tmp_path: Path) -> None:

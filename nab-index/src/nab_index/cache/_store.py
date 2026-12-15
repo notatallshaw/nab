@@ -13,6 +13,7 @@ __lazy_modules__ = (
     "pathlib",
     "shutil",
     "stat",
+    "time",
 )
 
 import hashlib
@@ -21,6 +22,7 @@ import os
 import shutil
 import stat
 import threading
+import time
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -37,10 +39,10 @@ from ._records import (
     verify_opaque_record,
     write_record,
 )
-from ._sdist import decode_json_sdist_record, decode_sdist_record, encode_sdist_record
+from ._sdist import decode_sdist_record, encode_sdist_record
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator, Mapping
 
     from ._policy import CachePolicy
 
@@ -55,16 +57,9 @@ CACHE_VERSION_METADATA = "v2"
 CACHE_VERSION_BUILD_METADATA = "v1"
 CACHE_VERSION_BUILD_WHEELS = "v1"
 CACHE_VERSION_SDIST = "v3"
-# Retired bucket of JSON sdist records, read when the current bucket misses
-# and rewritten there, since rebuilding one costs an archive download.
-_CACHE_VERSION_SDIST_JSON = "v1"
-_CACHE_VERSION_SDIST_LEGACY_RECORD = "v2"
 CACHE_VERSION_VCS = "v1"
 CACHE_VERSION_ARCHIVE = "v2"
 _LOCK_RESULTS_BUCKET = "lock-results-v1"
-
-# Buckets of nab-written records. simple-neg-* is covered by the simple- prefix.
-ENTRY_BUCKET_PREFIXES = ("simple-", "metadata-", "sdist-")
 
 # These buckets contain files from source trees and wheels. Only the selected
 # artifact supplies the metadata needed to validate its individual files.
@@ -72,8 +67,28 @@ VCS_BUCKET = f"vcs-{CACHE_VERSION_VCS}"
 ARCHIVE_BUCKET = f"archive-{CACHE_VERSION_ARCHIVE}"
 UNPACKED_WHEEL_BUCKET = "build-wheels-unpacked-v1"
 SOURCE_BUCKETS = (VCS_BUCKET, ARCHIVE_BUCKET, UNPACKED_WHEEL_BUCKET)
-_LEGACY_SOURCE_BUCKETS = ("vcs", "archive", "archive-v1")
-_RECOGNIZED_SOURCE_BUCKETS = SOURCE_BUCKETS + _LEGACY_SOURCE_BUCKETS
+
+# Keep these names for clearing. Prefix matches could remove unrelated directories.
+_RETIRED_BUCKETS = frozenset(
+    {
+        "vcs",
+        "archive",
+        "archive-v1",
+        "simple-v0",
+        "simple-v1",
+        "simple-v2",
+        "simple-v3",
+        "simple-v4",
+        "simple-parsed-v0",
+        "simple-parsed-v1",
+        "simple-neg-v0",
+        "metadata-v0",
+        "metadata-v1",
+        "sdist-v0",
+        "sdist-v1",
+        "sdist-v2",
+    }
+)
 
 DEFAULT_PYPI_URLS = frozenset(
     [
@@ -95,6 +110,7 @@ _CHECKED_RECORD_BUCKETS = frozenset(
         _LOCK_RESULTS_BUCKET,
     }
 )
+_ENTRY_BUCKETS = _CHECKED_RECORD_BUCKETS | {dependency_inputs.BUCKET}
 
 
 class OfflineError(Exception):
@@ -111,19 +127,49 @@ def _entry_mode(path: Path, on_error: Callable[[OSError], None] | None) -> int |
         return None
 
 
-def _is_entry_bucket(name: str) -> bool:
-    """Whether ``name`` is a bucket of records nab writes and parses."""
-    return name in (
-        dependency_inputs.BUCKET,
-        f"build-metadata-{CACHE_VERSION_BUILD_METADATA}",
-        f"build-wheels-{CACHE_VERSION_BUILD_WHEELS}",
-        _LOCK_RESULTS_BUCKET,
-    ) or name.startswith(ENTRY_BUCKET_PREFIXES)
-
-
 def is_recognized_bucket(name: str) -> bool:
-    """Whether ``name`` is a bucket directory nab owns under a cache root."""
-    return _is_entry_bucket(name) or name in _RECOGNIZED_SOURCE_BUCKETS
+    """Whether nab owns this directory and can clear it."""
+    return name in _ENTRY_BUCKETS or name in SOURCE_BUCKETS or name in _RETIRED_BUCKETS
+
+
+def verify_cache_reads(
+    directory: Path, records: Mapping[str, str | None]
+) -> tuple[int, int] | None:
+    """Return the common freshness window while all recorded reads still match."""
+    start = 0
+    expires: int | None = None
+    now = int(time.time())
+    for name, expected in records.items():
+        relative = Path(name)
+        if (
+            relative.anchor
+            or not relative.parts
+            or relative.parts[0] not in _CHECKED_RECORD_BUCKETS
+            or ".." in relative.parts
+        ):
+            return None
+
+        try:
+            result = read_checked_record(directory / relative)
+        except FileNotFoundError:
+            if expected is None:
+                continue
+            return None
+        except OSError:
+            return None
+        if result is None or result[1].hex() != expected:
+            return None
+
+        if relative.suffix in (".policy", ".neg"):
+            policy = decode_policy(result[0])
+            if policy is None or not policy.is_fresh(now):
+                return None
+
+            start = max(start, policy.fetched_at)
+            deadline = policy.fetched_at + policy.max_age
+            expires = deadline if expires is None else min(expires, deadline)
+
+    return None if expires is None else (start, expires)
 
 
 def _index_dirname(index_url: str) -> str:
@@ -290,7 +336,6 @@ class OnDiskCache(_RecordStore):
             root / f"build-metadata-{CACHE_VERSION_BUILD_METADATA}" / self._index
         )
         self._sdist_dir = root / f"sdist-{CACHE_VERSION_SDIST}" / self._index
-        self._sdist_json_dir = root / f"sdist-{_CACHE_VERSION_SDIST_JSON}" / self._index
 
     def _simple_paths(self, package: str) -> tuple[Path, Path]:
         segment = _require_single_segment(package)
@@ -310,11 +355,6 @@ class OnDiskCache(_RecordStore):
         package_segment = _require_single_segment(package)
         version_segment = _require_single_segment(version)
         return self._sdist_dir / package_segment / f"{version_segment}.record"
-
-    def _sdist_json_path(self, package: str, version: str) -> Path:
-        package_segment = _require_single_segment(package)
-        version_segment = _require_single_segment(version)
-        return self._sdist_json_dir / package_segment / f"{version_segment}.json"
 
     def _metadata_file(self, package: str, metadata_url: str) -> str:
         """Return the path of the file holding the sidecar at ``metadata_url``.
@@ -549,7 +589,7 @@ class OnDiskCache(_RecordStore):
         try:
             raw = read_record(path)
         except OSError:
-            return self._carry_over_sdist_record(package, version)
+            return None
         if raw is None:
             return None
         record = decode_sdist_record(raw)
@@ -558,52 +598,6 @@ class OnDiskCache(_RecordStore):
                 "Corrupt sdist cache record %s: not decodable; treating as a miss",
                 path,
             )
-        return record
-
-    def _carry_over_sdist_record(
-        self, package: str, version: str
-    ) -> tuple[str | None, str | None] | None:
-        """Carry the previous durable record into the checked format."""
-        path = (
-            self._root
-            / f"sdist-{_CACHE_VERSION_SDIST_LEGACY_RECORD}"
-            / self._index
-            / _require_single_segment(package)
-            / f"{_require_single_segment(version)}.record"
-        )
-        try:
-            raw = path.read_bytes()
-        except OSError:
-            return self._carry_over_json_record(package, version)
-        record = decode_sdist_record(raw)
-        if record is None:
-            logger.warning(
-                "Corrupt sdist cache record %s: not decodable; treating as a miss", path
-            )
-            return None
-        self.put_sdist_files(package, version, *record)
-        return record
-
-    def _carry_over_json_record(
-        self, package: str, version: str
-    ) -> tuple[str | None, str | None] | None:
-        """Return a record from the retired JSON bucket, rewriting it in this one.
-
-        Rebuilding an sdist record means downloading the archive again, so a
-        cache filled before the format change stays warm. The JSON record is
-        left in place, so a downgrade still reads it.
-        """
-        path = self._sdist_json_path(package, version)
-        try:
-            raw = path.read_bytes()
-        except OSError:
-            return None
-        try:
-            record = decode_json_sdist_record(raw)
-        except ValueError as exc:
-            logger.warning("Ignoring corrupt sdist cache record %s (%s)", path, exc)
-            return None
-        self.put_sdist_files(package, version, *record)
         return record
 
     def put_sdist_files(
@@ -666,16 +660,6 @@ class OnDiskCache(_RecordStore):
             child for child in self._root_children() if is_recognized_bucket(child.name)
         ]
 
-    def _entry_bucket_dirs(self) -> list[Path]:
-        """Return the bucket entries holding records nab wrote.
-
-        The source buckets are excluded: they hold upstream files, not
-        nab records.
-        """
-        return [
-            child for child in self._root_children() if _is_entry_bucket(child.name)
-        ]
-
     def iter_cache_entries(
         self, *, on_error: Callable[[OSError], None] | None = None
     ) -> Iterator[Path]:
@@ -685,13 +669,16 @@ class OnDiskCache(_RecordStore):
         out of the tree. If supplied, on_error receives directory read failures.
         """
         try:
-            buckets = self._entry_bucket_dirs()
+            buckets = self._root_children()
         except OSError as exc:
             if on_error is not None:
                 on_error(exc)
             return
 
         for bucket in buckets:
+            if bucket.name not in _ENTRY_BUCKETS:
+                continue
+
             mode = _entry_mode(bucket, on_error)
             if mode is None or not stat.S_ISDIR(mode):
                 continue
@@ -711,12 +698,14 @@ class OnDiskCache(_RecordStore):
         Parses by suffix, matching each kind's read path: ``.policy`` and
         ``.neg`` decode as a policy, ``.metadata`` as UTF-8, ``.record`` as an
         sdist record, ``.wheel`` and ``.archive`` as build inputs, and ``.json``
-        as JSON (including retired sdist records). A ``.parsed`` entry holds
-        a parsed-listing blob. Lock results are checked as opaque records.
+        as JSON. Lock results are checked as opaque records.
         Unknown suffixes are skipped.
         """
         suffix = path.suffix
         bucket = self._bucket_of(path)
+        if bucket not in _ENTRY_BUCKETS:
+            return None
+
         build_wheel = (
             bucket == f"build-wheels-{CACHE_VERSION_BUILD_WHEELS}"
             and suffix == ".wheel"
@@ -747,8 +736,6 @@ class OnDiskCache(_RecordStore):
                 dependency_inputs.verify_record(
                     path.relative_to(self._root / bucket), raw
                 )
-            elif bucket.startswith("sdist-"):
-                decode_json_sdist_record(raw)
             else:
                 decode_json(raw)
         except ValueError as exc:

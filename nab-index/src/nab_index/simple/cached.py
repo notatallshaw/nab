@@ -702,10 +702,8 @@ class CachedAsyncSimpleClient:
     ) -> None:
         """Write a parsed blob for the listing bound to the on-disk ``body``.
 
-        An older policy carries no ``body_digest``; the blob would never bind,
-        so the digest is computed here and stamped into the refreshed policy so
-        the next read hits. A policy that already carries a digest reuses it,
-        sparing the body a rehash.
+        A cache backend can return a body without its digest. Bind the
+        parsed listing to that body before publishing it.
         """
         # Nothing to store, so skip the rehash and the policy write too.
         if not listing.files:
@@ -1144,16 +1142,6 @@ class CachedAsyncSimpleClient:
         cached = self._cache.get_sdist_files(package, source_key)
         if cached is not None:
             return cached
-
-        # Legacy keys contain the caller's unnormalized version.
-        legacy_key = (
-            "artifact-" + hashlib.sha256(f"{version}\0{sdist_url}".encode()).hexdigest()
-        )
-        if legacy_key != source_key:
-            cached = self._cache.get_sdist_files(package, legacy_key)
-            if cached is not None:
-                self._cache.put_sdist_files(package, source_key, *cached)
-                return cached
 
         if self._offline:
             msg = f"No cached sdist PKG-INFO for {package}=={version} (offline mode)"

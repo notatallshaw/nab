@@ -244,7 +244,7 @@ class TestLayeredCacheDir:
         monkeypatch.setenv("NAB_CACHE_DIR", str(root))
         _run_cache(["clear"])
         assert not (root / SIMPLE_BUCKET).exists()
-        assert not (root / "metadata-v1").exists()
+        assert not (root / "metadata-v2").exists()
         assert str(root) in capsys.readouterr().err
 
     def test_bad_layer_value_exits_one(
@@ -313,9 +313,14 @@ class TestCacheVerify:
         _populate(root)
         policy_path = root / SIMPLE_BUCKET / "pypi" / "foo.policy"
         policy_path.write_bytes(b"damaged policy")
+        retired = root / "sdist-v1" / "bad.json"
+        retired.parent.mkdir()
+        retired.write_bytes(b"not JSON")
+
         _run_cache(["verify", "--cache-dir", str(root)], status=1)
         captured = capsys.readouterr()
 
+        assert str(retired) not in captured.out
         assert str(policy_path) in captured.out
         assert "cache record checksum invalid" in captured.out
         assert captured.err == ""
@@ -415,6 +420,8 @@ class TestCacheClear:
     ) -> None:
         root = tmp_path / "cache"
         _populate(root)
+        (root / "simple-neg-v0").mkdir()
+        (root / "metadata-v1").mkdir()
         sibling = root / "unrelated.txt"
         sibling.write_text("keep me")
         _run_cache(["clear", "--cache-dir", str(root)])
@@ -447,7 +454,7 @@ class TestCacheClear:
             ("metadata", {"metadata-v2"}),
             ("build-metadata", {"build-metadata-v1"}),
             ("build-wheels", {"build-wheels-v1", "build-wheels-unpacked-v1"}),
-            ("sdist", {"sdist-v1", "sdist-v3"}),
+            ("sdist", {"sdist-v0", "sdist-v1", "sdist-v2", "sdist-v3"}),
             ("dependency-inputs", {"dependency-inputs-v1"}),
             ("vcs", {"vcs", "vcs-v1"}),
             ("archive", {"archive", "archive-v2"}),
@@ -464,7 +471,10 @@ class TestCacheClear:
             "build-metadata-v1",
             "build-wheels-v1",
             "build-wheels-unpacked-v1",
+            "sdist-v0",
             "sdist-v1",
+            "sdist-v2",
+            "sdist-notes",
             "sdist-v3",
             "dependency-inputs-v1",
             "vcs",
@@ -533,11 +543,10 @@ class TestCacheClear:
     ) -> None:
         root = tmp_path / "cache"
         _populate(root)
-        foreign = root / "metadata-notes.txt"
+        foreign = root / "metadata-v1"
         foreign.write_text("mine")
         _run_cache(["clear", "--cache-dir", str(root)])
         assert not (root / SIMPLE_BUCKET).exists()
-        assert not (root / "metadata-v1").exists()
         assert foreign.read_text() == "mine"
         assert str(root) in capsys.readouterr().err
 
@@ -643,9 +652,9 @@ def test_verify_reports_a_directory_it_cannot_scan_and_checks_other_entries(
     root = tmp_path / "cache"
     blocked = root / "metadata-v2" / "unavailable"
     blocked.mkdir(parents=True)
-    invalid = root / "sdist-v1" / "bad.json"
+    invalid = root / SDIST_BUCKET / "bad.record"
     invalid.parent.mkdir()
-    invalid.write_bytes(b"not JSON")
+    invalid.write_bytes(b"bad record")
     scandir = os.scandir
 
     def scan(

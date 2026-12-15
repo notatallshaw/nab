@@ -81,7 +81,7 @@ def test_filters_and_prefetch_share_artifacts_and_keep_canonical_pins(
     assert corruption_reason(record) is None
 
 
-def test_legacy_filter_only_applies_without_a_cutoff(tmp_path: Path) -> None:
+def test_filter_without_cutoff_field_rebuilds_from_parsed_page(tmp_path: Path) -> None:
     cache = OnDiskCache(tmp_path, "https://example.com/simple/")
     _prime(cache)
     record = cache.get_file_filters("pkg")
@@ -94,11 +94,9 @@ def test_legacy_filter_only_applies_without_a_cutoff(tmp_path: Path) -> None:
 
     page = PreparedListingCache(cache, 1, _window).read("pkg", offline=True)
     assert page is not None
-    assert page.snapshot.lookup(KEY) is not None
-    assert (
-        page.snapshot.lookup(KEY._replace(uploaded_prior_to="2025-01-01T00:00:00Z"))
-        is None
-    )
+
+    assert page.snapshot.lookup(KEY) is None
+    assert [file.version for file in page.snapshot.complete()] == ["1.0", "2"]
 
 
 def test_an_unreadable_source_cannot_supply_a_complete_page(tmp_path: Path) -> None:

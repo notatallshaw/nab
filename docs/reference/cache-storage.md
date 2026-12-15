@@ -4,8 +4,7 @@ To inspect or clear cached data, see [on-disk cache commands](cache.md#verifying
 
 ## Layout
 
-Versioned bucket directories group entries by record type. When nab retires a format, use
-`nab cache clear` to remove its old bucket.
+Versioned bucket directories group entries by record type.
 
 | Bucket                      | Holds                                                      |
 | --------------------------- | ---------------------------------------------------------- |
@@ -17,8 +16,6 @@ Versioned bucket directories group entries by record type. When nab retires a fo
 | `build-wheels-v1/`          | verified wheel downloads for isolated builds               |
 | `build-wheels-unpacked-v1/` | unpacked library files for isolated builds                 |
 | `sdist-v3/`                 | sdist metadata and verified archives for source builds     |
-| `sdist-v2/`                 | the retired binary records                                 |
-| `sdist-v1/`                 | the same records in the retired JSON format                |
 | `dependency-inputs-v1/`     | dependency declarations read from source archives          |
 | `lock-results-v1/`          | saved PEP 751 results from eligible registry-only resolves |
 | `vcs-v1/`                   | repository checkouts                                       |
@@ -28,9 +25,6 @@ Each dependency-input record holds one declaration file. Nab keys it by the arch
 file's relative path. `nab cache verify` checks that identity and the content checksum.
 
 ### Index records
-
-A matching `sdist-v2/` binary record or `sdist-v1/` JSON record is copied into `sdist-v3/` when the
-current bucket misses. The original remains available to older Nab versions.
 
 Current response records carry a format marker and a SHA-256 checksum. Nab replaces files atomically
 and rejects incomplete or changed records on read. After an abrupt shutdown, nab may need to rebuild
@@ -47,13 +41,9 @@ hash. On later online builds, nab checks the cached bytes against the current ha
 them. The backend still runs unless you opt into metadata reuse. Source archives can be large. Run
 `nab cache clear sdist` to remove them and their cached metadata.
 
-For the same archive URL, equivalent versions such as `1` and `1.0` share an sdist record. Older
-artifact records are reused when the requested version text matches their stored key, then made
-available to equivalent versions.
-
-After upgrading, nab may need to download source archives again even if an older version cached
-them. If an offline resolve reports missing source metadata, run the same command without
-`--offline` once before trying offline again.
+For the same archive URL, equivalent versions such as `1` and `1.0` share an sdist record. If an
+offline resolve reports missing source metadata, run the same command without `--offline` once
+before trying offline again.
 
 A listing body is stored as PEP 691 JSON; when the index answers in PEP 503 HTML the stored body is
 nab's own JSON rendering of the page. An index pinned to one `serialization` gets its own listing
@@ -86,10 +76,7 @@ digest.
 | VCS     | `vcs-v1/vcs/<repo key>/<commit sha>/` |
 | Archive | `archive-v2/<archive digest>/`        |
 
-Both store upstream files independently of the index. Their bucket versions let nab retire trees
-whose reuse rules have changed.
-
-`nab cache clear` also removes the retired `vcs/`, `archive/`, and `archive-v1/` directories.
+Both store upstream files independently of the index.
 
 ## Parsed-listing accelerator
 

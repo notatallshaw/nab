@@ -71,10 +71,6 @@ def _count(value: JsonValue) -> int:
 
 def _filter_key(value: JsonValue) -> FileFilterKey:
     fields = json_array(value)
-    # Earlier records could only be written without an upload cutoff.
-    if len(fields) == len(FileFilterKey._fields) - 1:
-        fields = [*fields, None]
-
     python, tags, dist, metadata, allow_zip, release, cutoff = fields
     return FileFilterKey(
         json_text(python),
