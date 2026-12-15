@@ -70,8 +70,8 @@ The fetch coordinator can use these optional interfaces to decide what to prefet
   the origin has served a partial wheel read and there is spare fetch capacity.
 - `WorkspaceMetadataHints` lets nab read static dependencies of direct workspace members while a
   source archive downloads. With stable decision order and the default prefetch window, nab starts
-  this scan only if the fetcher has spare capacity. It skips dynamic projects and reads each member
-  again when the resolver needs it.
+  this scan only if the fetcher has spare capacity. It skips dynamic projects. The resolver uses the
+  same member declarations for every target in the command.
 
 Custom fetch coordinators can implement just the interfaces they use. With the built-in provider:
 

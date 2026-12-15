@@ -405,6 +405,25 @@ def _materialize_vcs(
     )
 
 
+def _source_declarations(
+    path: Path, tree: _CachedSourceTree | LocalSource | None
+) -> tuple[WheelMetadata | None, bool]:
+    """Return static declarations and whether the project has a manifest."""
+    cache = current_cache.get() if isinstance(tree, LocalSource) else None
+    if cache is not None and path in cache.static_metadata:
+        return cache.static_metadata[path], True
+
+    document = read_source_pyproject(path)
+    metadata = static_metadata_from_document(document or {})
+    if metadata is None and isinstance(tree, _CachedSourceTree):
+        metadata = tree.sdist_metadata(document or {})
+
+    # Each target still applies its own workspace substitutions and markers.
+    if metadata is not None and cache is not None:
+        cache.static_metadata[path] = metadata
+    return metadata, document is not None
+
+
 def extract_source_metadata(
     path: Path,
     *,
@@ -434,19 +453,15 @@ def extract_source_metadata(
     level gives the backend anything to invoke.
     """
     try:
-        document = read_source_pyproject(path)
+        metadata, has_manifest = _source_declarations(path, tree)
     except BuildBackendError as exc:
         report = error_message(exc).prefixed(f"{descriptor}: ")
         raise UnsupportedSdistError(report) from exc
 
-    metadata = static_metadata_from_document(document or {})
-    remote = tree if isinstance(tree, _CachedSourceTree) else None
-    if metadata is None and remote is not None:
-        metadata = remote.sdist_metadata(document or {})
     if metadata is not None:
         return metadata
 
-    if document is None and not path_state(path / "setup.py").should_read:
+    if not has_manifest and not path_state(path / "setup.py").should_read:
         msg = f"{descriptor}: no pyproject.toml or setup.py at {path}"
         raise UnsupportedSdistError(msg)
 
@@ -461,6 +476,7 @@ def extract_source_metadata(
 
     from .. import build_backend  # noqa: PLC0415 - loaded for dynamic metadata
 
+    remote = tree if isinstance(tree, _CachedSourceTree) else None
     try:
         extract = partial(
             build_backend.extract_metadata,

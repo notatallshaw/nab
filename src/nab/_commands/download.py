@@ -25,6 +25,7 @@ __lazy_modules__ = (
 import sys
 from pathlib import Path
 
+from nab_project import toml_io
 from nab_project.download import DownloadError, download_lock
 from nab_project.resolve import build_lock_input
 
@@ -61,6 +62,7 @@ from ..flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runt
 from ..output import ProgressReporter, printer
 
 
+@toml_io.project_documents(fresh=True)
 def download(  # noqa: PLR0913 - one keyword per flag is the public surface
     path: Path = Path("pyproject.toml"),
     *,

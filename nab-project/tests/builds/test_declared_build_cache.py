@@ -76,6 +76,31 @@ def _version(
     return result.target_results[0].pins["pkg"]
 
 
+def test_targets_share_the_first_local_manifest(tmp_path: Path) -> None:
+    manifest = tmp_path / "pyproject.toml"
+    original = '[project]\nname="pkg"\nversion="1"\ndependencies=["first"]\n'
+    manifest.write_text(original, encoding="utf-8")
+    read = partial(
+        extract_source_metadata,
+        tmp_path,
+        descriptor="local pkg",
+        kind="local",
+        policy=BuildPolicy.NEVER,
+        offline=True,
+        build_config=None,
+        tree=LocalSource("pkg", str(tmp_path)),
+    )
+
+    with resolve_cache_scope(None):
+        initial = read()
+        manifest.write_text(original.replace("first", "other"), encoding="utf-8")
+        assert read() is initial
+        assert [req.name for req in initial.requires_dist] == ["first"]
+
+    with resolve_cache_scope(None):
+        assert [req.name for req in read().requires_dist] == ["other"]
+
+
 def test_local_backend_runs_once_per_matrix(
     source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

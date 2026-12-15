@@ -38,6 +38,29 @@ def test_views_are_independent_and_do_not_change_normal_source_reads(
         )
 
 
+def test_prepared_input_uses_the_command_snapshot_until_validation(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "pyproject.toml"
+    path.write_text('[project]\nname="original"\n')
+    with toml_io.project_documents():
+        original = toml_io.load_path(path)
+        prepared = PreparedProjectInput(
+            path, original, original, identity={}, local_inputs=()
+        )
+        original.clear()
+        path.write_text('[project]\nname="changed"\n')
+
+        with toml_io.project_documents():
+            assert prepared.read(path) == toml_io.load_path(path)
+        with pytest.raises(InputChangedError), toml_io.project_documents(fresh=True):
+            prepared.read(path)
+
+        assert prepared.read(path)["project"] == {"name": "original"}
+
+    assert toml_io.load_path(path)["project"] == {"name": "changed"}
+
+
 def test_supplied_document_cannot_bypass_a_prepared_input_check(tmp_path: Path) -> None:
     path = tmp_path / "pyproject.toml"
     original = {"project": {"dependencies": ["demo==1"]}}

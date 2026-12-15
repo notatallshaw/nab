@@ -60,13 +60,13 @@ def extract_static_metadata(source_dir: Path) -> WheelMetadata | None:
     :class:`InvalidProjectRequirementError`. ``provides_extra`` contains the
     normalized keys declared by ``project.optional-dependencies``.
 
-    Reads the current file on each call; a source directory is mutable.
+    Local projects share one set of declarations for the duration of a command.
     """
     return static_metadata_from_document(read_source_pyproject(source_dir) or {})
 
 
 def read_source_pyproject(source_dir: Path) -> dict[str, object] | None:
-    """Read the current source manifest. A legacy source tree has no project table."""
+    """Read the source manifest, if present, for this operation."""
     pyproject = source_dir / "pyproject.toml"
     state = path_state(pyproject)
     if state is PathState.ABSENT:
@@ -77,7 +77,7 @@ def read_source_pyproject(source_dir: Path) -> dict[str, object] | None:
         raise BuildBackendError(msg)
 
     try:
-        return toml_io.loads(pyproject.read_text(encoding="utf-8"))
+        return toml_io.load_path(pyproject)
     except OSError as exc:
         if is_absent_error(exc):
             # The presence check is racy: the file may vanish before the read.
