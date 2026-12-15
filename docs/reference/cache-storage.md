@@ -16,7 +16,7 @@ Versioned bucket directories group entries by record type. When nab retires a fo
 | `build-metadata-v1/`        | generated metadata for opted-in source builds              |
 | `build-wheels-v1/`          | verified wheel downloads for isolated builds               |
 | `build-wheels-unpacked-v1/` | unpacked library files for isolated builds                 |
-| `sdist-v3/`                 | an sdist's `PKG-INFO` and `pyproject.toml`, immutable      |
+| `sdist-v3/`                 | sdist metadata and verified archives for source builds     |
 | `sdist-v2/`                 | the retired binary records                                 |
 | `sdist-v1/`                 | the same records in the retired JSON format                |
 | `dependency-inputs-v1/`     | dependency declarations read from source archives          |
@@ -41,6 +41,11 @@ Index response records are keyed per index, so two indexes never share an entry.
 PEP 517 metadata for eligible hashed source archives. Declared
 [VCS and archive sources](dependency-sources.md#repeatable-source-builds) can opt into the same
 cache.
+
+When a build needs an index source archive, nab saves the download if the index supplies a supported
+hash. On later online builds, nab checks the cached bytes against the current hash before using
+them. The backend still runs unless you opt into metadata reuse. Source archives can be large. Run
+`nab cache clear sdist` to remove them and their cached metadata.
 
 For the same archive URL, equivalent versions such as `1` and `1.0` share an sdist record. Older
 artifact records are reused when the requested version text matches their stored key, then made

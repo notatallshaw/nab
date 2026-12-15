@@ -214,16 +214,23 @@ def _build_remote_python_requirement(
 
 
 @respx.mock
-def test_build_metadata_reuse_follows_the_archive_and_clear(tmp_path: Path) -> None:
+def test_build_metadata_reuse_follows_the_archive_and_clear(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     archive = tmp_path / "demo-1.0.zip"
     url = "https://files.example.com/demo-1.0.zip"
-    _make_buildable_sdist(archive, "demo", "1.0", requires_python=">=3.10")
+    monkeypatch.setenv("NAB_TEST_BUILD_TRACE", str(tmp_path / "builds.txt"))
+    monkeypatch.setenv("NAB_TEST_PYTHON_1.0", ">=3.10")
+    _make_buildable_sdist(
+        archive, "demo", "1.0", requires_python=">=3.10", trace_build=True
+    )
     data = archive.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     source = respx.get(url).mock(return_value=httpx.Response(200, content=data))
     build = partial(_build_remote_python_requirement, tmp_path / "cache", url)
 
     assert build(digest) == ">=3.10"
+    monkeypatch.setenv("NAB_TEST_PYTHON_1.0", ">=3.11")
     assert build(digest) == ">=3.10"
     assert source.call_count == 1
 
@@ -233,15 +240,15 @@ def test_build_metadata_reuse_follows_the_archive_and_clear(tmp_path: Path) -> N
     cache.clear_cache(kind="build-metadata")
 
     assert cache.get_metadata("other", wheel_url) == "Name: other\n"
-    assert build(digest) == ">=3.10"
-    assert source.call_count == 2
+    assert build(digest) == ">=3.11"
+    assert source.call_count == 1
 
     _make_buildable_sdist(archive, "demo", "1.0", requires_python=">=3.12")
     updated = archive.read_bytes()
     source.mock(return_value=httpx.Response(200, content=updated))
 
     assert build(hashlib.sha256(updated).hexdigest()) == ">=3.12"
-    assert source.call_count == 3
+    assert source.call_count == 2
 
 
 @respx.mock
@@ -250,24 +257,33 @@ def test_build_metadata_reuse_follows_the_archive_and_clear(tmp_path: Path) -> N
     [(False, True, "demo"), (True, False, "demo"), (True, True, "other")],
 )
 def test_metadata_is_rebuilt_without_a_matching_cache_identity(
-    tmp_path: Path, *, enabled: bool, hashed: bool, name: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    enabled: bool,
+    hashed: bool,
+    name: str,
 ) -> None:
     archive = tmp_path / "demo-1.0.zip"
     url = "https://files.example.com/demo-1.0.zip"
-    _make_buildable_sdist(archive, "demo", "1.0", requires_python=">=3.10")
+    monkeypatch.setenv("NAB_TEST_BUILD_TRACE", str(tmp_path / "builds.txt"))
+    _make_buildable_sdist(
+        archive, "demo", "1.0", requires_python=">=3.10", trace_build=True
+    )
     data = archive.read_bytes()
     digest = hashlib.sha256(data).hexdigest() if hashed else ""
     source = respx.get(url).mock(return_value=httpx.Response(200, content=data))
 
-    for _ in range(2):
+    for required in (">=3.10", ">=3.11"):
+        monkeypatch.setenv("NAB_TEST_PYTHON_1.0", required)
         assert (
             _build_remote_python_requirement(
                 tmp_path / "cache", url, digest, enabled=enabled, name=name
             )
-            == ">=3.10"
+            == required
         )
 
-    assert source.call_count == 2
+    assert source.call_count == (1 if hashed else 2)
 
 
 @respx.mock
@@ -4234,6 +4250,27 @@ class TestBuildEnvFollowUpInstall:
     needing it at all.
     """
 
+    def test_install_scheme_belongs_to_one_venv(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for name in ("bootstrap", "additional"):
+            make_installable_wheel(
+                tmp_path / f"{name}-1.0-py3-none-any.whl", name, "1.0"
+            )
+        config = ResolveInputs(indexes=(IndexConfig("local", tmp_path.as_uri()),))
+        env = NabBuildEnv(["bootstrap"], config=config)
+        probe = Mock(wraps=venv_scheme_paths)
+        monkeypatch.setattr(env_mod, "venv_scheme_paths", probe)
+
+        # Re-entering the same context manager creates a different interpreter.
+        for _ in range(2):
+            with env:
+                env.install(["additional"])
+
+                probe.assert_called_once_with(Path(env.python_executable))
+                assert _inspect_installation(env, "version", "additional") == "1.0"
+            probe.reset_mock()
+
     def test_lower_pin_replaces_the_installed_version(self, tmp_path: Path) -> None:
         make_installable_wheel(
             tmp_path / "probefoo-2.0-py3-none-any.whl",
@@ -4712,7 +4749,7 @@ def test_backend_repeats_bootstrap_requirement(
 
 
 @pytest.mark.parametrize("additional_root", [False, True])
-def test_single_build_requirement_prefetches_one_root_sidecar(
+def test_build_prefetches_one_sidecar_even_with_other_requirements(
     build_index_url: str, tmp_path: Path, additional_root: bool
 ) -> None:
     index = tmp_path / "index"
@@ -4745,11 +4782,9 @@ def test_single_build_requirement_prefetches_one_root_sidecar(
         pass
 
     resolve, download = factory.clients
-    expected = ("1.0", "2.0", "3.0") if additional_root else ("3.0",)
-    assert {url for url in resolve.requests if url.endswith(".metadata")} == {
-        f"{build_index_url}basedep/basedep-{version}-py3-none-any.whl.metadata"
-        for version in expected
-    }
+    assert [url for url in resolve.requests if url.endswith(".metadata")] == [
+        f"{build_index_url}basedep/basedep-3.0-py3-none-any.whl.metadata"
+    ]
     assert any(
         url.endswith("/basedep-3.0-py3-none-any.whl") for url in download.requests
     )

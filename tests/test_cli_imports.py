@@ -220,6 +220,18 @@ def test_empty_offline_lock_defers_archive_metadata_and_http_readers(
     }
 
 
+def test_named_plan_without_archives_defers_archive_readers(project: Path) -> None:
+    with (project / "pyproject.toml").open("a", encoding="utf-8") as manifest:
+        manifest.write('\n[tool.nab.plans.minimal]\noutput = "pylock.minimal.toml"\n')
+
+    imports = _trace_imports(
+        "nab", "lock", "--offline", "--plan", "minimal", cwd=project
+    )
+
+    assert (project / "pylock.minimal.toml").is_file()
+    assert not imports & {"tarfile", "zipfile"}
+
+
 def test_cache_verify_does_not_load_file_selection(tmp_path: Path) -> None:
     imports = _trace_imports(
         "nab", "cache", "verify", "--cache-dir", str(tmp_path), cwd=tmp_path

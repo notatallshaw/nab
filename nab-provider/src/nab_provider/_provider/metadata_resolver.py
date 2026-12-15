@@ -52,7 +52,7 @@ from ..errors import (
     YankAdmissionRequiredError,
 )
 from ..extra_keys import join_extra
-from ..fetch_port import RangeOutcome
+from ..fetch_port import RangeOutcome, WorkspaceMetadataHints
 from ..index.files import SdistFile, WheelFile
 from ..index.store import sdist_artifact_key
 from ..metadata import (
@@ -86,6 +86,7 @@ if TYPE_CHECKING:
     from packaging.markers import Marker
     from packaging.requirements import Requirement
 
+    from ..fetch_port import Waitable
     from ..index.store import InMemoryIndex, WheelMetadataContext
     from ..provider import DistFile, Provider
     from ..targets.model import ResolveTarget
@@ -1105,6 +1106,63 @@ def find_sdist(
     return fallback
 
 
+def _workspace_dependencies(
+    provider: Provider, metadata: WheelMetadata
+) -> dict[str, VersionRange]:
+    """Collect active dependencies without recording decisions or marker usage."""
+    name = metadata.name
+    version = metadata.version
+    constraint = provider.constraints.get(name)
+    if version not in provider.root_requirements[name] or (
+        constraint is not None and version not in constraint
+    ):
+        return {}
+
+    key = name, version
+    metadata = _effective_metadata(provider, key, metadata)
+    _reject_incompatible_python(provider, key, metadata)
+    extras = {
+        extra
+        for extra in metadata.provides_extra
+        if (name, extra) in provider.root_extras
+    }
+    deps: dict[str, VersionRange] = {}
+    for req in metadata.requires_dist:
+        if req.url is not None:
+            continue
+        if (
+            classify_dependency(req.marker, provider.prepared_environment, extras)
+            is None
+        ):
+            continue
+
+        child = canonicalize_name(req.name)
+        if child in provider.root_requirements or child in provider.versions_cache:
+            continue
+
+        bound = _specifier_range(req.specifier, provider.specifier_ranges)
+        deps[child] = deps[child] & bound if child in deps else bound
+    return deps
+
+
+def _prefetch_workspace_dependencies(provider: Provider, event: Waitable) -> None:
+    """Use the download wait to start index requests for direct workspace members."""
+    if isinstance(provider.coordinator, WorkspaceMetadataHints):
+        if not provider.settle_listings or not provider.automatic_prefetch_admission:
+            return
+
+        for metadata in provider.coordinator.workspace_metadata_while_waiting(
+            event, provider.workspace_prefetch_members
+        ):
+            try:
+                deps = _workspace_dependencies(provider, metadata)
+            except (IncompatiblePythonError, ValueError):
+                # Report invalid metadata only when the resolver needs this member.
+                continue
+
+            provider.prefetch_new_deps(deps)
+
+
 def fetch_sdist_metadata(
     provider: Provider, package: str, version: str, sdist: SdistFile
 ) -> tuple[str | None, bool]:
@@ -1122,6 +1180,7 @@ def fetch_sdist_metadata(
     event = provider.coordinator.request_sdist(
         package, version, sdist.url, sdist.hashes
     )
+    _prefetch_workspace_dependencies(provider, event)
     event.wait()
     provider.stats.sdist_pkg_info_fetched += 1
     source_key = sdist_artifact_key(version, sdist.url)

@@ -89,6 +89,7 @@ class NabBuildEnv:
         )
         self._tmpdir: tempfile.TemporaryDirectory[str] | None = None
         self._installer: WheelInstaller | None = None
+        self._scheme: dict[str, str] | None = None
 
     def __enter__(self) -> Self:
         if self._tmpdir is not None:
@@ -124,9 +125,15 @@ class NabBuildEnv:
         installer = WheelInstaller(_venv_python(venv_path), self._resolver.cache_dir)
         self._installer = installer
         if self._resolver.needs_install:
-            scheme = venv_scheme_paths(installer.python_executable)
+            scheme = self._install_scheme(installer)
             wheels = self._resolver.resolve_and_download(wheel_dir)
             installer.replace(wheels, scheme)
+
+    def _install_scheme(self, installer: WheelInstaller) -> dict[str, str]:
+        """Probe this interpreter once, even if the backend requests more wheels."""
+        if self._scheme is None:
+            self._scheme = venv_scheme_paths(installer.python_executable)
+        return self._scheme
 
     def __exit__(self, *args: object) -> None:
         self._cleanup()
@@ -134,6 +141,7 @@ class NabBuildEnv:
     def _cleanup(self) -> None:
         """Retire the installer and remove the temporary tree."""
         self._installer = None
+        self._scheme = None
         if self._tmpdir is not None:
             self._tmpdir.cleanup()
             self._tmpdir = None
@@ -172,5 +180,5 @@ class NabBuildEnv:
             # Keep follow-up artifacts separate from the bootstrap set.
             sub = Path(tempfile.mkdtemp(prefix="_extra_", dir=wheel_dir))
             wheels = self._resolver.resolve_and_download(sub, extra=requirements)
-            scheme = venv_scheme_paths(installer.python_executable)
+            scheme = self._install_scheme(installer)
             installer.replace(wheels, scheme)

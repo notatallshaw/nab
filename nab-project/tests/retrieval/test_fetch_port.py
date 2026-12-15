@@ -21,7 +21,9 @@ from nab_provider.fetch_port import (
     MetadataPrefetchDeferral,
     MetadataPrefetchHints,
     RequiredWheelPrefetch,
+    ScopedMetadataPrefetchAdmission,
     Waitable,
+    WorkspaceMetadataHints,
 )
 from nab_provider.index.store import sdist_artifact_key
 from nab_provider.testing import FakeFetchPort
@@ -51,6 +53,8 @@ OPTIONAL_PROTOCOLS = (
     MetadataPrefetchAdmission,
     MetadataPrefetchDeferral,
     RequiredWheelPrefetch,
+    ScopedMetadataPrefetchAdmission,
+    WorkspaceMetadataHints,
 )
 
 
@@ -383,6 +387,8 @@ class TestCoordinatorSatisfiesThePort:
         assert isinstance(coordinator, MetadataPrefetchHints)
         assert isinstance(coordinator, MetadataArtifactHints)
         assert isinstance(coordinator, MetadataPrefetchAdmission)
+        assert isinstance(coordinator, ScopedMetadataPrefetchAdmission)
+        assert isinstance(coordinator, WorkspaceMetadataHints)
         assert isinstance(coordinator, MetadataPrefetchDeferral)
 
     def test_optional_listing_prefetch_signature(self) -> None:
@@ -409,6 +415,18 @@ class TestCoordinatorSatisfiesThePort:
         assert parameter_shape(
             FetchCoordinator.set_metadata_prefetch_admission
         ) == parameter_shape(MetadataPrefetchAdmission.set_metadata_prefetch_admission)
+
+    def test_workspace_metadata_signature(self) -> None:
+        assert parameter_shape(
+            FetchCoordinator.workspace_metadata_while_waiting
+        ) == parameter_shape(WorkspaceMetadataHints.workspace_metadata_while_waiting)
+
+    def test_scoped_admission_signature(self) -> None:
+        assert parameter_shape(
+            FetchCoordinator.set_scoped_metadata_prefetch_admission
+        ) == parameter_shape(
+            ScopedMetadataPrefetchAdmission.set_scoped_metadata_prefetch_admission
+        )
 
 
 class TestFakeSatisfiesThePort:

@@ -297,6 +297,15 @@ def read_fresh_listing(
     return parsed
 
 
+def _verified_sdist_metadata(
+    data: bytes, digest: tuple[str, str] | None
+) -> tuple[str | None, str | None] | None:
+    """Verify the complete download before opening the archive."""
+    if digest is not None:
+        verify_sdist_hash(data, digest)
+    return read_sdist_metadata(data)
+
+
 class SdistArchiveHold:
     """Archive bytes read for a PKG-INFO, kept for a build of the same version.
 
@@ -1152,13 +1161,16 @@ class CachedAsyncSimpleClient:
 
         response = await self._transport.get(sdist_url, headers=IDENTITY_HEADERS)
         raise_unless_ok(response, sdist_url)
-        selected = select_artifact_hash(sdist_hashes)
-        if selected is not None:
-            verify_sdist_hash(response.content, selected)
-        files = read_sdist_metadata(response.content)
+
+        # A compressed archive can take seconds to scan. Keep the fetch loop
+        # available for other requests and publish results back on this thread.
+        data = response.content
+        files = await asyncio.to_thread(
+            _verified_sdist_metadata, data, select_artifact_hash(sdist_hashes)
+        )
 
         if self._sdist_archive_hold is not None:
-            self._sdist_archive_hold.put(package, source_key, response.content)
+            self._sdist_archive_hold.put(package, source_key, data)
 
         if files is None:
             return (None, None)
@@ -1175,30 +1187,37 @@ class CachedAsyncSimpleClient:
     ) -> bytes:
         """Return the raw bytes of an sdist archive.
 
-        Used by the ``BUILD_REMOTE`` path when a real backend invocation
-        is required.  A :class:`SdistArchiveHold` answers when this version's
-        PKG-INFO read already downloaded the archive.  No on-disk caching is
-        performed: archives are large, builds are rare, and the in-memory
-        index already deduplicates within a single resolve.  Offline mode
-        raises :class:`OfflineError` because there is no slot to read from.
-
-        When ``sdist_hashes`` carries an acceptable published digest, the
-        archive is verified before its bytes are returned, whether it was
-        downloaded here or held. A mismatch raises
-        :class:`SdistHashMismatchError`.
+        Only a build requests the full archive. Prefer bytes held from the
+        metadata read, then a disk record matching the published hash.
+        Offline builds still require a held archive.
         """
-        content = self._held_archive(package, sdist_artifact_key(version, sdist_url))
+        source_key = sdist_artifact_key(version, sdist_url)
+        content = self._held_archive(package, source_key)
+        selected = select_artifact_hash(sdist_hashes)
+        cache = self._cache if type(self._cache) is OnDiskCache else None
+
         if content is None:
             if self._offline:
                 msg = f"sdist archive fetch unavailable in offline mode ({sdist_url})"
                 raise OfflineError(msg)
+
+            if cache is not None and selected is not None:
+                cached = await asyncio.to_thread(
+                    cache.get_build_sdist, package, source_key, selected
+                )
+                if cached is not None:
+                    return cached
+
             response = await self._transport.get(sdist_url, headers=IDENTITY_HEADERS)
             raise_unless_ok(response, sdist_url)
             content = response.content
 
-        selected = select_artifact_hash(sdist_hashes)
         if selected is not None:
             verify_sdist_hash(content, selected)
+            if cache is not None:
+                await self._write_cache(
+                    cache.put_build_sdist, package, source_key, content
+                )
         return content
 
     def _held_archive(self, package: str, version: str) -> bytes | None:

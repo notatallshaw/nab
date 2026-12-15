@@ -246,6 +246,25 @@ class TestDependenciesOverride:
 class TestEffectiveMetadataOverrideFields:
     """``effective_requires_python`` / ``effective_provides_extra`` lookups."""
 
+    def test_interleaved_rules_select_by_name_range_and_field(
+        self,
+    ) -> None:
+        provider = Provider(
+            make_coordinator([], package="foo"),
+            package_overrides=(
+                pkg_override("foo<2", requires_python=">=3.10"),
+                pkg_override("bar", requires_python=">=3.12"),
+                pkg_override("foo", provides_extra=("docs",)),
+                pkg_override("foo>=2", requires_python=">=3.11"),
+            ),
+        )
+
+        assert provider.effective_requires_python("foo", V("1")) == ">=3.10"
+        assert provider.effective_requires_python("foo", V("2")) == ">=3.11"
+        assert provider.effective_provides_extra("foo", V("2")) == ("docs",)
+        assert provider.effective_requires_python("bar", V("1")) == ">=3.12"
+        assert provider.effective_provides_extra("bar", V("2")) is None
+
     def test_requires_python_version_scoped(self) -> None:
         coordinator = make_coordinator([], package="foo")
         provider = Provider(

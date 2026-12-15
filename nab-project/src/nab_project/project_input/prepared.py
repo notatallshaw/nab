@@ -76,7 +76,7 @@ class PreparedProjectInput:
             msg = f"prepared input belongs to {self._path}, not {path}"
             raise InputChangedError(msg)
 
-        contents = self._path.read_bytes()
+        contents = toml_io.project_bytes(self._path)
         original = self._original
         if contents != original:
             if isinstance(original, bytes):

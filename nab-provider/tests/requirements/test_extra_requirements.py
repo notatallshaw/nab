@@ -92,6 +92,20 @@ class TestAddExtraMarker:
             )
 
 
+@pytest.mark.parametrize("parsed", [False, True])
+def test_extra_preserves_the_requirement_and_leaves_the_input_alone(
+    *, parsed: bool
+) -> None:
+    text = "client[http]>=1,<3"
+    dependency = Requirement(text) if parsed else text
+
+    result = parse_project_requirement(dependency, "app", extra="My.Docs")
+
+    assert result == Requirement('client[http]>=1,<3; extra == "my-docs"')
+    if isinstance(dependency, Requirement):
+        assert dependency.marker is None
+
+
 def test_sdist_extra_names_are_normalized_in_markers() -> None:
     requirements: list[Requirement] = []
 

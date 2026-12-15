@@ -221,6 +221,24 @@ class LockResultCache(_RecordStore):
         self._store(self._path, value)
 
 
+def _verified_artifact(path: Path, algorithm: str, digest: str) -> bytes | None:
+    """Require the current published digest even when the cache checksum matches."""
+    try:
+        checked = read_checked_record(path)
+    except OSError:
+        return None
+    if checked is None:
+        return None
+
+    data, checksum = checked
+    actual = (
+        checksum.hex()
+        if algorithm == "sha256"
+        else hashlib.new(algorithm, data).hexdigest()
+    )
+    return data if actual == digest else None
+
+
 class BuildWheelCache(_RecordStore):
     """Verified wheel downloads used to populate isolated build environments."""
 
@@ -232,20 +250,7 @@ class BuildWheelCache(_RecordStore):
 
     def get(self, url: str, algorithm: str, digest: str) -> bytes | None:
         """Return the wheel only if it matches the current lock's published digest."""
-        try:
-            checked = read_checked_record(self._path(url))
-        except OSError:
-            return None
-        if checked is None:
-            return None
-
-        data, checksum = checked
-        actual = (
-            checksum.hex()
-            if algorithm == "sha256"
-            else hashlib.new(algorithm, data).hexdigest()
-        )
-        return data if actual == digest else None
+        return _verified_artifact(self._path(url), algorithm, digest)
 
     def put(self, url: str, data: bytes) -> None:
         """Publish a downloaded wheel after the caller verifies its artifact hash."""
@@ -519,6 +524,18 @@ class OnDiskCache(_RecordStore):
         """Store backend METADATA separately from index-provided wheel sidecars."""
         self._store(self._built_metadata_path(package, key), text.encode("utf-8"))
 
+    def get_build_sdist(
+        self, package: str, source_key: str, digest: tuple[str, str]
+    ) -> bytes | None:
+        """Read a source archive for a build if it still matches the index."""
+        path = self._sdist_path(package, source_key).with_suffix(".archive")
+        return _verified_artifact(path, *digest)
+
+    def put_build_sdist(self, package: str, source_key: str, data: bytes) -> None:
+        """Cache verified source bytes separately from the extracted metadata."""
+        path = self._sdist_path(package, source_key).with_suffix(".archive")
+        self._store(path, data)
+
     def get_sdist_files(
         self, package: str, version: str
     ) -> tuple[str | None, str | None] | None:
@@ -693,7 +710,7 @@ class OnDiskCache(_RecordStore):
 
         Parses by suffix, matching each kind's read path: ``.policy`` and
         ``.neg`` decode as a policy, ``.metadata`` as UTF-8, ``.record`` as an
-        sdist record, ``.wheel`` as a checksummed build wheel, and ``.json``
+        sdist record, ``.wheel`` and ``.archive`` as build inputs, and ``.json``
         as JSON (including retired sdist records). A ``.parsed`` entry holds
         a parsed-listing blob. Lock results are checked as opaque records.
         Unknown suffixes are skipped.
@@ -704,7 +721,8 @@ class OnDiskCache(_RecordStore):
             bucket == f"build-wheels-{CACHE_VERSION_BUILD_WHEELS}"
             and suffix == ".wheel"
         )
-        opaque_record = build_wheel or bucket == _LOCK_RESULTS_BUCKET
+        build_sdist = bucket == f"sdist-{CACHE_VERSION_SDIST}" and suffix == ".archive"
+        opaque_record = build_wheel or build_sdist or bucket == _LOCK_RESULTS_BUCKET
         reader = _entry_reader(suffix)
         if reader is None and suffix != ".json" and not opaque_record:
             return None

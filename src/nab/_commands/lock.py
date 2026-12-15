@@ -27,7 +27,6 @@ __lazy_modules__ = (
     "nab.flagtypes",
     "nab.output",
     "nab_index.atomic",
-    "nab_project",
     "nab_project.lockfile.builder",
     "nab_project.lockfile.check",
     "nab_project.lockfile.disjointness",
@@ -239,6 +238,7 @@ def _print_lock(text: str) -> None:
     printer().data(text)
 
 
+@toml_io.project_documents(fresh=True)
 def lock(  # noqa: PLR0913 - one keyword per flag is the public surface
     path: Path = _DEFAULT_PROJECT_PATH,
     *,
@@ -1556,6 +1556,9 @@ def _lock_snapshot(
         return None
 
 
+# Recheck the original inputs before publishing. Never feed an edit back
+# into a later target or plan in the same command.
+@toml_io.project_documents(fresh=True)
 def _attach_validation_inputs(
     lock_input: LockInput,
     snapshot: InputSnapshot | None,

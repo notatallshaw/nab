@@ -20,6 +20,8 @@ __lazy_modules__ = (
     "nab_index.simple.local",
     "nab_index.simple.routing",
     "nab_index.wheel.range",
+    "nab_project._build.errors",
+    "nab_project._build.pyproject",
     "nab_project._build.remote",
     "nab_project._sources.materialize",
     "nab_project.build_policy",
@@ -39,9 +41,11 @@ __lazy_modules__ = (
 import asyncio
 import logging
 import threading
-from collections import defaultdict
+from collections import defaultdict, deque
+from contextlib import asynccontextmanager
 from functools import partial
 from itertools import islice
+from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -73,9 +77,14 @@ from nab_provider.errors import IndexAccessError
 from nab_provider.fetch_port import RangeOutcome
 from nab_provider.index.store import InMemoryIndex, sdist_artifact_key
 from nab_provider.metadata import static_project_from_table
-from nab_provider.requirements.project import project_with_static_requires_python
+from nab_provider.requirements.project import (
+    InvalidProjectRequirementError,
+    project_with_static_requires_python,
+)
 from nab_provider.yanked.files import YankedListing
 
+from .._build.errors import BuildBackendError
+from .._build.pyproject import extract_static_metadata
 from .._build.remote import build_remote_sdist
 from .._concurrency import validate_max_concurrency
 from .._sources.materialize import materialize_source
@@ -90,19 +99,29 @@ from ._prefetch import (
 from .indexes import coordinator_cache, disk_index_cache, resolve_indexes
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
-    from pathlib import Path
+    from collections.abc import (
+        AsyncGenerator,
+        Callable,
+        Iterable,
+        Iterator,
+        Mapping,
+        Sequence,
+    )
 
     from typing_extensions import Self
 
     from nab_index.cache import CacheBackend
     from nab_index.http.transport import AsyncHttpTransport
-    from nab_provider.fetch_port import PrefetchSettings
+    from nab_provider.fetch_port import PrefetchSettings, Waitable
     from nab_provider.index.config import IndexConfig
     from nab_provider.index.files import SdistFile, WheelFile
     from nab_provider.index.listing import ListingResult
     from nab_provider.metadata import WheelMetadata
-    from nab_provider.sources.model import SourceMaterialization, SourceRequest
+    from nab_provider.sources.model import (
+        LocalSource,
+        SourceMaterialization,
+        SourceRequest,
+    )
 
     from ..inputs import ResolveInputs
 
@@ -181,6 +200,59 @@ class WarmSyncStats(Record):
 
 # Queue items: single request, batch of requests, or None (shutdown).
 _QueueItem = fetch_requests.FetchRequest | list[fetch_requests.FetchRequest] | None
+
+
+class _FetchSlots:
+    """Share a fixed number of fetch slots, serving required archives first."""
+
+    def __init__(self, limit: int) -> None:
+        self._free = limit
+        self._archives: deque[asyncio.Future[None]] = deque()
+        self._other: deque[asyncio.Future[None]] = deque()
+
+    @asynccontextmanager
+    async def slot(
+        self, request: fetch_requests.FetchRequest
+    ) -> AsyncGenerator[None, None]:
+        """Keep both queues in submission order without interrupting active reads."""
+        if self._free:
+            self._free -= 1
+        else:
+            waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+            # Archive requests block the caller. Listings, sidecars and wheel
+            # ranges can be speculative and may already fill the queue.
+            if isinstance(
+                request,
+                (
+                    fetch_requests.SdistMetadata,
+                    fetch_requests.SdistArchive,
+                    fetch_requests.DirectArchive,
+                ),
+            ):
+                self._archives.append(waiter)
+            else:
+                self._other.append(waiter)
+
+            try:
+                await waiter
+            except asyncio.CancelledError:
+                # A cancellation can arrive after a slot has been handed over.
+                if not waiter.cancelled():
+                    self._release()
+                raise
+
+        try:
+            yield
+        finally:
+            self._release()
+
+    def _release(self) -> None:
+        while self._archives or self._other:
+            waiter = (self._archives or self._other).popleft()
+            if not waiter.cancelled():
+                waiter.set_result(None)
+                return
+        self._free += 1
 
 
 class _RangePrefetch:
@@ -264,7 +336,9 @@ class FetchCoordinator:
         self.prefetch_settings = resolve_prefetch_settings(transport, prefetch_settings)
         self._metadata_prefetch_filters: dict[str, Callable[[str], bool]] = {}
         self._metadata_prefetch_defer: Callable[[str], bool] | None = None
-        self._metadata_prefetch_admit: Callable[[list[WheelFile]], bool] | None = None
+        self._metadata_prefetch_admission: tuple[
+            Callable[[list[WheelFile]], bool] | None, frozenset[str]
+        ] = (None, frozenset())
         self._metadata_prefetch_selector: (
             Callable[[list[WheelFile]], WheelFile] | None
         ) = None
@@ -816,6 +890,33 @@ class FetchCoordinator:
             )
         return event
 
+    def workspace_metadata_while_waiting(
+        self, waiter: Waitable, members: Iterator[LocalSource]
+    ) -> Iterator[WheelMetadata]:
+        """Read one manifest at a time while the fetch worker is busy."""
+        if self._offline or not isinstance(waiter, threading.Event):
+            return
+
+        # A full queue already overlaps the download. Leave the members for a
+        # later wait so their requests do not delay the next required download.
+        with self._submission_lock:
+            if len(self._outstanding) >= self._max_concurrency:
+                return
+
+        while not waiter.is_set():
+            member = next(members, None)
+            if member is None:
+                return
+
+            # Never start a backend or report a speculative read as a build error.
+            try:
+                metadata = extract_static_metadata(Path(member.path))
+            except (BuildBackendError, InvalidProjectRequirementError):
+                continue
+
+            if metadata is not None and metadata.name == member.name:
+                yield metadata
+
     def request_sdist(
         self,
         package: str,
@@ -1120,7 +1221,7 @@ class FetchCoordinator:
         )
 
         queue: asyncio.Queue[_QueueItem] = asyncio.Queue()
-        sem = asyncio.Semaphore(self._max_concurrency)
+        slots = _FetchSlots(self._max_concurrency)
         tasks: set[asyncio.Task[None]] = set()
 
         try:
@@ -1151,7 +1252,7 @@ class FetchCoordinator:
                 if item is None:
                     stopping = True
                 else:
-                    self._dispatch(item, client, sem, tasks)
+                    self._dispatch(item, client, slots, tasks)
         finally:
             await client.aclose()
 
@@ -1159,13 +1260,13 @@ class FetchCoordinator:
         self,
         item: fetch_requests.FetchRequest | list[fetch_requests.FetchRequest],
         client: CachedAsyncSimpleClient | LocalIndexClient | MultiIndexClient,
-        sem: asyncio.Semaphore,
+        slots: _FetchSlots,
         tasks: set[asyncio.Task[None]],
     ) -> None:
         """Create async tasks for a single request or a batch."""
         batch = item if isinstance(item, list) else (item,)
         for request in batch:
-            handler = self._handle(client, request, sem)
+            handler = self._handle(client, request, slots)
             try:
                 task = asyncio.create_task(handler)
             except BaseException as exc:
@@ -1208,10 +1309,10 @@ class FetchCoordinator:
         self,
         client: CachedAsyncSimpleClient | LocalIndexClient | MultiIndexClient,
         req: fetch_requests.FetchRequest,
-        sem: asyncio.Semaphore,
+        slots: _FetchSlots,
     ) -> None:
         """Run one limited request and record fetch failures for its waiter."""
-        async with sem:
+        async with slots.slot(req):
             try:
                 if isinstance(req, fetch_requests.Listing):
                     await self._fetch_listing(client, req)
@@ -1399,9 +1500,17 @@ class FetchCoordinator:
         self, admit: Callable[[list[WheelFile]], bool] | None
     ) -> None:
         """Apply automatic admission only within the default version window."""
-        self._metadata_prefetch_admit = (
-            admit if self.prefetch_settings.metadata_versions is None else None
-        )
+        self.set_scoped_metadata_prefetch_admission(admit, frozenset())
+
+    def set_scoped_metadata_prefetch_admission(
+        self,
+        admit: Callable[[list[WheelFile]], bool] | None,
+        exceptions: frozenset[str],
+    ) -> None:
+        """Publish a single snapshot for the fetch thread to read per listing."""
+        if self.prefetch_settings.metadata_versions is not None:
+            admit = None
+        self._metadata_prefetch_admission = admit, exceptions
 
     @property
     def _prefetch_count(self) -> int:
@@ -1433,7 +1542,10 @@ class FetchCoordinator:
         # Keep one target's ranking for this listing's speculative requests.
         selector = self._metadata_prefetch_selector
         defer = self._metadata_prefetch_defer
-        admit = self._metadata_prefetch_admit
+        admit, exceptions = self._metadata_prefetch_admission
+        if package in exceptions:
+            admit = None
+
         for wheels in reversed(newest.values()):
             # Ranking ties keep the listing's original wheel order.
             wheels.reverse()

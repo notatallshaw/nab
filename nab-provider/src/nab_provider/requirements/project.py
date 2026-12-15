@@ -5,12 +5,14 @@ from __future__ import annotations
 __lazy_modules__ = (
     "nab_provider.metadata",
     "nab_provider.requirements.pep508",
+    "packaging.markers",
     "packaging.specifiers",
     "packaging.utils",
 )
 
 from typing import TYPE_CHECKING
 
+from packaging.markers import Marker
 from packaging.specifiers import SpecifierSet
 from packaging.utils import InvalidName, canonicalize_name
 
@@ -47,14 +49,18 @@ def normalize_project_extra(name: str) -> str:
         raise InvalidProjectRequirementError(msg) from exc
 
 
+def _extra_condition(extra_name: str) -> str:
+    canonical_extra = canonicalize_name(extra_name, validate=True)
+    return f'extra == "{canonical_extra}"'
+
+
 def add_extra_marker(dep_str: str, extra_name: str) -> str:
     """Append an extra marker, preserving semicolons inside direct-reference URLs.
 
     Validate and normalize the extra name according to PEP 685.
     """
     req = parse_requirement(dep_str)
-    canonical_extra = canonicalize_name(extra_name, validate=True)
-    extra_marker = f'extra == "{canonical_extra}"'
+    extra_marker = _extra_condition(extra_name)
     if req.marker is not None:
         marker = f"({req.marker}) and {extra_marker}"
     else:
@@ -68,9 +74,15 @@ def parse_project_requirement(
 ) -> Requirement:
     """Read a dependency or validate one that has already been parsed."""
     try:
-        if extra is not None:
-            dep_str = add_extra_marker(str(dep_str), extra)
-        req = parse_requirement(dep_str) if isinstance(dep_str, str) else dep_str
+        if extra is None:
+            req = parse_requirement(dep_str) if isinstance(dep_str, str) else dep_str
+        elif isinstance(dep_str, str) and ";" not in dep_str:
+            # This fresh requirement has no marker to combine with the extra.
+            req = parse_requirement(dep_str)
+            req.marker = Marker(_extra_condition(extra))
+        else:
+            req = parse_requirement(add_extra_marker(str(dep_str), extra))
+
         validate_specifier_versions(req.specifier)
     except ValueError as exc:
         msg = f"invalid requirement in {source}: {exc}"

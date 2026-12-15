@@ -32,7 +32,9 @@ from packaging.version import Version
 from nab_provider._provider.priority import _NO_LISTING_PRIOR
 from nab_provider.index.files import WheelFile
 from nab_provider.index.store import InMemoryIndex
+from nab_provider.metadata import WheelMetadata
 from nab_provider.provider import DecisionOrder, Provider
+from nab_provider.sources.model import LocalSource, SourceMaterialization
 from nab_provider.testing import FakeFetchPort, make_coordinator, make_wheel
 from nab_resolver._search import decide
 from nab_resolver.priority import (
@@ -46,6 +48,7 @@ from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+    from pathlib import Path
 
     from nab_provider.index.files import SdistFile
     from nab_resolver.types import RangeProtocol
@@ -317,8 +320,81 @@ class TestTheArrivalProbe:
         assert probe is not None
         assert probe("foo[socks]") is True
 
-    def test_settling_listings_offers_no_probe(self) -> None:
-        """A scan that waits for the listing has nothing to wait on between scans."""
+    def test_local_extra_reuses_its_key_until_the_source_is_ready(
+        self, tmp_path: Path
+    ) -> None:
+        metadata = WheelMetadata(
+            name="local", version=Version("1"), provides_extra=["docs"]
+        )
+        provider = Provider(
+            make_coordinator(
+                listings={"registry": [make_wheel(package="registry")]},
+                materialize=lambda *_: SourceMaterialization(tmp_path, metadata, None),
+            ),
+            local_sources=[LocalSource("local", str(tmp_path))],
+        )
+        resolver: Resolver[str, Version] = Resolver(
+            provider, range_type=VersionRange, root_version="0"
+        )
+        for package in ("local[docs]", "registry"):
+            resolver.solution.derive(
+                package, VersionRange.full(), positive=True, cause=_cause()
+            )
+
+        assert decide.choose_package_to_decide(resolver) == "registry"
+        calls = provider.stats.prioritize_calls
+        assert decide.choose_package_to_decide(resolver) == "registry"
+        assert provider.stats.prioritize_calls == calls
+
+        provider.fetch_versions("local")
+
+        assert decide.choose_package_to_decide(resolver) == "local[docs]"
+
+    def test_stable_probe_shares_local_arrivals_across_names(self) -> None:
+        provider = Provider(
+            _coordinator({"local-pkg": [make_wheel(package="local-pkg")]}),
+            local_sources=[LocalSource("local-pkg", "/unused")],
+        )
+
+        # The first read publishes the listing. Both names must wait one scan.
+        probe = provider.begin_decision_scan()
+        assert probe is not None
+        assert not probe("local-pkg")
+        assert not probe("Local_Pkg")
+
+        probe = provider.begin_decision_scan()
+        assert probe is not None
+        assert probe("local-pkg")
+
+    def test_stable_probe_waits_for_cached_versions_only_for_the_extra(self) -> None:
+        coordinator = make_coordinator()
+        provider = Provider(
+            coordinator, local_sources=[LocalSource("local-pkg", "/unused")]
+        )
+        wheel = make_wheel(package="local-pkg")
+        coordinator.index.store_listing("local-pkg", [wheel])
+
+        probe = provider.begin_decision_scan()
+        assert probe is not None
+        assert probe("Local_Pkg")
+        assert not probe("Local_Pkg[docs]")
+
+        provider.versions_cache["local-pkg"] = [(Version("1.0"), wheel)]
+        assert probe("Local_Pkg[docs]")
+
+    def test_stable_scan_retries_an_unready_registry_key_with_local_sources(
+        self,
+    ) -> None:
+        provider = Provider(
+            make_coordinator(), local_sources=[LocalSource("local", "/unused")]
+        )
+        probe = provider.begin_decision_scan()
+
+        assert probe is not None
+        assert probe("registry")
+
+    def test_stable_registry_only_scan_offers_no_probe(self) -> None:
+        """A registry-only scan waits for its listings before choosing."""
         provider = Provider(
             _coordinator({"foo": [make_wheel(package="foo")]}),
             decision_order=DecisionOrder.STABLE,

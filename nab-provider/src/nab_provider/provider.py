@@ -94,6 +94,7 @@ from .fetch_port import (
     MetadataPrefetchAdmission,
     MetadataPrefetchDeferral,
     MetadataPrefetchHints,
+    ScopedMetadataPrefetchAdmission,
 )
 from .index.files import DistFile, SdistFile, WheelFile
 from .index.snapshot import (
@@ -528,10 +529,10 @@ class Provider:
             raise ValueError(msg)
 
         self._lookahead_versions = lookahead_versions
+        # Try one release per root before spending requests on alternatives.
+        # A rejected candidate still starts the full pipelined scan.
         self.root_metadata_versions = (
-            _prefetch.PREFETCH_BATCH
-            if root_metadata_versions is None
-            else root_metadata_versions
+            1 if root_metadata_versions is None else root_metadata_versions
         )
 
         self.coordinator = coordinator
@@ -594,7 +595,11 @@ class Provider:
             canonicalize_name(name): version
             for name, version in (preferences or {}).items()
         }
-        self._package_overrides = tuple(package_overrides)
+
+        # A package can have several rules for different fields or version ranges.
+        self._package_overrides: dict[str, list[PackageOverride]] = {}
+        for rule in package_overrides:
+            self._package_overrides.setdefault(rule.name, []).append(rule)
         self._index_overrides: Mapping[str, IndexOverride] = index_overrides or {}
 
         # With no override on either surface, every lookup is the global default.
@@ -604,7 +609,7 @@ class Provider:
         # listing filter can skip the per-candidate dispatch otherwise.
         self.overrides_set_time = any(
             o.uploaded_prior_to is not None or o.uploaded_prior_to_disabled
-            for o in self._package_overrides
+            for o in package_overrides
         ) or any(
             o.uploaded_prior_to is not None or o.uploaded_prior_to_disabled
             for o in self._index_overrides.values()
@@ -869,6 +874,18 @@ class Provider:
 
             self.coordinator.set_metadata_prefetch_selector(select)
 
+        # Each target visits its direct workspace members at most once, even
+        # when several short downloads interrupt the scan.
+        self.workspace_prefetch_members = iter(
+            [
+                source
+                for name, source in self.local_sources.items()
+                if name in self.root_requirements
+                and source.workspace_member_path is not None
+                and source.subdirectory is None
+            ]
+        )
+
         self._configure_metadata_admission()
 
         self._prefetch_root_listings()
@@ -884,10 +901,21 @@ class Provider:
                     cutoff=self.uploaded_prior_to,
                 )
                 if type(self) is Provider
-                and not self.has_overrides
+                and not self._index_overrides
                 and target is not None
                 else None
             )
+
+            # A package rule can relax the cutoff or Python requirement for its
+            # own releases. Older coordinators cannot distinguish those names.
+            if admission is not None and self._package_overrides:
+                if isinstance(self.coordinator, ScopedMetadataPrefetchAdmission):
+                    self.coordinator.set_scoped_metadata_prefetch_admission(
+                        admission, frozenset(self._package_overrides)
+                    )
+                    return
+                admission = None
+
             self.coordinator.set_metadata_prefetch_admission(admission)
 
     def _prefetch_root_listings(self) -> None:
@@ -978,7 +1006,7 @@ class Provider:
         # A subclass can supply a policy for files outside the configured rules.
         if type(self) is not Provider:
             return self.has_overrides
-        if any(override.name == package for override in self._package_overrides):
+        if package in self._package_overrides:
             return True
 
         index = (
@@ -1032,25 +1060,24 @@ class Provider:
         bare-name requirement (full range); a version-scoped override does
         not govern such a source's build decision.
         """
+        rules = self._package_overrides.get(canonical_name, ())
         assume_universal = self.assume_universal_deps
-        for override in self._package_overrides:
-            if (
-                override.name == canonical_name
-                and override.assume_universal_deps is not None
-                and not str(override.requirement.specifier)
+        for override in rules:
+            if override.assume_universal_deps is not None and not str(
+                override.requirement.specifier
             ):
                 assume_universal = override.assume_universal_deps
+
         if (
             self.target is not None
             and self.target.platform_spec is not None
             and not assume_universal
         ):
             return BuildPolicy.NEVER
-        for override in self._package_overrides:
-            if (
-                override.name == canonical_name
-                and override.build_policy is not None
-                and not str(override.requirement.specifier)
+
+        for override in rules:
+            if override.build_policy is not None and not str(
+                override.requirement.specifier
             ):
                 return override.build_policy
         return self.build_policy
@@ -1274,9 +1301,7 @@ class Provider:
         deps: tuple[Requirement, ...] | None = None
         requires_python: str | None = None
         provides_extra: tuple[str, ...] | None = None
-        for override in self._package_overrides:
-            if override.name != canonical_name:
-                continue
+        for override in self._package_overrides.get(canonical_name, ()):
             if str(override.requirement.specifier):
                 continue
             if deps is None and override.dependencies is not None:
@@ -1320,9 +1345,7 @@ class Provider:
         At most one matches because the parse-time non-overlap check
         forbids two same-field entries with overlapping ranges.
         """
-        for override in self._package_overrides:
-            if override.name != canonical_name:
-                continue
+        for override in self._package_overrides.get(canonical_name, ()):
             if version not in override.version_range:
                 continue
             if sets_field(override) is not _Unset.FIELD:
@@ -2265,6 +2288,18 @@ class Provider:
             stats=self.stats,
         )
 
+        # Only the chosen release needs dependency lookups. Other releases in
+        # the batch may have been rejected or never examined.
+        if (
+            selected is not None
+            and self.settle_listings
+            and not self._probing_satisfiable
+            and not self.checking_aligned_releases
+        ):
+            deps = self.deps_cache.get((normalized, selected))
+            if deps:
+                self.prefetch_new_deps(deps)
+
         return (first_candidate if reconsidered else selected), broad_rejections
 
     def _discard_shared_range_block(self) -> bool:
@@ -2919,7 +2954,8 @@ class Provider:
         return len(
             {
                 override.name
-                for override in self._package_overrides
+                for rules in self._package_overrides.values()
+                for override in rules
                 if override.source_label == label
             }
         )
@@ -2934,8 +2970,8 @@ class Provider:
         """Suggest a standard selector outside existing ranges setting the field."""
         scoped = [
             override
-            for override in self._package_overrides
-            if override.name == canonical_name and value(override) is not _Unset.FIELD
+            for override in self._package_overrides.get(canonical_name, ())
+            if value(override) is not _Unset.FIELD
         ]
         if not scoped:
             return None
@@ -2968,12 +3004,8 @@ class Provider:
         ``[[package-rules]]`` entry is an array element rather than that
         table, so it does not collide.
         """
-        for override in self._package_overrides:
-            if (
-                override.name_keyed
-                and override.name == canonical_name
-                and str(override.requirement) == canonical_name
-            ):
+        for override in self._package_overrides.get(canonical_name, ()):
+            if override.name_keyed and str(override.requirement) == canonical_name:
                 return override
         return None
 
@@ -3292,10 +3324,7 @@ class Provider:
             or normalized in self.vcs_sources
             or normalized in self.archive_sources
         ):
-            _metadata_resolver.cache_deps_from_metadata(
-                self, cache_key, self.metadata_cache[cache_key]
-            )
-            return self.deps_cache[cache_key]
+            return self._declared_dependencies(cache_key)
 
         # Skip-fetch: a complete ``dependencies`` override (even an empty
         # tuple) supplies the deps, so no METADATA fetch or build is needed.
@@ -3329,6 +3358,21 @@ class Provider:
         deps = self._checked_index_dependencies(cache_key, versions)
         self.stats.metadata_fetched += 1
         self.prefetch_new_deps(deps)
+        return deps
+
+    def _declared_dependencies(
+        self, cache_key: tuple[str, Version]
+    ) -> dict[str, VersionRange]:
+        """Read dependencies of a materialized local, VCS or archive source."""
+        _metadata_resolver.cache_deps_from_metadata(
+            self, cache_key, self.metadata_cache[cache_key]
+        )
+        deps = self.deps_cache[cache_key]
+
+        # Stable ranking needs the release counts. Start the listings together
+        # before it waits for the first one.
+        if self.settle_listings and not self.checking_aligned_releases:
+            self.prefetch_new_deps(deps)
         return deps
 
     def _checked_index_dependencies(
@@ -3452,12 +3496,36 @@ class Provider:
         The coming scan re-reads the index, then holds any name it finds still
         in flight that way until the next call.
 
-        Offers no probe under :attr:`DecisionOrder.STABLE`, where a scan waits
-        for a listing instead of ranking its absence and so has nothing to wait
-        on between scans.
+        Stable scans wait for registry listings, but declared sources have no
+        listing until the provider materializes them.
         """
         self._scan_generation += 1
-        return None if self.settle_listings else self._listing_landed
+        if not self.settle_listings:
+            return self._listing_landed
+
+        if type(self) is Provider and (
+            self.local_sources or self.vcs_sources or self.archive_sources
+        ):
+            return self._stable_key_changed
+        return None
+
+    def _stable_key_changed(self, package: str) -> bool:
+        """Reuse the single-candidate priority until a declared source is ready."""
+        # The local source map already has canonical keys. An extra still
+        # needs its base version cache, even if a listing has arrived.
+        if package in self.local_sources and "[" not in package:
+            return self._is_ready(package, None)
+
+        _, extra, name = self.split_and_normalize(package)
+        if (
+            name in self.local_sources
+            or name in self.vcs_sources
+            or name in self.archive_sources
+        ):
+            return self._is_ready(name, extra)
+
+        # A failed or incomplete registry lookup still needs the regular scan.
+        return True
 
     def _listing_landed(self, package: str) -> bool:
         """Return whether the listing ``package``'s key waits on has arrived.
@@ -3551,6 +3619,10 @@ class Provider:
         a local, VCS, or archive source. A retained conflict is always ready.
         """
         _, extra, normalized = self.split_and_normalize(package)
+        return self._is_ready(normalized, extra)
+
+    def _is_ready(self, normalized: str, extra: str | None) -> bool:
+        """Check the base listing or the versions available to an extra."""
         if normalized in self.priority_override_errors:
             return True
         if extra is not None:

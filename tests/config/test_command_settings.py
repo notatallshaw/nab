@@ -136,6 +136,42 @@ def test_download_shares_one_project_parse_with_selection_and_resolution(
     assert parsed.count(body) == 1
 
 
+def test_lock_rejects_a_member_edit_instead_of_switching_inputs(
+    hermetic_roots: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = hermetic_roots / "pyproject.toml"
+    root.write_text(
+        '[project]\nname="root"\nversion="1"\ndependencies=["member"]\n'
+        '[tool.nab.workspace]\nmembers=["member"]\n',
+        encoding="utf-8",
+    )
+    member = root.parent / "member" / "pyproject.toml"
+    member.parent.mkdir()
+    member.write_text('[project]\nname="member"\nversion="1"\n', encoding="utf-8")
+    read = Path.read_bytes
+    reads = []
+
+    def edit_after_discovery(path: Path) -> bytes:
+        data = read(path)
+        if path == member:
+            reads.append(data)
+            if len(reads) == 1:
+                member.write_text(
+                    '[project]\nname="member"\nversion="2"\ndependencies=["missing"]\n',
+                    encoding="utf-8",
+                )
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", edit_after_discovery)
+    run_cli("lock", str(root), "--offline", status=1)
+
+    assert "project inputs changed while locking" in capsys.readouterr().err
+    assert len(reads) == 2  # Discovery and the final validation.
+    assert not (root.parent / "pylock.toml").exists()
+
+
 def test_resolve_configuration_refuses_a_changed_prepared_project(
     hermetic_roots: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

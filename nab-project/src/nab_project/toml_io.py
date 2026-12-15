@@ -13,13 +13,15 @@ __lazy_modules__ = ("copy", "tomli")
 
 import copy
 from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from math import isnan
 from typing import TYPE_CHECKING
 
 import tomli
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator, Iterator
     from pathlib import Path
     from typing import BinaryIO, TypeGuard
 
@@ -31,6 +33,8 @@ __all__ = [
     "load_path",
     "loads",
     "loads_if_valid",
+    "project_bytes",
+    "project_documents",
     "require_table",
     "tool_nab_section",
     "values_match",
@@ -86,6 +90,35 @@ class ReadCache:
         return document
 
 
+_projects: ContextVar[dict[Path, tuple[bytes, dict[str, object]]] | None] = ContextVar(
+    "project_documents", default=None
+)
+
+
+@contextmanager
+def project_documents(*, fresh: bool = False) -> Generator[None, None, None]:
+    """Use one view of local project declarations across a command and its resolves."""
+    if not fresh and _projects.get() is not None:
+        yield
+        return
+
+    token = _projects.set({})
+    try:
+        yield
+    finally:
+        _projects.reset(token)
+
+
+def project_bytes(path: Path) -> bytes:
+    """Return the original file behind a prepared project when available."""
+    projects = _projects.get()
+    if projects is not None:
+        entry = projects.get(path.absolute())
+        if entry is not None:
+            return entry[0]
+    return path.read_bytes()
+
+
 def load_path(path: Path, *, cache: ReadCache | None = None) -> dict[str, object]:
     """Parse the TOML document in the file at ``path``.
 
@@ -93,6 +126,15 @@ def load_path(path: Path, *, cache: ReadCache | None = None) -> dict[str, object
     file, :class:`UnicodeDecodeError` for bytes that are not UTF-8, and
     :class:`~tomli.TOMLDecodeError` for a document that will not parse.
     """
+    projects = _projects.get()
+    if projects is not None and path.name == "pyproject.toml" and cache is None:
+        key = path.absolute()
+        saved = projects.get(key)
+        if saved is None:
+            raw = path.read_bytes()
+            saved = projects[key] = raw, loads(raw)
+        return copy_table(saved[1])
+
     with path.open("rb") as f:
         if cache is not None:
             return cache.parse(f.read())

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -15,6 +16,8 @@ from packaging.version import Version
 from nab_provider._provider.listings.prefetch import parse_prefetched_metadata
 from nab_provider.errors import MetadataHashMismatchError
 from nab_provider.index.files import SdistFile, WheelFile
+from nab_provider.metadata import WheelMetadata
+from nab_provider.policy import DecisionOrder
 from nab_provider.provider import (
     BuildPolicy,
     DistPolicy,
@@ -23,6 +26,7 @@ from nab_provider.provider import (
     ResolutionStrategy,
     UnsupportedSdistError,
 )
+from nab_provider.sources.model import LocalSource, SourceMaterialization
 from nab_provider.sources.vcs_admission import UnsupportedVcsError, VcsConfig, VcsPolicy
 from nab_provider.targets.environment import UnevaluableMarkerError
 from nab_provider.testing import (
@@ -105,6 +109,43 @@ class TestPrefetchListings:
         provider.prefetch_new_deps({"foo": SpecifierSet(">=1.0").to_range()})
         versions = [v for v, _ in provider.fetch_versions("foo")]
         assert versions == [V("1.0")]
+
+    @pytest.mark.parametrize(
+        ("order", "requests"),
+        [
+            (DecisionOrder.STABLE, [("first", True), ("second", True)]),
+            (DecisionOrder.ARRIVAL, []),
+        ],
+    )
+    def test_local_project_starts_sibling_listings(
+        self, tmp_path: Path, order: DecisionOrder, requests: list[tuple[str, bool]]
+    ) -> None:
+        metadata = WheelMetadata(
+            name="app",
+            version=V("1"),
+            requires_dist=[
+                Requirement("first"),
+                Requirement("local"),
+                Requirement("unused; python_version < '3'"),
+                Requirement("second>=2"),
+            ],
+        )
+        coordinator = make_coordinator(
+            materialize=lambda *_: SourceMaterialization(tmp_path, metadata, None)
+        )
+        provider = Provider(
+            coordinator,
+            target=_PY312,
+            local_sources=[
+                LocalSource(name, str(tmp_path)) for name in ("app", "local")
+            ],
+            decision_order=order,
+        )
+
+        deps = provider.get_dependencies("app", V("1"))
+
+        assert set(deps) == {"first", "local", "second"}
+        assert coordinator.calls_to("request_listing") == requests
 
     def test_prefetch_new_deps_requests_listing_speculatively(self) -> None:
         """The prefetch cascade marks its listing requests speculative (S-CRIT)."""
@@ -305,43 +346,30 @@ class TestSpeculativePrefetch:
         deps = provider.get_dependencies("foo", V("1.0"))
         assert "bar" in deps
 
-    def test_root_requirement_prefetches_within_range(self) -> None:
-        """The root batch holds the newest in-range versions, PREFETCH_BATCH of them."""
-        wheels = [make_wheel(f"{n}.0") for n in range(20, 0, -1)]
-        coordinator = make_coordinator(wheels, package="foo")
-        root_reqs = {"foo": SpecifierSet("<15.0").to_range()}
-        provider = Provider(coordinator, target=_PY312, root_requirements=root_reqs)
-        provider.fetch_versions("foo")
-        newest_first = [f"{n}.0" for n in range(14, 0, -1)]
-        assert (
-            _prefetched_batch_versions(coordinator)
-            == newest_first[: Provider.PREFETCH_BATCH]
-        )
-
     @pytest.mark.parametrize(
-        "strategy",
-        [ResolutionStrategy.LOWEST, ResolutionStrategy.LOWEST_DIRECT],
+        ("strategy", "expected"),
+        [
+            (ResolutionStrategy.HIGHEST, "3.0"),
+            (ResolutionStrategy.LOWEST, "2.0"),
+            (ResolutionStrategy.LOWEST_DIRECT, "2.0"),
+        ],
     )
-    def test_root_batch_is_oldest_first_under_lowest(
-        self, strategy: ResolutionStrategy
+    def test_root_prefetch_starts_with_one_in_range_release(
+        self, strategy: ResolutionStrategy, expected: str
     ) -> None:
-        """Under a lowest strategy the batch follows choose_version: oldest first."""
-        wheels = [make_wheel(f"{n}.0") for n in range(20, 0, -1)]
+        wheels = [make_wheel(f"{n}.0") for n in range(4, 0, -1)]
         coordinator = make_coordinator(wheels, package="foo")
-        root_reqs = {"foo": SpecifierSet("<15.0").to_range()}
         provider = Provider(
             coordinator,
             target=_PY312,
-            root_requirements=root_reqs,
+            root_requirements={"foo": SpecifierSet(">=2,<4").to_range()},
             resolution_strategy=strategy,
             direct_packages=frozenset({"foo"}),
         )
+
         provider.fetch_versions("foo")
-        oldest_first = [f"{n}.0" for n in range(1, 15)]
-        assert (
-            _prefetched_batch_versions(coordinator)
-            == oldest_first[: Provider.PREFETCH_BATCH]
-        )
+
+        assert _prefetched_batch_versions(coordinator) == [expected]
 
     def test_no_prefetch_when_no_versions(self) -> None:
         """No speculative prefetch for empty package listings."""
@@ -434,6 +462,7 @@ class TestSidecarDigestForwarding:
         provider = Provider(
             coordinator,
             target=_PY312,
+            root_metadata_versions=2,
             root_requirements={"foo": SpecifierSet(">=1.0").to_range()},
         )
 
@@ -544,23 +573,31 @@ class TestBatchPrefetchUrlDepRefusal:
 
 
 class TestSpeculativePrefetchBatchLimit:
-    def test_batch_limit_stops_at_prefetch_batch(self) -> None:
-        """Prefetch stops collecting items once PREFETCH_BATCH is reached."""
-        # Create more wheels than PREFETCH_BATCH
-        wheels = [make_wheel(f"{i}.0") for i in range(40, 0, -1)]
-        coordinator = make_coordinator(
-            wheels,
-            metadata_text="Metadata-Version: 2.1\nName: foo\nVersion: 1.0\n",
-            package="foo",
+    @pytest.mark.parametrize(
+        ("strategy", "expected"),
+        [
+            (ResolutionStrategy.HIGHEST, ["4.0", "3.0"]),
+            (ResolutionStrategy.LOWEST, ["2.0", "3.0"]),
+            (ResolutionStrategy.LOWEST_DIRECT, ["2.0", "3.0"]),
+        ],
+    )
+    def test_explicit_root_window_follows_resolution_order(
+        self, strategy: ResolutionStrategy, expected: list[str]
+    ) -> None:
+        wheels = [make_wheel(f"{n}.0") for n in range(5, 0, -1)]
+        coordinator = make_coordinator(wheels, package="foo")
+        provider = Provider(
+            coordinator,
+            target=_PY312,
+            root_requirements={"foo": SpecifierSet(">=2,<5").to_range()},
+            root_metadata_versions=2,
+            resolution_strategy=strategy,
+            direct_packages=frozenset({"foo"}),
         )
-        root_reqs = {"foo": SpecifierSet(">=1.0").to_range()}
-        provider = Provider(coordinator, target=_PY312, root_requirements=root_reqs)
+
         provider.fetch_versions("foo")
-        newest_first = [f"{i}.0" for i in range(40, 0, -1)]
-        assert (
-            _prefetched_batch_versions(coordinator)
-            == newest_first[: Provider.PREFETCH_BATCH]
-        )
+
+        assert _prefetched_batch_versions(coordinator) == expected
 
     def test_batch_skips_already_cached_deps(self) -> None:
         """Prefetch skips versions with deps already in cache."""
@@ -878,6 +915,40 @@ class TestPipelinedScanDefersUnreadMetadata:
         )
         provider.solution_decisions["bar"] = V("1.0")
         return provider
+
+    @pytest.mark.parametrize("order", [DecisionOrder.STABLE, DecisionOrder.ARRIVAL])
+    def test_only_the_selected_fallback_starts_dependency_lookups(
+        self, order: DecisionOrder
+    ) -> None:
+        metadata = {
+            "4": make_metadata("foo", "4", "bar>=2"),
+            "3": make_metadata("foo", "3", "bar>=2", "rejected"),
+            "2": make_metadata("foo", "2", "first", "second"),
+            "1": make_metadata("foo", "1", "unread"),
+        }
+        coordinator = make_coordinator(
+            [make_wheel(v, package="foo") for v in metadata],
+            package="foo",
+            metadata_by_version=metadata,
+        )
+        provider = Provider(
+            coordinator,
+            root_requirements={"bar": SpecifierSet("<2").to_range()},
+            decision_order=order,
+        )
+        coordinator.reset()
+
+        assert provider.choose_version("foo", _ANY_VERSION) == V("2")
+
+        children = {"first", "second", "rejected", "unread"}
+        requests = [
+            name
+            for name, _ in coordinator.calls_to("request_listing")
+            if name in children
+        ]
+        assert requests == (
+            ["first", "second"] if order is DecisionOrder.STABLE else []
+        )
 
     def test_batch_below_the_pick_stays_undecoded(self) -> None:
         """Versions the scan never reaches are queued, not parsed."""

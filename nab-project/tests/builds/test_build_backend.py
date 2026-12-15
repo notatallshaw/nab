@@ -428,7 +428,7 @@ class TestExtractStaticMetadata:
         # the read is missing.
         _write_pyproject(tmp_path, '[project]\nname = "foo"\nversion = "1.0"\n')
         gone = FileNotFoundError(errno.ENOENT, "No such file or directory")
-        with patch.object(Path, "read_text", side_effect=gone):
+        with patch.object(Path, "open", side_effect=gone):
             assert extract_static_metadata(tmp_path) is None
 
     def test_pyproject_read_oserror_reports_the_errno(self, tmp_path: Path) -> None:
@@ -437,7 +437,7 @@ class TestExtractStaticMetadata:
         _write_pyproject(tmp_path, '[project]\nname = "foo"\nversion = "1.0"\n')
         broken = OSError(errno.EIO, "Input/output error")
         with (
-            patch.object(Path, "read_text", side_effect=broken),
+            patch.object(Path, "open", side_effect=broken),
             pytest.raises(BuildBackendError, match="could not read.*Input/output"),
         ):
             extract_static_metadata(tmp_path)

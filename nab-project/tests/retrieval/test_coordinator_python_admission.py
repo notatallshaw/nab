@@ -112,6 +112,32 @@ def test_cutoff_skips_metadata_for_the_newer_release() -> None:
     assert routes["2.0"].call_count == 0
 
 
+@pytest.mark.parametrize(("exception", "requests"), [("pkg", 1), ("other", 0)])
+def test_cutoff_exception_only_affects_its_own_package(
+    exception: str, requests: int
+) -> None:
+    with (
+        python_index() as routes,
+        FetchCoordinator(HttpxAsyncTransport()) as coordinator,
+    ):
+        Provider(
+            coordinator,
+            target=ResolveTarget.for_declared(
+                python_version="3.11", spec=PlatformSpec("linux_x86_64")
+            ),
+            uploaded_prior_to=datetime(2026, 1, 2, tzinfo=timezone.utc),
+            package_overrides=(
+                pkg_override(exception, uploaded_prior_to_disabled=True),
+            ),
+        )
+        wheel = make_wheel("2.0", upload_time="2026-01-02T00:00:00Z")
+
+        # Only prefetch can request this wheel. The resolver never asks for it.
+        coordinator._run_listing_tail("pkg", [wheel])
+
+    assert routes["2.0"].call_count == requests
+
+
 @pytest.mark.parametrize(
     ("settings", "provider_type"),
     [(PrefetchSettings(metadata_versions=1), Provider), (None, CustomProvider)],

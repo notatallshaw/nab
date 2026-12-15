@@ -28,12 +28,12 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from nab_index.fetch import PrefetchSettings, RangeMetadataResult, RangeOutcome
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
     from .index.files import WheelFile
     from .index.store import InMemoryIndex
     from .metadata import WheelMetadata
-    from .sources.model import SourceMaterialization, SourceRequest
+    from .sources.model import LocalSource, SourceMaterialization, SourceRequest
 
 __all__ = [
     "BoundedListingPrefetch",
@@ -46,7 +46,9 @@ __all__ = [
     "RangeMetadataResult",
     "RangeOutcome",
     "RequiredWheelPrefetch",
+    "ScopedMetadataPrefetchAdmission",
     "Waitable",
+    "WorkspaceMetadataHints",
 ]
 
 
@@ -69,6 +71,19 @@ class MetadataPrefetchAdmission(Protocol):
         self, admit: Callable[[list[WheelFile]], bool] | None
     ) -> None:
         """Use a pure candidate-group predicate; explicit windows take priority."""
+        ...
+
+
+@runtime_checkable
+class ScopedMetadataPrefetchAdmission(MetadataPrefetchAdmission, Protocol):
+    """Apply the default metadata check only to names without package overrides."""
+
+    def set_scoped_metadata_prefetch_admission(
+        self,
+        admit: Callable[[list[WheelFile]], bool] | None,
+        exceptions: frozenset[str],
+    ) -> None:
+        """Replace the candidate check and its canonical package exceptions together."""
         ...
 
 
@@ -126,6 +141,17 @@ class Waitable(Protocol):
         Nothing reads the return value, so :class:`threading.Event` satisfies
         this.
         """
+        ...
+
+
+@runtime_checkable
+class WorkspaceMetadataHints(Protocol):
+    """Optional static reads during a required source download."""
+
+    def workspace_metadata_while_waiting(
+        self, waiter: Waitable, members: Iterator[LocalSource]
+    ) -> Iterable[WheelMetadata]:
+        """Read members until the waiter is ready, leaving the rest for later."""
         ...
 
 
