@@ -350,6 +350,22 @@ class TestTheArrivalProbe:
 
         assert decide.choose_package_to_decide(resolver) == "local[docs]"
 
+    def test_stable_probe_waits_for_cached_versions_only_for_the_extra(self) -> None:
+        coordinator = make_coordinator()
+        provider = Provider(
+            coordinator, local_sources=[LocalSource("local-pkg", "/unused")]
+        )
+        wheel = make_wheel(package="local-pkg")
+        coordinator.index.store_listing("local-pkg", [wheel])
+
+        probe = provider.begin_decision_scan()
+        assert probe is not None
+        assert probe("Local_Pkg")
+        assert not probe("Local_Pkg[docs]")
+
+        provider.versions_cache["local-pkg"] = [(Version("1.0"), wheel)]
+        assert probe("Local_Pkg[docs]")
+
     def test_stable_scan_retries_an_unready_registry_key_with_local_sources(
         self,
     ) -> None:

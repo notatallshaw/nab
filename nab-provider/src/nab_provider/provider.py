@@ -3475,13 +3475,13 @@ class Provider:
 
     def _stable_key_changed(self, package: str) -> bool:
         """Reuse the single-candidate priority until a declared source is ready."""
-        _, _, name = self.split_and_normalize(package)
+        _, extra, name = self.split_and_normalize(package)
         if (
             name in self.local_sources
             or name in self.vcs_sources
             or name in self.archive_sources
         ):
-            return self.is_ready(package)
+            return self._is_ready(name, extra)
 
         # A failed or incomplete registry lookup still needs the regular scan.
         return True
@@ -3578,6 +3578,10 @@ class Provider:
         a local, VCS, or archive source. A retained conflict is always ready.
         """
         _, extra, normalized = self.split_and_normalize(package)
+        return self._is_ready(normalized, extra)
+
+    def _is_ready(self, normalized: str, extra: str | None) -> bool:
+        """Check the base listing or the versions available to an extra."""
         if normalized in self.priority_override_errors:
             return True
         if extra is not None:
