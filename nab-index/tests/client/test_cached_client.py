@@ -40,6 +40,7 @@ from nab_index.errors import (
 from nab_index.fetch import RangeMetadataResult, RangeOutcome
 from nab_index.http.transport import AsyncHttpTransport
 from nab_index.simple import _records
+from nab_index.simple import cached as cached_mod
 from nab_index.simple._links import normalize_url
 from nab_index.simple._pep503 import json_listing
 from nab_index.simple._records import parse_files
@@ -3402,6 +3403,32 @@ class TestNonOkStatusIsNotContent:
 
 
 class TestGetSdistFiles:
+    def test_fetch_loop_can_progress_during_archive_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        body = build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
+        transport = _FakeTransport([_FakeResponse(body)])
+        read = cached_mod.read_sdist_metadata
+        progressed = threading.Event()
+
+        async def go() -> tuple[str | None, str | None]:
+            loop = asyncio.get_running_loop()
+
+            def read_while_busy(data: bytes) -> tuple[str | None, str | None] | None:
+                loop.call_soon_threadsafe(progressed.set)
+                assert progressed.wait(5)
+                return read(data)
+
+            monkeypatch.setattr(cached_mod, "read_sdist_metadata", read_while_busy)
+            async with CachedAsyncSimpleClient(
+                transport, _make_cache(tmp_path)
+            ) as client:
+                return await client.get_sdist_files(
+                    "pkg", "1.0", "https://x/pkg.tar.gz"
+                )
+
+        assert asyncio.run(go()) == ("Name: pkg\n", None)
+
     @pytest.mark.parametrize("files", [("Name: pkg\n", None), (None, None)])
     def test_legacy_sdist_key_is_promoted_for_equivalent_versions(
         self, tmp_path: Path, files: tuple[str | None, str | None]

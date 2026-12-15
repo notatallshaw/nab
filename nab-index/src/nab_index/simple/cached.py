@@ -297,6 +297,15 @@ def read_fresh_listing(
     return parsed
 
 
+def _verified_sdist_metadata(
+    data: bytes, digest: tuple[str, str] | None
+) -> tuple[str | None, str | None] | None:
+    """Verify the complete download before opening the archive."""
+    if digest is not None:
+        verify_sdist_hash(data, digest)
+    return read_sdist_metadata(data)
+
+
 class SdistArchiveHold:
     """Archive bytes read for a PKG-INFO, kept for a build of the same version.
 
@@ -1152,13 +1161,16 @@ class CachedAsyncSimpleClient:
 
         response = await self._transport.get(sdist_url, headers=IDENTITY_HEADERS)
         raise_unless_ok(response, sdist_url)
-        selected = select_artifact_hash(sdist_hashes)
-        if selected is not None:
-            verify_sdist_hash(response.content, selected)
-        files = read_sdist_metadata(response.content)
+
+        # A compressed archive can take seconds to scan. Keep the fetch loop
+        # available for other requests and publish results back on this thread.
+        data = response.content
+        files = await asyncio.to_thread(
+            _verified_sdist_metadata, data, select_artifact_hash(sdist_hashes)
+        )
 
         if self._sdist_archive_hold is not None:
-            self._sdist_archive_hold.put(package, source_key, response.content)
+            self._sdist_archive_hold.put(package, source_key, data)
 
         if files is None:
             return (None, None)
