@@ -89,6 +89,7 @@ __all__ = [
     "ListingResult",
     "ParsedCacheStats",
     "SdistArchiveHold",
+    "read_bound_listing",
     "read_fresh_listing",
 ]
 
@@ -287,6 +288,14 @@ def read_fresh_listing(
         return None
     if not (policy.is_fresh() or offline):
         return None
+
+    return read_bound_listing(cache, package, policy)
+
+
+def read_bound_listing(
+    cache: CacheBackend, package: str, policy: CachePolicy
+) -> ListingResult | None:
+    """Read a parsed listing after the caller has checked policy freshness."""
     blob = cache.get_simple_parsed(package)
     if blob is None:
         return None

@@ -4688,6 +4688,53 @@ def fetcher_starts(monkeypatch: pytest.MonkeyPatch) -> list[threading.Thread]:
 
 
 class TestCacheFirst:
+    @pytest.mark.parametrize(("fresh", "offline"), [(True, False), (False, True)])
+    def test_cached_404_needs_no_worker(
+        self,
+        tmp_path: Path,
+        cache_first_network: list[str],
+        fetcher_starts: list[threading.Thread],
+        *,
+        fresh: bool,
+        offline: bool,
+    ) -> None:
+        cache = OnDiskCache(tmp_path, _PYPI)
+        cache.put_negative(
+            "gone", CachePolicy(int(time.time()), 600 if fresh else 0, None)
+        )
+
+        with FetchCoordinator(
+            Httpx2AsyncTransport(),
+            cache_dir=tmp_path,
+            cache_file_filters=True,
+            offline=offline,
+            start_on_demand=True,
+        ) as coord:
+            assert coord.request_listing("gone").wait(5)
+            assert coord.index.get_listing("gone") == []
+            assert not coord.index.is_offline_listing_miss("gone")
+            assert coord.index.get_listing_index("gone") == "pypi"
+
+        assert not fetcher_starts
+        assert not cache_first_network
+
+    def test_explicit_backend_404_cannot_hide_the_worker_listing(
+        self, tmp_path: Path, cache_first_network: list[str]
+    ) -> None:
+        backend = OnDiskCache(tmp_path / "explicit", _PYPI)
+        backend.put_negative("pkg", CachePolicy(int(time.time()), 600, None))
+        directory = tmp_path / "worker"
+        files = [_sync_sdist()]
+        _warm_parsed(OnDiskCache(directory, _PYPI), "pkg", files)
+
+        with FetchCoordinator(
+            Httpx2AsyncTransport(), cache_dir=directory, cache_backend=backend
+        ) as coord:
+            assert coord.request_listing("pkg").wait(5)
+            assert coord.index.get_listing("pkg") == files
+
+        assert not cache_first_network
+
     def test_cached_sdist_pair_needs_no_worker(
         self,
         tmp_path: Path,
