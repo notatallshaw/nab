@@ -56,6 +56,9 @@ resolve. It verifies cached wheel bytes against the current artifact hash before
 into a fresh build environment. The backend still runs. Local wheels are read from their declared
 paths. Use `--no-cache` to disable both index and wheel reuse.
 
+With `--offline`, nab can install build requirements from cached index records and verified wheels.
+If a required record or wheel is missing, rerun the build online.
+
 For a wheel that installs into one library directory and supplies SHA-256 hashes in `RECORD`, nab
 can reuse its unpacked files. It checks each file against the selected wheel during installation. If
 a cached file is missing or damaged, nab reinstalls from the wheel. If the wheel's own hashes are

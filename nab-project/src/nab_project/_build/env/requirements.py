@@ -247,7 +247,7 @@ class BuildRequirements:
         if extra:
             requires.extend(extra)
 
-        if self._offline:
+        if self._offline and self.cache_dir is None:
             needed = _applicable_requirements(requires)
             if not needed:
                 return []
@@ -339,6 +339,7 @@ class BuildRequirements:
                     targets=(ResolveTarget.for_host(),),
                     inputs=inputs,
                     cache_dir=self.cache_dir,
+                    offline=self._offline,
                     prefetch_settings=prefetch,
                     prepared_metadata=prepared_metadata,
                 )
@@ -407,6 +408,7 @@ class BuildRequirements:
                 self._transport_factory(),
                 wheel_dir,
                 build_wheel_cache=wheel_cache,
+                offline=self._offline,
             )
         except DownloadError as exc:
             msg = f"build env download failed: {exc}"
