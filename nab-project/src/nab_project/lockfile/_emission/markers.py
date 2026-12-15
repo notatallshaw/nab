@@ -35,10 +35,13 @@ from ..errors import UnsoundSimplificationError
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from collections.abc import Set as AbstractSet
+    from typing import TypeAlias
 
     from nab_markersets.conversions import PreparedMarkerSets
     from nab_markersets.markersets import DecisionStore
-    from nab_provider.targets.model import ResolveTarget
+
+    # Each member identifies an extra or dependency group by (kind, name).
+    MemberSet: TypeAlias = frozenset[tuple[str, str]]
 
 
 _PINNED_ATOM = re.compile(r'\A(\w+) == "([^"]*)"\Z')
@@ -168,14 +171,8 @@ def _finalize_cached(
     return memo[key]
 
 
-def selection_marker(
-    target: ResolveTarget,
-    exclusion_groups: Sequence[AbstractSet[tuple[str, str]]],
-    dropped: AbstractSet[tuple[str, str]] = frozenset(),
-) -> str:
+def selection_marker(selected: MemberSet, exclusion_groups: Sequence[MemberSet]) -> str:
     """Render a fork's projected positive and negative selection conditions."""
-    selected = set(target.selection) - set(dropped)
-
     co_members: set[tuple[str, str]] = set()
     for group in exclusion_groups:
         if group & selected:

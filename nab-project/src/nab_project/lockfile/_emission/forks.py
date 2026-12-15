@@ -10,7 +10,7 @@ __lazy_modules__ = (
 
 from collections import defaultdict
 from itertools import product
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING
 
 from nab_candidates.records import Record
 
@@ -25,22 +25,20 @@ from .markers import (
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
     from collections.abc import Set as AbstractSet
+    from typing import TypeAlias
 
     from packaging.markers import Marker
 
     from ..model import PinShape, TargetLock
+    from .markers import MemberSet
 
     PinGroup: TypeAlias = tuple[PinShape, list[str]]
+    EnvSignature: TypeAlias = tuple[tuple[str, str], ...]
+    _ForkKey: TypeAlias = tuple[EnvSignature, MemberSet]
+    _PeerLookupKey: TypeAlias = tuple[EnvSignature, MemberSet, tuple[int, ...]]
 
 
-# A hashable environment (see env_signatures), a set of (kind, name)
-# selection members, and the key a fork is indexed under.
-EnvSignature: TypeAlias = "tuple[tuple[str, str], ...]"
-_Members: TypeAlias = "frozenset[tuple[str, str]]"
-_ForkKey: TypeAlias = "tuple[EnvSignature, _Members]"
-_PeerLookupKey: TypeAlias = "tuple[EnvSignature, _Members, tuple[int, ...]]"
-
-_NO_MEMBERS: _Members = frozenset()
+_NO_MEMBERS: MemberSet = frozenset()
 _PROJECTION_CACHE_MIN_UNITS = 1_024
 _PROJECTION_CACHE_UNITS_PER_FORK = 8
 # Table entries, tuple keys and record fields receive conservative reference allowances.
@@ -75,24 +73,24 @@ class ForkAxes(Record):
     )
     __slots__ = (*__match_args__, "environment_markers")
 
-    exclusion_groups: tuple[AbstractSet[tuple[str, str]], ...]
+    exclusion_groups: tuple[MemberSet, ...]
     forks: Mapping[_ForkKey, str]
     targets: Mapping[str, TargetLock]
     env_signatures: Mapping[str, EnvSignature]
     markers: Mapping[str, str]
-    gates: Mapping[tuple[str, str], _Members]
+    gates: Mapping[tuple[str, str], MemberSet]
     env_rows: tuple[Mapping[str, str], ...] | None
     environment_markers: dict[tuple[str, ...], Marker]
     target_environments: Mapping[str, str] | None
 
     def __init__(
         self,
-        exclusion_groups: tuple[AbstractSet[tuple[str, str]], ...],
+        exclusion_groups: tuple[MemberSet, ...],
         forks: Mapping[_ForkKey, str],
         targets: Mapping[str, TargetLock],
         env_signatures: Mapping[str, EnvSignature],
         markers: Mapping[str, str],
-        gates: Mapping[tuple[str, str], _Members],
+        gates: Mapping[tuple[str, str], MemberSet],
         env_rows: tuple[Mapping[str, str], ...] | None,
         target_environments: Mapping[str, str] | None = None,
     ) -> None:
@@ -134,10 +132,10 @@ class _Projection(Record):
 
     __slots__ = __match_args__ = ("dropped", "gate")
 
-    dropped: _Members
-    gate: _Members
+    dropped: MemberSet
+    gate: MemberSet
 
-    def __init__(self, dropped: _Members, gate: _Members) -> None:
+    def __init__(self, dropped: MemberSet, gate: MemberSet) -> None:
         self.dropped = dropped
         self.gate = gate
 
@@ -147,7 +145,7 @@ class _ProjectionPeers:
 
     __slots__ = ("erased", "labels", "retained")
 
-    def __init__(self, erased: _Members, labels: tuple[str, ...]) -> None:
+    def __init__(self, erased: MemberSet, labels: tuple[str, ...]) -> None:
         self.erased = erased
         self.labels = labels
         self.retained = False
@@ -162,7 +160,7 @@ class _ProjectionMemo:
         self.axes = axes
         self.remaining = budget
         self.peer_cache: dict[_PeerLookupKey, _ProjectionPeers | None] = {}
-        self.conditions: dict[tuple[str, _ProjectionPeers], _Members | None] = {}
+        self.conditions: dict[tuple[str, _ProjectionPeers], MemberSet | None] = {}
         self.member_axes: tuple[tuple[tuple[str, str], ...], ...] | None = None
 
         units = len(axes.exclusion_groups) + sum(
@@ -184,9 +182,9 @@ class _ProjectionMemo:
     def peers(
         self,
         signature: EnvSignature,
-        held: _Members,
+        held: MemberSet,
         groups: tuple[int, ...],
-        erased: _Members,
+        erased: MemberSet,
     ) -> _ProjectionPeers | None:
         """Return all candidate peers, or None if any point lacks a fork."""
         key = (signature, held, groups)
@@ -215,7 +213,7 @@ class _ProjectionMemo:
             self.peer_cache[key] = peers
         return peers
 
-    def condition(self, name: str, peers: _ProjectionPeers) -> _Members | None:
+    def condition(self, name: str, peers: _ProjectionPeers) -> MemberSet | None:
         """Return the package's common condition across these peer forks."""
         key = (name, peers)
         if peers.retained and key in self.conditions:
@@ -247,9 +245,9 @@ def fork_index(
 
 
 def forked_exclusion_groups(
-    exclusion_groups: Sequence[AbstractSet[tuple[str, str]]],
+    exclusion_groups: Sequence[MemberSet],
     targets: Mapping[str, TargetLock],
-) -> tuple[AbstractSet[tuple[str, str]], ...]:
+) -> tuple[MemberSet, ...]:
     """Restrict each declared conflict set to the members a fork selects.
 
     A set forks only over the members the run selected, so a declared
@@ -391,12 +389,12 @@ def _fork_contributions(
     for label in env_labels:
         target = axes.targets[label].target
         projection = projections[name, label]
-        text = (
-            axes.markers[label]
-            if not projection.dropped
-            else selection_marker(target, axes.exclusion_groups, projection.dropped)
-        )
         kept = frozenset(target.selection) - projection.dropped
+        text = (
+            selection_marker(kept, axes.exclusion_groups)
+            if projection.dropped
+            else axes.markers[label]
+        )
         condition = with_gate(text, _fork_gate(kept, projection.gate))
         contributions.append((label, condition))
     return contributions
@@ -498,7 +496,7 @@ def _dependency_drops(
     projections: Mapping[tuple[str, str], _Projection],
     label: str,
     declared: AbstractSet[str],
-) -> _Members:
+) -> MemberSet:
     """Return the members every dependency an entry declares drops at one fork.
 
     :func:`_dependency_entries` unions the edges over the entry's forks,
@@ -516,7 +514,7 @@ def _project_fork(
     axes: ForkAxes,
     name: str,
     label: str,
-    limit: _Members,
+    limit: MemberSet,
     same_pin: frozenset[str],
     memo: _ProjectionMemo,
     *,
@@ -540,7 +538,7 @@ def _project_fork(
     selection = frozenset(axes.targets[label].target.selection)
     signature = axes.env_signatures[label]
 
-    dropped: _Members = frozenset()
+    dropped = _NO_MEMBERS
     gate = own_gate
     varying: tuple[int, ...] = ()
     erased = _NO_MEMBERS
@@ -549,8 +547,12 @@ def _project_fork(
         if len(member) != 1:
             continue
 
-        candidate = (*varying, index)
-        candidate_erased = frozenset(group) if not varying else erased | group
+        candidate: tuple[int, ...] = (index,)
+        candidate_erased = group
+        if varying:
+            candidate = varying + candidate
+            candidate_erased = erased | group
+
         peers = memo.peers(
             signature, selection - candidate_erased, candidate, candidate_erased
         )
@@ -560,6 +562,7 @@ def _project_fork(
         merged = memo.condition(name, peers)
         if merged is None:
             continue
+
         varying = candidate
         erased = candidate_erased
         dropped |= member
@@ -569,7 +572,8 @@ def _project_fork(
     # no-member install context, where a dep the base does not require
     # must not install.
     if not is_base and not gate and not selection - dropped:
-        return _Projection(frozenset(), own_gate)
+        return _Projection(_NO_MEMBERS, own_gate)
+
     return _Projection(dropped, gate)
 
 
@@ -577,8 +581,8 @@ def _merged_fork_gate(
     axes: ForkAxes,
     name: str,
     peers: Sequence[str],
-    erased: _Members,
-) -> _Members | None:
+    erased: MemberSet,
+) -> MemberSet | None:
     """Return the shared selector set, or ``None`` when forks disagree.
 
     Dropping a set replaces the fork's own condition with one holding at
@@ -634,9 +638,7 @@ def _shared_gate(
     return tuple(sorted(set(gate) - set(lock.target.selection)))
 
 
-def _fork_gate(
-    kept: AbstractSet[tuple[str, str]], gate: AbstractSet[tuple[str, str]]
-) -> tuple[tuple[str, str], ...]:
+def _fork_gate(kept: MemberSet, gate: MemberSet) -> tuple[tuple[str, str], ...]:
     """Return selectors to conjoin onto one fork's membership marker.
 
     A condition naming a member still asserted by the fork is already

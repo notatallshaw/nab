@@ -62,7 +62,6 @@ from .markers import (
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
-    from collections.abc import Set as AbstractSet
     from typing import Protocol, TypeVar
 
     from packaging.markers import Marker
@@ -73,6 +72,7 @@ if TYPE_CHECKING:
     from ..disjointness import PackageIdentity
     from ..model import LockInput, PinShape, SdistArtifact, TargetLock, WheelArtifact
     from .forks import PinGroup
+    from .markers import MemberSet
 
     _CovariantLockedPackage = TypeVar(  # noqa: PLC0105 - spell out covariance.
         "_CovariantLockedPackage", bound=PackageIdentity, covariant=True
@@ -320,7 +320,7 @@ def _emission_scope(
 def _build_packages(
     lock_input: LockInput,
     lock_dir: Path,
-    exclusion_groups: Sequence[AbstractSet[tuple[str, str]]],
+    exclusion_groups: Sequence[MemberSet],
     universe: MarkerSet,
     env_rows: tuple[Mapping[str, str], ...] | None,
     store: DecisionStore,
@@ -365,7 +365,7 @@ def _build_packages(
         env_signatures=env_signatures,
         # One selection marker per label; it does not vary by package.
         markers={
-            label: selection_marker(lock.target, forked_groups)
+            label: selection_marker(frozenset(lock.target.selection), forked_groups)
             for label, lock in targets.items()
         },
         gates={
