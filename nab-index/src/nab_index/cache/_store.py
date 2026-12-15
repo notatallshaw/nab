@@ -640,7 +640,16 @@ class OnDiskCache(_RecordStore):
 
     def put_negative(self, package: str, policy: CachePolicy) -> None:
         """Record that ``package`` returned a name-level 404 from this index."""
-        self._store(self._neg_path(package), encode_policy(policy))
+        if self._store(self._neg_path(package), encode_policy(policy)) is None:
+            return
+
+        # A listing needs its policy. Retire the policy after publishing
+        # the 404 so an expired page cannot answer the next offline lookup.
+        listing = self.get_simple_policy(package)
+        if listing is not None and not listing.is_fresh():
+            _, policy_path = self._simple_paths(package)
+            with suppress(OSError):
+                policy_path.unlink()
 
     def drop_negative(self, package: str) -> None:
         """Remove any negative entry for ``package``.

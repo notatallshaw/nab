@@ -4650,6 +4650,24 @@ class TestNegativeCaching:
             _run_get_files(transport, cache, "absent", offline=True)
         assert transport.calls == []
 
+    @pytest.mark.parametrize("offline", [False, True])
+    def test_404_replaces_an_expired_listing(
+        self, tmp_path: Path, *, offline: bool
+    ) -> None:
+        cache = _make_cache(tmp_path)
+        transport = _FakeTransport(
+            [
+                _FakeResponse(LISTING_BYTES, headers={"cache-control": "max-age=0"}),
+                _FakeResponse(b"", status=404, headers={"cache-control": "max-age=60"}),
+            ]
+        )
+
+        assert _run_get_files(transport, cache, "pkg")
+        assert _run_get_files(transport, cache, "pkg") == []
+
+        assert _run_get_files(transport, cache, "pkg", offline=offline) == []
+        assert len(transport.calls) == 2
+
     def test_revalidate_404_writes_sentinel(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         cache.put_simple(

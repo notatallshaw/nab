@@ -437,6 +437,15 @@ class TestOnDiskCache:
         cache.put_negative("foo", policy)
         assert cache.get_negative("foo") == policy
 
+    def test_failed_negative_write_keeps_the_listing(self, tmp_path: Path) -> None:
+        cache = self._make(tmp_path)
+        cache.put_simple("foo", b"{}", CachePolicy(0, 0, None))
+        cache._neg_path("foo").mkdir(parents=True)
+
+        cache.put_negative("foo", CachePolicy(1, 60, None))
+
+        assert cache.get_simple("foo") is not None
+
     def test_negative_layout_uses_neg_bucket(self, tmp_path: Path) -> None:
         cache = self._make(tmp_path)
         cache.put_negative("foo", CachePolicy(fetched_at=1, max_age=1, etag=None))

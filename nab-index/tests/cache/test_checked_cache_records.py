@@ -153,13 +153,13 @@ def test_damaged_records_are_misses_for_each_reader(tmp_path: Path, kind: str) -
     cache.put_simple("demo", b'{"files": []}', policy)
     cache.put_sdist_files("demo", "1", TEXT, None)
     cache.put_simple_parsed("demo", b"parsed payload")
-    cache.put_negative("demo", policy)
+    cache.put_negative("missing", policy)
     paths = {
         "body": cache._simple_paths("demo")[0],
         "parsed": cache._parsed_path("demo"),
         "policy": cache._simple_paths("demo")[1],
         "sdist": cache._sdist_path("demo", "1"),
-        "negative": cache._neg_path("demo"),
+        "negative": cache._neg_path("missing"),
     }
     path = paths[kind]
     path.write_bytes(path.read_bytes()[:5])
@@ -173,7 +173,7 @@ def test_damaged_records_are_misses_for_each_reader(tmp_path: Path, kind: str) -
     elif kind == "sdist":
         assert cache.get_sdist_files("demo", "1") is None
     else:
-        assert cache.get_negative("demo") is None
+        assert cache.get_negative("missing") is None
 
 
 def test_truncated_metadata_is_refetched_before_use(tmp_path: Path) -> None:
