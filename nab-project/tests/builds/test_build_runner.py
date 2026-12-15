@@ -4250,6 +4250,27 @@ class TestBuildEnvFollowUpInstall:
     needing it at all.
     """
 
+    def test_install_scheme_belongs_to_one_venv(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for name in ("bootstrap", "additional"):
+            make_installable_wheel(
+                tmp_path / f"{name}-1.0-py3-none-any.whl", name, "1.0"
+            )
+        config = ResolveInputs(indexes=(IndexConfig("local", tmp_path.as_uri()),))
+        env = NabBuildEnv(["bootstrap"], config=config)
+        probe = Mock(wraps=venv_scheme_paths)
+        monkeypatch.setattr(env_mod, "venv_scheme_paths", probe)
+
+        # Re-entering the same context manager creates a different interpreter.
+        for _ in range(2):
+            with env:
+                env.install(["additional"])
+
+                probe.assert_called_once_with(Path(env.python_executable))
+                assert _inspect_installation(env, "version", "additional") == "1.0"
+            probe.reset_mock()
+
     def test_lower_pin_replaces_the_installed_version(self, tmp_path: Path) -> None:
         make_installable_wheel(
             tmp_path / "probefoo-2.0-py3-none-any.whl",
