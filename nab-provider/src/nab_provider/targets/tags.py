@@ -437,7 +437,7 @@ def _platform_tags_for_spec(spec: PlatformSpec) -> list[str]:
         return list(ptags.mac_platforms(version=macos_version, arch=arch))
 
     if kind == "windows":
-        return [f"win_{arch}"]
+        return ["win32" if arch == "x86" else f"win_{arch}"]
 
     # The id-to-kind table holds three kinds; a fourth added without a tag
     # rule of its own is a programming error.

@@ -21,7 +21,18 @@ for filename formats.
 | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Linux   | `linux_x86_64`, `linux_aarch64`, `linux_i686`, `linux_armv7l`, `linux_ppc64`, `linux_ppc64le`, `linux_s390x`, `linux_riscv64`, `linux_loongarch64` |
 | macOS   | `macos_arm64`, `macos_x86_64`                                                                                                                      |
-| Windows | `windows_amd64`, `windows_arm64`                                                                                                                   |
+| Windows | `windows_amd64`, `windows_arm64`, `windows_x86`, `windows_x86_on_amd64`                                                                            |
+
+## 32-bit Python on Windows
+
+Both 32-bit targets accept `win32` wheels. Choose the target using
+[`platform.machine()`](https://docs.python.org/3/library/platform.html#platform.machine) on the
+interpreter that will install the lock. Use `windows_x86` for `x86` and `windows_x86_on_amd64` for
+`AMD64`.
+
+A 32-bit and a 64-bit interpreter can both report `AMD64`. When their other markers also agree, they
+must share package versions in a combined lock. Each interpreter selects its own wheel at
+installation.
 
 ## Linux libc
 
