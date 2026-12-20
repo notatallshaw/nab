@@ -17,6 +17,8 @@ _LINUX_ARCHITECTURES = (
 
 PLATFORM_ARCH: dict[str, str] = {
     **{f"linux_{arch}": arch for arch in _LINUX_ARCHITECTURES},
+    "android_arm64_v8a": "arm64_v8a",
+    "android_x86_64": "x86_64",
     "macos_arm64": "arm64",
     "macos_x86_64": "x86_64",
     "windows_x86": "x86",
@@ -40,6 +42,19 @@ PLATFORM_MARKERS: dict[str, dict[str, str]] = {
             "os_name": "posix",
         }
         for arch in _LINUX_ARCHITECTURES
+    },
+    # Android wheel tags use the NDK ABI. Markers use the machine name.
+    "android_arm64_v8a": {
+        "sys_platform": "android",
+        "platform_system": "Android",
+        "platform_machine": "aarch64",
+        "os_name": "posix",
+    },
+    "android_x86_64": {
+        "sys_platform": "android",
+        "platform_system": "Android",
+        "platform_machine": "x86_64",
+        "os_name": "posix",
     },
     "macos_arm64": {
         "sys_platform": "darwin",

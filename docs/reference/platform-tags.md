@@ -19,9 +19,34 @@ for filename formats.
 
 | System  | IDs                                                                                                                                                |
 | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Android | `android_arm64_v8a`, `android_x86_64`                                                                                                              |
 | Linux   | `linux_x86_64`, `linux_aarch64`, `linux_i686`, `linux_armv7l`, `linux_ppc64`, `linux_ppc64le`, `linux_s390x`, `linux_riscv64`, `linux_loongarch64` |
 | macOS   | `macos_arm64`, `macos_x86_64`                                                                                                                      |
 | Windows | `windows_amd64`, `windows_arm64`, `windows_x86`, `windows_x86_on_amd64`                                                                            |
+
+## Android
+
+For CPython 3.13 and later, use the
+[Android wheel ABI](https://packaging.python.org/en/latest/specifications/platform-compatibility-tags/#android)
+and set the API level of the oldest device you support.
+
+```toml
+[tool.nab.matrix]
+python = "==3.13"
+platforms = [
+    { id = "android_arm64_v8a", android-api-level = 24 },
+    { id = "android_x86_64", android-api-level = 24 },
+]
+```
+
+The Arm64 target uses `aarch64` for `platform_machine` and `arm64_v8a` for wheel filenames. Both
+targets set `sys_platform` to `android` and `platform_system` to `Android`. Linux wheels are
+ineligible even on a matching CPU.
+
+Nab accepts API levels from 16 through 99. At level 24 a wheel tagged `android_24_arm64_v8a` can
+install on the Arm64 target, while `android_25_arm64_v8a` requires a newer device. Omitting the
+level leaves the choice to the installer. The API level is separate from the Android release string
+used by `platform_release`.
 
 ## 32-bit Python on Windows
 

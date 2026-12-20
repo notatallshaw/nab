@@ -16,7 +16,7 @@ from packaging.markers import (
     default_environment,
 )
 from packaging.specifiers import Specifier, SpecifierSet
-from packaging.tags import Tag
+from packaging.tags import Tag, android_platforms
 from packaging.version import InvalidVersion, Version
 
 from nab_provider.targets.boundaries import (
@@ -916,6 +916,38 @@ def test_windows_x86_separates_machine_and_wheel_architecture(
     assert target.tags.accepts("demo-1-cp39-abi3-win32.whl")
     assert not target.tags.accepts("demo-1-cp313-cp313-win_amd64.whl")
     assert not target.tags.accepts("demo-1-cp313-cp313-win_x86.whl")
+
+
+@pytest.mark.parametrize(
+    ("abi", "machine"), [("arm64_v8a", "aarch64"), ("x86_64", "x86_64")]
+)
+def test_android_machine_and_api_level(abi: str, machine: str) -> None:
+    spec = PlatformSpec(f"android_{abi}", android_api_level=24)
+    target = ResolveTarget.for_declared(python_version="3.13", spec=spec)
+
+    assert target.marker_env["sys_platform"] == "android"
+    assert target.marker_env["platform_system"] == "Android"
+    assert target.marker_env["platform_machine"] == machine
+    assert target.marker_env["os_name"] == "posix"
+    assert spec.label != PlatformSpec(spec.platform_id).label
+    assert [tag.platform for tag in target.tags.ordered if tag.abi == "cp313"] == list(
+        android_platforms(24, abi)
+    )
+    assert target.tags.accepts(f"demo-1-cp313-cp313-android_24_{abi}.whl")
+    assert target.tags.accepts(f"demo-1-cp313-cp313-android_23_{abi}.whl")
+    assert not target.tags.accepts(f"demo-1-cp313-cp313-android_25_{abi}.whl")
+    assert not target.tags.accepts(f"demo-1-cp313-cp313-manylinux_2_17_{machine}.whl")
+
+
+@pytest.mark.parametrize("level", [15, 100, 10**8])
+def test_android_api_level_limits(level: int) -> None:
+    with pytest.raises(ValueError, match="android-api-level"):
+        PlatformSpec("android_x86_64", android_api_level=level)
+
+
+def test_android_api_level_is_specific_to_android() -> None:
+    with pytest.raises(ValueError, match="android-api-level"):
+        PlatformSpec("linux_x86_64", android_api_level=24)
 
 
 class TestPythonAxisEnvironment:

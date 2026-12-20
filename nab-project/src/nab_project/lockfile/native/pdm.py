@@ -169,6 +169,10 @@ def _pdm_target(target: ResolveTarget) -> dict[str, str | bool]:
         msg = "PDM cannot represent GraalPy targets. Use the pylock format."
         raise LockValidationError(msg)
 
+    if target.marker_env["sys_platform"] == "android":
+        msg = "PDM cannot represent Android API levels. Use the pylock format."
+        raise LockValidationError(msg)
+
     spec = target.platform_spec
     if spec is None:
         # A native tag supplies the host libc or macOS deployment version.

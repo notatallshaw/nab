@@ -595,7 +595,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
     max_concurrency = Value[int | None](
         key=Layer[int](
             rdefault=8,
-            parse=scalars.parse_max_concurrency,
+            parse=scalars.parse_positive_int,
             render=hooks.render_text,
             sample="4",
         ),

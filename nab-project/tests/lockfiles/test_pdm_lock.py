@@ -213,6 +213,17 @@ def test_pdm_refuses_graalpy_targets(tmp_path: Path, *, mixed: bool) -> None:
         write_pdm_lock(LockInput(targets=targets), {}, project_dir=tmp_path)
 
 
+def test_pdm_refuses_android_targets(tmp_path: Path) -> None:
+    target = ResolveTarget.for_declared(
+        python_version="3.13",
+        spec=PlatformSpec("android_arm64_v8a", android_api_level=24),
+    )
+    lock = LockInput(targets={target.label: TargetLock(target, {})})
+
+    with pytest.raises(LockValidationError, match="Android"):
+        write_pdm_lock(lock, {}, project_dir=tmp_path)
+
+
 def test_pdm_refuses_colliding_groups_and_unsupported_digests(tmp_path: Path) -> None:
     with pytest.raises(LockValidationError, match="distinct names"):
         write_pdm_lock(
