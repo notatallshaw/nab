@@ -107,6 +107,7 @@ TYPED_TEST_FILES = [
     "tests/_hidden_backend.py",
     "tests/lazy_import_checks.py",
     "tests/native_install_checks.py",
+    "tasks/ci/check_target.py",
     "tasks/ci/check_test_results.py",
     "tasks/ci/select_tests.py",
     "tasks/engine_markersets_fixtures/deferred.py",

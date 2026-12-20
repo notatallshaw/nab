@@ -278,11 +278,24 @@ def job_outputs(
     outputs["test-matrix"] = json.dumps({"include": _test_matrix(paths, quick=quick)})
     outputs["benchmark-matrix"] = json.dumps({"include": _benchmark_matrix(paths)})
     outputs["properties"] = str(not quick).lower()
+    target_inputs = (
+        "nab-provider/src/nab_provider/targets/",
+        "nab-provider/tests/targets/",
+        "src/nab/config/values/targets.py",
+        "tasks/ci/",
+        ".github/workflows/test.yml",
+        "pylock.dev.toml",
+    )
+    check_targets = not paths or any(
+        path.startswith(target_inputs) and not _documentation(path) for path in paths
+    )
+    outputs["targets"] = str(check_targets).lower()
     if quick:
         outputs["resolver"] = "false"
     conditional = {
         "resolver": "crosshair-tests",
         "properties": "property-tests",
+        "targets": "targets",
         **{job: job for job in auxiliary},
     }
     outputs["allowed-skips"] = json.dumps(
