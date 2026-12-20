@@ -5,6 +5,7 @@
 | `model.py`       | Store the marker environment, wheel tags and identity for one target.           |
 | `matrix.py`      | Expand Python, platform and implementation axes into declared targets.          |
 | `python.py`      | Normalize Python marker values and apply the provider's Requires-Python policy. |
+| `platforms.py`   | Map platform IDs to wheel architectures and marker values.                      |
 | `tags.py`        | Describe platforms and rank wheels by tag compatibility.                        |
 | `environment.py` | Read the host environment and classify dependencies against prepared markers.   |
 | `markers.py`     | Evaluate dependency markers and translate marker-algebra errors.                |

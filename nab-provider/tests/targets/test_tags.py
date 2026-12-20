@@ -24,9 +24,8 @@ from packaging.tags import Tag, compatible_tags, generic_tags
 
 from nab_provider.index.files import WheelFile
 from nab_provider.targets.model import PLATFORM_MARKERS
+from nab_provider.targets.platforms import PLATFORM_ARCH, PLATFORM_KIND
 from nab_provider.targets.tags import (
-    _PLATFORM_ARCH,
-    _PLATFORM_KIND,
     Libc,
     PlatformSpec,
     TagSet,
@@ -501,7 +500,7 @@ class TestPlatformIdTableParity:
     """
 
     def test_the_three_tables_agree(self) -> None:
-        assert set(PLATFORM_MARKERS) == set(_PLATFORM_ARCH) == set(_PLATFORM_KIND)
+        assert set(PLATFORM_MARKERS) == set(PLATFORM_ARCH) == set(PLATFORM_KIND)
 
 
 class TestWindowsArm64:
@@ -1155,15 +1154,15 @@ class TestUnknownPlatformKindGuard:
         No id maps to a fourth kind today, so the branch is reachable only
         by adding one, which is what this test stands in for.
         """
-        _PLATFORM_ARCH["fake_x"] = "x"
-        _PLATFORM_KIND["fake_x"] = "exotic"
+        PLATFORM_ARCH["fake_x"] = "x"
+        PLATFORM_KIND["fake_x"] = "exotic"
         try:
             spec = PlatformSpec("fake_x")
             with pytest.raises(ValueError, match="Unknown platform kind"):
                 _platform_tags_for_spec(spec)
         finally:
-            del _PLATFORM_ARCH["fake_x"]
-            del _PLATFORM_KIND["fake_x"]
+            del PLATFORM_ARCH["fake_x"]
+            del PLATFORM_KIND["fake_x"]
 
 
 class TestPyPyTags:
@@ -1493,7 +1492,7 @@ class TestLinuxPlatformOrderMatchesSysTags:
 _ORDER_PLATFORM_LISTS = [
     *(
         pytest.param(_platform_tags_for_spec(PlatformSpec(platform_id)), id=platform_id)
-        for platform_id in sorted(_PLATFORM_KIND)
+        for platform_id in sorted(PLATFORM_KIND)
     ),
     pytest.param(["any"], id="any-axis"),
     pytest.param([], id="no-platforms"),
