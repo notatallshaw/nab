@@ -45,13 +45,18 @@ platforms = ["linux_x86_64"]
 implementations = ["cpython", "pypy"]
 ```
 
-CPython is the default. PyPy targets evaluate markers as `implementation_name = "pypy"` and
-`platform_python_implementation = "PyPy"`, and accept PyPy wheel tags. A mixed lock records the
-implementation in its environment declarations; a PyPy-only lock refuses CPython. A CPython-only
-lock also records the implementation when a consulted marker names it.
+CPython is the default. Mixed locks record the implementation in their environment declarations. A
+CPython-only lock also records it when a consulted marker names it.
 
-PyPy's `implementation_version` is currently modelled as its Python version. Dependencies that
-compare it with a PyPy release may be missed. Nab omits that synthetic value from lock environments.
+| Target  | `implementation_name` | `platform_python_implementation` |
+| ------- | --------------------- | -------------------------------- |
+| CPython | `cpython`             | `CPython`                        |
+| PyPy    | `pypy`                | `PyPy`                           |
+| GraalPy | `graalpy`             | `GraalVM`                        |
+
+For declared PyPy and GraalPy targets, nab uses the Python version for `implementation_version` and
+omits that synthetic value from lock environments. Dependencies that compare it with an interpreter
+release may be missed. Run nab on the target interpreter in specific mode when the release matters.
 
 ### Add combinations with `include`
 
@@ -236,10 +241,10 @@ lockfile selection markers. See the
 [marker specification](https://packaging.python.org/en/latest/specifications/dependency-specifiers/#environment-markers).
 
 Wheel tags are computed without a live target interpreter. CPython accepts `cpXY`/`abi3`,
-free-threaded CPython accepts `cpXYt`/`abi3t`, and PyPy accepts `pypyXY_ppNN` ABIs; compatible pure
-Python wheels remain eligible. A version with no compatible wheel can still use a `.tar.gz` sdist,
-subject to build policy. Legacy `.zip` sdists require `allow-zip-sdists = true`. See
-[Platform tags](../reference/platform-tags.md) for settings and limits.
+free-threaded CPython accepts `cpXYt`/`abi3t`, and PyPy and GraalPy use their own native ABIs.
+Compatible pure Python wheels remain eligible. A version with no compatible wheel can still use a
+`.tar.gz` sdist, subject to build policy. Legacy `.zip` sdists require `allow-zip-sdists = true`.
+See [Platform tags](../reference/platform-tags.md) for settings and limits.
 
 ### Declare kernel-dependent markers
 

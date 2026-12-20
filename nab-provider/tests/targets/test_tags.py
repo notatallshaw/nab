@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
-from packaging.tags import Tag
+from packaging.tags import Tag, compatible_tags, generic_tags
 
 from nab_provider.index.files import WheelFile
 from nab_provider.targets.model import PLATFORM_MARKERS
@@ -34,7 +34,6 @@ from nab_provider.targets.tags import (
     _parse_tag_str,
     _platform_tags_for_spec,
     _tag_order_template,
-    _tags_in_order,
     parse_wheel_tag_set,
     python_axis_accepts,
     wheel_tag_set,
@@ -566,11 +565,11 @@ class TestTagsForTarget:
     """``TagSet.for_spec`` produces the full PEP 425 tag set."""
 
     def test_unknown_implementation_cannot_select_cpython_wheels(self) -> None:
-        with pytest.raises(ValueError, match="unsupported interpreter 'graalpy'"):
+        with pytest.raises(ValueError, match="unsupported interpreter 'otherpy'"):
             TagSet.for_spec(
                 python_version="3.11",
                 spec=PlatformSpec("linux_x86_64"),
-                implementation="graalpy",
+                implementation="otherpy",
             )
 
     def test_python_315_emits_cp315_tags(self) -> None:
@@ -1308,14 +1307,14 @@ class TestTagSetHostConstructors:
     def test_an_unknown_host_interpreter_raises(self) -> None:
         """Guessing CPython would hand the host a tag set it can load none of."""
 
-        def graalpy_tags() -> tuple[Tag, ...]:
+        def otherpy_tags() -> tuple[Tag, ...]:
             return (
-                Tag("graalpy311", "graalpy311_native", "manylinux_2_39_x86_64"),
+                Tag("otherpy311", "otherpy311_native", "manylinux_2_39_x86_64"),
                 Tag("py3", "none", "any"),
             )
 
         with pytest.raises(ValueError, match="unsupported interpreter"):
-            TagSet.for_host_python("3.11", tags_source=graalpy_tags)
+            TagSet.for_host_python("3.11", tags_source=otherpy_tags)
 
     def test_free_threaded_host_does_not_carry_to_an_older_python(self) -> None:
         """``cp310t`` never existed, so a target naming it matches no wheel."""
@@ -1429,11 +1428,11 @@ class TestPythonAxisAccepts:
         """nab has no tag rules for it, and guessing CPython's would invert them."""
         assert python_axis_accepts(
             "3.10",
-            "graalpy",
-            "pkg-1.0-graalpy310-graalpy240_310_native-manylinux_2_17_x86_64.whl",
+            "otherpy",
+            "pkg-1.0-otherpy310-otherpy240_310_native-manylinux_2_17_x86_64.whl",
         )
         assert python_axis_accepts(
-            "3.10", "graalpy", "pkg-1.0-cp310-cp310-manylinux_2_17_x86_64.whl"
+            "3.10", "otherpy", "pkg-1.0-cp310-cp310-manylinux_2_17_x86_64.whl"
         )
 
 
@@ -1504,7 +1503,7 @@ _ORDER_PLATFORM_LISTS = [
 class TestSharedTagInstances:
     """A target's platform axis is expanded from a template, over shared tags.
 
-    ``_tags_in_order`` derives the order once per (python, implementation,
+    ``_tag_order_template`` derives the order once per (python, implementation,
     build) against a placeholder platform, then expands each placeholder entry
     over the real platform list.  That reproduces packaging's sequence only
     while packaging pairs an (interpreter, abi) with every platform before
@@ -1514,15 +1513,14 @@ class TestSharedTagInstances:
 
     @pytest.mark.parametrize("platforms", _ORDER_PLATFORM_LISTS)
     @pytest.mark.parametrize("python_version", ["3.10", "3.13"])
-    @pytest.mark.parametrize("implementation", ["cpython", "pypy"])
+    @pytest.mark.parametrize("implementation", ["cpython", "pypy", "graalpy"])
     def test_order_matches_packaging(
         self, platforms: list[str], python_version: str, implementation: str
     ) -> None:
-        assert tuple(
-            _tags_in_order(
-                python_version, platforms, implementation, free_threaded=False
-            )
-        ) == tuple(
+        entries = _tag_order_template(
+            python_version, implementation, free_threaded=False
+        )
+        assert TagSet(entries, tuple(platforms)).ordered == tuple(
             _packaging_tags(
                 python_version, platforms, implementation, free_threaded=False
             )
@@ -1530,9 +1528,10 @@ class TestSharedTagInstances:
 
     def test_order_matches_packaging_free_threaded(self) -> None:
         platforms = _platform_tags_for_spec(PlatformSpec("linux_x86_64"))
-        assert tuple(
-            _tags_in_order("3.13", platforms, "cpython", free_threaded=True)
-        ) == tuple(_packaging_tags("3.13", platforms, "cpython", free_threaded=True))
+        entries = _tag_order_template("3.13", "cpython", free_threaded=True)
+        assert TagSet(entries, tuple(platforms)).ordered == tuple(
+            _packaging_tags("3.13", platforms, "cpython", free_threaded=True)
+        )
 
     def test_two_pythons_reuse_one_instance_per_tag(self) -> None:
         spec = PlatformSpec("linux_x86_64")
@@ -1668,3 +1667,80 @@ class TestPyPyAbiSelection:
         tags = TagSet.for_host_python("3.10", tags_source=lambda: host)
         assert tags.accepts("demo-1.0-pp310-none-win_amd64.whl")
         assert not tags.accepts("demo-1.0-pp310-pypy310_pp80-win_amd64.whl")
+
+
+class TestGraalPyTags:
+    """GraalPy's release ABI and Python minor vary independently."""
+
+    def test_exact_abi_matches_packaging(self) -> None:
+        spec = PlatformSpec("linux_x86_64", graalpy_abi="graalpy253")
+        platforms = _platform_tags_for_spec(spec)
+        tags = TagSet.for_spec(
+            python_version="3.13", spec=spec, implementation="graalpy"
+        )
+
+        expected = (
+            *generic_tags("graalpy313", ["graalpy253_313_native"], platforms),
+            *compatible_tags((3, 13), platforms=platforms),
+        )
+        assert tags.ordered == expected
+        assert not tags.accepts(
+            "demo-1-graalpy313-graalpy250_313_native-linux_x86_64.whl"
+        )
+        assert not tags.accepts("demo-1-graalpy313-none-any.whl")
+        assert spec.label != PlatformSpec("linux_x86_64").label
+
+    def test_open_abi_ranks_native_first(self) -> None:
+        tags = TagSet.for_spec(
+            python_version="3.13",
+            spec=PlatformSpec("linux_x86_64"),
+            implementation="graalpy",
+        )
+        native = _wheel("demo-1-graalpy313-graalpy253_313_native-linux_x86_64.whl")
+        pure = _wheel("demo-1-py3-none-any.whl")
+
+        assert tags.pick([pure, native]) is native
+        assert tags.accepts("demo-1-graalpy313-graalpy250_313_native-linux_x86_64.whl")
+        assert python_axis_accepts("3.13", "graalpy", native.filename)
+        assert not python_axis_accepts("3.13", "cpython", native.filename)
+        assert not python_axis_accepts("3.13", "pypy", native.filename)
+
+    @pytest.mark.parametrize(
+        "pair",
+        [
+            "cp313-cp313",
+            "cp39-abi3",
+            "pp313-pypy313_pp80",
+            "graalpy312-graalpy253_312_native",
+            "graalpy313-graalpy253_312_native",
+            "graalpy313-graalpy253_313_native_extra",
+            "graalpy313-abi3",
+        ],
+    )
+    def test_incompatible_wheels(self, pair: str) -> None:
+        tags = TagSet.for_spec(
+            python_version="3.13",
+            spec=PlatformSpec("linux_x86_64"),
+            implementation="graalpy",
+        )
+        filename = f"demo-1-{pair}-linux_x86_64.whl"
+
+        assert not tags.accepts(filename)
+        assert not python_axis_accepts("3.13", "graalpy", filename)
+
+    def test_host_override_keeps_abi_family(self) -> None:
+        host = (Tag("graalpy313", "graalpy253_313_native", "linux_x86_64"),)
+        moved = TagSet.for_host_python("3.12", tags_source=lambda: host)
+
+        assert moved.accepts("demo-1-graalpy312-graalpy253_312_native-linux_x86_64.whl")
+        assert not moved.accepts(
+            "demo-1-graalpy312-graalpy250_312_native-linux_x86_64.whl"
+        )
+
+    def test_invalid_abi(self) -> None:
+        with pytest.raises(ValueError, match="graalpy-abi"):
+            PlatformSpec("linux_x86_64", graalpy_abi="graalpy253_313_native")
+
+        spec = PlatformSpec("linux_x86_64", graalpy_abi="graalpy253")
+        with pytest.raises(ValueError, match="requires a GraalPy"):
+            TagSet.for_spec(python_version="3.13", spec=spec)

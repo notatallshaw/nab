@@ -60,6 +60,7 @@ if TYPE_CHECKING:
         platform_version: str
         free_threaded: bool
         pypy_abi: str | None
+        graalpy_abi: str | None
 
 
 def _reject_duplicates(where: str, items: tuple[str, ...]) -> None:
@@ -230,6 +231,7 @@ _PLATFORM_TABLE_KEYS = frozenset(
         "platform-version",
         "free-threaded",
         "pypy-abi",
+        "graalpy-abi",
     }
 )
 # The platform kind that reads each knob key; any other kind rejects it.
@@ -306,6 +308,11 @@ def _parse_platform_table(where: str, value: Mapping[str, object]) -> PlatformSp
             if "pypy-abi" in value
             else None
         ),
+        graalpy_abi=(
+            require_string(f"{where}.graalpy-abi", value["graalpy-abi"])
+            if "graalpy-abi" in value
+            else None
+        ),
         free_threaded=parse_optional_bool(
             f"{where}.free-threaded", value.get("free-threaded"), default=False
         ),
@@ -377,7 +384,7 @@ def _parse_major_minor(key: str, value: object) -> tuple[int, int] | None:
 PYTHON_ORDERS = ("asc", "desc")
 
 # The interpreter implementations both the matrix and the environment model.
-IMPLEMENTATIONS = ("cpython", "pypy")
+IMPLEMENTATIONS = ("cpython", "pypy", "graalpy")
 
 _MATRIX_KEYS = frozenset(
     {

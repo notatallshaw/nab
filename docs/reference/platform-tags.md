@@ -75,6 +75,29 @@ Every target using it must be PyPy. To cover two PyPy ABIs on the same platform,
 target with `[[tool.nab.matrix.include]]`. Both targets must agree on package selections and pins
 because PEP 508 markers cannot distinguish their ABIs.
 
+## GraalPy ABI
+
+To lock for GraalPy running Python 3.13 on Linux, set the implementation and optionally pin the
+application binary interface (ABI) used by native extensions.
+
+```toml
+[tool.nab.matrix]
+python = "==3.13"
+implementations = ["graalpy"]
+platforms = [{ id = "linux_x86_64", graalpy-abi = "graalpy253" }]
+```
+
+On the target interpreter, run
+`python -c "from packaging.tags import sys_tags; print(next(sys_tags()))"` with
+[packaging](https://packaging.pypa.io/en/stable/tags.html#packaging.tags.sys_tags) installed. For
+`graalpy313-graalpy253_313_native-linux_x86_64`, use the ABI prefix `graalpy253`. GraalPy 25.6.5
+reports this prefix on Linux, so check the tag before choosing a value.
+
+Without `graalpy-abi`, nab retains native wheels from all GraalPy ABI families for the selected
+Python minor. Set the prefix to require a specific family. Compatible pure Python wheels remain
+eligible. In a mixed matrix, put this setting in the GraalPy platform override or a separate
+[include entry](target-matrix.md). A host resolve uses the running interpreter's own tags.
+
 ## Free-threaded CPython
 
 For one declared target:

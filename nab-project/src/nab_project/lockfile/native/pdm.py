@@ -163,6 +163,12 @@ def _membership(
 
 def _pdm_target(target: ResolveTarget) -> dict[str, str | bool]:
     """Translate the resolved Python, platform and ABI into PDM's target table."""
+    # PDM rejects GraalPy in a single target. Omitting the implementation
+    # in a mixed matrix would also lose the restriction on this target.
+    if target.implementation == "graalpy":
+        msg = "PDM cannot represent GraalPy targets. Use the pylock format."
+        raise LockValidationError(msg)
+
     spec = target.platform_spec
     if spec is None:
         # A native tag supplies the host libc or macOS deployment version.

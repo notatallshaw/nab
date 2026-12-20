@@ -192,6 +192,7 @@ _RECORD_DEFAULTS: dict[type, dict[str, object]] = {
         "platform_version": "",
         "free_threaded": False,
         "pypy_abi": None,
+        "graalpy_abi": None,
     },
     VcsConfig: {
         "policy": VcsPolicy.BLOCK,

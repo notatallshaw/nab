@@ -196,6 +196,23 @@ def test_groups_and_versions_follow_the_resolved_platform(tmp_path: Path) -> Non
         assert active[0]["groups"] == ["dev"]
 
 
+@pytest.mark.parametrize("mixed", [False, True])
+def test_pdm_refuses_graalpy_targets(tmp_path: Path, *, mixed: bool) -> None:
+    implementations = ("cpython", "graalpy") if mixed else ("graalpy",)
+    targets = {}
+    for implementation in implementations:
+        target = ResolveTarget.for_declared(
+            python_version="3.13",
+            spec=PlatformSpec("linux_x86_64"),
+            implementation=implementation,
+            multi_implementation=mixed,
+        )
+        targets[target.label] = TargetLock(target, {})
+
+    with pytest.raises(LockValidationError, match="GraalPy"):
+        write_pdm_lock(LockInput(targets=targets), {}, project_dir=tmp_path)
+
+
 def test_pdm_refuses_colliding_groups_and_unsupported_digests(tmp_path: Path) -> None:
     with pytest.raises(LockValidationError, match="distinct names"):
         write_pdm_lock(

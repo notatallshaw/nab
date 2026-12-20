@@ -65,7 +65,7 @@ without a Mac.
 ## How nab chooses the lock's coverage
 
 The matrix determines which Python versions and platforms the lock covers. Nab selects CPython by
-default. Set `implementations` to select PyPy or both interpreters. See
+default. Set `implementations` to select CPython, PyPy, GraalPy or a combination. See
 [Target matrix](../reference/target-matrix.md) for the settings and their defaults.
 
 With `mode` omitted, nab chooses `universal` when that matrix expands to multiple targets and

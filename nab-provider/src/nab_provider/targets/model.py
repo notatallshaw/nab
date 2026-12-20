@@ -126,6 +126,10 @@ IMPLEMENTATION_MARKERS: dict[str, dict[str, str]] = {
         "platform_python_implementation": "CPython",
         "implementation_name": "cpython",
     },
+    "graalpy": {
+        "platform_python_implementation": "GraalVM",
+        "implementation_name": "graalpy",
+    },
     "pypy": {
         "platform_python_implementation": "PyPy",
         "implementation_name": "pypy",
@@ -149,7 +153,11 @@ _TAG_AXIS_MARKERS: tuple[str, ...] = (
 
 # PEP 425 interpreter short tag per implementation, used in the label so
 # targets differing only by implementation stay distinct.
-_IMPLEMENTATION_PREFIX: dict[str, str] = {"cpython": "py", "pypy": "pp"}
+_IMPLEMENTATION_PREFIX: dict[str, str] = {
+    "cpython": "py",
+    "pypy": "pp",
+    "graalpy": "graalpy",
+}
 _DEFAULT_IMPLEMENTATION_PREFIX = "py"
 
 # The platform half of a label naming the machine nab itself runs on.
@@ -185,7 +193,7 @@ class ResolveTarget(HashableRecord):
     tag knobs it was expanded from; a host target has none.
     ``multi_implementation`` says the matrix models more than one
     implementation, which pins ``implementation_name`` on
-    :attr:`environment_marker_string` so the CPython and PyPy entries
+    :attr:`environment_marker_string` so different implementations
     for one python/platform stay mutually exclusive.
 
     ``tags_faithful`` says :attr:`tags` still describes the machine
@@ -359,7 +367,7 @@ class ResolveTarget(HashableRecord):
 
     @property
     def implementation(self) -> str:
-        """The target's interpreter implementation (``cpython``, ``pypy``)."""
+        """The target's interpreter implementation name."""
         return self.marker_env["implementation_name"]
 
     @property
@@ -638,12 +646,10 @@ def declared_environment(
     ``""`` so kernel-conditioned markers evaluate False unless the user
     declares a target kernel or OS version.
 
-    ``implementation_version`` is set to the Python version for every
-    implementation; for non-CPython this is the interpreter's Python
-    level, not its own release (PyPy 7.3.x), so the rare
-    ``implementation_version`` marker on PyPy may misevaluate during the
-    resolve.  The lock does not carry the synthetic value: see
-    :func:`~nab_provider.targets.selectors.unboundable_variables`.
+    A declared target uses the Python version for ``implementation_version``.
+    PyPy and GraalPy report their own release at runtime, so a marker testing
+    this variable can evaluate differently. The lock omits the synthetic value.
+    See :func:`~nab_provider.targets.selectors.unboundable_variables`.
     """
     if python_full_version is None:
         full = f"{python_version}.0"

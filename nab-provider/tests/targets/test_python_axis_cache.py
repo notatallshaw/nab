@@ -50,7 +50,7 @@ def test_target_changes_do_not_reuse_another_axes_answer() -> None:
 def test_invalid_filename_and_unknown_implementation_bypass_cache() -> None:
     assert tags.python_axis_accepts("3.11", "cpython", "pkg-1.tar.gz")
     assert tags.python_axis_accepts("3.11", "cpython", "not-a-wheel.whl")
-    assert tags.python_axis_accepts("3.11", "graalpy", "pkg-1-cp27-cp27m-any.whl")
+    assert tags.python_axis_accepts("3.11", "otherpy", "pkg-1-cp27-cp27m-any.whl")
     assert tags._python_axis_accepts_tags.cache_info().currsize == 0
 
 

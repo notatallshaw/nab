@@ -159,13 +159,13 @@ The following flags change one field in a target declaration:
 | --------------------------------------------------------------- | -------------------------------------------------------- |
 | [`--project-matrix-python`](target-matrix.md)                   | Python version specifier                                 |
 | [`--project-matrix-platforms`](target-matrix.md)                | [Platform IDs and tag settings](platform-tags.md)        |
-| [`--project-matrix-implementations`](target-matrix.md)          | `cpython`, `pypy`, or both                               |
+| [`--project-matrix-implementations`](target-matrix.md)          | `cpython`, `pypy`, `graalpy`                             |
 | [`--project-matrix-free-threaded`](target-matrix.md)            | `false`, `true`, or both                                 |
 | [`--project-matrix-python-order`](target-matrix.md)             | `asc`, `desc`                                            |
 | [`--project-matrix-python-patches`](target-matrix.md)           | One or more `MINOR=FULL` pairs                           |
 | [`--project-environment-python`](target-environment.md)         | Python version                                           |
 | [`--project-environment-platform`](target-environment.md)       | One [platform ID and its tag settings](platform-tags.md) |
-| [`--project-environment-implementation`](target-environment.md) | `cpython`, `pypy`                                        |
+| [`--project-environment-implementation`](target-environment.md) | `cpython`, `pypy`, `graalpy`                             |
 
 For a boolean project flag, pass `True`, `False` or `None`. The flag alone enables the setting. For
 example, `--no-project-allow-zip-sdists` disables ZIP sdists.
