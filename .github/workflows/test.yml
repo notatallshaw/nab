@@ -179,12 +179,11 @@ jobs:
         env:
           PACKAGING_WHEEL: ${{ needs.select.outputs.packaging-wheel }}
         run: python3 -m pip install --no-deps --target "$RUNNER_TEMP/reference" "$PACKAGING_WHEEL"
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+      - name: Register the Ubuntu QEMU interpreters for foreign architectures
         if: matrix.arch != 'amd64' && matrix.arch != 'arm64' && matrix.arch != '386'
-        with:
-          image: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
-          platforms: ${{ matrix.arch == 'arm/v7' && 'arm' || matrix.arch }}
-          cache-image: false
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y qemu-user-static
       - name: Compare the declared target with the container interpreter
         env:
           TARGET_PLATFORM: ${{ matrix.platform }}
