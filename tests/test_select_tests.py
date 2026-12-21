@@ -139,7 +139,23 @@ def test_target_checks_are_required_only_when_selected(
     outputs = select_tests.job_outputs(list(WORKSPACES), WORKSPACES, [path])
 
     assert outputs["targets"] == str(required).lower()
-    assert ("targets" in json.loads(outputs["allowed-skips"])) != required
+    assert ("packaging-wheel" in outputs) is required
+    for job in ("targets", "linux-targets", "android-target"):
+        assert (job in json.loads(outputs["allowed-skips"])) != required
+
+
+def test_reference_wheel_tracks_the_locked_artifact(tmp_path: Path) -> None:
+    lock = tmp_path / "pylock.toml"
+    lock.write_text(
+        '[[packages]]\nname = "other"\n[[packages]]\nname = "packaging"\n'
+        '[[packages.wheels]]\nurl = "https://example.org/packaging-1-py3-none-any.whl"\n'
+        'hashes.sha256 = "abcd"\n',
+        encoding="utf-8",
+    )
+
+    assert select_tests.packaging_wheel(lock) == (
+        "https://example.org/packaging-1-py3-none-any.whl#sha256=abcd"
+    )
 
 
 def test_combined_changes_and_empty_comparison() -> None:
@@ -306,7 +322,10 @@ def test_pr_comparison_writes_selected_arguments(repository: Path) -> None:
         "standalone=false",
         "properties=true",
         "targets=false",
-        'allowed-skips=["crosshair-tests", "targets", "standalone"]',
+        (
+            'allowed-skips=["crosshair-tests", "targets", "linux-targets", '
+            '"android-target", "standalone"]'
+        ),
     ]
 
 
