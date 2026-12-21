@@ -264,3 +264,71 @@ def test_config_inspection_shows_only_explicit_include_fields(
     )
     assert run(["config", "get", "matrix", "--path", str(project)]) == 0
     assert expected in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("family", [None, "graalpy253"])
+def test_graalpy_lock_selects_native_wheels_and_markers(
+    tmp_path: Path, family: str | None
+) -> None:
+    index = tmp_path / "index"
+    metadata = "Metadata-Version: 2.1\nName: demo\nVersion: 1.0\n"
+    tags = [
+        "graalpy313-graalpy253_313_native-linux_x86_64",
+        "graalpy313-graalpy250_313_native-linux_x86_64",
+        "cp313-cp313-linux_x86_64",
+    ]
+    artifacts = {
+        f"demo-1.0-{tag}.whl": make_wheel_archive("demo", "1.0", metadata, tag)
+        for tag in tags
+    }
+    publish_artifacts(index, "demo", artifacts)
+
+    project = tmp_path / "pyproject.toml"
+    project.write_text(
+        '[project]\nname = "example"\nversion = "1.0"\n'
+        "dependencies = [\"demo; implementation_name == 'graalpy' and platform_python_implementation == 'GraalVM'\"]\n"
+        '[tool.nab]\nmode = "universal"\ndist-policy = "wheel-only"\n'
+        f'[[tool.nab.indexes]]\nname = "local"\nurl = "{index.as_uri()}"\n'
+        '[tool.nab.matrix]\npython = "==3.13"\nplatforms = ["linux_x86_64"]\n'
+        'implementations = ["cpython", "graalpy"]\n',
+        encoding="utf-8",
+    )
+    if family is not None:
+        with project.open("a", encoding="utf-8") as config:
+            config.write(
+                "[tool.nab.matrix.overrides.implementations.graalpy]\n"
+                f'platforms = [{{id = "linux_x86_64", graalpy-abi = "{family}"}}]\n'
+            )
+
+    output = tmp_path / "pylock.toml"
+    status = run(
+        ["lock", str(project), "--offline", "--no-cache", "--output", str(output)]
+    )
+
+    assert status == 0
+    lock = Pylock.from_dict(loads(output.read_text(encoding="utf-8")))
+    lock.validate()
+    expected = {f"demo-1.0-{tags[0]}.whl"}
+    if family is None:
+        expected.add(f"demo-1.0-{tags[1]}.whl")
+    assert {
+        wheel.name for package in lock.packages for wheel in package.wheels or ()
+    } == expected
+
+    spec = PlatformSpec("linux_x86_64")
+    target = ResolveTarget.for_declared(
+        python_version="3.13", spec=spec, implementation="graalpy"
+    )
+    selected = list(
+        lock.select(
+            environment=target.marker_env,
+            tags=[Tag("graalpy313", "graalpy253_313_native", "linux_x86_64")],
+        )
+    )
+    assert selected[0][1].name == f"demo-1.0-{tags[0]}.whl"
+
+    cpython = ResolveTarget.for_declared(python_version="3.13", spec=spec)
+    assert (
+        list(lock.select(environment=cpython.marker_env, tags=cpython.tags.ordered))
+        == []
+    )

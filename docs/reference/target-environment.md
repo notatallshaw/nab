@@ -16,7 +16,7 @@ build-policy = "never"
 [tool.nab.environment]
 python = "3.10"             # a version, not a specifier ("3.10" or "3.10.5")
 platform = "linux_x86_64"   # a matrix platform id
-implementation = "cpython"  # "cpython" (default) or "pypy"
+implementation = "cpython"  # "cpython" (default), "pypy" or "graalpy"
 ```
 
 - `python` alone keeps the host machine and moves only the interpreter, which is what pip's

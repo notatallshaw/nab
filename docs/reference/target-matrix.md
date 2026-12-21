@@ -173,7 +173,7 @@ targets at the same precedence; a higher-precedence CLI flag suppresses the file
 | ----------------- | -------------------------------------------------------------------------------------------------- |
 | `python`          | Required PEP 440 range over known Python minors.                                                   |
 | `platforms`       | Required list of platform IDs or [compatibility tables](platform-tags.md).                         |
-| `implementations` | A list containing `"cpython"`, `"pypy"`, or both. Defaults to `["cpython"]`.                       |
+| `implementations` | A list of `"cpython"`, `"pypy"` or `"graalpy"`. Defaults to `["cpython"]`.                         |
 | `free-threaded`   | `false`, `true`, or a list containing either or both. Inherits the platform settings when omitted. |
 | `include`         | List of additional target groups. Defaults to an empty list.                                       |
 | `overrides`       | Optional [settings for one implementation](#specialize-selected-implementations-with-overrides).   |

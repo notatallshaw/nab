@@ -153,6 +153,8 @@ Universal mode (`[tool.nab].mode = "universal"`) is supported for each format:
 
 - `pdm` records the supported targets and attaches environment markers to packages that differ
   across them.
+  [PDM’s target parser](https://github.com/pdm-project/dep-logic/blob/0.8.1/src/dep_logic/tags/tags.py#L87-L97)
+  does not support GraalPy. Use `pylock` for matrices that include GraalPy.
 
 - When either requirements format prints multiple targets together, each target's pins follow a
   `# label` header. Use an output template to create separate requirements files for pip.

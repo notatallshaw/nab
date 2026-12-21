@@ -4,8 +4,8 @@ Resolution needs the install-time wheel selection answer without a
 live interpreter, so a declared target's tag set is computed from
 :class:`PlatformSpec` and the implementation name directly, never from
 the interpreter running nab. CPython tags come from
-``packaging.tags.cpython_tags``; PyPy tags are emitted directly
-(interpreter ``ppXY``, ABI declared by ``pypy_abi``). Both add
+``packaging.tags.cpython_tags``. PyPy and GraalPy use their own
+interpreter names and native ABIs. All three add
 interpreter-agnostic tags from ``packaging.tags.compatible_tags``.
 Platform tags use ``mac_platforms`` for macOS and expand the declared
 libc family's tags on Linux, in the order ``sys_tags`` uses, so the
@@ -157,6 +157,9 @@ class PlatformSpec(HashableRecord):
     ``pypy_abi`` names the exact PyPy ABI suffix, such as ``pp80``. Unset,
     native wheels for any PyPy ABI of the declared Python minor are admitted.
 
+    ``graalpy_abi`` names the prefix of a native GraalPy ABI, such as
+    ``graalpy253``. Unset, any native GraalPy ABI for that minor is eligible.
+
     ``free_threaded`` picks the ``cpXYt`` ABI (and ``abi3t`` in place of
     ``abi3``) of a CPython 3.13+ free-threaded build.
     """
@@ -170,6 +173,7 @@ class PlatformSpec(HashableRecord):
         "platform_version",
         "free_threaded",
         "pypy_abi",
+        "graalpy_abi",
     )
 
     platform_id: Final[str]
@@ -180,8 +184,9 @@ class PlatformSpec(HashableRecord):
     platform_version: Final[str]
     free_threaded: Final[bool]
     pypy_abi: Final[str | None]
+    graalpy_abi: Final[str | None]
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - One argument per record field.
         self,
         platform_id: str,
         *,
@@ -192,6 +197,7 @@ class PlatformSpec(HashableRecord):
         platform_version: str = "",
         free_threaded: bool = False,
         pypy_abi: str | None = None,
+        graalpy_abi: str | None = None,
     ) -> None:
         """Declare one platform's wheel compatibility settings."""
         self.platform_id = platform_id
@@ -202,6 +208,7 @@ class PlatformSpec(HashableRecord):
         self.platform_version = platform_version
         self.free_threaded = free_threaded
         self.pypy_abi = pypy_abi
+        self.graalpy_abi = graalpy_abi
         self.__post_init__()
 
     def __post_init__(self) -> None:
@@ -218,6 +225,12 @@ class PlatformSpec(HashableRecord):
         """
         if self.pypy_abi is not None and not _PYPY_ABI_RE.fullmatch(self.pypy_abi):
             msg = f"pypy-abi must be a suffix like 'pp80', got {self.pypy_abi!r}"
+            raise ValueError(msg)
+
+        if self.graalpy_abi is not None and not _GRAALPY_ABI_RE.fullmatch(
+            self.graalpy_abi
+        ):
+            msg = f"expected graalpy-abi like 'graalpy253', got {self.graalpy_abi!r}"
             raise ValueError(msg)
 
         kind = platform_kind(self.platform_id)
@@ -267,9 +280,12 @@ class PlatformSpec(HashableRecord):
         _check_version_max("runs-on-macos", self.runs_on_macos)
 
     def check_implementation(self, implementation: str) -> None:
-        """Reject a PyPy ABI declaration on another implementation."""
+        """Reject a native ABI declared for a different implementation."""
         if self.pypy_abi is not None and implementation != "pypy":
             msg = "pypy-abi requires a PyPy target"
+            raise ValueError(msg)
+        if self.graalpy_abi is not None and implementation != "graalpy":
+            msg = "graalpy-abi requires a GraalPy target"
             raise ValueError(msg)
 
     @property
@@ -296,6 +312,7 @@ class PlatformSpec(HashableRecord):
 
         fields = (
             ("pypyabi", self.pypy_abi or ""),
+            ("abi", self.graalpy_abi or ""),
             ("macos", _version_tag(self.runs_on_macos)),
             ("rel", _escape_label_value(self.platform_release)),
             ("ver", _escape_label_value(self.platform_version)),
@@ -454,9 +471,9 @@ def _platform_tags_for_spec(spec: PlatformSpec) -> list[str]:
     raise ValueError(msg)
 
 
-# PyPy names an ABI independently of its Python language level.
+# These ABI families vary independently of the Python language version.
 _PYPY_ABI_RE = re.compile(r"pp[0-9]+", re.ASCII)
-_PYPY_NATIVE_ABI_RE = re.compile(r"pypy([0-9]+)_(pp[0-9]+)", re.ASCII)
+_GRAALPY_ABI_RE = re.compile(r"graalpy[0-9]+", re.ASCII)
 
 # CPython carried the pymalloc flag in its ABI tag through 3.7, so its wheels
 # are tagged cp37m, not cp37.  3.8 dropped the flag.  Left to packaging the
@@ -465,14 +482,10 @@ _PYPY_NATIVE_ABI_RE = re.compile(r"pypy([0-9]+)_(pp[0-9]+)", re.ASCII)
 _PYMALLOC_ABI_SUFFIX = "m"
 _PYMALLOC_LAST_VERSION = (3, 7)
 
-# PEP 425 interpreter short code for PyPy, and the abi suffix CPython's
-# free-threaded build carries (``cp313t``). These identify the interpreter
-# whose tags came from ``sys_tags()``.
 # The PEP 425 interpreter prefix each implementation names itself with.
 _IMPLEMENTATION_FOR_PREFIX: Mapping[str, str] = MappingProxyType(
-    {"cp": "cpython", "pp": "pypy"}
+    {"cp": "cpython", "pp": "pypy", "graalpy": "graalpy"}
 )
-_INTERPRETER_PREFIX_LEN = 2
 _FREE_THREADED_ABI_SUFFIX = "t"
 
 # The implementations nab has tag rules for, read off the prefix map so the
@@ -598,7 +611,7 @@ _Wheel = TypeVar("_Wheel", bound=_NamedWheel)
 
 # One line of a target's tag order with the platform axis projected out:
 # interpreter, abi, and either the entry's own platform or None where the
-# platform axis multiplies it. A None ABI matches any native PyPy ABI of
+# platform axis multiplies it. A None ABI matches any native ABI of
 # that interpreter; the open family occupies one preference block.
 _AxisEntry = tuple[str, str | None, None] | tuple[str, str, str]
 
@@ -651,10 +664,14 @@ class _AxisIndex(HashableRecord):
         offset = self.platforms.get(tag.platform)
         if offset is None:
             return self.fixed.get(tag)
+
         base = self.multiplied.get((tag.interpreter, tag.abi))
-        if base is None and _is_pypy_native(tag):
-            base = self.multiplied.get((tag.interpreter, None))
         if base is not None:
+            return base + offset
+
+        # Only an open ABI needs to parse the wheel's native tag.
+        base = self.multiplied.get((tag.interpreter, None))
+        if base is not None and _native_abi_family(tag) is not None:
             return base + offset
         return self.fixed.get(tag)
 
@@ -672,10 +689,9 @@ class TagSet(HashableRecord):
 
     ``_entries`` is the interpreter/abi axis, as :func:`_tag_order_template`
     returns it, and ``_platforms`` the platform axis. ``ordered`` enumerates
-    the finite tags. An unset PyPy ABI admits an open family of native tags,
-    matched by ``accepts`` and ``wheel_rank`` without enumerating versions.
-    That family shares one preference block ahead of the interpreter's
-    ``none`` tags.
+    the finite tags. An unset PyPy or GraalPy ABI admits an open family
+    of native tags. Both ``accepts`` and ``wheel_rank`` match the whole family
+    in one preference block ahead of the interpreter's ``none`` tags.
     """
 
     # No __slots__: the cached properties below need a __dict__.
@@ -699,12 +715,12 @@ class TagSet(HashableRecord):
 
     @cached_property
     def ordered(self) -> tuple[Tag, ...]:
-        """The finite tags, most specific first; an open PyPy ABI is not enumerated."""
+        """The finite tags, most specific first; an open ABI is not enumerated."""
         return tuple(_expand_axes(self._entries, self._platforms))
 
     @cached_property
     def members(self) -> frozenset[Tag]:
-        """The finite tags as a set; use ``accepts`` for open PyPy ABIs."""
+        """The finite tags as a set; use ``accepts`` for open ABIs."""
         return frozenset(self.ordered)
 
     @cached_property
@@ -861,7 +877,7 @@ class TagSet(HashableRecord):
                 python_version,
                 implementation,
                 free_threaded=spec.free_threaded,
-                pypy_abi=spec.pypy_abi,
+                abi_family=spec.pypy_abi or spec.graalpy_abi,
             ),
             _platform_axis(spec),
         )
@@ -913,14 +929,13 @@ class TagSet(HashableRecord):
             _FREE_THREADED_ABI_SUFFIX
         ) and supports_free_threading(python)
 
-        match = _PYPY_NATIVE_ABI_RE.fullmatch(host[0].abi)
-        pypy_abi = match[2] if match is not None else None
-
+        family = _native_abi_family(host[0])
         entries = _tag_order_template(
-            python, implementation, free_threaded=free_threaded, pypy_abi=pypy_abi
+            python, implementation, free_threaded=free_threaded, abi_family=family
         )
+
         # A host without a native ABI cannot supply one for another Python.
-        if implementation == "pypy" and match is None:
+        if implementation != "cpython" and family is None:
             entries = tuple(entry for entry in entries if entry[1] is not None)
         return cls(entries, tuple(platforms))
 
@@ -958,12 +973,12 @@ def _host_implementation(interpreter: str) -> str:
     An interpreter nab has no tag rules for cannot be resolved for: guessing
     CPython would hand it a ``cpXY`` tag set it can load none of.
     """
-    prefix = interpreter[:_INTERPRETER_PREFIX_LEN]
+    prefix = interpreter.rstrip("0123456789")
     implementation = _IMPLEMENTATION_FOR_PREFIX.get(prefix)
     if implementation is None:
         msg = (
             f"unsupported interpreter {interpreter!r}:"
-            f" nab resolves for CPython and PyPy"
+            f" nab resolves for CPython, PyPy and GraalPy"
         )
         raise ValueError(msg)
     return implementation
@@ -972,26 +987,6 @@ def _host_implementation(interpreter: str) -> str:
 def supports_free_threading(python_version: str) -> bool:
     """Whether ``python_version`` has a free-threaded build at all (:pep:`703`)."""
     return _python_pair(python_version) >= FREE_THREADED_MIN_PYTHON
-
-
-def _tags_in_order(
-    python_version: str,
-    platforms: Sequence[str],
-    implementation: str,
-    *,
-    free_threaded: bool,
-) -> Iterable[Tag]:
-    """Yield the tags a target accepts in install preference order.
-
-    The order comes from :func:`_tag_order_template`, expanded over
-    ``platforms``.
-    """
-    yield from _expand_axes(
-        _tag_order_template(
-            python_version, implementation, free_threaded=free_threaded
-        ),
-        platforms,
-    )
 
 
 def _expand_axes(
@@ -1023,7 +1018,7 @@ def _tag_order_template(
     implementation: str,
     *,
     free_threaded: bool,
-    pypy_abi: str | None = None,
+    abi_family: str | None = None,
 ) -> tuple[_AxisEntry, ...]:
     """Return a target's tag order with the platform axis projected out.
 
@@ -1031,7 +1026,7 @@ def _tag_order_template(
     the whole platform list before moving to the next, so deriving the order
     against a single placeholder platform and expanding each placeholder entry
     back over the real list reproduces the sequence tag for tag.  A ``None``
-    ABI reserves an open PyPy preference block. A ``None``
+    ABI reserves an open native ABI block. A ``None``
     platform marks an entry the platform axis multiplies; the rest
     (``cpXY-none-any``, ``py3-none-any``) name a platform of their own.
 
@@ -1042,9 +1037,10 @@ def _tag_order_template(
     own output rather than trusting it.
     """
     open_abi: tuple[_AxisEntry, ...] = ()
-    if implementation == "pypy" and pypy_abi is None:
+    if implementation in {"pypy", "graalpy"} and abi_family is None:
         major, minor = _python_pair(python_version)
-        open_abi = ((f"pp{major}{minor}", None, None),)
+        prefix = "pp" if implementation == "pypy" else "graalpy"
+        open_abi = ((f"{prefix}{major}{minor}", None, None),)
     return open_abi + tuple(
         (tag.interpreter, tag.abi, None)
         if tag.platform == _PLATFORM_PLACEHOLDER
@@ -1054,7 +1050,7 @@ def _tag_order_template(
             (_PLATFORM_PLACEHOLDER,),
             implementation,
             free_threaded=free_threaded,
-            pypy_abi=pypy_abi,
+            abi_family=abi_family,
         )
     )
 
@@ -1065,7 +1061,7 @@ def _packaging_tags(
     implementation: str,
     *,
     free_threaded: bool,
-    pypy_abi: str | None = None,
+    abi_family: str | None = None,
 ) -> Iterable[Tag]:
     """Yield a target's tags as packaging derives them.
 
@@ -1075,16 +1071,16 @@ def _packaging_tags(
     would come from the config vars of the host interpreter.  PyPy targets
     cannot reuse ``cpython_tags`` (it forces the ``cp`` interpreter and abi3,
     which PyPy lacks), so their interpreter/abi/none tags are emitted
-    directly.  Both then add the interpreter-agnostic tags (pyXY-none-any,
-    py3-none-any, ...).
+    directly. GraalPy uses generic tags. All three add interpreter-agnostic
+    tags (pyXY-none-any, py3-none-any, ...).
     """
     py_version = _python_pair(python_version)
     major, minor = py_version
 
     if implementation == "pypy":
         interpreter = f"pp{major}{minor}"
-        if pypy_abi is not None:
-            abi = f"pypy{major}{minor}_{pypy_abi}"
+        if abi_family is not None:
+            abi = f"pypy{major}{minor}_{abi_family}"
             for platform_ in platforms:
                 yield ptags.Tag(interpreter, abi, platform_)
         for platform_ in platforms:
@@ -1092,6 +1088,14 @@ def _packaging_tags(
         # ``sys_tags`` hands ``compatible_tags`` the major-only ``pp3``, so a
         # real PyPy advertises ``pp3-none-any`` and never ``ppXY-none-any``.
         compat_interpreter = f"pp{major}"
+    elif implementation == "graalpy":
+        # packaging.sys_tags passes no interpreter to compatible_tags on GraalPy.
+        # In particular, graalpy313-none-any is not a portable fallback.
+        abis = () if abi_family is None else (f"{abi_family}_{major}{minor}_native",)
+        yield from ptags.generic_tags(
+            interpreter=f"graalpy{major}{minor}", abis=abis, platforms=platforms
+        )
+        compat_interpreter = None
     elif implementation == "cpython":
         interpreter = f"cp{major}{minor}"
         abi = _cpython_abi(py_version, free_threaded=free_threaded)
@@ -1113,24 +1117,18 @@ def _packaging_tags(
 @cache
 def _python_axis_tags(
     python_version: str, implementation: str
-) -> frozenset[tuple[str, str]]:
-    """Return the ``(interpreter, abi)`` pairs one Python axis accepts.
+) -> frozenset[tuple[str, str | None]]:
+    """Project away the platform, retaining open native ABI entries.
 
-    :func:`_tags_in_order` pairs the same interpreters and abis with every
-    platform it is given, so projecting the platform away leaves exactly the
-    axes the Python version and the implementation decide.  Both builds are
-    admitted where :pep:`703` offers one, since free-threading is a property
-    of the interpreter binary that a marker environment does not name.
+    A marker environment cannot distinguish free-threaded builds, so include
+    both CPython variants where available.
     """
     builds = (False, True) if supports_free_threading(python_version) else (False,)
     return frozenset(
-        (tag.interpreter, tag.abi)
+        (interpreter, abi)
         for free_threaded in builds
-        for tag in _tags_in_order(
-            python_version,
-            (_ANY_PLATFORM,),
-            implementation,
-            free_threaded=free_threaded,
+        for interpreter, abi, _ in _tag_order_template(
+            python_version, implementation, free_threaded=free_threaded
         )
     )
 
@@ -1168,19 +1166,28 @@ def _python_axis_accepts_tags(
     """Return whether the Python axis accepts any wheel tag."""
     accepted = _python_axis_tags(python_version, implementation)
     for tag in tags:
-        if implementation == "pypy" and _is_pypy_native(tag):
-            major, minor = _python_pair(python_version)
-            if tag.interpreter == f"pp{major}{minor}":
-                return True
         if (tag.interpreter, tag.abi) in accepted:
+            return True
+        if (tag.interpreter, None) in accepted and _native_abi_family(tag) is not None:
             return True
     return False
 
 
-def _is_pypy_native(tag: Tag) -> bool:
-    """Whether a native PyPy ABI matches its interpreter's Python minor."""
-    match = _PYPY_NATIVE_ABI_RE.fullmatch(tag.abi)
-    return match is not None and tag.interpreter == f"pp{match[1]}"
+def _native_abi_family(tag: Tag) -> str | None:
+    """Return the ABI family if the interpreter and ABI agree on the Python minor."""
+    # PyPy puts the ABI family last (pypy311_pp80), GraalPy first
+    # (graalpy253_313_native). Validate the family as for a declared target.
+    prefix, _, suffix = tag.abi.partition("_")
+    if tag.interpreter.startswith("pp"):
+        minor = tag.interpreter.removeprefix("pp")
+        if prefix == f"pypy{minor}" and _PYPY_ABI_RE.fullmatch(suffix):
+            return suffix
+    elif tag.interpreter.startswith("graalpy"):
+        minor = tag.interpreter.removeprefix("graalpy")
+        if suffix == f"{minor}_native" and _GRAALPY_ABI_RE.fullmatch(prefix):
+            return prefix
+
+    return None
 
 
 def check_free_threaded(
