@@ -21,6 +21,7 @@ from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 
 from ._candidate_tokens import CandidateTokenRange
 from ._compat import override
+from ._selection import SelectedAdmission
 from .admission import (
     UNLISTED_FILE_TOKEN,
     AdmissionCatalogue,
@@ -1009,6 +1010,29 @@ class FileSearchProvider(
             )
         )
 
+    def _selected_file(self, package: str) -> CandidateType | None:
+        token = self.decisions.get(package)
+        return None if token is None else self.tokens.files[token]
+
+    def _file_snapshot(self) -> dict[str, CandidateType]:
+        return {
+            name: self.tokens.files[value]
+            for name, value in self.decisions.items()
+            if isinstance(name, str)
+        }
+
+    def _admits_metadata(self, candidate: CandidateType) -> bool:
+        admission = self.metadata_is_admitted
+        if admission is None:
+            return True
+
+        if isinstance(admission, SelectedAdmission):
+            # Decisions include metadata proxies, so their count is an upper bound.
+            return admission.allows(candidate, self._selected_file, len(self.decisions))
+
+        # A per-file callback can inspect any decision or keep the snapshot.
+        return admission(candidate, self._file_snapshot())
+
     def prepare_candidate(
         self, package: FileMetadataKey, version_range: RangeProtocol[int]
     ) -> int | None:
@@ -1016,14 +1040,9 @@ class FileSearchProvider(
         token = package.candidate
         candidate = self.tokens.files[token]
         if candidate.yanked:
-            selected = {
-                name: self.tokens.files[value]
-                for name, value in self.decisions.items()
-                if isinstance(name, str)
-            }
             status = self.admission.check(
                 candidate,
-                selected,
+                self._file_snapshot(),
                 self.scope,
                 known_live_source=self._can_discover_live_source
                 if self.extend_exact_listings
@@ -1052,23 +1071,17 @@ class FileSearchProvider(
                 )
             return None
 
-        if self.metadata_is_admitted is not None:
-            selected = {
-                name: self.tokens.files[value]
-                for name, value in self.decisions.items()
-                if isinstance(name, str)
-            }
-            if not self.metadata_is_admitted(candidate, selected):
-                # Let the solver record a declared edge that already rules out
-                # this selection. Other policy refusals need a context clause.
-                dependency_conflicts = any(
-                    (choice := selected.get(child)) is not None
-                    and not self.catalogue.range_contains(choice, allowed)
-                    for child, allowed in data.dependencies.items()
-                )
-                if not dependency_conflicts:
-                    self.block_context(package)
-                    return None
+        if not self._admits_metadata(candidate):
+            # Let the solver record a declared edge that already rules out
+            # this selection. Other policy refusals need a context clause.
+            dependency_conflicts = any(
+                (choice := self._selected_file(child)) is not None
+                and not self.catalogue.range_contains(choice, allowed)
+                for child, allowed in data.dependencies.items()
+            )
+            if not dependency_conflicts:
+                self.block_context(package)
+                return None
 
         return 0 if 0 in version_range else None
 

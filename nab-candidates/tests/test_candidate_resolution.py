@@ -5,6 +5,7 @@ from collections.abc import Mapping
 
 import pytest
 
+from nab_candidates._selection import SelectedAdmission
 from nab_candidates.admission import (
     AdmissionScope,
     IncompleteAdmissionError,
@@ -19,7 +20,6 @@ from nab_candidates.resolution import (
     CandidateResolution,
     _PreferredProvider,
     _PreferredTokens,
-    _SelectedAdmission,
 )
 from nab_resolver.errors import (
     ResolutionError,
@@ -704,6 +704,51 @@ def test_optional_selection_callback_controls_the_selected_model(
         assert {"app": second} in observed
 
 
+def test_plan_policy_does_not_read_unreachable_files() -> None:
+    app = Choice("app", 1)
+    dep = Choice("dep", 1)
+    unused = Choice("unused", 1)
+    catalogue = Catalogue((app, dep, unused))
+    catalogue.metadata[app] = Data({"dep": Range.full()})
+    observed: list[Mapping[str, Choice]] = []
+
+    def admit(selected: Mapping[str, Choice]) -> bool:
+        observed.append(selected)
+        return True
+
+    provider = CandidateResolution.from_catalogue(
+        catalogue, {"app": Range.full()}, (), {}, selection_policy=admit
+    ).provider
+    first = provider.identify(app)
+    second = provider.identify(dep)
+    other = provider.identify(unused)
+    reads: list[int] = []
+
+    class Files(dict[int, Choice]):
+        def __getitem__(self, token: int) -> Choice:
+            reads.append(token)
+            return super().__getitem__(token)
+
+    provider.tokens.files = Files(provider.tokens.files)
+
+    # The decision scan checks every file for yanks. Count only preparation.
+    provider.receive_decision_scan_hint({}, {"app": first, "unused": other})
+    reads.clear()
+    provider.prepare_candidate(FileMetadataKey(first), Range.full())
+
+    assert other not in reads
+    assert observed == []
+
+    provider.receive_decision_scan_hint(
+        {}, {"app": first, "unused": other, "dep": second}
+    )
+    reads.clear()
+    provider.prepare_candidate(FileMetadataKey(second), Range.full())
+
+    assert other not in reads
+    assert observed == [{"app": app, "dep": dep}]
+
+
 def test_selection_callback_is_cache_only_and_ignores_unreachable_metadata() -> None:
     app = Choice("app", 1)
     dep = Choice("dep", 1)
@@ -715,7 +760,7 @@ def test_selection_callback_is_cache_only_and_ignores_unreachable_metadata() -> 
         observed.append(selected)
         return False
 
-    check = _SelectedAdmission(
+    check = SelectedAdmission(
         catalogue, {"app": Range[int].full()}, selection_is_admitted
     )
     assert check(app, {"app": app}) is True
