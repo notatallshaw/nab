@@ -46,6 +46,12 @@ label_values = st.text(alphabet="abc0123456789_.- /", max_size=8)
     order=st.sampled_from(["asc", "desc"]),
 )
 @example(
+    spec="==3.13",
+    platforms=["android_arm64_v8a", "linux_aarch64"],
+    selected=["cpython"],
+    order="asc",
+)
+@example(
     spec=">=3.11,<=3.12",
     platforms=["macos_arm64", "linux_x86_64"],
     selected=["pypy", "cpython"],
@@ -85,7 +91,12 @@ def test_matrix_expands_the_requested_axes(
         (t.label, t.marker_env) for t in targets
     ]
 
-    systems = {"linux": "linux", "windows": "win32", "macos": "darwin"}
+    systems = {
+        "android": "android",
+        "linux": "linux",
+        "windows": "win32",
+        "macos": "darwin",
+    }
     required = default_environment().keys()
     for target, (minor, platform, implementation) in zip(
         targets, expected, strict=True
@@ -117,6 +128,7 @@ def platform_specs(draw: st.DrawFn, platform: str) -> PlatformSpec:
     libc: Libc = DEFAULT_LIBC
     libc_version = None
     macos = None
+    android = None
     if platform.startswith("linux_"):
         libc = draw(st.sampled_from(sorted(LIBC_MAJOR)))
         libc_version = draw(
@@ -127,11 +139,14 @@ def platform_specs(draw: st.DrawFn, platform: str) -> PlatformSpec:
         if platform == "macos_x86_64":
             versions |= st.tuples(st.just(10), st.integers(4, 15))
         macos = draw(st.none() | versions)
+    elif platform.startswith("android_"):
+        android = draw(st.none() | st.integers(16, 99))
     return PlatformSpec(
         platform,
         libc=libc,
         runs_on_libc=libc_version,
         runs_on_macos=macos,
+        android_api_level=android,
         platform_release=draw(label_values),
         platform_version=draw(label_values),
         free_threaded=draw(st.booleans()),

@@ -767,6 +767,18 @@ class TestMatrix:
             f"platforms = {platforms}\n"
         )
 
+    def test_android_api_level_reaches_the_target(self, tmp_path: Path) -> None:
+        path = write_pyproject(
+            tmp_path,
+            '[tool.nab.matrix]\npython = "==3.13"\n'
+            'platforms = [{ id = "android_arm64_v8a", android-api-level = 24 }]\n',
+        )
+        (target,) = plan_targets(read_pyproject_config(path))
+
+        assert target.tags.accepts("demo-1-cp313-cp313-android_24_arm64_v8a.whl")
+        assert not target.tags.accepts("demo-1-cp313-cp313-android_25_arm64_v8a.whl")
+        assert not target.tags.accepts("demo-1-cp313-cp313-android_24_x86_64.whl")
+
     def test_platform_table_form(self, tmp_path: Path) -> None:
         """A table entry reaches the tag knobs a bare id cannot."""
 
@@ -884,13 +896,19 @@ class TestMatrix:
     @pytest.mark.parametrize(
         ("entry", "message"),
         [
-            ('{ id = "windows_amd64", libc = "musl" }', "only a linux platform"),
-            ('{ id = "windows_amd64", libc = "glibc" }', "only a linux platform"),
-            ('{ id = "macos_arm64", runs-on-libc = "2.28" }', "only a linux platform"),
+            ('{ id = "windows_amd64", libc = "musl" }', "only linux platforms"),
+            ('{ id = "windows_amd64", libc = "glibc" }', "only linux platforms"),
+            ('{ id = "macos_arm64", runs-on-libc = "2.28" }', "only linux platforms"),
             (
                 '{ id = "linux_x86_64", runs-on-macos = "14.0" }',
-                "only a macos platform",
+                "only macos platforms",
             ),
+            ('{ id = "linux_x86_64", android-api-level = 24 }', "android-api-level"),
+            (
+                '{ id = "android_x86_64", android-api-level = true }',
+                "android-api-level",
+            ),
+            ('{ id = "android_x86_64", android-api-level = 15 }', "android-api-level"),
             ('{ id = "macos_arm64", runs-on-macos = "10.15" }', "below 11.0"),
             ('{ id = "macos_x86_64", runs-on-macos = "10.3" }', "below 10.4"),
         ],

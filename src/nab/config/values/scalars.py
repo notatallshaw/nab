@@ -279,8 +279,8 @@ def parse_lock_format(value: object, where: str) -> str:
     return value
 
 
-def parse_max_concurrency(value: object, where: str) -> int:
-    """Return the ``max-concurrency`` row's positive count."""
+def parse_positive_int(value: object, where: str) -> int:
+    """Read a positive integer from TOML or a command-line value."""
     # TOML supplies an int; env/CLI supply a string.  bool is an int
     # subclass, so reject it explicitly rather than read True as 1.
     if isinstance(value, bool):

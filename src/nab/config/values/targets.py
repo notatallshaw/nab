@@ -37,7 +37,12 @@ from nab_provider.targets.tags import (
 )
 
 from ..errors import SourceConfigError
-from .scalars import parse_optional_bool, parse_string_list, require_string
+from .scalars import (
+    parse_optional_bool,
+    parse_positive_int,
+    parse_string_list,
+    require_string,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -61,6 +66,7 @@ if TYPE_CHECKING:
         free_threaded: bool
         pypy_abi: str | None
         graalpy_abi: str | None
+        android_api_level: int | None
 
 
 def _reject_duplicates(where: str, items: tuple[str, ...]) -> None:
@@ -227,6 +233,7 @@ _PLATFORM_TABLE_KEYS = frozenset(
         "libc",
         "runs-on-libc",
         "runs-on-macos",
+        "android-api-level",
         "platform-release",
         "platform-version",
         "free-threaded",
@@ -239,6 +246,7 @@ _PLATFORM_KNOB_OWNER: Mapping[str, frozenset[str]] = MappingProxyType(
     {
         "linux": frozenset({"libc", "runs-on-libc"}),
         "macos": frozenset({"runs-on-macos"}),
+        "android": frozenset({"android-api-level"}),
     }
 )
 
@@ -313,6 +321,11 @@ def _parse_platform_table(where: str, value: Mapping[str, object]) -> PlatformSp
             if "graalpy-abi" in value
             else None
         ),
+        android_api_level=(
+            parse_positive_int(value["android-api-level"], f"{where}.android-api-level")
+            if "android-api-level" in value
+            else None
+        ),
         free_threaded=parse_optional_bool(
             f"{where}.free-threaded", value.get("free-threaded"), default=False
         ),
@@ -340,8 +353,8 @@ def _reject_foreign_knobs(
         foreign = sorted(keys & set(value))
         if foreign:
             msg = (
-                f"{where} declares {foreign!r}, which only a {owner} platform"
-                f" reads, but its id is {platform_id!r}"
+                f"{where} declares {foreign!r}, which only {owner} platforms"
+                f" use, but its id is {platform_id!r}"
             )
             raise SourceConfigError(msg)
 

@@ -118,6 +118,10 @@ _LEGACY_MANYLINUX: dict[tuple[int, int], str] = {
 # macOS release is anywhere near this max.
 _MAX_VERSION_PART = 99
 
+# packaging.tags.android_platforms emits one tag per API level down to 16.
+# Apply the same expansion budget as for libc and macOS versions.
+_MIN_ANDROID_API_LEVEL = 16
+
 # The no-limit sentinel an unset knob stands in for.  A tag generator reads a
 # version as a max and yields it and every older one, so the sentinel admits
 # every real tag.  macOS enumerates on the major for 11+, so the sentinel major
@@ -147,7 +151,8 @@ class PlatformSpec(HashableRecord):
     against a newer libc is dropped.  Unset, the knob names no system and a
     wheel of any level is accepted, deferring compatibility to install time.
     ``runs_on_macos`` reads the same way for macOS: a macOS the lock must run
-    on.
+    on. On Android, ``android_api_level`` selects the newest API level
+    accepted by the target.
 
     ``platform_release`` and ``platform_version`` set the corresponding PEP 508
     marker values.  Left empty, a kernel-conditioned marker
@@ -174,6 +179,7 @@ class PlatformSpec(HashableRecord):
         "free_threaded",
         "pypy_abi",
         "graalpy_abi",
+        "android_api_level",
     )
 
     platform_id: Final[str]
@@ -185,6 +191,7 @@ class PlatformSpec(HashableRecord):
     free_threaded: Final[bool]
     pypy_abi: Final[str | None]
     graalpy_abi: Final[str | None]
+    android_api_level: Final[int | None]
 
     def __init__(  # noqa: PLR0913 - One argument per record field.
         self,
@@ -198,6 +205,7 @@ class PlatformSpec(HashableRecord):
         free_threaded: bool = False,
         pypy_abi: str | None = None,
         graalpy_abi: str | None = None,
+        android_api_level: int | None = None,
     ) -> None:
         """Declare one platform's wheel compatibility settings."""
         self.platform_id = platform_id
@@ -209,6 +217,7 @@ class PlatformSpec(HashableRecord):
         self.free_threaded = free_threaded
         self.pypy_abi = pypy_abi
         self.graalpy_abi = graalpy_abi
+        self.android_api_level = android_api_level
         self.__post_init__()
 
     def __post_init__(self) -> None:
@@ -250,6 +259,23 @@ class PlatformSpec(HashableRecord):
             self._check_runs_on_macos()
         elif self.runs_on_macos is not None:
             msg = f"runs-on-macos is a macOS knob, and {self.platform_id} is not macOS"
+            raise ValueError(msg)
+
+        if self.android_api_level is not None:
+            self._check_android_api_level(kind, self.android_api_level)
+
+    def _check_android_api_level(self, kind: str, level: int) -> None:
+        """Reject API levels that would produce an empty or oversized tag list."""
+        if kind != "android":
+            msg = (
+                f"android-api-level requires an Android target, got {self.platform_id}"
+            )
+            raise ValueError(msg)
+        if not _MIN_ANDROID_API_LEVEL <= level <= _MAX_VERSION_PART:
+            msg = (
+                f"android-api-level must be between {_MIN_ANDROID_API_LEVEL}"
+                f" and {_MAX_VERSION_PART}, got {level}"
+            )
             raise ValueError(msg)
 
     def _check_runs_on_libc(self) -> None:
@@ -309,6 +335,9 @@ class PlatformSpec(HashableRecord):
         # renders the label of a glibc one.
         if self.libc != DEFAULT_LIBC or self.runs_on_libc is not None:
             parts.append(f"-{self.libc}{_version_tag(self.runs_on_libc)}")
+
+        if self.android_api_level is not None:
+            parts.append(f"-api{self.android_api_level}")
 
         fields = (
             ("pypyabi", self.pypy_abi or ""),
@@ -439,8 +468,11 @@ def _platform_tags_for_spec(spec: PlatformSpec) -> list[str]:
     if kind == "windows":
         return ["win32" if arch == "x86" else f"win_{arch}"]
 
-    # The id-to-kind table holds three kinds; a fourth added without a tag
-    # rule of its own is a programming error.
+    if kind == "android":
+        level = spec.android_api_level or _MAX_VERSION_PART
+        return list(ptags.android_platforms(api_level=level, abi=arch))
+
+    # Every registered platform kind must have a tag rule.
     msg = f"Unknown platform kind: {kind}"
     raise ValueError(msg)
 
