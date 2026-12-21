@@ -9,8 +9,9 @@ from packaging.markers import Marker
 from packaging.version import Version
 
 from nab_provider._provider import metadata_resolver
-from nab_provider.errors import SiblingMetadataDivergenceError
+from nab_provider.errors import MetadataError, SiblingMetadataDivergenceError
 from nab_provider.index.files import WheelFile
+from nab_provider.policy import DistPolicy, MetadataPolicy
 from nab_provider.provider import Provider
 from nab_provider.targets.environment import UnevaluableMarkerError
 from nab_provider.targets.model import ResolveTarget
@@ -46,8 +47,8 @@ class TestSiblingMetadataDivergence:
     nab reads one wheel's deps per version and treats it as authoritative.
     Two wheels an installer's own rules cannot rank against each other can
     still declare different dependencies, so pinning from one silently
-    disagrees with an install of the other.  The check compares only siblings
-    already resident in the shared index and never fetches.
+    disagrees with an install of the other.  Exact ties use resident metadata. Distinct
+    install choices on different builds also require a comparison.
     """
 
     _V = V("1.0")
@@ -207,7 +208,12 @@ class TestSiblingMetadataDivergence:
         coordinator.index.store_metadata(
             "pkg", "1.0", _sib_meta("gendep>=1"), metadata_url=generic.metadata_url
         )
-        provider = Provider(coordinator, target=_LINUX311)
+        target = ResolveTarget.for_declared(
+            python_version="3.11",
+            spec=PlatformSpec("linux_x86_64", runs_on_libc=(2, 17)),
+        )
+        provider = Provider(coordinator, target=target)
+
         deps = provider.get_dependencies("pkg", self._V)
         assert "mldep" in deps
         assert "gendep" not in deps
@@ -862,3 +868,133 @@ class TestNoTagAxisPythonNarrowing:
         with pytest.raises(SiblingMetadataDivergenceError) as exc:
             provider.get_dependencies("pkg", self._V)
         assert "numpy" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("platform", "implementation", "preferred", "alternative"),
+    [
+        (
+            "android_arm64_v8a",
+            "cpython",
+            "cp313-cp313-android_25_arm64_v8a",
+            "cp313-cp313-android_24_arm64_v8a",
+        ),
+        (
+            "linux_x86_64",
+            "cpython",
+            "cp313-cp313-manylinux_2_28_x86_64",
+            "cp313-cp313-manylinux2014_x86_64",
+        ),
+        (
+            "linux_x86_64",
+            "graalpy",
+            "graalpy313-graalpy253_313_native-linux_x86_64",
+            "graalpy313-graalpy250_313_native-linux_x86_64",
+        ),
+        ("windows_amd64", "pypy", "pp313-pypy313_pp80-win_amd64", "py3-none-any"),
+    ],
+)
+def test_unpinned_wheel_choices_must_agree(
+    platform: str, implementation: str, preferred: str, alternative: str
+) -> None:
+    target = ResolveTarget.for_declared(
+        python_version="3.13",
+        spec=PlatformSpec(platform),
+        implementation=implementation,
+    )
+    first, second = _sib_wheel(preferred), _sib_wheel(alternative)
+    assert first.metadata_url
+    assert second.metadata_url
+    coordinator = make_coordinator(
+        [first, second],
+        package="pkg",
+        metadata_by_url={
+            first.metadata_url: _sib_meta("alpha"),
+            second.metadata_url: _sib_meta("beta"),
+        },
+    )
+    provider = Provider(coordinator, target=target)
+
+    # A failed speculative read must not leave a successful dependency cache entry.
+    for _ in range(2):
+        with pytest.raises(SiblingMetadataDivergenceError, match="alpha.*beta"):
+            provider.get_dependencies("pkg", V("1.0"))
+
+    assert len(coordinator.calls_to("request_metadata")) == 2
+
+
+@pytest.mark.parametrize("text", [None, "broken metadata"])
+def test_variant_requires_its_own_metadata(text: str | None) -> None:
+    first = _sib_wheel("cp311-cp311-manylinux_2_28_x86_64")
+    second = _sib_wheel("cp311-cp311-manylinux2014_x86_64")
+    assert first.metadata_url
+    assert second.metadata_url
+    coordinator = make_coordinator(
+        [first, second],
+        package="pkg",
+        metadata_by_url={first.metadata_url: _sib_meta(), second.metadata_url: text},
+    )
+    provider = Provider(coordinator, target=_LINUX311)
+
+    with pytest.raises(
+        SiblingMetadataDivergenceError if text is None else MetadataError
+    ) as error:
+        provider.get_dependencies("pkg", V("1.0"))
+
+    assert second.filename in str(error.value)
+
+
+def test_alternate_wheel_records_its_own_patch_boundary() -> None:
+    first = _sib_wheel("cp311-cp311-manylinux_2_28_x86_64")
+    second = _sib_wheel("cp311-cp311-manylinux2014_x86_64")
+    assert first.metadata_url
+    assert second.metadata_url
+    marker = Marker('python_full_version >= "3.11.4"')
+    coordinator = make_coordinator(
+        [first, second],
+        package="pkg",
+        metadata_by_url={
+            first.metadata_url: _sib_meta(),
+            second.metadata_url: _sib_meta(f"alpha; {marker}"),
+        },
+    )
+    provider = Provider(coordinator, target=_LINUX311)
+
+    assert provider.get_dependencies("pkg", V("1.0")) == {}
+    assert marker in provider.consulted_markers
+
+
+def test_source_install_does_not_need_alternate_wheel_metadata() -> None:
+    first = _sib_wheel("cp311-cp311-manylinux_2_28_x86_64")
+    second = _sib_wheel("cp311-cp311-manylinux2014_x86_64")
+    assert first.metadata_url
+    coordinator = make_coordinator(
+        [first, second, make_sdist()],
+        package="pkg",
+        metadata_by_url={first.metadata_url: _sib_meta("alpha")},
+    )
+    provider = Provider(
+        coordinator,
+        target=_LINUX311,
+        dist_policy=DistPolicy.SDIST_ONLY,
+        metadata_policy=MetadataPolicy.PREFER_WHEEL,
+    )
+
+    assert set(provider.get_dependencies("pkg", V("1.0"))) == {"alpha"}
+    assert len(coordinator.calls_to("request_metadata")) == 1
+
+
+def test_source_metadata_cannot_answer_for_an_older_deployment() -> None:
+    first = _sib_wheel("cp311-cp311-manylinux_2_28_x86_64")
+    second = _sib_wheel("cp311-cp311-manylinux2014_x86_64")
+    coordinator = make_coordinator([first, second], package="pkg")
+    index = coordinator.index
+    index.store_metadata("pkg", "1.0", _sib_meta(), metadata_url=first.metadata_url)
+    index.store_metadata("pkg", "1.0", None, metadata_url=second.metadata_url)
+    index.store_sdist_metadata("pkg", "1.0", _sib_meta())
+    provider = Provider(coordinator, target=_LINUX311)
+
+    with pytest.raises(SiblingMetadataDivergenceError) as error:
+        provider.get_dependencies("pkg", V("1.0"))
+
+    assert second.filename in str(error.value)

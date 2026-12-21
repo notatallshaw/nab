@@ -3378,7 +3378,7 @@ class Provider:
     def _checked_index_dependencies(
         self, cache_key: tuple[str, Version], versions: list[tuple[Version, DistFile]]
     ) -> dict[str, VersionRange]:
-        """Return parsed dependencies after checking the resident wheels."""
+        """Return parsed dependencies after checking alternative wheels."""
         package, version = cache_key
         if (
             self.consistent_metadata_contexts is not None
@@ -3400,7 +3400,7 @@ class Provider:
             del self.metadata_cache[cache_key]
             raise
         if compared:
-            # Tied wheels must agree on the dependencies of all their extras.
+            # Selectable wheels must agree on the dependencies of all their extras.
             self.consulted_markers.update(
                 req.marker
                 for req in self.metadata_cache[cache_key].requires_dist

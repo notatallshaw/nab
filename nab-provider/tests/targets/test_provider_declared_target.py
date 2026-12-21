@@ -1692,7 +1692,10 @@ def _both_installable(
             _sidecar(_LINUX_WHEEL): linux_metadata,
         },
     )
-    return Provider(coordinator, _LINUX_TARGET), coordinator
+
+    # This deployment always prefers the compiled wheel over the pure fallback.
+    target = _linux_target(PlatformSpec("linux_x86_64", runs_on_libc=(2, 17)))
+    return Provider(coordinator, target), coordinator
 
 
 class TestTwoInstallableSiblingWheels:

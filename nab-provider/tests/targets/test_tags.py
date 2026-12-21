@@ -1778,3 +1778,45 @@ def test_open_abi_enumerates_only_the_compatible_parts_of_saved_wheels() -> None
         Tag("graalpy313", "graalpy253_313_native", "linux_x86_64"),
         Tag("py3", "none", "any"),
     )
+
+
+def test_variant_wheels_follow_the_winner_on_each_android_device() -> None:
+    spec = PlatformSpec("android_x86_64")
+    tags = TagSet.for_spec(python_version="3.13", spec=spec)
+    wheels = [
+        _wheel("demo-1-cp313-cp313-android_25_x86_64.android_23_x86_64.whl"),
+        _wheel("demo-1-cp313-cp313-android_24_x86_64.whl"),
+        _wheel("demo-1-1-cp313-cp313-android_24_x86_64.whl"),
+        _wheel("demo-1-cp39-abi3-android_25_x86_64.whl"),
+        _wheel("demo-1-py3-none-any.whl"),
+    ]
+
+    winners = list(tags.variant_wheels(spec, wheels))
+    actual = {
+        TagSet.for_spec(
+            python_version="3.13",
+            spec=PlatformSpec("android_x86_64", android_api_level=level),
+        ).pick(wheels)
+        for level in range(16, 27)
+    }
+
+    assert set(winners) == actual == {wheels[0], wheels[2], wheels[4]}
+    assert len(winners) == len(actual)
+
+
+@pytest.mark.parametrize(
+    ("spec", "platform"),
+    [
+        (PlatformSpec("macos_arm64"), "macosx_10_9_universal2"),
+        (PlatformSpec("linux_x86_64", libc="musl"), "musllinux_1_0_x86_64"),
+        (PlatformSpec("android_x86_64"), "android_16_x86_64"),
+    ],
+)
+def test_oldest_platform_always_beats_the_pure_fallback(
+    spec: PlatformSpec, platform: str
+) -> None:
+    tags = TagSet.for_spec(python_version="3.13", spec=spec)
+    native = _wheel(f"demo-1-cp313-cp313-{platform}.whl")
+    pure = _wheel("demo-1-py3-none-any.whl")
+
+    assert list(tags.variant_wheels(spec, [pure, native])) == [native]

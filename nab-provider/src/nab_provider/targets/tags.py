@@ -442,6 +442,34 @@ def _linux_platform_tags(
     return out
 
 
+def _deployment_floor(spec: PlatformSpec, platform: str) -> tuple[int, int]:
+    """Return the first deployment accepting this already matched platform tag."""
+    kind, _, version = platform.partition("_")
+    if kind == "android" and spec.android_api_level is None:
+        return (0, int(version.partition("_")[0]) - _MIN_ANDROID_API_LEVEL)
+
+    if kind == "macosx" and spec.runs_on_macos is None:
+        major, minor, _ = version.split("_", 2)
+        level = (int(major), int(minor))
+        return level if level > _MACOS_TAG_FLOOR[spec.arch] else (0, 0)
+
+    if spec.runs_on_libc is None:
+        if kind in {"manylinux", "musllinux"}:
+            major, minor, _ = version.split("_", 2)
+            return (
+                (0, 0)
+                if kind == "musllinux" and minor == "0"
+                else (int(major), int(minor))
+            )
+
+        for level, alias in _LEGACY_MANYLINUX.items():
+            if kind == alias:
+                return level
+
+    # A fixed deployment, a plain Linux wheel or a portable wheel.
+    return (0, 0)
+
+
 def _platform_tags_for_spec(spec: PlatformSpec) -> list[str]:
     """Build the platform-tag list for ``spec`` in preference order."""
     kind = PLATFORM_KIND[spec.platform_id]
@@ -849,6 +877,47 @@ class TagSet(HashableRecord):
         if rank_index is None:
             return None
         return (rank_index, _build_tag_sort_key(wheel_filename))
+
+    def variant_wheels(
+        self, spec: PlatformSpec, wheels: Iterable[_Wheel]
+    ) -> Iterable[_Wheel]:
+        """Yield the preferred wheels as an unpinned ABI or deployment level varies."""
+        # Rank each part of a compressed tag independently. A lower-ranked
+        # part may keep the same wheel eligible on an older system.
+        choices: dict[tuple[int, str], tuple[tuple[int, str], _Wheel, str]] = {}
+        for wheel in wheels:
+            build = _build_tag_sort_key(wheel.filename)
+            for tag in wheel_tag_set(wheel.filename) or ():
+                rank = self._index.of(tag)
+                if rank is None:
+                    continue
+
+                family = (
+                    tag.abi
+                    if (tag.interpreter, None) in self._index.multiplied
+                    and tag.abi != "none"
+                    else ""
+                )
+                key = rank, family
+                if key not in choices or build > choices[key][0]:
+                    choices[key] = build, wheel, tag.platform
+
+        # Open native ABIs precede every generic tag. Each family competes
+        # independently, and a runtime without a native match uses the generic
+        # block. Within a block, a later tag can win only on an older system.
+        floors: dict[str, tuple[int, int]] = {}
+        seen: set[str] = set()
+        for key in sorted(choices):
+            _, family = key
+            _, wheel, platform = choices[key]
+            floor = _deployment_floor(spec, platform)
+            if family in floors and floor >= floors[family]:
+                continue
+
+            floors[family] = floor
+            if wheel.filename not in seen:
+                seen.add(wheel.filename)
+                yield wheel
 
     def pick(self, wheels: Iterable[_Wheel]) -> _Wheel | None:
         """Pick the most-specific compatible wheel for the target, or None.
