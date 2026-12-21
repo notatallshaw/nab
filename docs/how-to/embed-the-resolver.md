@@ -139,6 +139,34 @@ edge: http -> json
 later abandoned is filtered out. Building it walks the graph back through your provider, so cache
 `get_dependencies` by package and version.
 
+### Fetching metadata on an event loop
+
+Use `solve_async` when the provider needs to await a listing or a metadata response. For example,
+let `fetch_releases` return a project's versions and dependencies in the graph format above.
+
+```python
+async def solve_from_index(fetch_releases):
+    cache = {}
+    provider = NewestFirstProvider(cache)
+
+    async def prepare(package, allowed):
+        if package not in cache:
+            cache[package] = await fetch_releases(package)
+
+    return await Resolver(provider).solve_async({"app": Range.full()}, prepare=prepare)
+```
+
+The resolver picks a package and sends the provider its current decisions before awaiting
+`prepare(package, allowed)`. It then passes the same range, including constraints, to
+`choose_version`. To fetch metadata for just one version, use the same selection rule as
+`choose_version` with that range. Keep the listing available for `has_satisfying_version`, which may
+need to check a wider range when a constraint excludes every candidate.
+
+Priority and readiness checks run before preparation, so they must handle an empty cache.
+Backtracking can request the package again with a different range. Cache dependencies by package and
+version through result construction. The caller owns the event loop and any background tasks.
+Cancellation and fetch errors leave the solve immediately.
+
 ### Candidates discovered during resolution
 
 When reading metadata can reveal another candidate, pass `availability_generation` to `Resolver`.

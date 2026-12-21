@@ -33,6 +33,7 @@ __all__ = [
     "absorb_redundant_requirement",
     "choose_package_to_decide",
     "choose_version",
+    "prepare_choice",
     "record_contextual_no_versions",
     "record_no_versions",
 ]
@@ -116,28 +117,33 @@ def choose_package_to_decide(
     )
 
 
+def prepare_choice(
+    resolver: Resolver[PackageType, VersionType],
+    package: PackageType,
+    hinted_provider: ResolverProvider[PackageType, VersionType] | None = None,
+) -> RangeProtocol[VersionType]:
+    """Give the provider its current snapshot and return the constrained range."""
+    if resolver.provider is not hinted_provider:
+        resolver.refresh_provider_hint()
+
+    # The virtual root has its own version type but is never a provider choice.
+    current = cast(
+        "RangeProtocol[VersionType]",
+        resolver.solution.get(package, resolver.fold_identity),
+    )
+    constraint = resolver.constraints.get(package)
+    return current if constraint is None else current & constraint
+
+
 def choose_version(
     resolver: Resolver[PackageType, VersionType],
     package: PackageType,
     *,
     hinted_provider: ResolverProvider[PackageType, VersionType] | None = None,
 ) -> VersionType | None:
-    """Ask the provider to pick a version within the allowed range.
-
-    A user constraint narrows the acceptable range here rather than acting
-    as an incompatibility: it restricts which version is picked but never
-    forces the package into the solution. A provider already refreshed for
-    this decision phase needs no second hint.
-    """
-    current_range = resolver.solution.get(package, resolver.fold_identity)
-    constraint = resolver.constraints.get(package)
-    if constraint is not None:
-        current_range = current_range & constraint
-
-    provider = resolver.provider
-    if provider is not hinted_provider:
-        resolver.refresh_provider_hint()
-    return provider.choose_version(package, current_range)
+    """Choose immediately when checking a preferred model."""
+    allowed = prepare_choice(resolver, package, hinted_provider)
+    return resolver.provider.choose_version(package, allowed)
 
 
 def _normalize_terms(
