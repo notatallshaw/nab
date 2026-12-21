@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import platform
 import sys
+import sysconfig
 from pathlib import Path
 
 from packaging.markers import default_environment
@@ -21,17 +22,24 @@ def main(platform_id: str, implementation: str) -> None:
     """Check marker identity and the complete wheel preference order."""
     host = default_environment()
     tags = tuple(sys_tags())
-    libc = macos = None
+    libc_version = macos = None
+    musl = False
+    android_api_level = None
     pypy_abi = graalpy_abi = None
 
     if sys.platform == "linux":
         # GraalPy's platform.libc_ver() can describe the executable's build
         # requirement. Read the deployment version seen by the installer.
         newest = next(
-            tag.platform for tag in tags if tag.platform.startswith("manylinux_")
+            tag.platform
+            for tag in tags
+            if tag.platform.startswith(("manylinux_", "musllinux_"))
         )
-        _, major, minor, _ = newest.split("_", 3)
-        libc = (int(major), int(minor))
+        family, major, minor, _ = newest.split("_", 3)
+        musl = family == "musllinux"
+        libc_version = (int(major), int(minor))
+    elif sys.platform == "android":
+        android_api_level = int(tags[0].platform.split("_", 2)[1])
     elif sys.platform == "darwin":
         major, minor, *_ = platform.mac_ver()[0].split(".")
         macos = (int(major), int(minor))
@@ -43,7 +51,10 @@ def main(platform_id: str, implementation: str) -> None:
 
     spec = PlatformSpec(
         platform_id,
-        runs_on_libc=libc,
+        libc="musl" if musl else "glibc",
+        runs_on_libc=libc_version,
+        android_api_level=android_api_level,
+        free_threaded=bool(sysconfig.get_config_var("Py_GIL_DISABLED")),
         runs_on_macos=macos,
         pypy_abi=pypy_abi,
         graalpy_abi=graalpy_abi,

@@ -7,8 +7,14 @@ import ast
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -264,6 +270,16 @@ def _auxiliary_outputs(paths: list[str] | None) -> dict[str, str]:
     return {job: str(job in selected).lower() for job in sorted(jobs)}
 
 
+def packaging_wheel(lock: Path) -> str:
+    """Use the same pure Python wheel on runtimes outside the development lock."""
+    with lock.open("rb") as stream:
+        packages = tomllib.load(stream)["packages"]
+
+    (reference,) = (package for package in packages if package["name"] == "packaging")
+    (wheel,) = reference["wheels"]
+    return f"{wheel['url']}#sha256={wheel['hashes']['sha256']}"
+
+
 def job_outputs(
     selected: list[str],
     workspaces: dict[str, tuple[list[str], list[str], list[str]]],
@@ -290,16 +306,21 @@ def job_outputs(
         path.startswith(target_inputs) and not _documentation(path) for path in paths
     )
     outputs["targets"] = str(check_targets).lower()
+    if check_targets:
+        outputs["packaging-wheel"] = packaging_wheel(REPO_ROOT / "pylock.dev.toml")
+
     if quick:
         outputs["resolver"] = "false"
     conditional = {
-        "resolver": "crosshair-tests",
-        "properties": "property-tests",
+        "crosshair-tests": "resolver",
+        "property-tests": "properties",
         "targets": "targets",
+        "linux-targets": "targets",
+        "android-target": "targets",
         **{job: job for job in auxiliary},
     }
     outputs["allowed-skips"] = json.dumps(
-        [job for flag, job in conditional.items() if outputs[flag] == "false"]
+        [job for job, flag in conditional.items() if outputs[flag] == "false"]
     )
     return outputs
 

@@ -27,6 +27,7 @@ jobs:
       benchmark-matrix: ${{ steps.select.outputs.benchmark-matrix }}
       properties: ${{ steps.select.outputs.properties }}
       targets: ${{ steps.select.outputs.targets }}
+      packaging-wheel: ${{ steps.select.outputs.packaging-wheel }}
       workspaces: ${{ steps.select.outputs.workspaces }}
       test-paths: ${{ steps.select.outputs.test-paths }}
       resolver: ${{ steps.select.outputs.resolver }}
@@ -86,6 +87,12 @@ jobs:
           python -m pip install "pip>=26.3"
           python -m pip install --group pylock.dev.toml:nox
 
+      - name: Compare this CPython build with its declared target
+        if: needs.select.outputs.targets == 'true'
+        env:
+          TARGET_PLATFORM: ${{ matrix.os == 'windows' && 'windows_amd64' || matrix.os == 'macos' && 'macos_arm64' || 'linux_x86_64' }}
+        run: python tasks/ci/check_target.py "$TARGET_PLATFORM" cpython
+
       - name: Install the native lockfile consumers
         if: matrix.os == 'ubuntu' && matrix.python == '3.14' && contains(needs.select.outputs.workspaces, 'umbrella')
         run: |
@@ -115,6 +122,16 @@ jobs:
           - {runner: windows-2025, python: "3.13", platform: windows_x86_on_amd64, architecture: x86}
           - {runner: windows-2025, python: "3.13", platform: windows_amd64}
           - {runner: windows-11-arm, python: "3.13", platform: windows_arm64, architecture: arm64}
+          - {runner: ubuntu-latest, python: "3.13t", platform: linux_x86_64}
+          - {runner: ubuntu-latest, python: "3.14t", platform: linux_x86_64}
+          - {runner: ubuntu-24.04, python: "pypy3.10", platform: linux_x86_64, implementation: pypy}
+          - {runner: ubuntu-24.04-arm, python: "pypy3.11-v7.3.23", platform: linux_aarch64, implementation: pypy, architecture: arm64}
+          - {runner: ubuntu-24.04-arm, python: "graalpy-25.6.5", platform: linux_aarch64, implementation: graalpy, architecture: arm64}
+          - {runner: macos-15, python: "pypy3.11-v7.3.23", platform: macos_arm64, implementation: pypy, architecture: arm64}
+          - {runner: macos-15, python: "graalpy-25.6.5", platform: macos_arm64, implementation: graalpy, architecture: arm64}
+          - {runner: macos-15-intel, python: "pypy3.11-v7.3.23", platform: macos_x86_64, implementation: pypy}
+          - {runner: windows-2025, python: "pypy3.11-v7.3.23", platform: windows_amd64, implementation: pypy}
+          - {runner: windows-2025, python: "graalpy-25.6.5", platform: windows_amd64, implementation: graalpy}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -124,13 +141,93 @@ jobs:
           python-version: ${{ matrix.python }}
           architecture: ${{ matrix.architecture || 'x64' }}
       - name: Install the tag and marker reference
-        run: 'python -m pip install --only-binary :all: packaging==26.4'
+        env:
+          PACKAGING_WHEEL: ${{ needs.select.outputs.packaging-wheel }}
+        shell: bash
+        run: python -m pip install --no-deps "$PACKAGING_WHEEL"
       - name: Compare the declared target with this interpreter
         env:
           TARGET_PLATFORM: ${{ matrix.platform }}
           TARGET_IMPLEMENTATION: ${{ matrix.implementation || 'cpython' }}
         shell: bash
         run: python tasks/ci/check_target.py "$TARGET_PLATFORM" "$TARGET_IMPLEMENTATION"
+
+  linux-targets:
+    needs: select
+    if: needs.select.outputs.targets == 'true'
+    name: Target / ${{ matrix.platform }} / ${{ matrix.libc }}
+    runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        libc: [glibc, musl]
+        platform: [linux_armv7l, linux_ppc64le, linux_s390x, linux_riscv64]
+        include:
+          - {platform: linux_armv7l, arch: arm/v7}
+          - {platform: linux_ppc64le, arch: ppc64le}
+          - {platform: linux_s390x, arch: s390x}
+          - {platform: linux_riscv64, arch: riscv64}
+          - {platform: linux_x86_64, arch: amd64, libc: musl}
+          - {platform: linux_aarch64, arch: arm64, libc: musl, runner: ubuntu-24.04-arm}
+          - {platform: linux_i686, arch: "386", libc: glibc}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the locked reference outside the container
+        env:
+          PACKAGING_WHEEL: ${{ needs.select.outputs.packaging-wheel }}
+        run: python3 -m pip install --no-deps --target "$RUNNER_TEMP/reference" "$PACKAGING_WHEEL"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+        if: matrix.arch != 'amd64' && matrix.arch != 'arm64' && matrix.arch != '386'
+        with:
+          image: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: ${{ matrix.arch == 'arm/v7' && 'arm' || matrix.arch }}
+          cache-image: false
+      - name: Compare the declared target with the container interpreter
+        env:
+          TARGET_PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+          ENTRYPOINT: ${{ matrix.arch == '386' && 'linux32' || '' }}
+          IMAGE: ${{ matrix.libc == 'musl' && 'python:3.14-alpine@sha256:9d944bbbe74e157fd2489f44c5217fdf29c5edde90a11f1a99626570ae0ce193' || 'python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76' }}
+        # linux32 makes uname report i686 on the native x86-64 kernel.
+        run: >-
+          docker run --rm --network none --platform "linux/$ARCH"
+          --volume "$PWD:/src:ro" --workdir /src
+          --volume "$RUNNER_TEMP/reference:/reference:ro" --env PYTHONPATH=/reference
+          --entrypoint "$ENTRYPOINT" "$IMAGE"
+          python -B tasks/ci/check_target.py "$TARGET_PLATFORM" cpython
+
+  android-target:
+    needs: select
+    if: needs.select.outputs.targets == 'true'
+    name: Target / android_x86_64 / CPython 3.14
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the CPython Android testbed
+        run: >-
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/android.tar.gz"
+          https://www.python.org/ftp/python/3.14.11/python-3.14.11-x86_64-linux-android.tar.gz
+      - name: Verify the Android distribution
+        run: >-
+          echo "01b813a6500a0408a5294883dec293ccd8aff1c8a906e4701aa097176c4b0cd0  $RUNNER_TEMP/android.tar.gz"
+          | sha256sum --check
+      - run: tar -xzf "$RUNNER_TEMP/android.tar.gz" -C "$RUNNER_TEMP"
+      - name: Install the reference wheel for the test app
+        env:
+          PACKAGING_WHEEL: ${{ needs.select.outputs.packaging-wheel }}
+        run: python3 -m pip install --no-compile --no-deps --target "$RUNNER_TEMP/site-packages" "$PACKAGING_WHEEL"
+      - name: Include the checkout sources and target check
+        run: cp -R nab-*/src/nab_* tasks/ci/check_target.py "$RUNNER_TEMP/site-packages/"
+      - name: Compare the declared target with Android on the emulator
+        run: >-
+          python3 "$RUNNER_TEMP/android.py" test --managed maxVersion
+          --site-packages "$RUNNER_TEMP/site-packages" -- -m check_target android_x86_64 cpython
 
   benchmarks:
     needs: select
@@ -331,6 +428,8 @@ jobs:
       - select
       - test
       - targets
+      - linux-targets
+      - android-target
       - benchmarks
       - property-tests
       - crosshair-tests

@@ -9,6 +9,12 @@ same report to the job log and summary. A failing, cancelled, abandoned or unexp
 leaves `All tests pass` unsuccessful.
 
 `check_target.py` compares a declared target's markers and ordered wheel tags with the running
-interpreter. The target jobs run for changes to target code or CI, and on main and manual runs. They
-need only packaging and the workspace sources, so they can run on interpreters outside the
-development lock.
+interpreter. The comparison runs for changes to target code or CI, on main and on manual runs.
+
+The regular CPython jobs use the packaging version installed with nox. Extra jobs install the same
+wheel from `pylock.dev.toml` and use the checkout directly. These cover PyPy, GraalPy, additional
+CPython builds and Linux containers. The containers use Debian for glibc and Alpine for musl. QEMU
+runs Armv7, PowerPC little-endian, s390x and RISC-V interpreters. The container mounts the checkout
+and the reference package read-only and runs without network access.
+
+The Android job uses the CPython release testbed to run the same check in an x86-64 emulator.
