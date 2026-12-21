@@ -154,7 +154,9 @@ Universal mode (`[tool.nab].mode = "universal"`) is supported for each format:
 - `pdm` records the supported targets and attaches environment markers to packages that differ
   across them.
   [PDM’s target parser](https://github.com/pdm-project/dep-logic/blob/0.8.1/src/dep_logic/tags/tags.py#L87-L97)
-  does not support GraalPy or Android API levels. Use `pylock` for those targets.
+  does not support GraalPy or Android API levels. Use `pylock` for those targets. On LoongArch, PDM
+  also skips manylinux wheels. Use `pylock` if a package has no compatible pure Python wheel,
+  `linux_loongarch64` wheel or source distribution in the lock.
 
 - When either requirements format prints multiple targets together, each target's pins follow a
   `# label` header. Use an output template to create separate requirements files for pip.

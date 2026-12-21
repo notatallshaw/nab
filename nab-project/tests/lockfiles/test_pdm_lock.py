@@ -213,6 +213,52 @@ def test_pdm_refuses_graalpy_targets(tmp_path: Path, *, mixed: bool) -> None:
         write_pdm_lock(LockInput(targets=targets), {}, project_dir=tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("fallback", "supported"),
+    [
+        (None, False),
+        ("cp312-cp312-linux_loongarch64", False),
+        ("cp313-cp313-linux_loongarch64", True),
+        ("py3-none-any", True),
+        ("cp313-cp313-manylinux_2_36_loongarch64.linux_loongarch64", True),
+        ("sdist", True),
+    ],
+)
+def test_pdm_loongarch_needs_an_installable_artifact(
+    tmp_path: Path, fallback: str | None, *, supported: bool
+) -> None:
+    target = ResolveTarget.for_declared(
+        python_version="3.13",
+        spec=PlatformSpec("linux_loongarch64", runs_on_libc=(2, 39)),
+    )
+    tags = ["cp313-cp313-manylinux_2_36_loongarch64"]
+    sdist = None
+    if fallback == "sdist":
+        sdist = SdistArtifact(
+            "demo-1.tar.gz", "https://example.org/demo-1.tar.gz", _DIGEST
+        )
+    elif fallback:
+        tags.append(fallback)
+
+    wheels = tuple(
+        WheelArtifact(
+            f"demo-1-{tag}.whl", f"https://example.org/demo-1-{tag}.whl", _DIGEST
+        )
+        for tag in tags
+    )
+    pin = IndexPin("demo", "1", "https://example.org/simple", sdist, wheels)
+    lock = LockInput(targets={target.label: TargetLock(target, {"demo": pin})})
+
+    if supported:
+        result = tomli.loads(write_pdm_lock(lock, {}, project_dir=tmp_path))
+        assert (
+            result["metadata"]["targets"][0]["platform"] == "manylinux_2_39_loongarch64"
+        )
+    else:
+        with pytest.raises(LockValidationError, match="demo.*pylock"):
+            write_pdm_lock(lock, {}, project_dir=tmp_path)
+
+
 def test_pdm_refuses_android_targets(tmp_path: Path) -> None:
     target = ResolveTarget.for_declared(
         python_version="3.13",
