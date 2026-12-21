@@ -190,7 +190,9 @@ def _pdm_target(target: ResolveTarget) -> dict[str, str | bool]:
         free_threaded = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
     else:
         platform = spec.platform_id
-        if platform.startswith("linux_"):
+        if platform == "windows_x86_on_amd64":
+            platform = "windows_x86"
+        elif platform.startswith("linux_"):
             arch = platform.removeprefix("linux_")
             family = "musllinux" if spec.libc == "musl" else "manylinux"
             # A missing deployment version admits the whole libc major series.

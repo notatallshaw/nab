@@ -19,6 +19,8 @@ PLATFORM_ARCH: dict[str, str] = {
     **{f"linux_{arch}": arch for arch in _LINUX_ARCHITECTURES},
     "macos_arm64": "arm64",
     "macos_x86_64": "x86_64",
+    "windows_x86": "x86",
+    "windows_x86_on_amd64": "x86",
     "windows_amd64": "amd64",
     "windows_arm64": "arm64",
 }
@@ -51,16 +53,20 @@ PLATFORM_MARKERS: dict[str, dict[str, str]] = {
         "platform_machine": "x86_64",
         "os_name": "posix",
     },
-    "windows_amd64": {
-        "sys_platform": "win32",
-        "platform_system": "Windows",
-        "platform_machine": "AMD64",
-        "os_name": "nt",
-    },
-    "windows_arm64": {
-        "sys_platform": "win32",
-        "platform_system": "Windows",
-        "platform_machine": "ARM64",
-        "os_name": "nt",
+    # On 64-bit Windows a 32-bit interpreter can report the host machine
+    # through PROCESSOR_ARCHITEW6432 while it still loads win32 wheels.
+    **{
+        name: {
+            "sys_platform": "win32",
+            "platform_system": "Windows",
+            "platform_machine": machine,
+            "os_name": "nt",
+        }
+        for name, machine in (
+            ("windows_x86", "x86"),
+            ("windows_x86_on_amd64", "AMD64"),
+            ("windows_amd64", "AMD64"),
+            ("windows_arm64", "ARM64"),
+        )
     },
 }

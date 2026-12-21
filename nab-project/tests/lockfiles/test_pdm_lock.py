@@ -259,6 +259,18 @@ def test_host_platform_uses_native_installer_names(
     assert result["package"][0]["groups"] == ["default"]
 
 
+@pytest.mark.parametrize("platform", ["windows_x86", "windows_x86_on_amd64"])
+def test_declared_win32_uses_pdm_x86_platform(tmp_path: Path, platform: str) -> None:
+    target = ResolveTarget.for_declared(
+        python_version="3.13", spec=PlatformSpec(platform)
+    )
+    lock = LockInput(targets={target.label: TargetLock(target, {})})
+
+    result = tomli.loads(write_pdm_lock(lock, {}, project_dir=tmp_path))
+
+    assert result["metadata"]["targets"][0]["platform"] == "windows_x86"
+
+
 def test_declared_macos_and_patch_target(tmp_path: Path) -> None:
     target = ResolveTarget.for_declared(
         python_version="3.13",

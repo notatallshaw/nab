@@ -901,6 +901,23 @@ def test_powerpc_byte_orders_are_distinct() -> None:
     assert not target.tags.accepts("demo-1-cp313-cp313-manylinux2014_ppc64.whl")
 
 
+@pytest.mark.parametrize(
+    ("platform_id", "machine"),
+    [("windows_x86", "x86"), ("windows_x86_on_amd64", "AMD64")],
+)
+def test_windows_x86_separates_machine_and_wheel_architecture(
+    platform_id: str, machine: str
+) -> None:
+    (target,) = Matrix("==3.13", (PlatformSpec(platform_id),)).expand()
+
+    assert target.marker_env["platform_machine"] == machine
+    assert target.marker_env["sys_platform"] == "win32"
+    assert target.tags.accepts("demo-1-cp313-cp313-win32.whl")
+    assert target.tags.accepts("demo-1-cp39-abi3-win32.whl")
+    assert not target.tags.accepts("demo-1-cp313-cp313-win_amd64.whl")
+    assert not target.tags.accepts("demo-1-cp313-cp313-win_x86.whl")
+
+
 class TestPythonAxisEnvironment:
     def test_single_component_version_pads_python_version(self) -> None:
         """``python_version`` is padded to major.minor like full to three."""
