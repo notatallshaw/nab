@@ -69,6 +69,8 @@ def _saved(
     text: str = "",
     inputs: ResolveInputs | None = None,
     build_requirements: bool = False,
+    matrix: Matrix | None = None,
+    tag: str = "py3-none-any",
 ) -> tuple[Path, Path, ResolveInputs, list[ResolveTarget]]:
     """Create an artifact-bound record with the production planner and resolver."""
     path = tmp_path / "pyproject.toml"
@@ -76,15 +78,18 @@ def _saved(
         '[project]\nname="app"\nversion="1"\ndependencies=["demo>=1"]\n' + text
     )
     inputs = ResolveInputs() if inputs is None else inputs
-    targets = Matrix(
-        python="==3.14",
-        platforms=(PlatformSpec("linux_x86_64"),),
-        include=(MatrixInclude(free_threaded=True),),
-    ).expand()
+    if matrix is None:
+        matrix = Matrix(
+            python="==3.14",
+            platforms=(PlatformSpec("linux_x86_64"),),
+            include=(MatrixInclude(free_threaded=True),),
+        )
+
+    targets = matrix.expand()
     plan = plan_project_inputs(
         path, inputs, targets, build_requirements=build_requirements
     )
-    wheel = make_wheel("1", package="demo", hashes=(("sha256", "a" * 64),))
+    wheel = make_wheel("1", package="demo", tag=tag, hashes=(("sha256", "a" * 64),))
     port = make_coordinator(
         listings={"demo": [wheel]}, metadata_text=make_metadata("demo", "1")
     )
@@ -263,6 +268,33 @@ def test_bounds_are_checked_against_saved_versions(tmp_path: Path, bound: str) -
         with pytest.raises(LockConsistencyError, match="does not satisfy"):
             _check(case)
     else:
+        _check(case)
+
+
+@pytest.mark.parametrize(
+    ("implementation", "python", "tag"),
+    [
+        ("graalpy", "3.13", "graalpy313-graalpy253_313_native-linux_x86_64"),
+        ("pypy", "3.11", "pp311-pypy311_pp80-linux_x86_64"),
+    ],
+)
+def test_open_abi_checks_bounds_against_native_wheel(
+    tmp_path: Path, implementation: str, python: str, tag: str
+) -> None:
+    matrix = Matrix(
+        f"=={python}",
+        (PlatformSpec("linux_x86_64"),),
+        implementations=(implementation,),
+    )
+    case = _saved(tmp_path, matrix=matrix, tag=tag)
+    project = case[1]
+    original = project.read_text()
+
+    project.write_text(original.replace("demo>=1", "demo<2"))
+    _check(case)
+
+    project.write_text(original.replace("demo>=1", "demo>=2"))
+    with pytest.raises(LockConsistencyError, match="does not satisfy"):
         _check(case)
 
 

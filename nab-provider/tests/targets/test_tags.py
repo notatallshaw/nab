@@ -1760,3 +1760,21 @@ class TestGraalPyTags:
         spec = PlatformSpec("linux_x86_64", graalpy_abi="graalpy253")
         with pytest.raises(ValueError, match="requires a GraalPy"):
             TagSet.for_spec(python_version="3.13", spec=spec)
+
+
+def test_open_abi_enumerates_only_the_compatible_parts_of_saved_wheels() -> None:
+    tags = TagSet.for_spec(
+        python_version="3.13",
+        spec=PlatformSpec("linux_x86_64"),
+        implementation="graalpy",
+    )
+    wheels = [
+        _wheel("demo-1-py3-none-any.whl"),
+        _wheel("demo-1-graalpy313-graalpy253_313_native-win_amd64.linux_x86_64.whl"),
+        _wheel("demo-1-graalpy313-graalpy253_312_native-linux_x86_64.whl"),
+    ]
+
+    assert tags.ordered_for_wheels(wheels) == (
+        Tag("graalpy313", "graalpy253_313_native", "linux_x86_64"),
+        Tag("py3", "none", "any"),
+    )

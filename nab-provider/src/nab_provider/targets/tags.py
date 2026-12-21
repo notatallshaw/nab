@@ -724,6 +724,21 @@ class TagSet(HashableRecord):
         """The finite tags, most specific first; an open ABI is not enumerated."""
         return tuple(_expand_axes(self._entries, self._platforms))
 
+    def ordered_for_wheels(self, wheels: Iterable[_NamedWheel]) -> tuple[Tag, ...]:
+        """Supply concrete tags to a selector that cannot match open ABIs."""
+        if all(abi is not None for _, abi, _ in self._entries):
+            return self.ordered
+
+        # A compressed filename can mix accepted and foreign tags. Rank each
+        # tag separately so other wheels cannot match through a foreign tag.
+        ranks = {
+            tag: rank
+            for wheel in wheels
+            for tag in wheel_tag_set(wheel.filename) or ()
+            if (rank := self._index.of(tag)) is not None
+        }
+        return tuple(sorted(ranks, key=ranks.__getitem__))
+
     @cached_property
     def members(self) -> frozenset[Tag]:
         """The finite tags as a set; use ``accepts`` for open ABIs."""
@@ -1074,34 +1089,28 @@ def _packaging_tags(
     CPython targets use ``packaging.tags.cpython_tags`` (cpXY-cpXY,
     cpXY-abi3 forward-compat, cpXY-none), with the abi named from the
     declared target (``cpXYt`` when free-threaded); left to packaging it
-    would come from the config vars of the host interpreter.  PyPy targets
-    cannot reuse ``cpython_tags`` (it forces the ``cp`` interpreter and abi3,
-    which PyPy lacks), so their interpreter/abi/none tags are emitted
-    directly. GraalPy uses generic tags. All three add interpreter-agnostic
-    tags (pyXY-none-any, py3-none-any, ...).
+    would come from the config vars of the host interpreter. PyPy and
+    GraalPy use generic tags with their own ABI formats.
     """
     py_version = _python_pair(python_version)
     major, minor = py_version
 
-    if implementation == "pypy":
-        interpreter = f"pp{major}{minor}"
-        if abi_family is not None:
+    if implementation in {"pypy", "graalpy"}:
+        # sys_tags adds pp3-none-any on PyPy and no equivalent on GraalPy.
+        if implementation == "pypy":
+            interpreter = f"pp{major}{minor}"
             abi = f"pypy{major}{minor}_{abi_family}"
-            for platform_ in platforms:
-                yield ptags.Tag(interpreter, abi, platform_)
-        for platform_ in platforms:
-            yield ptags.Tag(interpreter, "none", platform_)
-        # ``sys_tags`` hands ``compatible_tags`` the major-only ``pp3``, so a
-        # real PyPy advertises ``pp3-none-any`` and never ``ppXY-none-any``.
-        compat_interpreter = f"pp{major}"
-    elif implementation == "graalpy":
-        # packaging.sys_tags passes no interpreter to compatible_tags on GraalPy.
-        # In particular, graalpy313-none-any is not a portable fallback.
-        abis = () if abi_family is None else (f"{abi_family}_{major}{minor}_native",)
+            compat_interpreter = f"pp{major}"
+        else:
+            interpreter = f"graalpy{major}{minor}"
+            abi = f"{abi_family}_{major}{minor}_native"
+            compat_interpreter = None
+
         yield from ptags.generic_tags(
-            interpreter=f"graalpy{major}{minor}", abis=abis, platforms=platforms
+            interpreter=interpreter,
+            abis=() if abi_family is None else (abi,),
+            platforms=platforms,
         )
-        compat_interpreter = None
     elif implementation == "cpython":
         interpreter = f"cp{major}{minor}"
         abi = _cpython_abi(py_version, free_threaded=free_threaded)
