@@ -139,6 +139,17 @@ edge: http -> json
 later abandoned is filtered out. Building it walks the graph back through your provider, so cache
 `get_dependencies` by package and version.
 
+### Checking an existing selection
+
+If a runtime already has a single candidate for every required name, use
+`nab_resolver.result.walk_selected(roots, selected, dependency_names)` to walk its graph. A mapping
+or a lookup function such as `lock.get` can supply the candidates. The walker asks only about
+reachable names. The callback receives a name and its candidate and returns the dependency names.
+
+Use this shortcut only when you can confirm all requirements and constraints yourself. Return `None`
+from the callback when a decision needs search. In that case, or when a candidate is missing, the
+walker raises `IncompleteSelectionError`. Discard the partial walk before solving.
+
 ### Fetching metadata on an event loop
 
 Use `solve_async` when the provider needs to await a listing or a metadata response. For example,

@@ -56,3 +56,19 @@ def test_metadata_lookup_errors_propagate_without_becoming_incomplete() -> None:
     with pytest.raises(ValueError, match="metadata lookup failed") as caught:
         list(walk_selected(("root",), selected, read))
     assert caught.value is failure
+
+
+def test_selected_lookup_stops_at_missing_dependency() -> None:
+    reads: list[str] = []
+    candidates = {"app": 1, "lib": 2}
+    children = {"app": ["lib", "lib"], "lib": ["app", "missing"]}
+
+    def lookup(name: str) -> int | None:
+        reads.append(name)
+        return candidates.get(name)
+
+    with pytest.raises(IncompleteSelectionError) as caught:
+        list(walk_selected(["app"], lookup, lambda name, _: children[name]))
+
+    assert caught.value.package == "missing"
+    assert reads == ["app", "lib", "missing"]

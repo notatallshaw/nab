@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = ("collections",)
+__lazy_modules__ = ("collections", "collections.abc")
 
 from collections import deque
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+    from collections.abc import Callable, Collection, Iterable, Iterator
 
     from .types import PackageType
 
@@ -28,7 +29,8 @@ class IncompleteSelectionError(Exception):
 
 def walk_selected(
     roots: Iterable[PackageType],
-    selected: Mapping[PackageType, SelectedCandidateType],
+    selected: Mapping[PackageType, SelectedCandidateType]
+    | Callable[[PackageType], SelectedCandidateType | None],
     dependency_names: Callable[
         [PackageType, SelectedCandidateType], Collection[PackageType] | None
     ],
@@ -37,8 +39,11 @@ def walk_selected(
 ) -> Iterator[tuple[PackageType, SelectedCandidateType, Collection[PackageType]]]:
     """Visit the selected reachable graph once using the caller's metadata policy.
 
-    None from ``dependency_names`` means unread metadata; callback exceptions propagate.
+    Supply a mapping or a lookup that returns a candidate by name. A missing
+    candidate or unread dependencies signal an incomplete selection. Callback
+    errors propagate.
     """
+    lookup = selected.get if isinstance(selected, Mapping) else selected
     seen: set[PackageType] = set()
     pending: deque[PackageType] = deque(roots)
     while pending:
@@ -46,7 +51,7 @@ def walk_selected(
         if package in seen:
             continue
 
-        candidate = selected.get(package)
+        candidate = lookup(package)
         if candidate is None:
             raise IncompleteSelectionError(package)
 
