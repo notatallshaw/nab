@@ -17,11 +17,11 @@ for filename formats.
 
 ## Supported platforms
 
-| System  | IDs                                                           |
-| ------- | ------------------------------------------------------------- |
-| Linux   | `linux_x86_64`, `linux_aarch64`, `linux_i686`, `linux_armv7l` |
-| macOS   | `macos_arm64`, `macos_x86_64`                                 |
-| Windows | `windows_amd64`, `windows_arm64`                              |
+| System  | IDs                                                                                                                                                |
+| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux   | `linux_x86_64`, `linux_aarch64`, `linux_i686`, `linux_armv7l`, `linux_ppc64`, `linux_ppc64le`, `linux_s390x`, `linux_riscv64`, `linux_loongarch64` |
+| macOS   | `macos_arm64`, `macos_x86_64`                                                                                                                      |
+| Windows | `windows_amd64`, `windows_arm64`                                                                                                                   |
 
 ## Linux libc
 

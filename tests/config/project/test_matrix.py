@@ -979,7 +979,7 @@ class TestMatrix:
     def test_platform_table_unknown_id_still_rejected(self, tmp_path: Path) -> None:
         """The table form does not bypass the known-platform-id check."""
         path = write_pyproject(
-            tmp_path, self._platforms_body('[{ id = "linux_riscv64" }]')
+            tmp_path, self._platforms_body('[{ id = "linux_unknown" }]')
         )
         with pytest.raises(ConfigError, match="Unknown platform ids"):
             read_pyproject_config(path)

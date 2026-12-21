@@ -867,6 +867,40 @@ class TestNewPlatformIdsExpand:
         assert labels == {"py312-linux_armv7l"}
 
 
+@pytest.mark.parametrize(
+    "arch", ["ppc64", "ppc64le", "s390x", "riscv64", "loongarch64"]
+)
+def test_linux_target_uses_the_same_machine_for_markers_and_wheels(arch: str) -> None:
+    platform_id = f"linux_{arch}"
+    matrix = Matrix(
+        python="==3.13",
+        platforms=(PlatformSpec(platform_id, runs_on_libc=(2, 34)),),
+    )
+    (target,) = matrix.expand()
+
+    assert target.marker_env["platform_machine"] == arch
+    assert target.marker_env["sys_platform"] == "linux"
+    assert target.tags.accepts(f"demo-1-cp313-cp313-{platform_id}.whl")
+    assert target.tags.accepts(f"demo-1-cp313-cp313-manylinux_2_34_{arch}.whl")
+    assert not target.tags.accepts(f"demo-1-cp313-cp313-manylinux_2_35_{arch}.whl")
+    assert not target.tags.accepts(f"demo-1-cp313-cp313-musllinux_1_2_{arch}.whl")
+
+    musl = ResolveTarget.for_declared(
+        python_version="3.13", spec=PlatformSpec(platform_id, libc="musl")
+    )
+    assert musl.tags.accepts(f"demo-1-cp313-cp313-musllinux_1_2_{arch}.whl")
+    assert not musl.tags.accepts(f"demo-1-cp313-cp313-manylinux_2_34_{arch}.whl")
+
+
+def test_powerpc_byte_orders_are_distinct() -> None:
+    target = ResolveTarget.for_declared(
+        python_version="3.13", spec=PlatformSpec("linux_ppc64le")
+    )
+
+    assert target.tags.accepts("demo-1-cp313-cp313-manylinux2014_ppc64le.whl")
+    assert not target.tags.accepts("demo-1-cp313-cp313-manylinux2014_ppc64.whl")
+
+
 class TestPythonAxisEnvironment:
     def test_single_component_version_pads_python_version(self) -> None:
         """``python_version`` is padded to major.minor like full to three."""

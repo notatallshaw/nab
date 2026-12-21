@@ -37,6 +37,8 @@ from packaging.version import Version
 
 from nab_candidates.records import HashableRecord
 
+from .platforms import PLATFORM_ARCH, PLATFORM_KIND
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
@@ -128,10 +130,8 @@ def _libc_no_limit(libc: Libc) -> tuple[int, int]:
     return (LIBC_MAJOR[libc], _MAX_VERSION_PART)
 
 
-# Glibc 2.x minor floor a manylinux wheel may target, by arch.  manylinux1
-# (PEP 513) and manylinux2010 (PEP 571) cover only x86_64/i686; manylinux2014
-# (PEP 599, glibc 2.17) was the first to add other arches, so every other arch
-# stops at glibc 2.17.
+# packaging._manylinux enumerates glibc versions down to 2.17 outside x86.
+# Only x86_64 and i686 also have manylinux1 and manylinux2010 tags.
 _X86_MANYLINUX_ARCHS = frozenset({"x86_64", "i686"})
 _X86_GLIBC2_MINOR_FLOOR = 5
 _OTHER_GLIBC2_MINOR_FLOOR = 17
@@ -291,7 +291,7 @@ class PlatformSpec(HashableRecord):
     @property
     def arch(self) -> str:
         """The architecture suffix used in platform tags."""
-        return _PLATFORM_ARCH[self.platform_id]
+        return PLATFORM_ARCH[self.platform_id]
 
     @property
     def label(self) -> str:
@@ -321,32 +321,6 @@ class PlatformSpec(HashableRecord):
         return "".join(parts)
 
 
-# The arch suffix each platform id names in its wheel tags.
-_PLATFORM_ARCH: dict[str, str] = {
-    "linux_x86_64": "x86_64",
-    "linux_aarch64": "aarch64",
-    "macos_arm64": "arm64",
-    "macos_x86_64": "x86_64",
-    "windows_amd64": "amd64",
-    "windows_arm64": "arm64",
-    "linux_i686": "i686",
-    "linux_armv7l": "armv7l",
-}
-
-# The kind behind :func:`platform_kind`, which both tag generation and the
-# knob checks read.
-_PLATFORM_KIND: dict[str, str] = {
-    "linux_x86_64": "linux",
-    "linux_aarch64": "linux",
-    "macos_arm64": "macos",
-    "macos_x86_64": "macos",
-    "windows_amd64": "windows",
-    "windows_arm64": "windows",
-    "linux_i686": "linux",
-    "linux_armv7l": "linux",
-}
-
-
 def _check_version_max(key: str, version: tuple[int, int]) -> None:
     """Reject a version so high the tag list it names would exhaust memory."""
     if max(version) > _MAX_VERSION_PART:
@@ -359,7 +333,7 @@ def _check_version_max(key: str, version: tuple[int, int]) -> None:
 
 def platform_kind(platform_id: str) -> str | None:
     """Return a platform id's kind, or ``None`` if nab does not know the id."""
-    return _PLATFORM_KIND.get(platform_id)
+    return PLATFORM_KIND.get(platform_id)
 
 
 def _version_tag(version: tuple[int, int] | None) -> str:
@@ -441,7 +415,7 @@ def _linux_platform_tags(
 
 def _platform_tags_for_spec(spec: PlatformSpec) -> list[str]:
     """Build the platform-tag list for ``spec`` in preference order."""
-    kind = _PLATFORM_KIND[spec.platform_id]
+    kind = PLATFORM_KIND[spec.platform_id]
     arch = spec.arch
 
     if kind == "linux":

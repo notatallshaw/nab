@@ -42,6 +42,7 @@ from .boundaries import (
     patch_bounds,
 )
 from .environment import host_environment
+from .platforms import PLATFORM_MARKERS
 from .python import (
     apply_python_axis_overlay,
     check_python_patch,
@@ -63,61 +64,6 @@ __all__ = [
     "ResolveTarget",
     "declared_environment",
 ]
-
-
-# The OS/arch PEP 508 marker values per matrix platform id.  These are
-# the most common values for the named machine; they drive marker
-# evaluation only, never the resolver's own constraints.
-PLATFORM_MARKERS: dict[str, dict[str, str]] = {
-    "linux_x86_64": {
-        "sys_platform": "linux",
-        "platform_system": "Linux",
-        "platform_machine": "x86_64",
-        "os_name": "posix",
-    },
-    "linux_aarch64": {
-        "sys_platform": "linux",
-        "platform_system": "Linux",
-        "platform_machine": "aarch64",
-        "os_name": "posix",
-    },
-    "macos_arm64": {
-        "sys_platform": "darwin",
-        "platform_system": "Darwin",
-        "platform_machine": "arm64",
-        "os_name": "posix",
-    },
-    "macos_x86_64": {
-        "sys_platform": "darwin",
-        "platform_system": "Darwin",
-        "platform_machine": "x86_64",
-        "os_name": "posix",
-    },
-    "windows_amd64": {
-        "sys_platform": "win32",
-        "platform_system": "Windows",
-        "platform_machine": "AMD64",
-        "os_name": "nt",
-    },
-    "windows_arm64": {
-        "sys_platform": "win32",
-        "platform_system": "Windows",
-        "platform_machine": "ARM64",
-        "os_name": "nt",
-    },
-    "linux_i686": {
-        "sys_platform": "linux",
-        "platform_system": "Linux",
-        "platform_machine": "i686",
-        "os_name": "posix",
-    },
-    "linux_armv7l": {
-        "sys_platform": "linux",
-        "platform_system": "Linux",
-        "platform_machine": "armv7l",
-        "os_name": "posix",
-    },
-}
 
 
 # The interpreter-identity PEP 508 marker values per implementation.

@@ -11,9 +11,9 @@ from packaging.utils import BuildTag
 
 from nab_candidates.records import replace_record
 from nab_provider.index.files import WheelFile
+from nab_provider.targets.platforms import PLATFORM_ARCH
 from nab_provider.targets.tags import (
     _MACOS_TAG_FLOOR,
-    _PLATFORM_ARCH,
     PlatformSpec,
     TagSet,
     _platform_tags_for_spec,
@@ -59,7 +59,7 @@ macos_specs = st.sampled_from(MACOS_IDS).flatmap(
         platform_id=st.just(platform_id),
         runs_on_macos=st.none()
         | st.tuples(st.integers(10, 15), st.integers(0, 15)).filter(
-            lambda v: v >= _MACOS_TAG_FLOOR[_PLATFORM_ARCH[platform_id]]
+            lambda v: v >= _MACOS_TAG_FLOOR[PLATFORM_ARCH[platform_id]]
         ),
         free_threaded=st.booleans(),
     )
