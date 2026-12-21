@@ -43,6 +43,17 @@ When sources are allowed and no usable wheel remains, Nab reads source metadata.
 may need a [permitted build](build-policy.md). Wheel metadata can come from a
 [sidecar, range request or full download](lockfile.md#metadata-selection).
 
+### Wheels for different builds
+
+When a target leaves the PyPy or GraalPy ABI, Linux libc version, macOS version or Android API level
+open, different installations may select different wheels of the same release. By default, nab
+checks that the preferred wheels for those builds agree on dependencies, including extras. This can
+require additional metadata reads.
+
+If the wheels disagree, set `pypy-abi`, `graalpy-abi`, `runs-on-libc`, `runs-on-macos` or
+`android-api-level` in the [platform table](platform-tags.md). Use separate locks for builds that
+need different dependencies.
+
 ## Assuming wheel metadata is consistent
 
 To allow targets to reuse one wheel's metadata for a selected release:

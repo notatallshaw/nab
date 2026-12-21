@@ -62,7 +62,7 @@ from ..metadata import (
     metadata_deps_are_static,
     parse_metadata,
 )
-from ..policy import BuildPolicy
+from ..policy import BuildPolicy, DistPolicy
 from ..requirements.project import (
     InvalidProjectRequirementError,
     normalize_project_extra,
@@ -977,7 +977,7 @@ def _assumed_wheel_dependencies(
 ) -> WheelMetadata | None:
     """Borrow wheel dependency fields for an explicitly opted-in release."""
     for wheel in _assumed_wheel_candidates(provider, package, version):
-        text = _read_assumed_wheel(provider, package, str(version), wheel)
+        text = _read_wheel_metadata(provider, package, str(version), wheel)
         if text is None:
             continue
 
@@ -998,25 +998,27 @@ def _assumed_wheel_dependencies(
     return None
 
 
-def _read_assumed_wheel(
+def _read_wheel_metadata(
     provider: Provider, package: str, version: str, wheel: WheelFile
 ) -> str | None:
-    """Read a wheel's own metadata without making it an install candidate."""
+    """Read this wheel alone, without substituting source metadata."""
     url = wheel.metadata_url or wheel.url
     index = provider.coordinator.index
-    text, _ = index.get_metadata_with_origin(package, version, url)
+    text, from_sdist = index.get_metadata_with_origin(package, version, url)
     if text is not None:
-        return text
+        return None if from_sdist else text
 
-    text, _, error = _read_direct_wheel_metadata(provider, wheel, package, version)
+    text, from_sdist, error = _read_direct_wheel_metadata(
+        provider, wheel, package, version
+    )
     if error is not None:
         raise error
     if text is None and is_bare_remote_wheel(wheel):
-        text, _ = _read_range_metadata(
+        text, from_sdist = _read_range_metadata(
             provider, package, version, wheel.url, wheel.hashes
         )
 
-    return text
+    return None if from_sdist else text
 
 
 def _augment_from_pyproject(
@@ -1679,27 +1681,67 @@ def target_dep_signature(
     return (base_deps, extra_deps_map, url_buckets)
 
 
+def _variant_wheels(
+    provider: Provider, key: tuple[str, Version], wheels: list[WheelFile]
+) -> set[str]:
+    """Find distinct install choices on a declared target."""
+    target = provider.target
+    tags = provider.wheel_tags
+    if target is None or tags is None or target.platform_spec is None:
+        return set()
+
+    package, version = key
+    policy = provider.effective_dist_policy(
+        package, version, provider.serving_index(package)
+    )
+    if policy is DistPolicy.SDIST_ONLY:
+        return set()
+
+    # Match pick_metadata_wheel's sidecar preference within each variant.
+    ordered = sorted(wheels, key=lambda wheel: not wheel.has_metadata)
+    return {
+        wheel.filename for wheel in tags.variant_wheels(target.platform_spec, ordered)
+    }
+
+
+def _variant_metadata(
+    provider: Provider, key: tuple[str, Version], wheel: WheelFile
+) -> WheelMetadata:
+    """Require the metadata of a wheel an installer can select on another build."""
+    package, version = key
+    text = _read_wheel_metadata(provider, package, str(version), wheel)
+    if text is None:
+        msg = (
+            f"Cannot verify dependencies of {wheel.filename}. Pin the target ABI"
+            " or deployment version, or supply a dependencies override."
+        )
+        raise SiblingMetadataDivergenceError(msg)
+
+    try:
+        metadata = _parsed_metadata(provider, key, text)
+    except ValueError as exc:
+        msg = f"Invalid metadata for {wheel.filename}: {exc}"
+        raise MetadataError(msg) from exc
+
+    _reject_foreign_metadata(key, metadata)
+    _reject_incompatible_python(
+        provider, key, _effective_metadata(provider, key, metadata)
+    )
+
+    return metadata
+
+
 def check_sibling_metadata_divergence(
     provider: Provider,
     versions: Sequence[tuple[Version, DistFile]],
     package: str,
     version: Version,
 ) -> bool:
-    """Return whether resident tie siblings were compared, raising on divergence.
+    """Compare wheels that can win on separate builds, plus resident ties.
 
-    nab reads one version's dependencies from the wheel the target's tags rank
-    most preferred and treats it as authoritative.  Two wheels the target's own
-    rules cannot rank against each other (a tie) can still declare different
-    target-effective dependencies, so pinning from one silently disagrees with
-    an install of the other.
-
-    Only siblings already resident in the shared index are compared; this never
-    fetches.  On the first tie sibling whose projection differs from the pick's,
-    a :class:`~nab_provider.provider.SiblingMetadataDivergenceError` is raised.  It
-    is deliberately not a :class:`~nab_provider.provider.MetadataError`, which
-    :meth:`~nab_provider.provider.Provider._look_ahead_ok` would turn into a
-    dropped candidate: dropping would silently remove a version an installer can
-    legitimately install.
+    The provider has already parsed the chosen wheel. An optional tie check
+    uses only resident text. A wheel preferred on another covered build needs
+    its own metadata even when that requires a read.
     """
     tags = provider.wheel_tags
     _, _, normalized = provider.split_and_normalize(package)
@@ -1708,53 +1750,69 @@ def check_sibling_metadata_divergence(
     if not isinstance(pick, WheelFile):
         return False
 
-    ver_str = str(version)
-    index = provider.coordinator.index
-
-    pick_text = _resident_wheel_text(index, normalized, ver_str, pick)
-    if pick_text is None:
-        return False
-
-    wheels = _tie_candidate_wheels(provider, indexed, version, tags)
+    wheels = _sibling_wheels(provider, indexed, version, tags)
     if len(wheels) <= 1:
         return False
 
-    pick_key = None if tags is None else tags.wheel_rank(pick.filename)
     sig_key = (normalized, version)
+    index = provider.coordinator.index
+    eligible = [wheel for wheel in wheels if pick.yanked or not wheel.yanked]
+    variants = _variant_wheels(provider, sig_key, eligible)
+    pick_key = None if tags is None else tags.wheel_rank(pick.filename)
+    pick_text = _resident_wheel_text(index, normalized, str(version), pick)
     pick_sig: TargetDepSignature | None = None
-    for sibling in wheels:
-        if sibling.yanked and not pick.yanked:
+    for sibling in eligible:
+        if sibling is pick:
             continue
-        if sibling is pick or not _wheels_tie(tags, pick_key, sibling.filename):
-            continue
-        sibling_sig = _tie_sibling_signature(provider, index, sig_key, sibling)
-        if sibling_sig is None:
-            continue
-        if pick_sig is None:
-            pick_sig = target_dep_signature(
-                provider, sig_key, parse_metadata(pick_text)
+
+        sibling_sig: TargetDepSignature | None
+        if sibling.filename in variants:
+            metadata = _variant_metadata(provider, sig_key, sibling)
+
+            # A marker absent from the first wheel may split the Python minor.
+            provider.consulted_markers.update(
+                req.marker for req in metadata.requires_dist if req.marker is not None
             )
-        if sibling_sig == pick_sig:
+            sibling_sig = target_dep_signature(provider, sig_key, metadata)
+        elif pick_text is not None and _wheels_tie(tags, pick_key, sibling.filename):
+            sibling_sig = _tie_sibling_signature(provider, index, sig_key, sibling)
+            if sibling_sig is None:
+                continue
+        else:
             continue
+
+        if pick_sig is None:
+            # Local wheels have no resident sidecar, but the provider has already
+            # parsed the chosen wheel by the time it checks alternative builds.
+            selected = (
+                _parsed_metadata(provider, sig_key, pick_text)
+                if pick_text is not None
+                else provider.metadata_cache[sig_key]
+            )
+            pick_sig = target_dep_signature(provider, sig_key, selected)
+
+        if pick_sig == sibling_sig:
+            continue
+
         labels = _divergent_dep_labels(pick_sig, sibling_sig)
         msg = (
-            f"{package} {version} has tie-ranked wheels {pick.filename} and"
-            f" {sibling.filename} that declare different dependencies for this"
-            f" target ({', '.join(labels)}). Pin the dependencies with a"
-            f" per-package dependencies override to resolve this version."
+            f"{package} {version} wheels {pick.filename} and {sibling.filename}"
+            f" declare different dependencies for this target ({', '.join(labels)})."
+            " Pin the target ABI or deployment version, or supply a"
+            " dependencies override."
         )
         raise SiblingMetadataDivergenceError(msg)
 
     return pick_sig is not None
 
 
-def _tie_candidate_wheels(
+def _sibling_wheels(
     provider: Provider,
     indexed: VersionDists,
     version: Version,
     tags: TagSet | None,
 ) -> list[WheelFile]:
-    """Return the wheels of ``version`` that could tie the pick.
+    """Return the candidate wheels of ``version`` when there are several.
 
     ``sibling_wheels`` holds only the versions publishing more than one wheel,
     so a version missing from it ties nothing and answers empty.
@@ -1864,14 +1922,7 @@ def _wheels_tie(
     pick_key: tuple[int, tuple[int, str]] | None,
     sibling_filename: str,
 ) -> bool:
-    """Whether a sibling wheel ties the pick under the target's install rules.
-
-    With no tag axis nothing ranks the wheels that :func:`_python_axis_narrowed`
-    left standing, so each of them is a real ambiguity.  Otherwise a sibling
-    ties only when its :meth:`~nab_provider.targets.tags.TagSet.wheel_rank` key equals
-    the pick's and is not None; a sibling the pick ranks strictly below is
-    never installed and is exempt.
-    """
+    """Whether the target gives this wheel the same rank as the pick."""
     if tags is None:
         return True
     sibling_key = tags.wheel_rank(sibling_filename)

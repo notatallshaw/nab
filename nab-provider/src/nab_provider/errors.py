@@ -108,12 +108,7 @@ class InvalidUploadTimeError(Exception):
 
 
 class SiblingMetadataDivergenceError(Exception):
-    """Raised when a version's tie-ranked wheels declare different target deps.
-
-    nab reads one wheel's dependencies per version, so a tie whose wheels
-    disagree is an ambiguity: pinning from one silently contradicts an install
-    of the other.
-    """
+    """Wheels selectable for the same target disagree on its dependencies."""
 
 
 class SourceNameMismatchError(Exception):

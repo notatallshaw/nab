@@ -12,6 +12,7 @@ from nab.cli import run
 from nab_project.toml_io import loads
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
+from nab_provider.testing import make_metadata
 
 from ._local_artifacts import make_wheel_archive, publish_artifacts
 
@@ -332,3 +333,41 @@ def test_graalpy_lock_selects_native_wheels_and_markers(
         list(lock.select(environment=cpython.marker_env, tags=cpython.tags.ordered))
         == []
     )
+
+
+def test_android_wheels_with_different_dependencies_need_an_api_level(
+    tmp_path: Path,
+) -> None:
+    index = tmp_path / "index"
+    artifacts = {}
+    for level, dependency in [(24, "older"), (25, "newer")]:
+        tag = f"cp313-cp313-android_{level}_arm64_v8a"
+        metadata = make_metadata("demo", "1", dependency)
+        artifacts[f"demo-1-{tag}.whl"] = make_wheel_archive("demo", "1", metadata, tag)
+
+        pure = make_wheel_archive(
+            dependency, "1", make_metadata(dependency, "1"), "py3-none-any"
+        )
+        publish_artifacts(index, dependency, {f"{dependency}-1-py3-none-any.whl": pure})
+    publish_artifacts(index, "demo", artifacts)
+
+    project = tmp_path / "pyproject.toml"
+    project.write_text(
+        '[project]\nname = "example"\nversion = "1"\ndependencies = ["demo"]\n'
+        f'[[tool.nab.indexes]]\nname = "local"\nurl = "{index.as_uri()}"\n'
+        '[tool.nab.environment]\npython = "3.13"\n'
+        '[tool.nab.environment.platform]\nid = "android_arm64_v8a"\n',
+        encoding="utf-8",
+    )
+    output = tmp_path / "pylock.toml"
+    args = ["lock", str(project), "--offline", "--no-cache", "--output", str(output)]
+
+    assert run(args) == 1
+    assert not output.exists()
+
+    with project.open("a", encoding="utf-8") as config:
+        config.write("android-api-level = 24\n")
+
+    assert run(args) == 0
+    lock = Pylock.from_dict(loads(output.read_text(encoding="utf-8")))
+    assert {package.name for package in lock.packages} == {"demo", "older"}
