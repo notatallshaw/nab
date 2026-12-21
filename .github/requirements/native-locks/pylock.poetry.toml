@@ -228,17 +228,17 @@ sha256 = "0555f595f0c11827b2560d7f426cb8e7f149647fea4c51c459145864aca46d4c"
 
 [[packages]]
 name = "distlib"
-version = "0.4.4"
+version = "0.4.5"
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "distlib-0.4.4-py2.py3-none-any.whl"
-upload-time = 2026-10-16T13:56:32.053304+00:00
-url = "https://files.pythonhosted.org/packages/c1/2b/238f02a4927fa2e27aa995371d240a468b52e42eae44a678434aff736b38/distlib-0.4.4-py2.py3-none-any.whl"
-size = 472099
+name = "distlib-0.4.5-py2.py3-none-any.whl"
+upload-time = 2026-12-10T09:04:46.775089+00:00
+url = "https://files.pythonhosted.org/packages/1d/d5/c1a09b870fda9602ec8fd697dbf9db64c326221326739df18e40dc3c8e25/distlib-0.4.5-py2.py3-none-any.whl"
+size = 474094
 
 [packages.wheels.hashes]
-sha256 = "cf09d55b1e85a89576b036aeb71550bfd68320f3f21761ca329eadadad918638"
+sha256 = "5ecb9de421959c555a9c322614685c4584c5875030047663ae54042ffca80a61"
 
 [[packages]]
 name = "dulwich"
@@ -284,18 +284,18 @@ sha256 = "f670b443830b75aca3f00b75949efa20f4b2a80302ec7a21505c28dd54cffd43"
 
 [[packages]]
 name = "filelock"
-version = "4.3.3"
+version = "4.5.3"
 requires-python = ">=3.11"
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "filelock-4.3.3-py3-none-any.whl"
-upload-time = 2026-12-04T18:20:47.249748+00:00
-url = "https://files.pythonhosted.org/packages/89/27/26e0ff3ad56081f0b33527ca308ff7ca75bbb6783013f63ba4f1f6cfa894/filelock-4.3.3-py3-none-any.whl"
-size = 245561
+name = "filelock-4.5.3-py3-none-any.whl"
+upload-time = 2026-12-13T04:21:29.914068+00:00
+url = "https://files.pythonhosted.org/packages/f5/f4/a6fdaf33401c9dd6de542823fa4855d0d8ec4379c4da841974cbe5264061/filelock-4.5.3-py3-none-any.whl"
+size = 249744
 
 [packages.wheels.hashes]
-sha256 = "a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3"
+sha256 = "06886998a31a109eba424856c325ba935bc3a3d4c78e902b64a0179780f33ea9"
 
 [[packages]]
 name = "findpython"
@@ -373,18 +373,18 @@ sha256 = "72412b3d2491b60287ed0d261b197e3b1b884212a2054925cc486a8f3d878372"
 
 [[packages]]
 name = "idna"
-version = "3.21"
+version = "3.22"
 requires-python = ">=3.10"
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "idna-3.21-py3-none-any.whl"
-upload-time = 2026-12-04T01:41:55.252470+00:00
-url = "https://files.pythonhosted.org/packages/1a/b2/3b613e8a32f9de30d202ae40031f4946248eb716797a3ecb4fc9d9610ef5/idna-3.21-py3-none-any.whl"
-size = 69750
+name = "idna-3.22-py3-none-any.whl"
+upload-time = 2026-12-10T23:00:31.536272+00:00
+url = "https://files.pythonhosted.org/packages/30/a7/caf58945e4b58d65a2e1600a58874c054186ed409c4ea39de423a0862dcb/idna-3.22-py3-none-any.whl"
+size = 70668
 
 [packages.wheels.hashes]
-sha256 = "387ab0bbea1ee7a196ea5b24eb007bad0242cc3127fe96713939942bc9e720d7"
+sha256 = "31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4"
 
 [[packages]]
 name = "installer"
@@ -536,7 +536,7 @@ sha256 = "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
 
 [[packages]]
 name = "pbs-installer"
-version = "2026.12.1"
+version = "2026.12.11"
 requires-python = ">=3.10"
 dependencies = [
     { name = "httpx2" },
@@ -544,13 +544,13 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "pbs_installer-2026.12.1-py3-none-any.whl"
-upload-time = 2026-12-01T23:02:39.559455+00:00
-url = "https://files.pythonhosted.org/packages/d8/39/f663d34cba7eb21624636df8a03d479f7159d175b1128f8ea621abfaf48a/pbs_installer-2026.12.1-py3-none-any.whl"
-size = 115589
+name = "pbs_installer-2026.12.11-py3-none-any.whl"
+upload-time = 2026-12-11T23:02:42.857206+00:00
+url = "https://files.pythonhosted.org/packages/e6/41/439e66e007bd7c3483598c4e3d63a8c918f854ca467e58f293a673ab3842/pbs_installer-2026.12.11-py3-none-any.whl"
+size = 118492
 
 [packages.wheels.hashes]
-sha256 = "952c3fea2c76558fca3062ad3e54f45a8412d4e744ab841ec292b0779bed9a59"
+sha256 = "71d56870efda5dde596e7d6b4da62bba76cc3a13d00fb667417da23b7e55e8cd"
 
 [[packages]]
 name = "pkginfo"
@@ -569,22 +569,22 @@ sha256 = "98c7aaa804dfe017b0de65d4b41a2f4649a656f43d3c21525b13e8075716fa1b"
 
 [[packages]]
 name = "platformdirs"
-version = "4.14.9"
+version = "4.14.10"
 requires-python = ">=3.11"
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "platformdirs-4.14.9-py3-none-any.whl"
-upload-time = 2026-11-27T20:53:43.511716+00:00
-url = "https://files.pythonhosted.org/packages/3b/e7/fc53dfd2f9469cce9be9c58385bdcdb5087e790c135c9dadd4cc8401bb3d/platformdirs-4.14.9-py3-none-any.whl"
-size = 94272
+name = "platformdirs-4.14.10-py3-none-any.whl"
+upload-time = 2026-12-09T02:06:04.913253+00:00
+url = "https://files.pythonhosted.org/packages/30/d1/e53f93d1c9aa896c5ac3519fe96f159a04b7f2c141ffe44c5791014ea0ac/platformdirs-4.14.10-py3-none-any.whl"
+size = 94491
 
 [packages.wheels.hashes]
-sha256 = "d0d3a23e7ff282cfa94b77f5a22b81030dcb68ba0430f90c74f4bd8d090782ea"
+sha256 = "07e98f10d92bf06a67da3ed7c0ddaf972b44d2325294e42e63bf7ac56eb98207"
 
 [[packages]]
 name = "poetry"
-version = "2.5.2"
+version = "2.5.3"
 requires-python = "<4.0,>=3.10"
 dependencies = [
     { name = "build" },
@@ -611,13 +611,13 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "poetry-2.5.2-py3-none-any.whl"
-upload-time = 2026-11-21T09:37:33.299368+00:00
-url = "https://files.pythonhosted.org/packages/f0/e7/acb48974459ae5614ba35d7a6145ab7c8ccb273dbbf3bc9109722b1842bb/poetry-2.5.2-py3-none-any.whl"
-size = 307823
+name = "poetry-2.5.3-py3-none-any.whl"
+upload-time = 2026-12-08T16:26:48.617604+00:00
+url = "https://files.pythonhosted.org/packages/10/bc/94eae610f8af4da2565e4b81b71adcd64e24054ee8b4376726290db7c11c/poetry-2.5.3-py3-none-any.whl"
+size = 307869
 
 [packages.wheels.hashes]
-sha256 = "fa8f10da214f180c11a55e0a468d4ca9d05d984c14de4d5c53e404fe4eec8215"
+sha256 = "63ef7b008e6a2372c5c1747bf3d5247df2320005dbefaa3c3fc82669e63ba497"
 
 [[packages]]
 name = "poetry-core"
@@ -666,7 +666,7 @@ sha256 = "5fc53fdac9f7bd63fbcdc868fb5f90b4784d78a53a3d3388cd738b807441a20b"
 
 [[packages]]
 name = "python-discovery"
-version = "1.9.10"
+version = "1.9.12"
 requires-python = ">=3.9"
 dependencies = [
     { name = "filelock" },
@@ -674,13 +674,13 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "python_discovery-1.9.10-py3-none-any.whl"
-upload-time = 2026-12-04T15:44:01.173986+00:00
-url = "https://files.pythonhosted.org/packages/e7/2d/2ad82a254f697b28910aa18f461ad417c900e49d66c057b8cc8fcc72746c/python_discovery-1.9.10-py3-none-any.whl"
-size = 100527
+name = "python_discovery-1.9.12-py3-none-any.whl"
+upload-time = 2026-12-12T15:56:07.026935+00:00
+url = "https://files.pythonhosted.org/packages/a8/8e/92151d39ce927d3c568748eca74c06b20ead0ff64d96f33f800cc0d69c96/python_discovery-1.9.12-py3-none-any.whl"
+size = 100961
 
 [packages.wheels.hashes]
-sha256 = "c58a4bdba347a890db32a2d715025aa7445436dddd117614f1199de00a3d04b9"
+sha256 = "097f976582fd19a46aa223d91a36f8b1778f5739724623d7df18bd4165cecd2b"
 
 [[packages]]
 name = "rapidfuzz"
@@ -846,7 +846,7 @@ sha256 = "0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3"
 
 [[packages]]
 name = "virtualenv"
-version = "21.16.0"
+version = "21.17.5"
 requires-python = ">=3.10"
 dependencies = [
     { name = "distlib" },
@@ -858,17 +858,17 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "virtualenv-21.16.0-py3-none-any.whl"
-upload-time = 2026-12-05T04:35:34.370827+00:00
-url = "https://files.pythonhosted.org/packages/54/9e/8fdc6e0fcd22b79a51f527651db33235c377fb0e56f7f0c465da57aca472/virtualenv-21.16.0-py3-none-any.whl"
-size = 3010829
+name = "virtualenv-21.17.5-py3-none-any.whl"
+upload-time = 2026-12-12T16:18:33.453660+00:00
+url = "https://files.pythonhosted.org/packages/ac/93/8543497e133b6d9494412b2c5fae4e79bd5dbe73b29ff09b5c57ff855947/virtualenv-21.17.5-py3-none-any.whl"
+size = 3012764
 
 [packages.wheels.hashes]
-sha256 = "99bff8fa0105f9a18ce53d2e5e64c9c5a9014c085df3789634f794e347677623"
+sha256 = "29b636fa839139eaf473a5cbb6ef4459af1ed8bb9b4b0be5dcc337f42a3073a6"
 
 [tool.nab]
 nab-version = "0.0.35.dev0"
-created-at = 2026-12-14T23:02:12.051108+00:00
+created-at = 2026-12-21T13:21:12.292248+00:00
 command-line = [
     "nab",
     "lock",
@@ -889,6 +889,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "92c301861eed09b7328ceddfaed6a110c114a82579ee24e6b484a22ef21e9396"
-selection-inputs-sha256 = "b0876968569fa4a7cd88578d0e7c466fe1af9dbeba95cb684b1fdaaa9434dab5"
-contents-sha256 = "0140f76294aa5624086c47b7ed0ad6851b999803a743d5e9eb7a23e5a89c1682"
+all-inputs-sha256 = "4666fcd5af43e0e1ad2b590aeaf644e523d712498ad9440f119bda3df8f3a17c"
+selection-inputs-sha256 = "3333f008ef54373005ca4a672998e96ff35f3cf4a134675bd28ac89e72ae3f24"
+contents-sha256 = "bded3badec4932dd34667cf2ff3192fb6f87386abcef144511d046b2a69f9cd9"
