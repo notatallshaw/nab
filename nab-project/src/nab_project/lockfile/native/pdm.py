@@ -10,8 +10,10 @@ from packaging.utils import canonicalize_name
 
 from nab_candidates.records import replace_record
 from nab_provider.targets.markers import intractable_as_error
+from nab_provider.targets.tags import wheel_tag_set
 
 from ..errors import LockValidationError
+from ..model import IndexPin
 from .common import (
     configuration_table,
     distribution_files,
@@ -29,9 +31,7 @@ if TYPE_CHECKING:
 
     from packaging.pylock import Package
 
-    from nab_provider.targets.model import ResolveTarget
-
-    from ..model import LockInput
+    from ..model import LockInput, TargetLock
     from .projection import ProjectedPackage
 
     _PdmSource = dict[str, str | bool | list[dict[str, str]] | None]
@@ -161,8 +161,34 @@ def _membership(
     return result
 
 
-def _pdm_target(target: ResolveTarget) -> dict[str, str | bool]:
+def _check_platform_files(platform: str, lock: TargetLock) -> None:
+    """Check the files selected for this target independently of other targets."""
+    # dep-logic 0.8.1 parses LoongArch but omits its manylinux tags.
+    if not (platform.startswith("manylinux_") and platform.endswith("_loongarch64")):
+        return
+
+    for pin in lock.pins.values():
+        if not isinstance(pin, IndexPin) or pin.sdist is not None:
+            continue
+
+        fallback = frozenset(
+            tag
+            for wheel in pin.wheels
+            for tag in wheel_tag_set(wheel.filename) or ()
+            if tag.platform in {"any", "linux_loongarch64"}
+        )
+        if not lock.target.tags.accepts_tags(fallback):
+            msg = (
+                f"PDM cannot install {pin.name}=={pin.version} from manylinux"
+                " wheels on LoongArch. Use the pylock format."
+            )
+            raise LockValidationError(msg)
+
+
+def _pdm_target(lock: TargetLock) -> dict[str, str | bool]:
     """Translate the resolved Python, platform and ABI into PDM's target table."""
+    target = lock.target
+
     # PDM rejects GraalPy in a single target. Omitting the implementation
     # in a mixed matrix would also lose the restriction on this target.
     if target.implementation == "graalpy":
@@ -208,6 +234,8 @@ def _pdm_target(target: ResolveTarget) -> dict[str, str | bool]:
             major, minor = spec.runs_on_macos
             platform = f"macos_{major}_{minor}_{platform.removeprefix('macos_')}"
         free_threaded = spec.free_threaded
+
+    _check_platform_files(platform, lock)
 
     version = (
         target.python_full_version
@@ -261,7 +289,7 @@ def write_pdm_lock(
     # Conflict forks can share a single PDM target declaration.
     targets = {}
     for lock in lock_input.targets.values():
-        target = _pdm_target(lock.target)
+        target = _pdm_target(lock)
         targets[tuple(target.items())] = target
 
     content_hash = pdm_content_hash(document, import_tool_settings=import_tool_settings)
