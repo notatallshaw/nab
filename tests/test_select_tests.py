@@ -121,6 +121,27 @@ def test_full_linux_compatibility_runs_when_there_is_no_pr_diff() -> None:
     assert json.loads(outputs["allowed-skips"]) == []
 
 
+@pytest.mark.parametrize(
+    ("path", "required"),
+    [
+        ("nab-provider/src/nab_provider/targets/tags.py", True),
+        ("nab-provider/tests/targets/test_target.py", True),
+        ("src/nab/config/values/targets.py", True),
+        ("tasks/ci/check_target.py", True),
+        (".github/workflows/test.yml", True),
+        ("nab-provider/src/nab_provider/targets/README.md", False),
+        ("nab-provider/src/nab_provider/provider.py", False),
+    ],
+)
+def test_target_checks_are_required_only_when_selected(
+    path: str, *, required: bool
+) -> None:
+    outputs = select_tests.job_outputs(list(WORKSPACES), WORKSPACES, [path])
+
+    assert outputs["targets"] == str(required).lower()
+    assert ("targets" in json.loads(outputs["allowed-skips"])) != required
+
+
 def test_combined_changes_and_empty_comparison() -> None:
     assert select_tests.select_workspaces(
         ["src/nab/cli.py", "nab-index/tests/test_client.py"], WORKSPACES
@@ -284,7 +305,8 @@ def test_pr_comparison_writes_selected_arguments(repository: Path) -> None:
         "dists=true",
         "standalone=false",
         "properties=true",
-        'allowed-skips=["crosshair-tests", "standalone"]',
+        "targets=false",
+        'allowed-skips=["crosshair-tests", "targets", "standalone"]',
     ]
 
 

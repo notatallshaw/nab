@@ -26,6 +26,7 @@ jobs:
       test-matrix: ${{ steps.select.outputs.test-matrix }}
       benchmark-matrix: ${{ steps.select.outputs.benchmark-matrix }}
       properties: ${{ steps.select.outputs.properties }}
+      targets: ${{ steps.select.outputs.targets }}
       workspaces: ${{ steps.select.outputs.workspaces }}
       test-paths: ${{ steps.select.outputs.test-paths }}
       resolver: ${{ steps.select.outputs.resolver }}
@@ -95,6 +96,41 @@ jobs:
         run: |
           read -r -a workspaces <<< "$WORKSPACES"
           python -m nox -s tests -- "${workspaces[@]}"
+
+  targets:
+    needs: select
+    if: needs.select.outputs.targets == 'true'
+    name: Target / ${{ matrix.platform }} / ${{ matrix.python }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-latest, python: "graalpy-25.6.5", platform: linux_x86_64, implementation: graalpy}
+          - {runner: ubuntu-latest, python: "pypy3.11-v7.3.23", platform: linux_x86_64, implementation: pypy}
+          - {runner: ubuntu-24.04-arm, python: "3.13", platform: linux_aarch64, architecture: arm64}
+          - {runner: macos-15, python: "3.13", platform: macos_arm64, architecture: arm64}
+          - {runner: macos-15-intel, python: "3.13", platform: macos_x86_64}
+          - {runner: windows-2025, python: "3.13", platform: windows_x86_on_amd64, architecture: x86}
+          - {runner: windows-2025, python: "3.13", platform: windows_amd64}
+          - {runner: windows-11-arm, python: "3.13", platform: windows_arm64, architecture: arm64}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: ${{ matrix.architecture || 'x64' }}
+      - name: Install the tag and marker reference
+        run: 'python -m pip install --only-binary :all: packaging==26.4'
+      - name: Compare the declared target with this interpreter
+        env:
+          TARGET_PLATFORM: ${{ matrix.platform }}
+          TARGET_IMPLEMENTATION: ${{ matrix.implementation || 'cpython' }}
+        shell: bash
+        run: python tasks/ci/check_target.py "$TARGET_PLATFORM" "$TARGET_IMPLEMENTATION"
 
   benchmarks:
     needs: select
@@ -294,6 +330,7 @@ jobs:
     needs:
       - select
       - test
+      - targets
       - benchmarks
       - property-tests
       - crosshair-tests

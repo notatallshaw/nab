@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
-from packaging.tags import Tag, compatible_tags, generic_tags
+from packaging.tags import Tag, compatible_tags, generic_tags, platform_tags
 
 from nab_provider.index.files import WheelFile
 from nab_provider.targets.model import PLATFORM_MARKERS
@@ -1445,6 +1445,23 @@ class TestLinuxPlatformOrderMatchesSysTags:
     serves plain ``linux_*`` wheels can tell the two apart; PyPI rejects
     them, so this is about local and private indexes.
     """
+
+    @pytest.mark.skipif(
+        not any(tag.startswith("manylinux_") for tag in platform_tags()),
+        reason="needs the host glibc version",
+    )
+    @pytest.mark.parametrize(
+        "arch", ["ppc64", "ppc64le", "s390x", "riscv64", "loongarch64"]
+    )
+    def test_other_linux_architectures_match_packaging(self, arch: str) -> None:
+        # Change only the architecture. Both generators use the runner's glibc.
+        with patch("sysconfig.get_platform", return_value=f"linux-{arch}"):
+            expected = list(platform_tags())
+
+        _, major, minor, _ = expected[1].split("_", 3)
+        spec = PlatformSpec(f"linux_{arch}", runs_on_libc=(int(major), int(minor)))
+
+        assert _platform_tags_for_spec(spec) == expected
 
     def test_plain_linux_tag_comes_first(self) -> None:
         platforms = _platform_tags_for_spec(PlatformSpec("linux_x86_64"))
