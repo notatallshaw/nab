@@ -359,15 +359,18 @@ def _check_saved_inputs(  # noqa: PLR0913 - explicit saved-lock input and select
                 lock, target, [*fork.requirements, *constraints, *local_requirements]
             ):
                 if isinstance(lock, Pylock):
-                    versions = {
-                        str(package.name): package.version
-                        for package, _ in lock.select(
-                            environment=marker_environment(sliced.marker_env),
-                            tags=sliced.tags.ordered,
-                            extras=selected_extras,
-                            dependency_groups=selected_groups,
-                        )
-                    }
+                    wheels = (
+                        wheel
+                        for package in lock.packages
+                        for wheel in package.wheels or ()
+                    )
+                    selected = lock.select(
+                        environment=marker_environment(sliced.marker_env),
+                        tags=sliced.tags.ordered_for_wheels(wheels),
+                        extras=selected_extras,
+                        dependency_groups=selected_groups,
+                    )
+                    versions = {str(pkg.name): pkg.version for pkg, _ in selected}
                 else:
                     versions = lock.fixed_versions(sliced, fork.selection)
                 _check_fixed_solution(
