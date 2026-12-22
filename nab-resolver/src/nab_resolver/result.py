@@ -8,12 +8,13 @@ from collections import deque
 from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Iterator
+    from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 
     from .types import PackageType
 
-__all__ = ["IncompleteSelectionError", "walk_selected"]
+__all__ = ["IncompleteSelectionError", "dependency_origins", "walk_selected"]
 
+OriginType = TypeVar("OriginType")
 SelectedCandidateType = TypeVar("SelectedCandidateType")
 
 
@@ -59,3 +60,35 @@ def walk_selected(
         seen.add(package)
         yield package, candidate, dependencies
         pending.extend(child for child in dependencies if child not in seen)
+
+
+def dependency_origins(
+    roots: Mapping[OriginType, Iterable[PackageType]],
+    dependencies: Callable[[PackageType], Iterable[PackageType]],
+) -> dict[PackageType, list[OriginType]]:
+    """Report which requests reach each package, in the order of the requests.
+
+    Each request can start at several package keys. Read dependencies once per
+    key, even across requests. Keep distinct keys for optional dependencies
+    until the caller projects the result onto the packages it will install.
+    """
+    origins: dict[PackageType, list[OriginType]] = {}
+    children: dict[PackageType, tuple[PackageType, ...]] = {}
+    for origin, starts in roots.items():
+        pending = list(starts)
+        while pending:
+            package = pending.pop()
+            requests = origins.get(package)
+            if requests is None:
+                children[package] = tuple(dependencies(package))
+                origins[package] = [origin]
+            elif requests[-1] is origin:
+                # Each request finishes before the next starts. Its presence
+                # at the end of the list also breaks cycles within this walk.
+                continue
+            else:
+                requests.append(origin)
+
+            pending.extend(children[package])
+
+    return origins

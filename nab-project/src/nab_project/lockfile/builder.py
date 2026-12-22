@@ -31,6 +31,7 @@ __lazy_modules__ = (
     "nab_provider.sources.archive",
     "nab_provider.sources.vcs_request",
     "nab_resolver.diagnostics",
+    "nab_resolver.result",
     "packaging.specifiers",
     "packaging.utils",
     "pathlib",
@@ -65,6 +66,7 @@ from nab_provider.policy import DistPolicy
 from nab_provider.sources.archive import ArchiveRequest
 from nab_provider.sources.vcs_request import VcsRequest
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
+from nab_resolver.result import dependency_origins
 
 from .. import toml_io
 from ..paths import path_state
@@ -365,6 +367,7 @@ def build_target_lock(
             pins,
             base_roots=base_roots,
             selector_roots=selector_roots or {},
+            normalized_names=normalized_names,
         )
 
     return TargetLock(
@@ -452,6 +455,7 @@ def _membership_gates(
     *,
     base_roots: Iterable[str],
     selector_roots: Mapping[tuple[str, str], Iterable[str]],
+    normalized_names: dict[str, NormalizedName],
 ) -> dict[str, tuple[tuple[str, str], ...]]:
     """Name every install context that reaches each package.
 
@@ -472,51 +476,38 @@ def _membership_gates(
     Empty roots on both sides produce no membership conditions. The lock
     has no selection or name for the project's own dependencies.
     """
-    pinned = {canonicalize_name(name): version for name, version in pins.items()}
-
-    reach: defaultdict[str, set[tuple[str, str]]] = defaultdict(set)
-    for name in _reachable_names(provider, pinned, base_roots):
-        reach[name].add(BASE_MEMBER)
-    for member, roots in selector_roots.items():
-        for name in _reachable_names(provider, pinned, roots):
-            reach[name].add(member)
-    return {name: tuple(sorted(members)) for name, members in reach.items()}
-
-
-def _reachable_names(
-    provider: LockInputProvider,
-    pinned: Mapping[NormalizedName, Version],
-    roots: Iterable[str],
-) -> set[str]:
-    """Return the pinned names reachable from ``roots`` at their pinned versions.
-
-    The walk is over resolver keys, so a ``name[extra]`` root pulls in
-    that extra's dependencies on top of the package's own.
-    """
-    reached: set[str] = set()
-    seen: set[str] = set()
-    stack = list(roots)
+    pinned = {
+        _lock_name(name, normalized_names): version for name, version in pins.items()
+    }
     extra_deps_map = provider.extra_deps_map
 
-    while stack:
-        key = stack.pop()
-        if key in seen:
-            continue
-        seen.add(key)
-
+    def dependencies(key: str) -> Iterable[str]:
         raw_name, extra = split_extra(key)
-        canonical = canonicalize_name(raw_name)
-        version = pinned.get(canonical)
+        name = _lock_name(raw_name, normalized_names)
+        version = pinned.get(name)
         if version is None:
-            continue
-        reached.add(canonical)
+            return ()
 
-        cache_key = (canonical, version)
-        stack.extend(provider.deps_cache.get(cache_key, {}))
+        cache_key = (name, version)
+        if key == name:
+            return provider.deps_cache.get(cache_key, {})
+
+        # Aliases and extras reach the base. Only an extra adds its own edges.
         if extra is not None:
-            stack.extend(extra_deps_map.get(cache_key, {}).get(extra, {}))
+            extras = extra_deps_map.get(cache_key)
+            if extras is not None:
+                return (name, *extras.get(extra, ()))
 
-    return reached
+        return (name,)
+
+    contexts = dict(selector_roots)
+    contexts[BASE_MEMBER] = (*base_roots, *contexts.get(BASE_MEMBER, ()))
+    origins = dependency_origins(contexts, dependencies)
+    return {
+        name: tuple(sorted(members))
+        for name, members in origins.items()
+        if name in pinned
+    }
 
 
 def _lock_name(

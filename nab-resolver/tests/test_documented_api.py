@@ -41,7 +41,11 @@ SUPPORTED_API = {
         "external_clauses",
         "select_dependency_causes",
     },
-    "nab_resolver.result": {"IncompleteSelectionError", "walk_selected"},
+    "nab_resolver.result": {
+        "IncompleteSelectionError",
+        "dependency_origins",
+        "walk_selected",
+    },
     "nab_resolver.root": {"ROOT", "RootPackage"},
     "nab_resolver.types": {
         "DecisionPriority",

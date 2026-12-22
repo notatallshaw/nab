@@ -1,9 +1,12 @@
-"""One selected graph traversal supports fetching and cache-only consumers."""
+"""Traverse selected dependencies and trace the requests that need them."""
+
+from collections.abc import Iterator
 
 import pytest
 
 from nab_resolver.result import (
     IncompleteSelectionError,
+    dependency_origins,
     walk_selected,
 )
 
@@ -89,3 +92,31 @@ def test_selected_lookup_error_propagates() -> None:
         list(walk_selected(["app"], candidates.__getitem__, lambda _name, _file: ()))
 
     assert caught.value.args == ("app",)
+
+
+def test_origin_walk_shares_dependency_reads_and_preserves_request_order() -> None:
+    roots = {"first": ("app", "cli", "app"), "second": ("cli",), "empty": ()}
+    children = {"app": ("shared",), "cli": ("shared",), "shared": ("cli",)}
+    reads: list[str] = []
+
+    def dependencies(name: str) -> Iterator[str]:
+        reads.append(name)
+        return iter(children[name])
+
+    origins = dependency_origins(roots, dependencies)
+
+    assert origins == {
+        "app": ["first"],
+        "cli": ["first", "second"],
+        "shared": ["first", "second"],
+    }
+    assert sorted(reads) == sorted(children)
+
+
+def test_origin_lookup_errors_propagate() -> None:
+    children: dict[str, tuple[str, ...]] = {}
+
+    with pytest.raises(KeyError) as missing:
+        dependency_origins({"group": ["missing"]}, children.__getitem__)
+
+    assert missing.value.args == ("missing",)
