@@ -25,7 +25,6 @@ __lazy_modules__ = (
     "nab_provider.targets.environment",
     "nab_provider.targets.markers",
     "nab_provider.targets.model",
-    "nab_provider.targets.tags",
     "nab_resolver.diagnostics",
     "packaging.specifiers",
     "packaging.utils",
@@ -37,6 +36,7 @@ import asyncio
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from email import message_from_string
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -72,10 +72,7 @@ from nab_provider.targets.markers import (
     IntractableMarkerError,
     dependency_marker_holds,
 )
-from nab_provider.targets.model import (
-    ResolveTarget,
-)
-from nab_provider.targets.tags import TagSet
+from nab_provider.targets.model import ResolveTarget
 from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 
@@ -94,6 +91,7 @@ if TYPE_CHECKING:
 
     from nab_index.http.transport import AsyncHttpTransport, HttpResponse
     from nab_provider.overrides import IndexOverride
+    from nab_provider.targets.tags import TagSet
 
     from ...lockfile.model import (
         LockInput,
@@ -225,6 +223,11 @@ class BuildRequirements:
         )
         self._chain = tuple(chain)
 
+    @cached_property
+    def _host(self) -> ResolveTarget:
+        """Use one host for bootstrap, backend requests and wheel validation."""
+        return ResolveTarget.for_host()
+
     @property
     def needs_install(self) -> bool:
         """Whether bootstrap requirements need the inner resolver."""
@@ -336,7 +339,7 @@ class BuildRequirements:
                     directory / "pyproject.toml",
                     transport,
                     project_document={"project": {"dependencies": requires}},
-                    targets=(ResolveTarget.for_host(),),
+                    targets=(self._host,),
                     inputs=inputs,
                     cache_dir=self.cache_dir,
                     offline=self._offline,
@@ -419,7 +422,7 @@ class BuildRequirements:
         for wheel in wheels:
             name, version, _build, _tags = parse_wheel_filename(wheel.name)
             _check_wheel_requires_python(
-                name, str(version), wheel, self._config.package_overrides
+                name, str(version), wheel, self._host, self._config.package_overrides
             )
         wheels.extend(
             self._build_requirement(pending, wheel_dir) for pending in to_build
@@ -536,13 +539,19 @@ class BuildRequirements:
                 )
                 raise BuildEnvError(report) from exc
 
-            _check_built_wheel(pending, built)
-            _check_built_requires_python(pending, built, self._config.package_overrides)
+            _check_built_wheel(
+                pending, built, self._host, self._config.package_overrides
+            )
             return built
 
 
-def _check_built_wheel(pending: _PendingBuild, wheel: Path) -> None:
-    """Check the built wheel's filename against the pinned release and host tags."""
+def _check_built_wheel(
+    pending: _PendingBuild,
+    wheel: Path,
+    host: ResolveTarget,
+    overrides: tuple[PackageOverride, ...],
+) -> None:
+    """Check that the built wheel matches the pin and supports the build host."""
     try:
         name, version, _build, _tags = parse_wheel_filename(wheel.name)
     except ValueError as exc:
@@ -559,26 +568,28 @@ def _check_built_wheel(pending: _PendingBuild, wheel: Path) -> None:
         )
         raise BuildEnvError(msg)
 
-    if not TagSet.for_host().accepts(wheel.name):
+    if not host.tags.accepts(wheel.name):
         msg = (
             f"build requirement {pending.label} produced {wheel.name!r},"
             " which is not compatible with the host"
         )
         raise BuildEnvError(msg)
 
-
-def _check_built_requires_python(
-    pending: _PendingBuild, wheel: Path, overrides: tuple[PackageOverride, ...]
-) -> None:
-    """Turn a built wheel's Python rejection into a release restriction for retry."""
+    # Retry the solve when a source build reveals a new Python restriction.
     try:
-        _check_wheel_requires_python(pending.name, pending.version, wheel, overrides)
+        _check_wheel_requires_python(
+            pending.name, pending.version, wheel, host, overrides
+        )
     except _WheelRequiresPythonError as exc:
         raise _BuiltRequiresPythonError(pending, exc.spec, str(exc)) from exc
 
 
 def _check_wheel_requires_python(
-    name: str, version: str, wheel: Path, overrides: tuple[PackageOverride, ...]
+    name: str,
+    version: str,
+    wheel: Path,
+    host: ResolveTarget,
+    overrides: tuple[PackageOverride, ...],
 ) -> None:
     """Check host Python compatibility using wheel metadata and package overrides."""
     label = _chain_label(name, version)
@@ -614,7 +625,6 @@ def _check_wheel_requires_python(
         )
         raise BuildEnvError(msg) from exc
 
-    host = ResolveTarget.for_host()
     if not host.admits_requires_python(spec):
         msg = (
             f"build requirement {label} requires Python {spec} but the"
@@ -733,7 +743,7 @@ def _promote_prepared_wheels(
 
 
 class _BuildRequirementInputs(ResolveInputs):
-    """Tentative pins checked by _check_built_requires_python before installation."""
+    """Check a source build's Python requirement on the wheel it produces."""
 
     __slots__ = ()
     defer_sdist_python_to_install = True

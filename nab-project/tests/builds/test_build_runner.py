@@ -1780,6 +1780,35 @@ class TestNabBuildEnvInstall:
 class TestResolveAndDownload:
     """What the inner build-requires resolve is allowed to see and do."""
 
+    def test_host_probe_is_shared_within_one_build(self, tmp_path: Path) -> None:
+        index = tmp_path / "index"
+        index.mkdir()
+        for name in ("backend", "plugin"):
+            make_installable_wheel(
+                index / f"{name}-1-py3-none-any.whl", name, "1", requires_python=">=3"
+            )
+        config = ResolveInputs(indexes=(IndexConfig("local", index.as_uri()),))
+
+        with patch.object(TagSet, "for_host", wraps=TagSet.for_host) as probe:
+            requirements = BuildRequirements(["backend"], config=config)
+            probe.assert_not_called()
+
+            requirements.resolve_and_download(tmp_path / "bootstrap")
+            wheels = requirements.resolve_and_download(
+                tmp_path / "hook", extra=["plugin"]
+            )
+
+            assert {wheel.name for wheel in wheels} == {
+                "backend-1-py3-none-any.whl",
+                "plugin-1-py3-none-any.whl",
+            }
+            probe.assert_called_once()
+
+            other = BuildRequirements(["backend"], config=config)
+            other.resolve_and_download(tmp_path / "other")
+
+            assert probe.call_count == 2
+
     @staticmethod
     def _capture_inner_inputs(
         env: BuildRequirements, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -3857,7 +3886,10 @@ class TestBuiltWheelValidation:
         with pytest.raises(
             BuildEnvError, match="(unreadable|no readable) wheel"
         ) as exc:
-            requirements_mod._check_built_requires_python(self.PENDING, wheel, ())
+            requirements_mod._check_built_wheel(
+                self.PENDING, wheel, ResolveTarget.for_host(), ()
+            )
+
         assert self.PENDING.label in str(exc.value)
 
     @pytest.mark.parametrize(
