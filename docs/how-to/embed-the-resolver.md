@@ -139,6 +139,17 @@ edge: http -> json
 later abandoned is filtered out. Building it walks the graph back through your provider, so cache
 `get_dependencies` by package and version.
 
+### Checking an existing selection
+
+When a runtime has one candidate per package, use
+`nab_resolver.result.walk_selected(roots, lookup, dependency_names)` to walk the packages reachable
+from your roots. Pass a function that takes a package name and returns the selected candidate. If
+you used to pass a mapping as the second argument, pass its `.get` method instead.
+
+`dependency_names` receives a name and its candidate. Return its dependencies after checking the
+requirements and constraints. If either callback returns `None`, the walker raises
+`IncompleteSelectionError`. Discard the partial walk before solving.
+
 ### Candidates discovered during resolution
 
 When reading metadata can reveal another candidate, pass `availability_generation` to `Resolver`.

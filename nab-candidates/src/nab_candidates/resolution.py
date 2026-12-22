@@ -419,7 +419,7 @@ class _SelectedAdmission(Generic[CandidateType, RangeType, PinnedRequirementType
             reachable = {
                 name: choice
                 for name, choice, _ in walk_selected(
-                    self.roots, selected, self._dependency_names, depth_first=True
+                    self.roots, selected.get, self._dependency_names, depth_first=True
                 )
             }
         except IncompleteSelectionError:
