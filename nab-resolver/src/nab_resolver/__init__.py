@@ -15,7 +15,8 @@ between 0.0.x releases. Other module paths are internal.
     nab_resolver.resolver   BaseProvider, DEFAULT_MAX_ITERATIONS, Resolver,
                             ResolverObserver, ResolverProvider, ResolverStats,
                             Solution
-    nab_resolver.result     IncompleteSelectionError, walk_selected
+    nab_resolver.result     IncompleteSelectionError, dependency_origins,
+                            walk_selected
     nab_resolver.root       ROOT, RootPackage
     nab_resolver.testing    ProviderConformanceError, ProviderScenario, check_provider,
                             check_provider_scenarios

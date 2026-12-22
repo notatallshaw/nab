@@ -150,6 +150,24 @@ you used to pass a mapping as the second argument, pass its `.get` method instea
 requirements and constraints. If either callback returns `None`, the walker raises
 `IncompleteSelectionError`. Discard the partial walk before solving.
 
+### Finding which requests need a package
+
+Use `nab_resolver.result.dependency_origins` on a finished graph when several requests can share
+dependencies. Give it a mapping from each request to its direct package keys and a function that
+returns the dependencies of a key. It reads each key once, handles cycles and lists the requests in
+their original order.
+
+```python
+from nab_resolver.result import dependency_origins
+
+requests = {"application": ["app"], "client": ["http"]}
+origins = dependency_origins(requests, lambda name: graph[name][solution.pins[name]])
+assert origins["json"] == ["application", "client"]
+```
+
+Keep an extra and its base package as separate keys when they have different dependencies. Include
+the base package in the extra's dependencies so a request for the extra also reaches the base.
+
 ### Candidates discovered during resolution
 
 When reading metadata can reveal another candidate, pass `availability_generation` to `Resolver`.
@@ -248,7 +266,8 @@ releases, so pin the version you tested.
   `suggestion_lines`.
 - `nab_resolver.proofs` exports `DependencyCause`, `dependency_terms`, `external_clauses` and
   `select_dependency_causes`.
-- `nab_resolver.result` exports `IncompleteSelectionError` and `walk_selected`.
+- `nab_resolver.result` exports `IncompleteSelectionError`, `dependency_origins` and
+  `walk_selected`.
 - `nab_resolver.testing` exports `ProviderScenario`, `ProviderConformanceError`, `check_provider`,
   `check_provider_scenarios`.
 

@@ -27,7 +27,7 @@ version you tested.
 | `nab_resolver.ranges`      | `Range`, `IntegerRangeMembership`                                                                                            |
 | `nab_resolver.types`       | `RootRequirement`, `Term`, `Incompatibility`, `IncompatibilityCause`, `RangeFactory`, `RangeProtocol`, `DecisionPriority`    |
 | `nab_resolver.proofs`      | `DependencyCause`, `dependency_terms`, `external_clauses`, `select_dependency_causes`                                        |
-| `nab_resolver.result`      | `IncompleteSelectionError`, `walk_selected`                                                                                  |
+| `nab_resolver.result`      | `IncompleteSelectionError`, `dependency_origins`, `walk_selected`                                                            |
 | `nab_resolver.errors`      | `ResolutionError`, `ResolutionTerminatedError`, `ResolutionLimitError`, `ResolutionInvariantError`, `ResolutionStalledError` |
 | `nab_resolver.diagnostics` | `DiagnosticMessage`, `Suggestion`, `error_message`, `suggestion_lines`                                                       |
 | `nab_resolver.testing`     | `ProviderScenario`, `ProviderConformanceError`, `check_provider`, `check_provider_scenarios`                                 |

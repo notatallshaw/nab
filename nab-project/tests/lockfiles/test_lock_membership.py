@@ -147,6 +147,39 @@ def test_single_pass_roots_keep_base_and_extra_reachability(kind: str) -> None:
     }
 
 
+def test_membership_normalizes_roots_without_enabling_unrequested_extras() -> None:
+    provider = _provider()
+    pins = dict.fromkeys(("tool", "shared", "fancy-addon"), VERSION)
+    member = ("group", "reports")
+
+    lock = build_target_lock(
+        provider,
+        TARGET,
+        pins,
+        resolved_keys=(*pins, "tool[fancy]"),
+        base_roots=("Tool",),
+        selector_roots={member: ("TOOL[Fancy]",)},
+    )
+
+    assert lock.package_gates == {
+        "tool": (BASE_MEMBER, member),
+        "shared": (BASE_MEMBER, member),
+        "fancy-addon": (member,),
+    }
+
+
+def test_extra_without_cached_metadata_still_reaches_the_pinned_base() -> None:
+    wheel = make_wheel(package="tool", hashes=(("sha256", "a" * 64),))
+    provider = Provider(make_coordinator(listings={"tool": [wheel]}), target=TARGET)
+    provider.fetch_versions("tool")
+
+    lock = build_target_lock(
+        provider, TARGET, {"tool": VERSION}, base_roots=("tool[fancy]", "missing")
+    )
+
+    assert lock.package_gates == {"tool": (BASE_MEMBER,)}
+
+
 def test_selector_roots_still_require_explicit_base_roots() -> None:
     provider = _provider()
     with pytest.raises(ValueError, match="need base_roots"):
