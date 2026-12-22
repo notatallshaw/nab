@@ -26,14 +26,12 @@ def build_solution_data(
 ]:
     """Return the pins and breadth-first edges from the ordered direct requirements."""
     root_packages = tuple(package for package in roots if package is not ROOT)
-    all_decisions = dict(decisions)
-
     edges: list[tuple[PackageType, PackageType]] = []
     reachable = set(root_packages)
     queue = deque(root_packages)
     while queue:
         package = queue.popleft()
-        version = all_decisions.get(package)
+        version = decisions.get(package)
         if package is ROOT or version is None:
             unreachable = f"Bug: reachable package {package!r} has no decision"
             raise RuntimeError(unreachable)
@@ -44,9 +42,10 @@ def build_solution_data(
                 reachable.add(dependency)
                 queue.append(dependency)
 
+    # Pins follow decision order. Edges follow the breadth-first walk.
     pins = {
         package: version
-        for package, version in all_decisions.items()
+        for package, version in decisions.items()
         if package in reachable
     }
     return pins, tuple(edges), root_packages

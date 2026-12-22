@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 import nab_resolver.result as result_module
+from nab_resolver._search.partial_solution import PartialSolution
 from nab_resolver._search.solution import build_solution_data
 from nab_resolver.errors import ResolutionError
 from nab_resolver.ranges import Range
@@ -195,6 +196,20 @@ class TestEdges:
 
 
 class TestBuildSolutionData:
+    def test_reachable_pins_keep_decision_order(self) -> None:
+        solution: PartialSolution[str, int] = PartialSolution()
+        solution.decide("dep", 2)
+        solution.decide("unused", 3)
+        solution.decide("app", 1)
+        provider = DictProvider({"app": {1: {"dep": Range.full()}}})
+
+        pins, edges, _ = build_solution_data(
+            solution.decisions(), ("app",), provider.get_dependencies
+        )
+
+        assert list(pins.items()) == [("dep", 2), ("app", 1)]
+        assert edges == (("app", "dep"),)
+
     def test_the_root_sentinel_is_neither_pinned_nor_a_root(self) -> None:
         pins, edges, roots = build_solution_data(
             {ROOT: 1, "a": 3},
