@@ -7,7 +7,7 @@ solving to version resolution.
 
 The :mod:`nab_resolver._search` package owns the search phases. ``Resolver``
 holds their shared state and coordinates each round. Integrations use
-``resolve``, ``solve``, ``try_resolve_preferred``, and ``stats``.
+``resolve``, ``solve``, ``solve_async``, ``try_resolve_preferred``, and ``stats``.
 Subclasses can provide their own round budget through ``iter_rounds``.
 
 Specification: https://github.com/dart-lang/pub/blob/master/doc/solver.md
@@ -19,7 +19,6 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "collections",
-    "collections.abc",
     "nab_resolver._search",
     "nab_resolver._search.decision_queue",
     "nab_resolver._search.partial_solution",
@@ -29,7 +28,7 @@ __lazy_modules__ = (
 )
 
 from collections import defaultdict, deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Generic, Protocol, TypeVar
 
 from ._compat import override
@@ -55,7 +54,7 @@ from .types import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Hashable
+    from collections.abc import Hashable, Iterator
 
     from ._search.partial_solution import Assignment
     from .types import DecisionPriority
@@ -71,6 +70,15 @@ __all__ = [
 ]
 
 DEFAULT_MAX_ITERATIONS = 200_000
+
+_Ranges = Mapping[PackageType, RangeProtocol[VersionType]]
+_Requirements = (
+    _Ranges[PackageType, VersionType]
+    | Sequence[RootRequirement[PackageType, VersionType]]
+)
+_Prepare = Callable[
+    [PackageType, RangeProtocol[VersionType]], Awaitable[Iterable[PackageType] | None]
+]
 
 
 class Solution(Generic[PackageType, VersionType]):
@@ -582,8 +590,7 @@ class ResolverObserver(Generic[PackageType, VersionType]):
 
 
 def _as_root_requirements(
-    requirements: Mapping[PackageType, RangeProtocol[VersionType]]
-    | Sequence[RootRequirement[PackageType, VersionType]],
+    requirements: _Requirements[PackageType, VersionType],
 ) -> Sequence[RootRequirement[PackageType, VersionType]]:
     """Accept either shape ``Resolver.resolve`` takes and return the sequence."""
     if not isinstance(requirements, Mapping):
@@ -692,6 +699,7 @@ class Resolver(Generic[PackageType, VersionType]):
         """
         self.provider = provider
         self.preferred_trial_consumed = False
+        self._preparing = False
         self.availability_support = availability_support
         if availability_generation is not None:
             from ._search.deferred import DeferredChoices  # noqa: PLC0415 - dynamic availability only.
@@ -760,7 +768,7 @@ class Resolver(Generic[PackageType, VersionType]):
         )
         self.stats: ResolverStats[PackageType] = ResolverStats()
 
-        self.constraints: Mapping[PackageType, RangeProtocol[VersionType]] = {}
+        self.constraints: _Ranges[PackageType, VersionType] = {}
         self.root_package_order: dict[PackageType, tuple[int, int, str]] = {}
         self.pending_targeted_backtrack: list[PackageType] = []
 
@@ -825,9 +833,8 @@ class Resolver(Generic[PackageType, VersionType]):
 
     def resolve(
         self,
-        requirements: Mapping[PackageType, RangeProtocol[VersionType]]
-        | Sequence[RootRequirement[PackageType, VersionType]],
-        constraints: Mapping[PackageType, RangeProtocol[VersionType]] | None = None,
+        requirements: _Requirements[PackageType, VersionType],
+        constraints: _Ranges[PackageType, VersionType] | None = None,
     ) -> dict[PackageType, VersionType]:
         """Resolve requirements and return ``{package: version}``.
 
@@ -849,9 +856,8 @@ class Resolver(Generic[PackageType, VersionType]):
 
     def solve(
         self,
-        requirements: Mapping[PackageType, RangeProtocol[VersionType]]
-        | Sequence[RootRequirement[PackageType, VersionType]],
-        constraints: Mapping[PackageType, RangeProtocol[VersionType]] | None = None,
+        requirements: _Requirements[PackageType, VersionType],
+        constraints: _Ranges[PackageType, VersionType] | None = None,
     ) -> Solution[PackageType, VersionType]:
         """Resolve requirements and return the pins, roots, and edges.
 
@@ -872,12 +878,64 @@ class Resolver(Generic[PackageType, VersionType]):
         Raises ``ResolutionError`` if resolution fails.
         A limit does not prove unsatisfiability.
         """
+        # Synchronous providers can answer each decision immediately.
+        for _ in self._decisions(requirements, constraints):
+            pass
+
+        return self._build_result()
+
+    async def solve_async(
+        self,
+        requirements: _Requirements[PackageType, VersionType],
+        constraints: _Ranges[PackageType, VersionType] | None = None,
+        *,
+        prepare: _Prepare[PackageType, VersionType],
+    ) -> Solution[PackageType, VersionType]:
+        """Run :meth:`solve` with asynchronous preparation before each choice.
+
+        Await ``prepare(package, allowed)`` after selecting a package and before
+        asking the provider for a version. The range includes user constraints.
+        Make the listing and the chosen version's dependencies available to the
+        synchronous provider. A constraint failure can also require checking
+        the listing against the original, wider range.
+
+        If the wait changed the priority of other packages, return their
+        keys so the next decision scan can refresh them. Otherwise return
+        ``None``. The selected package and its allowed range stay fixed.
+
+        Preparation may repeat after a backjump. Keep dependency answers stable
+        throughout the search. Exceptions and cancellation propagate to the
+        caller. Use a separate resolver for each concurrent solve.
+        """
+        for package, allowed in self._decisions(requirements, constraints):
+            # Another solve would reset the decisions suspended at this await.
+            self._preparing = True
+            try:
+                changed = await prepare(package, allowed)
+                if changed is not None:
+                    self.solution.mark_for_rescan(changed)
+            finally:
+                self._preparing = False
+
+        return self._build_result()
+
+    def _decisions(
+        self,
+        requirements: _Requirements[PackageType, VersionType],
+        constraints: _Ranges[PackageType, VersionType] | None,
+    ) -> Iterator[tuple[PackageType, RangeProtocol[VersionType]]]:
+        """Pause before each version choice, retaining the search across waits."""
+        if self._preparing:
+            message = "Use a separate resolver while another solve awaits preparation"
+            raise RuntimeError(message)
+
         if self.preferred_trial_consumed:
             message = (
                 "A preferred-model trial consumes its resolver and provider; "
                 "create fresh ones"
             )
             raise RuntimeError(message)
+
         self._reset(constraints)
         self._add_root_requirements(_as_root_requirements(requirements))
 
@@ -929,11 +987,11 @@ class Resolver(Generic[PackageType, VersionType]):
                     deferred.clear()
                     continue
 
-                return self._build_result()
+                return
 
-            changed_package = self._decide_next(
-                next_package, hinted_provider=hinted_provider
-            )
+            allowed = decide.prepare_choice(self, next_package, hinted_provider)
+            yield next_package, allowed
+            changed_package = self._decide_next(next_package, allowed)
 
         exceeded_message = f"Resolution exceeded {self.max_iterations} iterations"
         raise ResolutionLimitError(exceeded_message)
@@ -944,10 +1002,9 @@ class Resolver(Generic[PackageType, VersionType]):
 
     def try_resolve_preferred(
         self,
-        requirements: Mapping[PackageType, RangeProtocol[VersionType]]
-        | Sequence[RootRequirement[PackageType, VersionType]],
+        requirements: _Requirements[PackageType, VersionType],
         preferred: Mapping[PackageType, VersionType],
-        constraints: Mapping[PackageType, RangeProtocol[VersionType]] | None = None,
+        constraints: _Ranges[PackageType, VersionType] | None = None,
         *,
         allow_new: bool = False,
     ) -> dict[PackageType, VersionType] | None:
@@ -1173,13 +1230,10 @@ class Resolver(Generic[PackageType, VersionType]):
     def _decide_next(
         self,
         next_package: PackageType,
-        *,
-        hinted_provider: ResolverProvider[PackageType, VersionType] | None = None,
+        allowed: RangeProtocol[VersionType],
     ) -> PackageType:
         """Run the decision phase for ``next_package``. Return next changed package."""
-        chosen_version = decide.choose_version(
-            self, next_package, hinted_provider=hinted_provider
-        )
+        chosen_version = self.provider.choose_version(next_package, allowed)
         had_pending = decide.absorb_pending_clauses(self)
 
         # Provider-driven force back-track. When the provider returns
@@ -1285,7 +1339,7 @@ class Resolver(Generic[PackageType, VersionType]):
 
     def _reset(
         self,
-        constraints: Mapping[PackageType, RangeProtocol[VersionType]] | None,
+        constraints: _Ranges[PackageType, VersionType] | None,
     ) -> None:
         """Reset solver state for a new resolution."""
         if self.deferred is not None:

@@ -38,7 +38,7 @@ from ..root import ROOT
 from ..types import PackageType, RangeFactory, RangeProtocol, VersionType
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, ItemsView, Iterator, Sequence
+    from collections.abc import Callable, ItemsView, Iterable, Iterator, Sequence
     from collections.abc import Set as AbstractSet
     from typing import Literal, TypeAlias
 
@@ -685,11 +685,15 @@ class PartialSolution(Generic[PackageType, VersionType]):
             if snapshot is not None:
                 snapshot.freeze(package)
 
-    def take_changed_packages(self) -> set[PackageType]:
-        """Return the packages whose state moved since the last call, and reset.
+    def mark_for_rescan(self, packages: Iterable[PackageType]) -> None:
+        """Include new provider information in the next decision scan."""
+        self._changed.update(packages)
 
-        Every path that moves a package's effective range or its decided state
-        records it here, backtracking included.
+    def take_changed_packages(self) -> set[PackageType]:
+        """Return the packages that need another decision scan, then reset.
+
+        This includes changes to effective ranges, decisions and provider
+        priorities since the last call, including changes during backtracking.
         """
         changed = self._changed
         self._changed = set()
