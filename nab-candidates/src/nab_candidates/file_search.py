@@ -16,6 +16,7 @@ from nab_resolver.errors import (
 from nab_resolver.priority import compute_tier
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import BaseProvider, Resolver
+from nab_resolver.result import IncompleteSelectionError, walk_selected
 from nab_resolver.root import ROOT
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 
@@ -39,7 +40,14 @@ from .admission import (
 from .records import HashableRecord
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+    from collections.abc import (
+        Callable,
+        Collection,
+        Iterable,
+        Iterator,
+        Mapping,
+        Sequence,
+    )
     from collections.abc import Set as AbstractSet
 
     from nab_resolver.resolver import ResolverProvider
@@ -231,6 +239,7 @@ class FileSearchProvider(
 ):
     """Choose compatible candidates and check the pins that permit yanked files."""
 
+    selection_policy: Callable[[Mapping[str, CandidateType]], bool] | None
     _full_integer_range: Range[int] = Range.full()
     _metadata_version: Range[int] = Range.singleton(0)
     _metadata_cell: Range[int] = CandidateTokenRange.singleton(0)
@@ -305,7 +314,9 @@ class FileSearchProvider(
         self._filtered_domains = False
         self.stats = admission.stats
 
+        # A per-file callback can inspect any decision or keep the snapshot.
         self.metadata_is_admitted = metadata_is_admitted
+        self.selection_policy = None
         self._query_is_complete = query_is_complete
         self.resolver_factory = resolver_factory
         self.preferred_candidate = preferred_candidate
@@ -1009,6 +1020,66 @@ class FileSearchProvider(
             )
         )
 
+    def _selected_file(self, package: str) -> CandidateType | None:
+        token = self.decisions.get(package)
+        return None if token is None else self.tokens.files[token]
+
+    def _file_snapshot(self) -> dict[str, CandidateType]:
+        return {
+            name: self.tokens.files[value]
+            for name, value in self.decisions.items()
+            if isinstance(name, str)
+        }
+
+    def _dependency_names(
+        self, package: str, candidate: CandidateType
+    ) -> Collection[str] | None:
+        data = self.catalogue.facts.get(candidate)
+        if data is None:
+            return None
+
+        return dependency_names(package, candidate.base, data.dependencies)
+
+    def _admits_metadata(self, candidate: CandidateType) -> bool:
+        admission = self.metadata_is_admitted
+        if admission is not None and not admission(candidate, self._file_snapshot()):
+            return False
+
+        # Decisions include metadata proxies, so this count is an upper bound.
+        if self.selection_policy is None or len(self.decisions) < len(self.roots):
+            return True
+
+        # A missing child makes the plan incomplete if this file is reachable.
+        children = self._dependency_names(candidate.package, candidate)
+        if children is None or any(
+            self._selected_file(child) is None for child in children
+        ):
+            return True
+
+        return self.admits_plan(self._selected_file, candidate)
+
+    def admits_plan(
+        self,
+        lookup: Callable[[str], CandidateType | None],
+        candidate: CandidateType | None = None,
+    ) -> bool:
+        """Check a complete trial or the plan containing a newly prepared file."""
+        if self.selection_policy is None or not self.roots:
+            return True
+
+        walk: Iterator[tuple[str, CandidateType, Collection[str]]] = walk_selected(
+            self.roots, lookup, self._dependency_names, depth_first=True
+        )
+        try:
+            reachable = {name: choice for name, choice, _ in walk}
+        except IncompleteSelectionError:
+            return True
+
+        if candidate is not None and reachable.get(candidate.package) != candidate:
+            return True
+
+        return self.selection_policy(reachable)
+
     def prepare_candidate(
         self, package: FileMetadataKey, version_range: RangeProtocol[int]
     ) -> int | None:
@@ -1016,14 +1087,9 @@ class FileSearchProvider(
         token = package.candidate
         candidate = self.tokens.files[token]
         if candidate.yanked:
-            selected = {
-                name: self.tokens.files[value]
-                for name, value in self.decisions.items()
-                if isinstance(name, str)
-            }
             status = self.admission.check(
                 candidate,
-                selected,
+                self._file_snapshot(),
                 self.scope,
                 known_live_source=self._can_discover_live_source
                 if self.extend_exact_listings
@@ -1052,23 +1118,19 @@ class FileSearchProvider(
                 )
             return None
 
-        if self.metadata_is_admitted is not None:
-            selected = {
-                name: self.tokens.files[value]
-                for name, value in self.decisions.items()
-                if isinstance(name, str)
-            }
-            if not self.metadata_is_admitted(candidate, selected):
-                # Let the solver record a declared edge that already rules out
-                # this selection. Other policy refusals need a context clause.
-                dependency_conflicts = any(
-                    (choice := selected.get(child)) is not None
-                    and not self.catalogue.range_contains(choice, allowed)
-                    for child, allowed in data.dependencies.items()
-                )
-                if not dependency_conflicts:
-                    self.block_context(package)
-                    return None
+        if (
+            self.metadata_is_admitted is not None or self.selection_policy is not None
+        ) and not self._admits_metadata(candidate):
+            # Let the solver record a declared edge that already rules out
+            # this selection. Other policy refusals need a context clause.
+            dependency_conflicts = any(
+                (choice := self._selected_file(child)) is not None
+                and not self.catalogue.range_contains(choice, allowed)
+                for child, allowed in data.dependencies.items()
+            )
+            if not dependency_conflicts:
+                self.block_context(package)
+                return None
 
         return 0 if 0 in version_range else None
 
@@ -1155,6 +1217,7 @@ class FileSearchProvider(
 
         # Scopes use one candidate snapshot and retain each choice's token identity.
         query.tokens = self.tokens
+        query.selection_policy = self.selection_policy
 
         return query
 
@@ -1230,7 +1293,9 @@ class FileSearchProvider(
             availability_generation=lambda: len(self.catalogue.facts),
             availability_support=(
                 self._availability_support
-                if self.extend_exact_listings and self.metadata_is_admitted is None
+                if self.extend_exact_listings
+                and self.metadata_is_admitted is None
+                and self.selection_policy is None
                 else None
             ),
         )

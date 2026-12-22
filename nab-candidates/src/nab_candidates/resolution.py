@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Hashable, Mapping
-from itertools import islice
 from typing import TYPE_CHECKING, Generic
 
 from nab_resolver.errors import (
@@ -13,7 +12,6 @@ from nab_resolver.errors import (
 )
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver
-from nab_resolver.result import IncompleteSelectionError, walk_selected
 
 from ._compat import override
 from .admission import (
@@ -32,7 +30,7 @@ from .file_search import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from nab_resolver.resolver import ResolverStats
     from nab_resolver.types import RangeProtocol
@@ -108,11 +106,6 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         an unlisted file. Set ``extend_exact_listings=False`` when the host
         supplies a fresh listing after discovery.
         """
-        admission = (
-            None
-            if selection_policy is None
-            else _SelectedAdmission(catalogue, roots, selection_policy)
-        )
         search = CatalogueAdmission(
             catalogue,
             roots,
@@ -127,9 +120,9 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
 
         provider = FileSearchProvider(
             search,
-            metadata_is_admitted=admission,
             on_candidate_considered=on_candidate_considered,
         )
+        provider.selection_policy = selection_policy
 
         return cls(
             provider,
@@ -155,12 +148,10 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
 
         # The preferred trial only grows one plan. Keep per-file callbacks
         # during preparation and check a whole-plan policy once at the end.
-        admission = self.provider.metadata_is_admitted
-        check_plan = isinstance(admission, _SelectedAdmission)
         trial = _PreferredProvider(
             self.provider.admission,
             preferred,
-            metadata_is_admitted=None if check_plan else admission,
+            metadata_is_admitted=self.provider.metadata_is_admitted,
             on_candidate_considered=self.provider.on_candidate_considered,
         )
         roots: dict[FileSearchKey, RangeProtocol[int]] = {}
@@ -191,7 +182,7 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
             for package, token in selected.items()
             if isinstance(package, str)
         }
-        if check_plan and not self.admits_selection(choices):
+        if not self.provider.admits_plan(choices.get):
             return None
 
         return choices
@@ -246,14 +237,12 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
     def admits_selection(self, selected: Mapping[str, CandidateType]) -> bool:
         """Apply the host's metadata policy to a complete model."""
         admission = self.provider.metadata_is_admitted
-        if admission is None:
-            return True
+        if admission is not None and not all(
+            admission(candidate, selected) for candidate in selected.values()
+        ):
+            return False
 
-        subjects: Iterable[CandidateType] = selected.values()
-        if isinstance(admission, _SelectedAdmission):
-            # One requested root validates the whole reachable model.
-            subjects = (selected[name] for name in islice(self.provider.roots, 1))
-        return all(admission(candidate, selected) for candidate in subjects)
+        return self.provider.admits_plan(selected.get)
 
     def select(self) -> dict[str, CandidateType]:
         """Select exact candidates within the shared query budget."""
@@ -378,57 +367,6 @@ class _LiveProvider(
             return super().get_dependencies(package, version)
         finally:
             self.pins = self.input_pins
-
-
-class _SelectedAdmission(Generic[CandidateType, RangeType, PinnedRequirementType]):
-    """Apply the selection policy once all reachable dependencies are known."""
-
-    def __init__(
-        self,
-        catalogue: CandidateCatalogue[CandidateType, RangeType, PinnedRequirementType],
-        roots: Mapping[str, RangeType],
-        selection_is_admitted: Callable[[Mapping[str, CandidateType]], bool],
-    ) -> None:
-        self.catalogue = catalogue
-        self.roots = roots
-        self.selection_is_admitted = selection_is_admitted
-
-    def _dependency_names(
-        self, package: str, candidate: CandidateType
-    ) -> Collection[str] | None:
-        data = self.catalogue.facts.get(candidate)
-        if data is None:
-            return None
-
-        base = candidate.base
-        return dependency_names(package, base, data.dependencies)
-
-    def __call__(
-        self, candidate: CandidateType, selected: Mapping[str, CandidateType]
-    ) -> bool:
-        # An unselected dependency makes the plan incomplete if this file
-        # is reachable. An unreachable file cannot trigger the policy either.
-        if len(selected) < len(self.roots):
-            return True
-
-        children = self._dependency_names(candidate.package, candidate)
-        if children is None or any(child not in selected for child in children):
-            return True
-
-        try:
-            reachable = {
-                name: choice
-                for name, choice, _ in walk_selected(
-                    self.roots, selected.get, self._dependency_names, depth_first=True
-                )
-            }
-        except IncompleteSelectionError:
-            return True
-
-        if reachable.get(candidate.package) != candidate:
-            return True
-
-        return self.selection_is_admitted(reachable)
 
 
 class _PreferredProvider(
