@@ -5,6 +5,7 @@ from collections.abc import Mapping
 
 import pytest
 
+from nab_candidates._compat import override
 from nab_candidates.admission import (
     AdmissionScope,
     IncompleteAdmissionError,
@@ -19,7 +20,6 @@ from nab_candidates.resolution import (
     CandidateResolution,
     _PreferredProvider,
     _PreferredTokens,
-    _SelectedAdmission,
 )
 from nab_resolver.errors import (
     ResolutionError,
@@ -76,7 +76,8 @@ def test_live_trial_checks_the_complete_host_model_once() -> None:
     assert observed == [{"app": app, "dep": dep}]
 
 
-def test_live_trial_keeps_candidate_specific_admission_checks() -> None:
+@pytest.mark.parametrize("allowed", [True, False])
+def test_live_trial_keeps_candidate_specific_admission_checks(*, allowed: bool) -> None:
     app, dep = Choice("app", 1), Choice("dep", 1)
     catalogue = Catalogue((app, dep))
     catalogue.metadata[app] = Data({"dep": Range.singleton(1)})
@@ -85,7 +86,7 @@ def test_live_trial_keeps_candidate_specific_admission_checks() -> None:
     def policy(candidate: Choice, selected: Mapping[str, Choice]) -> bool:
         assert selected == {"app": app, "dep": dep}
         observed.append(candidate)
-        return True
+        return allowed
 
     provider = FileSearchProvider(
         CatalogueAdmission(catalogue, {"app": Range.full()}, (), {}),
@@ -93,8 +94,12 @@ def test_live_trial_keeps_candidate_specific_admission_checks() -> None:
     )
     session = CandidateResolution(provider, try_live=True)
 
-    assert session.solve().candidates == {"app": app, "dep": dep}
-    assert set(observed) == {app, dep}
+    if allowed:
+        assert session.solve().candidates == {"app": app, "dep": dep}
+        assert set(observed) == {app, dep}
+    else:
+        assert session.try_live_candidates() is None
+        assert len(observed) == 1
 
 
 @pytest.mark.parametrize("try_live", [False, True])
@@ -288,11 +293,11 @@ def test_preferred_trial_preserves_per_file_admission() -> None:
     preferred = {"app": app, "dep": dep}
     catalogue = ObservedCatalogue((app, dep))
     catalogue.metadata[app] = Data({"dep": Range.singleton(1)})
-    observed: list[dict[str, Choice]] = []
+    observed: list[Mapping[str, Choice]] = []
 
     def policy(candidate: Choice, selected: Mapping[str, Choice]) -> bool:
         assert selected[candidate.package] == candidate
-        observed.append(dict(selected))
+        observed.append(selected)
         return True
 
     provider = FileSearchProvider(
@@ -301,7 +306,9 @@ def test_preferred_trial_preserves_per_file_admission() -> None:
     )
     session = CandidateResolution(provider, preferred_candidate=preferred.get)
 
-    assert session.solve().candidates == preferred
+    result = session.solve()
+
+    assert result.candidates == preferred
     assert observed == [{"app": app}, preferred]
     assert catalogue.listed == []
 
@@ -704,6 +711,39 @@ def test_optional_selection_callback_controls_the_selected_model(
         assert {"app": second} in observed
 
 
+class ObservedFiles(dict[int, Choice]):
+    def __init__(self, files: dict[int, Choice]) -> None:
+        super().__init__(files)
+        self.reads: list[int] = []
+
+    @override
+    def __getitem__(self, token: int) -> Choice:
+        """Record which decisions need the selected file."""
+        self.reads.append(token)
+        return super().__getitem__(token)
+
+
+def test_plan_policy_does_not_read_unreachable_files() -> None:
+    app, unused = Choice("app", 1), Choice("unused", 1)
+    provider = CandidateResolution.from_catalogue(
+        Catalogue((app, unused)),
+        {"app": Range.full()},
+        (),
+        {},
+        selection_policy=lambda selected: selected == {"app": app},
+    ).provider
+    first, other = map(provider.identify, (app, unused))
+    provider.receive_decision_scan_hint({}, {"app": first, "unused": other})
+
+    # The decision scan checks every file for yanks. Count only preparation.
+    files = ObservedFiles(provider.tokens.files)
+    provider.tokens.files = files
+    decision = provider.prepare_candidate(FileMetadataKey(first), Range.full())
+
+    assert decision == 0
+    assert other not in files.reads
+
+
 def test_selection_callback_is_cache_only_and_ignores_unreachable_metadata() -> None:
     app = Choice("app", 1)
     dep = Choice("dep", 1)
@@ -715,24 +755,32 @@ def test_selection_callback_is_cache_only_and_ignores_unreachable_metadata() -> 
         observed.append(selected)
         return False
 
-    check = _SelectedAdmission(
-        catalogue, {"app": Range[int].full()}, selection_is_admitted
+    session = CandidateResolution.from_catalogue(
+        catalogue, {"app": Range.full()}, (), {}, selection_policy=selection_is_admitted
     )
-    assert check(app, {"app": app}) is True
+    provider = session.provider
+    app_token, dep_token, other_token = map(provider.identify, (app, dep, other))
+
+    assert session.admits_selection({"app": app}) is True
     assert catalogue.facts == {}
     assert observed == []
 
     catalogue.facts[app] = Data({"dep": Range[int].full()})
-    assert check(app, {"app": app}) is True
-    assert check(app, {"app": app, "dep": dep}) is True
+    assert session.admits_selection({"app": app}) is True
+    assert session.admits_selection({"app": app, "dep": dep}) is True
     assert catalogue.facts == {app: Data({"dep": Range[int].full()})}
     assert observed == []
 
     catalogue.facts[dep] = Data({})
     catalogue.facts[other] = Data({})
-    assert check(other, {"app": app, "dep": dep, "other": other}) is True
+    provider.receive_decision_scan_hint(
+        {}, {"app": app_token, "dep": dep_token, "other": other_token}
+    )
+
+    provider.prepare_candidate(FileMetadataKey(other_token), Range.full())
+
     assert observed == []
-    assert check(app, {"app": app, "dep": dep, "other": other}) is False
+    assert session.admits_selection({"app": app, "dep": dep, "other": other}) is False
     assert observed == [{"app": app, "dep": dep}]
 
 
