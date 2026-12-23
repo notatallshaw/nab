@@ -9,7 +9,7 @@ import os
 import subprocess
 import sys
 import tarfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -871,25 +871,10 @@ class TestLockCommandSpecific:
     def test_unreadable_local_index_exits(
         self,
         hermetic_roots: Path,
-        monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         wheelhouse = (hermetic_roots / "wheelhouse").resolve()
         wheelhouse.mkdir()
-        (wheelhouse / "foo-1.0-py3-none-any.whl").write_bytes(b"")
-
-        # A real chmod would not do: root ignores the mode bits and Windows
-        # has none.
-        real_iterdir = Path.iterdir
-
-        def denied(self: Path) -> Iterator[Path]:
-            if self == wheelhouse:
-                raise PermissionError(errno.EACCES, "Permission denied", str(self))
-
-            return real_iterdir(self)
-
-        monkeypatch.setattr(Path, "iterdir", denied)
-
         project = make_pyproject(
             hermetic_roots,
             '[project]\nname = "demo"\nversion = "1"\ndependencies = ["foo"]\n'
@@ -897,7 +882,10 @@ class TestLockCommandSpecific:
             f'url = "{wheelhouse.as_uri()}"\n',
         )
 
-        lock_cli(str(project), "--offline", "--no-cache", status=1)
+        denied = PermissionError(errno.EACCES, "Permission denied", str(wheelhouse))
+
+        with patch("nab_index.simple.local.listdir", side_effect=denied):
+            lock_cli(str(project), "--offline", "--no-cache", status=1)
 
         err = capsys.readouterr().err
         assert "Permission denied" in err

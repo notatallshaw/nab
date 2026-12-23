@@ -174,23 +174,22 @@ class TestPresenceBased:
         )
         assert run(client.get_listing("foo")).files == []
 
-    def test_package_added_to_a_later_index_after_a_miss(self, tmp_path: Path) -> None:
-        first = tmp_path / "first"
-        second = tmp_path / "second"
-        first.mkdir()
-        second.mkdir()
-        clients = {
-            "first": LocalIndexClient(first.as_uri()),
-            "second": LocalIndexClient(second.as_uri()),
-        }
-        router = MultiIndexClient(clients, ["first", "second"], {})
+    def test_package_added_to_a_later_index_after_a_miss(self) -> None:
+        first = FakeClient({})
+        second = FakeClient({})
+        router = MultiIndexClient(
+            {"first": first, "second": second}, ["first", "second"], {}
+        )
 
         assert run(router.get_listing("demo")).files == []
-        wheel = second / "demo-1-py3-none-any.whl"
-        wheel.touch()
-        assert [file.url for file in run(router.get_listing("demo")).files] == [
-            wheel.as_uri()
-        ]
+        assert router.route_for("demo") is None
+
+        wheel = make_wheel("1", package="demo")
+        second.listing["demo"] = [wheel]
+        result = run(router.get_listing("demo"))
+
+        assert result.files == [wheel]
+        assert first.listing_calls == second.listing_calls == ["demo", "demo"]
         assert router.route_for("demo") == "second"
 
     def test_empty_search_reports_an_unreadable_page(self, tmp_path: Path) -> None:
