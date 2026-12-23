@@ -1165,15 +1165,14 @@ class FetchCoordinator:
     ) -> CachedAsyncSimpleClient | LocalIndexClient:
         """Build a single index client for ``cfg``.
 
-        Either RFC 8089 form of a ``file:`` URL goes to
-        :class:`LocalIndexClient` (no caching; the filesystem is the
-        cache).  Everything else goes to :class:`CachedAsyncSimpleClient`
-        with a per-URL :class:`OnDiskCache` when ``cache_dir`` is set.
+        Both RFC 8089 forms of a ``file:`` URL use :class:`LocalIndexClient`.
+        Remote indexes use :class:`CachedAsyncSimpleClient` with a per-URL
+        :class:`OnDiskCache` when ``cache_dir`` is set.
         Any freshness floor registered for ``cfg.name`` is passed as
         ``min_fresh_seconds``.
         """
         if is_file_url(cfg.url):
-            return LocalIndexClient(cfg.url)
+            return LocalIndexClient(cfg.url, store_metadata=self.index.store_metadata)
 
         backend = self._stores.get(cfg.name, self._cache)
         return CachedAsyncSimpleClient(

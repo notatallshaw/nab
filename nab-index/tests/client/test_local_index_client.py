@@ -14,7 +14,7 @@ import zlib
 from asyncio import run
 from pathlib import Path
 from typing import TYPE_CHECKING
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import unquote, urljoin, urlsplit
 
 import pytest
@@ -797,13 +797,67 @@ class TestFlatWheelhouse:
         assert first == second
         assert [file.filename for file in first] == sorted(names)
 
-    def test_requires_python_read_from_wheel_metadata(self, tmp_path: Path) -> None:
-        # Requires-Python is absent from the filename; it comes from METADATA.
-        _write_wheel(tmp_path / "foo-2.0-py3-none-any.whl", "foo", "2.0", ">=3.12")
-        client = LocalIndexClient(tmp_path.as_uri())
+    def test_single_wheel_supplies_metadata_and_python_bound(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "foo_bar-2.0-py3-none-any.whl"
+        _write_wheel(path, "foo_bar", "2.0", ">=3.12")
+        metadata = read_wheel_metadata(path)
+        store = Mock()
+        client = LocalIndexClient(tmp_path.as_uri(), store_metadata=store)
+
+        with patch.object(zipfile, "ZipFile", wraps=zipfile.ZipFile) as opened:
+            (wheel,) = run(client.get_listing("Foo.Bar")).files
+
+        assert wheel.requires_python == ">=3.12"
+        store.assert_called_once_with(
+            "foo-bar", "2.0", metadata, metadata_url=path.as_uri()
+        )
+        assert opened.call_count == 1
+
+    def test_metadata_store_error_is_not_a_directory_error(
+        self, tmp_path: Path
+    ) -> None:
+        _write_wheel(tmp_path / "foo-1-py3-none-any.whl", "foo", "1")
+        failure = PermissionError("metadata store unavailable")
+        client = LocalIndexClient(
+            tmp_path.as_uri(), store_metadata=Mock(side_effect=failure)
+        )
+
+        with pytest.raises(PermissionError) as caught:
+            run(client.get_listing("foo"))
+
+        assert caught.value is failure
+
+    def test_listing_keeps_python_bound_from_non_utf8_wheel(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "foo-1-py3-none-any.whl"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr(
+                "foo-1.dist-info/METADATA", b"Requires-Python: >=3.12\n\n\xff"
+            )
+
+        store = Mock()
+        client = LocalIndexClient(tmp_path.as_uri(), store_metadata=store)
+
+        (wheel,) = run(client.get_listing("foo")).files
+
+        assert wheel.requires_python == ">=3.12"
+        store.assert_not_called()
+
+        assert run(client.get_metadata_text("foo", "1", wheel.url)) is None
+
+    def test_multiple_releases_only_read_python_bounds(self, tmp_path: Path) -> None:
+        _write_wheel(tmp_path / "foo-1-py3-none-any.whl", "foo", "1", ">=3.10")
+        _write_wheel(tmp_path / "foo-2-py3-none-any.whl", "foo", "2", ">=3.12")
+        store = Mock()
+        client = LocalIndexClient(tmp_path.as_uri(), store_metadata=store)
+
         files = run(client.get_listing("foo")).files
-        assert len(files) == 1
-        assert files[0].requires_python == ">=3.12"
+
+        assert [file.requires_python for file in files] == [">=3.10", ">=3.12"]
+        store.assert_not_called()
 
     def test_requires_python_none_when_metadata_omits_it(self, tmp_path: Path) -> None:
         _write_wheel(tmp_path / "foo-1.0-py3-none-any.whl", "foo", "1.0")

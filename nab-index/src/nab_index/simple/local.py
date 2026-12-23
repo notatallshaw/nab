@@ -39,7 +39,7 @@ __lazy_modules__ = (
 
 import errno
 import stat
-from functools import cached_property
+from functools import cached_property, partial
 from os import listdir
 from os.path import abspath
 from pathlib import Path
@@ -61,16 +61,22 @@ from ._filenames import (
 )
 from ._links import normalize_url
 from ._pep503 import hash_fragment, metadata_declaration, read_page
-from .files import SdistFile, WheelFile, with_requires_python
+from .files import SdistFile, WheelFile
 from .listing import ListingDiagnostics, ListingResult
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from typing import Protocol
 
     from packaging.utils import NormalizedName
     from typing_extensions import Self
 
     from ._html_page import Anchor
+
+    class _StoreMetadata(Protocol):
+        def __call__(
+            self, package: str, version: str, text: str, /, *, metadata_url: str
+        ) -> None: ...
+
 
 __all__ = [
     "LocalIndexClient",
@@ -508,24 +514,16 @@ def _wheelhouse_project(filename: str) -> str | None:
 
 
 def _wheelhouse_listing(
-    root: Path, canonical: str, filenames: Iterable[str]
+    canonical: str,
+    paths: list[Path],
+    store_metadata: _StoreMetadata | None,
 ) -> ListingResult:
-    """Find files for one canonical project name in a flat wheelhouse.
-
-    Sort the matching paths because listing order breaks ties between files
-    at the same version and directory order depends on the filesystem.
-
-    A flat directory has no yank marks or package listing page.
-    """
+    """Build file records for one project in a flat wheelhouse."""
     files: list[WheelFile | SdistFile] = []
 
-    for entry in sorted(root / name for name in filenames):
-        if not _is_file(entry):
-            continue
-
-        filename = entry.name
+    for entry in paths:
         record = _make_record(
-            filename,
+            entry.name,
             entry.as_uri(),
             entry,
             None,
@@ -533,13 +531,23 @@ def _wheelhouse_listing(
             canonical,
             has_metadata=False,
         )
-        if record is not None:
-            requires_python = (
-                read_wheel_requires_python(entry, canonical)
-                if isinstance(record, WheelFile)
-                else _read_sdist_requires_python(entry)
+        if record is None:
+            continue
+
+        if isinstance(record, WheelFile):
+            save = None
+            if store_metadata is not None:
+                save = partial(
+                    store_metadata, canonical, record.version, metadata_url=record.url
+                )
+
+            record.requires_python = read_wheel_requires_python(
+                entry, canonical, on_metadata=save
             )
-            files.append(with_requires_python(record, requires_python))
+        else:
+            record.requires_python = _read_sdist_requires_python(entry)
+
+        files.append(record)
 
     return ListingResult(files)
 
@@ -618,15 +626,21 @@ class LocalIndexClient:
     re-made per package.
     """
 
-    def __init__(self, index_url: str) -> None:
+    def __init__(
+        self, index_url: str, *, store_metadata: _StoreMetadata | None = None
+    ) -> None:
         """Hold the absolute root path for ``index_url``.
 
         A ``file:`` URL may be cwd-relative; artefact URLs have to be absolute.
         Dropping the dot segments must not follow symlinks, so a page keeps the
         path it was reached by.
+
+        If a project's only file in a flat wheelhouse is a wheel, pass its
+        UTF-8 metadata to ``store_metadata`` while reading the Python requirement.
         """
         root = parse_file_url(index_url)
         self._root = Path(abspath(root))  # noqa: PTH100
+        self._store_metadata = store_metadata
 
     @cached_property
     def _wheelhouse(self) -> dict[str, list[str]]:
@@ -668,11 +682,17 @@ class LocalIndexClient:
             if _is_file(package_dir / "index.html"):
                 return _scan_pep503_directory(package_dir, canonical)
 
-            filenames = self._wheelhouse.get(canonical, ())
-            return _wheelhouse_listing(self._root, canonical, filenames)
+            # Listing order breaks ties between files at the same version.
+            names = self._wheelhouse.get(canonical, ())
+            entries = sorted(self._root / name for name in names)
+            paths = [path for path in entries if _is_file(path)]
         except OSError as exc:
             msg = f"cannot read local index {self._root}: {exc}"
             raise UnreadableLocalIndexError(msg) from exc
+
+        # A project with many releases can have thousands of unused wheels.
+        store = self._store_metadata if len(paths) == 1 else None
+        return _wheelhouse_listing(canonical, paths, store)
 
     async def get_metadata_text(
         self,
