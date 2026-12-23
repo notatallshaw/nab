@@ -299,38 +299,15 @@ _HEADER_BLOCK_DOCUMENTS = [
 ]
 
 
-class TestMetadataHeaderBlock:
-    """Cutting a document at its header boundary."""
+@pytest.mark.parametrize("text", _HEADER_BLOCK_DOCUMENTS)
+def test_the_cut_keeps_the_whole_header_block(text: str) -> None:
+    """The prefix ends at or after where ``email.parser`` ends the headers."""
+    cut = metadata_header_block(text)
+    assert text.startswith(cut)
 
-    def test_description_after_the_blank_line_is_dropped(self) -> None:
-        text = "Name: foo\nVersion: 1.0\n\nA long description.\n"
-        assert metadata_header_block(text) == "Name: foo\nVersion: 1.0\n\n"
-
-    def test_crlf_blank_line_ends_the_headers(self) -> None:
-        text = "Name: foo\r\nVersion: 1.0\r\n\r\nA long description.\r\n"
-        assert metadata_header_block(text) == "Name: foo\r\nVersion: 1.0\r\n\r\n"
-
-    def test_crlf_headers_cut_before_an_lf_description(self) -> None:
-        text = "Name: foo\r\nVersion: 1.0\r\n\r\nFirst para.\n\nSecond para.\n"
-        assert metadata_header_block(text) == "Name: foo\r\nVersion: 1.0\r\n\r\n"
-
-    def test_document_without_a_blank_line_comes_back_whole(self) -> None:
-        text = "Name: foo\nVersion: 1.0\n"
-        assert metadata_header_block(text) is text
-
-    def test_cuts_at_the_first_blank_line(self) -> None:
-        text = "Name: foo\nVersion: 1.0\n\nFirst para.\n\nSecond para.\n"
-        assert metadata_header_block(text) == "Name: foo\nVersion: 1.0\n\n"
-
-    @pytest.mark.parametrize("text", _HEADER_BLOCK_DOCUMENTS)
-    def test_the_cut_keeps_the_whole_header_block(self, text: str) -> None:
-        """The prefix ends at or after where ``email.parser`` ends the headers."""
-        cut = metadata_header_block(text)
-        assert text.startswith(cut)
-
-        parser = email.parser.Parser()
-        assert parser.parsestr(cut).items() == parser.parsestr(text).items()
-        assert parse_metadata(cut) == parse_metadata(text)
+    parser = email.parser.Parser()
+    assert parser.parsestr(cut).items() == parser.parsestr(text).items()
+    assert parse_metadata(cut) == parse_metadata(text)
 
 
 _FOLDED_DESCRIPTION = (

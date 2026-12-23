@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 __lazy_modules__ = (
-    "email",
     "nab_index.archive.extract",
     "nab_index.cache",
     "nab_index.http.transport",
     "nab_index.http.urllib3",
+    "nab_index.metadata",
     "nab_index.wheel.metadata",
     "nab_markersets.markersets",
     "nab_project._build.env.workdir",
@@ -32,7 +32,6 @@ __lazy_modules__ = (
 )
 
 import logging
-from email import message_from_string
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -47,6 +46,7 @@ from nab_index.archive.extract import extract_sdist_archive
 from nab_index.cache import BuildWheelCache, OnDiskCache
 from nab_index.http.transport import DeferredHttpTransport
 from nab_index.http.urllib3 import Urllib3AsyncTransport
+from nab_index.metadata import requires_python_header
 from nab_index.urls import strip_userinfo
 from nab_index.wheel.metadata import read_wheel_metadata
 from nab_markersets.markersets import variable_names
@@ -571,7 +571,7 @@ def _check_wheel_requires_python(
         msg = f"build requirement {label} has no readable wheel METADATA"
         raise BuildEnvError(msg)
 
-    requires_python = message_from_string(text).get("Requires-Python")
+    requires_python = requires_python_header(text)
     for package_override in overrides:
         if (
             package_override.name == canonicalize_name(name)

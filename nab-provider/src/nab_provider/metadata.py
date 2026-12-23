@@ -10,6 +10,7 @@ from __future__ import annotations
 __lazy_modules__ = (
     "contextlib",
     "logging",
+    "nab_index.metadata",
     "nab_provider.requirements.pep508",
     "packaging.markers",
     "packaging.requirements",
@@ -30,6 +31,7 @@ from packaging.version import InvalidVersion, Version
 
 from nab_candidates.records import Record
 from nab_index.artifacts import intern_version
+from nab_index.metadata import metadata_header_block
 
 from .requirements.pep508 import parse_requirement
 from .value import FACTORY, FactoryDefault, factory_value
@@ -268,26 +270,6 @@ _READ_FIELDS = frozenset(
         "version",
     }
 )
-
-
-def metadata_header_block(text: str) -> str:
-    r"""Return ``text`` cut after the earlier of its first ``\n\n`` and ``\r\n\r\n``.
-
-    RFC 822 closes the headers at the first blank line at the latest, so the
-    prefix holds every field :func:`parse_metadata` reads and parses to the
-    same :class:`WheelMetadata` as the whole document.  A document with
-    neither sequence comes back whole.
-
-    ``lf + 3`` bounds the second search: it is as far as a ``\r\n\r\n``
-    starting before the ``\n\n`` hit can reach.
-    """
-    lf = text.find("\n\n")
-    crlf = text.find("\r\n\r\n", 0, None if lf == -1 else lf + 3)
-    if crlf != -1:
-        return text[: crlf + 4]
-    if lf != -1:
-        return text[: lf + 2]
-    return text
 
 
 def _first(fields: Mapping[str, list[str]], name: str) -> str | None:

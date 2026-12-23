@@ -23,6 +23,7 @@ __lazy_modules__ = (
     "nab_index.archive.sdist",
     "nab_index.fetch",
     "nab_index.file_urls",
+    "nab_index.metadata",
     "nab_index.simple._filenames",
     "nab_index.simple._links",
     "nab_index.simple._pep503",
@@ -51,6 +52,7 @@ from ..archive.sdist import read_sdist_metadata
 from ..errors import IndexAccessError, UnsupportedWheelError
 from ..fetch import RangeMetadataResult, RangeOutcome
 from ..file_urls import _parsed_file_url_path, parse_file_url
+from ..metadata import requires_python_header
 from ..wheel.metadata import read_wheel_metadata, read_wheel_requires_python
 from ._filenames import (
     is_readable_filename,
@@ -553,11 +555,7 @@ def _read_sdist_requires_python(sdist_path: Path) -> str | None:
     if pkg_info is None:
         return None
 
-    # Deferred so importing this module does not load the email package.
-    from email.parser import Parser  # noqa: PLC0415
-
-    value = Parser().parsestr(pkg_info, headersonly=True).get("Requires-Python")
-    return value if isinstance(value, str) else None
+    return requires_python_header(pkg_info)
 
 
 def _make_record(

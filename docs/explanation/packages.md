@@ -80,6 +80,10 @@ Index configuration, file records and listing reports live in `nab_index.simple`
 fills these records from remote and cached listings. The provider uses the same records with a
 caller's fetch port and owns target compatibility and file selection.
 
+`nab_index.metadata` separates metadata headers from the description and reads `Requires-Python` for
+local files. `nab-provider` parses dependency declarations and decides whether the target Python
+version meets the requirement.
+
 VCS request parsing lives in `nab_index.vcs_request`. The provider checks source policy and hands a
 materialization request to the fetch host. The project layer manages the source tree and metadata
 build, using index code for repository and archive operations.
