@@ -12,9 +12,9 @@ Two flavours, both keyed off a ``file://`` URL pointing at a directory:
   On-disk filenames are parsed for ``(name, version)`` and every
   distribution for a package is returned by ``get_listing``.
 
-Reads run synchronously off the filesystem; the filesystem is the
-cache. The async surface is a thin shim over the sync helpers so the
-multi-index router can treat local and remote indexes uniformly.
+The async interface lets the multi-index router treat local and remote
+indexes uniformly. Each local client lists the flat wheelhouse once and
+opens matching files on demand.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ __lazy_modules__ = (
     "nab_index.simple.files",
     "nab_index.wheel.metadata",
     "os",
+    "os.path",
     "packaging.utils",
     "pathlib",
     "stat",
@@ -36,8 +37,10 @@ __lazy_modules__ = (
 )
 
 import errno
-import os
 import stat
+from functools import cached_property
+from os import listdir
+from os.path import abspath
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 from urllib.parse import unquote, urljoin, urlparse, urlsplit
@@ -60,6 +63,8 @@ from .files import SdistFile, WheelFile, with_requires_python
 from .listing import ListingDiagnostics, ListingResult
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from packaging.utils import NormalizedName
     from typing_extensions import Self
 
@@ -500,25 +505,19 @@ def _wheelhouse_project(filename: str) -> str | None:
     return None
 
 
-def _scan_flat_wheelhouse(
-    root: Path,
-    canonical: str,
+def _wheelhouse_listing(
+    root: Path, canonical: str, filenames: Iterable[str]
 ) -> ListingResult:
     """Find files for one canonical project name in a flat wheelhouse.
 
-    Entries are sorted because the listing order breaks ties between dists at
-    one version, and ``iterdir`` order comes from the filesystem.
+    Sort the matching paths because listing order breaks ties between files
+    at the same version and directory order depends on the filesystem.
 
     A flat directory has no yank marks or package listing page.
     """
     files: list[WheelFile | SdistFile] = []
 
-    matches = (
-        entry
-        for entry in root.iterdir()
-        if _wheelhouse_project(entry.name) == canonical
-    )
-    for entry in sorted(matches):
+    for entry in sorted(root / name for name in filenames):
         if not _is_file(entry):
             continue
 
@@ -629,7 +628,22 @@ class LocalIndexClient:
         path it was reached by.
         """
         root = parse_file_url(index_url)
-        self._root = Path(os.path.abspath(root))  # noqa: PTH100
+        self._root = Path(abspath(root))  # noqa: PTH100
+
+    @cached_property
+    def _wheelhouse(self) -> dict[str, list[str]]:
+        """Group flat filenames on the first lookup without a project page."""
+        projects: dict[str, list[str]] = {}
+        if not _is_dir(self._root):
+            return projects
+
+        # Defer path construction, stat calls and metadata reads to each project.
+        for filename in listdir(self._root):  # noqa: PTH208
+            project = _wheelhouse_project(filename)
+            if project is not None:
+                projects.setdefault(project, []).append(filename)
+
+        return projects
 
     async def aclose(self) -> None:
         """No-op; nothing to release."""
@@ -654,16 +668,13 @@ class LocalIndexClient:
 
         try:
             if _is_file(package_dir / "index.html"):
-                scan = _scan_pep503_directory(package_dir, canonical)
-            elif not _is_dir(self._root):
-                scan = ListingResult([])
-            else:
-                scan = _scan_flat_wheelhouse(self._root, canonical)
+                return _scan_pep503_directory(package_dir, canonical)
+
+            filenames = self._wheelhouse.get(canonical, ())
+            return _wheelhouse_listing(self._root, canonical, filenames)
         except OSError as exc:
             msg = f"cannot read local index {self._root}: {exc}"
             raise UnreadableLocalIndexError(msg) from exc
-
-        return scan
 
     async def get_metadata_text(
         self,

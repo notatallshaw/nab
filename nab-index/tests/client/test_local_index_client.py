@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import io
+import os
 import struct
 import sys
 import tarfile
@@ -13,6 +14,7 @@ import zlib
 from asyncio import run
 from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 from urllib.parse import unquote, urljoin, urlsplit
 
 import pytest
@@ -33,7 +35,6 @@ from nab_index.simple.local import (
 from nab_index.wheel.metadata import read_wheel_metadata
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
     from typing import Any
     from urllib.parse import ParseResult
 
@@ -636,6 +637,30 @@ class TestFlatWheelhouse:
         client = LocalIndexClient(missing.as_uri())
         assert run(client.get_listing("foo")).files == []
 
+    def test_flat_directory_is_listed_once_per_client(self, tmp_path: Path) -> None:
+        _write_wheel(tmp_path / "foo-1-py3-none-any.whl", "foo", "1")
+        _write_wheel(tmp_path / "bar-2-py3-none-any.whl", "bar", "2")
+        url = tmp_path.as_uri()
+
+        with patch.object(local_index, "listdir", wraps=os.listdir) as listing:
+            client = LocalIndexClient(url)
+            listing.assert_not_called()
+
+            foo = run(client.get_listing("foo"))
+            bar = run(client.get_listing("bar"))
+            missing = run(client.get_listing("absent"))
+
+            listing.assert_called_once_with(tmp_path)
+            assert [file.version for file in foo.files] == ["1"]
+            assert [file.version for file in bar.files] == ["2"]
+            assert not missing.files
+
+            _write_wheel(tmp_path / "absent-3-py3-none-any.whl", "absent", "3")
+            fresh = run(LocalIndexClient(url).get_listing("absent"))
+
+            assert listing.call_count == 2
+            assert [file.version for file in fresh.files] == ["3"]
+
     def test_relative_root_lists_both_layouts(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -677,16 +702,16 @@ class TestFlatWheelhouse:
 
         assert [f.url for f in run(client.get_listing("foo")).files] == [wheel.as_uri()]
 
-    def test_unreadable_root_raises_index_error(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # A wheelhouse that cannot be listed must raise, not return an empty
-        # list: an empty result would read as "package absent".
-        (tmp_path / "foo-1.0-py3-none-any.whl").write_bytes(b"")
-        _deny_access(monkeypatch, "iterdir", tmp_path)
+    def test_unreadable_root_raises_index_error(self, tmp_path: Path) -> None:
         client = LocalIndexClient(tmp_path.as_uri())
-        with pytest.raises(UnreadableLocalIndexError) as caught:
+        denied = PermissionError(errno.EACCES, "Permission denied", str(tmp_path))
+
+        with (
+            patch.object(local_index, "listdir", side_effect=denied),
+            pytest.raises(UnreadableLocalIndexError) as caught,
+        ):
             run(client.get_listing("foo"))
+
         assert isinstance(caught.value, IndexAccessError)
         assert not isinstance(caught.value, OSError)
         assert "Permission denied" in str(caught.value)
@@ -743,46 +768,34 @@ class TestFlatWheelhouse:
         client = LocalIndexClient(tmp_path.as_uri())
         assert [f.version for f in run(client.get_listing("foo")).files] == ["1.0"]
 
-    def test_entry_gone_since_listing_is_skipped(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_entry_gone_since_listing_is_skipped(self, tmp_path: Path) -> None:
         """A name the directory no longer holds drops out of the listing."""
-        (tmp_path / "foo-1.0-py3-none-any.whl").write_bytes(b"")
-        original = Path.iterdir
-
-        def iterdir(self: Path) -> Iterator[Path]:
-            yield from original(self)
-            yield self / "foo-2.0-py3-none-any.whl"
-
-        monkeypatch.setattr(Path, "iterdir", iterdir)
-
+        names = ["foo-1.0-py3-none-any.whl", "foo-2.0-py3-none-any.whl"]
+        (tmp_path / names[0]).touch()
         client = LocalIndexClient(tmp_path.as_uri())
-        assert [f.version for f in run(client.get_listing("foo")).files] == ["1.0"]
 
-    def test_listing_order_independent_of_readdir_order(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # These dists tie on every ordering rule, so only the directory-entry
-        # order can separate them.
+        with patch.object(local_index, "listdir", return_value=names):
+            files = run(client.get_listing("foo")).files
+
+        assert [f.version for f in files] == ["1.0"]
+
+    def test_listing_order_independent_of_readdir_order(self, tmp_path: Path) -> None:
+        # Listing order can break a tie between otherwise equivalent wheels.
         names = [
             "foo-1.0-py3-none-any.whl",
             "foo-1.0-py2.py3-none-any.whl",
             "foo-1.0.tar.gz",
         ]
         for name in names:
-            (tmp_path / name).write_bytes(b"")
+            (tmp_path / name).touch()
+        url = tmp_path.as_uri()
 
-        client = LocalIndexClient(tmp_path.as_uri())
-        real_iterdir = Path.iterdir
+        with patch.object(local_index, "listdir", side_effect=[names, names[::-1]]):
+            first = run(LocalIndexClient(url).get_listing("foo")).files
+            second = run(LocalIndexClient(url).get_listing("foo")).files
 
-        def listing(*, reverse: bool) -> list[str]:
-            def fake_iterdir(self: Path) -> Iterator[Path]:
-                return iter(sorted(real_iterdir(self), reverse=reverse))
-
-            monkeypatch.setattr(Path, "iterdir", fake_iterdir)
-            return [f.filename for f in run(client.get_listing("foo")).files]
-
-        assert listing(reverse=False) == listing(reverse=True) == sorted(names)
+        assert first == second
+        assert [file.filename for file in first] == sorted(names)
 
     def test_requires_python_read_from_wheel_metadata(self, tmp_path: Path) -> None:
         # Requires-Python is absent from the filename; it comes from METADATA.

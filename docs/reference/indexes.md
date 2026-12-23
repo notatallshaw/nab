@@ -46,7 +46,9 @@ local files and HTTP links, nab lists the local files first to break ties betwee
 ranked artifacts.
 
 For a selected local file with no published hash, nab records its SHA-256 digest. A flat local
-wheelhouse can supply files for locks, downloads, and build requirements.
+wheelhouse can supply files for locks, downloads, and build requirements. Each local index client
+lists the directory once, then reads files only for requested projects. Start a new command to pick
+up files added after the first lookup.
 
 Nab reads Simple API version 1 pages. An unversioned page is treated as version 1.0. A newer minor
 version produces a warning. A higher major version stops the lock, even if another configured index
