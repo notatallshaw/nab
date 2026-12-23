@@ -36,7 +36,6 @@ from .evidence import (
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
-    from collections.abc import Set as AbstractSet
     from pathlib import Path
 
     from packaging.pylock import (
@@ -222,62 +221,62 @@ def _check_fixed_solution(
     """Validate current declarations against saved versions."""
     prepared = prepare_environment({**environment, **EMPTY_MEMBERSHIP_SETS})
     reached: dict[str, frozenset[str]] = {}
-    versions.update(
-        (name, metadata.version) for name, metadata in local.items() if name in versions
-    )
+
     # Build locks reach omitted workspace members through their explicit roots.
-    pending = [
-        *roots,
-        *(
-            parse_requirement(name)
-            for name in local
-            if name in versions or (include_excluded_members and name in excluded)
-        ),
-    ]
+    pending = [(req, req.marker) for req in roots]
+    pending.extend(
+        (parse_requirement(name), None)
+        for name in local
+        if name in versions or (include_excluded_members and name in excluded)
+    )
+
     while pending:
-        requirement = pending.pop()
-        if requirement.marker is not None and not dependency_marker_holds(
-            requirement.marker, environment
+        requirement, root_marker = pending.pop()
+        if root_marker is not None and not dependency_marker_holds(
+            root_marker, environment
         ):
             continue
+
         name = canonicalize_name(requirement.name)
         metadata = local.get(name)
-        if name not in versions:
-            if metadata is None or name not in excluded:
-                message = f"locked solution is missing {name}"
-                raise LockConsistencyError(message)
-            versions[name] = metadata.version
+        if name not in versions and (metadata is None or name not in excluded):
+            message = f"locked solution is missing {name}"
+            raise LockConsistencyError(message)
         if metadata is not None:
             versions[name] = metadata.version
+
         if requirement.specifier and not requirement.specifier.contains(
             _require_version(name, versions), prereleases=True
         ):
+            # Keep the parent's extra condition out of the child's diagnostic.
+            if root_marker is None and requirement.marker is not None:
+                requirement = requirement.__replace__(marker=None)
             message = f"{name}=={versions[name]} does not satisfy {requirement}"
             raise LockConsistencyError(message)
+
         if metadata is None:
             continue
-        extras = reached.get(name, frozenset()) | (
-            frozenset(canonicalize_name(extra) for extra in requirement.extras)
-            & frozenset(canonicalize_name(extra) for extra in metadata.provides_extra)
-        )
-        if name in reached and reached[name] == extras:
+
+        previous = reached.get(name)
+        extras = previous or frozenset()
+        if requirement.extras:
+            requested = frozenset(canonicalize_name(e) for e in requirement.extras)
+            provided = frozenset(canonicalize_name(e) for e in metadata.provides_extra)
+            extras |= requested & provided
+        if extras == previous:
             continue
+
         reached[name] = extras
-        pending.extend(_active_local_dependencies(metadata, extras, prepared))
+
+        # The parent decides which edges apply. Do not test those markers again
+        # on the child or clear them on metadata shared with other targets.
+        pending.extend(
+            (child, None)
+            for child in metadata.requires_dist
+            if classify_dependency(child.marker, prepared, extras) is not None
+        )
+
     _check_constraints(versions, constraints, environment)
-
-
-def _active_local_dependencies(
-    metadata: WheelMetadata,
-    extras: AbstractSet[str],
-    environment: dict[str, str | AbstractSet[str]],
-) -> Iterator[Requirement]:
-    """Evaluate parent extras without carrying their markers onto the child."""
-    for dependency in metadata.requires_dist:
-        if classify_dependency(dependency.marker, environment, extras) is not None:
-            child = parse_requirement(str(dependency))
-            child.marker = None
-            yield child
 
 
 def _check_constraints(
