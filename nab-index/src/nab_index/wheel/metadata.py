@@ -4,6 +4,7 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab_index.errors",
+    "nab_index.metadata",
     "nab_index.simple._filenames",
     "packaging.utils",
 )
@@ -13,6 +14,7 @@ from typing import TYPE_CHECKING
 from packaging.utils import canonicalize_name
 
 from ..errors import UnsupportedWheelError
+from ..metadata import requires_python_header
 from ..simple._filenames import parse_wheel_filename
 
 if TYPE_CHECKING:
@@ -78,11 +80,8 @@ def read_wheel_requires_python(wheel_path: Path, expected: str) -> str | None:
     if raw is None:
         return None
 
-    # Avoid loading email until there is metadata to parse.
-    from email.parser import BytesParser  # noqa: PLC0415
-
-    value = BytesParser().parsebytes(raw, headersonly=True).get("Requires-Python")
-    return value if isinstance(value, str) else None
+    # Preserve the byte handling of email.parser.BytesParser for this one field.
+    return requires_python_header(raw.decode("ascii", "surrogateescape"))
 
 
 def wheel_metadata_member(names: list[str], expected: str) -> str | None:
