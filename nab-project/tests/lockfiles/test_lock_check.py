@@ -637,6 +637,36 @@ def test_fixed_solution_checks_local_cycles_extras_and_omitted_members() -> None
     )
 
 
+def test_local_dependency_marker_belongs_to_the_parent() -> None:
+    local = {
+        "project": parse_metadata(
+            make_metadata(
+                "project",
+                "1",
+                'child[http]>=2; extra == "docs"',
+                provides_extra=["docs"],
+            )
+        )
+    }
+    versions: dict[str, Version | None] = {
+        "project": Version("1"),
+        "child": Version("1"),
+    }
+    environment = ResolveTarget.for_host().marker_env
+
+    with pytest.raises(LockConsistencyError) as caught:
+        _check_fixed_solution(
+            versions, local, [parse_requirement("project[docs]")], [], [], environment
+        )
+
+    assert str(caught.value) == "child==1 does not satisfy child[http]>=2"
+
+    # Another selection shares the same metadata without requesting docs.
+    _check_fixed_solution(
+        versions, local, [parse_requirement("project")], [], [], environment
+    )
+
+
 def test_opaque_versions_are_not_guessed() -> None:
     environment = ResolveTarget.for_host().marker_env
     with pytest.raises(LockConsistencyError, match="cannot verify the version"):
