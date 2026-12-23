@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+__lazy_modules__ = ("nab_project._build.env.workdir", "pathlib")
+
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
+from functools import cached_property
+from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .._build.env.workdir import build_tempdir
 from ..toml_io import project_documents
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
-    from pathlib import Path
 
     from nab_index.http.transport import AsyncHttpTransport
     from nab_provider.metadata import WheelMetadata
@@ -21,7 +25,7 @@ if TYPE_CHECKING:
 
 
 class ResolveCache:
-    """Cache location and source metadata shared by one target matrix."""
+    """Source metadata and build resources shared across one resolution."""
 
     def __init__(self, directory: Path | None) -> None:
         self.directory = directory
@@ -31,6 +35,12 @@ class ResolveCache:
         self.vcs_metadata: dict[tuple[Path, str, BuildPolicy, bool], WheelMetadata] = {}
         self.preparation: BuildInputPreparation | None = None
         self.builds: ResolveBatch | None = None
+        self.resources = ExitStack()
+
+    @cached_property
+    def temporary_wheels(self) -> Path:
+        """Keep verified wheels for this resolve when persistent caching is off."""
+        return Path(self.resources.enter_context(build_tempdir("nab-build-wheels-")))
 
     def build_batch(self, factory: Callable[[], AsyncHttpTransport]) -> ResolveBatch:
         """Share build listings and metadata across compatible inner resolutions."""
@@ -43,7 +53,7 @@ class ResolveCache:
 
             self.builds.close()
 
-        self.builds = ResolveBatch(factory)
+        self.builds = self.resources.enter_context(ResolveBatch(factory))
         return self.builds
 
 
@@ -59,15 +69,10 @@ def resolve_cache_scope(directory: Path | None) -> Generator[ResolveCache, None,
     cache = ResolveCache(directory)
     token = current_cache.set(cache)
     try:
-        with project_documents():
+        # Drain build requests before releasing prepared metadata on disk.
+        with cache.resources, project_documents():
             yield cache
     finally:
         current_cache.reset(token)
-
-        # Drain build requests before releasing prepared metadata on disk.
-        try:
-            if cache.builds is not None:
-                cache.builds.close()
-        finally:
-            if cache.preparation is not None:
-                cache.preparation.close()
+        if cache.preparation is not None:
+            cache.preparation.close()

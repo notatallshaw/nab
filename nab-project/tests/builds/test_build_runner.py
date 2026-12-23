@@ -43,7 +43,7 @@ if TYPE_CHECKING:
     from installer.scripts import LauncherKind
 
 from nab_candidates.records import replace_record
-from nab_index.cache import OnDiskCache
+from nab_index.cache import BuildWheelCache, OnDiskCache
 from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.http.httpx2 import Httpx2AsyncTransport
 from nab_index.http.transport import AsyncHttpTransport, HttpResponse
@@ -4662,7 +4662,8 @@ def test_build_backend_uses_selected_transport_for_nested_and_extra_requirements
     for name in ("buildstub", "basedep", "extradep"):
         assert resolve.requests.count(f"{build_index_url}{name}/") == 1
 
-    assert len(downloads) == 4
+    # The second nested build can reuse basedep without opening a client.
+    assert len(downloads) == 3
     for download in downloads:
         assert download.requests
         assert resolve.loop is not download.loop
@@ -4670,9 +4671,10 @@ def test_build_backend_uses_selected_transport_for_nested_and_extra_requirements
             request.endswith((".whl", ".tar.gz")) for request in download.requests
         )
 
-    requests = [request for client in factory.clients for request in client.requests]
-    assert any(
-        request.endswith("/basedep-1.0-py3-none-any.whl") for request in requests
+    requests = [request for client in downloads for request in client.requests]
+    assert (
+        sum(request.endswith("/basedep-1.0-py3-none-any.whl") for request in requests)
+        == 1
     )
     assert any(
         request.endswith("/extradep-1.0-py3-none-any.whl") for request in requests
@@ -4703,6 +4705,37 @@ def test_isolated_builds_reuse_index_records_and_verified_wheels(
     assert any(url.endswith(".whl") for url in cold)
     assert warm == []
     assert any(url.endswith(".whl") for url in uncached)
+
+
+def test_temporary_build_wheels_are_verified_and_removed(
+    build_index_url: str, tmp_path: Path
+) -> None:
+    _make_local_index(tmp_path / "index", "basedep", "1.0")
+    config = ResolveInputs(indexes=(IndexConfig("fixture", build_index_url),))
+    factory = _BuildTransportFactory(HttpxAsyncTransport)
+    requirements = BuildRequirements(
+        ["basedep"], config=config, transport_factory=factory
+    )
+
+    with resolve_cache_scope(None) as scope:
+        (first,) = requirements.resolve_and_download(tmp_path / "first")
+        (second,) = requirements.resolve_and_download(tmp_path / "second")
+
+        assert second.read_bytes() == first.read_bytes()
+        _, download = factory.clients
+        (url,) = download.requests
+
+        # A cache entry with the right URL still has to match the selected digest.
+        directory = scope.temporary_wheels
+        BuildWheelCache(directory).put(url, b"other contents")
+        (repaired,) = requirements.resolve_and_download(tmp_path / "third")
+
+        assert repaired.read_bytes() == first.read_bytes()
+        assert len(factory.clients) == 3
+        assert factory.clients[-1].requests == [url]
+
+    assert not directory.exists()
+    assert all(client.closed for client in factory.clients)
 
 
 def test_offline_build_installs_only_verified_cached_wheels(

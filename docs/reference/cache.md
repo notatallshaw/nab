@@ -48,12 +48,16 @@ symlink out of it.
 
 If an index cache write fails, nab warns once and continues fetching. Existing readable records stay
 available. Materializing a new clone or archive in the persistent cache needs a writable directory.
-With `--no-cache`, nab keeps those source trees in a temporary directory for the run.
+With `--no-cache`, nab keeps source trees and downloaded build wheels in temporary directories.
+Isolated builds in the same resolution can reuse a wheel if it matches the selected digest.
 
 Set `cache = false` in `nab.toml` or `NAB_CACHE=false` to disable cache use by default. The CLI
 cache flags override those sources.
 
 ## Freshness
+
+Within a resolution, nab can reuse a project listing across targets and compatible builds. The
+freshness rules below apply when reading from the persistent cache.
 
 | Cached record              | Online reuse                                                    |
 | -------------------------- | --------------------------------------------------------------- |
