@@ -965,12 +965,13 @@ class Provider:
     ) -> tuple[DependencyDeclaration, ...]:
         """Return the effective declarations active for this release and its extras."""
         metadata = self.metadata_cache[(canonicalize_name(parent_name), parent_version)]
-        provided: set[str] = {
-            canonicalize_name(extra) for extra in metadata.provides_extra
-        }
-        selected = provided & {
+
+        selected: set[str] = {
             canonicalize_name(extra) for extra in selected_parent_extras
         }
+        if selected:
+            selected.intersection_update(metadata.normalized_extras())
+
         active: list[DependencyDeclaration] = []
         for requirement in metadata.requires_dist:
             if requirement.url is not None:

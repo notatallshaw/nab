@@ -19,6 +19,7 @@ from nab_provider.targets.model import ResolveTarget
 from nab_provider.testing import (
     FakeFetchPort,
     make_coordinator,
+    make_metadata,
     make_wheel,
     pkg_override,
 )
@@ -206,6 +207,23 @@ class TestTransitiveDirectUrlDep:
             NotImplementedError, match=r"foo\[uvloop\] declares a Git URL for bar"
         ):
             provider.get_dependencies("foo[uvloop]", V("1.0"))
+
+    def test_later_url_uses_its_own_extra(self) -> None:
+        metadata = make_metadata(
+            "foo",
+            "1",
+            'first @ git+https://example.com/first.git ; extra == "docs"',
+            'second @ https://example.com/second.whl ; extra == "fast-io"',
+            provides_extra=("docs", "Fast.IO"),
+        )
+        coordinator = make_coordinator(
+            [make_wheel("1")], package="foo", metadata_text=metadata
+        )
+        provider = Provider(coordinator, target=_PY312)
+        provider.get_dependencies("foo", V("1"))
+
+        with pytest.raises(UnsupportedVcsError, match="not a recognized VCS scheme"):
+            provider.get_dependencies("foo[fast-io]", V("1"))
 
     def test_root_requested_extra_url_dep_refused_eagerly(self) -> None:
         """When the extra is a root extra, the url dep is refused at base parse."""

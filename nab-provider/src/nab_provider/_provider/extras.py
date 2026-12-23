@@ -16,14 +16,12 @@ __lazy_modules__ = (
     "nab_provider.extra_keys",
     "nab_provider.policy",
     "packaging.ranges",
-    "packaging.utils",
 )
 
 import logging
 from typing import TYPE_CHECKING
 
 from packaging.ranges import VersionRange
-from packaging.utils import canonicalize_name
 
 from ..errors import MetadataError, MissingExtraError
 from ..extra_keys import join_extra
@@ -188,21 +186,20 @@ def _pick_in_mode(
         if cached is not None:
             unreadable.append(MetadataBlock(cached))
             continue
+
         try:
             provider.get_dependencies(base, version)
         except MetadataError as exc:
             unreadable.append(MetadataBlock.from_error(exc))
             continue
+
         if is_user or not backtrack:
             return version, unreadable
+
         metadata = provider.metadata_cache.get((normalized, version))
-        provided = (
-            {canonicalize_name(e) for e in metadata.provides_extra}
-            if metadata
-            else set()
-        )
-        if metadata is None or extra in provided:
+        if metadata is None or extra in metadata.normalized_extras():
             return version, unreadable
+
     return None, unreadable
 
 
@@ -275,8 +272,7 @@ def version_provides_extra(
         return False
 
     metadata = provider.metadata_cache[(normalized, version)]
-    provided = {canonicalize_name(e) for e in metadata.provides_extra}
-    return extra in provided
+    return extra in metadata.normalized_extras()
 
 
 def _record_base_range_blocks(

@@ -261,8 +261,7 @@ def _check_fixed_solution(
         extras = previous or frozenset()
         if requirement.extras:
             requested = frozenset(canonicalize_name(e) for e in requirement.extras)
-            provided = frozenset(canonicalize_name(e) for e in metadata.provides_extra)
-            extras |= requested & provided
+            extras |= requested & metadata.normalized_extras()
         if extras == previous:
             continue
 
