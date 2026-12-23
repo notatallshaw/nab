@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+__lazy_modules__ = ("nab_markersets.marker_syntax",)
+
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
@@ -10,6 +12,8 @@ from packaging.markers import (
     UndefinedEnvironmentName,
     default_environment,
 )
+
+from nab_markersets.marker_syntax import extra_equality_name
 
 if TYPE_CHECKING:
     from collections.abc import Set as AbstractSet
@@ -68,13 +72,21 @@ def classify_dependency(
 ) -> set[str] | None:
     """Classify a dependency against a prepared provider environment.
 
-    Empty means a base dependency; None means inactive. Extras are evaluated
-    individually, as the provider's extra proxies evaluate them.
+    An empty set means a base dependency, and None means inactive. Otherwise
+    return the extras that activate the dependency individually.
     """
     if marker is None or evaluate_prepared(marker, environment):
         return set()
+    if not normalized_extras:
+        return None
+
+    # A single equality can match only the named extra, in either operand order.
+    name = extra_equality_name(marker)
+    if name is not None:
+        return {name} if name in normalized_extras else None
     if "extra" not in str(marker):
         return None
+
     env = dict(environment)
     matched: set[str] = set()
     for extra in normalized_extras:
