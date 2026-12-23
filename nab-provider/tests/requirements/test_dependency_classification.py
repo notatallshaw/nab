@@ -27,6 +27,7 @@ from nab_provider.testing import make_coordinator, make_metadata, make_wheel
         ('python_version < "3.10"', {"feature"}, None),
         ('extra == "feature"', set(), None),
         ('extra == "feature"', {"feature"}, {"feature"}),
+        ('"FEATURE" == extra', {"feature", "other"}, {"feature"}),
         ('extra != "feature"', {"feature"}, set()),
         ('extra == ""', {"feature"}, set()),
         ('extra == "feature" and extra == "other"', {"feature", "other"}, None),
@@ -68,6 +69,13 @@ def test_classification_matches_real_provider(
     else:
         assert len(declarations) == 1
         assert set(declarations[0].required_for_parent_extras) == result
+
+
+def test_classification_checks_the_prepared_environment_before_extras() -> None:
+    environment = prepare_environment({"extra": "Doc.Build"})
+    marker = Marker('extra == "doc_build"')
+
+    assert classify_dependency(marker, environment, {"other"}) == set()
 
 
 def test_classification_reports_an_unevaluable_marker() -> None:
