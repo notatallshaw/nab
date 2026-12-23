@@ -2488,6 +2488,23 @@ class TestMultiIndexCoordinator:
             assert coord.index.get_listing_error("foo") is None
             assert coord.index.get_listing_index("foo") == "local"
 
+    def test_local_listing_stores_metadata_for_the_only_wheel(
+        self, tmp_path: Path
+    ) -> None:
+        wheel = tmp_path / "widget-1.0-py3-none-any.whl"
+        wheel.write_bytes(_build_range_wheel())
+        indexes = [IndexConfig("local", tmp_path.as_uri())]
+
+        with _coord(indexes=indexes) as coord:
+            assert coord.request_listing("widget").wait(timeout=5)
+
+            index = coord.index
+            assert (
+                index.get_metadata("widget", "1.0", wheel.as_uri())
+                == _RANGE_META_HEADERS
+            )
+            assert index.get_metadata("widget", "1.0") is None
+
     def test_local_zip_sdist_reaches_the_store(self, tmp_path: Path) -> None:
         """A ZIP sdist reaches the policy layer alongside the wheel."""
         wheelhouse = tmp_path / "wheelhouse"
