@@ -63,7 +63,6 @@ from nab_project._build.env.installation import (
 )
 from nab_project._build.env.requirements import (
     BuildRequirements,
-    _OwnedBuildTransport,
     _PendingBuild,
 )
 from nab_project._build.errors import BuildEnvError
@@ -380,14 +379,14 @@ def _make_local_index(
     requires: tuple[str, ...] = (),
     zip_sdist: bool = False,
 ) -> None:
-    """Create a PEP 503 index directory serving ``name``.
+    """Publish a PEP 503 page listing one version of ``name``.
 
     Serves a wheel beside the sdist by default.  ``sdist_only`` serves
     an sdist alone, and that sdist is one a build can turn into a
     wheel, declaring ``requires`` as its own build requirements.
     """
     pkg_dir = root / name
-    pkg_dir.mkdir(parents=True)
+    pkg_dir.mkdir(parents=True, exist_ok=True)
     suffix = ".zip" if sdist_only and zip_sdist else ".tar.gz"
     sdist = pkg_dir / f"{name}-{version}{suffix}"
     files = [sdist]
@@ -399,11 +398,10 @@ def _make_local_index(
         _make_pep643_sdist(sdist, name, version)
         files.append(wheel)
 
-    def _digest(p: Path) -> str:
-        return hashlib.sha256(p.read_bytes()).hexdigest()
-
     links = "".join(
-        f'<a href="{p.name}#sha256={_digest(p)}">{p.name}</a>\n' for p in files
+        f'<a href="{path.name}#sha256={hashlib.sha256(path.read_bytes()).hexdigest()}">'
+        f"{path.name}</a>\n"
+        for path in files
     )
     (pkg_dir / "index.html").write_text(
         f"<!DOCTYPE html><html><body>{links}</body></html>", encoding="utf-8"
@@ -3414,7 +3412,7 @@ class TestBuildRequirementPythonFallback:
             inputs: ResolveInputs,
             *,
             requires: list[str],
-            prefetch: PrefetchSettings | None,
+            prefetch: PrefetchSettings | None = None,
             prepared_metadata: OnDiskCache | None = None,
         ) -> LockInput:
             nonlocal calls
@@ -4656,19 +4654,22 @@ def test_build_backend_uses_selected_transport_for_nested_and_extra_requirements
 
     result.raise_for_failure()
     assert set(result.target_results[0].pins) == {"fake-pkg", "click"}
-    # Each resolve/download pair belongs to the initial env, its nested build,
-    # the hook's extra requirements, or the nested build repeated for that install.
-    assert len(factory.clients) == 8
     assert all(client.closed for client in factory.clients)
-    for resolve, download in zip(
-        factory.clients[::2], factory.clients[1::2], strict=True
-    ):
-        assert resolve.requests
+
+    # The hook resolves the bootstrap dependencies again. Both solves also
+    # build the sdist, whose backend needs basedep.
+    resolve, *downloads = factory.clients
+    for name in ("buildstub", "basedep", "extradep"):
+        assert resolve.requests.count(f"{build_index_url}{name}/") == 1
+
+    assert len(downloads) == 4
+    for download in downloads:
         assert download.requests
         assert resolve.loop is not download.loop
         assert all(
             request.endswith((".whl", ".tar.gz")) for request in download.requests
         )
+
     requests = [request for client in factory.clients for request in client.requests]
     assert any(
         request.endswith("/basedep-1.0-py3-none-any.whl") for request in requests
@@ -4716,20 +4717,24 @@ def test_offline_build_installs_only_verified_cached_wheels(
     offline = partial(
         NabBuildEnv, ["basedep"], config=config, offline=True, transport_factory=factory
     )
-    with resolve_cache_scope(directory):
-        with NabBuildEnv(["basedep"], config=config):
-            pass
+    with resolve_cache_scope(directory), NabBuildEnv(["basedep"], config=config):
+        pass
 
-        with offline() as env:
-            assert _inspect_installation(env, "version", "basedep") == "1.0"
+    with resolve_cache_scope(directory), offline() as env:
+        assert _inspect_installation(env, "version", "basedep") == "1.0"
 
-        cache.clear_cache(kind="build-wheels")
-        with pytest.raises(BuildEnvError, match="offline mode"), offline():
-            pass
+    # Start a fresh resolve after each cache change.
+    cache.clear_cache(kind="build-wheels")
+    with (
+        resolve_cache_scope(directory),
+        pytest.raises(BuildEnvError, match="offline mode"),
+        offline(),
+    ):
+        pass
 
-        cache.clear_cache(kind="simple")
-        with pytest.raises(ResolutionError), offline():
-            pass
+    cache.clear_cache(kind="simple")
+    with resolve_cache_scope(directory), pytest.raises(ResolutionError), offline():
+        pass
 
     assert all(not client.requests for client in factory.clients)
 
@@ -4969,7 +4974,7 @@ def test_build_transport_closes_after_failure(
 
 @pytest.mark.parametrize("requirement_source", ["bootstrap", "hook"])
 @pytest.mark.parametrize("caller_context", ["sync", "async"])
-def test_build_transport_closes_after_invalid_requirement(
+def test_invalid_requirement_does_not_create_a_build_transport(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     recwarn: pytest.WarningsRecorder,
@@ -5017,49 +5022,59 @@ def test_build_transport_closes_after_invalid_requirement(
         extract_with_caller_context()
 
     assert get_requires.call_count == (1 if requirement_source == "hook" else 0)
-    assert len(factory.clients) == 1
-
-    client = factory.clients[0]
-    assert client.requests == []
-
-    assert client.closed
-    assert client.close_calls == 1
+    assert not factory.clients
 
     gc.collect()
     assert not recwarn
 
 
-def test_build_transport_closes_once_on_consumer_loop(
-    monkeypatch: pytest.MonkeyPatch,
+def test_build_listing_belongs_to_one_resolve(
+    tmp_path: Path, build_index_url: str
 ) -> None:
-    def respond(request: httpx.Request) -> httpx.Response:
-        assert request.headers["X-Build"] == "expected"
-        return httpx.Response(200, stream=httpx.ByteStream(b"metadata"))
+    index = tmp_path / "index"
+    _make_local_index(index, "basedep", "1.0")
+    config = ResolveInputs(indexes=(IndexConfig("fixture", build_index_url),))
+    factory = _BuildTransportFactory(HttpxAsyncTransport)
 
-    mock_client = partial(httpx.AsyncClient, transport=httpx.MockTransport(respond))
-    monkeypatch.setattr(httpx, "AsyncClient", mock_client)
-    client = _BuildTransport(HttpxAsyncTransport())
+    with resolve_cache_scope(None):
+        first = BuildRequirements(["basedep"], config=config, transport_factory=factory)
+        first.resolve_and_download(tmp_path / "first")
 
-    async def consume() -> None:
-        """Keep both close attempts on the loop that handled the request."""
-        with _OwnedBuildTransport(client) as transport:
-            response = await transport.get(
-                "https://index.example/build", headers={"X-Build": "expected"}
-            )
+        _make_local_index(index, "basedep", "2.0")
+        later = BuildRequirements(
+            ["basedep>=2"], config=config, transport_factory=factory
+        )
+        with pytest.raises(ResolutionError):
+            later.resolve_and_download(tmp_path / "later")
 
-        assert response.content == b"metadata"
-        assert not client.closed
+    with resolve_cache_scope(None):
+        fresh = BuildRequirements(
+            ["basedep>=2"], config=config, transport_factory=factory
+        )
+        updated = fresh.resolve_and_download(tmp_path / "fresh")
 
-        await transport.aclose()
-        await transport.aclose()
+    assert [file.name for file in updated] == ["basedep-2.0-py3-none-any.whl"]
+    assert all(client.closed for client in factory.clients)
 
-    asyncio.run(consume())
 
-    assert client.requests == ["https://index.example/build"]
-    assert client.loop is not None
+def test_build_clients_do_not_share_listings_across_backends(
+    tmp_path: Path, build_index_url: str
+) -> None:
+    _make_local_index(tmp_path / "index", "basedep", "1.0")
+    config = ResolveInputs(indexes=(IndexConfig("fixture", build_index_url),))
+    first = _BuildTransportFactory(HttpxAsyncTransport)
+    second = _BuildTransportFactory(Urllib3AsyncTransport)
 
-    assert client.closed
-    assert client.close_calls == 1
+    with resolve_cache_scope(None):
+        for factory in (first, second):
+            with NabBuildEnv(["basedep"], config=config, transport_factory=factory):
+                pass
+
+        assert first.clients[0].closed
+
+    for factory in (first, second):
+        assert f"{build_index_url}basedep/" in factory.clients[0].requests
+        assert all(client.close_calls == 1 for client in factory.clients)
 
 
 def test_offline_build_never_creates_a_transport(tmp_path: Path) -> None:

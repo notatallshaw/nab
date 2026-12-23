@@ -9,13 +9,15 @@ from typing import TYPE_CHECKING
 from ..toml_io import project_documents
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
     from pathlib import Path
 
+    from nab_index.http.transport import AsyncHttpTransport
     from nab_provider.metadata import WheelMetadata
     from nab_provider.policy import BuildPolicy
 
     from .._build.preparation import BuildInputPreparation
+    from ..resolve import ResolveBatch
 
 
 class ResolveCache:
@@ -28,6 +30,21 @@ class ResolveCache:
         self.local_metadata: dict[tuple[Path, int, int, bool], WheelMetadata] = {}
         self.vcs_metadata: dict[tuple[Path, str, BuildPolicy, bool], WheelMetadata] = {}
         self.preparation: BuildInputPreparation | None = None
+        self.builds: ResolveBatch | None = None
+
+    def build_batch(self, factory: Callable[[], AsyncHttpTransport]) -> ResolveBatch:
+        """Share build listings and metadata across compatible inner resolutions."""
+        # The resolve module imports this cache to scope the outer solve.
+        from ..resolve import ResolveBatch  # noqa: PLC0415
+
+        if self.builds is not None:
+            if self.builds.transport_factory is factory:
+                return self.builds
+
+            self.builds.close()
+
+        self.builds = ResolveBatch(factory)
+        return self.builds
 
 
 # Materialization runs on the caller's thread. The coordinator may outlive the resolve.
@@ -46,5 +63,11 @@ def resolve_cache_scope(directory: Path | None) -> Generator[ResolveCache, None,
             yield cache
     finally:
         current_cache.reset(token)
-        if cache.preparation is not None:
-            cache.preparation.close()
+
+        # Drain build requests before releasing prepared metadata on disk.
+        try:
+            if cache.builds is not None:
+                cache.builds.close()
+        finally:
+            if cache.preparation is not None:
+                cache.preparation.close()
