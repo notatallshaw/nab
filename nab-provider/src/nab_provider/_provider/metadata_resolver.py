@@ -1484,13 +1484,18 @@ def cache_deps_from_metadata(
 
     package = cache_key[0]
     provider.metadata_cache[cache_key] = metadata
-    provided_extras: set[str] = {canonicalize_name(e) for e in metadata.provides_extra}
+
+    provided_extras: set[str] | None = None
     base_deps: dict[str, VersionRange] = {}
     deferred_url_extras: dict[str, list[tuple[Requirement, str]]] = {}
 
     for req in metadata.requires_dist:
         url = req.url
         if url is not None:
+            # Only direct URLs need the extra names before an extra is selected.
+            if provided_extras is None:
+                provided_extras = metadata.normalized_extras()
+
             _handle_url_dep(
                 provider, package, req, url, provided_extras, deferred_url_extras
             )
@@ -1586,7 +1591,7 @@ def _build_extra_deps(
     checked direct URL requirements when it read the metadata.
     """
     metadata = provider.metadata_cache[cache_key]
-    provided_extras: set[str] = {canonicalize_name(e) for e in metadata.provides_extra}
+    provided_extras = metadata.normalized_extras()
     extra_deps_map: dict[str, dict[str, VersionRange]] = {
         e: {} for e in provided_extras
     }
@@ -1658,7 +1663,7 @@ def target_dep_signature(
     URL deps, so a sibling's URL dep is a divergence to report.
     """
     metadata = _effective_metadata(provider, cache_key, metadata)
-    provided_extras: set[str] = {canonicalize_name(e) for e in metadata.provides_extra}
+    provided_extras = metadata.normalized_extras()
     base_deps: dict[str, VersionRange] = {}
     extra_deps_map: dict[str, dict[str, VersionRange]] = {
         e: {} for e in provided_extras

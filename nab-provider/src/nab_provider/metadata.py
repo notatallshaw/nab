@@ -15,6 +15,7 @@ __lazy_modules__ = (
     "packaging.markers",
     "packaging.requirements",
     "packaging.specifiers",
+    "packaging.utils",
     "packaging.version",
 )
 
@@ -27,6 +28,7 @@ from typing import TYPE_CHECKING
 from packaging.markers import Marker
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
+from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from nab_candidates.records import Record
@@ -256,6 +258,10 @@ class WheelMetadata(Record):
         self.provides_extra = factory_value(provides_extra, list)
         self.metadata_version = metadata_version
         self.dynamic = factory_value(dynamic, frozenset)
+
+    def normalized_extras(self) -> set[str]:
+        """Normalize the current ``Provides-Extra`` names without changing the list."""
+        return {canonicalize_name(extra) for extra in self.provides_extra}
 
 
 # The header names parse_metadata reads, lowercased.

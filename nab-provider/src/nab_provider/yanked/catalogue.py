@@ -352,9 +352,7 @@ class ProviderCandidateCatalogue(
             return None
 
         metadata = provider.metadata_cache[(base, candidate.version)]
-        provided: set[str] = {
-            canonicalize_name(value) for value in metadata.provides_extra
-        }
+        provided = metadata.normalized_extras()
         pins = []
         for req in metadata.requires_dist:
             selected_by = classify_requirement(provider, req, provided)

@@ -272,6 +272,18 @@ def test_provides_extra_whitespace_stripped() -> None:
     assert md.provides_extra == ["dev", "docs"]
 
 
+def test_normalized_extras_follow_metadata_edits() -> None:
+    metadata = parse_metadata(
+        "Name: demo\nVersion: 1\nProvides-Extra: Fast.IO\nProvides-Extra: fast_io\n"
+    )
+
+    assert metadata.normalized_extras() == {"fast-io"}
+    assert metadata.provides_extra == ["Fast.IO", "fast_io"]
+
+    metadata.provides_extra[0] = "New.Feature"
+    assert metadata.normalized_extras() == {"new-feature", "fast-io"}
+
+
 _HEADER_BLOCK_DOCUMENTS = [
     pytest.param(
         "Metadata-Version: 2.1\nName: foo\nVersion: 1.2.3\n"
