@@ -276,6 +276,10 @@ class BuildRequirements:
 
         return scope.preparation.cache_for(self._source_dir, tuple(requires))
 
+    def _deferred_transport(self) -> DeferredHttpTransport:
+        """Let the consuming loop create a client only for a network request."""
+        return DeferredHttpTransport(self._transport_factory, PrefetchSettings())
+
     def _resolve_requirements(
         self,
         directory: Path,
@@ -293,7 +297,7 @@ class BuildRequirements:
         transport = (
             scope.build_batch(self._transport_factory)
             if scope is not None
-            else DeferredHttpTransport(self._transport_factory, PrefetchSettings())
+            else self._deferred_transport()
         )
 
         try:
@@ -360,9 +364,12 @@ class BuildRequirements:
         """Download and build one tentative solution without installing any of it."""
         lock_input, to_build = self._plan_install(lock_input)
 
-        wheel_cache = (
-            BuildWheelCache(self.cache_dir) if self.cache_dir is not None else None
-        )
+        directory = self.cache_dir
+        if directory is None and (scope := current_cache.get()) is not None:
+            directory = scope.temporary_wheels
+
+        wheel_cache = BuildWheelCache(directory) if directory is not None else None
+
         try:
             if prepared is not None and wheel_cache is not None:
                 _promote_prepared_wheels(
@@ -370,7 +377,7 @@ class BuildRequirements:
                 )
             download_result = download_lock(
                 lock_input,
-                self._transport_factory(),
+                self._deferred_transport(),
                 wheel_dir,
                 build_wheel_cache=wheel_cache,
                 offline=self._offline,
