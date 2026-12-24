@@ -817,12 +817,15 @@ def test_release_and_file_queries_share_the_round_budget() -> None:
     assert session.remaining_rounds == 0
 
 
-def test_backtracking_can_use_a_different_wheel_at_the_preferred_release() -> None:
+@pytest.mark.parametrize("older_file", ["wheel", "sdist"])
+def test_backtracking_can_use_a_different_wheel_at_the_preferred_release(
+    older_file: str,
+) -> None:
     wheel = File("app", "2", "first")
     alternate = File("app", "2", "second")
-    older = File("app", "1")
+    older = File("app", "1", older_file)
     plugin = File("plugin", "1")
-    host = Wheels(wheel, alternate, older, plugin)
+    host = ArchiveCatalogue(wheel, alternate, older, plugin)
     host.metadata[wheel] = VersionCandidateMetadata({"plugin": VersionRange.full()}, ())
     host.metadata[plugin] = VersionCandidateMetadata(
         {"missing": VersionRange.full()}, ()
@@ -831,7 +834,11 @@ def test_backtracking_can_use_a_different_wheel_at_the_preferred_release() -> No
         host, {"app": VersionRange.full()}, (), {}, try_live=True
     )
 
-    assert session.solve().candidates == {"app": alternate}
+    result = session.solve()
+
+    assert result.candidates == {"app": alternate}
+    if older_file == "sdist":
+        assert older not in host.reads
 
 
 def test_root_pin_can_require_a_withdrawn_file() -> None:
