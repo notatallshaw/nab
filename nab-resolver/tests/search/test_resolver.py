@@ -373,6 +373,51 @@ class TestMultiLevelConflict:
         assert result["a"] == 1
         assert result["c"] in (1, 2)
 
+    @pytest.mark.parametrize("outcome", ["older-plugin", "older-root", "impossible"])
+    def test_repeated_deep_conflicts_keep_the_chain_prefix(self, outcome: str) -> None:
+        full = Range[int].full()
+        graph = {
+            "lib": {1: {}, 2: {}},
+            "plugin": {
+                1: {"lib": Range.singleton(2)},
+                2: {"lib": Range.singleton(1)},
+            },
+        }
+
+        # Both releases of each intermediate package require the next one.
+        # Rebuilding the whole chain for each rejected release is quadratic.
+        depth = 64
+        for i in range(depth):
+            dependencies = (
+                {"lib": Range.singleton(2)}
+                if i == depth - 1
+                else {f"step{i + 1}": full}
+            )
+            graph[f"step{i}"] = {1: dependencies, 2: dependencies}
+
+        roots = {"step0": full, "plugin": full}
+        if outcome != "older-plugin":
+            roots["plugin"] = Range.singleton(2)
+        if outcome == "older-root":
+            graph["step0"][1] = {}
+
+        # Allow one pass per conflict before targeted backtracking, then
+        # a decision and conflict per release plus a final traversal.
+        budget = (Resolver.TARGETED_BT_MIN_CONFLICTS + 5) * len(graph)
+        resolver = Resolver(DictProvider(graph), max_iterations=budget)
+
+        if outcome == "impossible":
+            with pytest.raises(ResolutionError, check=is_proven_conflict):
+                resolver.resolve(roots)
+            return
+
+        pins = resolver.resolve(roots)
+
+        if outcome == "older-root":
+            assert pins == {"step0": 1, "plugin": 2, "lib": 1}
+        else:
+            assert pins == {**dict.fromkeys(graph, 2), "plugin": 1}
+
     def test_conflict_with_multiple_parents(self) -> None:
         """Two packages both constrain a shared dependency conflictingly.
 
