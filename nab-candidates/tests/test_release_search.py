@@ -1462,6 +1462,99 @@ def test_build_deferral_cannot_restore_a_rejected_file() -> None:
     assert not host.reads
 
 
+def test_build_deferral_keeps_a_first_choice_source_in_release_search() -> None:
+    source = File("app", "2", "sdist")
+    wheel = File("app", "1")
+    host = ArchiveCatalogue(source, wheel)
+
+    # One decision and the completion check leave no room to restart.
+    result = PythonFileResolution.from_catalogue(
+        host, {"app": VersionRange.full()}, (), {}, defer_builds=True, max_rounds=2
+    ).solve()
+
+    assert result.candidates == {"app": source}
+    assert host.reads == [source]
+
+
+@pytest.mark.parametrize("excluded_by", ["root", "constraint", "rejection"])
+def test_build_deferral_ignores_unavailable_wheels(excluded_by: str) -> None:
+    runtime = File("runtime", "1")
+    newest = File("app", "3")
+    source = File("app", "2", "sdist")
+    wheel = File("app", "1")
+    host = ArchiveCatalogue(runtime, newest, source, wheel)
+    host.metadata[newest] = VersionCandidateMetadata(
+        {"runtime": Requirement("runtime>=2").specifier.to_range()}, ()
+    )
+
+    roots = {
+        "runtime": VersionRange.singleton(runtime.version),
+        "app": VersionRange.full(),
+    }
+    constraints = {}
+    allowed = Requirement("app>=2").specifier.to_range()
+    if excluded_by == "root":
+        roots["app"] = allowed
+    elif excluded_by == "constraint":
+        constraints["app"] = allowed
+    else:
+        host.facts[wheel] = None
+
+    # The two decisions and the completion check fit without a restart.
+    result = PythonFileResolution.from_catalogue(
+        host,
+        roots,
+        (),
+        constraints,
+        defer_builds=True,
+        max_rounds=3,
+    ).solve()
+
+    assert result.candidates == {"runtime": runtime, "app": source}
+    assert wheel not in host.reads
+
+
+@pytest.mark.parametrize("defer_builds", [False, True])
+@pytest.mark.parametrize("transitive", [False, True])
+def test_release_search_respects_the_build_preference_after_a_conflict(
+    *, defer_builds: bool, transitive: bool
+) -> None:
+    high, low = File("lib", "2"), File("lib", "1")
+    newest = File("plugin", "3")
+    source = File("plugin", "2", "sdist")
+    oldest = File("plugin", "1")
+    helper = File("helper", "1")
+    host = ArchiveCatalogue(high, low, newest, source, oldest, helper)
+
+    # A direct conflict is visible during the scan. An indirect conflict
+    # only rules out the newest release after the solver selects it.
+    if transitive:
+        host.metadata[newest] = VersionCandidateMetadata(
+            {"helper": VersionRange.full()}, ()
+        )
+    host.metadata[helper if transitive else newest] = VersionCandidateMetadata(
+        {"lib": VersionRange.singleton(low.version)}, ()
+    )
+    roots = {"lib": VersionRange.singleton(high.version), "plugin": VersionRange.full()}
+
+    result = PythonFileResolution.from_catalogue(
+        host,
+        roots,
+        (),
+        {},
+        try_live=True,
+        defer_builds=defer_builds,
+        extend_exact_listings=False,
+    ).solve()
+
+    if defer_builds:
+        assert result.candidates == {"lib": high, "plugin": oldest}
+        assert source not in host.reads
+    else:
+        assert result.candidates == {"lib": high, "plugin": source}
+        assert oldest not in host.reads
+
+
 @pytest.mark.parametrize("try_live", [False, True])
 def test_file_search_keeps_a_preferred_source_ahead_of_an_older_wheel(
     *, try_live: bool
