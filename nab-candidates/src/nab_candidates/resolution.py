@@ -69,11 +69,13 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         *,
         preferred_candidate: Callable[[str], CandidateType | None] | None = None,
         try_live: bool = False,
+        defer_builds: bool = False,
     ) -> None:
         """Configure candidate selection using the provider's cached metadata."""
         self.provider = provider
         self.preferred_candidate = preferred_candidate
-        self.try_live = try_live
+        self.try_live = try_live or defer_builds
+        self.defer_builds = defer_builds
         if preferred_candidate is not None:
             provider.preferred_candidate = preferred_candidate
 
@@ -94,11 +96,15 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         | None = None,
         max_rounds: int | None = None,
         try_live: bool = False,
+        defer_builds: bool = False,
     ) -> CandidateResolution[CandidateType, RangeType, PinnedRequirementType]:
         """Resolve files using the supplied catalogue and selection rules.
 
         ``try_live`` first excludes yanked choices, returning to admission
         proofs when a matching exact pin could permit one.
+        ``defer_builds`` enables that trial and lets the file search try
+        older wheels before a preferred source build after a conflict.
+
         The default expands listings when prepared exact edges or known
         extra files identify an unlisted artifact. Set
         ``extend_exact_listings=True`` if reading other candidates can
@@ -129,6 +135,7 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
             provider,
             preferred_candidate=preferred_candidate,
             try_live=try_live,
+            defer_builds=defer_builds,
         )
 
     @property
@@ -191,7 +198,7 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
     def try_live_candidates(self) -> dict[str, CandidateType] | None:
         """Try live choices, yielding to admission proofs when an exact pin matters."""
         try:
-            return self._try_live_files(allow_retry=True)
+            return self._try_live_files(allow_retry=self.defer_builds)
         except _RetryWithBuildError:
             return self._try_live_files(allow_retry=False)
 
@@ -450,7 +457,9 @@ class _LiveProvider(
             self.pins = self.input_pins
 
         # A missing dependency cannot be repaired by changing a decision.
-        if all(not domain.is_empty for domain in dependencies.values()):
+        if self._allow_retry and all(
+            not domain.is_empty for domain in dependencies.values()
+        ):
             self._tried.add(self.tokens.files[package.candidate].package)
         return dependencies
 
