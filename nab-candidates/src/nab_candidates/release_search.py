@@ -178,6 +178,9 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         self.prepared_sources: dict[str, Mapping[str, VersionRange]] = {}
         self.source_input_conflicts: set[str] = set()
         self.files_by_version: dict[str, dict[Version, list[_Choice]]] = {}
+        self.unchecked_releases: defaultdict[str, dict[Version, _Choice]] = defaultdict(
+            dict
+        )
         self.skipped_yanked: set[_Choice] = set()
         self.pins: dict[str, set[Requirement]] = {}
         for pin in session.provider.input_pins:
@@ -403,8 +406,8 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         if any(self._matches_pin(file) for file in self.skipped_yanked):
             return False
 
-        checked: set[str] = set()
-        for (package, _), choice in self.files.items():
+        discarded: dict[str, dict[Version, _Choice]] = {}
+        for (package, version), choice in self.files.items():
             if selected.get(package) is choice:
                 # Root and constraint ranges filtered the choice. A dependency
                 # added later can distinguish equal versions by their label.
@@ -417,31 +420,28 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
 
                 continue
 
-            if package in checked:
-                continue
-
-            checked.add(package)
-            if self._has_untried_sibling(package, selected.get(package)):
-                return False
-
-        return True
-
-    def _has_untried_sibling(self, package: str, selected: _Choice | None) -> bool:
-        """Check for other eligible files at releases discarded by the solver."""
-        for file in self.catalogue.choices(package):
-            tried = self.files.get((package, file.version))
-            if tried is None or tried is selected or tried == file:
-                continue
-
             # An extra can lose on its required base version before its file's
             # metadata contributes any dependency to the search.
-            if tried not in self.catalogue.facts or self._file_rejected(file):
+            if choice in self.catalogue.facts:
+                discarded.setdefault(package, {})[version] = choice
+
+        return not any(
+            self._has_untried_sibling(package, releases)
+            for package, releases in discarded.items()
+        )
+
+    def _has_untried_sibling(
+        self, package: str, releases: Mapping[Version, _Choice]
+    ) -> bool:
+        """Check for another file without indexing every release in the listing."""
+        for file in self.catalogue.choices(package):
+            tried = releases.get(file.version)
+            if tried is None or file == tried or self._file_rejected(file):
                 continue
 
             # The file search checks whether a selected parent permits a yank.
             if not file.yanked or self._matches_pin(file):
                 return True
-
         return False
 
     def _blocking_decision(
@@ -707,21 +707,27 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
     def _prepare_decision(
         self, choice: _Choice
     ) -> DependencyMetadata[VersionRange, Requirement]:
-        """Check for untried files before building an older release."""
+        """Check files hidden by earlier decisions before preparing an archive."""
         deferred = choice.package == choice.base and choice not in self.catalogue.facts
-        if deferred:
-            # A build error would prevent the final check for untried files.
-            # Allow for the cost of replaying the releases already visited.
+        earlier = self.unchecked_releases[choice.package]
+        if deferred and earlier:
+            # A build error would prevent the final file check. Switch early
+            # only if the file solver can afford to revisit these releases.
             retry_cost = _FILE_HANDOFF_ROUNDS_PER_CHOICE * len(self.files)
             if self.file_trial_budget >= retry_cost and self._has_untried_sibling(
-                choice.package, choice
+                choice.package, earlier
             ):
                 raise _NeedsFileSearchError
+
+            # Later pins can change eligibility. Final validation checks
+            # every discarded release again against the completed selection.
+            earlier.clear()
 
         data = self._prepare(choice)
         if data is None:
             raise _NeedsFileSearchError
 
+        earlier[choice.version] = choice
         if deferred:
             self._record_prepared_source(choice.package, data.dependencies)
 
