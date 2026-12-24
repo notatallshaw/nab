@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from packaging.ranges import VersionRange
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Collection, Iterator
 
     from packaging.version import Version
 
@@ -19,11 +19,17 @@ class RecordCounter:
 
     __slots__ = ("_counts", "_index", "versions")
 
-    def __init__(self, versions: Sequence[Version], counts: dict[Version, int]) -> None:
+    def __init__(
+        self, versions: Collection[Version], counts: dict[Version, int]
+    ) -> None:
         """Keep the distinct versions and their positive record counts."""
         self.versions = versions
         self._counts = counts
         self._index: tuple[list[Version], list[int] | None] | None = None
+
+    def copy_counts(self) -> dict[Version, int]:
+        """Return an independent tally in first-seen version order."""
+        return self._counts.copy()
 
     def count(self, version_range: VersionRange) -> int:
         """Count matching records, including prereleases."""

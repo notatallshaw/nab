@@ -4,6 +4,7 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "functools",
+    "nab_provider._provider.listings.candidate_views",
     "nab_provider._provider.listings.prefetch",
     "nab_provider.errors",
     "nab_provider.index.files",
@@ -32,6 +33,7 @@ from ...iso8601 import fast_iso_parser, parse_iso_datetime
 from ...metadata import intern_version as _intern_version
 from ...policy import DistPolicy, MetadataPolicy
 from ...targets.tags import TagSet
+from .candidate_views import same_rows, version_counts
 from .prefetch import speculative_prefetch
 
 if TYPE_CHECKING:
@@ -174,26 +176,21 @@ def versions_only(
     normalized: str,
     version_list: list[tuple[Version, DistFile]],
 ) -> list[Version]:
-    """Return the cached version-only view for ``normalized``.
-
-    One entry per version, in listing order, so a release with both a
-    wheel and an sdist is not listed twice.  The same pass counts each
-    version's records into ``provider.version_record_counts``, for a caller
-    that walks versions but counts records.
-    """
+    """Return distinct versions in listing order and retain their record counts."""
     cached = provider.versions_only_cache.get(normalized)
-    if cached is None:
-        counts: dict[Version, int] = {}
-        cached = []
-        for version, _ in version_list:
-            count = counts.get(version)
-            if count is None:
-                cached.append(version)
-                counts[version] = 1
-            else:
-                counts[version] = count + 1
-        provider.versions_only_cache[normalized] = cached
-        provider.version_record_counts[normalized] = counts
+    if cached is not None:
+        return cached
+
+    prepared = provider.prepared_listings.get(normalized)
+    if prepared is not None and same_rows(version_list, prepared.distributions):
+        # The prepared view can serve multiple targets. Each provider owns its copy.
+        counts = prepared.record_counter().copy_counts()
+    else:
+        counts = version_counts(version_list)
+
+    cached = list(counts)
+    provider.versions_only_cache[normalized] = cached
+    provider.version_record_counts[normalized] = counts
     return cached
 
 
