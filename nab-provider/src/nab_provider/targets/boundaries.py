@@ -277,6 +277,10 @@ def minor_version_boundaries(
     points: set[Version] = set()
     local_comparisons: set[Marker] = set()
     for text in texts:
+        # Only comparisons involving a scanned variable can split this minor.
+        if not any(variable in text for variable in scanned):
+            continue
+
         for atom in MARKER_COMPARISON.finditer(text):
             parts = clause_parts(atom)
             lhs, op, rhs = parts
