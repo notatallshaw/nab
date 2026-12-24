@@ -13,6 +13,8 @@ from itertools import compress
 from operator import is_
 from typing import TYPE_CHECKING
 
+from packaging.ranges import VersionRange
+
 from ...index.files import WheelFile
 from ...targets.tags import parse_wheel_tag_set
 from .record_counts import RecordCounter
@@ -20,11 +22,11 @@ from .record_counts import RecordCounter
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from packaging.ranges import VersionRange
     from packaging.tags import Tag
     from packaging.version import Version
 
     from ...index.files import DistFile
+    from ...index.snapshot import FileFilterResult
     from ...targets.tags import TagSet
 
 
@@ -51,6 +53,7 @@ class CandidateView:
     """One exact tag-admission projection of a prepared listing."""
 
     __slots__ = (
+        "_groups",
         "_last_matching",
         "_record_counter",
         "distributions",
@@ -73,6 +76,25 @@ class CandidateView:
         self.empty_versions = empty_versions
         self._record_counter = None
         self._last_matching = None
+        self._groups: tuple[frozenset[Tag] | None, ...] | None = None
+
+    def wheels_fit(self, tags: TagSet, saved: FileFilterResult) -> bool:
+        """Check the current target once per distinct group of wheel tags."""
+        if self.distributions is not saved.files:
+            return saved.wheels_fit(tags)
+
+        if self._groups is None:
+            self._groups = tuple(
+                dict.fromkeys(
+                    parse_wheel_tag_set(file.filename)
+                    for _, file in self.distributions
+                    if isinstance(file, WheelFile)
+                )
+            )
+
+        return all(
+            group is not None and tags.accepts_tags(group) for group in self._groups
+        )
 
     def record_counter(self) -> RecordCounter:
         """Share the tally between priority queries and version selection."""
@@ -83,6 +105,10 @@ class CandidateView:
 
     def count_matching(self, version_range: VersionRange) -> int:
         """Count the view's records, reusing its last exact range query."""
+        # A subclass can override filter while comparing equal to a native range.
+        if type(version_range) is not VersionRange:
+            return self.record_counter().count(version_range)
+
         previous = self._last_matching
         if previous is not None and version_range == previous[0]:
             return previous[1]

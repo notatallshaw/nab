@@ -106,18 +106,33 @@ class ListingSnapshot:
             self._changed = True
 
     def lookup(
-        self, key: FileFilterKey, *, tags: _WheelTags | None = None
+        self,
+        key: FileFilterKey,
+        *,
+        tags: _WheelTags | None = None,
+        accepts: Callable[[FileFilterResult], bool] | None = None,
     ) -> FileFilterResult | None:
-        """Find a saved view with the same file admission and diagnostic counts."""
+        """Find a saved view with the same file admission and diagnostic counts.
+
+        A caller with prepared wheel tags can supply an equivalent check
+        for all the wheels in a view from another target.
+        """
         with self._lock:
             if tags is not None and key not in self._filters:
                 for other, view in self._filters.items():
-                    retargeted = other._replace(wheel_tags=tags.cache_key)
-                    if view.tag_exclusions or retargeted != key:
+                    if (
+                        view.tag_exclusions
+                        or other.python_version != key.python_version
+                    ):
+                        continue
+                    if other._replace(wheel_tags=tags.cache_key) != key:
                         continue
 
                     # Every such view contains the same complete pre-tag candidates.
-                    if view.wheels_fit(tags):
+                    fits = (
+                        accepts(view) if accepts is not None else view.wheels_fit(tags)
+                    )
+                    if fits:
                         key = other
                     break
 

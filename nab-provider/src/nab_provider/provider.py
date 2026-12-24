@@ -13,7 +13,6 @@ __lazy_modules__ = (
     "itertools",
     "nab_candidates.admission",
     "nab_provider._provider.listings.cache",
-    "nab_provider._provider.listings.candidate_views",
     "nab_provider._provider.listings.record_counts",
     "nab_provider.conflict_kind",
     "nab_provider.errors",
@@ -66,7 +65,6 @@ from ._provider.listings import diagnostics as _diagnosis
 from ._provider.listings import filtering as _listing
 from ._provider.listings import prefetch as _prefetch
 from ._provider.listings.cache import ListingFilterCache, get_listing_index
-from ._provider.listings.candidate_views import CandidateView
 from ._provider.listings.record_counts import RecordCounter
 from .conflict_kind import EMPTY_MEMBERSHIP_SETS
 from .errors import (
@@ -141,6 +139,7 @@ if TYPE_CHECKING:
 
     from nab_resolver.types import Incompatibility, RangeProtocol
 
+    from ._provider.listings.candidate_views import CandidateView
     from .diagnostics import Diagnostic
     from .fetch_port import FetchPort, Waitable
     from .index.store import WheelMetadataContext
@@ -1667,21 +1666,24 @@ class Provider:
         """Select candidates from the exact page returned for this read."""
         if not isinstance(source, ListingSnapshot):
             return self.filter_distributions(normalized, source)
-        if not self.prepare_candidate_views:
+
+        cache = self.listing_filter_cache
+        if not self.prepare_candidate_views or cache is None:
             return self.filter_distributions(normalized, source.complete())
 
         self._observe_listing(normalized, source)
-        key = self._file_filter_key(normalized, source)
+        tags = self.wheel_tags
+        if tags is None:
+            return self._filter_distributions(normalized, source)
+
+        key = self._file_filter_key(normalized, source, tags)
         if key is None:
             return self._filter_distributions(normalized, source)
 
-        saved = source.lookup(key, tags=self.wheel_tags)
-        if saved is not None:
-            self.prepared_listings[normalized] = CandidateView(
-                saved.files,
-                saved.tag_exclusions,
-                saved.counters.excluded_versions_no_compatible_wheel,
-            )
+        restored = cache.lookup_saved(normalized, source, key, tags)
+        if restored is not None:
+            saved, view = restored
+            self.prepared_listings[normalized] = view
             self.stats.replay_file_filter(saved.counters)
             for version, count in saved.tag_exclusions:
                 tally = normalized, version
@@ -1700,12 +1702,11 @@ class Provider:
         return result
 
     def _file_filter_key(
-        self, package: str, source: ListingSnapshot
+        self, package: str, source: ListingSnapshot, tags: TagSet
     ) -> FileFilterKey | None:
         """Describe a whole-page or single-release filter with native policy."""
         if (
             not self.defer_yanked
-            or self.wheel_tags is None
             or self.target is None
             or self.has_listing_overrides(package, self.serving_index(package))
         ):
@@ -1723,7 +1724,7 @@ class Provider:
 
             selected = str(preferred)
 
-        target_key = self.target.file_filter_identity(self.wheel_tags)
+        target_key = self.target.file_filter_identity(tags)
         if target_key is None:
             return None
 
