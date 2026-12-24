@@ -709,8 +709,12 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         deferred = choice.package == choice.base and choice not in self.catalogue.facts
         earlier = self.unchecked_releases[choice.package]
         if deferred:
-            # A build error would stop the search before its final file check.
-            if any(self._has_untried_sibling(file) for file in earlier.values()):
+            # A build error would prevent the final file check. Switch early
+            # only if the file solver can afford to revisit these releases.
+            retry_cost = _FILE_HANDOFF_ROUNDS_PER_CHOICE * len(self.files)
+            if self.file_trial_budget >= retry_cost and any(
+                self._has_untried_sibling(file) for file in earlier.values()
+            ):
                 raise _NeedsFileSearchError
 
             earlier.clear()

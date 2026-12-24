@@ -841,6 +841,36 @@ def test_backtracking_can_use_a_different_wheel_at_the_preferred_release(
         assert older not in host.reads
 
 
+def test_sibling_check_preserves_a_small_release_budget() -> None:
+    installed = File("plugin", "2", "installed")
+    wheel = File("plugin", "2")
+    older = File("plugin", "1", "sdist")
+    client = File("client", "2")
+    fallback = File("client", "1", "sdist")
+    high, low = File("lib", "2"), File("lib", "1")
+    host = ArchiveCatalogue(client, fallback, installed, wheel, older, high, low)
+    for file, library in ((client, high), (installed, low), (older, low)):
+        host.metadata[file] = VersionCandidateMetadata(
+            {"lib": VersionRange.singleton(library.version)}, ()
+        )
+
+    # The release search can finish in 14 rounds, including the final
+    # completion check. Starting another search would use up that budget.
+    session = PythonFileResolution.from_catalogue(
+        host,
+        dict.fromkeys(("plugin", "client"), VersionRange.full()),
+        (),
+        {},
+        try_live=True,
+        extend_exact_listings=False,
+        max_rounds=14,
+    )
+
+    result = session.solve()
+
+    assert result.candidates == {"plugin": installed, "client": fallback, "lib": low}
+
+
 def test_root_pin_can_require_a_withdrawn_file() -> None:
     wheel = File("lib", "1", yanked=True)
     pin = Requirement("lib==1")
