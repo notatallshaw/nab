@@ -294,6 +294,39 @@ def test_custom_provider_filter_keeps_its_matching_semantics() -> None:
     assert provider.count_matching_records("pkg", VersionRange.full(), filtered) == 1
 
 
+def test_provider_counts_are_independent_of_the_shared_view() -> None:
+    files: list[DistFile] = [make_wheel("1"), make_sdist("1.0"), make_wheel("2")]
+    port = make_coordinator(files)
+    cache = ListingFilterCache(target_count=2)
+    first = Provider(port, target(), listing_filter_cache=cache)
+    second = Provider(port, target(), listing_filter_cache=cache)
+    rows = first.filter_distributions("pkg", files)
+    other = second.filter_distributions("pkg", files)
+    assert first.prepared_listings["pkg"] is second.prepared_listings["pkg"]
+
+    versions = first.versions_only("pkg", rows)
+    first.version_record_counts["pkg"].clear()
+
+    assert versions == [Version("2"), Version("1")]
+    assert second.count_matching_records("pkg", version_range("==1"), other) == 2
+    assert second.versions_only("pkg", other) == versions
+
+
+def test_versions_only_respects_reordered_rows() -> None:
+    files = [make_wheel("1"), make_wheel("2")]
+    provider = Provider(
+        make_coordinator(files),
+        target(),
+        listing_filter_cache=ListingFilterCache(target_count=2),
+    )
+    rows = provider.filter_distributions("pkg", files)
+    rows.reverse()
+
+    versions = provider.versions_only("pkg", rows)
+
+    assert versions == [Version("1"), Version("2")]
+
+
 @pytest.mark.parametrize("target_count", [1, 2], ids=["direct", "prepared"])
 def test_record_counts_index_only_queries_needing_bounds(
     target_count: int,

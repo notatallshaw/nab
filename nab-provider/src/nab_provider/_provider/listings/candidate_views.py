@@ -10,6 +10,7 @@ __lazy_modules__ = (
 
 import sys
 from itertools import compress
+from operator import is_
 from typing import TYPE_CHECKING
 
 from ...index.files import WheelFile
@@ -28,6 +29,22 @@ if TYPE_CHECKING:
 
 
 _GROUP_CODEPOINT_MAX = sys.maxunicode
+
+
+def same_rows(
+    rows: Sequence[tuple[Version, DistFile]],
+    other: Sequence[tuple[Version, DistFile]],
+) -> bool:
+    """Match row objects in order without invoking record equality."""
+    return len(rows) == len(other) and all(map(is_, rows, other))
+
+
+def version_counts(rows: Sequence[tuple[Version, DistFile]]) -> dict[Version, int]:
+    """Count files in first-seen version order."""
+    counts: dict[Version, int] = {}
+    for version, _ in rows:
+        counts[version] = counts.get(version, 0) + 1
+    return counts
 
 
 class CandidateView:
@@ -57,21 +74,20 @@ class CandidateView:
         self._record_counter = None
         self._last_matching = None
 
+    def record_counter(self) -> RecordCounter:
+        """Share the tally between priority queries and version selection."""
+        if self._record_counter is None:
+            counts = version_counts(self.distributions)
+            self._record_counter = RecordCounter(counts.keys(), counts)
+        return self._record_counter
+
     def count_matching(self, version_range: VersionRange) -> int:
         """Count the view's records, reusing its last exact range query."""
         previous = self._last_matching
         if previous is not None and version_range == previous[0]:
             return previous[1]
 
-        counter = self._record_counter
-        if counter is None:
-            counts: dict[Version, int] = {}
-            for version, _ in self.distributions:
-                counts[version] = counts.get(version, 0) + 1
-            counter = RecordCounter(tuple(counts), counts)
-            self._record_counter = counter
-
-        count = counter.count(version_range)
+        count = self.record_counter().count(version_range)
         self._last_matching = (version_range, count)
         return count
 
@@ -111,9 +127,7 @@ class CandidatePreparation:
         self, distributions: Sequence[tuple[Version, DistFile]]
     ) -> bool:
         """Match the same row objects in order, without record equality callbacks."""
-        return len(distributions) == len(self._rows) and all(
-            pair is row for pair, row in zip(distributions, self._rows, strict=True)
-        )
+        return same_rows(distributions, self._rows)
 
     def for_tags(self, tags: TagSet) -> CandidateView:
         """Reuse a view only when every tag group has the same admission answer."""
