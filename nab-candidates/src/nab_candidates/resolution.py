@@ -12,6 +12,7 @@ from nab_resolver.errors import (
 )
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver
+from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 
 from ._compat import override
 from .admission import (
@@ -207,7 +208,7 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
                 return None
 
             pins = resolver.resolve(roots)
-        except (_NeedsYankAdmissionError, CatalogueExpandedError):
+        except (_NeedsFullSearchError, CatalogueExpandedError):
             return None
         except ResolutionTerminatedError:
             raise
@@ -215,6 +216,7 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
             if (
                 error.incompatibility is not None
                 and not trial.skipped_yanked
+                and not trial.deferred_build
                 and self.provider.can_reuse_live_failure(trial)
             ):
                 raise
@@ -284,8 +286,8 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         )
 
 
-class _NeedsYankAdmissionError(Exception):
-    """An observed exact declaration can permit a yanked candidate."""
+class _NeedsFullSearchError(Exception):
+    """The live trial needs the full file search."""
 
 
 class _LiveProvider(
@@ -307,6 +309,47 @@ class _LiveProvider(
         )
         self.pins: Sequence[PinnedRequirementType] = self.input_pins
         self.skipped_yanked = False
+        self.deferred_build = False
+        self._tried: set[str] = set()
+
+    def _needs_build(self, token: int) -> bool:
+        file = self.tokens.files[token]
+        return (
+            file not in self.catalogue.facts
+            and not self.catalogue.allows_metadata_lookahead(file)
+        )
+
+    @override
+    def candidate_token(
+        self, package: str, version_range: RangeProtocol[int]
+    ) -> int | None:
+        token = super().candidate_token(package, version_range)
+        if token is None or (not self.deferred_build and package not in self._tried):
+            return token
+
+        if not self._needs_build(token):
+            return token
+
+        # If the alternative needs a build too, restore the original file order
+        # before the installer runs either build.
+        if self.deferred_build:
+            raise _NeedsFullSearchError
+
+        # Limit only this trial. Keep older wheels available and discard
+        # any proof of failure that relied on skipping these files.
+        self.deferred_build = True
+        archives = self.encode_tokens(
+            other
+            for other in self.tokens.by_package[package]
+            if self._needs_build(other)
+        )
+        self.pending.append(
+            Incompatibility(
+                [Term(package, archives, positive=True)],
+                cause=IncompatibilityCause.NO_VERSIONS,
+            )
+        )
+        return None
 
     @override
     def receive_decision_scan_hint(
@@ -328,7 +371,7 @@ class _LiveProvider(
         if candidate.yanked:
             self.skipped_yanked = True
             if any(self.catalogue.pin_allows(pin, candidate) for pin in self.pins):
-                raise _NeedsYankAdmissionError
+                raise _NeedsFullSearchError
 
             return False
 
@@ -364,9 +407,14 @@ class _LiveProvider(
         data = self.prepared_data(package.candidate)
         self.pins = (*self.input_pins, *data.pins)
         try:
-            return super().get_dependencies(package, version)
+            dependencies = super().get_dependencies(package, version)
         finally:
             self.pins = self.input_pins
+
+        # A missing dependency cannot be repaired by changing a decision.
+        if all(not domain.is_empty for domain in dependencies.values()):
+            self._tried.add(self.tokens.files[package.candidate].package)
+        return dependencies
 
 
 class _PreferredProvider(
