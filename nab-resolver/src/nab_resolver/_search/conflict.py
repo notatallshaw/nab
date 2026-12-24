@@ -136,16 +136,9 @@ def conflict_resolution(
                 resolver.stats.incompatibilities_learned += 1
                 resolver.observer.on_learned(current_incompatibility)
 
-            backjump_target = previous_satisfier_level
-            if (
-                most_recent_satisfier.is_decision
-                and backjump_target >= most_recent_satisfier.decision_level
-            ):
-                backjump_target = most_recent_satisfier.decision_level - 1
-
-            backjump_target = min(backjump_target, resolver.solution.decision_level)
-            backjump_target = max(backjump_target, 0)
-
+            backjump_target = _backjump_level(
+                resolver, most_recent_satisfier, previous_satisfier_level
+            )
             if backjump_target == 0:
                 break
 
@@ -167,6 +160,7 @@ def conflict_resolution(
                 current_incompatibility,
                 affected_package,
                 most_recent_satisfier,
+                queue_backtrack=backjump_target <= previous_satisfier_level,
             )
 
             return current_incompatibility
@@ -212,18 +206,47 @@ def conflict_resolution(
     )
 
 
+def _backjump_level(
+    resolver: Resolver[PackageType, VersionType],
+    satisfier: Assignment[PackageType, VersionType],
+    previous_level: int,
+) -> int:
+    """Undo the last satisfier while keeping the other satisfied terms."""
+    solution = resolver.solution
+
+    # Leave short searches and jumps to the root alone. Use the same
+    # conflict threshold as the other targeted backtracking heuristic.
+    if (
+        resolver.stats.conflicts >= resolver.TARGETED_BT_MIN_CONFLICTS
+        and previous_level > 1
+    ):
+        # Before the first assignment to this package, the other terms
+        # still hold and this one can propagate. Keep the prefix if the
+        # ordinary jump would discard more of it than it retains.
+        first = solution.assignments_for(satisfier.package)[0]
+        before_package = first.decision_level - 1
+        if before_package > 2 * previous_level:
+            return before_package
+
+    if satisfier.is_decision and previous_level >= satisfier.decision_level:
+        return satisfier.decision_level - 1
+    return max(0, min(previous_level, solution.decision_level))
+
+
 def update_culprit_counts(
     resolver: Resolver[Any, Any],
     incompatibility: Incompatibility[Any, Any],
     affected_package: Any,
     satisfier: Assignment[Any, Any],
+    *,
+    queue_backtrack: bool = True,
 ) -> None:
     """Credit non-affected packages in a learned clause as culprits.
 
     Modelled on uv's ConflictTracker (PR #9843).  Every non-affected,
     non-root package in the clause is a culprit; for single-term NO_VERSIONS
-    clauses we walk the satisfier's cause chain instead.  When a culprit
-    crosses ``CULPRIT_THRESHOLD`` it gets queued for targeted backtrack.
+    clauses we walk the satisfier's cause chain instead. Queue culprits
+    crossing ``CULPRIT_THRESHOLD`` unless we just shortened a backjump.
     """
     # Dict-as-ordered-set: hash-ordered iteration would make the
     # targeted-backtrack queue order vary across processes.
@@ -248,8 +271,11 @@ def update_culprit_counts(
         resolver.stats.package_culprit_counts[package] += 1
         resolver.priority_epoch += 1
         count = resolver.stats.package_culprit_counts[package]
+
+        # A second jump could discard the prefix we just kept.
         if (
-            count >= threshold
+            queue_backtrack
+            and count >= threshold
             and count % threshold == 0
             and package not in resolver.pending_targeted_backtrack
         ):
