@@ -1231,6 +1231,115 @@ def test_release_scan_reconsiders_a_parent_when_it_can_avoid_building_an_archive
         assert (archive in catalogue.reads) is (context != "prepared")
 
 
+@pytest.mark.parametrize("try_live", [False, True])
+def test_file_search_reconsiders_a_parent_before_building_an_archive(
+    *, try_live: bool
+) -> None:
+    newer, older = File("client", "2"), File("client", "1")
+    high, low = File("lib", "2"), File("lib", "1")
+    installed = File("plugin", "2", "installed")
+    wheel = File("plugin", "2")
+    archive = File("plugin", "1", "sdist")
+    shared = File("shared", "1")
+    catalogue = ArchiveCatalogue(
+        newer, older, high, low, shared, installed, wheel, archive
+    )
+
+    # The two requirements overlap only below the user's lower bound.
+    for file, requirement in (
+        (newer, "lib!=1.*"),
+        (archive, "lib!=1.*"),
+        (older, "lib<2"),
+        (installed, "lib<2"),
+        (wheel, "lib<2"),
+    ):
+        catalogue.metadata[file] = VersionCandidateMetadata(
+            {
+                "shared": VersionRange.full(),
+                "lib": Requirement(requirement).specifier.to_range(),
+            },
+            (),
+        )
+
+    roots = dict.fromkeys(("client", "lib", "plugin"), VersionRange.full())
+    roots["lib"] = Requirement("lib>=1").specifier.to_range()
+    session = PythonFileResolution.from_catalogue(
+        catalogue, roots, (), {}, try_live=try_live, extend_exact_listings=False
+    )
+
+    result = session.solve()
+
+    assert archive not in catalogue.reads
+    assert result.candidates == {
+        "client": older,
+        "lib": low,
+        "plugin": installed,
+        "shared": shared,
+    }
+
+
+@pytest.mark.parametrize(
+    ("reason", "backtracks"),
+    [
+        ("parent-pin", 0),
+        ("root-bound", 0),
+        ("missing-dependency", 0),
+        ("transitive", 1),
+    ],
+)
+def test_file_search_preserves_a_required_archive(reason: str, backtracks: int) -> None:
+    newer, older = File("client", "2"), File("client", "1")
+    high, low = File("lib", "2"), File("lib", "1")
+    wheel, archive = File("plugin", "2"), File("plugin", "1", "sdist")
+    catalogue = ArchiveCatalogue(newer, older, high, low, wheel, archive)
+    high_only = VersionRange.singleton(high.version)
+    low_only = VersionRange.singleton(low.version)
+
+    roots = dict.fromkeys(("client", "plugin"), VersionRange.full())
+    client_dependencies = {"lib": high_only}
+    plugin_dependencies = {"lib": low_only}
+    if reason == "parent-pin":
+        roots["client"] = VersionRange.singleton(newer.version)
+    elif reason == "root-bound":
+        roots["lib"] = high_only
+    elif reason == "missing-dependency":
+        plugin_dependencies["missing"] = VersionRange.full()
+    elif reason == "transitive":
+        # The plugin cannot be chosen before its only parent, even on retry.
+        client_dependencies["plugin"] = roots.pop("plugin")
+
+    for client in (newer, older):
+        catalogue.metadata[client] = VersionCandidateMetadata(client_dependencies, ())
+    catalogue.metadata[wheel] = VersionCandidateMetadata(plugin_dependencies, ())
+
+    session = PythonFileResolution.from_catalogue(
+        catalogue, roots, (), {}, extend_exact_listings=False
+    )
+
+    result = session.solve()
+
+    assert result.candidates == {"client": newer, "plugin": archive, "lib": high}
+    assert catalogue.reads.count(archive) == 1
+    assert session.stats.targeted_backtracks == backtracks
+
+
+def test_file_search_reconsiders_a_selected_dependency_before_building() -> None:
+    high, low = File("lib", "2"), File("lib", "1")
+    wheel, archive = File("plugin", "2"), File("plugin", "1", "sdist")
+    catalogue = ArchiveCatalogue(high, low, wheel, archive)
+    catalogue.metadata[wheel] = VersionCandidateMetadata(
+        {"lib": VersionRange.singleton(low.version)}, ()
+    )
+    roots = dict.fromkeys(("lib", "plugin"), VersionRange.full())
+
+    result = PythonFileResolution.from_catalogue(
+        catalogue, roots, (), {}, extend_exact_listings=False
+    ).solve()
+
+    assert archive not in catalogue.reads
+    assert result.candidates == {"lib": low, "plugin": wheel}
+
+
 def test_release_scan_preserves_an_archive_when_the_conflict_has_two_parents() -> None:
     left, right = File("left", "1"), File("right", "1")
     library = [File("lib", str(version)) for version in (1, 2, 3)]

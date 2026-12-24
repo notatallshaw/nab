@@ -294,6 +294,9 @@ class FileSearchProvider(
 
         self.tokens = CandidateTokens[CandidateType]()
         self._metadata_dependencies: dict[int, dict[FileSearchKey, Range[int]]] = {}
+        self._last_prepared_file: dict[str, int] = {}
+        self._deferred_builds: set[str] = set()
+        self._file_to_retry: int | None = None
         self._ordinary_listings: dict[str, Sequence[CandidateType]] = {}
         self._ordinary_domains: dict[
             str, dict[FileMetadataKey | None, tuple[RangeType, Range[int]]]
@@ -761,8 +764,11 @@ class FileSearchProvider(
             )
             token = self._preferred_token(package)
             preferred_rank = int(token is None or token not in version_range)
+
+            # Retry the package before the same dependency can block it again.
+            # Metadata for selected files still comes first.
             return (
-                0,
+                int(package not in self._deferred_builds),
                 tier,
                 self._matching_count(package, version_range),
                 preferred_rank,
@@ -819,6 +825,53 @@ class FileSearchProvider(
         self.pending = []
         return pending
 
+    def _build_blockers(self, previous: int) -> list[FileSearchKey]:
+        """Find decisions that prevent reuse of the last prepared file."""
+        catalogue = self.catalogue
+        blockers: dict[str, None] = {}
+        for child, required in self.prepared_data(previous).dependencies.items():
+            allowed = self._bounded_range(child, required)
+            files = self._metadata_dependencies[previous][child]
+            if files.is_empty or catalogue.range_is_empty(allowed):
+                return []
+
+            # Either the dependency or its parent can have been chosen first.
+            # The solver jumps before the earliest conflicting decision.
+            selected = self.decisions.get(child)
+            if selected is not None and selected not in files:
+                blockers[child] = None
+
+            for token, bound in self._dependency_ranges[child].items():
+                if FileMetadataKey(token) not in self.decisions:
+                    continue
+
+                overlap = catalogue.intersect_ranges(allowed, bound)
+                if not catalogue.range_is_empty(overlap):
+                    continue
+
+                parent = self.tokens.files[token].package
+                if parent in self.fixed or len(self.tokens.by_package[parent]) == 1:
+                    return []
+
+                blockers[parent] = None
+
+        return list(blockers)
+
+    @override
+    def consume_force_backtrack_targets(self) -> list[FileSearchKey]:
+        """Reconsider conflicting choices before committing to a build."""
+        previous = self._file_to_retry
+        if previous is None:
+            return []
+
+        self._file_to_retry = None
+        blockers = self._build_blockers(previous)
+        if blockers:
+            # Reorder at most once per package. Keep the source available
+            # if changing the order still leaves no usable alternative.
+            self._deferred_builds.add(self.tokens.files[previous].package)
+        return blockers
+
     def eligible(self, candidate: CandidateType) -> bool:
         """Apply this check's parent versions and non-yanked restrictions."""
         if candidate.base in self.scope.live and candidate.yanked:
@@ -830,16 +883,31 @@ class FileSearchProvider(
         self, package: FileSearchKey, version_range: RangeProtocol[int]
     ) -> int | None:
         """Choose a candidate or explain why its current context cannot proceed."""
+        self._file_to_retry = None
         if not self.is_ready(package):
             self.block_context(package)
             return None
+
         if isinstance(package, str):
-            # Cached dependencies need incompatibilities before excluding candidates.
             token = self.candidate_token(package, version_range)
-            # Choice probes can repeat before metadata is prepared.
-            if token is not None and self.on_candidate_considered is not None:
-                self.on_candidate_considered(self.tokens.files[token])
+            if token is None:
+                return None
+
+            candidate = self.tokens.files[token]
+            previous = self._last_prepared_file.get(package)
+            if (
+                previous is not None
+                and package not in self._deferred_builds
+                and previous in self.positive.get(package, self._full_integer_range)
+                and candidate not in self.catalogue.facts
+                and not self.catalogue.allows_metadata_lookahead(candidate)
+            ):
+                self._file_to_retry = previous
+
+            if self.on_candidate_considered is not None:
+                self.on_candidate_considered(candidate)
             return token
+
         if isinstance(package, YankAdmissionKey):
             return next(
                 (
@@ -1168,7 +1236,9 @@ class FileSearchProvider(
                 for i in support
             }
 
+        # Remember the last alternative even if its dependencies were cached.
         token = package.candidate
+        self._last_prepared_file[self.tokens.files[token].package] = token
         cached = self._metadata_dependencies.get(token)
         if cached is not None:
             return cached.copy()
