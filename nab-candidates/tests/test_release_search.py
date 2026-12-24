@@ -1301,28 +1301,113 @@ def test_live_files_preserve_a_build_required_by_a_pin(pinned: str) -> None:
     assert host.reads.count(archive) == 1
 
 
-def test_missing_dependency_does_not_trigger_a_second_search() -> None:
+@pytest.mark.parametrize("versions", [16, 128])
+def test_build_trial_does_not_read_the_entire_client_history(versions: int) -> None:
+    clients = [File("client", str(i)) for i in range(1, versions + 1)]
+    high, low = File("lib", "2"), File("lib", "1")
+    wheel, archive = File("plugin", "2"), File("plugin", "1", "sdist")
+    host = ArchiveCatalogue(*clients, high, low, wheel, archive)
+    for client in clients:
+        host.metadata[client] = VersionCandidateMetadata(
+            {"lib": VersionRange.singleton(high.version)}, ()
+        )
+    host.metadata[wheel] = VersionCandidateMetadata(
+        {"lib": VersionRange.singleton(low.version)}, ()
+    )
+    roots = dict.fromkeys(("client", "plugin"), VersionRange.full())
+
+    session = CandidateResolution.from_catalogue(
+        host, roots, (), {}, try_live=True, extend_exact_listings=False
+    )
+
+    result = session.solve()
+
+    assert result.candidates == {"client": clients[-1], "lib": high, "plugin": archive}
+
+    # Four initial choices plus two attempts for each root. Include the
+    # original client in the read count.
+    client_reads = sum(file.package == "client" for file in host.reads)
+    assert client_reads <= 1 + 4 + 2 * len(roots)
+    assert host.reads.count(archive) == 1
+
+
+@pytest.mark.parametrize(("depth", "direct"), [(16, False), (16, True), (64, True)])
+def test_build_trial_does_not_replay_a_chain_at_every_level(
+    depth: int, *, direct: bool
+) -> None:
+    high, low = File("lib", "2"), File("lib", "1")
+    installed = File("plugin", "2", "installed")
+    wheel, archive = File("plugin", "2"), File("plugin", "1", "sdist")
+    host = ArchiveCatalogue(high, low, installed, wheel, archive)
+    for file in (installed, wheel):
+        host.metadata[file] = VersionCandidateMetadata(
+            {"lib": VersionRange.singleton(low.version)}, ()
+        )
+
+    # Every path ends at lib 2. Changing a middle release cannot help.
+    for index in range(depth):
+        dependency = (
+            {"lib": VersionRange.singleton(high.version)}
+            if index == depth - 1
+            else {f"step{index + 1}": VersionRange.full()}
+        )
+        for version in ("1", "2"):
+            host.metadata[File(f"step{index}", version)] = VersionCandidateMetadata(
+                dependency, ()
+            )
+
+    requests = ("step0", "lib", "plugin") if direct else ("step0", "plugin")
+    roots = dict.fromkeys(requests, VersionRange.full())
+    session = CandidateResolution.from_catalogue(
+        host, roots, (), {}, try_live=True, extend_exact_listings=False
+    )
+
+    result = session.solve()
+
+    assert result.candidates["plugin"] == archive
+    assert result.candidates["lib"] == high
+
+    if direct:
+        # Allow two passes with a file, metadata and conflict round per file.
+        assert session.stats.rounds <= 6 * len(host.metadata)
+    else:
+        # The indirect conflict has already revisited every level.
+        # Replaying it would force a read of the older root as well.
+        assert File("step0", "1") not in host.reads
+
+
+@pytest.mark.parametrize(("transitive", "budget"), [(False, 11), (True, 9)])
+def test_missing_dependency_does_not_trigger_a_second_search(
+    *, transitive: bool, budget: int
+) -> None:
     wheel, archive = File("app", "2"), File("app", "1", "sdist")
     shared = File("shared", "1")
     host = ArchiveCatalogue(wheel, archive, shared)
-    host.metadata[wheel] = VersionCandidateMetadata(
-        {"shared": VersionRange.full(), "missing": VersionRange.full()}, ()
-    )
+    full = VersionRange.full()
+    if transitive:
+        host.metadata[wheel] = VersionCandidateMetadata({"shared": full}, ())
+        host.metadata[shared] = VersionCandidateMetadata({"missing": full}, ())
+        roots = {"app": full}
+    else:
+        host.metadata[wheel] = VersionCandidateMetadata(
+            {"shared": full, "missing": full}, ()
+        )
+        roots = {"shared": full, "app": full}
 
-    # The ordinary search fits in seven rounds, including the conflict
-    # and the final check. Replaying it would exhaust the same budget.
+    # Each budget fits one ordinary solve, including the missing dependency
+    # conflict and the final check. Neither leaves room for a replay.
     result = CandidateResolution.from_catalogue(
         host,
-        {"app": VersionRange.full()},
+        roots,
         (),
         {},
         try_live=True,
         extend_exact_listings=False,
-        max_rounds=7,
+        max_rounds=budget,
     ).solve()
 
-    assert result.candidates == {"app": archive}
-    assert host.reads == [wheel, archive]
+    assert result.candidates["app"] == archive
+    assert host.reads.count(archive) == 1
 
 
 @pytest.mark.parametrize("older_wheel", [False, True])

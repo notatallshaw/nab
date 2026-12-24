@@ -190,11 +190,18 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
 
     def try_live_candidates(self) -> dict[str, CandidateType] | None:
         """Try live choices, yielding to admission proofs when an exact pin matters."""
+        try:
+            return self._try_live_files(allow_retry=True)
+        except _RetryWithBuildError:
+            return self._try_live_files(allow_retry=False)
+
+    def _try_live_files(self, *, allow_retry: bool) -> dict[str, CandidateType] | None:
         self.provider.admission.require_remaining_rounds()
         trial = _LiveProvider(
             self.provider.admission,
             preferred_candidate=self.preferred_candidate,
             on_candidate_considered=self.provider.on_candidate_considered,
+            allow_retry=allow_retry,
         )
         trial.tokens = self.provider.tokens
         resolver = trial.new_resolver(self.remaining_rounds)
@@ -213,10 +220,12 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         except ResolutionTerminatedError:
             raise
         except ResolutionError as error:
+            if trial.deferred_build:
+                raise _RetryWithBuildError from error
+
             if (
                 error.incompatibility is not None
                 and not trial.skipped_yanked
-                and not trial.deferred_build
                 and self.provider.can_reuse_live_failure(trial)
             ):
                 raise
@@ -286,6 +295,10 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         )
 
 
+class _RetryWithBuildError(Exception):
+    """Resume the original order after trying to avoid a build."""
+
+
 class _NeedsFullSearchError(Exception):
     """The live trial needs the full file search."""
 
@@ -299,6 +312,7 @@ class _LiveProvider(
         self,
         admission: CatalogueAdmission[CandidateType, RangeType, PinnedRequirementType],
         *,
+        allow_retry: bool,
         preferred_candidate: Callable[[str], CandidateType | None] | None,
         on_candidate_considered: Callable[[CandidateType], None] | None,
     ) -> None:
@@ -309,7 +323,9 @@ class _LiveProvider(
         )
         self.pins: Sequence[PinnedRequirementType] = self.input_pins
         self.skipped_yanked = False
+        self._allow_retry = allow_retry
         self.deferred_build = False
+        self._choice_budget = 0
         self._tried: set[str] = set()
 
     def _needs_build(self, token: int) -> bool:
@@ -323,8 +339,22 @@ class _LiveProvider(
     def candidate_token(
         self, package: str, version_range: RangeProtocol[int]
     ) -> int | None:
+        if not self._allow_retry:
+            return super().candidate_token(package, version_range)
+
+        # Count the work to replay the current search. Once we defer a
+        # build, every choice consumes that allowance, including cache hits.
+        if self.deferred_build:
+            if not self._choice_budget:
+                raise _RetryWithBuildError
+            self._choice_budget -= 1
+        else:
+            self._choice_budget += 1
+
         token = super().candidate_token(package, version_range)
-        if token is None or (not self.deferred_build and package not in self._tried):
+        if token is None:
+            return None
+        if not self.deferred_build and package not in self._tried:
             return token
 
         if not self._needs_build(token):
@@ -333,11 +363,19 @@ class _LiveProvider(
         # If the alternative needs a build too, restore the original file order
         # before the installer runs either build.
         if self.deferred_build:
-            raise _NeedsFullSearchError
+            raise _RetryWithBuildError
+
+        # There must be an earlier choice to change. Avoid repeating a
+        # search that has already tried each registered file twice on average.
+        if not self.decisions or self._choice_budget > 2 * len(self.tokens.files):
+            return token
 
         # Limit only this trial. Keep older wheels available and discard
         # any proof of failure that relied on skipping these files.
         self.deferred_build = True
+        # In addition to replay, allow each request a first choice and
+        # one alternative. Discovering more versions cannot grow this budget.
+        self._choice_budget += 2 * len(self.roots)
         archives = self.encode_tokens(
             other
             for other in self.tokens.by_package[package]
