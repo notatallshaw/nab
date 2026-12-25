@@ -9,9 +9,10 @@ __lazy_modules__ = (
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 from typing import TYPE_CHECKING
 
-from .candidate_views import CandidatePreparation
+from .candidate_views import CandidatePreparation, CandidateView
 from .filtering import parsed_version
 
 if TYPE_CHECKING:
@@ -20,10 +21,10 @@ if TYPE_CHECKING:
     from packaging.version import Version
 
     from ...index.files import DistFile
+    from ...index.snapshot import FileFilterKey, FileFilterResult, ListingSnapshot
     from ...provider import Provider
     from ...stats import ProviderStats
     from ...targets.tags import TagSet
-    from .candidate_views import CandidateView
     from .diagnostics import BaseListingDiagnosis
     from .filtering import SharedListing
 
@@ -114,6 +115,32 @@ class ListingFilterCache:
         self._target_count = target_count
 
         self._pages: dict[str, _ListingFilters] = {}
+        self._saved_views: dict[str, CandidateView] = {}
+
+    def lookup_saved(
+        self, package: str, source: ListingSnapshot, key: FileFilterKey, tags: TagSet
+    ) -> tuple[FileFilterResult, CandidateView] | None:
+        """Restore the current filter and reuse preparation for identical rows."""
+        previous = self._saved_views.get(package)
+        accepts = None if previous is None else partial(previous.wheels_fit, tags)
+        saved = source.lookup(key, tags=tags, accepts=accepts)
+        if saved is None:
+            return None
+
+        empty_versions = saved.counters.excluded_versions_no_compatible_wheel
+        if (
+            previous is not None
+            and previous.empty_versions == empty_versions
+            and previous.tag_exclusions is saved.tag_exclusions
+            and previous.distributions is saved.files
+        ):
+            return saved, previous
+
+        # Keep at most one projection per package. The next platform can have
+        # a different wheel ranking even when it admits all the same files.
+        view = CandidateView(saved.files, saved.tag_exclusions, empty_versions)
+        self._saved_views[package] = view
+        return saved, view
 
     @contextmanager
     def reading(

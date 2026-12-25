@@ -371,3 +371,38 @@ def test_saved_subset_can_be_reused_with_a_new_complete_view(tmp_path: Path) -> 
     assert restored is not None
     assert restored.snapshot.lookup(KEY) == earlier
     assert restored.snapshot.lookup(other) == result
+
+
+def test_adjacent_filters_share_only_validated_file_positions(tmp_path: Path) -> None:
+    cache = OnDiskCache(tmp_path, URL)
+    _save_selection(cache, 2)
+    manager = PreparedListingCache(cache, 1, _window)
+    page = manager.read("pkg", offline=True)
+    assert page is not None
+    first = page.snapshot.lookup(KEY)
+    assert first is not None
+    other = KEY._replace(python_version="3.13")
+    page.snapshot.remember(other, first)
+    manager.flush()
+
+    restored = manager.read("pkg", offline=True)
+    assert restored is not None
+    left = restored.snapshot.lookup(KEY)
+    right = restored.snapshot.lookup(other)
+    assert left is not None
+    assert right is not None
+    assert left.files is right.files
+
+    # A forged position with the same numeric value must invalidate the record.
+    record = cache.get_file_filters("pkg")
+    assert record is not None
+    header, pool = record.split(b"\n", 1)
+    fields = json.loads(header)
+    positions = fields[-1][1][1]
+    positions[0] = float(positions[0])
+    cache.put_file_filters("pkg", json.dumps(fields).encode() + b"\n" + pool)
+
+    recovered = manager.read("pkg", offline=True)
+    assert recovered is not None
+    assert recovered.snapshot.lookup(other) is None
+    assert len(recovered.snapshot.complete()) == 21

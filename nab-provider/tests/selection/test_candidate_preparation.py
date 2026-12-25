@@ -542,6 +542,116 @@ def test_preparation_preserves_declared_tag_rules(
     assert cached.tag_excluded_wheels_by_version == fresh.tag_excluded_wheels_by_version
 
 
+def _saved_listing(files: list[DistFile]) -> ListingSnapshot:
+    """Return a Linux selection as a later resolve would read it."""
+    provider = Provider(
+        make_coordinator(files),
+        target(),
+        listing_filter_cache=ListingFilterCache(),
+        defer_yanked=True,
+    )
+    original = ListingSnapshot(files)
+    provider.filter_listing_source("pkg", original)
+    return ListingSnapshot(lambda: files, filters=original.filters_for_storage())
+
+
+def _sharing_providers(files: list[DistFile]) -> tuple[Provider, Provider]:
+    """Share the same coordinator and filter cache across two targets."""
+    port = make_coordinator(files)
+    cache = ListingFilterCache(target_count=2)
+    linux = Provider(port, target(), listing_filter_cache=cache, defer_yanked=True)
+    windows = Provider(
+        port,
+        target(platform="windows_amd64"),
+        listing_filter_cache=cache,
+        defer_yanked=True,
+    )
+    return linux, windows
+
+
+def test_saved_selection_reuses_counts_and_checks_each_tag_group_once() -> None:
+    files: list[DistFile] = [make_wheel("1"), make_wheel("2"), make_sdist("2")]
+    snapshot = _saved_listing(files)
+    linux, windows = _sharing_providers(files)
+    rows = linux.filter_listing_source("pkg", snapshot)
+    assert linux.count_matching_records("pkg", version_range("==2"), rows) == 2
+
+    with patch.object(
+        TagSet, "accepts_tags", autospec=True, side_effect=TagSet.accepts_tags
+    ) as check:
+        restored = windows.filter_listing_source("pkg", snapshot)
+
+    check.assert_called_once()
+    assert windows.prepared_listings["pkg"] is linux.prepared_listings["pkg"]
+    assert windows.count_matching_records("pkg", version_range("==1"), restored) == 1
+    assert restored == rows
+    assert restored is not rows
+    assert snapshot.loaded_files() is None
+
+    restored.clear()
+    assert windows.filter_listing_source("pkg", snapshot) == rows
+
+
+def test_saved_selection_rechecks_the_wheels_on_a_replacement_page() -> None:
+    original: list[DistFile] = [make_wheel("1")]
+    replacement: list[DistFile] = [
+        make_wheel("2", tag="cp312-cp312-manylinux_2_17_x86_64")
+    ]
+    linux, windows = _sharing_providers(original)
+    linux.filter_listing_source("pkg", _saved_listing(original))
+
+    restored = windows.filter_listing_source("pkg", _saved_listing(replacement))
+
+    assert restored == []
+    assert windows.stats.excluded_by_wheel_tags == 1
+
+
+def test_saved_selection_keeps_current_target_tag_checks() -> None:
+    files: list[DistFile] = [
+        make_wheel("2", tag="cp312-cp312-manylinux_2_17_x86_64"),
+        make_wheel("1"),
+    ]
+    snapshot = _saved_listing(files)
+    linux, windows = _sharing_providers(files)
+    linux.filter_listing_source("pkg", snapshot)
+
+    restored = windows.filter_listing_source("pkg", snapshot)
+
+    assert restored == [(Version("1"), files[1])]
+    assert windows.stats.excluded_by_wheel_tags == 1
+
+
+def test_unbound_provider_keeps_wheels_omitted_by_saved_target() -> None:
+    files: list[DistFile] = [make_wheel("1", tag="cp312-cp312-win_amd64")]
+    snapshot = _saved_listing(files)
+    unbound = Provider(
+        make_coordinator(files),
+        listing_filter_cache=ListingFilterCache(),
+        defer_yanked=True,
+    )
+
+    restored = unbound.filter_listing_source("pkg", snapshot)
+
+    assert restored == [(Version("1"), files[0])]
+
+
+def test_saved_selection_respects_a_custom_range_filter() -> None:
+    class CustomRange(VersionRange):
+        pass
+
+    files: list[DistFile] = [make_wheel("1")]
+    snapshot = _saved_listing(files)
+    linux, windows = _sharing_providers(files)
+    rows = linux.filter_listing_source("pkg", snapshot)
+    assert linux.count_matching_records("pkg", VersionRange.full(), rows) == 1
+
+    restored = windows.filter_listing_source("pkg", snapshot)
+    with patch.object(CustomRange, "filter", return_value=iter(())):
+        count = windows.count_matching_records("pkg", CustomRange.full(), restored)
+
+    assert count == 0
+
+
 @pytest.mark.parametrize(
     ("wheel_tag", "python", "rebuilt"),
     [

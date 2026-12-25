@@ -146,6 +146,37 @@ def _check_slots(slots: JsonValue, size: int) -> None:
             raise ValueError(msg)
 
 
+def _decode_filters(
+    views: JsonValue, pairs: list[tuple[Version, DistFile]] | None, size: int
+) -> dict[FileFilterKey, FileFilterResult]:
+    """Restore filters from a file pool or just check references to an absent pool."""
+    filters = {}
+    previous_slots: tuple[int, ...] = ()
+    rows: tuple[tuple[Version, DistFile], ...] = ()
+    for item in json_array(views):
+        scope, slots, delta, rejected = json_array(item)
+        tag_counts = []
+        for entry in json_array(rejected):
+            version_text, count = json_array(entry)
+            tag_counts.append((intern_version(json_text(version_text)), _count(count)))
+
+        filter_key = _filter_key(scope)
+        counts = FileFilterCounts(*(_count(n) for n in json_array(delta)))
+        if pairs is None:
+            _check_slots(slots, size)
+        else:
+            # Adjacent targets often admit the same files. Validate positions
+            # before comparing them because a JSON boolean can equal an integer.
+            positions = tuple(map(_count, json_array(slots)))
+            if positions != previous_slots:
+                rows = tuple(map(pairs.__getitem__, positions))
+                previous_slots = positions
+
+            filters[filter_key] = FileFilterResult(rows, counts, tuple(tag_counts))
+
+    return filters
+
+
 def _unpack(
     saved: bytes, expected: _PageKey | None, source: bytes | None
 ) -> _DecodedViews | None:
@@ -181,25 +212,7 @@ def _unpack(
 
     pairs = _file_pairs(files, aliases)
 
-    filters = {}
-    for item in json_array(views):
-        scope, slots, delta, rejected = json_array(item)
-        tag_counts = []
-        for entry in json_array(rejected):
-            version_text, count = json_array(entry)
-            tag_counts.append((intern_version(json_text(version_text)), _count(count)))
-
-        filter_key = _filter_key(scope)
-        counts = FileFilterCounts(*(_count(n) for n in json_array(delta)))
-        if decoded is None:
-            _check_slots(slots, size)
-        else:
-            filters[filter_key] = FileFilterResult(
-                tuple(pairs[_count(slot)] for slot in json_array(slots)),
-                counts,
-                tuple(tag_counts),
-            )
-
+    filters = _decode_filters(views, None if decoded is None else pairs, size)
     versions = frozenset(json_text(v) for v in json_array(withdrawn))
     if decoded is None:
         return None
