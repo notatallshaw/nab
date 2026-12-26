@@ -11,6 +11,7 @@ from packaging.markers import Marker
 from nab_markersets import markersets
 from nab_markersets._algebra import clauses as clause_forms
 from nab_markersets._algebra import formula, rendering, work
+from nab_markersets._compat import override
 from nab_markersets.errors import IntractableMarkerSet
 from nab_markersets.markersets import MarkerSet, factor_membership_marker
 
@@ -108,6 +109,7 @@ def test_an_existing_work_budget_is_consumed() -> None:
     text = _one_hot("extras")
     with work.budget(1):
         assert factor_membership_marker(text) == text
+        assert work.meter.remaining is not None
         assert work.meter.remaining < 0
 
     assert work.meter.remaining is None
@@ -125,8 +127,12 @@ def test_an_existing_work_budget_is_consumed() -> None:
 def test_roundtrip_rejects_changed_or_expanded_clauses(
     monkeypatch: pytest.MonkeyPatch, rendered: str
 ) -> None:
-    monkeypatch.setattr(rendering, "serialize", lambda _node: rendered)
+    def serialize(_node: formula.Formula) -> str:
+        return rendered
+
+    monkeypatch.setattr(rendering, "serialize", serialize)
     text = _one_hot("dependency_groups")
+
     assert factor_membership_marker(text) == text
 
 
@@ -186,6 +192,7 @@ def test_dnf_product_refuses_before_reading_an_oversized_product(
     reads: list[int] = []
 
     class RecordedClauses(list[frozenset[formula.Atom]]):
+        @override
         def __iter__(self) -> Iterator[frozenset[formula.Atom]]:
             reads.append(len(self))
             return super().__iter__()

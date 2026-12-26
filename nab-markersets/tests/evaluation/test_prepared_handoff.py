@@ -6,6 +6,7 @@ import gc
 import weakref
 from collections.abc import Iterator, Sequence
 from functools import partial
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -13,6 +14,9 @@ from nab_markersets._algebra import formula, rendering, work
 from nab_markersets._algebra import operations as engine
 from nab_markersets._algebra import rows as row_operations
 from nab_markersets.markersets import MarkerSet
+
+if TYPE_CHECKING:
+    from typing_extensions import Self
 
 
 @pytest.fixture(autouse=True)
@@ -122,6 +126,7 @@ def test_prepared_work_has_the_same_exhaustion_boundary() -> None:
     )
     with work.budget(1_000_000, fresh=True):
         expected = row_operations._row_pattern_columns(atoms, row, 100_000, store)
+        assert work.meter.remaining is not None
         units = 1_000_000 - work.meter.remaining
 
     operations = (
@@ -204,7 +209,11 @@ def test_aggregate_pattern_cap_can_refuse_an_admitted_table() -> None:
     columns = row_operations._RowTruth(
         tuple(masks[index % 3] for index in range(70)), 255, 8
     )
-    assert len(row_operations._split_row_patterns(columns, 0, 500)) == 8
+    split = row_operations._split_row_patterns(columns, 0, 500)
+
+    assert split is not None
+    assert len(split) == 8
+
     patterns: set[int] = set()
     assert not row_operations._add_row_patterns(
         columns, patterns, atom_count=70, max_cells=500
@@ -316,8 +325,10 @@ def test_prepared_columns_are_released_before_later_rows(
 
         __slots__ = ()
 
-        def __init__(self, _values: tuple[int, ...]) -> None:
-            live.add(id(self))
+        def __new__(cls, values: tuple[int, ...]) -> Self:
+            result = super().__new__(cls, values)
+            live.add(id(result))
+            return result
 
         def __del__(self) -> None:
             live.remove(id(self))
@@ -408,6 +419,7 @@ def test_work_refusal_in_prepared_setup_restores_the_outer_meter(
     def columns(
         prepared: row_operations._PreparedRow, max_cells: int
     ) -> row_operations._RowTruth | None:
+        assert work.meter.remaining is not None
         calls.append((work.meter.remaining, prepared.setup_units))
         return original(prepared, max_cells)
 

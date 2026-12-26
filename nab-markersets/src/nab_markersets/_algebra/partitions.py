@@ -40,8 +40,8 @@ if TYPE_CHECKING:
     from .formula import Atom
     from .operations import Memo
 
-    Axis: TypeAlias = "tuple[str, ...]"
-    CellPoint: TypeAlias = "str | frozenset[str] | bool"
+    Axis: TypeAlias = tuple[str, ...]
+    CellPoint: TypeAlias = str | frozenset[str] | bool
 
 
 VERSION_GAP_MAX_UNITS = 4096

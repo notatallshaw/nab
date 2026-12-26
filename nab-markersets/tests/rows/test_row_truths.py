@@ -12,9 +12,10 @@ from nab_markersets._algebra import environment as marker_env
 from nab_markersets._algebra import formula, partitions, work
 from nab_markersets._algebra import operations as engine
 from nab_markersets._algebra import rows as row_operations
+from nab_markersets._compat import override
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Sequence
 
     RowComparison = Callable[
         [
@@ -36,7 +37,7 @@ def _row_walks(
     calls: list[tuple[formula.Formula, engine.Memo]] = []
 
     def restrict(
-        node: formula.Formula, pins: Mapping[str, object], memo: engine.Memo
+        node: formula.Formula, pins: marker_env.MarkerEnvironment, memo: engine.Memo
     ) -> formula.Formula:
         calls.append((node, memo))
         return original(node, pins, memo)
@@ -156,35 +157,46 @@ def test_unresolved_leaves_keep_their_identity() -> None:
 @pytest.mark.parametrize(
     ("text", "environment"),
     [
-        ('"linux" == sys_platform', {"sys_platform": "linux"}),
+        ('sys_platform == "linux"', {}),
+        ('sys_platform == "linux"', {"sys_platform": "linux"}),
+        ('sys_platform == "linux"', {"sys_platform": "win32"}),
         ('"lin" in sys_platform', {"sys_platform": "linux"}),
+        ('"linux" == sys_platform', {"sys_platform": "linux"}),
         ('python_version == "3.11"', {"python_full_version": "3.11.2"}),
+        ('python_version == "3.11"', {"python_version": "3.12"}),
+        ('"3" in python_version', {"python_full_version": "3.11"}),
         ('implementation_version >= "3.11"', {"implementation_version": "3.12"}),
-        ('"a" in extras', {"extras": {"a"}}),
+        ('"x" in os_name', {"os_name": "posix"}),
         ('"x" in platform_release', {"platform_release": "x1"}),
+        ('"a" in extras', {"extras": {"a"}}),
+        ('"a" not in extras', {"extras": {"a"}}),
+        ('"docs" in dependency_groups', {"dependency_groups": {"docs"}}),
     ],
 )
-def test_row_restriction_matches_generic_domains(text: str, environment: dict) -> None:
+def test_row_restriction_matches_generic_domains(
+    text: str, environment: marker_env.MarkerEnvironment
+) -> None:
     leaf = formula.parse(text)
     assert isinstance(leaf, formula.AtomLeaf)
+
+    expected = marker_env.restrict_tree(leaf, environment).key()
     store = engine.Memo()
-    expected = marker_env.restrict_tree(leaf, environment)
-    assert (
-        row_operations._restrict_row_tree(leaf, environment, store).key()
-        == expected.key()
-    )
-    assert (
-        row_operations._restrict_cover_atom(leaf.atom, environment, store).key()
-        == expected.key()
-    )
+    actual = row_operations._restrict_row_tree(leaf, environment, store)
+
+    assert actual.key() == expected
+    # A cover can run first or reuse truths from an earlier row restriction.
+    for memo in (engine.Memo(), store):
+        cover = row_operations._restrict_cover_atom(leaf.atom, environment, memo)
+        assert cover.key() == expected
 
 
 def test_non_string_values_are_read_again() -> None:
-    class Pin:
+    class Pin(set[str]):
         """Expose a changed environment value on the next restriction."""
 
         value = "linux"
 
+        @override
         def __str__(self) -> str:
             return self.value
 
@@ -303,6 +315,7 @@ def test_string_subclasses_keep_their_conversion_semantics() -> None:
         def __init__(self, _text: str) -> None:
             self.value = "linux"
 
+        @override
         def __str__(self) -> str:
             return self.value
 

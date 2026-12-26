@@ -8,6 +8,7 @@ import pytest
 
 from nab_markersets._algebra import formula, partitions
 from nab_markersets._algebra import operations as engine
+from nab_markersets._compat import override
 from nab_markersets.markersets import MarkerSet
 
 if TYPE_CHECKING:
@@ -122,6 +123,7 @@ def test_list_subclasses_are_materialized_before_the_work_cap() -> None:
     class AdditionalPointList(list[str]):
         """Yield one more real point than the underlying list stores."""
 
+        @override
         def __iter__(self) -> Iterator[str]:
             yield from super().__iter__()
             yield "4"
@@ -218,6 +220,7 @@ def test_generic_point_reduction_keeps_per_atom_conversion() -> None:
 
         __slots__ = ()
 
+        @override
         def __str__(self) -> str:
             nonlocal reads
             reads += 1

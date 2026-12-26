@@ -57,11 +57,9 @@ if TYPE_CHECKING:
     from .partitions import Axis, Cell
     from .rows import Row, RowWork
 
-    PartitionKey: TypeAlias = "tuple[Axis, tuple[Atom, ...], int]"
-    MaskKey: TypeAlias = (
-        "tuple[tuple[tuple[Axis, tuple[Atom, ...], int], ...], int, int]"
-    )
-    MaskTable: TypeAlias = "tuple[dict[Atom, int], int]"
+    PartitionKey: TypeAlias = tuple[Axis, tuple[Atom, ...], int]
+    MaskKey: TypeAlias = tuple[tuple[tuple[Axis, tuple[Atom, ...], int], ...], int, int]
+    MaskTable: TypeAlias = tuple[dict[Atom, int], int]
 
 
 _WITNESS_PROBE_MIN_PRODUCT_CELLS = 64
