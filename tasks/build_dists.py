@@ -22,6 +22,7 @@ import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
+from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -95,24 +96,67 @@ def build_all(outdir: Path, source_date_epoch: str) -> None:
             env=env,
         )
 
+    _check_release_files(outdir)
+
+
+def expected_files(version: str) -> list[tuple[str, str]]:
+    """Return the package and filename of each archive the release publishes."""
+    # PACKAGES already uses canonical distribution names.
+    files: list[tuple[str, str]] = []
+    for package in PACKAGES:
+        stem = package.replace("-", "_")
+        files.append((package, f"{stem}-{version}.tar.gz"))
+        files.append((package, f"{stem}-{version}-py3-none-any.whl"))
+    return files
+
+
+def _check_release_files(dist: Path) -> None:
+    """Require exactly the expected files in each package's upload directory."""
+    # Two identical builds can both omit the same archive. Use the same
+    # filenames here as the post-publication check, including the wheel tags.
+    version = _wheel_version(wheel_file(dist, "nab"))
+    expected = {Path(package) / name for package, name in expected_files(version)}
+    actual = {
+        path.relative_to(dist)
+        for package in PACKAGES
+        for path in (dist / package).rglob("*")
+        if path.is_file()
+    }
+    if actual != expected:
+        changes = [
+            *(f"missing {path}" for path in sorted(expected - actual)),
+            *(f"unexpected {path}" for path in sorted(actual - expected)),
+        ]
+        msg = f"Incorrect files in {dist} for nab {version}\n" + "\n".join(changes)
+        raise SystemExit(msg)
+
+
+def _archives(root: Path) -> list[Path]:
+    """List the wheels and source distributions in a build directory."""
+    return sorted(
+        path
+        for path in root.rglob("*")
+        if path.is_file() and path.name.endswith((".whl", ".tar.gz"))
+    )
+
 
 def _artifact_hashes(root: Path) -> dict[Path, str]:
     """Map each archive's path relative to the build directory to its SHA-256."""
-    hashes: dict[Path, str] = {}
-    for path in sorted(root.rglob("*")):
-        if path.is_file() and path.name.endswith((".whl", ".tar.gz")):
-            relative = path.relative_to(root)
-            hashes[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
-    return hashes
+    return {
+        path.relative_to(root): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in _archives(root)
+    }
 
 
 def _verify_reproducible(dist: Path, source_date_epoch: str) -> None:
     """Build into ``dist``, build again into a temp dir, and compare hashes."""
     build_all(dist, source_date_epoch)
     first = _artifact_hashes(dist)
+
     with tempfile.TemporaryDirectory() as tmp:
         build_all(Path(tmp), source_date_epoch)
         second = _artifact_hashes(Path(tmp))
+
     if first != second:
         msg = "build is not reproducible: artifact hashes differ between builds"
         raise SystemExit(msg)
@@ -120,22 +164,29 @@ def _verify_reproducible(dist: Path, source_date_epoch: str) -> None:
 
 def _twine_check(dist: Path) -> None:
     """Run ``twine check --strict`` over every built artifact."""
-    artifacts = [
-        str(path)
-        for path in sorted(dist.rglob("*"))
-        if path.is_file() and path.name.endswith((".whl", ".tar.gz"))
-    ]
-    _run([sys.executable, "-m", "twine", "check", "--strict", *artifacts])
+    _run(
+        [sys.executable, "-m", "twine", "check", "--strict", *map(str, _archives(dist))]
+    )
+
+
+def _one_archive(dist: Path, package: str, kind: str, pattern: str) -> Path:
+    paths = sorted((dist / package).glob(pattern))
+    if len(paths) != 1:
+        found = [path.name for path in paths]
+        msg = f"expected exactly one {kind} for {package}, found {found}"
+        raise SystemExit(msg)
+
+    return paths[0]
 
 
 def wheel_file(dist: Path, package: str) -> Path:
     """Return the sole built wheel for one release package."""
-    wheels = sorted((dist / package).glob("*.whl"))
-    if len(wheels) != 1:
-        found = [path.name for path in wheels]
-        msg = f"expected exactly one wheel for {package}, found {found}"
-        raise SystemExit(msg)
-    return wheels[0]
+    return _one_archive(dist, package, "wheel", "*.whl")
+
+
+def sdist_file(dist: Path, package: str) -> Path:
+    """Return the sole built source archive for one release package."""
+    return _one_archive(dist, package, "sdist", "*.tar.gz")
 
 
 def _wheel_version(wheel: Path) -> str:
@@ -148,10 +199,12 @@ def _wheel_version(wheel: Path) -> str:
             msg = f"{wheel.name}: expected exactly one METADATA file"
             raise SystemExit(msg)
         metadata = email.message_from_bytes(archive.read(metadata_files[0]))
+
     version = metadata["Version"]
-    if not version:
-        msg = f"{wheel.name}: METADATA has no Version"
+    if not isinstance(version, str) or not version:
+        msg = f"{wheel.name} has no valid Version header in METADATA"
         raise SystemExit(msg)
+
     return version
 
 
@@ -190,18 +243,12 @@ def smoke_test(dist: Path) -> None:
                 raise SystemExit(msg)
 
 
-class ArchiveSize:
+class ArchiveSize(NamedTuple):
     """A built archive's file size and total unpacked member bytes."""
 
-    __slots__ = ("compressed_bytes", "filename", "unpacked_bytes")
-
-    def __init__(
-        self, filename: str, compressed_bytes: int, unpacked_bytes: int
-    ) -> None:
-        """Store one archive's measured byte counts."""
-        self.filename = filename
-        self.compressed_bytes = compressed_bytes
-        self.unpacked_bytes = unpacked_bytes
+    filename: str
+    compressed_bytes: int
+    unpacked_bytes: int
 
 
 def archive_size(path: Path) -> ArchiveSize:
@@ -220,11 +267,7 @@ def archive_size(path: Path) -> ArchiveSize:
 
 def report_sizes(dist: Path) -> None:
     """Report artifact bytes in the build log and optional Actions summary."""
-    sizes = [
-        archive_size(path)
-        for path in sorted(dist.rglob("*"))
-        if path.is_file() and path.name.endswith((".whl", ".tar.gz"))
-    ]
+    sizes = [archive_size(path) for path in _archives(dist)]
     compressed = sum(item.compressed_bytes for item in sizes)
     unpacked = sum(item.unpacked_bytes for item in sizes)
     lines = [

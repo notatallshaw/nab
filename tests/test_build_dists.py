@@ -12,6 +12,7 @@ import urllib.error
 import zipfile
 from email.message import Message
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from tasks import build_dists
@@ -65,6 +66,49 @@ def test_artifact_hashes_keep_package_directories_and_skip_other_files(
         Path("nab/nab-0.0.3.tar.gz"): sdist,
         Path("nab-index/nab-0.0.3.tar.gz"): sdist,
     }
+
+
+@pytest.mark.parametrize(
+    ("remove", "add"),
+    [
+        pytest.param("nab_index-0.0.3.tar.gz", None, id="missing-sdist"),
+        pytest.param(
+            "nab_index-0.0.3.tar.gz", "nab_project-0.0.3.tar.gz", id="misplaced"
+        ),
+        pytest.param(None, "nab_index-0.0.2-py3-none-any.whl", id="stale-wheel"),
+        pytest.param(None, "nab_index-0.0.3.zip", id="unexpected-archive"),
+        pytest.param(
+            "nab_index-0.0.3-py3-none-any.whl",
+            "nab_index-0.0.3-py3-none-win_amd64.whl",
+            id="wrong-tag",
+        ),
+    ],
+)
+def test_build_rejects_missing_or_unexpected_release_files(
+    wheel_tree: tuple[Path, list[Path]],
+    monkeypatch: pytest.MonkeyPatch,
+    remove: str | None,
+    add: str | None,
+) -> None:
+    dist, wheels = wheel_tree
+    for wheel in wheels:
+        stem = wheel.name.removesuffix("-py3-none-any.whl")
+        wheel.with_name(f"{stem}.tar.gz").write_bytes(b"sdist")
+
+    if remove:
+        (dist / "nab-index" / remove).unlink()
+    if add:
+        (dist / "nab-index" / add).write_bytes(b"extra")
+
+    # The fixture already holds the files the build commands would leave.
+    monkeypatch.setattr(build_dists, "_run", Mock(return_value=""))
+
+    with pytest.raises(SystemExit) as error:
+        build_dists.build_all(dist, "1234567890")
+
+    for filename in (remove, add):
+        if filename:
+            assert filename in str(error.value)
 
 
 def test_smoke_installs_every_built_wheel_and_checks_both_entries(
@@ -199,9 +243,10 @@ def test_published_verification_requires_one_local_artifact(
 def test_release_checks_all_local_artifacts_before_remote_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    files = published.expected_files("0.0.3")
+    files = build_dists.expected_files("0.0.3")
     for _, filename in files[:-1]:
         (tmp_path / filename).write_bytes(b"built")
+
     calls: list[str] = []
     monkeypatch.setattr(
         published, "_verify_attestation", lambda *args: calls.append("attestation")
@@ -323,7 +368,7 @@ def _json_response(entries: list[tuple[str, str | None]]) -> io.BytesIO:
 def test_release_reuses_package_json_but_not_across_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    files = published.expected_files("0.0.3rc1")
+    files = build_dists.expected_files("0.0.3rc1")
     digest = hashlib.sha256(b"built").hexdigest()
     for _, filename in files:
         (tmp_path / filename).write_bytes(b"built")
@@ -343,11 +388,14 @@ def test_release_reuses_package_json_but_not_across_runs(
         "_verify_attestation",
         lambda filename, repository: attestations.append(filename),
     )
+
     published.main(["v0.0.3-rc1", "--dist-dir", str(tmp_path)])
+
     assert len(requests) == len(build_dists.PACKAGES)
     assert attestations == [filename for _, filename in files]
 
     published.verify_release("0.0.3-rc1", tmp_path)
+
     assert len(requests) == 2 * len(build_dists.PACKAGES)
     assert len(attestations) == 2 * len(files)
 
