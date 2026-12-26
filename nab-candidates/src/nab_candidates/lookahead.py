@@ -13,6 +13,8 @@ if TYPE_CHECKING:
 
     from packaging.version import Version
 
+    from nab_resolver.types import RangeProtocol
+
     _PackageState_co = TypeVar("_PackageState_co", covariant=True)
 
     class _PackageLookup(Protocol[_PackageState_co]):
@@ -81,16 +83,18 @@ def find_dependency_conflict(
     dependencies: Mapping[str, VersionRange],
     roots: Mapping[str, VersionRange],
     decisions: _PackageLookup[Version] | None,
-    ranges: _PackageLookup[VersionRange],
+    ranges: _PackageLookup[RangeProtocol[Version]],
     *,
     candidate: tuple[str, Version] | None = None,
 ) -> DecisionConflict | RangeConflict | None:
     """Return the first conflicted declaration, checking root bounds first.
 
-    The caller supplies dependency names as solver keys. Check a self-dependency
-    against the candidate itself. For other packages, a concrete decision takes
-    precedence over its wider search range. Passing no decisions skips the
-    partial solution checks.
+    As in the solver, use the same range backend for the dependency and the
+    snapshot. The caller supplies dependency names as solver keys.
+
+    Check a self-dependency against the candidate itself. For other packages,
+    a concrete decision takes precedence over its wider search range.
+    Passing no decisions skips the partial solution checks.
     """
     for package, required in dependencies.items():
         if candidate is not None and package == candidate[0]:
@@ -120,6 +124,13 @@ def find_dependency_conflict(
             continue
 
         allowed = ranges.get(package)
+        if allowed is not None and not isinstance(allowed, VersionRange):
+            msg = (
+                f"{package!r} has a {type(allowed).__name__} bound. "
+                "Use VersionRange for both the dependency and the solver."
+            )
+            raise TypeError(msg)
+
         if allowed is not None and required.is_disjoint(allowed):
             return RangeConflict(package, required, allowed, root=False)
 

@@ -187,7 +187,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
             self.pins.setdefault(self.catalogue.pin_project(pin), set()).add(pin)
 
         self.decisions: Mapping[_Package, Version] = {}
-        self.ranges: Mapping[_Package, VersionRange] = {}
+        self.ranges: Mapping[_Package, RangeProtocol[Version]] = {}
         self.clauses: list[Incompatibility[_Package, Version]] = []
         self.backtracks: list[str] = []
         self.backtrack_counts: dict[str, int] = {}
@@ -197,8 +197,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         positive_ranges: Mapping[_Package, RangeProtocol[Version]],
         decisions: Mapping[_Package, Version],
     ) -> None:
-        # The owning resolver constructs every bound with VersionRange.
-        self.ranges = cast("Mapping[_Package, VersionRange]", positive_ranges)
+        self.ranges = positive_ranges
         self.decisions = decisions
 
     @override

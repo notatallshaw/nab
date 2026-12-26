@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 
+import pytest
 from packaging.ranges import VersionRange
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
@@ -11,6 +12,7 @@ from nab_candidates.lookahead import (
     queue_blocker,
     scan_release_batch,
 )
+from nab_resolver.ranges import Range
 
 
 @dataclass
@@ -87,6 +89,22 @@ def test_lookahead_can_check_only_roots_or_also_the_partial_solution() -> None:
         find_dependency_conflict(dependencies, {}, {}, {"renderer": compatible}) is None
     )
     assert find_dependency_conflict(dependencies, {}, {}, {}) is None
+
+
+def test_lookahead_names_the_package_with_an_incompatible_solver_bound() -> None:
+    required = SpecifierSet(">=2").to_range()
+    held = Range.singleton(Version("1"))
+
+    with pytest.raises(TypeError, match=r"'demo'.*Range.*Use VersionRange"):
+        find_dependency_conflict({"demo": required}, {}, {}, {"demo": held})
+
+
+def test_lookahead_rejects_incompatible_prerelease_policies() -> None:
+    required = SpecifierSet(">=1", prereleases=True).to_range()
+    allowed = SpecifierSet("<2", prereleases=False).to_range()
+
+    with pytest.raises(ValueError, match="different pre-release policies"):
+        find_dependency_conflict({"demo": required}, {}, {}, {"demo": allowed})
 
 
 def test_lookahead_checks_a_self_dependency_against_the_candidate_version() -> None:
