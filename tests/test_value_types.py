@@ -6,16 +6,16 @@ import copy
 import pickle
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import pytest
 from packaging.requirements import Requirement
 
-from nab._cli.definition.model import Kind, Opt, Scope, VType
+from nab._cli.definition.model import Opt
 from nab.config.discovery import SourceRoots
 from nab.config.ladder import EffectiveValue, Layer, Origin, RejectedLayer, SourceKind
 from nab.config.model import EnvironmentConfig, NabProjectConfig
-from nab.config.registry import SUB_ROWS
+from nab.config.registry import OPTIONS, SUB_ROWS
 from nab.config.subflags import build_cli_tables
 from nab_candidates.records import HashableRecord
 from nab_project.conflicts import (
@@ -53,37 +53,15 @@ from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
 from nab_provider.targets.matrix import ImplementationOverride, Matrix, MatrixInclude
 from nab_provider.targets.tags import PlatformSpec
 
+if TYPE_CHECKING:
+    from collections.abc import Hashable, Mapping
 
-def _parse(value: Any, where: str) -> Any:
-    return value
+    from nab_candidates.records import Record
 
-
-def _render(value: Any) -> str:
-    return str(value)
-
-
-def _option(name: str) -> Opt:
-    """A layered row, the kind :data:`nab.config.registry.OPTIONS` holds."""
-    return Opt(
-        name,
-        scope=Scope.PROJECT,
-        kind=Kind.VALUE,
-        vtype=VType.CHOICE,
-        choices=("specific", "universal"),
-        commands=("lock",),
-        default=None,
-        rdefault="specific",
-        parse=_parse,
-        render=_render,
-        type_label="enum(specific|universal)",
-        help="which resolve the project wants",
-        docs="reference/configuration.md",
-    )
-
-
-def _round_trip_pickle(instance: Any) -> Any:
-    """A pickled and restored copy of ``instance``."""
-    return pickle.loads(pickle.dumps(instance))  # noqa: S301
+    # A matrix can carry mutable include records and configuration tables.
+    _ConfigTable = dict[str, Hashable | Record | dict[str, str]]
+    _Field = Hashable | tuple[Record, ...] | _ConfigTable
+    _Fields = Mapping[str, _Field]
 
 
 _OVERRIDDEN_REQUIREMENT = Requirement("foo>=1")
@@ -95,7 +73,8 @@ PACKAGE_OVERRIDE = PackageOverride(
 
 ORIGIN = Origin(SourceKind.PYPROJECT, "/p/pyproject.toml")
 OTHER_ORIGIN = Origin(SourceKind.USER_TOML, "/u/nab.toml")
-SPEC = _option("mode")
+MODE = next(option for option in OPTIONS if option.name == "mode")
+RESOLUTION = next(option for option in OPTIONS if option.name == "resolution")
 
 # One key a ``--project-matrix-*`` line set, as the fold records it.
 CLI_TABLE = build_cli_tables(
@@ -132,8 +111,8 @@ class Case(NamedTuple):
     """
 
     cls: type[HashableRecord]
-    fields: dict[str, Any]
-    alternates: dict[str, Any]
+    fields: _Fields
+    alternates: _Fields
     hashable: bool = True
     positional: bool = True
 
@@ -141,8 +120,8 @@ class Case(NamedTuple):
     def id(self) -> str:
         return self.cls.__name__
 
-    def build(self, **overrides: Any) -> HashableRecord:
-        return self.cls(**{**self.fields, **overrides})
+    def build(self) -> HashableRecord:
+        return self.cls(**self.fields)
 
 
 CASES = [
@@ -230,16 +209,16 @@ CASES = [
     Case(
         EffectiveValue,
         {
-            "spec": SPEC,
-            "value": "specific",
+            "spec": MODE,
+            "value": ResolveMode.SPECIFIC,
             "origin": ORIGIN,
-            "stack": ((ORIGIN, "specific"),),
+            "stack": ((ORIGIN, ResolveMode.SPECIFIC),),
             "rejected": (RejectedLayer(ORIGIN, "mode", "unknown"),),
             "cli_table": None,
         },
         {
-            "spec": _option("resolution"),
-            "value": "universal",
+            "spec": RESOLUTION,
+            "value": ResolveMode.UNIVERSAL,
             "origin": OTHER_ORIGIN,
             "stack": (),
             "rejected": (),
@@ -587,7 +566,7 @@ CASES = [
 
 BY_ID = pytest.mark.parametrize("case", CASES, ids=[c.id for c in CASES])
 
-DEFAULTS = [
+DEFAULTS: list[tuple[type[HashableRecord], _Fields, _Fields]] = [
     (
         Matrix,
         {"python": "3.12", "platforms": ()},
@@ -660,7 +639,7 @@ DEFAULTS = [
     ),
     (
         EffectiveValue,
-        {"spec": SPEC, "value": 1, "origin": ORIGIN, "stack": ()},
+        {"spec": MODE, "value": ResolveMode.SPECIFIC, "origin": ORIGIN, "stack": ()},
         {"rejected": (), "cli_table": None},
     ),
     (
@@ -693,8 +672,7 @@ def test_the_field_names_are_declared_once_in_order(case: Case) -> None:
 
 @BY_ID
 def test_instances_carry_no_dict(case: Case) -> None:
-    with pytest.raises(AttributeError):
-        _ = case.build().__dict__
+    assert not hasattr(case.build(), "__dict__")
 
 
 @BY_ID
@@ -721,10 +699,11 @@ def test_equality_varies_with_every_field(case: Case) -> None:
     assert case.alternates.keys() == case.fields.keys()
 
     instance = case.build()
+
     assert instance == case.build()
 
     for name, value in case.alternates.items():
-        assert instance != case.build(**{name: value}), name
+        assert instance != case.cls(**{**case.fields, name: value}), name
 
 
 @BY_ID
@@ -742,11 +721,14 @@ def test_hashing_follows_equality(case: Case) -> None:
 @BY_ID
 def test_an_undeclared_name_cannot_be_set(case: Case) -> None:
     """Without ``__slots__ = ()`` on the base every instance would carry a dict."""
+    instance = case.build()
+    missing = f"not_a_field_of_{case.id}"
+
     with pytest.raises(AttributeError):
-        case.build().unknown = 1  # type: ignore[attr-defined]
+        setattr(instance, missing, 1)
 
 
-def _comparable(instance: HashableRecord) -> object:
+def _comparable(instance: HashableRecord) -> HashableRecord | _Fields:
     """Read a copied value in a form that can be compared with its original.
 
     ``EffectiveValue`` holds an option declaration that compares by identity.
@@ -755,33 +737,39 @@ def _comparable(instance: HashableRecord) -> object:
     if not isinstance(instance, EffectiveValue):
         return instance
 
-    fields: dict[str, object] = {
+    fields: dict[str, _Field] = {
         name: getattr(instance, name) for name in instance.__match_args__
     }
     fields["spec"] = {name: getattr(instance.spec, name) for name in Opt.__slots__}
     return fields
 
 
-@BY_ID
-def test_copying_and_unpickling_restore_every_field(case: Case) -> None:
-    """All three rebuild an instance from its slots, with no state hook of its own."""
-    instance = case.build()
-    restored = [
+def _check_copies(instance: HashableRecord) -> None:
+    """Check each way of restoring the slots, including the option declaration."""
+    restored = (
         copy.copy(instance),
         copy.deepcopy(instance),
-        _round_trip_pickle(instance),
-    ]
+        pickle.loads(pickle.dumps(instance)),  # noqa: S301 - test-owned round trip
+    )
 
     for other in restored:
         assert other is not instance
-        assert type(other) is case.cls
+        assert type(other) is type(instance)
         assert _comparable(other) == _comparable(instance)
+
+
+@BY_ID
+def test_copying_and_unpickling_restore_every_field(case: Case) -> None:
+    instance = case.build()
+
+    assert type(instance) is case.cls
+    _check_copies(instance)
 
 
 def test_default_project_config_can_be_copied_and_pickled() -> None:
     config = NabProjectConfig()
-    assert copy.deepcopy(config) == config
-    assert _round_trip_pickle(config) == config
+
+    _check_copies(config)
     assert config.index_overrides is not NabProjectConfig().index_overrides
 
 
@@ -791,7 +779,7 @@ def test_default_project_config_can_be_copied_and_pickled() -> None:
     ids=[cls.__name__ for cls, _, _ in DEFAULTS],
 )
 def test_the_optional_fields_keep_their_defaults(
-    cls: type[HashableRecord], required: dict[str, Any], expected: dict[str, Any]
+    cls: type[HashableRecord], required: _Fields, expected: _Fields
 ) -> None:
     instance = cls(**required)
 

@@ -18,8 +18,11 @@ from nab_provider.targets.tags import PlatformSpec
 from ._local_artifacts import make_wheel_archive, publish_artifacts
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
-    from typing import Any
+    from typing import ParamSpec
+
+    _ResolveArguments = ParamSpec("_ResolveArguments")
 
 
 def _project(
@@ -423,22 +426,40 @@ def test_universal_locked_does_not_apply_another_environments_constraint(
     assert project.with_name("pylock.toml").read_bytes() == before
 
 
+def _edit_project_after_resolution(
+    project: Path, resolve: Callable[_ResolveArguments, ResolveResult]
+) -> Callable[_ResolveArguments, ResolveResult]:
+    """Change the selected group after solving and before the CLI can save the lock."""
+
+    def changing_inputs(
+        *args: _ResolveArguments.args, **kwargs: _ResolveArguments.kwargs
+    ) -> ResolveResult:
+        result = resolve(*args, **kwargs)
+
+        current = project.read_text(encoding="utf-8")
+        project.write_text(
+            current.replace('dev = ["demo"]', 'dev = ["demo>=2"]'), encoding="utf-8"
+        )
+        return result
+
+    return changing_inputs
+
+
 def test_inputs_changing_during_resolution_do_not_receive_validation_evidence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _publish(tmp_path, "1.0", "cp314")
     _publish(tmp_path, "1.0", "cp314t")
     project = _project(tmp_path)
+    monkeypatch.setattr(
+        "nab._resolve.resolve_for_targets",
+        _edit_project_after_resolution(project, resolve_for_targets),
+    )
 
-    def changing_inputs(*args: Any, **kwargs: Any) -> ResolveResult:
-        result = resolve_for_targets(*args, **kwargs)
-        project.write_text(
-            project.read_text().replace('dev = ["demo"]', 'dev = ["demo>=2"]')
-        )
-        return result
+    status = _lock(project)
 
-    monkeypatch.setattr("nab._resolve.resolve_for_targets", changing_inputs)
-    assert _lock(project) == 1
+    assert status == 1
+    assert "inputs changed while locking" in capsys.readouterr().err
     assert not project.with_name("pylock.toml").exists()
 
 
