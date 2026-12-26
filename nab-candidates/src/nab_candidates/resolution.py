@@ -68,8 +68,8 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         provider: FileSearchProvider[CandidateType, RangeType, PinnedRequirementType],
         *,
         preferred_candidate: Callable[[str], CandidateType | None] | None = None,
-        try_live: bool = False,
         defer_builds: bool = False,
+        try_live: bool = False,
     ) -> None:
         """Configure candidate selection using the provider's cached metadata."""
         self.provider = provider
@@ -95,8 +95,8 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         exact_dependencies: Callable[[CandidateType], Sequence[CandidateType]]
         | None = None,
         max_rounds: int | None = None,
-        try_live: bool = False,
         defer_builds: bool = False,
+        try_live: bool = False,
     ) -> CandidateResolution[CandidateType, RangeType, PinnedRequirementType]:
         """Resolve files using the supplied catalogue and selection rules.
 
@@ -134,8 +134,8 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         return cls(
             provider,
             preferred_candidate=preferred_candidate,
-            try_live=try_live,
             defer_builds=defer_builds,
+            try_live=try_live,
         )
 
     @property
