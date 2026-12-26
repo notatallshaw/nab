@@ -536,18 +536,22 @@ class TestLockCommandUniversal:
             'python = "==3.11"\n'
             'platforms = ["linux_x86_64"]\n',
         )
-        listings = {
-            name: [make_wheel("1.0", package=name, hashes=(("sha256", "a" * 64),))]
+        wheels = {
+            name: make_wheel("1.0", package=name, hashes=(("sha256", "a" * 64),))
             for name in ("foo", "devonly", "testonly", "leaf")
         }
         metadata = {
-            wheels[0].metadata_url: make_metadata(name, "1.0")
-            for name, wheels in listings.items()
+            wheel.url + ".metadata": make_metadata(name, "1.0")
+            for name, wheel in wheels.items()
         }
-        metadata[listings["testonly"][0].metadata_url] = make_metadata(
+        metadata[wheels["testonly"].url + ".metadata"] = make_metadata(
             "testonly", "1.0", "leaf==1.0"
         )
-        coordinator = make_coordinator(listings=listings, metadata_by_url=metadata)
+        coordinator = make_coordinator(
+            listings={name: [wheel] for name, wheel in wheels.items()},
+            metadata_by_url=metadata,
+        )
+
         out = hermetic_roots / "pylock.toml"
         with patch(
             "nab_project.resolve.FetchCoordinator",

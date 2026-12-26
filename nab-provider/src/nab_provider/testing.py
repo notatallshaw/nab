@@ -29,7 +29,6 @@ from typing import (
     Generic,
     NamedTuple,
     TypeVar,
-    cast,
     overload,
 )
 
@@ -51,7 +50,7 @@ if TYPE_CHECKING:
     from typing import Literal
 
     from packaging.requirements import Requirement
-    from typing_extensions import TypedDict, TypeVarTuple, Unpack
+    from typing_extensions import TypedDict, Unpack
     from typing_extensions import TypeVar as TypeVarWithDefault
 
     from .fetch_port import RangeMetadataResult, Waitable
@@ -80,23 +79,24 @@ if TYPE_CHECKING:
         source_label: str
 
     _BuildConfig = TypeVarWithDefault("_BuildConfig", default=None)
-    _Arguments = TypeVarTuple("_Arguments")
     _Hashes = tuple[tuple[str, str], ...]
+    _ListingRequest = tuple[str, bool]
+    _DirectArchiveRequest = tuple[str, str, str]
     _MetadataRequest = tuple[str, str, str, tuple[str, str] | None]
     _MetadataBatch = list[_MetadataRequest]
     _BatchResult = Sequence[tuple[str, str, Waitable]]
-    _ListingHandler = Callable[[str, bool], threading.Event]
-    _MetadataHandler = Callable[
-        [str, str, str, tuple[str, str] | None], threading.Event
-    ]
-    _BatchHandler = Callable[[_MetadataBatch], _BatchResult]
-    _FileRequest = Literal[
+    _FileArguments = tuple[str, str, str, _Hashes]
+    _FileRequestName = Literal[
         "request_range_metadata", "request_sdist", "request_sdist_archive"
     ]
-    _FileHandler = Callable[[str, str, str, _Hashes], threading.Event]
-    _DirectHandler = Callable[[str, str, str], threading.Event]
+
+    _ListingHandler = Callable[[Unpack[_ListingRequest]], threading.Event]
+    _MetadataHandler = Callable[[Unpack[_MetadataRequest]], threading.Event]
+    _BatchHandler = Callable[[_MetadataBatch], _BatchResult]
+    _FileHandler = Callable[[Unpack[_FileArguments]], threading.Event]
+    _DirectHandler = Callable[[Unpack[_DirectArchiveRequest]], threading.Event]
     _SourceHandler = Callable[[SourceRequest], SourceMaterialization]
-    _BuildHandler = Callable[[str, str, str, _Hashes], WheelMetadata]
+    _BuildHandler = Callable[[Unpack[_FileArguments]], WheelMetadata]
     _Override = (
         _ListingHandler
         | _MetadataHandler
@@ -129,8 +129,6 @@ __all__ = [
 ]
 
 _UNSERVED = "Pass the {handler} argument to make_coordinator or override {name!r}."
-
-_HandlerResult = TypeVar("_HandlerResult")
 
 REQUESTS = (
     "request_listing",
@@ -379,7 +377,7 @@ class FakeFetchPort(Generic[_BuildConfig]):
         return False
 
     @overload
-    def calls_to(self, name: Literal["request_listing"]) -> list[tuple[str, bool]]: ...
+    def calls_to(self, name: Literal["request_listing"]) -> list[_ListingRequest]: ...
 
     @overload
     def calls_to(self, name: Literal["request_metadata"]) -> list[_MetadataRequest]: ...
@@ -391,13 +389,13 @@ class FakeFetchPort(Generic[_BuildConfig]):
 
     @overload
     def calls_to(
-        self, name: _FileRequest | Literal["build_sdist_metadata"]
-    ) -> list[tuple[str, str, str, _Hashes]]: ...
+        self, name: _FileRequestName | Literal["build_sdist_metadata"]
+    ) -> list[_FileArguments]: ...
 
     @overload
     def calls_to(
         self, name: Literal["request_direct_archive"]
-    ) -> list[tuple[str, str, str]]: ...
+    ) -> list[_DirectArchiveRequest]: ...
 
     @overload
     def calls_to(
@@ -427,7 +425,7 @@ class FakeFetchPort(Generic[_BuildConfig]):
     ) -> None: ...
 
     @overload
-    def override(self, name: _FileRequest, handler: _FileHandler) -> None: ...
+    def override(self, name: _FileRequestName, handler: _FileHandler) -> None: ...
 
     @overload
     def override(
@@ -445,7 +443,7 @@ class FakeFetchPort(Generic[_BuildConfig]):
     ) -> None: ...
 
     def override(self, name: str, handler: _Override) -> None:
-        """Replace request ``name``'s behaviour; calls are still recorded."""
+        """Replace the handler for ``name`` while continuing to record calls."""
         self._overrides[self._checked(name)] = handler
 
     def reset(self) -> None:
@@ -460,28 +458,61 @@ class FakeFetchPort(Generic[_BuildConfig]):
             raise KeyError(msg)
         return name
 
-    def _handle(
-        self,
-        name: str,
-        args: tuple[Unpack[_Arguments]],
-        default: Callable[[Unpack[_Arguments]], _HandlerResult],
-    ) -> _HandlerResult:
-        """Record the call to ``name``, then run its override or ``default``."""
-        self._calls[name].append(args)
-        handler = self._overrides.get(name)
-        if handler is None:
-            return default(*args)
+    # Recording checks the same argument tuples that calls_to returns.
+    # The request name also determines which handler may receive the tuple.
+    @overload
+    def _record(
+        self, name: Literal["request_listing"], args: _ListingRequest
+    ) -> _ListingHandler | None: ...
 
-        # The overloads tie each name to a signature, but a dictionary
-        # lookup returns the union of all the stored handler types.
-        selected = cast("Callable[[Unpack[_Arguments]], _HandlerResult]", handler)
-        return selected(*args)
+    @overload
+    def _record(
+        self, name: Literal["request_metadata"], args: _MetadataRequest
+    ) -> _MetadataHandler | None: ...
+
+    @overload
+    def _record(
+        self, name: Literal["request_metadata_batch"], args: tuple[_MetadataBatch]
+    ) -> _BatchHandler | None: ...
+
+    @overload
+    def _record(
+        self, name: _FileRequestName, args: _FileArguments
+    ) -> _FileHandler | None: ...
+
+    @overload
+    def _record(
+        self, name: Literal["request_direct_archive"], args: _DirectArchiveRequest
+    ) -> _DirectHandler | None: ...
+
+    @overload
+    def _record(
+        self, name: Literal["materialize_source"], args: tuple[SourceRequest]
+    ) -> _SourceHandler | None: ...
+
+    @overload
+    def _record(
+        self, name: Literal["build_sdist_metadata"], args: _FileArguments
+    ) -> _BuildHandler | None: ...
+
+    def _record(self, name: str, args: tuple[object, ...]) -> _Override | None:
+        """Record the arguments even if the selected override later fails."""
+        self._calls[name].append(args)
+        return self._overrides.get(name)
 
     def request_listing(
         self, package: str, *, speculative: bool = False
     ) -> threading.Event:
         """Return a ready event, or publish a pending listing when waited on."""
-        return self._handle("request_listing", (package, speculative), self._listing)
+        args = (package, speculative)
+        handler = self._record("request_listing", args)
+        if handler is not None:
+            return handler(*args)
+
+        if package in self._pending_listings:
+            return _ListingEvent(self.index, package, self._pending_listings[package])
+
+        return _done_event()
 
     def request_metadata(
         self,
@@ -491,13 +522,26 @@ class FakeFetchPort(Generic[_BuildConfig]):
         metadata_hash: tuple[str, str] | None = None,
     ) -> threading.Event:
         """Write the sidecar text configured for ``url`` and return a set event."""
-        return self._handle(
-            "request_metadata", (package, version, url, metadata_hash), self._metadata
-        )
+        args = (package, version, url, metadata_hash)
+        handler = self._record("request_metadata", args)
+        if handler is not None:
+            return handler(*args)
+
+        self._fetch_metadata(package, version, url)
+        return _done_event()
 
     def request_metadata_batch(self, items: _MetadataBatch) -> _BatchResult:
         """Serve every item in ``items`` as :meth:`request_metadata` does."""
-        return self._handle("request_metadata_batch", (items,), self._metadata_batch)
+        args = (items,)
+        handler = self._record("request_metadata_batch", args)
+        if handler is not None:
+            return handler(*args)
+
+        results: list[tuple[str, str, threading.Event]] = []
+        for package, version, url, _hash in items:
+            self._fetch_metadata(package, version, url)
+            results.append((package, version, _done_event()))
+        return results
 
     def request_range_metadata(
         self,
@@ -507,11 +551,13 @@ class FakeFetchPort(Generic[_BuildConfig]):
         wheel_hashes: _Hashes = (),
     ) -> threading.Event:
         """Write the configured range read for ``wheel_url`` and return a set event."""
-        return self._handle(
-            "request_range_metadata",
-            (package, version, wheel_url, wheel_hashes),
-            self._range_metadata,
-        )
+        args = (package, version, wheel_url, wheel_hashes)
+        handler = self._record("request_range_metadata", args)
+        if handler is not None:
+            return handler(*args)
+
+        self._serve_range(package, version, wheel_url)
+        return _done_event()
 
     def request_sdist(
         self,
@@ -521,9 +567,13 @@ class FakeFetchPort(Generic[_BuildConfig]):
         sdist_hashes: _Hashes = (),
     ) -> threading.Event:
         """Write the configured sdist PKG-INFO and return a set event."""
-        return self._handle(
-            "request_sdist", (package, version, url, sdist_hashes), self._sdist
-        )
+        args = (package, version, url, sdist_hashes)
+        handler = self._record("request_sdist", args)
+        if handler is not None:
+            return handler(*args)
+
+        self._serve_sdist(package, version, sdist_artifact_key(version, url))
+        return _done_event()
 
     def request_sdist_archive(
         self,
@@ -533,11 +583,13 @@ class FakeFetchPort(Generic[_BuildConfig]):
         sdist_hashes: _Hashes = (),
     ) -> threading.Event:
         """Write the configured archive bytes and return a set event."""
-        return self._handle(
-            "request_sdist_archive",
-            (package, version, url, sdist_hashes),
-            self._archive,
-        )
+        args = (package, version, url, sdist_hashes)
+        handler = self._record("request_sdist_archive", args)
+        if handler is not None:
+            return handler(*args)
+
+        self._serve_archive(package, sdist_artifact_key(version, url))
+        return _done_event()
 
     def request_direct_archive(
         self, package: str, version: str, url: str
@@ -547,13 +599,27 @@ class FakeFetchPort(Generic[_BuildConfig]):
         A declared archive is keyed by its digest, so ``version`` is that
         digest rather than a release version.
         """
-        return self._handle(
-            "request_direct_archive", (package, version, url), self._direct_archive
-        )
+        args = (package, version, url)
+        handler = self._record("request_direct_archive", args)
+        if handler is not None:
+            return handler(*args)
+
+        self._serve_archive(package, version)
+        return _done_event()
 
     def materialize_source(self, request: SourceRequest) -> SourceMaterialization:
         """Materialise the declared source through the host's handler."""
-        return self._handle("materialize_source", (request,), self._materialize_source)
+        args = (request,)
+        handler = self._record("materialize_source", args)
+        if handler is not None:
+            return handler(*args)
+
+        if self._materialize is None:
+            raise NotImplementedError(
+                _UNSERVED.format(handler="materialize", name="materialize_source")
+            )
+
+        return self._materialize(self, request, self.build_config)
 
     def build_sdist_metadata(
         self,
@@ -566,17 +632,19 @@ class FakeFetchPort(Generic[_BuildConfig]):
     ) -> WheelMetadata:
         """Build the sdist through the host's handler without a disk cache."""
         del cache_built_metadata
-        return self._handle(
-            "build_sdist_metadata",
-            (package, version, url, sdist_hashes),
-            self._built_metadata,
-        )
+        args = (package, version, url, sdist_hashes)
+        handler = self._record("build_sdist_metadata", args)
+        if handler is not None:
+            return handler(*args)
 
-    def _listing(self, package: str, _speculative: bool) -> threading.Event:  # noqa: FBT001 - _handle calls this positionally
-        """Serve a pre-loaded listing or defer its arrival until the caller waits."""
-        if package in self._pending_listings:
-            return _ListingEvent(self.index, package, self._pending_listings[package])
-        return _done_event()
+        if self._build_sdist is None:
+            raise NotImplementedError(
+                _UNSERVED.format(handler="build_sdist", name="build_sdist_metadata")
+            )
+
+        return self._build_sdist(
+            self, package, version, url, sdist_hashes, self.build_config
+        )
 
     def _fetch_metadata(self, package: str, version: str, url: str) -> None:
         """Write one metadata slot, as the fetcher's metadata handler does."""
@@ -605,86 +673,6 @@ class FakeFetchPort(Generic[_BuildConfig]):
             if dist.url == url:
                 return dist.local_path
         return None
-
-    def _metadata(
-        self,
-        package: str,
-        version: str,
-        url: str,
-        metadata_hash: tuple[str, str] | None,
-    ) -> threading.Event:
-        """Serve one sidecar request."""
-        del metadata_hash
-        self._fetch_metadata(package, version, url)
-        return _done_event()
-
-    def _metadata_batch(self, items: _MetadataBatch) -> _BatchResult:
-        """Serve a batch of sidecar requests, one result per item."""
-        results: list[tuple[str, str, threading.Event]] = []
-        for package, version, url, _hash in items:
-            self._fetch_metadata(package, version, url)
-            results.append((package, version, _done_event()))
-        return results
-
-    def _range_metadata(
-        self,
-        package: str,
-        version: str,
-        wheel_url: str,
-        wheel_hashes: _Hashes,
-    ) -> threading.Event:
-        """Serve one range read."""
-        del wheel_hashes
-        self._serve_range(package, version, wheel_url)
-        return _done_event()
-
-    def _sdist(
-        self,
-        package: str,
-        version: str,
-        url: str,
-        sdist_hashes: _Hashes,
-    ) -> threading.Event:
-        """Serve one sdist PKG-INFO request."""
-        del sdist_hashes
-        self._serve_sdist(package, version, sdist_artifact_key(version, url))
-        return _done_event()
-
-    def _archive(
-        self,
-        package: str,
-        version: str,
-        url: str,
-        sdist_hashes: _Hashes,
-    ) -> threading.Event:
-        """Serve one sdist-archive request."""
-        del sdist_hashes
-        self._serve_archive(package, sdist_artifact_key(version, url))
-        return _done_event()
-
-    def _direct_archive(self, package: str, version: str, url: str) -> threading.Event:
-        """Serve one declared-archive request."""
-        del url
-        self._serve_archive(package, version)
-        return _done_event()
-
-    def _materialize_source(self, request: SourceRequest) -> SourceMaterialization:
-        """Materialise one declared source, as the coordinator does."""
-        if self._materialize is None:
-            raise NotImplementedError(
-                _UNSERVED.format(handler="materialize", name="materialize_source")
-            )
-        return self._materialize(self, request, self.build_config)
-
-    def _built_metadata(
-        self, package: str, version: str, url: str, hashes: _Hashes
-    ) -> WheelMetadata:
-        """Build one sdist, as the coordinator does."""
-        if self._build_sdist is None:
-            raise NotImplementedError(
-                _UNSERVED.format(handler="build_sdist", name="build_sdist_metadata")
-            )
-        return self._build_sdist(self, package, version, url, hashes, self.build_config)
 
 
 def make_coordinator(  # noqa: PLR0913 - one keyword per index slot a test pre-loads

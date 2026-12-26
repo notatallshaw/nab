@@ -5859,7 +5859,7 @@ class TestDependencyGraph:
         coordinator = make_coordinator(
             listings={name: [wheel] for name, wheel in wheels.items()},
             metadata_by_url={
-                wheels[name].metadata_url: text for name, text in metadata.items()
+                wheels[name].url + ".metadata": text for name, text in metadata.items()
             },
         )
 
