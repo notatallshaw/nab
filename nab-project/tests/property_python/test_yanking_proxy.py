@@ -8,6 +8,9 @@ import pytest
 from hypothesis import event, example, given
 from hypothesis import strategies as st
 
+from nab_candidates.admission import IncompleteAdmissionError
+from nab_resolver.errors import ResolutionLimitError
+
 from .strategies import PROPERTY_SETTINGS
 from .yanking_harness import Harness
 from .yanking_model import (
@@ -94,10 +97,33 @@ LATE_UNKNOWN = Case(
 
 
 @pytest.mark.parametrize("admission_only", [False, True])
+def test_a_round_limit_cannot_count_as_a_rejected_graph(
+    *, admission_only: bool
+) -> None:
+    harness = Harness(LATE_PIN)
+    harness.search.admission.remaining = 0
+
+    with pytest.raises(ResolutionLimitError):
+        harness.resolve(admission_only=admission_only)
+
+
+@pytest.mark.parametrize("admission_only", [False, True])
 @given(case=cases())
 @example(case=EXTRA_BACKTRACK)
 @example(case=LATE_PIN)
 @example(case=MIXED_FILES)
+# Both roots have a live release. The release trial has to read a's pin on b.
+@example(
+    case=Case(
+        (
+            Artifact("a", "2", yanked=True),
+            Artifact("a", "1", yanked=False, dependencies=(Request("b", "==1"),)),
+            Artifact("b", "1", yanked=True),
+            Artifact("b", "2", yanked=False, dependencies=(Request("missing"),)),
+        ),
+        (Request("a"), Request("b")),
+    )
+)
 @example(
     case=Case(
         (
@@ -131,7 +157,7 @@ def test_proxy_matches_exhaustive_preparation_oracle(
     if actual is not None:
         assert actual in valid
         assert_preferred(case, actual, valid)
-    assert harness.error is None or "incomplete" not in str(harness.error)
+    assert not isinstance(harness.error, IncompleteAdmissionError)
     harness.check_preparations(valid)
     harness.check_clauses(valid)
 
@@ -184,10 +210,7 @@ def test_offline_data_does_not_authorize_a_yanked_fallback(
         assert actual in valid
         assert missing.key not in actual.files
     elif possible:
-        assert harness.error is not None
-        assert "incomplete" in str(harness.error) or "missing offline" in str(
-            harness.error
-        )
+        assert isinstance(harness.error, IncompleteAdmissionError)
     harness.check_preparations(possible)
 
 
@@ -234,8 +257,5 @@ def test_missing_metadata_completions_cannot_justify_fallback(
         assert actual in valid
         assert not actual.files & unavailable
     elif possible:
-        assert harness.error is not None
-        assert "incomplete" in str(harness.error) or "missing offline" in str(
-            harness.error
-        )
+        assert isinstance(harness.error, IncompleteAdmissionError)
     harness.check_preparations(possible)

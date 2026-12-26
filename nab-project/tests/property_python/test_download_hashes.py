@@ -11,8 +11,6 @@ Oracle: hashlib over the served bytes.  Invariants:
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
-from dataclasses import dataclass
 
 import pytest
 from hypothesis import assume, given
@@ -20,39 +18,15 @@ from hypothesis import strategies as st
 
 from nab_project.download import DownloadError, download_lock
 from nab_project.lockfile.model import IndexPin, LockInput, TargetLock, WheelArtifact
-from nab_provider.targets.model import ResolveTarget
-from nab_provider.targets.tags import PlatformSpec
+from nab_test_support.http import FixtureResponse
 
-from .strategies import PROPERTY_SETTINGS
+from .strategies import LINUX_TARGET, PROPERTY_SETTINGS
 
 pytestmark = pytest.mark.property
 
 ALGOS = ["sha256", "sha384", "sha512"]
 
 HEX = "0123456789abcdef"
-
-# A resolve always runs against at least one target, so one entry is the
-# smallest lock there is.
-_HOST = ResolveTarget.for_declared(
-    python_version="3.11", spec=PlatformSpec("linux_x86_64")
-)
-
-
-@dataclass
-class _FakeResponse:
-    content: bytes
-    status_code: int = 200
-
-    @property
-    def headers(self) -> Mapping[str, str]:
-        return {}
-
-    @property
-    def text(self) -> str:
-        return self.content.decode()
-
-    def raise_for_status(self) -> None:
-        pass
 
 
 class _FakeTransport:
@@ -61,8 +35,8 @@ class _FakeTransport:
 
     async def get(
         self, url: str, *, headers: dict[str, str] | None = None
-    ) -> _FakeResponse:
-        return _FakeResponse(content=self._responses[url])
+    ) -> FixtureResponse:
+        return FixtureResponse(200, {}, self._responses[url], url)
 
     async def aclose(self) -> None:
         pass
@@ -76,8 +50,8 @@ def _lock_input(algo: str, digest: str) -> tuple[LockInput, str]:
         hashes=((algo, digest),),
     )
     pin = IndexPin(name="foo", version="1.0", index="pypi", sdist=None, wheels=(wheel,))
-    lock = TargetLock(target=_HOST, pins={"foo": pin})
-    return LockInput(targets={_HOST.label: lock}), url
+    lock = TargetLock(target=LINUX_TARGET, pins={"foo": pin})
+    return LockInput(targets={LINUX_TARGET.label: lock}), url
 
 
 @st.composite
@@ -108,6 +82,7 @@ def test_wrong_digest_always_raises(
     data, algo, bad_digest = payload
     out = tmp_path_factory.mktemp("dl")
     lock, url = _lock_input(algo, bad_digest)
+
     with pytest.raises(DownloadError):
         download_lock(lock, _FakeTransport({url: data}), out)
     assert not (out / "foo-1.0-py3-none-any.whl").exists(), "bad file left on disk"
@@ -121,9 +96,12 @@ def test_correct_digest_verifies_and_is_idempotent(
     out = tmp_path_factory.mktemp("dl")
     digest = hashlib.new(algo, data).hexdigest()
     lock, url = _lock_input(algo, digest)
+
     first = download_lock(lock, _FakeTransport({url: data}), out)
     assert [p.name for p in first.written] == ["foo-1.0-py3-none-any.whl"]
     assert (out / "foo-1.0-py3-none-any.whl").read_bytes() == data
-    second = download_lock(lock, _FakeTransport({url: data}), out)
+
+    # An already verified file must not trigger another download.
+    second = download_lock(lock, _FakeTransport({}), out)
     assert second.written == ()
     assert [p.name for p in second.skipped] == ["foo-1.0-py3-none-any.whl"]

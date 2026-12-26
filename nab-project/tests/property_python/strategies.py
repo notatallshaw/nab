@@ -7,8 +7,7 @@ tests exercise:
   pairs.
 * ``packaging_graphs``: random dependency graph using
   ``packaging.version.Version`` and ``packaging.specifiers.SpecifierSet``.
-* ``small_packaging_graphs``: a smaller variant for brute-force
-  comparison.
+* ``packaging_graphs(small=True)`` limits the graph for brute-force comparison.
 * ``canonical_names``/``versions``/``sha256s``: primitives for the
   PEP 751 lockfile property tests.
 """
@@ -19,12 +18,14 @@ from string import ascii_lowercase, digits
 
 from hypothesis import strategies as st
 from packaging.specifiers import SpecifierSet
-from packaging.utils import canonicalize_name
+from packaging.utils import NormalizedName, canonicalize_name
 from packaging.version import Version
 
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
 from nab_test_support.property_budgets import property_settings
+
+from ..packaging_provider import DependencyGraph
 
 PACKAGE_NAMES = [f"pkg{i}" for i in range(10)]
 
@@ -36,16 +37,18 @@ PROPERTY_SETTINGS = property_settings()
 BRUTE_FORCE_SETTINGS = property_settings(30, deep=200)
 """Settings for properties that compare against brute-force enumeration."""
 
-MAX_BRUTE_FORCE_COMBINATIONS = 10_000
-
 LINUX_TARGET = ResolveTarget.for_declared(
     python_version="3.11", spec=PlatformSpec("linux_x86_64")
 )
 """The CPython 3.11 linux_x86_64 target the property fixtures resolve against."""
 
 
+def _canonical_name(initial: str, tail: str) -> NormalizedName:
+    return canonicalize_name(initial + tail.rstrip("-"))
+
+
 canonical_names = st.builds(
-    lambda initial, tail: canonicalize_name(initial + tail.rstrip("-")),
+    _canonical_name,
     st.sampled_from(ascii_lowercase),
     st.text(ascii_lowercase + digits + "-"),
 )
@@ -85,98 +88,55 @@ def non_empty_specifiers(draw: st.DrawFn) -> SpecifierSet:
 
 
 @st.composite
-def packaging_graphs(
-    draw: st.DrawFn,
-) -> dict[str, dict[Version, dict[str, SpecifierSet]]]:
-    """Generate a random dependency graph with PEP 440 types."""
-    num_packages = draw(st.integers(min_value=2, max_value=6))
-    packages = PACKAGE_NAMES[:num_packages]
-
-    graph: dict[str, dict[Version, dict[str, SpecifierSet]]] = {}
-
+def packaging_graphs(draw: st.DrawFn, *, small: bool = False) -> DependencyGraph:
+    """Keep the brute-force case small enough to enumerate every selection."""
+    package_count = draw(st.integers(2, 3 if small else 6))
+    packages = PACKAGE_NAMES[:package_count]
+    pool = VERSION_POOL[:6] if small else VERSION_POOL
+    graph: DependencyGraph = {}
     for package in packages:
-        num_versions = draw(st.integers(min_value=1, max_value=4))
-        package_versions_list = draw(
+        other = [name for name in packages if name != package]
+        version_count = draw(st.integers(1, 3 if small else 4))
+        releases = draw(
             st.lists(
-                st.sampled_from(VERSION_POOL),
-                min_size=num_versions,
-                max_size=num_versions,
+                st.sampled_from(pool),
+                min_size=version_count,
+                max_size=version_count,
                 unique=True,
             )
         )
-        package_versions: dict[Version, dict[str, SpecifierSet]] = {}
-        for version in package_versions_list:
-            num_deps = draw(st.integers(min_value=0, max_value=2))
-            deps: dict[str, SpecifierSet] = {}
-            other = [p for p in packages if p != package]
-            if num_deps > 0 and other:
-                dep_packages = draw(
+        graph[package] = {}
+        for version in releases:
+            count = draw(st.integers(0, 1 if small else 2))
+            if not count:
+                children: list[str] = []
+            elif small:
+                children = [draw(st.sampled_from(other))]
+            else:
+                count = min(count, len(other))
+                children = draw(
                     st.lists(
                         st.sampled_from(other),
-                        min_size=min(num_deps, len(other)),
-                        max_size=min(num_deps, len(other)),
+                        min_size=count,
+                        max_size=count,
                         unique=True,
                     )
                 )
-                for dep in dep_packages:
-                    deps[dep] = draw(non_empty_specifiers())
-            package_versions[version] = deps
-        graph[package] = package_versions
+            graph[package][version] = {
+                name: draw(non_empty_specifiers()) for name in children
+            }
 
-    root_dep_count = draw(st.integers(min_value=1, max_value=min(3, len(packages))))
-    root_dep_packages = draw(
-        st.lists(
-            st.sampled_from(packages),
-            min_size=root_dep_count,
-            max_size=root_dep_count,
-            unique=True,
-        )
-    )
-    root_deps: dict[str, SpecifierSet] = {
-        dep: draw(non_empty_specifiers()) for dep in root_dep_packages
-    }
-    graph["root"] = {Version("1.0"): root_deps}
-
-    return graph
-
-
-@st.composite
-def small_packaging_graphs(
-    draw: st.DrawFn,
-) -> dict[str, dict[Version, dict[str, SpecifierSet]]]:
-    """Generate tiny PEP 440 graphs (2-3 packages) for brute-force comparison."""
-    num_packages = draw(st.integers(min_value=2, max_value=3))
-    packages = PACKAGE_NAMES[:num_packages]
-    small_pool = VERSION_POOL[:6]
-
-    graph: dict[str, dict[Version, dict[str, SpecifierSet]]] = {}
-    for package in packages:
-        num_versions = draw(st.integers(min_value=1, max_value=3))
-        package_versions_list = draw(
+    if small:
+        roots = packages[: draw(st.integers(1, 2))]
+    else:
+        count = draw(st.integers(1, min(3, len(packages))))
+        roots = draw(
             st.lists(
-                st.sampled_from(small_pool),
-                min_size=num_versions,
-                max_size=num_versions,
-                unique=True,
+                st.sampled_from(packages), min_size=count, max_size=count, unique=True
             )
         )
-        package_versions: dict[Version, dict[str, SpecifierSet]] = {}
-        for version in package_versions_list:
-            num_deps = draw(st.integers(min_value=0, max_value=1))
-            deps: dict[str, SpecifierSet] = {}
-            other = [p for p in packages if p != package]
-            if num_deps > 0 and other:
-                dep = draw(st.sampled_from(other))
-                deps[dep] = draw(non_empty_specifiers())
-            package_versions[version] = deps
-        graph[package] = package_versions
 
-    root_deps: dict[str, SpecifierSet] = {
-        dep: draw(non_empty_specifiers())
-        for dep in packages[
-            : draw(st.integers(min_value=1, max_value=min(2, len(packages))))
-        ]
+    graph["root"] = {
+        Version("1.0"): {name: draw(non_empty_specifiers()) for name in roots}
     }
-    graph["root"] = {Version("1.0"): root_deps}
-
     return graph
