@@ -2,9 +2,8 @@
 
 ``absorb_redundant_requirement`` re-derives a requirement that is redundant on
 a package's version set yet still changes its range. Packaging's pre-release
-opt-in is one such refinement. Here a range double carries a plain passenger
-flag that rides set algebra, so the contract can be exercised without any
-PEP 440 semantics.
+opt-in is one such refinement. The test range keeps a flag through union
+and intersection to exercise this behavior independently of PEP 440.
 
 ``choose_package_to_decide`` calls ``begin_decision_scan`` once before it reads
 any sort key, which is how a provider fed by another thread knows when its
@@ -19,7 +18,6 @@ classes below are the shapes that check has to tell apart.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, cast
 
 import pytest
 
@@ -28,7 +26,6 @@ from nab_resolver._search import decide
 from nab_resolver._search.partial_solution import PartialSolution
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import (
-    BaseProvider,
     Resolver,
     ResolverObserver,
     ResolverProvider,
@@ -41,25 +38,14 @@ from nab_resolver.types import (
     Term,
 )
 
+from ..solver_fixtures import DictProvider, Graph
+
 
 class RefiningRange(Range[int]):
-    """A Range with a passenger flag that rides intersection and union.
+    """A flag affects equality while leaving version membership unchanged."""
 
-    The flag is invisible to the version-set predicates (membership,
-    ``is_subset``) but counts toward equality, so two ranges over the same
-    versions can compare unequal. Intersecting or uniting keeps the flag when
-    either side carries it.
-    """
-
-    __slots__ = ("_flag",)
-
-    def __init__(self, intervals: tuple[Any, ...] = (), *, flag: bool = False) -> None:
-        super().__init__(intervals)
-        self._flag = flag
-
-    @property
-    def flag(self) -> bool:
-        return self._flag
+    __slots__ = ()
+    flag = False
 
     @override
     def __and__(self, other: object) -> RefiningRange:
@@ -67,7 +53,8 @@ class RefiningRange(Range[int]):
         base = super().__and__(other)
         if base is NotImplemented:
             return NotImplemented
-        return RefiningRange(base._intervals, flag=self._flag or _flag_of(other))
+
+        return self._combine_flags(base, other)
 
     @override
     def __or__(self, other: object) -> RefiningRange:
@@ -75,65 +62,69 @@ class RefiningRange(Range[int]):
         base = super().__or__(other)
         if base is NotImplemented:
             return NotImplemented
-        return RefiningRange(base._intervals, flag=self._flag or _flag_of(other))
+
+        return self._combine_flags(base, other)
+
+    def _combine_flags(self, base: Range[int], other: object) -> RefiningRange:
+        flagged = self.flag or isinstance(other, _RangeWithMetadata)
+        range_type = _RangeWithMetadata if flagged else RefiningRange
+        return range_type(base._intervals)
 
     @override
     def __eq__(self, other: object) -> bool:
         """Equal when the version sets match and the flags agree."""
         if not isinstance(other, Range):
             return NotImplemented
-        return self._intervals == other._intervals and self._flag == _flag_of(other)
+
+        other_flag = isinstance(other, _RangeWithMetadata)
+        return self._intervals == other._intervals and self.flag == other_flag
 
     # An unflagged range compares equal to a plain Range with the same bounds.
     __hash__ = Range.__hash__
 
 
-def _flag_of(range_: object) -> bool:
-    return isinstance(range_, RefiningRange) and range_.flag
-
-
-def _flagged(base: Range[int]) -> Range[int]:
-    """Return a copy of ``base`` carrying the passenger flag."""
-    return RefiningRange(base._intervals, flag=True)
+class _RangeWithMetadata(RefiningRange):
+    __slots__ = ()
+    flag = True
 
 
 def test_refining_range_keys_respect_equality_with_plain_ranges() -> None:
     plain = Range.singleton(1)
-    plain_and_flagged = {plain: "plain", _flagged(plain): "flagged"}
+    plain_and_flagged = {plain: "plain", _RangeWithMetadata.singleton(1): "flagged"}
 
     assert plain_and_flagged[RefiningRange.singleton(1)] == "plain"
-    assert plain_and_flagged[_flagged(plain)] == "flagged"
+    assert plain_and_flagged[_RangeWithMetadata.singleton(1)] == "flagged"
 
 
-class _RecordingObserver(ResolverObserver[Any, int]):
+class _RecordingObserver(ResolverObserver[str, int]):
     """Records the packages that receive a derivation."""
 
     def __init__(self) -> None:
-        self.derived: list[Any] = []
+        self.derived: list[str] = []
 
     @override
     def on_derivation(
-        self, package: Any, *, positive: bool, cause: Incompatibility[Any, int]
+        self, package: str, *, positive: bool, cause: Incompatibility[str, int]
     ) -> None:
         self.derived.append(package)
 
 
 class _InertProvider:
-    """Provider stub; these tests drive ``decide`` directly, never ``resolve``."""
+    """Exercise the provider protocol without inheriting its default hooks."""
 
     def choose_version(
-        self, package: Any, version_range: RangeProtocol[int]
+        self, package: str, version_range: RangeProtocol[int]
     ) -> int | None:
         return None
 
     def has_satisfying_version(
-        self, package: Any, version_range: RangeProtocol[int]
+        self, package: str, version_range: RangeProtocol[int]
     ) -> bool:
         return False
 
     def get_dependencies(
-        self, package: Any, version: int
-    ) -> Mapping[Any, RangeProtocol[int]]:
+        self, package: str, version: int
+    ) -> Mapping[str, RangeProtocol[int]]:
         return {}
 
     def begin_decision_scan(self) -> None:
@@ -141,34 +132,34 @@ class _InertProvider:
 
     def prioritize(
         self,
-        package: Any,
+        package: str,
         version_range: RangeProtocol[int],
-        conflict_counts: Mapping[Any, int],
-        culprit_counts: Mapping[Any, int] | None = None,
-    ) -> Any:
+        conflict_counts: Mapping[str, int],
+        culprit_counts: Mapping[str, int] | None = None,
+    ) -> int:
         return 0
 
-    def is_ready(self, package: Any) -> bool:
+    def is_ready(self, package: str) -> bool:
         return True
 
     def receive_partial_solution_hint(
         self,
-        positive_ranges: Mapping[Any, RangeProtocol[int]],
-        decisions: Mapping[Any, int],
+        positive_ranges: Mapping[str, RangeProtocol[int]],
+        decisions: Mapping[str, int],
     ) -> None:
         pass
 
-    def consume_pending_clauses(self) -> list[Incompatibility[Any, int]]:
+    def consume_pending_clauses(self) -> list[Incompatibility[str, int]]:
         return []
 
-    def consume_force_backtrack_targets(self) -> list[Any]:
+    def consume_force_backtrack_targets(self) -> list[str]:
         return []
 
-    def widen_decision(self, package: Any, version: int) -> RangeProtocol[int] | None:
+    def widen_decision(self, package: str, version: int) -> RangeProtocol[int] | None:
         return None
 
     def narrow_for_display(
-        self, package: Any, constraint: RangeProtocol[int]
+        self, package: str, constraint: RangeProtocol[int]
     ) -> RangeProtocol[int]:
         return constraint
 
@@ -181,16 +172,16 @@ class _CounterRecordingProvider(_InertProvider):
     """
 
     def __init__(self) -> None:
-        self.counters: list[tuple[dict[Any, int], dict[Any, int] | None]] = []
+        self.counters: list[tuple[dict[str, int], dict[str, int] | None]] = []
 
     @override
     def prioritize(
         self,
-        package: Any,
+        package: str,
         version_range: RangeProtocol[int],
-        conflict_counts: Mapping[Any, int],
-        culprit_counts: Mapping[Any, int] | None = None,
-    ) -> Any:
+        conflict_counts: Mapping[str, int],
+        culprit_counts: Mapping[str, int] | None = None,
+    ) -> int:
         self.counters.append(
             (
                 dict(conflict_counts),
@@ -213,16 +204,16 @@ class _ScanOrderProvider(_InertProvider):
     @override
     def prioritize(
         self,
-        package: Any,
+        package: str,
         version_range: RangeProtocol[int],
-        conflict_counts: Mapping[Any, int],
-        culprit_counts: Mapping[Any, int] | None = None,
-    ) -> Any:
+        conflict_counts: Mapping[str, int],
+        culprit_counts: Mapping[str, int] | None = None,
+    ) -> int:
         self.calls.append(f"prioritize {package}")
         return 0
 
     @override
-    def is_ready(self, package: Any) -> bool:
+    def is_ready(self, package: str) -> bool:
         self.calls.append(f"is_ready {package}")
         return True
 
@@ -232,12 +223,12 @@ class _ContextScanProvider(_ScanOrderProvider):
 
     def __init__(self) -> None:
         super().__init__()
-        self.contexts: list[dict[Any, int]] = []
+        self.contexts: list[dict[str, int]] = []
 
     def receive_decision_scan_hint(
         self,
-        positive_ranges: Mapping[Any, RangeProtocol[int]],
-        decisions: Mapping[Any, int],
+        positive_ranges: Mapping[str, RangeProtocol[int]],
+        decisions: Mapping[str, int],
     ) -> None:
         self.calls.append("context")
         assert "child" in positive_ranges
@@ -266,24 +257,18 @@ def test_scan_context_precedes_readiness_and_reflects_backtracking() -> None:
 
 
 def _resolver_with(
-    provider: ResolverProvider[Any, int],
-) -> tuple[Resolver[Any, int], _RecordingObserver]:
+    provider: ResolverProvider[str, int],
+) -> tuple[Resolver[str, int], _RecordingObserver]:
     observer = _RecordingObserver()
-    # RefiningRange is a valid range at runtime; the cast satisfies the
-    # Self-typed RangeProtocol that a plain subclass cannot express.
-    resolver = Resolver(
-        provider,
-        observer=observer,
-        range_type=cast("type[RangeProtocol[int]]", RefiningRange),
-    )
+    resolver = Resolver(provider, observer=observer, range_type=RefiningRange)
     return resolver, observer
 
 
-def _resolver() -> tuple[Resolver[Any, int], _RecordingObserver]:
+def _resolver() -> tuple[Resolver[str, int], _RecordingObserver]:
     return _resolver_with(_InertProvider())
 
 
-def _dependency_cause() -> Incompatibility[Any, int]:
+def _dependency_cause() -> Incompatibility[str, int]:
     return Incompatibility(
         [Term("a", RefiningRange.singleton(1), positive=True)],
         cause=IncompatibilityCause.DEPENDENCY,
@@ -343,7 +328,7 @@ class TestAbsorbRedundantRequirement:
             "c", RefiningRange.singleton(1), positive=True, cause=_dependency_cause()
         )
 
-        requirement = _flagged(RefiningRange.at_least(1))
+        requirement = _RangeWithMetadata.at_least(1)
         decide.absorb_redundant_requirement(
             resolver, "c", requirement, _dependency_cause()
         )
@@ -356,7 +341,7 @@ class TestAbsorbRedundantRequirement:
         assert observer.derived == ["c"]
 
     def test_refinement_is_undone_on_backtracking(self) -> None:
-        """The refinement rides the parent decision level, so backtracking lifts it."""
+        """Backtracking past the parent decision removes the refinement."""
         resolver, _ = _resolver()
         resolver.solution.decide("root", 1)
         resolver.solution.derive(
@@ -364,10 +349,11 @@ class TestAbsorbRedundantRequirement:
         )
         resolver.solution.decide("a", 1)
 
-        requirement = _flagged(RefiningRange.at_least(1))
+        requirement = _RangeWithMetadata.at_least(1)
         decide.absorb_redundant_requirement(
             resolver, "c", requirement, _dependency_cause()
         )
+
         refined = resolver.solution.positive_range("c")
         assert isinstance(refined, RefiningRange)
         assert refined.flag is True
@@ -384,12 +370,14 @@ class TestAbsorbRedundantRequirement:
         resolver.solution.derive(
             "c", RefiningRange.singleton(1), positive=True, cause=_dependency_cause()
         )
-        dependencies = {"c": _flagged(RefiningRange.at_least(1))}
+        dependencies = {"c": _RangeWithMetadata.at_least(1)}
+
         for _ in range(2):
             resolver.solution.decide("a", 1)
             resolver._record_dependency_clauses(
                 "a", 1, RefiningRange.singleton(1), dependencies
             )
+
             refined = resolver.solution.positive_range("c")
             assert isinstance(refined, RefiningRange)
             assert refined.flag
@@ -473,30 +461,38 @@ class TestBothCountersReachTheProvider:
         assert provider.counters == [({"a": 3}, {"b": 7})] * 2
 
 
-_GRAPH: Mapping[Any, Mapping[Any, RangeProtocol[int]]] = {
-    "a": {"b": RefiningRange.at_least(1)}
-}
+_HINT_GRAPH: Graph = {"a": {1: {"b": RefiningRange.at_least(1)}}, "b": {1: {}}}
+_SolutionHint = tuple[Mapping[str, RangeProtocol[int]], Mapping[str, int]]
 
 
-def _graph_dependencies(package: Any) -> Mapping[Any, RangeProtocol[int]]:
-    """Dependencies in the graph the hint tests resolve: ``a`` needs ``b``."""
-    return _GRAPH.get(package, {})
+def _record_instance_hints(provider: DictProvider) -> list[_SolutionHint]:
+    """Install a plain function on this provider and retain its snapshots."""
+    hints: list[_SolutionHint] = []
+
+    def record(
+        positive_ranges: Mapping[str, RangeProtocol[int]],
+        decisions: Mapping[str, int],
+    ) -> None:
+        hints.append((positive_ranges, decisions))
+
+    provider.receive_partial_solution_hint = record
+    return hints
 
 
-class _SnapshotCountingSolution(PartialSolution[Any, Any]):
+class _SnapshotCountingSolution(PartialSolution[str, int]):
     """A real partial solution that counts the snapshots it hands out."""
 
-    def __init__(self, range_type: type[RangeFactory[Any]]) -> None:
+    def __init__(self, range_type: type[RangeFactory[int]]) -> None:
         super().__init__(range_type=range_type)
         self.snapshots_taken = 0
 
     @override
-    def positive_ranges(self) -> Mapping[Any, RangeProtocol[Any]]:
+    def positive_ranges(self) -> Mapping[str, RangeProtocol[int]]:
         self.snapshots_taken += 1
         return super().positive_ranges()
 
     @override
-    def decisions(self) -> Mapping[Any, Any]:
+    def decisions(self) -> Mapping[str, int]:
         self.snapshots_taken += 1
         return super().decisions()
 
@@ -505,106 +501,67 @@ class _HintRecordingProvider(_InertProvider):
     """Copies each hint it is given, and answers 1 wherever the range allows."""
 
     def __init__(self) -> None:
-        self.hints: list[tuple[dict[Any, RangeProtocol[int]], dict[Any, int]]] = []
+        self.hints: list[_SolutionHint] = []
 
     @override
     def receive_partial_solution_hint(
         self,
-        positive_ranges: Mapping[Any, RangeProtocol[int]],
-        decisions: Mapping[Any, int],
+        positive_ranges: Mapping[str, RangeProtocol[int]],
+        decisions: Mapping[str, int],
     ) -> None:
         self.hints.append((dict(positive_ranges), dict(decisions)))
 
     @override
     def choose_version(
-        self, package: Any, version_range: RangeProtocol[int]
+        self, package: str, version_range: RangeProtocol[int]
     ) -> int | None:
         return 1 if 1 in version_range else None
 
     @override
     def has_satisfying_version(
-        self, package: Any, version_range: RangeProtocol[int]
+        self, package: str, version_range: RangeProtocol[int]
     ) -> bool:
         return 1 in version_range
 
     @override
     def get_dependencies(
-        self, package: Any, version: int
-    ) -> Mapping[Any, RangeProtocol[int]]:
-        return _graph_dependencies(package)
+        self, package: str, version: int
+    ) -> Mapping[str, RangeProtocol[int]]:
+        return _HINT_GRAPH[package][version]
 
 
-class _InheritedHintProvider(BaseProvider[Any, int]):
-    """The five methods ``BaseProvider`` leaves owed, and its no-op hint."""
-
-    def choose_version(
-        self, package: Any, version_range: RangeProtocol[int]
-    ) -> int | None:
-        return 1 if 1 in version_range else None
-
-    def has_satisfying_version(
-        self, package: Any, version_range: RangeProtocol[int]
-    ) -> bool:
-        return 1 in version_range
-
-    def get_dependencies(
-        self, package: Any, version: int
-    ) -> Mapping[Any, RangeProtocol[int]]:
-        return _graph_dependencies(package)
-
-    def prioritize(
-        self,
-        package: Any,
-        version_range: RangeProtocol[int],
-        conflict_counts: Mapping[Any, int],
-        culprit_counts: Mapping[Any, int] | None = None,
-    ) -> Any:
-        return 0
-
-    def widen_decision(self, package: Any, version: int) -> RangeProtocol[int] | None:
-        return None
-
-
-class _OverridingHintProvider(_InheritedHintProvider):
-    """A ``BaseProvider`` subclass that does read the hint."""
+class _OverridingHintProvider(DictProvider):
+    """A ``BaseProvider`` subclass that reads the hint."""
 
     def __init__(self) -> None:
-        self.hints: list[tuple[dict[Any, RangeProtocol[int]], dict[Any, int]]] = []
+        super().__init__(_HINT_GRAPH)
+        self.hints: list[_SolutionHint] = []
 
     @override
     def receive_partial_solution_hint(
         self,
-        positive_ranges: Mapping[Any, RangeProtocol[int]],
-        decisions: Mapping[Any, int],
+        positive_ranges: Mapping[str, RangeProtocol[int]],
+        decisions: Mapping[str, int],
     ) -> None:
         self.hints.append((dict(positive_ranges), dict(decisions)))
 
 
-class _HooklessProvider:
-    """A provider that never grew a ``receive_partial_solution_hint``."""
-
-    def choose_version(
-        self, package: Any, version_range: RangeProtocol[int]
-    ) -> int | None:
-        return 1 if 1 in version_range else None
-
-
-class _ProviderSwappingObserver(ResolverObserver[Any, int]):
+class _ProviderSwappingObserver(ResolverObserver[str, int]):
     """Hands the resolver a different provider as soon as a decision lands."""
 
-    def __init__(self, replacement: ResolverProvider[Any, int]) -> None:
+    def __init__(self, replacement: ResolverProvider[str, int]) -> None:
         self.replacement = replacement
-        self.resolver: Resolver[Any, int] | None = None
+        self.resolver: Resolver[str, int] | None = None
 
     @override
-    def on_decision(self, package: Any, version: int, level: int) -> None:
+    def on_decision(self, package: str, version: int, level: int) -> None:
         assert self.resolver is not None
         self.resolver.provider = self.replacement
 
 
 def _counting_resolver(
-    provider: ResolverProvider[Any, int],
-) -> tuple[Resolver[Any, int], _SnapshotCountingSolution]:
+    provider: ResolverProvider[str, int],
+) -> tuple[Resolver[str, int], _SnapshotCountingSolution]:
     """A resolver whose solution counts snapshots, ``a`` decided, ``b`` derived."""
     resolver, _ = _resolver_with(provider)
     solution = _SnapshotCountingSolution(resolver.range_type)
@@ -649,18 +606,9 @@ class TestThePartialSolutionHint:
         assert solution.snapshots_taken == 2
 
     def test_an_instance_attribute_override_is_given_the_hint(self) -> None:
-        """A hook installed on the instance is not the inherited no-op."""
-        hints: list[tuple[Mapping[Any, RangeProtocol[int]], Mapping[Any, int]]] = []
-
-        def record(
-            positive_ranges: Mapping[Any, RangeProtocol[int]],
-            decisions: Mapping[Any, int],
-        ) -> None:
-            hints.append((positive_ranges, decisions))
-
-        provider = _InheritedHintProvider()
-        provider.receive_partial_solution_hint = record
-
+        """A hook installed on the instance receives the current decision."""
+        provider = DictProvider(_HINT_GRAPH)
+        hints = _record_instance_hints(provider)
         resolver, solution = _counting_resolver(provider)
 
         assert decide.choose_version(resolver, "b") == 1
@@ -670,16 +618,18 @@ class TestThePartialSolutionHint:
 
     def test_the_inherited_no_op_costs_no_snapshot(self) -> None:
         """Nothing can read the hint, so the solution is never asked for one."""
-        resolver, solution = _counting_resolver(_InheritedHintProvider())
+        resolver, solution = _counting_resolver(DictProvider(_HINT_GRAPH))
 
         assert decide.choose_version(resolver, "b") == 1
 
         assert solution.snapshots_taken == 0
 
-    def test_a_provider_missing_the_hook_raises_at_the_call(self) -> None:
-        """Construction does not read the method, so the decision is where it fails."""
-        provider = cast("ResolverProvider[Any, int]", _HooklessProvider())
-        resolver, _ = _counting_resolver(provider)
+    def test_a_provider_missing_the_hook_raises_at_the_call(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A provider with a missing method fails on the first call to that method."""
+        monkeypatch.delattr(_InertProvider, "receive_partial_solution_hint")
+        resolver, _ = _counting_resolver(_InertProvider())
 
         with pytest.raises(AttributeError, match="receive_partial_solution_hint"):
             decide.choose_version(resolver, "b")
@@ -689,9 +639,7 @@ class TestThePartialSolutionHint:
         recorder = _HintRecordingProvider()
         observer = _ProviderSwappingObserver(recorder)
         resolver = Resolver(
-            _InheritedHintProvider(),
-            observer=observer,
-            range_type=cast("type[RangeProtocol[int]]", RefiningRange),
+            DictProvider(_HINT_GRAPH), observer=observer, range_type=RefiningRange
         )
         observer.resolver = resolver
 
@@ -715,23 +663,14 @@ class TestThePartialSolutionHint:
         assert solution.snapshots_taken == 4
 
     def test_a_hint_installed_between_resolves_is_honoured(self) -> None:
-        """The answer is re-asked per resolve, not kept from the one before."""
-        hints: list[tuple[Mapping[Any, RangeProtocol[int]], Mapping[Any, int]]] = []
-
-        def record(
-            positive_ranges: Mapping[Any, RangeProtocol[int]],
-            decisions: Mapping[Any, int],
-        ) -> None:
-            hints.append((positive_ranges, decisions))
-
-        provider = _InheritedHintProvider()
+        """A second solve picks up a newly installed hint."""
+        provider = DictProvider(_HINT_GRAPH)
         resolver, _ = _resolver_with(provider)
         requirements = {"a": RefiningRange.at_least(1)}
 
         assert resolver.resolve(requirements) == {"a": 1, "b": 1}
-        assert hints == []
 
-        provider.receive_partial_solution_hint = record
+        hints = _record_instance_hints(provider)
 
         assert resolver.resolve(requirements) == {"a": 1, "b": 1}
         assert len(hints) == 2
@@ -740,13 +679,21 @@ class TestThePartialSolutionHint:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The one snapshot a whole resolve takes is the result being built."""
-        monkeypatch.setattr(
-            "nab_resolver.resolver.PartialSolution", _SnapshotCountingSolution
-        )
-        resolver, _ = _resolver_with(_InheritedHintProvider())
+        # A solve resets the solution, so count every instance created in this test.
+        solutions: list[_SnapshotCountingSolution] = []
+
+        def new_solution(
+            *, range_type: type[RangeFactory[int]]
+        ) -> _SnapshotCountingSolution:
+            solution = _SnapshotCountingSolution(range_type)
+            solutions.append(solution)
+            return solution
+
+        monkeypatch.setattr("nab_resolver.resolver.PartialSolution", new_solution)
+        resolver, _ = _resolver_with(DictProvider(_HINT_GRAPH))
 
         assert resolver.resolve({"a": RefiningRange.at_least(1)}) == {"a": 1, "b": 1}
 
-        solution = cast("_SnapshotCountingSolution", resolver.solution)
         assert resolver.stats.decisions == 3
-        assert solution.snapshots_taken == 1
+        assert solutions[-1] is resolver.solution
+        assert sum(solution.snapshots_taken for solution in solutions) == 1
