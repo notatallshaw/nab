@@ -5,14 +5,19 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from typing import TYPE_CHECKING
 
 import pytest
 
-from benchmarks.project import compare
+from benchmarks.project import compare, scenarios
+
+if TYPE_CHECKING:
+    from benchmarks.project._shared.source import SourceState
+    from benchmarks.project._shared.standard_result import StandardResult
 
 pytestmark = pytest.mark.benchmark
 
+_DELETE = object()
 _STRATEGIES = ("highest", "lowest", "lowest-direct")
 _COMPLETED_LOGICAL = ("cases:done",)
 _UNSUPPORTED_LOGICAL = ("cases:nope",)
@@ -60,9 +65,8 @@ def _settings() -> dict[str, object]:
 
 
 def _manifest(
-    module: ModuleType,
     label: str,
-    source: dict[str, object],
+    source: SourceState,
     settings: dict[str, object],
 ) -> dict[str, object]:
     available_logical = tuple(
@@ -70,7 +74,7 @@ def _manifest(
     )
     completed_execution = _execution_keys(_COMPLETED_LOGICAL)
     return {
-        "benchmark_schema": module.MANIFEST_SCHEMA,
+        "benchmark_schema": compare.MANIFEST_SCHEMA,
         "commit": label,
         "source_start": source,
         "source_end": source,
@@ -104,19 +108,18 @@ def _execution_strategy(execution_key: str) -> str:
 
 
 def _result_payload(
-    module: ModuleType,
     manifest: dict[str, object],
     execution_key: str,
     rounds: int,
-) -> dict[str, object]:
+) -> StandardResult:
     input_data = {
-        "benchmark_schema": module.MANIFEST_SCHEMA,
+        "benchmark_schema": compare.MANIFEST_SCHEMA,
         "commit": manifest["commit"],
         "source": manifest["source_start"],
         "corpus_hash": manifest["corpus_hash"],
         "logical_key": "cases:done",
         "execution_key": execution_key,
-        "settings_hash": module._settings_hash(manifest["settings"]),
+        "settings_hash": compare._settings_hash(manifest["settings"]),
         "python_version": "3.12",
         "requirements": ["demo>=1"],
         "constraints": ["support<3"],
@@ -125,7 +128,7 @@ def _result_payload(
     if strategy != "highest":
         input_data["resolution"] = strategy
 
-    stats = dict.fromkeys(module.STAT_LABELS, 0)
+    stats: dict[str, int | float] = dict.fromkeys(compare.STAT_LABELS, 0)
     stats["rounds"] = rounds
     stats["packages_resolved"] = 1
     stats["wall_time_seconds"] = 0.01
@@ -137,7 +140,6 @@ def _result_payload(
 
 
 def _write_run(
-    module: ModuleType,
     root: Path,
     label: str,
     *,
@@ -146,26 +148,36 @@ def _write_run(
     settings: dict[str, object] | None = None,
 ) -> Path:
     """Write one complete strategy-matrix run with all terminal states."""
-    source = {"commit": source_commit, "dirty": False, "diff_hash": None}
-    manifest = _manifest(
-        module, label, source, _settings() if settings is None else settings
-    )
+    source: SourceState = {"commit": source_commit, "dirty": False, "diff_hash": None}
+    manifest = _manifest(label, source, _settings() if settings is None else settings)
     run_dir = root / label
     run_dir.mkdir()
-    (run_dir / module.MANIFEST_FILENAME).write_text(json.dumps(manifest))
+    (run_dir / compare.MANIFEST_FILENAME).write_text(json.dumps(manifest))
 
     for execution_key in _execution_keys(_COMPLETED_LOGICAL):
         path = run_dir / execution_key
         path.parent.mkdir(exist_ok=True)
-        path.write_text(
-            json.dumps(_result_payload(module, manifest, execution_key, rounds))
-        )
+        path.write_text(json.dumps(_result_payload(manifest, execution_key, rounds)))
     return run_dir
 
 
-def _rewrite_json(path: Path, mutate: Callable[[dict], None]) -> None:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    mutate(data)
+def _change_fields(
+    document: dict[str, object], section: str | None, changes: dict[str, object]
+) -> None:
+    """Change or drop existing fields in a valid fixture."""
+    table = document if section is None else document[section]
+    assert isinstance(table, dict)
+    for name, value in changes.items():
+        assert name in table
+        if value is _DELETE:
+            del table[name]
+        else:
+            table[name] = value
+
+
+def _rewrite_json(path: Path, section: str | None = None, **changes: object) -> None:
+    data = json.loads(path.read_bytes())
+    _change_fields(data, section, changes)
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
@@ -181,10 +193,8 @@ def test_comparison_uses_the_manifest_and_keeps_scenario_inputs(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    first_dir = _write_run(compare, tmp_path, "first", source_commit="a" * 40)
-    second_dir = _write_run(
-        compare, tmp_path, "second", source_commit="b" * 40, rounds=2
-    )
+    first_dir = _write_run(tmp_path, "first", source_commit="a" * 40)
+    second_dir = _write_run(tmp_path, "second", source_commit="b" * 40, rounds=2)
     (first_dir / "_provenance.json").write_text("{}")
     (first_dir / "universal").mkdir()
     (first_dir / "universal" / "result.json").write_text("{}")
@@ -205,22 +215,21 @@ def test_comparison_uses_the_manifest_and_keeps_scenario_inputs(
 def test_proxy_rounds_are_compared_only_when_recorded_in_both_runs(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    first_dir = _write_run(compare, tmp_path, "first", source_commit="a" * 40)
-    second_dir = _write_run(compare, tmp_path, "second", source_commit="b" * 40)
+    first_dir = _write_run(tmp_path, "first", source_commit="a" * 40)
+    second_dir = _write_run(tmp_path, "second", source_commit="b" * 40)
     key = "cases/done.json"
-    _rewrite_json(
-        second_dir / key, lambda data: data["stats"].update(yanked_proxy_rounds=1)
-    )
+    _rewrite_json(second_dir / key, "stats", yanked_proxy_rounds=1)
+
     second = compare.load_run(second_dir)
     first = compare.load_run(first_dir)
     compare.compare_scenario(first.results[key], second.results[key], key)
+
     assert "Yanked proxy rounds: 0 -> 1" in capsys.readouterr().out
 
-    _rewrite_json(
-        first_dir / key, lambda data: data["stats"].pop("yanked_proxy_rounds")
-    )
+    _rewrite_json(first_dir / key, "stats", yanked_proxy_rounds=_DELETE)
     legacy = compare.load_run(first_dir)
     compare.compare_scenario(legacy.results[key], second.results[key], key)
+
     assert capsys.readouterr().out == ""
 
 
@@ -228,13 +237,12 @@ def test_comparison_reports_changed_pins(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    first = compare.load_run(
-        _write_run(compare, tmp_path, "first", source_commit="a" * 40)
-    )
-    second_dir = _write_run(compare, tmp_path, "second", source_commit="b" * 40)
+    first = compare.load_run(_write_run(tmp_path, "first", source_commit="a" * 40))
+    second_dir = _write_run(tmp_path, "second", source_commit="b" * 40)
     _rewrite_json(
         second_dir / "cases" / "done.json",
-        lambda data: data["result"].update(pins={"demo": "2.0"}),
+        "result",
+        pins={"demo": "2.0"},
     )
     second = compare.load_run(second_dir)
 
@@ -249,7 +257,6 @@ def test_comparison_reports_changed_pins(
 
 
 def test_pin_changes_reports_each_changed_package() -> None:
-
     assert compare._pin_changes(
         {"changed": "1.0", "removed": "2.0", "same": "3.0"},
         {"added": "4.0", "changed": "1.1", "same": "3.0"},
@@ -261,50 +268,55 @@ def test_pin_changes_reports_each_changed_package() -> None:
 
 
 @pytest.mark.parametrize(
-    "mutate",
+    ("section", "changes"),
     [
-        pytest.param(lambda data: data.update(complete=False), id="incomplete"),
+        pytest.param(None, {"complete": False}, id="incomplete"),
+        pytest.param("source_start", {"dirty": True}, id="dirty-source"),
+        pytest.param(None, {"commit": "other"}, id="wrong-label"),
+        pytest.param(None, {"mode": "default"}, id="wrong-mode"),
         pytest.param(
-            lambda data: data["source_start"].update(dirty=True),
-            id="dirty-source",
-        ),
-        pytest.param(lambda data: data.update(commit="other"), id="wrong-label"),
-        pytest.param(lambda data: data.update(mode="default"), id="wrong-mode"),
-        pytest.param(
-            lambda data: data["completed_logical_keys"].append("cases:host"),
+            None,
+            {"completed_logical_keys": ["cases:done", "cases:host"]},
             id="overlapping-partition",
         ),
         pytest.param(
-            lambda data: data["requires_matching_host_logical_keys"].clear(),
+            None,
+            {"requires_matching_host_logical_keys": []},
             id="inapplicable-without-host-requirement",
         ),
         pytest.param(
-            lambda data: data["requires_matching_host_logical_keys"].append(
-                "cases:other"
-            ),
+            None,
+            {"requires_matching_host_logical_keys": ["cases:host", "cases:other"]},
             id="unselected-host-requirement",
         ),
     ],
 )
 def test_load_run_rejects_an_invalid_manifest(
     tmp_path: Path,
-    mutate: Callable[[dict], None],
+    section: str | None,
+    changes: dict[str, object],
 ) -> None:
-    run_dir = _write_run(compare, tmp_path, "run", source_commit="a" * 40)
-    manifest_path = run_dir / compare.MANIFEST_FILENAME
-    _rewrite_json(manifest_path, mutate)
+    run_dir = _write_run(tmp_path, "run", source_commit="a" * 40)
+    _rewrite_json(run_dir / compare.MANIFEST_FILENAME, section, **changes)
 
     with pytest.raises(compare.ComparisonError):
         compare.load_run(run_dir)
 
 
-def test_load_run_requires_an_integer_schema_version(tmp_path: Path) -> None:
-    run_dir = _write_run(compare, tmp_path, "run", source_commit="a" * 40)
-    for path in run_dir.rglob("*.json"):
-        data = json.loads(path.read_bytes())
-        provenance = data.get("input", data)
-        provenance["benchmark_schema"] = float(compare.MANIFEST_SCHEMA)
-        path.write_text(json.dumps(data), encoding="utf-8")
+@pytest.mark.parametrize(
+    "include_manifest", [True, False], ids=["all-files", "results-only"]
+)
+def test_load_run_requires_an_integer_schema_version(
+    tmp_path: Path, *, include_manifest: bool
+) -> None:
+    run_dir = _write_run(tmp_path, "run", source_commit="a" * 40)
+    version = float(compare.MANIFEST_SCHEMA)
+    for key in _execution_keys(_COMPLETED_LOGICAL):
+        _rewrite_json(run_dir / key, "input", benchmark_schema=version)
+
+    # When every file agrees, only the manifest's type check can reject it.
+    if include_manifest:
+        _rewrite_json(run_dir / compare.MANIFEST_FILENAME, benchmark_schema=version)
 
     with pytest.raises(compare.ComparisonError):
         compare.load_run(run_dir)
@@ -312,65 +324,42 @@ def test_load_run_requires_an_integer_schema_version(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("field", ["source_start", "source_end"])
 def test_load_run_requires_boolean_source_flags(tmp_path: Path, field: str) -> None:
-    run_dir = _write_run(compare, tmp_path, "run", source_commit="a" * 40)
-    path = run_dir / compare.MANIFEST_FILENAME
-    manifest = json.loads(path.read_bytes())
-    manifest[field]["dirty"] = 0
-    path.write_text(json.dumps(manifest), encoding="utf-8")
+    run_dir = _write_run(tmp_path, "run", source_commit="a" * 40)
+    _rewrite_json(run_dir / compare.MANIFEST_FILENAME, field, dirty=0)
 
     with pytest.raises(compare.ComparisonError, match="source is not clean"):
         compare.load_run(run_dir)
 
 
 def test_load_run_rejects_a_schema_three_manifest(tmp_path: Path) -> None:
-    run_dir = _write_run(compare, tmp_path, "run", source_commit="a" * 40)
-    _rewrite_json(
-        run_dir / compare.MANIFEST_FILENAME,
-        lambda data: data.update(benchmark_schema=3),
-    )
+    run_dir = _write_run(tmp_path, "run", source_commit="a" * 40)
+    _rewrite_json(run_dir / compare.MANIFEST_FILENAME, benchmark_schema=3)
 
     with pytest.raises(compare.ComparisonError, match="benchmark schema 4"):
         compare.load_run(run_dir)
 
 
 @pytest.mark.parametrize(
-    ("mutate", "reason"),
+    ("section", "changes"),
     [
+        pytest.param(None, {"host": _DELETE}, id="missing-host"),
         pytest.param(
-            lambda settings: settings.pop("host"), "settings", id="missing-host"
-        ),
-        pytest.param(
-            lambda settings: settings.update(trust_unverified_sdist_deps_default=True),
-            "settings",
+            None,
+            {"trust_unverified_sdist_deps_default": True},
             id="unverified-sdist-dependencies",
         ),
-        pytest.param(
-            lambda settings: settings.update(wall_timeout_seconds=0),
-            "settings",
-            id="zero-timeout",
-        ),
-        pytest.param(
-            lambda settings: settings["host"].update(wheel_tags_count=True),
-            "host identity",
-            id="boolean-tag-count",
-        ),
-        pytest.param(
-            lambda settings: settings["host"].update(wheel_tags_hash="not-a-hash"),
-            "host identity",
-            id="invalid-tag-hash",
-        ),
+        pytest.param(None, {"wall_timeout_seconds": 0}, id="zero-timeout"),
+        pytest.param("host", {"wheel_tags_count": True}, id="boolean-tag-count"),
+        pytest.param("host", {"wheel_tags_hash": "not-a-hash"}, id="invalid-tag-hash"),
     ],
 )
 def test_load_run_rejects_invalid_settings(
-    tmp_path: Path,
-    mutate: Callable[[dict], None],
-    reason: str,
+    tmp_path: Path, section: str | None, changes: dict[str, object]
 ) -> None:
     settings = _settings()
-    mutate(settings)
-    run_dir = _write_run(
-        compare, tmp_path, "run", source_commit="a" * 40, settings=settings
-    )
+    _change_fields(settings, section, changes)
+    run_dir = _write_run(tmp_path, "run", source_commit="a" * 40, settings=settings)
+    reason = "host identity" if section == "host" else "settings"
 
     with pytest.raises(
         compare.ComparisonError, match=f"invalid standard benchmark {reason}"
@@ -389,7 +378,7 @@ def test_load_run_rejects_result_file_set_changes(
     tmp_path: Path,
     mutate: Callable[[Path], None],
 ) -> None:
-    run_dir = _write_run(compare, tmp_path, "run", source_commit="a" * 40)
+    run_dir = _write_run(tmp_path, "run", source_commit="a" * 40)
     mutate(run_dir)
 
     with pytest.raises(compare.ComparisonError):
@@ -411,89 +400,65 @@ def test_percent_change_is_relative_to_the_baseline(
     new: float,
     expected: str,
 ) -> None:
-
     assert compare.percent_change(old, new) == expected
 
 
 @pytest.mark.parametrize(
-    "mutate",
+    ("section", "changes"),
     [
-        pytest.param(lambda data: data.update(result={}), id="result-shape"),
+        pytest.param(None, {"result": {}}, id="result-shape"),
+        pytest.param("result", {"pins": _DELETE}, id="missing-pins"),
+        pytest.param("result", {"pins": []}, id="pins-not-a-mapping"),
+        pytest.param("result", {"pins": {"Demo": "1.0"}}, id="non-normalized-name"),
+        pytest.param("result", {"pins": {"demo": True}}, id="version-not-a-string"),
         pytest.param(
-            lambda data: data["result"].pop("pins"),
-            id="missing-pins",
+            "result", {"pins": {"demo": "1.0-1"}}, id="non-normalized-version"
         ),
         pytest.param(
-            lambda data: data["result"].update(pins=[]),
-            id="pins-not-a-mapping",
+            "result", {"pins": {"demo": _DIGIT_LIMIT_VERSION}}, id="integer-digit-limit"
         ),
         pytest.param(
-            lambda data: data["result"].update(pins={"Demo": "1.0"}),
-            id="non-normalized-name",
+            "result", {"success": False, "error": "failed"}, id="failure-with-pins"
         ),
         pytest.param(
-            lambda data: data["result"].update(pins={"demo": True}),
-            id="version-not-a-string",
+            "stats", {"yanked_proxy_rounds": True}, id="proxy-rounds-must-be-an-integer"
+        ),
+        pytest.param("stats", {"yanked_proxy_rounds": -1}, id="negative-proxy-rounds"),
+        pytest.param("stats", {"rounds": _DELETE}, id="stats-shape"),
+        pytest.param(
+            "stats", {"wall_time_seconds": 10**350}, id="unrepresentable-elapsed-time"
         ),
         pytest.param(
-            lambda data: data["result"].update(pins={"demo": "1.0-1"}),
-            id="non-normalized-version",
-        ),
-        pytest.param(
-            lambda data: data["result"].update(pins={"demo": _DIGIT_LIMIT_VERSION}),
-            id="integer-digit-limit",
-        ),
-        pytest.param(
-            lambda data: data["result"].update(success=False, error="failed"),
-            id="failure-with-pins",
-        ),
-        pytest.param(
-            lambda data: data["stats"].update(yanked_proxy_rounds=True),
-            id="proxy-rounds-must-be-an-integer",
-        ),
-        pytest.param(
-            lambda data: data["stats"].update(yanked_proxy_rounds=-1),
-            id="negative-proxy-rounds",
-        ),
-        pytest.param(
-            lambda data: data["stats"].pop("rounds"),
-            id="stats-shape",
-        ),
-        pytest.param(
-            lambda data: data["stats"].update(wall_time_seconds=10**350),
-            id="unrepresentable-elapsed-time",
-        ),
-        pytest.param(
-            lambda data: data["stats"].update(rounds=1, yanked_proxy_rounds=2),
+            "stats",
+            {"rounds": 1, "yanked_proxy_rounds": 2},
             id="more-proxy-rounds-than-total",
         ),
-        pytest.param(
-            lambda data: data["stats"].update(rounds=-1),
-            id="negative-counter",
-        ),
-        pytest.param(
-            lambda data: data["stats"].update(wall_time_seconds="slow"),
-            id="wall-time-type",
-        ),
-        pytest.param(
-            lambda data: data["stats"].update(packages_resolved=2),
-            id="pin-count-mismatch",
-        ),
+        pytest.param("stats", {"rounds": -1}, id="negative-counter"),
+        pytest.param("stats", {"wall_time_seconds": "slow"}, id="wall-time-type"),
+        pytest.param("stats", {"packages_resolved": 2}, id="pin-count-mismatch"),
     ],
 )
-def test_load_run_rejects_an_invalid_result_payload(
-    tmp_path: Path,
-    mutate: Callable[[dict], None],
+def test_resume_and_compare_reject_an_invalid_result(
+    tmp_path: Path, section: str | None, changes: dict[str, object]
 ) -> None:
-    run_dir = _write_run(compare, tmp_path, "run", source_commit="a" * 40)
-    _rewrite_json(run_dir / "cases" / "done.json", mutate)
+    run_dir = _write_run(tmp_path, "run", source_commit="a" * 40)
+    result = run_dir / "cases" / "done.json"
+    expected = compare.load_run(run_dir).results["cases/done.json"]["input"]
+    assert scenarios._standard_result_data_valid(
+        json.loads(result.read_bytes()), expected
+    )
 
+    _rewrite_json(result, section, **changes)
+
+    assert not scenarios._standard_result_data_valid(
+        json.loads(result.read_bytes()), expected
+    )
     with pytest.raises(compare.ComparisonError):
         compare.load_run(run_dir)
 
 
 def test_load_run_rejects_an_overflowing_json_exponent(tmp_path: Path) -> None:
-    run_dir = _write_run(compare, tmp_path, "run", source_commit="a" * 40)
+    run_dir = _write_run(tmp_path, "run", source_commit="a" * 40)
     result = run_dir / "cases" / "done.json"
     payload = json.loads(result.read_text())
     payload["input"]["example"] = "replace_with_exponent"
@@ -508,9 +473,9 @@ def test_load_run_rejects_result_provenance(
     tmp_path: Path,
     field: str,
 ) -> None:
-    run_dir = _write_run(compare, tmp_path, "run", source_commit="a" * 40)
+    run_dir = _write_run(tmp_path, "run", source_commit="a" * 40)
     result_path = run_dir / "cases" / "done.json"
-    _rewrite_json(result_path, lambda data: data["input"].update({field: "wrong"}))
+    _rewrite_json(result_path, "input", **{field: "wrong"})
 
     with pytest.raises(compare.ComparisonError, match="does not match its manifest"):
         compare.load_run(run_dir)
@@ -519,15 +484,10 @@ def test_load_run_rejects_result_provenance(
 def test_comparison_rejects_scenario_input_differences(
     tmp_path: Path,
 ) -> None:
-    first = compare.load_run(
-        _write_run(compare, tmp_path, "first", source_commit="a" * 40)
-    )
-    second_dir = _write_run(compare, tmp_path, "second", source_commit="b" * 40)
+    first = compare.load_run(_write_run(tmp_path, "first", source_commit="a" * 40))
+    second_dir = _write_run(tmp_path, "second", source_commit="b" * 40)
     result_path = second_dir / "cases" / "done.json"
-    _rewrite_json(
-        result_path,
-        lambda data: data["input"].update(requirements=["other"]),
-    )
+    _rewrite_json(result_path, "input", requirements=["other"])
     second = compare.load_run(second_dir)
 
     with pytest.raises(compare.ComparisonError, match="inputs differ"):
@@ -535,13 +495,11 @@ def test_comparison_rejects_scenario_input_differences(
 
 
 def test_comparison_rejects_manifest_identity_differences(tmp_path: Path) -> None:
-    first = compare.load_run(
-        _write_run(compare, tmp_path, "first", source_commit="a" * 40)
-    )
+    first = compare.load_run(_write_run(tmp_path, "first", source_commit="a" * 40))
     settings = _settings()
     settings["max_iterations"] = 100_000
     second_dir = _write_run(
-        compare, tmp_path, "second", source_commit="b" * 40, settings=settings
+        tmp_path, "second", source_commit="b" * 40, settings=settings
     )
     changed_identity = compare.load_run(second_dir)
 
@@ -550,15 +508,11 @@ def test_comparison_rejects_manifest_identity_differences(tmp_path: Path) -> Non
 
 
 def test_comparison_rejects_different_host_requirements(tmp_path: Path) -> None:
-    first = compare.load_run(
-        _write_run(compare, tmp_path, "first", source_commit="a" * 40)
-    )
-    second_dir = _write_run(compare, tmp_path, "second", source_commit="b" * 40)
+    first = compare.load_run(_write_run(tmp_path, "first", source_commit="a" * 40))
+    second_dir = _write_run(tmp_path, "second", source_commit="b" * 40)
     _rewrite_json(
         second_dir / compare.MANIFEST_FILENAME,
-        lambda data: data.update(
-            requires_matching_host_logical_keys=["cases:done", "cases:host"]
-        ),
+        requires_matching_host_logical_keys=["cases:done", "cases:host"],
     )
     second = compare.load_run(second_dir)
 
@@ -567,28 +521,21 @@ def test_comparison_rejects_different_host_requirements(tmp_path: Path) -> None:
 
 
 def test_comparison_rejects_runs_without_completed_executions(tmp_path: Path) -> None:
-
-    def make_all_inapplicable(run_dir: Path) -> None:
-        def rewrite_manifest(data: dict) -> None:
-            data["completed_logical_keys"] = []
-            data["requires_matching_host_logical_keys"] = [
-                "cases:done",
-                "cases:host",
-            ]
-            data["inapplicable_logical_keys"] = ["cases:done", "cases:host"]
-            data["completed_execution_keys"] = []
-            data["file_execution_keys"] = []
-
-        _rewrite_json(run_dir / compare.MANIFEST_FILENAME, rewrite_manifest)
+    runs = []
+    for label, commit in (("first", "a" * 40), ("second", "b" * 40)):
+        run_dir = _write_run(tmp_path, label, source_commit=commit)
+        _rewrite_json(
+            run_dir / compare.MANIFEST_FILENAME,
+            completed_logical_keys=[],
+            requires_matching_host_logical_keys=["cases:done", "cases:host"],
+            inapplicable_logical_keys=["cases:done", "cases:host"],
+            completed_execution_keys=[],
+            file_execution_keys=[],
+        )
         for result_path in run_dir.glob("cases*/done.json"):
             result_path.unlink()
+        runs.append(compare.load_run(run_dir))
 
-    first_dir = _write_run(compare, tmp_path, "first", source_commit="a" * 40)
-    second_dir = _write_run(compare, tmp_path, "second", source_commit="b" * 40)
-    make_all_inapplicable(first_dir)
-    make_all_inapplicable(second_dir)
-
-    first = compare.load_run(first_dir)
-    second = compare.load_run(second_dir)
+    first, second = runs
     with pytest.raises(compare.ComparisonError, match="no completed executions"):
         compare.require_comparable(first, second)
