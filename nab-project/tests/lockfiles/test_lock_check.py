@@ -6,13 +6,13 @@ import hashlib
 import json
 import os
 import sys
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Literal
 
 import pytest
 from packaging.pylock import Pylock
-from packaging.ranges import VersionRange
 from packaging.version import Version
 
 from nab_project import toml_io, toml_writer
@@ -41,26 +41,79 @@ from nab_project.project_input.plan import (
     inputs_for_build_requirements,
     plan_project_inputs,
 )
-from nab_project.resolve import (
-    build_lock_input,
-    resolve_with_coordinator,
-)
+from nab_project.resolve import build_lock_input, resolve_with_coordinator
 from nab_provider.index.config import IndexConfig
 from nab_provider.metadata import parse_metadata
-from nab_provider.overrides import PackageOverride
 from nab_provider.policy import DecisionOrder
 from nab_provider.requirements.pep508 import parse_requirement
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
-from nab_provider.targets.matrix import (
-    Matrix,
-    MatrixInclude,
-)
-from nab_provider.targets.model import (
-    ResolveTarget,
-)
+from nab_provider.targets.matrix import Matrix, MatrixInclude
+from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_metadata, make_wheel, pkg_override
 from nab_test_support.coordinator import make_coordinator
+from nab_test_support.lockfiles import nab_settings, only_table, table
+
+if TYPE_CHECKING:
+    from nab_project.lockfile.evidence import InputSnapshot
+    from nab_test_support.lockfiles import Table
+
+
+@dataclass
+class _SavedLock:
+    """Keep the saved files while the caller changes the inputs to check."""
+
+    lock: Path
+    project: Path
+    inputs: ResolveInputs
+    targets: list[ResolveTarget]
+    build_requirements: bool = False
+    exclude: frozenset[str] = frozenset()
+
+    def effective_inputs(self) -> ResolveInputs:
+        if self.build_requirements:
+            return inputs_for_build_requirements(self.inputs)
+
+        return self.inputs
+
+    def snapshot(self) -> InputSnapshot:
+        return snapshot_inputs(
+            self.project,
+            self.effective_inputs(),
+            self.targets,
+            build_requirements=self.build_requirements,
+            exclude=self.exclude,
+        )
+
+    def check(self) -> None:
+        check_saved_lock(
+            self.lock,
+            self.project,
+            self.snapshot(),
+            self.inputs,
+            self.targets,
+            build_requirements=self.build_requirements,
+        )
+
+    def can_reuse(self) -> bool:
+        return can_reuse_saved_lock(
+            self.lock,
+            self.project,
+            self.snapshot(),
+            self.inputs,
+            self.targets,
+            build_requirements=self.build_requirements,
+        )
+
+    def read(self) -> Table:
+        return toml_io.load_path(self.lock)
+
+    def write(self, document: Table, *, update_digest: bool = False) -> None:
+        if update_digest:
+            record = nab_settings(document, "validation")
+            record["contents-sha256"] = content_digest(document)
+
+        self.lock.write_text(toml_writer.dumps(document), encoding="utf-8")
 
 
 def _saved(
@@ -71,13 +124,12 @@ def _saved(
     build_requirements: bool = False,
     matrix: Matrix | None = None,
     tag: str = "py3-none-any",
-) -> tuple[Path, Path, ResolveInputs, list[ResolveTarget]]:
+) -> _SavedLock:
     """Create an artifact-bound record with the production planner and resolver."""
     path = tmp_path / "pyproject.toml"
     path.write_text(
         '[project]\nname="app"\nversion="1"\ndependencies=["demo>=1"]\n' + text
     )
-    inputs = ResolveInputs() if inputs is None else inputs
     if matrix is None:
         matrix = Matrix(
             python="==3.14",
@@ -86,6 +138,14 @@ def _saved(
         )
 
     targets = matrix.expand()
+    case = _SavedLock(
+        tmp_path / "pylock.toml",
+        path,
+        ResolveInputs() if inputs is None else inputs,
+        targets,
+        build_requirements,
+    )
+    inputs = case.effective_inputs()
     plan = plan_project_inputs(
         path, inputs, targets, build_requirements=build_requirements
     )
@@ -102,40 +162,29 @@ def _saved(
         include_dependency_requirements=True,
     )
     assert result.success
+
     lock_input = build_lock_input(result, inputs=inputs)
-    lock_input.validation_inputs = snapshot_inputs(
-        path, inputs, targets, build_requirements=build_requirements
-    )
-    lock = tmp_path / "pylock.toml"
-    lock.write_text(render_lock(lock_input, lock_dir=tmp_path))
-    return lock, path, inputs, targets
-
-
-def _check(case: tuple[Path, Path, ResolveInputs, list[ResolveTarget]]) -> None:
-    lock, path, inputs, targets = case
-    check_saved_lock(
-        lock, path, snapshot_inputs(path, inputs, targets), inputs, targets
-    )
+    lock_input.validation_inputs = case.snapshot()
+    case.lock.write_text(render_lock(lock_input, lock_dir=tmp_path))
+    return case
 
 
 def test_build_lock_check_ignores_the_projects_named_base_group(tmp_path: Path) -> None:
-    configured = ResolveInputs(base_group="runtime")
-    effective = inputs_for_build_requirements(configured)
-    lock, path, _, targets = _saved(
+    case = _saved(
         tmp_path,
         text='[build-system]\nrequires=["demo>=1"]\nbuild-backend="unused"\n',
-        inputs=effective,
+        inputs=ResolveInputs(base_group="runtime"),
         build_requirements=True,
     )
-    path.write_text(
-        path.read_text().replace('requires=["demo>=1"]', 'requires=["demo>=1,<2"]')
+    text = case.project.read_text()
+    case.project.write_text(
+        text.replace('requires=["demo>=1"]', 'requires=["demo>=1,<2"]')
     )
-    current = snapshot_inputs(path, effective, targets, build_requirements=True)
-    before = lock.read_bytes()
+    before = case.lock.read_bytes()
 
-    check_saved_lock(lock, path, current, configured, targets, build_requirements=True)
+    case.check()
 
-    assert lock.read_bytes() == before
+    assert case.lock.read_bytes() == before
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX filesystem byte paths")
@@ -145,37 +194,40 @@ def test_local_index_changes_keep_distinct_filesystem_bytes(tmp_path: Path) -> N
     second = tmp_path / os.fsdecode(b"index-\xfe")
     inputs = ResolveInputs(indexes=(IndexConfig("local", first.as_uri()),))
     case = _saved(tmp_path, inputs=inputs)
-    _check(case)
+    case.check()
 
-    lock, path, _, targets = case
-    changed = ResolveInputs(indexes=(IndexConfig("local", second.as_uri()),))
+    case.inputs = ResolveInputs(indexes=(IndexConfig("local", second.as_uri()),))
     with pytest.raises(LockConsistencyError, match="selections or policy changed"):
-        _check((lock, path, changed, targets))
+        case.check()
 
 
 def test_default_order_keeps_a_saved_arrival_solution(tmp_path: Path) -> None:
     """Checking a saved solution does not repeat its search preference."""
     case = _saved(tmp_path, inputs=ResolveInputs(decision_order=DecisionOrder.ARRIVAL))
-    lock, path, _, targets = case
-    before = lock.read_bytes()
+    before = case.lock.read_bytes()
 
-    _check((lock, path, ResolveInputs(), targets))
+    case.inputs = ResolveInputs()
+    case.check()
 
-    assert lock.read_bytes() == before
+    assert case.lock.read_bytes() == before
+
+
+def _unexpected_plan(*args: object, **kwargs: object) -> None:
+    pytest.fail("unchanged inputs must not plan a graph or resolve")
 
 
 def test_unchanged_inputs_skip_graph_planning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     case = _saved(tmp_path)
-    before = case[0].read_bytes()
+    before = case.lock.read_bytes()
 
-    def unexpected(*args: object, **kwargs: object) -> None:
-        pytest.fail("unchanged inputs must not plan a graph or resolve")
+    monkeypatch.setattr(
+        "nab_project.lockfile.check.plan_project_inputs", _unexpected_plan
+    )
+    case.check()
 
-    monkeypatch.setattr("nab_project.lockfile.check.plan_project_inputs", unexpected)
-    _check(case)
-    assert case[0].read_bytes() == before
+    assert case.lock.read_bytes() == before
 
 
 @pytest.mark.parametrize(
@@ -210,15 +262,18 @@ def test_file_index_changes_need_update(
         tmp_path,
         inputs=ResolveInputs(indexes=(IndexConfig("local", index_url + first_suffix),)),
     )
-    lock, path, _, targets = case
-    before = lock.read_bytes()
-    _check(case)
-    assert lock.read_bytes() == before
+    before = case.lock.read_bytes()
+    case.check()
 
-    changed = ResolveInputs(indexes=(IndexConfig("local", index_url + second_suffix),))
+    assert case.lock.read_bytes() == before
+
+    case.inputs = ResolveInputs(
+        indexes=(IndexConfig("local", index_url + second_suffix),)
+    )
     with pytest.raises(LockConsistencyError, match="policy changed"):
-        _check((lock, path, changed, targets))
-    assert lock.read_bytes() == before
+        case.check()
+
+    assert case.lock.read_bytes() == before
 
 
 @pytest.mark.parametrize("url_kind", ["file", "localhost", "https"])
@@ -249,13 +304,14 @@ def test_archive_subdirectory_changes_need_update(
     lock.write_text(render_lock(lock_input, lock_dir=tmp_path))
 
     before = lock.read_bytes()
-    _check((lock, path, inputs, targets))
+    case = _SavedLock(lock, path, inputs, targets)
+    case.check()
 
-    changed = inputs.replace(
+    case.inputs = inputs.replace(
         archive_sources=(ArchiveSource("demo", source.url.replace("first", "second")),)
     )
     with pytest.raises(LockConsistencyError, match="selections or policy changed"):
-        _check((lock, path, changed, targets))
+        case.check()
 
     assert lock.read_bytes() == before
 
@@ -263,12 +319,14 @@ def test_archive_subdirectory_changes_need_update(
 @pytest.mark.parametrize("bound", [">=0", "==1", "<2", ">=2"])
 def test_bounds_are_checked_against_saved_versions(tmp_path: Path, bound: str) -> None:
     case = _saved(tmp_path)
-    case[1].write_text(case[1].read_text().replace("demo>=1", "demo" + bound))
+    text = case.project.read_text()
+    case.project.write_text(text.replace("demo>=1", "demo" + bound))
+
     if bound == ">=2":
         with pytest.raises(LockConsistencyError, match="does not satisfy"):
-            _check(case)
+            case.check()
     else:
-        _check(case)
+        case.check()
 
 
 @pytest.mark.parametrize(
@@ -287,15 +345,15 @@ def test_open_abi_checks_bounds_against_native_wheel(
         implementations=(implementation,),
     )
     case = _saved(tmp_path, matrix=matrix, tag=tag)
-    project = case[1]
+    project = case.project
     original = project.read_text()
 
     project.write_text(original.replace("demo>=1", "demo<2"))
-    _check(case)
+    case.check()
 
     project.write_text(original.replace("demo>=1", "demo>=2"))
     with pytest.raises(LockConsistencyError, match="does not satisfy"):
-        _check(case)
+        case.check()
 
 
 @pytest.mark.parametrize(
@@ -311,18 +369,32 @@ def test_open_abi_checks_bounds_against_native_wheel(
 def test_constraints_cover_active_packages_and_micro_slices(
     tmp_path: Path, constraint: str
 ) -> None:
-    lock, path, _, targets = _saved(tmp_path)
-    inputs = ResolveInputs(constraints=(constraint,))
+    case = _saved(tmp_path)
+    case.inputs = ResolveInputs(constraints=(constraint,))
+
     if constraint.startswith("demo>=2") and "win32" not in constraint:
         with pytest.raises(LockConsistencyError, match="constraint"):
-            _check((lock, path, inputs, targets))
+            case.check()
     else:
-        _check((lock, path, inputs, targets))
+        case.check()
 
 
-def _replace_record(lock: Path, document: dict[str, Any]) -> None:
-    """Write edited machine data to exercise standard field checks."""
-    lock.write_text(toml_writer.dumps(document), encoding="utf-8")
+def _wheel_row(document: Table) -> Table:
+    return only_table(only_table(document, "packages"), "wheels")
+
+
+def _local_wheel(
+    document: Table, path: Path, location: Literal["path", "url"] = "path"
+) -> Table:
+    """Replace the remote wheel with a real local file and record its digest."""
+    data = b"locked artifact bytes"
+    path.write_bytes(data)
+
+    wheel = _wheel_row(document)
+    del wheel["url"]
+    wheel[location] = path.name if location == "path" else path.as_uri()
+    wheel["hashes"] = {"sha256": hashlib.sha256(data).hexdigest()}
+    return wheel
 
 
 @pytest.mark.parametrize(
@@ -332,46 +404,42 @@ def _replace_record(lock: Path, document: dict[str, Any]) -> None:
 def test_selection_and_admission_changes_need_update(
     tmp_path: Path, change: str
 ) -> None:
-    lock, path, inputs, targets = _saved(
-        tmp_path, text='[build-system]\nrequires=["demo>=1"]\n'
-    )
-    exclude = frozenset()
-    build_requirements = change == "build-requirements"
+    case = _saved(tmp_path, text='[build-system]\nrequires=["demo>=1"]\n')
+
     if change == "roots":
-        text = path.read_text(encoding="utf-8")
-        path.write_text(text.replace("demo>=1", "other"), encoding="utf-8")
+        text = case.project.read_text(encoding="utf-8")
+        case.project.write_text(text.replace("demo>=1", "other"), encoding="utf-8")
     elif change == "policy":
-        inputs = inputs.replace(allow_zip_sdists=True)
+        case.inputs = case.inputs.replace(allow_zip_sdists=True)
     elif change == "targets":
-        targets = targets[:1]
+        case.targets = case.targets[:1]
     elif change == "excluded":
-        exclude = frozenset({"demo"})
+        case.exclude = frozenset({"demo"})
+    elif change == "build-requirements":
+        case.build_requirements = True
     elif change == "local":
         local = tmp_path / "local"
         local.mkdir()
         (local / "pyproject.toml").write_text(
             '[project]\nname="local"\nversion="1"\n', encoding="utf-8"
         )
-        inputs = inputs.replace(local_sources=(LocalSource("local", str(local)),))
-
-    current = snapshot_inputs(
-        path, inputs, targets, build_requirements=build_requirements, exclude=exclude
-    )
+        case.inputs = case.inputs.replace(
+            local_sources=(LocalSource("local", str(local)),)
+        )
 
     with pytest.raises(LockConsistencyError, match="changed"):
-        check_saved_lock(
-            lock, path, current, inputs, targets, build_requirements=build_requirements
-        )
+        case.check()
 
 
 def test_missing_and_malformed_locks(tmp_path: Path) -> None:
     case = _saved(tmp_path)
-    case[0].unlink()
+    case.lock.unlink()
     with pytest.raises(LockConsistencyError, match="no lockfile"):
-        _check(case)
-    case[0].write_text('lock-version = "1.0"\n')
+        case.check()
+
+    case.lock.write_text('lock-version = "1.0"\n')
     with pytest.raises(LockConsistencyError, match="cannot verify"):
-        _check(case)
+        case.check()
 
 
 @pytest.mark.parametrize(
@@ -403,7 +471,7 @@ def test_local_topology_changes_need_update(
         tmp_path,
         inputs=ResolveInputs(local_sources=(LocalSource("local", str(local)),)),
     )
-    _check(case)
+    case.check()
 
     source.write_text(
         toml_writer.dumps({"project": {**project, field: replacement}}),
@@ -411,31 +479,26 @@ def test_local_topology_changes_need_update(
     )
 
     with pytest.raises(LockConsistencyError, match=r"changed|dynamic"):
-        _check(case)
+        case.check()
 
 
 @pytest.mark.parametrize("location", ["path", "url"])
 @pytest.mark.parametrize("damage", [False, True])
 def test_local_artifact_bytes_are_checked(
-    tmp_path: Path, location: str, damage: bool
+    tmp_path: Path, location: Literal["path", "url"], damage: bool
 ) -> None:
     case = _saved(tmp_path)
-    lock = case[0]
-    document = toml_io.load_path(lock)
-    wheel = document["packages"][0]["wheels"][0]
+    document = case.read()
     artifact = tmp_path / "demo-1-py3-none-any.whl"
-    artifact.write_bytes(b"locked artifact bytes")
-    wheel.pop("url")
-    wheel[location] = artifact.name if location == "path" else artifact.as_uri()
-    wheel["hashes"] = {"sha256": hashlib.sha256(artifact.read_bytes()).hexdigest()}
-    document["tool"]["nab"]["validation"]["contents-sha256"] = content_digest(document)
-    _replace_record(lock, document)
+    _local_wheel(document, artifact, location)
+    case.write(document, update_digest=True)
+
     if damage:
         artifact.write_bytes(b"changed artifact bytes")
         with pytest.raises(LockConsistencyError, match="local artifact changed"):
-            _check(case)
+            case.check()
     else:
-        _check(case)
+        case.check()
 
 
 def test_local_extra_bounds_can_change_without_changing_selection(
@@ -451,20 +514,23 @@ def test_local_extra_bounds_can_change_without_changing_selection(
         tmp_path,
         inputs=ResolveInputs(local_sources=(LocalSource("local", str(local)),)),
     )
+
     source.write_text(source.read_text().replace("demo>=1", "demo<2"))
-    _check(case)
+    case.check()
+
     source.write_text(source.read_text().replace("demo<2", "other"))
     with pytest.raises(LockConsistencyError, match="changed"):
-        _check(case)
+        case.check()
 
 
 def test_local_artifact_requires_a_supported_hash(tmp_path: Path) -> None:
     case = _saved(tmp_path)
-    document = toml_io.load_path(case[0])
-    wheel = document["packages"][0]["wheels"][0]
-    wheel.pop("url")
+    document = case.read()
+    wheel = _wheel_row(document)
+    del wheel["url"]
     wheel["path"] = "demo-1-py3-none-any.whl"
     wheel["hashes"] = {"md5": "a" * 32}
+
     with pytest.raises(LockConsistencyError, match="no supported hash"):
         _check_local_artifacts(Pylock.from_dict(document), tmp_path)
 
@@ -474,17 +540,13 @@ def test_repeated_paths_check_every_declared_hash(
     tmp_path: Path, same_hash: bool
 ) -> None:
     case = _saved(tmp_path)
-    document = toml_io.load_path(case[0])
-    wheel = document["packages"][0]["wheels"][0]
-    artifact = tmp_path / "demo-1-py3-none-any.whl"
-    artifact.write_bytes(b"locked bytes")
-    wheel.pop("url")
-    wheel["path"] = artifact.name
-    wheel["hashes"] = {"sha256": hashlib.sha256(artifact.read_bytes()).hexdigest()}
+    document = case.read()
+    wheel = _local_wheel(document, tmp_path / "demo-1-py3-none-any.whl")
     duplicate = dict(wheel)
     if not same_hash:
         duplicate["hashes"] = {"sha256": "b" * 64}
-    document["packages"][0]["wheels"].append(duplicate)
+    only_table(document, "packages")["wheels"] = [wheel, duplicate]
+
     parsed = Pylock.from_dict(document)
     if same_hash:
         _check_local_artifacts(parsed, tmp_path)
@@ -507,12 +569,14 @@ def test_repeated_paths_check_every_declared_hash(
 )
 def test_invalid_evidence_is_refused(tmp_path: Path, change: str) -> None:
     case = _saved(tmp_path)
-    document = toml_io.load_path(case[0])
-    record = document["tool"]["nab"]["validation"]
+    document = case.read()
+    settings = nab_settings(document)
+    record = table(settings, "validation")
+
     if change == "contents":
-        document["packages"][0]["wheels"][0]["hashes"]["sha256"] = "b" * 64
+        table(_wheel_row(document), "hashes")["sha256"] = "b" * 64
     elif change == "missing":
-        del document["tool"]["nab"]["validation"]
+        del settings["validation"]
     elif change == "version":
         record["version"] = 999
     elif change == "previous-version":
@@ -522,12 +586,14 @@ def test_invalid_evidence_is_refused(tmp_path: Path, change: str) -> None:
         record["inputs-sha256"] = record.pop("all-inputs-sha256")
         record["shape-sha256"] = record.pop("selection-inputs-sha256")
     elif change == "tool":
-        document["tool"]["nab"]["validation"] = []
+        settings["validation"] = list[str]()
     else:
         del record["all-inputs-sha256"]
-    _replace_record(case[0], document)
+
+    case.write(document)
+
     with pytest.raises(LockConsistencyError):
-        _check(case)
+        case.check()
 
 
 @pytest.mark.parametrize("version", [True, 1.0, "1"])
@@ -535,19 +601,18 @@ def test_validation_version_requires_an_integer(
     tmp_path: Path, version: object
 ) -> None:
     case = _saved(tmp_path)
-    document = toml_io.load_path(case[0])
-    document["tool"]["nab"]["validation"]["version"] = version
-    _replace_record(case[0], document)
+    document = case.read()
+    nab_settings(document, "validation")["version"] = version
+    case.write(document)
+
     with pytest.raises(LockConsistencyError, match="no supported validation record"):
-        _check(case)
+        case.check()
 
 
 def test_previous_datetime_fingerprint_requires_regeneration(tmp_path: Path) -> None:
     case = _saved(tmp_path)
-    document = toml_io.load_path(case[0])
-    document["packages"][0]["wheels"][0]["upload-time"] = datetime(
-        2026, 1, 1, tzinfo=timezone.utc
-    )
+    document = case.read()
+    _wheel_row(document)["upload-time"] = datetime(2026, 1, 1, tzinfo=timezone.utc)
     standard = {key: value for key, value in document.items() if key != "tool"}
     legacy = json.dumps(
         standard,
@@ -556,35 +621,40 @@ def test_previous_datetime_fingerprint_requires_regeneration(tmp_path: Path) -> 
         ensure_ascii=True,
         default=str,
     ).encode()
-    document["tool"]["nab"]["validation"]["contents-sha256"] = hashlib.sha256(
+    nab_settings(document, "validation")["contents-sha256"] = hashlib.sha256(
         legacy
     ).hexdigest()
     Pylock.from_dict(document).validate()
-    _replace_record(case[0], document)
+    case.write(document)
+
     with pytest.raises(LockConsistencyError, match="does not match the lock contents"):
-        _check(case)
+        case.check()
 
 
-def test_current_local_metadata_is_static_and_not_overridden() -> None:
-    current = {
-        "local": {
-            "local": {"name": "local", "version": "2", "dependencies": ["demo<2"]}
-        }
-    }
-    parsed = _current_local_metadata(current, ResolveInputs())
+def test_current_local_metadata_is_static_and_not_overridden(tmp_path: Path) -> None:
+    project = tmp_path / "pyproject.toml"
+    project.write_text('[project]\nname="root"\nversion="1"\n')
+    source = tmp_path / "local"
+    source.mkdir()
+    metadata = source / "pyproject.toml"
+    metadata.write_text(
+        '[project]\nname="local"\nversion="2"\ndependencies=["demo<2"]\n'
+    )
+    inputs = ResolveInputs(local_sources=(LocalSource("local", str(source)),))
+    current = snapshot_inputs(project, inputs, [])
+
+    parsed = _current_local_metadata(current, inputs)
+
     assert parsed["local"].version == Version("2")
     assert [str(req) for req in parsed["local"].requires_dist] == ["demo<2"]
-    override = PackageOverride(
-        name="local",
-        requirement=parse_requirement("local"),
-        version_range=VersionRange.full(),
-        dependencies=(parse_requirement("demo>=1"),),
-    )
+
+    rule = pkg_override("local", dependencies=(parse_requirement("demo>=1"),))
     with pytest.raises(LockConsistencyError, match="overrides"):
-        _current_local_metadata(current, ResolveInputs(package_overrides=(override,)))
-    current["local"]["local"] = {"name": "local"}
+        _current_local_metadata(current, inputs.replace(package_overrides=(rule,)))
+
+    metadata.write_text('[project]\nname="local"\n')
     with pytest.raises(LockConsistencyError, match="cannot read static"):
-        _current_local_metadata(current, ResolveInputs())
+        _current_local_metadata(snapshot_inputs(project, inputs, []), inputs)
 
 
 def test_fixed_solution_checks_local_cycles_extras_and_omitted_members() -> None:
@@ -726,14 +796,15 @@ def test_fork_selections_preserve_named_base_and_joint_contexts() -> None:
 
 def test_standard_markers_supply_micro_boundaries(tmp_path: Path) -> None:
     case = _saved(tmp_path)
-    lock = Pylock.from_dict(toml_io.load_path(case[0]))
+    lock = Pylock.from_dict(case.read())
     slices = list(
         _check_target_slices(
             lock,
-            case[3][0],
+            case.targets[0],
             [parse_requirement('demo; python_full_version >= "3.14.5"')],
         )
     )
+
     assert [target.marker_env["python_full_version"] for target in slices] == [
         "3.14.0",
         "3.14.5",
@@ -744,8 +815,10 @@ def test_standard_markers_supply_micro_boundaries(tmp_path: Path) -> None:
 
 def test_saved_lock_check_refines_only_the_requested_slice(tmp_path: Path) -> None:
     case = _saved(tmp_path)
-    lock = Pylock.from_dict(toml_io.load_path(case[0]))
-    target = case[3][0].with_micro_slice("3.14.3", ('python_full_version >= "3.14.3"',))
+    lock = Pylock.from_dict(case.read())
+    target = case.targets[0].with_micro_slice(
+        "3.14.3", ('python_full_version >= "3.14.3"',)
+    )
     requirements = [
         parse_requirement('demo==2; python_full_version < "3.14.3"'),
         parse_requirement('demo; python_full_version >= "3.14.5"'),
@@ -758,16 +831,15 @@ def test_saved_lock_check_refines_only_the_requested_slice(tmp_path: Path) -> No
 
 def test_standard_artifact_size_is_checked(tmp_path: Path) -> None:
     case = _saved(tmp_path)
-    document = toml_io.load_path(case[0])
+    document = case.read()
     artifact = tmp_path / "demo-1-py3-none-any.whl"
-    artifact.write_bytes(b"local artifact")
-    wheel = document["packages"][0]["wheels"][0]
-    wheel.pop("url")
-    wheel["path"] = artifact.name
-    wheel["size"] = artifact.stat().st_size
-    wheel["hashes"] = {"sha256": hashlib.sha256(artifact.read_bytes()).hexdigest()}
+    wheel = _local_wheel(document, artifact)
+    size = artifact.stat().st_size
+    wheel["size"] = size
+
     _check_local_artifacts(Pylock.from_dict(document), tmp_path)
-    wheel["size"] += 1
+
+    wheel["size"] = size + 1
     with pytest.raises(LockConsistencyError, match="unexpected size"):
         _check_local_artifacts(Pylock.from_dict(document), tmp_path)
 
@@ -776,13 +848,14 @@ def test_standard_requires_python_keeps_every_admitted_micro_slice(
     tmp_path: Path,
 ) -> None:
     case = _saved(tmp_path)
-    document = toml_io.load_path(case[0])
+    document = case.read()
     document["requires-python"] = ">=3.14.3"
     lock = Pylock.from_dict(document)
     requirements = [parse_requirement('demo; python_full_version >= "3.14.5"')]
+
     assert [
         target.marker_env["python_full_version"]
-        for target in _check_target_slices(lock, case[3][0], requirements)
+        for target in _check_target_slices(lock, case.targets[0], requirements)
     ] == ["3.14.3", "3.14.5"]
 
 
@@ -790,18 +863,17 @@ def test_standard_requires_python_keeps_every_admitted_micro_slice(
 def test_reuse_policy_preserves_the_standard_saved_check(
     tmp_path: Path, bound: str, *, reusable: bool
 ) -> None:
-    lock, path, inputs, targets = _saved(tmp_path)
-    current = snapshot_inputs(path, inputs, targets)
+    case = _saved(tmp_path)
+    document = case.read()
 
-    assert can_reuse_saved_lock(lock, path, current, inputs, targets)
-    document = toml_io.load_path(lock)
-    assert can_reuse_pylock_document(document, current, inputs)
+    assert case.can_reuse()
+    assert can_reuse_pylock_document(document, case.snapshot(), case.inputs)
 
-    path.write_text(path.read_text().replace("demo>=1", f"demo{bound}"))
-    current = snapshot_inputs(path, inputs, targets)
+    text = case.project.read_text()
+    case.project.write_text(text.replace("demo>=1", f"demo{bound}"))
 
-    assert can_reuse_saved_lock(lock, path, current, inputs, targets) is reusable
-    assert not can_reuse_pylock_document(document, current, inputs)
+    assert case.can_reuse() is reusable
+    assert not can_reuse_pylock_document(document, case.snapshot(), case.inputs)
 
 
 @pytest.mark.parametrize(
@@ -820,8 +892,10 @@ def test_reuse_policy_preserves_the_standard_saved_check(
 def test_reuse_policy_refuses_unqualified_source_contexts(
     tmp_path: Path, context: str
 ) -> None:
-    lock, path, inputs, targets = _saved(tmp_path)
-    current = snapshot_inputs(path, inputs, targets)
+    case = _saved(tmp_path)
+    current = case.snapshot()
+    inputs = case.inputs
+
     if context == "local":
         inputs = inputs.replace(local_sources=(LocalSource("source", str(tmp_path)),))
     elif context == "vcs":
@@ -854,49 +928,44 @@ def test_reuse_policy_refuses_unqualified_source_contexts(
             )
         )
 
-    assert not can_reuse_saved_lock(lock, path, current, inputs, targets)
-    assert not can_reuse_pylock_document(toml_io.load_path(lock), current, inputs)
+    assert not can_reuse_saved_lock(
+        case.lock, case.project, current, inputs, case.targets
+    )
+    assert not can_reuse_pylock_document(case.read(), current, inputs)
 
 
 def test_registry_reuse_declines_a_result_with_changed_contents(tmp_path: Path) -> None:
-    lock, path, inputs, targets = _saved(tmp_path)
-    current = snapshot_inputs(path, inputs, targets)
-    document = toml_io.load_path(lock)
-    document["packages"][0]["version"] = "2"
+    case = _saved(tmp_path)
+    document = case.read()
+    only_table(document, "packages")["version"] = "2"
 
-    assert not can_reuse_pylock_document(document, current, inputs)
+    assert not can_reuse_pylock_document(document, case.snapshot(), case.inputs)
 
 
 @pytest.mark.parametrize("location", ["path", "url"])
 def test_reuse_policy_declines_valid_local_artifact_records(
-    tmp_path: Path, location: str
+    tmp_path: Path, location: Literal["path", "url"]
 ) -> None:
     case = _saved(tmp_path)
-    lock, path, inputs, targets = case
-    document = toml_io.load_path(lock)
-    artifact = tmp_path / "demo-1-py3-none-any.whl"
-    artifact.write_bytes(b"reviewed local artifact")
-    wheel = document["packages"][0]["wheels"][0]
-    wheel.pop("url")
-    wheel[location] = artifact.name if location == "path" else artifact.as_uri()
-    wheel["hashes"] = {"sha256": hashlib.sha256(artifact.read_bytes()).hexdigest()}
-    document["tool"]["nab"]["validation"]["contents-sha256"] = content_digest(document)
-    _replace_record(lock, document)
-    _check(case)
+    document = case.read()
+    _local_wheel(document, tmp_path / "demo-1-py3-none-any.whl", location)
+    case.write(document, update_digest=True)
 
-    assert not can_reuse_saved_lock(
-        lock, path, snapshot_inputs(path, inputs, targets), inputs, targets
-    )
+    case.check()
+
+    assert not case.can_reuse()
 
 
 @pytest.mark.parametrize(
     "source", ["directory", "vcs", "archive", "sdist-http", "sdist-file"]
 )
 def test_reuse_policy_limits_saved_source_kinds(tmp_path: Path, source: str) -> None:
-    lock, path, inputs, targets = _saved(tmp_path)
-    document = toml_io.load_path(lock)
-    package = document["packages"][0]
-    artifact = package.pop("wheels")[0]
+    case = _saved(tmp_path)
+    document = case.read()
+    package = only_table(document, "packages")
+    artifact = only_table(package, "wheels")
+    del package["wheels"]
+
     if source == "directory":
         package["directory"] = {"path": "source", "editable": False}
     elif source == "vcs":
@@ -920,12 +989,9 @@ def test_reuse_policy_limits_saved_source_kinds(tmp_path: Path, source: str) -> 
         package["sdist"] = artifact
 
     Pylock.from_dict(document)
-    document["tool"]["nab"]["validation"]["contents-sha256"] = content_digest(document)
-    _replace_record(lock, document)
+    case.write(document, update_digest=True)
 
-    assert can_reuse_saved_lock(
-        lock, path, snapshot_inputs(path, inputs, targets), inputs, targets
-    ) is (source == "sdist-http")
+    assert case.can_reuse() is (source == "sdist-http")
 
 
 def test_unknown_lock_policy_is_refused() -> None:

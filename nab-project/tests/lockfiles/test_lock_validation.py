@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from datetime import date, datetime, time, timezone
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -14,7 +16,9 @@ from packaging.specifiers import SpecifierSet
 from packaging.tags import Tag
 from packaging.version import Version
 
+from nab_candidates.records import Record
 from nab_project import toml_io
+from nab_project._compat import override
 from nab_project.conflicts import ConflictKind, ConflictMember, ConflictSet
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.evidence import (
@@ -43,6 +47,7 @@ from nab_provider.policy import (
 from nab_provider.requirements.pep508 import parse_requirement
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
+from nab_provider.targets.environment import marker_environment
 from nab_provider.targets.matrix import (
     Matrix,
     MatrixInclude,
@@ -53,6 +58,7 @@ from nab_provider.targets.model import (
 from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_metadata, make_wheel
 from nab_test_support.coordinator import make_coordinator
+from nab_test_support.lockfiles import nab_settings, only_table
 
 
 def _project(tmp_path: Path, text: str = "") -> Path:
@@ -93,7 +99,7 @@ def test_validation_schema_accounts_for_resolution_fields() -> None:
         "workspace_version_overrides",
     }
 
-    derived = {
+    derived: dict[type[Record | IndexConfig], set[str]] = {
         LocalSource: {"workspace_member_path"},
         PackageOverride: {"name_keyed", "source_label", "version_range"},
     }
@@ -448,14 +454,16 @@ def test_local_metadata_is_read_fresh_and_credentials_are_removed(
         local_sources=(LocalSource("local", str(source)),),
         indexes=(IndexConfig("private", "https://user:secret@example.com/simple"),),
     )
+
     first = snapshot_inputs(path, inputs, _targets())
     assert "secret" not in json.dumps(first)
+
     local.write_text(local.read_text().replace("demo >= 1", "demo >= 2"))
     assert snapshot_inputs(path, inputs, _targets()) != first
+
     local.unlink()
-    assert snapshot_inputs(path, inputs, _targets())["local"]["local"]["dynamic"] == [
-        "metadata"
-    ]
+    missing = snapshot_inputs(path, inputs, _targets())
+    assert missing["local"]["local"].get("dynamic") == ["metadata"]
 
 
 @pytest.mark.parametrize(
@@ -490,7 +498,7 @@ def test_dynamic_local_metadata_does_not_claim_static_inputs(tmp_path: Path) -> 
         ),
         _targets(),
     )
-    assert result["local"]["local"]["dynamic"] == ["dependencies", "version"]
+    assert result["local"]["local"].get("dynamic") == ["dependencies", "version"]
 
 
 def test_real_target_metadata_roundtrips_without_affecting_selection(
@@ -511,7 +519,8 @@ def test_real_target_metadata_roundtrips_without_affecting_selection(
     lock_input = build_lock_input(result)
     lock_input.validation_inputs = snapshot_inputs(path, ResolveInputs(), targets)
     document = toml_io.loads(render_lock(lock_input, lock_dir=tmp_path))
-    record = document["tool"]["nab"]["validation"]
+    record = nab_settings(document, "validation")
+
     assert record["version"] == 1
     assert record["contents-sha256"] == content_digest(document)
     assert set(record) == {
@@ -526,21 +535,20 @@ def test_real_target_metadata_roundtrips_without_affecting_selection(
     assert record["selection-inputs-sha256"] == selection_inputs_digest(
         lock_input.validation_inputs
     )
+
     parsed = Pylock.from_dict(document)
     parsed.validate()
     original = build_pylock(lock_input)
     for target in targets:
-        actual = list(
-            parsed.select(environment=target.marker_env, tags=target.tags.ordered)
-        )
-        expected = list(
-            original.select(environment=target.marker_env, tags=target.tags.ordered)
-        )
+        environment = marker_environment(target.marker_env)
+        actual = parsed.select(environment=environment, tags=target.tags.ordered)
+        expected = original.select(environment=environment, tags=target.tags.ordered)
         assert [(pkg.name, pkg.version, dist) for pkg, dist in actual] == [
             (pkg.name, pkg.version, dist) for pkg, dist in expected
         ]
+
     before = record["contents-sha256"]
-    document["packages"][0]["version"] = "2"
+    only_table(document, "packages")["version"] = "2"
     assert content_digest(document) != before
 
 
@@ -650,14 +658,17 @@ def test_datetime_fingerprint_does_not_depend_on_display_overrides() -> None:
     class DisplayDatetime(datetime):
         __slots__ = ()
 
+        @override
         def __str__(self) -> str:
             return "custom display"
 
+        @override
         def isoformat(self, sep: str = "T", timespec: str = "auto") -> str:
             return "custom display"
 
     timestamp = datetime(2026, 1, 2, tzinfo=timezone.utc)
     display = DisplayDatetime(2026, 1, 2, tzinfo=timezone.utc)
+
     assert content_digest({"timestamp": display}) == content_digest(
         {"timestamp": timestamp}
     )
@@ -678,16 +689,18 @@ def test_other_toml_scalar_fingerprints_keep_their_text(
 
 
 def test_override_records_keep_semantic_fields(tmp_path: Path) -> None:
-    override = PackageOverride(
+    rule = PackageOverride(
         requirement=parse_requirement("demo"),
         name="demo",
         version_range=VersionRange.full(),
-        dependencies=("dep>=2",),
+        dependencies=(parse_requirement("dep>=2"),),
     )
-    result = _value(override, tmp_path)
-    assert result["requirement"] == "demo"
-    assert "version_range" not in result
-    assert result["dependencies"] == ["dep>=2"]
+
+    assert _value(rule, tmp_path) == {
+        "requirement": "demo",
+        "name": "demo",
+        "dependencies": ["dep>=2"],
+    }
 
 
 def test_unknown_input_type_is_not_silently_stringified(tmp_path: Path) -> None:
@@ -728,9 +741,8 @@ def test_legacy_local_metadata_requires_backend_validation(tmp_path: Path) -> No
     local.mkdir()
     (local / "pyproject.toml").write_text('[build-system]\nrequires=["setuptools"]\n')
     inputs = ResolveInputs(local_sources=(LocalSource("legacy", str(local)),))
-    assert snapshot_inputs(root, inputs, _targets())["local"]["legacy"]["dynamic"] == [
-        "metadata"
-    ]
+    current = snapshot_inputs(root, inputs, _targets())
+    assert current["local"]["legacy"].get("dynamic") == ["metadata"]
 
 
 def test_cross_drive_sources_retain_their_absolute_identity(
@@ -742,8 +754,13 @@ def test_cross_drive_sources_retain_their_absolute_identity(
     monkeypatch.setattr(
         "nab_project.lockfile.evidence.os.path.relpath", no_relative_path
     )
+
     assert _value(Path("D:/source"), tmp_path) == "D:/source"
-    assert "D:" in _value(IndexConfig("local", "file:///D:/source"), tmp_path)["url"]
+    expected = "file:D:/source" if sys.platform == "win32" else "file:/D:/source"
+    assert _value(IndexConfig("local", "file:///D:/source"), tmp_path) == {
+        "name": "local",
+        "url": expected,
+    }
 
 
 def test_workspace_root_without_project_can_record_groups(tmp_path: Path) -> None:
@@ -814,9 +831,19 @@ def test_selection_inputs_fingerprint_retains_targets_sources_and_policy(
 ) -> None:
     path = _project(tmp_path)
     original = snapshot_inputs(path, ResolveInputs(), _targets())
-    for field in ("policy-sha256", "targets", "excluded", "build-requirements"):
-        changed = {**original, field: "changed"}
-        assert selection_inputs_digest(original) != selection_inputs_digest(changed)
+    digest = selection_inputs_digest(original)
+
+    policy = original.copy()
+    policy["policy-sha256"] = "a" * 64
+    targets = original.copy()
+    targets["targets"] = []
+    excluded = original.copy()
+    excluded["excluded"] = ["demo"]
+    build = original.copy()
+    build["build-requirements"] = True
+
+    for changed in (policy, targets, excluded, build):
+        assert selection_inputs_digest(changed) != digest
 
 
 def test_host_build_abi_changes_both_fingerprints(tmp_path: Path) -> None:
@@ -827,8 +854,9 @@ def test_host_build_abi_changes_both_fingerprints(tmp_path: Path) -> None:
             Tag("cp314", abi, "manylinux_2_17_x86_64"),
             Tag("py3", "none", "any"),
         )
-        target = ResolveTarget.for_host(tags_source=lambda tags=host_tags: tags)
+        target = ResolveTarget.for_host(tags_source=partial(iter, host_tags))
         snapshots.append(snapshot_inputs(path, ResolveInputs(), [target]))
+
     assert (
         snapshots[0]["targets"][0]["environment"]
         == snapshots[1]["targets"][0]["environment"]

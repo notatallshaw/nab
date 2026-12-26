@@ -22,8 +22,8 @@ from nab_index.cache import CachePolicy, LockResultCache, OnDiskCache
 from nab_index.cache._parsed_listing import encode
 from nab_project import toml_io, toml_writer
 from nab_provider.testing import make_metadata, make_wheel
+from nab_test_support.lockfiles import nab_settings
 
-from ._lockfile import nab_settings
 from ._subprocess import run_python
 
 

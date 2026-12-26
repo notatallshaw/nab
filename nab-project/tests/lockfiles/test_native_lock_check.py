@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 import pytest
 from packaging.markers import Marker
@@ -20,6 +21,7 @@ from nab_project.lockfile.model import (
     IndexPin,
     LocalPin,
     LockInput,
+    PinShape,
     Provenance,
     TargetLock,
     WheelArtifact,
@@ -32,6 +34,7 @@ from nab_project.lockfile.native.uv import write_uv_lock
 from nab_project.lockfile.preferences import read_lock_preferences
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
+from nab_test_support.lockfiles import command_line, nab_settings
 
 _HASH = (("sha256", "ab" * 32),)
 
@@ -56,12 +59,9 @@ def test_native_content_hash_rejects_dates_in_unselected_groups(
     ],
 )
 def test_native_solution_requires_package_identities(row: object, message: str) -> None:
-    solution = {
-        "reusable": True,
-        "local-files": {},
-        "requires-python": "",
-        "targets": [],
-    }
+    solution = toml_io.loads(
+        'reusable=true\nlocal-files={}\nrequires-python=""\ntargets=[]\n'
+    )
 
     with pytest.raises(TypeError, match=message):
         decode_native_solution({"package": [row]}, solution)
@@ -115,12 +115,8 @@ def test_native_solution_refuses_invalid_fields(
 
 @pytest.mark.parametrize("format_name", ["pdm", "poetry", "uv"])
 def test_remote_saved_lock_checks_bounds_and_consumer_freshness(
-    tmp_path: Path, format_name: str
+    tmp_path: Path, format_name: Literal["pdm", "poetry", "uv"]
 ) -> None:
-    writer = {"pdm": write_pdm_lock, "poetry": write_poetry_lock, "uv": write_uv_lock}[
-        format_name
-    ]
-
     project = tmp_path / "pyproject.toml"
     project.write_text(
         '[project]\nname="app"\nversion="1"\nrequires-python=">=3.12"\ndependencies=["demo"]\n'
@@ -143,12 +139,18 @@ def test_remote_saved_lock_checks_bounds_and_consumer_freshness(
         validation_inputs=current,
     )
     dest = tmp_path / (format_name + ".lock")
-    writer(value, doc, project_dir=tmp_path, output_path=dest)
-    previous = dest.read_bytes()
+    if format_name == "uv":
+        write_uv_lock(value, doc, project_dir=tmp_path, output_path=dest)
+    elif format_name == "poetry":
+        write_poetry_lock(value, doc, project_dir=tmp_path, output_path=dest)
+    else:
+        write_pdm_lock(value, doc, project_dir=tmp_path, output_path=dest)
 
+    previous = dest.read_bytes()
     check_saved_lock(
         dest, project, current, inputs, [target], native_format=format_name
     )
+
     assert can_reuse_saved_lock(
         dest, project, current, inputs, [target], native_format=format_name
     )
@@ -214,7 +216,7 @@ def test_local_file_hashes_and_nonindex_hints(tmp_path: Path) -> None:
     archive.write_bytes(b"archive")
     archive_hashes = (("sha256", hashlib.sha256(archive.read_bytes()).hexdigest()),)
 
-    pins = {
+    pins: dict[str, PinShape] = {
         "demo": IndexPin(
             "demo",
             "1",
@@ -370,8 +372,9 @@ def test_target_specific_preference_and_altered_evidence(tmp_path: Path) -> None
         solution.fixed_versions(other, ())
 
     document = toml_io.load_path(output)
-    document["tool"]["nab"]["solution"]["local-files"].clear()
+    nab_settings(document, "solution", "local-files").clear()
     output.write_text(toml_writer.dumps(document))
+
     assert read_lock_preferences(output, native_format="pdm") is None
     with pytest.raises(ValueError, match="saved selections changed"):
         check_saved_lock(
@@ -394,5 +397,6 @@ def test_native_provenance_only_output(tmp_path: Path) -> None:
 
     output = tmp_path / "pdm.lock"
     write_pdm_lock(lock, {}, project_dir=tmp_path, output_path=output)
-    assert toml_io.load_path(output)["tool"]["nab"]["command-line"] == ["nab", "lock"]
+
+    assert command_line(toml_io.load_path(output)) == ["nab", "lock"]
     assert read_lock_preferences(output, native_format="pdm") is None

@@ -17,10 +17,17 @@ from nab.cli import run
 from nab_project import resolve, toml_io, toml_writer
 from nab_provider.testing import FakeFetchPort, make_metadata
 from nab_test_support.archives import build_tarball
+from nab_test_support.lockfiles import (
+    command_line,
+    nab_settings,
+    pins,
+    strings,
+    table,
+    tables,
+)
 
 from ._http_server import serve_directory
 from ._local_artifacts import make_wheel_archive, publish_artifacts
-from ._lockfile import command_line, nab_settings, pins, strings, table, tables
 from .lock_registry import Registry
 
 

@@ -25,8 +25,8 @@ from nab_project import toml_io
 from nab_project.project_input.document import InputFormat
 from nab_project.toml_writer import dumps_value
 from nab_provider.errors import ConfigError
+from nab_test_support.lockfiles import nab_settings, strings
 
-from .._lockfile import nab_settings, strings
 from ..lock_registry import Registry
 
 _FILE_ONLY_SETTINGS = (
