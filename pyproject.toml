@@ -411,112 +411,83 @@ exclude = [
 # https://docs.astral.sh/ruff/settings/#lint_per-file-ignores
 [tool.ruff.lint.per-file-ignores]
 
-# The entry point owns the run's one write per stream and the printer owns
-# every other; nothing else names a stream.  Tests read the streams back,
-# and the scripts outside the packages have no printer to write through.
-"src/nab/cli.py" = ["TID251"]
-"src/nab/output.py" = ["TID251"]
-"conftest.py" = ["S101"]
-"**/tests/**" = ["TID251", "RUF029"]  # Async fakes need no suspension.
+# The entry point and Printer own the CLI streams. Tests may exercise them.
+"src/nab/{cli,output}.py" = ["TID251"]
+"**/tests/**" = ["TID251"]
+"nab-project/test-support/nab_test_support/tests/conftest.py" = ["S101"]
 
-# Benchmarks intentionally print, lack docstrings, run subprocesses, and
-# carry many scenario knobs.
-"**/benchmarks/**" = [
-    "S101",     # Benchmark harness checks
-    "T201",     # Print statements (benchmark output)
-    "D103",     # Missing docstring in public function
-    "S607",     # subprocess with partial executable path
-    "BLE001",   # Blind exception catch (surface every failure mode)
-    "C901",     # mccabe complexity (scenario knobs add branches)
-    "PLR0912",  # Too many branches (same reason as C901)
-    "PLR0915",  # Too many statements (long main()s)
-    "PLR2004",  # Magic value in comparison (benchmark thresholds)
-    "SLF001",   # Private member access (sibling scripts share helpers)
-    "N818",     # Exception name not Error-suffixed (private signal types)
-    "TID251",   # scripts write their own output
-]
+# These doubles implement async interfaces without suspending.
+"nab-index/tests/transports/*.py" = ["RUF029"]
+"nab-project/tests/retrieval/{test_download,test_fetch}.py" = ["RUF029"]
+"nab-project/tests/{builds/test_build_runner,resolution/test_resolve}.py" = ["RUF029"]
+"nab-resolver/tests/search/test_async.py" = ["RUF029"]
+"tests/{cli/test_transport,test_lock_plans_cli}.py" = ["RUF029"]
 
-# Release tooling prints, shells out to git, and lives outside any package.
-"tasks/**" = [
-    "T201",     # print (CLI output)
-    "S603",     # subprocess call
-    "S607",     # subprocess with partial executable path (git)
-    "INP001",   # implicit namespace package (scripts live outside packages)
-    "PLC2801",  # direct __replace__ call (copy.replace is 3.13+, we support 3.10)
-    "TID251",   # scripts write their own output
-]
+# Project benchmarks vary many settings and report failures per scenario.
+"benchmarks/**" = ["T201", "TID251"]
+"benchmarks/project/*.py" = ["D103", "C901", "PLR0912", "PLR0915", "PLR2004"]
+"benchmarks/project/{canary,scenarios,universal_scenarios}.py" = ["BLE001"]
+"benchmarks/project/_shared/source.py" = ["S607"]  # git from PATH
 
-# Tests use their own per-directory ruff.toml that extends this config.
-# See tests/ruff.toml and the per-package tests/ruff.toml files.
+# Checkout tools have their own output. Only the commands that run Git or a
+# build, verification or installation tool need the subprocess exceptions.
+"tasks/**" = ["T201", "TID251"]
+"tasks/{build_dists,check_installed,install_lock_consumers}.py" = ["S603"]
+"tasks/{refresh_locks,release,update_lock_pr,verify_published}.py" = ["S603"]
+"tasks/ci/select_tests.py" = ["S603", "S607"]
 
-# docs/conf.py sits outside any Python package by Sphinx convention.
+# These modules are read directly by Sphinx or the import checker.
 "docs/conf.py" = ["INP001"]
-# Backend paths are lexical: resolve() would follow symlinks, and Path joins
-# normalize paths passed to subprocesses.
-"nab-project/src/nab_project/_build/pyproject.py" = ["PTH100", "PTH117", "PTH118"]
-"nab-project/src/nab_project/_build/runner.py" = ["PERF203"]
+"tasks/engine_markersets_fixtures/{deferred,eager}.py" = ["INP001"]
+# Each function models an import that the checker has to follow.
+"tasks/engine_markersets_fixtures/deferred.py" = ["PLC0415", "PLR0402"]
 
-# packaging names its marker exceptions for the bad condition and drops the
-# Error suffix (InvalidMarker, UndefinedComparison); these follow it, because
-# this package is written to drop into packaging.
+# Resolving paths would follow symlinks and normalizing joins would change
+# the strings passed to the backend.
+"nab-project/src/nab_project/_build/pyproject.py" = ["PTH100", "PTH118"]
+# These names mirror packaging's InvalidMarker and UndefinedComparison.
 "nab-markersets/src/nab_markersets/errors.py" = ["N818"]
 
-# Atom.__new__ returns an interned instance, so PYI034 wants Self, which needs
-# typing_extensions on the 3.10 floor; this distribution declares no required
-# dependency.
-"nab-markersets/src/nab_markersets/_markersets.py" = ["PYI034"]
-
-# Subpackages defer imports to break cycles with their parent modules.
-"nab-provider/src/nab_provider/_provider/*.py" = ["PLC0415"]
-"nab-project/src/nab_project/_build/*.py" = ["PLC0415"]
-"nab-project/src/nab_project/_lockfile/*.py" = ["PLC0415"]
-
-# The remote build path defers imports that reach back through build requirement
-# resolution into resolve and fetch.
-"nab-project/src/nab_project/_build/remote.py" = ["PLC0415"]
+# Deferred imports break cycles between resolution, metadata and builds.
+"nab-provider/src/nab_provider/_provider/metadata_resolver.py" = ["PLC0415"]
+"nab-project/src/nab_project/_build/{preparation,remote}.py" = ["PLC0415"]
+"nab-project/src/nab_project/_build/env/requirements.py" = ["PLC0415"]
+# fcntl is optional and platform-specific.
+"nab-project/src/nab_project/_build/env/wheel_image.py" = ["PLC0415"]
 
 # https://docs.astral.sh/ruff/settings/#lint
 [tool.ruff.lint]
 select = ["ALL"]
 preview = true
 explicit-preview-rules = true
+# Select preview rules by code. Names differ between supported Ruff patches.
 extend-select = [
-    "ASYNC119",  # Async-generator cleanup must survive cancellation.
-    "B043", "B901", "B909",
-    "PT029",
-    "DOC102", "DOC202", "DOC403", "D420",
-    "PLE1141", "PLE4703", "PLR0202", "PLR0203",
-    "PLW0244", "PLW1514", "PLW3201",
-    "UP048", "UP051", "UP052",
-    "FURB101", "FURB103", "FURB131", "FURB145", "FURB148", "FURB152",
-    "FURB154", "FURB180",
-    "RUF027", "RUF029", "RUF038", "RUF039", "RUF045", "RUF047",
-    "RUF050", "RUF052", "RUF054", "RUF055", "RUF056", "RUF065",
-    "RUF066", "RUF070", "RUF072", "RUF073", "RUF074", "RUF075", "RUF077",
+    # Asynchronous cleanup, generators and test assertions.
+    "ASYNC119", "ASYNC401", "B901", "PT029", "UP052", "RUF029", "RUF070", "RUF075",
+    # Control flow and iteration.
+    "B909", "PLE1141", "PLE4703", "PLR1702", "PLR1712", "UP048", "RUF047",
+    "RUF050", "RUF056", "RUF072",
+    # Class declarations, overrides and typing.
+    "B043", "PLE0211", "PLR0202", "PLR0203", "PLW0244", "PLW3201", "UP051",
+    "FURB180", "RUF038", "RUF045", "RUF066", "RUF074", "RUF077",
+    # Files, strings and diagnostics.
+    "PLW1514", "FURB101", "FURB103", "RUF027", "RUF039", "RUF054",
+    "RUF055", "RUF065", "RUF073",
+    # Redundant operations and accidentally reused throwaway names.
+    "FURB131", "FURB145", "FURB148", "FURB152", "FURB154", "RUF052",
+    # Documentation and lint configuration.
+    "DOC102", "DOC202", "DOC403", "DOC502", "D420", "RUF202",
 ]
 ignore = [
-    # Frameworks we don't use.
-    "AIR",     # Airflow
-    "DJ",      # Django
-    "FAST",    # FastAPI
-    "NPY",     # NumPy
-    "PD",      # Pandas
-
-    # Conflicts with the formatter.
-    "COM812",  # Trailing comma
-    "COM819",  # Prohibited trailing comma
-    "ISC001",  # Implicit string concatenation (single line)
-    "ISC002",  # Implicit string concatenation (multi-line)
-
-    # Mutually-exclusive pairs; pick one of each.
-    "D203",    # one-blank-line-before-class (we use D211)
-    "D212",    # multi-line-summary-first-line (we use D213)
+    # Frameworks outside this project.
+    "AIR", "DJ", "FAST", "NPY", "PD",
+    # The formatter owns trailing commas.
+    "COM812", "COM819",
 
     # Individual rules.
-    "ANN401",  # Disallows Any (needed for generic library)
-    "CPY001",  # Copyright notice per file; the licence sits at the repo root.
-    "SIM110",  # Allow explicit loops in place of any/all.
-    "TID252",  # Bans relative imports; the project prefers them.
+    "ANN401",  # Dynamic hooks and fixtures accept heterogeneous values.
+    "CPY001",  # Each distribution ships its licence.
+    "TID252",  # Imports within a distribution are relative.
 ]
 
 # https://docs.astral.sh/ruff/settings/#lintpylint
