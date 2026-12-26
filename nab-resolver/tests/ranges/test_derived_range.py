@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
 from nab_resolver._search import propagate
@@ -11,17 +9,22 @@ from nab_resolver._search.incompat_index import add_incompatibility
 from nab_resolver._search.partial_solution import PartialSolution
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver
-from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
+from nab_resolver.types import (
+    Incompatibility,
+    IncompatibilityCause,
+    RangeFactory,
+    RangeProtocol,
+    Term,
+)
 
 from ..solver_fixtures import DictProvider, FlaggedRange
 
 
-@pytest.mark.parametrize("range_name", ["Range", "FlaggedRange"])
+@pytest.mark.parametrize("range_type", [Range, FlaggedRange])
 @pytest.mark.parametrize("positive", [False, True])
 def test_propagation_does_not_reread_the_derived_range(
-    monkeypatch: pytest.MonkeyPatch, range_name: str, positive: bool
+    monkeypatch: pytest.MonkeyPatch, range_type: type[RangeFactory[int]], positive: bool
 ) -> None:
-    range_type: Any = Range if range_name == "Range" else FlaggedRange
     resolver = Resolver(DictProvider({}), range_type=range_type)
     constraint = range_type.singleton(2)
     clause = Incompatibility(
@@ -32,13 +35,14 @@ def test_propagation_does_not_reread_the_derived_range(
     get = resolver.solution.get
     lookups: list[str] = []
 
-    def record_get(package: str) -> Any:
+    def record_get(package: str) -> RangeProtocol[int] | None:
         lookups.append(package)
         return get(package)
 
     monkeypatch.setattr(resolver.solution, "get", record_get)
 
     assert propagate.unit_propagation(resolver, "foo") is None
+
     # Two evaluations and the old range lookup. The new trail entry supplies
     # the result of derive() directly.
     assert lookups == ["foo"] * 3
