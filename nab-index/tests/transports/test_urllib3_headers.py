@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
-import asyncio
 import http.client
 import io
 import socket
+from collections.abc import Iterator
+from contextlib import aclosing
 from pathlib import Path
-from typing import cast
+from unittest.mock import patch
 
+import anyio
 import pytest
 import urllib3
 
 from nab_index.cache import OnDiskCache
 from nab_index.errors import HttpError
+from nab_index.http._retry_limits import MAX_RETRIES
 from nab_index.http.urllib3 import (
     Urllib3AsyncTransport,
     _FinalStatusResponse,
@@ -21,6 +24,8 @@ from nab_index.http.urllib3 import (
     _HTTPSConnection,
 )
 from nab_index.simple.cached import CachedAsyncSimpleClient
+
+pytestmark = pytest.mark.anyio
 
 METADATA = b"Metadata-Version: 2.1\nName: demo\nVersion: 1.0\nRequires-Dist: leaf\n"
 COMPLETE = (
@@ -63,7 +68,7 @@ class _WireSocket:
 
 
 @pytest.fixture
-def wire_sockets(monkeypatch: pytest.MonkeyPatch) -> list[_WireSocket]:
+def wire_sockets(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[_WireSocket]]:
     """Serve queued responses through both pool types without opening sockets."""
     sockets: list[_WireSocket] = []
 
@@ -73,14 +78,14 @@ def wire_sockets(monkeypatch: pytest.MonkeyPatch) -> list[_WireSocket]:
 
     monkeypatch.setattr(_HTTPConnection, "connect", connect)
     monkeypatch.setattr(_HTTPSConnection, "connect", connect)
-    monkeypatch.setattr("nab_index.http.urllib3.time.sleep", lambda _: None)
-    return sockets
+    with patch("nab_index.http.urllib3.time.sleep"):
+        yield sockets
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])
 @pytest.mark.parametrize("informational", INFORMATIONAL)
 @pytest.mark.parametrize("incomplete", INCOMPLETE)
-def test_header_eof_recovers_before_caching_metadata(
+async def test_header_eof_recovers_before_caching_metadata(
     tmp_path: Path,
     wire_sockets: list[_WireSocket],
     scheme: str,
@@ -93,60 +98,52 @@ def test_header_eof_recovers_before_caching_metadata(
     metadata_url = index_url + "demo/demo-1.0-py3-none-any.whl.metadata"
     cache = OnDiskCache(tmp_path, index_url)
 
-    async def get_twice() -> None:
-        async with CachedAsyncSimpleClient(Urllib3AsyncTransport(), cache) as client:
-            assert (
-                await client.get_metadata_text("demo", "1.0", metadata_url)
-                == METADATA.decode()
-            )
-            assert (
-                await client.get_metadata_text("demo", "1.0", metadata_url)
-                == METADATA.decode()
-            )
+    async with CachedAsyncSimpleClient(Urllib3AsyncTransport(), cache) as client:
+        fetched = await client.get_metadata_text("demo", "1.0", metadata_url)
+        cached = await client.get_metadata_text("demo", "1.0", metadata_url)
 
-    asyncio.run(get_twice())
+    assert fetched == cached == METADATA.decode()
 
     assert not wire_sockets
     assert cache.get_metadata("demo", metadata_url) == METADATA.decode()
-
     assert all(response.reader.closed for response in responses)
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])
 @pytest.mark.parametrize("informational", INFORMATIONAL)
 @pytest.mark.parametrize("incomplete", INCOMPLETE)
-def test_persistent_header_eof_does_not_publish_metadata(
+async def test_persistent_header_eof_does_not_publish_metadata(
     tmp_path: Path,
     wire_sockets: list[_WireSocket],
     scheme: str,
     informational: bytes,
     incomplete: bytes,
 ) -> None:
-    responses = [_WireSocket(informational + incomplete) for _ in range(8)]
+    attempts = 2 * (MAX_RETRIES + 1)
+    responses = [_WireSocket(informational + incomplete) for _ in range(attempts)]
     wire_sockets.extend(responses)
     index_url = f"{scheme}://index.example/simple/"
     metadata_url = index_url + "demo/demo-1.0-py3-none-any.whl.metadata"
     cache = OnDiskCache(tmp_path, index_url)
 
-    async def get_twice() -> None:
-        async with CachedAsyncSimpleClient(Urllib3AsyncTransport(), cache) as client:
-            for _ in range(2):
-                with pytest.raises(HttpError) as error:
-                    await client.get_metadata_text("demo", "1.0", metadata_url)
+    async with CachedAsyncSimpleClient(Urllib3AsyncTransport(), cache) as client:
+        for _ in range(2):
+            with pytest.raises(HttpError) as error:
+                await client.get_metadata_text("demo", "1.0", metadata_url)
 
-                retry_error = error.value.__cause__
-                assert isinstance(retry_error, urllib3.exceptions.MaxRetryError)
-                reason = retry_error.reason
-                assert isinstance(reason, urllib3.exceptions.ProtocolError)
-                assert isinstance(reason.args[1], http.client.IncompleteRead)
+            retry_error = error.value.__cause__
+            assert isinstance(retry_error, urllib3.exceptions.MaxRetryError)
+            reason = retry_error.reason
+            assert isinstance(reason, urllib3.exceptions.ProtocolError)
+            assert isinstance(reason.args[1], http.client.IncompleteRead)
 
-                assert cache.get_metadata("demo", metadata_url) is None
+            assert cache.get_metadata("demo", metadata_url) is None
 
-    asyncio.run(get_twice())
-
+    cached_files = [
+        path async for path in anyio.Path(tmp_path).rglob("*") if await path.is_file()
+    ]
+    assert not cached_files
     assert not wire_sockets
-    assert not any(path.is_file() for path in tmp_path.rglob("*"))
-
     assert all(response.reader.closed for response in responses)
 
 
@@ -186,64 +183,54 @@ def test_persistent_header_eof_does_not_publish_metadata(
         ),
     ],
 )
-def test_complete_headers_preserve_response_body(
+async def test_complete_headers_preserve_response_body(
     wire_sockets: list[_WireSocket], scheme: str, raw: bytes, status: int, body: bytes
 ) -> None:
     response = _WireSocket(raw)
     wire_sockets.append(response)
 
-    async def get() -> None:
-        transport = Urllib3AsyncTransport()
-        try:
-            result = await transport.get(f"{scheme}://index.example/demo.metadata")
-            assert result.status_code == status
-            assert result.content == body
-        finally:
-            await transport.aclose()
+    async with aclosing(Urllib3AsyncTransport()) as transport:
+        result = await transport.get(f"{scheme}://index.example/demo.metadata")
 
-    asyncio.run(get())
-
+    assert result.status_code == status
+    assert result.content == body
     assert not wire_sockets
     assert response.reader.closed
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])
-def test_invalid_status_closes_header_stream(
+async def test_invalid_status_closes_header_stream(
     wire_sockets: list[_WireSocket], scheme: str
 ) -> None:
-    responses = [_WireSocket(b"not HTTP\r\n\r\n") for _ in range(4)]
+    responses = [_WireSocket(b"not HTTP\r\n\r\n") for _ in range(MAX_RETRIES + 1)]
     wire_sockets.extend(responses)
 
-    async def get() -> None:
-        transport = Urllib3AsyncTransport()
-        try:
-            with pytest.raises(HttpError) as error:
-                await transport.get(f"{scheme}://index.example/demo.metadata")
+    async with aclosing(Urllib3AsyncTransport()) as transport:
+        with pytest.raises(HttpError) as error:
+            await transport.get(f"{scheme}://index.example/demo.metadata")
 
-            retry_error = error.value.__cause__
-            assert isinstance(retry_error, urllib3.exceptions.MaxRetryError)
-            reason = retry_error.reason
-            assert isinstance(reason, urllib3.exceptions.ProtocolError)
-            assert isinstance(reason.args[1], http.client.BadStatusLine)
-        finally:
-            await transport.aclose()
-
-    asyncio.run(get())
+        retry_error = error.value.__cause__
+        assert isinstance(retry_error, urllib3.exceptions.MaxRetryError)
+        reason = retry_error.reason
+        assert isinstance(reason, urllib3.exceptions.ProtocolError)
+        assert isinstance(reason.args[1], http.client.BadStatusLine)
 
     assert not wire_sockets
     assert all(response.reader.closed for response in responses)
 
 
 def test_begin_again_preserves_body_reader() -> None:
-    wire = _WireSocket(COMPLETE)
-    # HTTPResponse needs only makefile() from this socket boundary.
-    response = _FinalStatusResponse(cast("socket.socket", wire))
-    try:
-        response.begin()
-        response.begin()
-        assert response.fp is wire.reader
-        assert response.read() == METADATA
-    finally:
-        response.close()
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        writer.sendall(COMPLETE)
+        writer.shutdown(socket.SHUT_WR)
 
-    assert wire.reader.closed
+        with _FinalStatusResponse(reader) as response:
+            stream = response.fp
+            response.begin()
+            response.begin()
+
+            assert response.fp is stream
+            assert response.read() == METADATA
+
+    assert stream.closed
