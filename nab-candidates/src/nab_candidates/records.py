@@ -140,4 +140,5 @@ def replace_record(value: _RecordType, /, **changes: object) -> _RecordType:
         if name not in changes:
             changes[name] = getattr(value, name)
 
-    return type(value)(**changes)
+    cls: type[_RecordType] = type(value)
+    return cls(**changes)

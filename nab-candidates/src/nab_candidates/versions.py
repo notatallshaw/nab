@@ -178,7 +178,8 @@ class VersionCandidateCatalogue(ABC, Generic[CandidateType, CandidateDataType]):
 
         # Keep the direct constructor for candidates with only the default fields.
         if candidate.__record_init_fields__ is VersionCandidate.__record_init_fields__:
-            return type(candidate)(base, candidate.version, yanked=candidate.yanked)
+            cls: type[CandidateType] = type(candidate)
+            return cls(base, candidate.version, yanked=candidate.yanked)
 
         return replace_record(candidate, package=base)
 
