@@ -9,18 +9,18 @@ import json
 import logging
 import sys
 import tarfile
-import tempfile
 import threading
 import time
 import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from types import CoroutineType
-from typing import Any, NoReturn
-from unittest.mock import patch
+from typing import TYPE_CHECKING, NoReturn
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import httpx2
@@ -37,6 +37,7 @@ from nab_index.http.transport import AsyncHttpTransport, HttpResponse
 from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.simple.cached import CachedAsyncSimpleClient, SdistArchiveHold
 from nab_index.simple.local import LocalIndexClient
+from nab_project._compat import override
 from nab_project.build_policy import builds_remote_sdists
 from nab_project.fetch import _requests as fetch_requests
 from nab_project.fetch.coordinator import (
@@ -70,9 +71,19 @@ from nab_provider.provider import ListingFilterCache, Provider
 from nab_provider.sources.model import LocalSource, SourceMaterialization, SourceRequest
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
-from nab_provider.testing import make_metadata, make_wheel, pkg_override
+from nab_provider.testing import make_metadata, make_sdist, make_wheel, pkg_override
 from nab_provider.yanked.files import mark_yanked
+from nab_test_support.archives import build_tarball
 from nab_test_support.http import FixtureResponse
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
+    from typing import Concatenate, ParamSpec
+
+    from nab_index.simple.json_values import JsonObject
+    from nab_index.simple.routing import IndexClient
+
+    _CoordinatorSettings = ParamSpec("_CoordinatorSettings")
 
 
 async def _take_slot(
@@ -131,16 +142,59 @@ def test_cancelled_archive_does_not_lose_a_fetch_slot(*, before_release: bool) -
     asyncio.run(run())
 
 
-def _coord(**kwargs: object) -> FetchCoordinator:
-    """Build a FetchCoordinator wired to httpx so respx can mock it.
+def _using_httpx(
+    create: Callable[
+        Concatenate[AsyncHttpTransport, _CoordinatorSettings], FetchCoordinator
+    ],
+) -> Callable[_CoordinatorSettings, FetchCoordinator]:
+    """Supply a fresh transport to each test and keep the coordinator's options."""
 
-    The overlap check defaults off (threshold 0) so the serve-mechanism tests
-    exercise the sync path independent of the blob-size threshold, which has its own
-    dedicated tests.
-    """
-    coord = FetchCoordinator(transport=HttpxAsyncTransport(), **kwargs)  # type: ignore[arg-type]
-    coord._warm_sync_min_blob_bytes = 0
-    return coord
+    def build(
+        *args: _CoordinatorSettings.args, **kwargs: _CoordinatorSettings.kwargs
+    ) -> FetchCoordinator:
+        coord = create(HttpxAsyncTransport(), *args, **kwargs)
+        # Tests of synchronous cache hits opt into the size threshold separately.
+        coord._warm_sync_min_blob_bytes = 0
+        return coord
+
+    return build
+
+
+_coord = _using_httpx(FetchCoordinator)
+
+
+@contextmanager
+def _submissions(
+    coord: FetchCoordinator,
+) -> Generator[list[fetch_requests.QueueItem], None, None]:
+    """Keep each submitted item and still send it to the real worker."""
+    submit = coord._submit
+    items: list[fetch_requests.QueueItem] = []
+
+    def record(item: fetch_requests.QueueItem) -> None:
+        items.append(item)
+        submit(item)
+
+    with patch.object(coord, "_submit", record):
+        yield items
+
+
+def _listing_submits(
+    items: Sequence[fetch_requests.QueueItem],
+) -> list[fetch_requests.Listing]:
+    return [item for item in items if isinstance(item, fetch_requests.Listing)]
+
+
+@pytest.fixture
+def worker_errors(monkeypatch: pytest.MonkeyPatch) -> list[BaseException | None]:
+    """Capture exceptions that escape the worker for tests of abnormal shutdown."""
+    errors: list[BaseException | None] = []
+
+    def collect(args: threading.ExceptHookArgs) -> None:
+        errors.append(args.exc_value)
+
+    monkeypatch.setattr(threading, "excepthook", collect)
+    return errors
 
 
 def _prefetched_metadata(
@@ -172,7 +226,7 @@ class _FailingTransport:
         raise self._failure
 
 
-LISTING_JSON = {
+LISTING_JSON: JsonObject = {
     "meta": {"api-version": "1.0"},
     "name": "testpkg",
     "files": [
@@ -191,7 +245,20 @@ LISTING_JSON = {
     ],
 }
 
-METADATA_TEXT = "Metadata-Version: 2.1\nName: testpkg\nVersion: 1.0\n"
+METADATA_TEXT = make_metadata("testpkg", "1.0")
+_PYPI = "https://pypi.org/simple/"
+
+_SDIST_URL = "https://files.example.com/pkg-1.0.tar.gz"
+_SDIST_KEY = sdist_artifact_key("1.0", _SDIST_URL)
+_PKG_INFO = make_metadata("pkg", "1.0")
+_PYPROJECT = b'[project]\nname = "pkg"\n'
+
+
+def _sdist_bytes(metadata: str = _PKG_INFO, *, pyproject: bytes | None = None) -> bytes:
+    members = [("pkg-1.0/PKG-INFO", metadata.encode())]
+    if pyproject is not None:
+        members.append(("pkg-1.0/pyproject.toml", pyproject))
+    return build_tarball(members)
 
 
 class ShutdownObserver(FetchCoordinator):
@@ -201,10 +268,8 @@ class ShutdownObserver(FetchCoordinator):
         super().__init__(HttpxAsyncTransport(), max_concurrency=max_concurrency)
         self.stop_posted = threading.Event()
 
-    def _submit(
-        self,
-        item: fetch_requests.FetchRequest | list[fetch_requests.FetchRequest] | None,
-    ) -> None:
+    @override
+    def _submit(self, item: fetch_requests.QueueItem) -> None:
         super()._submit(item)
         if item is None:
             self.stop_posted.set()
@@ -231,6 +296,7 @@ class TestFetchCoordinator:
         class ReusableTransport(HttpxAsyncTransport):
             """Survives the per-run client aclose so both runs can fetch."""
 
+            @override
             async def aclose(self) -> None:
                 pass
 
@@ -253,6 +319,7 @@ class TestFetchCoordinator:
         workers: set[threading.Thread] = set()
 
         class SlowClose(Urllib3AsyncTransport):
+            @override
             async def aclose(self) -> None:
                 workers.add(threading.current_thread())
                 closing.set()
@@ -298,6 +365,7 @@ class TestFetchCoordinator:
         class TransientClose(Urllib3AsyncTransport):
             failed = False
 
+            @override
             async def aclose(self) -> None:
                 if not self.failed:
                     self.failed = True
@@ -330,7 +398,7 @@ class TestFetchCoordinator:
         )
         with _coord() as coord:
             event = coord.request_listing("testpkg")
-            event.wait(timeout=5)
+            assert event.wait(timeout=5)
             listing = coord.index.get_listing("testpkg")
             assert listing is not None
             assert len(listing) >= 2
@@ -343,7 +411,7 @@ class TestFetchCoordinator:
         calls: list[int] = []
         with _coord(on_fetch=lambda: calls.append(1)) as coord:
             event = coord.request_listing("testpkg")
-            event.wait(timeout=5)
+            assert event.wait(timeout=5)
         assert calls == [1]
 
     @pytest.mark.parametrize("failure", [RuntimeError, OfflineError])
@@ -413,7 +481,7 @@ class TestFetchCoordinator:
             event = coord.request_metadata(
                 "testpkg", "1.0", "https://files.example.com/testpkg-1.0.whl.metadata"
             )
-            event.wait(timeout=5)
+            assert event.wait(timeout=5)
             text = coord.index.get_metadata(
                 "testpkg", "1.0", "https://files.example.com/testpkg-1.0.whl.metadata"
             )
@@ -443,7 +511,7 @@ class TestFetchCoordinator:
             )
             assert len(results) == 2
             for _pkg, _ver, event in results:
-                event.wait(timeout=5)
+                assert event.wait(timeout=5)
             a_meta = coord.index.get_metadata(
                 "pkg-a", "1.0", "https://f.com/a.metadata"
             )
@@ -546,90 +614,49 @@ class TestFetchCoordinator:
         # Only the newest version's wheel, not all 15.
         assert derived == ["pkg-15.0-py3-none-any.whl"]
 
-    def test_prefetch_after_listing_enqueues_the_newest_version(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The extracted tail picks the newest version's first sidecar wheel."""
-
-        def _wheel(
-            version: str, *, build: str = "", has_meta: bool = True
-        ) -> WheelFile:
-            """A wheel for ``version``; ``build`` also varies the sidecar hash."""
-            tag = f"-{build}" if build else ""
-            name = f"pkg-{version}{tag}-py3-none-any.whl"
-            return WheelFile(
-                filename=name,
-                url=f"https://f.com/{name}",
-                version=version,
-                requires_python=None,
-                has_metadata=has_meta,
-                upload_time=None,
-                metadata_hash=("sha256", f"h{version}{tag}") if has_meta else None,
-            )
-
-        # Oldest-first, with more versions than the prefetch takes.
-        files: list[WheelFile | SdistFile] = [_wheel(f"{n}.0") for n in range(1, 16)]
-
-        # The three the tail must pass over.
-        files.append(_wheel("15.0", build="1"))  # second wheel of 15.0
-        files.append(_wheel("16.0", has_meta=False))  # no sidecar
-        files.append(
-            SdistFile(
-                filename="pkg-17.0.tar.gz",
-                url="https://f.com/pkg-17.0.tar.gz",
-                version="17.0",
-                requires_python=None,
-                upload_time=None,
-            )
+    def test_prefetch_after_listing_enqueues_the_newest_version(self) -> None:
+        """Choose the first sidecar of the newest version with metadata."""
+        files: list[WheelFile | SdistFile] = [
+            make_wheel(f"{n}.0", metadata_hash=("sha256", f"h{n}.0"))
+            for n in range(1, 16)
+        ]
+        # Skip a second build, a wheel without a sidecar and an sdist.
+        files.extend(
+            [
+                make_wheel(
+                    "15.0", tag="1-py3-none-any", metadata_hash=("sha256", "h15.0-1")
+                ),
+                make_wheel("16.0", has_metadata=False),
+                make_sdist("17.0"),
+            ]
         )
 
-        calls: list[tuple[object, ...]] = []
-
-        def _spy(*args: object, **kwargs: object) -> threading.Event:
-            calls.append(args)
-            done = threading.Event()
-            done.set()
-            return done
-
-        coord = _coord()
-        monkeypatch.setattr(coord, "request_metadata", _spy)
-        coord._prefetch_metadata_after_listing("pkg", files)
+        with (
+            FetchCoordinator(_RaiseOnGetTransport(), offline=True) as coord,
+            _submissions(coord) as calls,
+        ):
+            coord._prefetch_metadata_after_listing("pkg", files)
 
         assert calls == [
-            (
+            fetch_requests.SidecarMetadata(
                 "pkg",
                 "15.0",
-                "https://f.com/pkg-15.0-py3-none-any.whl.metadata",
+                "https://example.com/pkg-15.0-py3-none-any.whl.metadata",
                 ("sha256", "h15.0"),
             )
         ]
 
-    def test_prefetch_after_listing_skips_a_wheel_released_mid_walk(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A release clears the URL first, so the walk finds none to request."""
-        half_released = WheelFile(
-            filename="pkg-1.0-py3-none-any.whl",
-            url="",
-            version="1.0",
-            requires_python=None,
-            has_metadata=True,
-            upload_time=None,
-            metadata_hash=("sha256", "h1"),
-        )
-        calls: list[tuple[object, ...]] = []
+    def test_prefetch_after_listing_skips_a_wheel_released_mid_walk(self) -> None:
+        """A release clears the URL before it clears the sidecar hash."""
+        half_released = make_wheel(url="", metadata_hash=("sha256", "h1"))
 
-        def _spy(*args: object, **kwargs: object) -> threading.Event:
-            calls.append(args)
-            done = threading.Event()
-            done.set()
-            return done
+        with (
+            FetchCoordinator(_RaiseOnGetTransport(), offline=True) as coord,
+            _submissions(coord) as calls,
+        ):
+            coord._prefetch_metadata_after_listing("pkg", [half_released])
 
-        coord = _coord()
-        monkeypatch.setattr(coord, "request_metadata", _spy)
-        coord._prefetch_metadata_after_listing("pkg", [half_released])
-
-        assert calls == []
+        assert not calls
 
     @respx.mock
     def test_listing_entry_with_unsplittable_url_is_dropped(self) -> None:
@@ -692,45 +719,28 @@ class TestFetchCoordinator:
             assert event.wait(timeout=2)
             assert not coord._crashed
 
-    @pytest.mark.parametrize(
-        ("kind", "request_fetch"),
-        [
-            ("listing", lambda coord: coord.request_listing("bad")),
-            (
-                "metadata",
-                lambda coord: coord.request_metadata(
-                    "bad", "1.0", "https://files.example.com/bad-1.0.whl.metadata"
-                ),
-            ),
-            (
-                "sdist",
-                lambda coord: coord.request_sdist(
-                    "bad", "1.0", "https://files.example.com/bad-1.0.tar.gz"
-                ),
-            ),
-            (
-                "sdist-archive",
-                lambda coord: coord.request_sdist_archive(
-                    "bad", "1.0", "https://files.example.com/bad-1.0.tar.gz"
-                ),
-            ),
-        ],
-    )
+    @pytest.mark.parametrize("kind", ["listing", "metadata", "sdist", "sdist-archive"])
     @respx.mock
     def test_fetch_failure_warns_with_cause_and_no_traceback(
-        self,
-        kind: str,
-        request_fetch: Callable[[FetchCoordinator], threading.Event],
-        caplog: pytest.LogCaptureFixture,
+        self, kind: str, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """A failed fetch warns with its cause, and no traceback."""
+        """A failed fetch warns with its cause and no traceback."""
         respx.get(url__regex=r".*").mock(return_value=httpx.Response(501))
+        files = "https://files.example.com/bad-1.0"
 
         with (
             caplog.at_level(logging.DEBUG, logger="nab_project.fetch.coordinator"),
             _coord() as coord,
         ):
-            assert request_fetch(coord).wait(timeout=5)
+            if kind == "listing":
+                done = coord.request_listing("bad")
+            elif kind == "metadata":
+                done = coord.request_metadata("bad", "1.0", files + ".whl.metadata")
+            elif kind == "sdist":
+                done = coord.request_sdist("bad", "1.0", files + ".tar.gz")
+            else:
+                done = coord.request_sdist_archive("bad", "1.0", files + ".tar.gz")
+            assert done.wait(timeout=5)
 
         failures = [
             r
@@ -741,7 +751,9 @@ class TestFetchCoordinator:
         assert len(failures) == 1
         assert failures[0].levelno == logging.WARNING
         assert failures[0].exc_info is None
-        assert failures[0].args[0] == kind
+        arguments = failures[0].args
+        assert isinstance(arguments, tuple)
+        assert arguments[0] == kind
         assert "501" in failures[0].getMessage()
 
     @respx.mock
@@ -767,7 +779,7 @@ class TestFetchCoordinator:
             event = coord.request_sdist(
                 "broken", "1.0", "https://files.example.com/broken.tar.gz"
             )
-            event.wait(timeout=5)
+            assert event.wait(timeout=5)
             assert not coord._crashed
             assert (
                 coord.index.get_metadata(
@@ -791,7 +803,7 @@ class TestFetchCoordinator:
         respx.get(sidecar).mock(return_value=httpx.Response(501))
         with _coord() as coord:
             event = coord.request_metadata("broken", "1.0", sidecar)
-            event.wait(timeout=5)
+            assert event.wait(timeout=5)
             assert not coord._crashed
             assert coord.index.get_metadata("broken", "1.0") is None
             error = coord.index.get_metadata_error("broken", "1.0", sidecar)
@@ -800,54 +812,24 @@ class TestFetchCoordinator:
     @respx.mock
     def test_late_sidecar_failure_keeps_stored_sdist_pkg_info(self) -> None:
         """A sidecar fetch failing after the sdist stored PKG-INFO keeps it."""
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            info = tarfile.TarInfo(name="pkg-1.0/PKG-INFO")
-            data = b"Metadata-Version: 2.2\nName: pkg\nVersion: 1.0\n"
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
-
-        respx.get("https://files.example.com/pkg-1.0.tar.gz").mock(
-            return_value=httpx.Response(200, content=buf.getvalue())
-        )
-        respx.get("https://files.example.com/pkg-1.0.whl.metadata").mock(
-            return_value=httpx.Response(404)
-        )
+        metadata = make_metadata("pkg", "1.0", metadata_version="2.2")
+        url = "https://files.example.com/pkg-1.0.whl.metadata"
+        respx.get(_SDIST_URL).respond(content=_sdist_bytes(metadata))
+        respx.get(url).respond(404)
 
         with _coord() as coord:
-            sdist_event = coord.request_sdist(
-                "pkg", "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-            )
-            assert sdist_event.wait(timeout=5)
+            assert coord.request_sdist("pkg", "1.0", _SDIST_URL).wait(timeout=5)
 
             # Fail the sidecar request after the archive metadata has landed.
-            url = "https://files.example.com/pkg-1.0.whl.metadata"
             claimed, _ = coord.index.get_or_create_pending(
                 ("metadata", "pkg", "1.0", url)
             )
-            coord._submit(
-                fetch_requests.SidecarMetadata(
-                    package="pkg",
-                    version="1.0",
-                    url=url,
-                )
-            )
-
+            coord._submit(fetch_requests.SidecarMetadata("pkg", "1.0", url))
             assert claimed.wait(timeout=5)
+
             assert not coord._crashed
-            assert "Name: pkg" in (
-                coord.index.get_metadata(
-                    "pkg",
-                    sdist_artifact_key(
-                        "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-                    ),
-                )
-                or ""
-            )
-            assert coord.index.metadata_from_sdist(
-                "pkg",
-                sdist_artifact_key("1.0", "https://files.example.com/pkg-1.0.tar.gz"),
-            )
+            assert coord.index.get_metadata("pkg", _SDIST_KEY) == metadata
+            assert coord.index.metadata_from_sdist("pkg", _SDIST_KEY)
 
     @respx.mock
     def test_metadata_hash_mismatch_records_integrity_error(self) -> None:
@@ -866,7 +848,7 @@ class TestFetchCoordinator:
                 "https://files.example.com/tampered-1.0.whl.metadata",
                 ("sha256", good_digest),
             )
-            event.wait(timeout=5)
+            assert event.wait(timeout=5)
             assert not coord._crashed
             sidecar = "https://files.example.com/tampered-1.0.whl.metadata"
             assert coord.index.get_metadata("tampered", "1.0", sidecar) is None
@@ -891,9 +873,9 @@ class TestFetchCoordinator:
                     ("c", "1", "https://f.com/c", None),
                 ]
             )
-            e1.wait(timeout=5)
+            assert e1.wait(timeout=5)
             for _, _, ev in results:
-                ev.wait(timeout=5)
+                assert ev.wait(timeout=5)
             assert coord.index.get_metadata("a", "1", "https://f.com/a") == "ok"
             assert coord.index.get_metadata("b", "1", "https://f.com/b") == "ok"
             assert coord.index.get_metadata("c", "1", "https://f.com/c") == "ok"
@@ -909,7 +891,7 @@ class TestFetchCoordinator:
         """shutdown() handles thread set but queue not yet initialized."""
         coord = _coord()
         # Simulate the window between thread creation and queue setup.
-        dummy = threading.Thread(target=lambda: None)
+        dummy = threading.Thread()
         dummy.start()
         dummy.join()
         coord._thread = dummy
@@ -931,27 +913,19 @@ class TestFetchCoordinator:
         """If _async_fetcher raises, _run_loop catches it and sets _crashed."""
         coord = _coord()
 
-        async def _boom() -> None:
-            msg = "boom"
-            raise RuntimeError(msg)
+        with patch.object(
+            coord, "_async_fetcher", AsyncMock(side_effect=RuntimeError("boom"))
+        ):
+            coord._run_loop()
 
-        coord._async_fetcher = _boom  # type: ignore[assignment]
-        coord._run_loop()
         assert coord._crashed is True
 
     @pytest.mark.timeout(30)
     @pytest.mark.parametrize("failure", [_FetcherDeath, KeyboardInterrupt])
     def test_run_loop_records_a_base_exception_and_reraises(
-        self, monkeypatch: pytest.MonkeyPatch, failure: type[BaseException]
+        self, worker_errors: list[BaseException | None], failure: type[BaseException]
     ) -> None:
         """A BaseException out of the loop is recorded, then ends the thread."""
-        escaped: list[BaseException] = []
-
-        def _collect(args: threading.ExceptHookArgs) -> None:
-            assert args.exc_value is not None
-            escaped.append(args.exc_value)
-
-        monkeypatch.setattr(threading, "excepthook", _collect)
         coord = FetchCoordinator(transport=_FailingTransport(failure))
 
         coord.start()
@@ -959,7 +933,7 @@ class TestFetchCoordinator:
 
         assert coord._crashed
         assert isinstance(coord._crash_error, failure)
-        assert escaped == [coord._crash_error]
+        assert worker_errors == [coord._crash_error]
         with pytest.raises(RuntimeError, match="Fetcher thread crashed"):
             coord.request_listing("foo")
 
@@ -1002,9 +976,10 @@ class TestFetchCoordinator:
         started = threading.Event()
 
         class _BlockingBuildCoordinator(FetchCoordinator):
+            @override
             def _build_client(self) -> NoReturn:
                 building.set()
-                release.wait(timeout=5)
+                assert release.wait(timeout=5)
                 msg = "index client build failed"
                 raise ValueError(msg)
 
@@ -1096,12 +1071,13 @@ class TestFetchCoordinator:
         """A request reaching the loop after it closed fails instead of hanging."""
 
         class _DispatchFailureCoordinator(FetchCoordinator):
+            @override
             def _dispatch(
                 self,
-                item: fetch_requests.FetchRequest | list[fetch_requests.FetchRequest],
-                client: object,
+                item: fetch_requests.Submission,
+                client: IndexClient,
                 slots: _FetchSlots,
-                tasks: set[asyncio.Task],
+                tasks: set[asyncio.Task[None]],
             ) -> NoReturn:
                 msg = "dispatch failed"
                 raise RuntimeError(msg)
@@ -1270,152 +1246,49 @@ class TestFetchCoordinator:
             assert event is claimed
             assert not event.is_set()
 
+    @pytest.mark.parametrize("verify", [False, True], ids=["no-hash", "sha256"])
     @respx.mock
-    def test_request_sdist(self) -> None:
-        """request_sdist downloads, extracts PKG-INFO, stores it."""
-        import io
-        import tarfile
+    def test_request_sdist(self, *, verify: bool) -> None:
+        """Store the extracted PKG-INFO with or without a published hash."""
+        body = _sdist_bytes()
+        hashes = (("sha256", hashlib.sha256(body).hexdigest()),) if verify else ()
+        respx.get(_SDIST_URL).respond(content=body)
 
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            info = tarfile.TarInfo(name="pkg-1.0/PKG-INFO")
-            data = b"Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n"
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
-        respx.get("https://files.example.com/pkg-1.0.tar.gz").mock(
-            return_value=httpx.Response(200, content=buf.getvalue())
-        )
         with _coord() as coord:
-            event = coord.request_sdist(
-                "pkg", "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-            )
-            event.wait(timeout=5)
-            assert "Name: pkg" in (
-                coord.index.get_metadata(
-                    "pkg",
-                    sdist_artifact_key(
-                        "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-                    ),
-                )
-                or ""
-            )
+            event = coord.request_sdist("pkg", "1.0", _SDIST_URL, hashes)
+            assert event.wait(timeout=5)
 
-    @respx.mock
-    def test_request_sdist_verifies_published_hash(self) -> None:
-        """A matching published hash lets extraction proceed."""
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            info = tarfile.TarInfo(name="pkg-1.0/PKG-INFO")
-            data = b"Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n"
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
-        body = buf.getvalue()
-        digest = hashlib.sha256(body).hexdigest()
-        respx.get("https://files.example.com/pkg-1.0.tar.gz").mock(
-            return_value=httpx.Response(200, content=body)
-        )
-        with _coord() as coord:
-            event = coord.request_sdist(
-                "pkg",
-                "1.0",
-                "https://files.example.com/pkg-1.0.tar.gz",
-                (("sha256", digest),),
-            )
-            event.wait(timeout=5)
-            assert "Name: pkg" in (
-                coord.index.get_metadata(
-                    "pkg",
-                    sdist_artifact_key(
-                        "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-                    ),
-                )
-                or ""
-            )
-            assert (
-                coord.index.get_metadata_error(
-                    "pkg",
-                    sdist_artifact_key(
-                        "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-                    ),
-                )
-                is None
-            )
+            assert coord.index.get_metadata("pkg", _SDIST_KEY) == _PKG_INFO
+            assert coord.index.get_metadata_error("pkg", _SDIST_KEY) is None
 
     @respx.mock
     def test_request_sdist_hash_mismatch_records_error(self) -> None:
-        """Tampered sdist bytes record an integrity error, not the PKG-INFO."""
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            info = tarfile.TarInfo(name="pkg-1.0/PKG-INFO")
-            data = b"Metadata-Version: 2.1\nName: evil\nVersion: 1.0\n"
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
-        respx.get("https://files.example.com/pkg-1.0.tar.gz").mock(
-            return_value=httpx.Response(200, content=buf.getvalue())
-        )
+        body = _sdist_bytes(make_metadata("evil", "1.0"))
+        respx.get(_SDIST_URL).respond(content=body)
+
         with _coord() as coord:
             event = coord.request_sdist(
-                "pkg",
-                "1.0",
-                "https://files.example.com/pkg-1.0.tar.gz",
-                (("sha256", "0" * 64),),
+                "pkg", "1.0", _SDIST_URL, (("sha256", "0" * 64),)
             )
-            event.wait(timeout=5)
+            assert event.wait(timeout=5)
+
             assert not coord._crashed
-            assert (
-                coord.index.get_metadata(
-                    "pkg",
-                    sdist_artifact_key(
-                        "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-                    ),
-                )
-                is None
-            )
+            assert coord.index.get_metadata("pkg", _SDIST_KEY) is None
             assert isinstance(
-                coord.index.get_metadata_error(
-                    "pkg",
-                    sdist_artifact_key(
-                        "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-                    ),
-                ),
+                coord.index.get_metadata_error("pkg", _SDIST_KEY),
                 SdistHashMismatchError,
             )
 
     @respx.mock
     def test_request_sdist_stores_pyproject(self) -> None:
-        """request_sdist stores pyproject.toml when present in the tarball."""
-        import io
-        import tarfile
+        respx.get(_SDIST_URL).respond(content=_sdist_bytes(pyproject=_PYPROJECT))
 
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            for name, data in (
-                (
-                    "pkg-1.0/PKG-INFO",
-                    b"Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n",
-                ),
-                ("pkg-1.0/pyproject.toml", b'[project]\nname = "pkg"\n'),
-            ):
-                info = tarfile.TarInfo(name=name)
-                info.size = len(data)
-                tar.addfile(info, io.BytesIO(data))
-        respx.get("https://files.example.com/pkg-1.0.tar.gz").mock(
-            return_value=httpx.Response(200, content=buf.getvalue())
-        )
         with _coord() as coord:
-            event = coord.request_sdist(
-                "pkg", "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-            )
-            event.wait(timeout=5)
-            assert (
-                coord.index.get_sdist_pyproject(
-                    "pkg",
-                    sdist_artifact_key(
-                        "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-                    ),
-                )
-                is not None
-            )
+            assert coord.request_sdist("pkg", "1.0", _SDIST_URL).wait(timeout=5)
+
+            assert coord.index.get_sdist_pyproject("pkg", _SDIST_KEY) == {
+                "project": {"name": "pkg"}
+            }
 
     @respx.mock
     def test_request_sdist_pyproject_stored_before_event(self) -> None:
@@ -1425,25 +1298,11 @@ class TestFetchCoordinator:
         with no further synchronisation, so both artifacts from the one
         download must be stored before the event is set.
         """
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            for name, data in (
-                (
-                    "pkg-1.0/PKG-INFO",
-                    b"Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n",
-                ),
-                ("pkg-1.0/pyproject.toml", b'[project]\nname = "pkg"\n'),
-            ):
-                info = tarfile.TarInfo(name=name)
-                info.size = len(data)
-                tar.addfile(info, io.BytesIO(data))
-        respx.get("https://files.example.com/pkg-1.0.tar.gz").mock(
-            return_value=httpx.Response(200, content=buf.getvalue())
-        )
-
-        pyproject_at_event: list[Mapping[str, Any] | None] = []
+        respx.get(_SDIST_URL).respond(content=_sdist_bytes(pyproject=_PYPROJECT))
+        pyproject_at_event: list[Mapping[str, object] | None] = []
 
         class RecordingIndex(InMemoryIndex):
+            @override
             def store_sdist_metadata(
                 self, package: str, version: str, data: str | None
             ) -> None:
@@ -1452,10 +1311,8 @@ class TestFetchCoordinator:
 
         with _coord() as coord:
             coord.index = RecordingIndex()
-            event = coord.request_sdist(
-                "pkg", "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-            )
-            event.wait(timeout=5)
+            assert coord.request_sdist("pkg", "1.0", _SDIST_URL).wait(timeout=5)
+
         assert pyproject_at_event == [{"project": {"name": "pkg"}}]
 
     @respx.mock
@@ -1476,6 +1333,7 @@ class TestFetchCoordinator:
         empty_diagnostics = ListingDiagnostics()
 
         class RecordingIndex(InMemoryIndex):
+            @override
             def store_listing(
                 self,
                 package: str,
@@ -1497,124 +1355,47 @@ class TestFetchCoordinator:
         with _coord() as coord:
             coord.index = RecordingIndex()
             event = coord.request_listing("testpkg")
-            event.wait(timeout=5)
+            assert event.wait(timeout=5)
         assert serving_at_event == ["pypi"]
 
     @respx.mock
     def test_request_sdist_deduplicates(self) -> None:
-        """Second request_sdist for the same key reuses the pending."""
-        import io
-        import tarfile
-
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            info = tarfile.TarInfo(name="pkg-1.0/PKG-INFO")
-            data = b"Metadata-Version: 2.1\n"
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
-        respx.get(url__regex=r".*").mock(
-            return_value=httpx.Response(200, content=buf.getvalue())
-        )
-        with _coord() as coord:
-            claimed, _ = coord.index.get_or_create_pending(
-                (
-                    "sdist",
-                    "pkg",
-                    sdist_artifact_key("1.0", "https://f.com/pkg-1.0.tar.gz"),
-                )
-            )
-            event = coord.request_sdist("pkg", "1.0", "https://f.com/pkg-1.0.tar.gz")
+        with _coord() as coord, _submissions(coord) as calls:
+            claimed, _ = coord.index.get_or_create_pending(("sdist", "pkg", _SDIST_KEY))
+            event = coord.request_sdist("pkg", "1.0", _SDIST_URL)
 
             assert event is claimed
             assert not event.is_set()
+            assert not calls
 
+    @pytest.mark.parametrize("verify", [False, True], ids=["no-hash", "sha256"])
     @respx.mock
-    def test_request_sdist_archive_stores_bytes(self) -> None:
-        """request_sdist_archive downloads the full archive and stores it."""
-        respx.get("https://files.example.com/pkg-1.0.tar.gz").mock(
-            return_value=httpx.Response(200, content=b"archive-bytes"),
-        )
-        with _coord() as coord:
-            event = coord.request_sdist_archive(
-                "pkg", "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-            )
-            event.wait(timeout=5)
-            assert (
-                coord.index.get_sdist_archive(
-                    "pkg",
-                    sdist_artifact_key(
-                        "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-                    ),
-                )
-                == b"archive-bytes"
-            )
-
-    @respx.mock
-    def test_request_sdist_archive_verifies_published_hash(self) -> None:
-        """A matching published hash lets the archive bytes through."""
+    def test_request_sdist_archive_stores_bytes(self, *, verify: bool) -> None:
         body = b"archive-bytes"
-        digest = hashlib.sha256(body).hexdigest()
-        respx.get("https://files.example.com/pkg-1.0.tar.gz").mock(
-            return_value=httpx.Response(200, content=body),
-        )
+        hashes = (("sha256", hashlib.sha256(body).hexdigest()),) if verify else ()
+        respx.get(_SDIST_URL).respond(content=body)
+
         with _coord() as coord:
-            event = coord.request_sdist_archive(
-                "pkg",
-                "1.0",
-                "https://files.example.com/pkg-1.0.tar.gz",
-                (("sha256", digest),),
-            )
-            event.wait(timeout=5)
-            assert (
-                coord.index.get_sdist_archive(
-                    "pkg",
-                    sdist_artifact_key(
-                        "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-                    ),
-                )
-                == body
-            )
-            assert (
-                coord.index.get_sdist_archive_error(
-                    "pkg",
-                    sdist_artifact_key(
-                        "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-                    ),
-                )
-                is None
-            )
+            event = coord.request_sdist_archive("pkg", "1.0", _SDIST_URL, hashes)
+            assert event.wait(timeout=5)
+
+            assert coord.index.get_sdist_archive("pkg", _SDIST_KEY) == body
+            assert coord.index.get_sdist_archive_error("pkg", _SDIST_KEY) is None
 
     @respx.mock
     def test_request_sdist_archive_hash_mismatch_records_error(self) -> None:
-        """A tampered archive records an integrity error and stores no bytes."""
-        respx.get("https://files.example.com/pkg-1.0.tar.gz").mock(
-            return_value=httpx.Response(200, content=b"tampered"),
-        )
+        respx.get(_SDIST_URL).respond(content=b"tampered")
+
         with _coord() as coord:
             event = coord.request_sdist_archive(
-                "pkg",
-                "1.0",
-                "https://files.example.com/pkg-1.0.tar.gz",
-                (("sha256", "0" * 64),),
+                "pkg", "1.0", _SDIST_URL, (("sha256", "0" * 64),)
             )
-            event.wait(timeout=5)
+            assert event.wait(timeout=5)
+
             assert not coord._crashed
-            assert (
-                coord.index.get_sdist_archive(
-                    "pkg",
-                    sdist_artifact_key(
-                        "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-                    ),
-                )
-                is None
-            )
+            assert coord.index.get_sdist_archive("pkg", _SDIST_KEY) is None
             assert isinstance(
-                coord.index.get_sdist_archive_error(
-                    "pkg",
-                    sdist_artifact_key(
-                        "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-                    ),
-                ),
+                coord.index.get_sdist_archive_error("pkg", _SDIST_KEY),
                 SdistHashMismatchError,
             )
 
@@ -1622,69 +1403,47 @@ class TestFetchCoordinator:
     def test_cached_build_checks_a_previously_fetched_archive(
         self, tmp_path: Path
     ) -> None:
-        url = "https://files.example.com/pkg-1.0.tar.gz"
-        respx.get(url).mock(
+        respx.get(_SDIST_URL).mock(
             return_value=httpx.Response(200, content=b"previous archive")
         )
 
         with _coord(cache_dir=tmp_path, build_config=ResolveInputs()) as coord:
             coord.index.store_listing_index("pkg", "pypi")
-            coord.request_sdist_archive("pkg", "1.0", url).wait()
+            assert coord.request_sdist_archive("pkg", "1.0", _SDIST_URL).wait(timeout=5)
             new_digest = hashlib.sha256(b"updated archive").hexdigest()
 
             with pytest.raises(SdistHashMismatchError):
                 coord.build_sdist_metadata(
                     "pkg",
                     "1.0",
-                    url,
+                    _SDIST_URL,
                     (("sha256", new_digest),),
                     cache_built_metadata=True,
                 )
 
     @respx.mock
     def test_request_sdist_archive_deduplicates(self) -> None:
-        """Second request_sdist_archive for the same key reuses the pending."""
-        respx.get(url__regex=r".*").mock(
-            return_value=httpx.Response(200, content=b"archive"),
-        )
-        with _coord() as coord:
+        with _coord() as coord, _submissions(coord) as calls:
             claimed, _ = coord.index.get_or_create_pending(
-                (
-                    "sdist-archive",
-                    "pkg",
-                    sdist_artifact_key("1.0", "https://f.com/pkg-1.0.tar.gz"),
-                )
+                ("sdist-archive", "pkg", _SDIST_KEY)
             )
-            event = coord.request_sdist_archive(
-                "pkg", "1.0", "https://f.com/pkg-1.0.tar.gz"
-            )
+            event = coord.request_sdist_archive("pkg", "1.0", _SDIST_URL)
 
             assert event is claimed
             assert not event.is_set()
+            assert not calls
 
     @respx.mock
     def test_request_sdist_archive_404_records_error(self) -> None:
-        """A 404 on an archive records an error and unblocks the waiter."""
-        respx.get(url__regex=r".*").mock(return_value=httpx.Response(404))
+        respx.get(_SDIST_URL).respond(404)
+
         with _coord() as coord:
-            event = coord.request_sdist_archive(
-                "pkg", "1.0", "https://files.example.com/pkg-1.0.tar.gz"
+            assert coord.request_sdist_archive("pkg", "1.0", _SDIST_URL).wait(timeout=5)
+
+            assert coord.index.get_sdist_archive("pkg", _SDIST_KEY) is None
+            assert isinstance(
+                coord.index.get_sdist_archive_error("pkg", _SDIST_KEY), HttpError
             )
-            event.wait(timeout=5)
-            assert (
-                coord.index.get_sdist_archive(
-                    "pkg",
-                    sdist_artifact_key(
-                        "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-                    ),
-                )
-                is None
-            )
-            error = coord.index.get_sdist_archive_error(
-                "pkg",
-                sdist_artifact_key("1.0", "https://files.example.com/pkg-1.0.tar.gz"),
-            )
-            assert isinstance(error, HttpError)
 
     def test_overlapping_source_requests_keep_their_own_results(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1728,27 +1487,16 @@ class TestFetchCoordinator:
         not hasattr(tarfile, "data_filter"),
         reason="sdist extraction requires the tar data filter (PEP 706)",
     )
-    @pytest.mark.parametrize("transport_factory", [None, HttpxAsyncTransport])
+    @pytest.mark.parametrize("expected_transport", [None, HttpxAsyncTransport])
     def test_build_sdist_metadata_builds_the_downloaded_sdist(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        transport_factory: Callable[[], AsyncHttpTransport] | None,
+        expected_transport: Callable[[], AsyncHttpTransport] | None,
     ) -> None:
-        """The build returns the metadata from the downloaded and extracted sdist.
-
-        Only the backend invocation is faked: the archive is really fetched
-        through the transport and really extracted, so the member is exercised
-        the way the provider reaches it.
-        """
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            body = b'[project]\nname = "pkg"\nversion = "1.0"\n'
-            info = tarfile.TarInfo(name="pkg-1.0/pyproject.toml")
-            info.size = len(body)
-            tar.addfile(info, io.BytesIO(body))
-        respx.get("https://files.example.com/pkg-1.0.tar.gz").mock(
-            return_value=httpx.Response(200, content=buf.getvalue()),
-        )
+        """The build backend receives the extracted project and the run settings."""
+        body = b'[project]\nname = "pkg"\nversion = "1.0"\n'
+        archive = build_tarball([("pkg-1.0/pyproject.toml", body)])
+        respx.get(_SDIST_URL).respond(content=archive)
 
         built = WheelMetadata(
             name="pkg",
@@ -1757,26 +1505,30 @@ class TestFetchCoordinator:
             requires_dist=[],
             provides_extra=[],
         )
-        seen: dict[str, object] = {}
+        expected_config = ResolveInputs()
+        projects: list[bytes] = []
 
-        def fake_build(_path: Path, **kwargs: object) -> WheelMetadata:
-            seen.update(kwargs)
+        def build(
+            source_dir: Path,
+            *,
+            config: ResolveInputs,
+            offline: bool,
+            transport_factory: Callable[[], AsyncHttpTransport] | None,
+        ) -> WheelMetadata:
+            projects.append((source_dir / "pyproject.toml").read_bytes())
+            assert config is expected_config
+            assert not offline
+            assert transport_factory is expected_transport
             return built
 
-        monkeypatch.setattr("nab_project.build_backend.extract_metadata", fake_build)
-        config = ResolveInputs()
+        monkeypatch.setattr("nab_project.build_backend.extract_metadata", build)
         with _coord(
-            build_config=config, build_transport_factory=transport_factory
+            build_config=expected_config, build_transport_factory=expected_transport
         ) as coord:
-            result = coord.build_sdist_metadata(
-                "pkg", "1.0", "https://files.example.com/pkg-1.0.tar.gz", ()
-            )
-            assert result is built
-        assert seen == {
-            "config": config,
-            "offline": False,
-            "transport_factory": transport_factory,
-        }
+            result = coord.build_sdist_metadata("pkg", "1.0", _SDIST_URL, ())
+
+        assert result is built
+        assert projects == [body]
 
     def test_request_direct_archive_deduplicates(self, tmp_path: Path) -> None:
         """A direct archive already in flight hands back its pending event."""
@@ -1799,10 +1551,8 @@ class TestFetchCoordinator:
         version to skip to.
         """
         with _coord(offline=True) as coord:
-            event = coord.request_direct_archive(
-                "pkg", "digest", "https://files.example.com/pkg-1.0.tar.gz"
-            )
-            event.wait(timeout=5)
+            event = coord.request_direct_archive("pkg", "digest", _SDIST_URL)
+            assert event.wait(timeout=5)
             assert coord.index.get_sdist_archive("pkg", "digest") is None
             error = coord.index.get_sdist_archive_error("pkg", "digest")
             assert isinstance(error, OfflineError)
@@ -1814,6 +1564,7 @@ class TestFetchCoordinator:
         class RecordingTransport(Urllib3AsyncTransport):
             closes = 0
 
+            @override
             async def aclose(self) -> None:
                 self.closes += 1
                 await super().aclose()
@@ -1832,14 +1583,10 @@ class TestFetchCoordinator:
 
     @respx.mock
     def test_worker_exit_wakes_active_and_queued_requests(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, worker_errors: list[BaseException | None]
     ) -> None:
         entered = threading.Event()
         release = threading.Event()
-        escaped: list[BaseException | None] = []
-        monkeypatch.setattr(
-            threading, "excepthook", lambda args: escaped.append(args.exc_value)
-        )
         completed, active, queued = (
             f"https://files.example.com/{name}" for name in ("done", "active", "queued")
         )
@@ -1876,8 +1623,8 @@ class TestFetchCoordinator:
             release.set()
             coord.shutdown()
 
-        assert len(escaped) == 1
-        assert isinstance(escaped[0], SystemExit)
+        assert len(worker_errors) == 1
+        assert isinstance(worker_errors[0], SystemExit)
         assert coord.index.get_metadata("done", "1", completed) == "metadata"
 
     def test_crash_between_claiming_and_submitting_a_range_read(self) -> None:
@@ -1894,15 +1641,11 @@ class TestFetchCoordinator:
         assert "worker stopped" in str(error)
 
     def test_worker_exit_during_task_creation_closes_the_handler(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, worker_errors: list[BaseException | None]
     ) -> None:
-        rejected = []
-        escaped = []
-        monkeypatch.setattr(
-            threading, "excepthook", lambda args: escaped.append(args.exc_value)
-        )
+        rejected: list[CoroutineType[object, None, None]] = []
 
-        def stop(handler: CoroutineType[Any, Any, None]) -> NoReturn:
+        def stop(handler: CoroutineType[object, None, None]) -> NoReturn:
             rejected.append(handler)
             raise SystemExit("scheduler stopped")
 
@@ -1910,9 +1653,10 @@ class TestFetchCoordinator:
             patch.setattr(asyncio, "create_task", stop)
             assert coord.request_listing("pkg").wait(5)
 
-        assert len(escaped) == 1
-        assert isinstance(escaped[0], SystemExit)
+        assert len(worker_errors) == 1
+        assert isinstance(worker_errors[0], SystemExit)
         assert len(rejected) == 1
+
         # Python 3.12.0 keeps the frame of a closed, unstarted coroutine.
         with pytest.raises(
             RuntimeError, match="cannot reuse already awaited coroutine"
@@ -1931,7 +1675,7 @@ class TestFetchCoordinator:
         second = sidecar.as_uri()
         create_task = asyncio.create_task
 
-        def refuse_once(_handler: object) -> NoReturn:
+        def refuse_once(_handler: CoroutineType[object, None, None]) -> NoReturn:
             monkeypatch.setattr(asyncio, "create_task", create_task)
             raise RuntimeError("scheduler busy")
 
@@ -1988,7 +1732,7 @@ class TestFetchCoordinator:
             assert events["a"] is claimed
             assert not events["a"].is_set()
 
-            # The item without a pending is still fetched.
+            # The second item still needs a fetch.
             assert events["b"].wait(timeout=5)
             assert coord.index.get_metadata("b", "1.0", "https://f.com/b") == "meta"
 
@@ -2005,20 +1749,15 @@ class TestFetchCoordinatorCache:
             cache_dir=tmp_path,
         ) as coord:
             event = coord.request_listing("cached")
-            event.wait(timeout=5)
+            assert event.wait(timeout=5)
         # Disk cache populated.
         cache = OnDiskCache(tmp_path, "https://pypi.org/simple/")
         assert cache.get_simple("cached") is not None
 
     @respx.mock
-    def test_offline_with_warm_cache_no_network(self, tmp_path: object) -> None:
+    def test_offline_with_warm_cache_no_network(self, tmp_path: Path) -> None:
         """Offline mode reads from disk without hitting the transport."""
-        from pathlib import Path
-
-        from nab_index.cache import CachePolicy, OnDiskCache
-
-        cache_dir = Path(str(tmp_path))
-        cache = OnDiskCache(cache_dir, "https://pypi.org/simple/")
+        cache = OnDiskCache(tmp_path, "https://pypi.org/simple/")
         cache.put_simple(
             "testpkg",
             json.dumps(LISTING_JSON).encode(),
@@ -2027,28 +1766,25 @@ class TestFetchCoordinatorCache:
         # No respx route registered: any HTTP call would fail.
         with FetchCoordinator(
             transport=HttpxAsyncTransport(),
-            cache_dir=cache_dir,
+            cache_dir=tmp_path,
             offline=True,
         ) as coord:
             event = coord.request_listing("testpkg")
-            assert event.wait()
+            assert event.wait(timeout=5)
             listing = coord.index.get_listing("testpkg")
             assert listing is not None
             assert len(listing) == 2
 
     @respx.mock
-    def test_offline_with_cold_cache_records_empty(self, tmp_path: object) -> None:
+    def test_offline_with_cold_cache_records_empty(self, tmp_path: Path) -> None:
         """Offline + cache miss: handler records empty listing, not crash."""
-        from pathlib import Path
-
-        cache_dir = Path(str(tmp_path))
         with FetchCoordinator(
             transport=HttpxAsyncTransport(),
-            cache_dir=cache_dir,
+            cache_dir=tmp_path,
             offline=True,
         ) as coord:
             event = coord.request_listing("missing")
-            event.wait(timeout=5)
+            assert event.wait(timeout=5)
             listing = coord.index.get_listing("missing")
             # Empty list, not None: the handler caught OfflineError and
             # stored an empty listing so the resolver can proceed.
@@ -2081,14 +1817,18 @@ class TestFetchCoordinatorCache:
         win_hash = ("sha256", hashlib.sha256(win_body).hexdigest())
 
         with _coord(cache_dir=tmp_path) as coord:
-            assert coord.request_metadata("foo", "1.0", linux_url, linux_hash).wait()
+            assert coord.request_metadata("foo", "1.0", linux_url, linux_hash).wait(
+                timeout=5
+            )
             linux_text = coord.index.get_metadata("foo", "1.0", linux_url)
             assert linux_text == linux_body.decode()
 
         # A later run over the same cache dir, in an environment whose
         # compatible wheel is the win_amd64 one.
         with _coord(cache_dir=tmp_path) as coord:
-            assert coord.request_metadata("foo", "1.0", win_url, win_hash).wait()
+            assert coord.request_metadata("foo", "1.0", win_url, win_hash).wait(
+                timeout=5
+            )
             assert coord.index.get_metadata_error("foo", "1.0", win_url) is None
             assert coord.index.get_metadata("foo", "1.0", win_url) == win_body.decode()
 
@@ -2171,21 +1911,20 @@ class TestFetchCoordinatorCache:
 
     @respx.mock
     def test_offline_with_cold_cache_logs_at_debug(
-        self, tmp_path: object, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Offline + cache miss is an expected result, so it stays at debug."""
-        cache_dir = Path(str(tmp_path))
 
         with (
             caplog.at_level(logging.DEBUG, logger="nab_project.fetch.coordinator"),
             FetchCoordinator(
                 transport=HttpxAsyncTransport(),
-                cache_dir=cache_dir,
+                cache_dir=tmp_path,
                 offline=True,
             ) as coord,
         ):
             event = coord.request_listing("missing")
-            event.wait(timeout=5)
+            assert event.wait(timeout=5)
             assert coord.index.get_listing("missing") == []
 
         failures = [
@@ -2199,215 +1938,70 @@ class TestFetchCoordinatorCache:
         assert failures[0].exc_info is None
 
     def test_explicit_cache_backend_is_stored_without_cache_dir(self) -> None:
-        from nab_index.cache import NullCache
-
         backend = NullCache()
-        coord = FetchCoordinator(
-            transport=HttpxAsyncTransport(),
-            cache_dir=None,
-            cache_backend=backend,
-        )
-        try:
-            assert coord._cache is backend
-        finally:
-            coord.shutdown()
+        coord = FetchCoordinator(_RaiseOnGetTransport(), cache_backend=backend)
+
+        assert coord._cache is backend
 
     def test_no_cache_dir_uses_null_cache(self) -> None:
-        """Default constructor wires a NullCache."""
-        from nab_index.cache import NullCache
+        coord = FetchCoordinator(_RaiseOnGetTransport())
 
-        coord = FetchCoordinator(transport=HttpxAsyncTransport())
-        try:
-            assert isinstance(coord._cache, NullCache)
-        finally:
-            coord.shutdown()
+        assert isinstance(coord._cache, NullCache)
 
 
 class TestMultiIndexCoordinator:
     """Tests for FetchCoordinator with multiple indexes + overrides."""
 
+    @pytest.mark.parametrize("pinned", [False, True])
+    @pytest.mark.parametrize("status", [200, 404])
     @respx.mock
-    def test_secondary_index_consulted_on_primary_miss(self) -> None:
-        """A package missing on the first index is fetched from the next."""
-        respx.get("https://pypi.org/simple/torch/").mock(
-            return_value=httpx.Response(
-                200,
-                json={
-                    "meta": {"api-version": "1.0"},
-                    "name": "torch",
-                    "files": [],
-                },
-            )
+    def test_record_serving_index_and_skip_other_indexes_on_a_pin(
+        self, tmp_path: Path, status: int, *, pinned: bool
+    ) -> None:
+        secondary = "https://torch.example/cpu/"
+        respx.get(f"{_PYPI}numpy/").respond(
+            content=self._single_wheel_page("numpy", "1.0")
         )
-        respx.get("https://torch.example/cpu/torch/").mock(
-            return_value=httpx.Response(
-                200,
-                json={
-                    "meta": {"api-version": "1.0"},
-                    "name": "torch",
-                    "files": [
-                        {
-                            "filename": "torch-2.0-py3-none-any.whl",
-                            "url": "https://torch.example/cpu/torch-2.0.whl",
-                        },
-                    ],
-                },
+        primary = respx.get(f"{_PYPI}torch/")
+        if status == 404:
+            primary.respond(404)
+        elif pinned:
+            # A pin must bypass even a primary index that offers a newer release.
+            primary.respond(content=self._single_wheel_page("torch", "3.0"))
+        else:
+            primary.respond(
+                json={"meta": {"api-version": "1.0"}, "name": "torch", "files": []}
             )
+        fallback = respx.get(f"{secondary}torch/").respond(
+            content=self._single_wheel_page("torch", "2.0")
         )
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            _coord(
-                cache_dir=Path(tmp),
-                indexes=[
-                    IndexConfig("pypi", "https://pypi.org/simple/"),
-                    IndexConfig("torch-cpu", "https://torch.example/cpu/"),
-                ],
-            ) as coord,
-        ):
-            event = coord.request_listing("torch")
-            assert event.wait()
+
+        with _coord(
+            cache_dir=tmp_path,
+            indexes=[IndexConfig("pypi", _PYPI), IndexConfig("torch-cpu", secondary)],
+            index_routes={"torch": "torch-cpu"} if pinned else None,
+        ) as coord:
+            assert self._versions_from_index(coord, "numpy") == ["1.0"]
+            assert self._versions_from_index(coord, "torch") == ["2.0"]
+
             listing = coord.index.get_listing("torch")
             assert listing is not None
-            assert len(listing) == 1
-            assert listing[0].filename == "torch-2.0-py3-none-any.whl"
-
-    @respx.mock
-    def test_index_override_strict_pin(self) -> None:
-        """An override routes a package to a single index regardless of order."""
-        respx.get("https://pypi.org/simple/torch/").mock(
-            return_value=httpx.Response(404)
-        )
-        respx.get("https://torch.example/cpu/torch/").mock(
-            return_value=httpx.Response(
-                200,
-                json={
-                    "meta": {"api-version": "1.0"},
-                    "name": "torch",
-                    "files": [
-                        {
-                            "filename": "torch-2.0-py3-none-any.whl",
-                            "url": "https://torch.example/cpu/torch-2.0.whl",
-                        },
-                    ],
-                },
-            )
-        )
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            _coord(
-                cache_dir=Path(tmp),
-                indexes=[
-                    IndexConfig("pypi", "https://pypi.org/simple/"),
-                    IndexConfig("torch-cpu", "https://torch.example/cpu/"),
-                ],
-                index_routes={"torch": "torch-cpu"},
-            ) as coord,
-        ):
-            event = coord.request_listing("torch")
-            event.wait(timeout=5)
-            # The first index was never consulted for torch; the
-            # override routed straight to torch-cpu.
-            listing = coord.index.get_listing("torch")
-            assert listing is not None
-            assert len(listing) == 1
-
-    @respx.mock
-    def test_serving_index_recorded_per_package(self) -> None:
-        """Each package records the index that actually served it.
-
-        numpy is served by the first index and torch by the second
-        after a first-index miss, so the recorded serving index differs
-        per package. The lockfile reads this to attribute each pin's
-        ``index`` URL.
-        """
-        respx.get("https://pypi.org/simple/numpy/").mock(
-            return_value=httpx.Response(
-                200,
-                json={
-                    "meta": {"api-version": "1.0"},
-                    "name": "numpy",
-                    "files": [
-                        {
-                            "filename": "numpy-1.0-py3-none-any.whl",
-                            "url": "https://pypi.org/numpy-1.0.whl",
-                        },
-                    ],
-                },
-            )
-        )
-        respx.get("https://pypi.org/simple/torch/").mock(
-            return_value=httpx.Response(
-                200,
-                json={"meta": {"api-version": "1.0"}, "name": "torch", "files": []},
-            )
-        )
-        respx.get("https://torch.example/cpu/torch/").mock(
-            return_value=httpx.Response(
-                200,
-                json={
-                    "meta": {"api-version": "1.0"},
-                    "name": "torch",
-                    "files": [
-                        {
-                            "filename": "torch-2.0-py3-none-any.whl",
-                            "url": "https://torch.example/cpu/torch-2.0.whl",
-                        },
-                    ],
-                },
-            )
-        )
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            _coord(
-                cache_dir=Path(tmp),
-                indexes=[
-                    IndexConfig("pypi", "https://pypi.org/simple/"),
-                    IndexConfig("torch-cpu", "https://torch.example/cpu/"),
-                ],
-            ) as coord,
-        ):
-            for pkg in ("numpy", "torch"):
-                assert coord.request_listing(pkg).wait()
+            assert [file.filename for file in listing] == ["torch-2.0-py3-none-any.whl"]
             assert coord.index.get_listing_index("numpy") == "pypi"
             assert coord.index.get_listing_index("torch") == "torch-cpu"
-
-    @respx.mock
-    def test_override_serving_index_recorded(self) -> None:
-        """An overridden package records its override index, not the first."""
-        respx.get("https://torch.example/cpu/torch/").mock(
-            return_value=httpx.Response(
-                200,
-                json={
-                    "meta": {"api-version": "1.0"},
-                    "name": "torch",
-                    "files": [
-                        {
-                            "filename": "torch-2.0-py3-none-any.whl",
-                            "url": "https://torch.example/cpu/torch-2.0.whl",
-                        },
-                    ],
-                },
+            assert coord.index.pinned_listing_index("numpy") is None
+            assert coord.index.pinned_listing_index("torch") == (
+                "torch-cpu" if pinned else None
             )
-        )
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            _coord(
-                cache_dir=Path(tmp),
-                indexes=[
-                    IndexConfig("pypi", "https://pypi.org/simple/"),
-                    IndexConfig("torch-cpu", "https://torch.example/cpu/"),
-                ],
-                index_routes={"torch": "torch-cpu"},
-            ) as coord,
-        ):
-            assert coord.request_listing("torch").wait(timeout=30)
-            assert coord.index.get_listing_index("torch") == "torch-cpu"
+
+        assert primary.call_count == (0 if pinned else 1)
+        assert fallback.call_count == 1
 
     def test_explicit_cache_backend_with_multi_index_raises(self) -> None:
         """cache_backend + multi-index is a config error."""
         with pytest.raises(ValueError, match="more than one"):
             FetchCoordinator(
-                transport=HttpxAsyncTransport(),
+                _RaiseOnGetTransport(),
                 cache_backend=NullCache(),
                 indexes=[
                     IndexConfig("pypi", "https://pypi.org/simple/"),
@@ -2419,7 +2013,7 @@ class TestMultiIndexCoordinator:
         """cache_backend + a pinned serialization is a config error."""
         with pytest.raises(ValueError, match="pinned serialization"):
             FetchCoordinator(
-                transport=HttpxAsyncTransport(),
+                _RaiseOnGetTransport(),
                 cache_backend=NullCache(),
                 indexes=[
                     IndexConfig(
@@ -2432,27 +2026,20 @@ class TestMultiIndexCoordinator:
 
     @pytest.mark.parametrize("limit", [0, -1])
     def test_nonpositive_concurrency_rejected_at_construction(self, limit: int) -> None:
-        transport = HttpxAsyncTransport()
-        try:
-            with pytest.raises(ValueError, match="max_concurrency"):
-                FetchCoordinator(transport, max_concurrency=limit)
-        finally:
-            asyncio.run(transport.aclose())
+        with pytest.raises(ValueError, match="max_concurrency"):
+            FetchCoordinator(_RaiseOnGetTransport(), max_concurrency=limit)
 
     def test_default_indexes_is_pypi(self) -> None:
-        """Without explicit indexes, the coordinator defaults to PyPI."""
-        coord = FetchCoordinator(transport=HttpxAsyncTransport())
-        try:
-            client = coord._build_client()
-            assert isinstance(client, CachedAsyncSimpleClient)
-        finally:
-            coord.shutdown()
+        coord = FetchCoordinator(_RaiseOnGetTransport())
+
+        assert [index.url for index in coord.indexes] == [_PYPI]
+        assert isinstance(coord._build_client(), CachedAsyncSimpleClient)
 
     def test_duplicate_index_names_raises(self) -> None:
         """Duplicate index names are a config error."""
         with pytest.raises(ValueError, match="duplicate index names"):
             FetchCoordinator(
-                transport=HttpxAsyncTransport(),
+                _RaiseOnGetTransport(),
                 indexes=[
                     IndexConfig("pypi", "https://pypi.org/simple/"),
                     IndexConfig("pypi", "https://other/"),
@@ -2462,7 +2049,7 @@ class TestMultiIndexCoordinator:
     def test_empty_indexes_raises(self) -> None:
         """Empty indexes list is a config error."""
         with pytest.raises(ValueError, match="at least one"):
-            FetchCoordinator(transport=HttpxAsyncTransport(), indexes=[])
+            FetchCoordinator(_RaiseOnGetTransport(), indexes=[])
 
     @respx.mock
     def test_offline_cold_remote_falls_through_to_local(self, tmp_path: Path) -> None:
@@ -2479,7 +2066,7 @@ class TestMultiIndexCoordinator:
                 IndexConfig("local", wheelhouse.as_uri()),
             ],
         ) as coord:
-            coord.request_listing("foo").wait(timeout=5)
+            assert coord.request_listing("foo").wait(timeout=5)
             listing = coord.index.get_listing("foo")
             assert listing is not None
             assert [f.filename for f in listing] == ["foo-1.0-py3-none-any.whl"]
@@ -2511,7 +2098,7 @@ class TestMultiIndexCoordinator:
         (wheelhouse / "foo-1.0.zip").write_bytes(b"")
 
         with _coord(indexes=[IndexConfig("local", wheelhouse.as_uri())]) as coord:
-            coord.request_listing("foo").wait(timeout=5)
+            assert coord.request_listing("foo").wait(timeout=5)
             listing = coord.index.get_listing("foo")
             assert listing is not None
             assert {f.filename for f in listing} == {
@@ -2536,7 +2123,7 @@ class TestMultiIndexCoordinator:
             )
         )
         with _coord() as coord:
-            coord.request_listing("foo").wait(timeout=5)
+            assert coord.request_listing("foo").wait(timeout=5)
             assert coord.index.get_listing("foo") == []
             assert coord.index.listing_diagnostics("foo").unreachable_only
             assert not coord.index.listing_diagnostics("foo").unreadable_only
@@ -2549,14 +2136,13 @@ class TestMultiIndexCoordinator:
         url = wheelhouse.as_uri().replace("file://", "file:", 1)
         assert not url.startswith("file://")
 
-        coord = _coord(indexes=[IndexConfig("local", url)])
-        try:
-            assert isinstance(coord._build_client(), LocalIndexClient)
-        finally:
-            coord.shutdown()
+        coord = FetchCoordinator(
+            _RaiseOnGetTransport(), indexes=[IndexConfig("local", url)]
+        )
+        assert isinstance(coord._build_client(), LocalIndexClient)
 
-        with _coord(indexes=[IndexConfig("local", url)]) as coord:
-            coord.request_listing("foo").wait(timeout=5)
+        with coord:
+            assert coord.request_listing("foo").wait(timeout=5)
             listing = coord.index.get_listing("foo")
             assert coord.index.get_listing_error("foo") is None
             assert listing is not None
@@ -2573,7 +2159,7 @@ class TestMultiIndexCoordinator:
         monkeypatch.chdir(tmp_path)
 
         with _coord(indexes=[IndexConfig("local", "file:wheelhouse")]) as coord:
-            coord.request_listing("foo").wait(timeout=5)
+            assert coord.request_listing("foo").wait(timeout=5)
             listing = coord.index.get_listing("foo")
             assert coord.index.get_listing_error("foo") is None
             assert listing is not None
@@ -2594,22 +2180,19 @@ class TestMultiIndexCoordinator:
                 IndexConfig("bad", "https://[::1/simple/"),
             ],
         ) as coord:
-            coord.request_listing("foo").wait(timeout=5)
+            assert coord.request_listing("foo").wait(timeout=5)
             assert coord.index.get_listing_error("foo") is None
             assert coord.index.get_listing_index("foo") == "local"
 
     def test_single_index_short_circuit(self, tmp_path: Path) -> None:
-        """Single index + no overrides returns a plain client."""
+        """A single index without overrides uses the client directly."""
         coord = FetchCoordinator(
-            transport=HttpxAsyncTransport(),
+            _RaiseOnGetTransport(),
             cache_dir=tmp_path,
             indexes=[IndexConfig("custom", "https://custom.example/")],
         )
-        try:
-            client = coord._build_client()
-            assert isinstance(client, CachedAsyncSimpleClient)
-        finally:
-            coord.shutdown()
+
+        assert isinstance(coord._build_client(), CachedAsyncSimpleClient)
 
     @staticmethod
     def _single_wheel_page(package: str, version: str) -> bytes:
@@ -2697,16 +2280,14 @@ class TestMultiIndexCoordinator:
     def test_override_targets_unknown_index_raises(self, tmp_path: Path) -> None:
         """Override referencing an undeclared index is rejected."""
         coord = FetchCoordinator(
-            transport=HttpxAsyncTransport(),
+            _RaiseOnGetTransport(),
             cache_dir=tmp_path,
-            indexes=[IndexConfig("pypi", "https://pypi.org/simple/")],
+            indexes=[IndexConfig("pypi", _PYPI)],
             index_routes={"torch": "no-such-index"},
         )
-        try:
-            with pytest.raises(ValueError, match="unknown index names"):
-                coord._build_client()
-        finally:
-            coord.shutdown()
+
+        with pytest.raises(ValueError, match="unknown index names"):
+            coord._build_client()
 
     @pytest.mark.parametrize(
         ("floors", "expected"),
@@ -2794,7 +2375,6 @@ class TestMultiIndexCoordinator:
                 OnDiskCache(tmp_path, index.url),
                 package,
                 [make_wheel("1.0", package=package, has_metadata=False)],
-                body=self._single_wheel_page(package, "1.0"),
                 blob=package == "bar",
             )
 
@@ -2821,7 +2401,7 @@ _SIBLING_LINUX_BODY = b"Metadata-Version: 2.1\nName: foo\nRequires-Dist: linux-d
 _SIBLING_WIN_BODY = b"Metadata-Version: 2.1\nName: foo\nRequires-Dist: windows-dep\n"
 
 
-def _sibling_wheel_listing() -> dict:
+def _sibling_wheel_listing() -> JsonObject:
     """A listing whose one version has more sidecar wheels than the prefetch takes.
 
     Ordered so the prefetch window would cut past the first wheel if it counted
@@ -3060,30 +2640,27 @@ class TestRangeMetadataCoordinator:
         class _HeldRangeTransport(FakeRangeTransport):
             """Hold every range read until the test releases it."""
 
+            @override
             async def get(
                 self, url: str, *, headers: dict[str, str] | None = None
             ) -> FixtureResponse:
-                await asyncio.to_thread(release.wait, 5)
+                assert await asyncio.to_thread(release.wait, 5)
                 return await super().get(url, headers=headers)
 
         transport = _HeldRangeTransport("well_behaved", _build_range_wheel())
-        with FetchCoordinator(transport=transport) as coord:
-            submitted: list[fetch_requests.FetchRequest] = []
-            orig = coord._submit
-
-            def spy(item: object) -> None:
-                if isinstance(item, fetch_requests.RangeMetadata):
-                    submitted.append(item)
-                orig(item)  # type: ignore[arg-type]
-
-            coord._submit = spy  # type: ignore[method-assign, assignment]
+        with (
+            FetchCoordinator(transport=transport) as coord,
+            _submissions(coord) as calls,
+        ):
             e1 = coord.request_range_metadata("widget", "1.0", _RANGE_URL)
             e2 = coord.request_range_metadata("widget", "1.0", _RANGE_URL)
             assert e1 is e2
 
             release.set()
             assert e1.wait(timeout=5)
-            assert len(submitted) == 1
+            assert calls == [
+                fetch_requests.RangeMetadata("widget", "1.0", _RANGE_URL),
+            ]
             assert (
                 coord.index.get_metadata("widget", "1.0", _RANGE_URL)
                 == _RANGE_META_HEADERS
@@ -3092,22 +2669,19 @@ class TestRangeMetadataCoordinator:
     def test_distinct_wheel_urls_enqueue_separately(self) -> None:
         transport = FakeRangeTransport("well_behaved", _build_range_wheel())
         other_url = _RANGE_URL.replace("py3-none-any", "cp312-cp312-macosx")
-        with FetchCoordinator(transport=transport) as coord:
-            submitted: list[fetch_requests.FetchRequest] = []
-            orig = coord._submit
-
-            def spy(item: object) -> None:
-                if isinstance(item, fetch_requests.RangeMetadata):
-                    submitted.append(item)
-                orig(item)  # type: ignore[arg-type]
-
-            coord._submit = spy  # type: ignore[method-assign, assignment]
+        with (
+            FetchCoordinator(transport=transport) as coord,
+            _submissions(coord) as calls,
+        ):
             e1 = coord.request_range_metadata("widget", "1.0", _RANGE_URL)
             e2 = coord.request_range_metadata("widget", "1.0", other_url)
             assert e1 is not e2
             assert e1.wait(timeout=5)
             assert e2.wait(timeout=5)
-            assert len(submitted) == 2
+            assert calls == [
+                fetch_requests.RangeMetadata("widget", "1.0", _RANGE_URL),
+                fetch_requests.RangeMetadata("widget", "1.0", other_url),
+            ]
 
     @pytest.mark.parametrize(
         ("mode", "capacity", "prefetched"),
@@ -3252,11 +2826,8 @@ class TestRangeMetadataCoordinator:
         assert coord.index.get_metadata_error("widget", "1.0", _RANGE_URL) is None
 
 
-_PYPI = "https://pypi.org/simple/"
-
-
 class _RaiseOnGetTransport:
-    """A transport whose ``get`` raises: proves a warm hit touches no network."""
+    """Fail if a local cache probe tries to fetch a page."""
 
     async def get(
         self, url: str, *, headers: dict[str, str] | None = None
@@ -3268,28 +2839,20 @@ class _RaiseOnGetTransport:
         return None
 
 
-def _sync_sdist(version: str = "1.0", name: str = "pkg") -> SdistFile:
-    """A minimal SdistFile for warm parsed-listing round trips."""
-    return SdistFile(
-        filename=f"{name}-{version}.tar.gz",
-        url=f"https://f.example/{name}-{version}.tar.gz",
-        version=version,
-        requires_python=None,
-        upload_time=None,
-    )
-
-
-def _sync_wheel(version: str = "1.0", name: str = "pkg") -> WheelFile:
-    """A minimal sidecar-bearing WheelFile for warm-hit prefetch round trips."""
-    return WheelFile(
-        filename=f"{name}-{version}-py3-none-any.whl",
-        url=f"https://f.example/{name}-{version}-py3-none-any.whl",
-        version=version,
-        requires_python=None,
-        has_metadata=True,
-        upload_time=None,
-        metadata_hash=None,
-    )
+def _listing_page(files: Sequence[WheelFile | SdistFile]) -> bytes:
+    """Bind the parsed fixtures to the actual files in the cached response."""
+    entries = [
+        {
+            "filename": file.filename,
+            "url": file.url,
+            "requires-python": file.requires_python,
+            "upload-time": file.upload_time,
+            "yanked": file.yanked,
+            "core-metadata": isinstance(file, WheelFile) and file.has_metadata,
+        }
+        for file in files
+    ]
+    return json.dumps({"files": entries}).encode()
 
 
 def _warm_parsed(
@@ -3297,26 +2860,21 @@ def _warm_parsed(
     package: str,
     files: Sequence[WheelFile | SdistFile],
     *,
-    body: bytes | None = None,
     fresh: bool = True,
     blob: bool = True,
     digest_override: str | None = None,
 ) -> None:
-    """Write a policy sidecar, raw body, and parsed blob for ``package``.
-
-    ``fresh`` controls the freshness window; ``blob`` omits the parsed blob;
-    ``digest_override`` binds the blob to a foreign body so ``decode`` misses;
-    """
-    if body is None:
-        body = json.dumps(LISTING_JSON).encode()
+    """Cache one listing, optionally leaving the parsed entry missing or stale."""
     now = int(time.time())
     if fresh:
         policy = CachePolicy(fetched_at=now, max_age=3600, etag="x")
     else:
         policy = CachePolicy(fetched_at=now - 10_000, max_age=1, etag="x")
-    digest = cache.put_simple(package, body, policy)
+
+    digest = cache.put_simple(package, _listing_page(files), policy)
+    assert digest is not None
     if blob:
-        bound = digest_override if digest_override is not None else digest
+        bound = digest if digest_override is None else digest_override
         cache.put_simple_parsed(package, encode_parsed(list(files), bound))
 
 
@@ -3437,7 +2995,7 @@ def test_saved_filter_preserves_target_rejections_and_the_raw_page(
             assert isinstance(source, ListingSnapshot)
 
             choices = provider.fetch_versions("pkg")
-            assert [str(version) for version, file in choices] == ["4", "1", "1"]
+            assert [str(version) for version, _ in choices] == ["4", "1", "1"]
             assert provider.yanked_versions == {("pkg", Version("4"))}
             assert source.changed is first
             assert provider.consistent_metadata_contexts is not None
@@ -3494,7 +3052,7 @@ def test_revalidated_page_reuses_saved_target_filter(
     ).encode()
     digest = cache.put_simple("pkg", body, CachePolicy(0, 0, "v1", url))
     assert digest is not None
-    cache.put_simple_parsed("pkg", encode_parsed(files, digest, page_url=url))
+    cache.put_simple_parsed("pkg", encode_parsed(list(files), digest, page_url=url))
 
     with _coord(cache_dir=tmp_path, offline=True, cache_file_filters=True) as coord:
         assert [v for v, _ in _file_filter_provider(coord).fetch_versions("pkg")] == [
@@ -3578,130 +3136,84 @@ def test_single_target_rechecks_the_upload_cutoff_on_a_saved_page(
         assert cache.get_file_filters("pkg") is not None
 
 
-def _spy_submit(coord: FetchCoordinator) -> list[object]:
-    """Record every ``_submit`` item, still delegating to the real submit."""
-    calls: list[object] = []
-    original = coord._submit
-
-    def wrapper(item: object) -> None:
-        calls.append(item)
-        original(item)  # type: ignore[arg-type]
-
-    coord._submit = wrapper  # type: ignore[method-assign]
-    return calls
-
-
-def _listing_submits(calls: Sequence[object]) -> list[object]:
-    """The recorded submits that are LISTING requests."""
-    return [item for item in calls if isinstance(item, fetch_requests.Listing)]
-
-
 class TestWarmSyncListingPath:
-    """The synchronous warm-hit fast path for ``request_listing`` (C5, S-ALL)."""
+    """Synchronous cache hits for ``request_listing``."""
 
     def test_eligibility_gate_single_index_ondisk(self, tmp_path: Path) -> None:
-        """One non-file index over an OnDiskCache enables sync listings."""
-        coord = _coord(cache_dir=tmp_path)
-        try:
-            assert coord._sync_listing_enabled is True
-        finally:
-            coord.shutdown()
+        coord = FetchCoordinator(_RaiseOnGetTransport(), cache_dir=tmp_path)
+
+        assert coord._sync_listing_enabled
 
     def test_eligibility_off_for_null_cache(self) -> None:
-        coord = _coord()
-        try:
-            assert coord._sync_listing_enabled is False
-        finally:
-            coord.shutdown()
+        coord = FetchCoordinator(_RaiseOnGetTransport())
+
+        assert not coord._sync_listing_enabled
 
     def test_eligibility_off_for_multi_index(self, tmp_path: Path) -> None:
-        coord = _coord(
+        coord = FetchCoordinator(
+            _RaiseOnGetTransport(),
             cache_dir=tmp_path,
             indexes=[
                 IndexConfig("pypi", _PYPI),
                 IndexConfig("alt", "https://alt.example/"),
             ],
         )
-        try:
-            assert coord._sync_listing_enabled is False
-        finally:
-            coord.shutdown()
 
-    def test_eligibility_off_for_file_index(self, tmp_path: Path) -> None:
-        wheelhouse = tmp_path / "wheelhouse"
-        wheelhouse.mkdir()
-        coord = _coord(
-            cache_dir=tmp_path / "cache",
-            indexes=[IndexConfig("local", wheelhouse.as_uri())],
-        )
-        try:
-            assert coord._sync_listing_enabled is False
-        finally:
-            coord.shutdown()
+        assert not coord._sync_listing_enabled
 
-    def test_eligibility_off_for_bare_file_url(self, tmp_path: Path) -> None:
-        """The other RFC 8089 form is also a file index and disables sync."""
-        wheelhouse = tmp_path / "wheelhouse"
-        wheelhouse.mkdir()
-        coord = _coord(
-            cache_dir=tmp_path / "cache",
-            indexes=[IndexConfig("local", f"file:{wheelhouse}")],
-        )
-        try:
-            assert coord._sync_listing_enabled is False
-        finally:
-            coord.shutdown()
-
-    def test_probe_cache_matches_a_pinned_serializations_dir(
-        self, tmp_path: Path
+    @pytest.mark.parametrize("bare", [False, True])
+    def test_eligibility_off_for_file_index(
+        self, tmp_path: Path, *, bare: bool
     ) -> None:
-        """The probe reads the serialization-partitioned dir the client writes."""
-        cfg = IndexConfig("pypi", _PYPI, serialization=SimpleSerialization.HTML)
-        coord = _coord(cache_dir=tmp_path, indexes=[cfg])
-        try:
-            pinned = OnDiskCache(tmp_path, _PYPI, serialization=cfg.serialization)
-            _warm_parsed(pinned, "pkg", [_sync_sdist("1.0")])
-            assert coord._sync_listing_enabled is True
-            assert coord._try_listing_sync("pkg") is not None
-        finally:
-            coord.shutdown()
+        """Both RFC 8089 forms identify a local index."""
+        wheelhouse = tmp_path / "wheelhouse"
+        wheelhouse.mkdir()
+        url = f"file:{wheelhouse}" if bare else wheelhouse.as_uri()
+        coord = FetchCoordinator(
+            _RaiseOnGetTransport(),
+            cache_dir=tmp_path / "cache",
+            indexes=[IndexConfig("local", url)],
+        )
 
-    def test_probe_ignores_the_unpinned_dir_under_a_pin(self, tmp_path: Path) -> None:
-        """A negotiated entry never answers for an index pinned to one form."""
+        assert not coord._sync_listing_enabled
+
+    @pytest.mark.parametrize("pinned", [False, True])
+    def test_probe_only_reads_the_requested_serialization(
+        self, tmp_path: Path, *, pinned: bool
+    ) -> None:
         cfg = IndexConfig("pypi", _PYPI, serialization=SimpleSerialization.HTML)
-        coord = _coord(cache_dir=tmp_path, indexes=[cfg])
-        try:
-            _warm_parsed(OnDiskCache(tmp_path, _PYPI), "pkg", [_sync_sdist("1.0")])
-            assert coord._try_listing_sync("pkg") is None
-        finally:
-            coord.shutdown()
+        form = cfg.serialization if pinned else SimpleSerialization.NEGOTIATE
+        cache = OnDiskCache(tmp_path, _PYPI, serialization=form)
+        file = make_sdist()
+        _warm_parsed(cache, "pkg", [file])
+
+        coord = FetchCoordinator(
+            _RaiseOnGetTransport(), cache_dir=tmp_path, indexes=[cfg]
+        )
+
+        expected = ListingResult([file]) if pinned else None
+        assert coord._sync_listing_enabled
+        assert coord._try_listing_sync("pkg") == expected
 
     def test_eligibility_off_for_routed(self, tmp_path: Path) -> None:
-        coord = _coord(
-            cache_dir=tmp_path,
-            index_routes={"pkg": "pypi"},
+        coord = FetchCoordinator(
+            _RaiseOnGetTransport(), cache_dir=tmp_path, index_routes={"pkg": "pypi"}
         )
-        try:
-            assert coord._sync_listing_enabled is False
-        finally:
-            coord.shutdown()
+
+        assert not coord._sync_listing_enabled
 
     @respx.mock
     def test_warm_hit_serves_without_listing_fetch(self, tmp_path: Path) -> None:
-        """A fresh parsed hit is served inline: no LISTING submit, prefetch fired."""
+        """A fresh hit skips the listing queue and still starts prefetch."""
         cache = OnDiskCache(tmp_path, _PYPI)
-        files: list[WheelFile | SdistFile] = [_sync_sdist("1.0"), _sync_sdist("2.0")]
+        files = [make_sdist(), make_sdist("2.0")]
         _warm_parsed(cache, "pkg", files)
 
-        prefetched: list[tuple[str, object]] = []
-
-        with _coord(cache_dir=tmp_path) as coord:
-            coord._prefetch_metadata_after_listing = (  # type: ignore[method-assign]
-                lambda package, records, metadata_filter=None: prefetched.append(
-                    (package, list(records))
-                )
-            )
-            calls = _spy_submit(coord)
+        with (
+            _coord(cache_dir=tmp_path) as coord,
+            _submissions(coord) as calls,
+            patch.object(coord, "_prefetch_metadata_after_listing") as prefetch,
+        ):
             event = coord.request_listing("pkg")
 
             assert event.is_set()
@@ -3710,27 +3222,29 @@ class TestWarmSyncListingPath:
             assert _listing_submits(calls) == []
             assert coord.warm_sync_stats.listing_hits == 1
             assert coord.warm_sync_stats.listing_declines == 0
+
+            # The worker completes prefetch after publishing the listing.
             coord.shutdown()
-            assert prefetched == [("pkg", files)]
+            prefetch.assert_called_once_with("pkg", files, None)
 
     @respx.mock
     def test_warm_hit_fires_progress_hook(self, tmp_path: Path) -> None:
         """A sync hit ticks ``on_fetch`` once, matching the async path's count."""
         cache = OnDiskCache(tmp_path, _PYPI)
-        _warm_parsed(cache, "pkg", [_sync_sdist("1.0")])
+        _warm_parsed(cache, "pkg", [make_sdist()])
 
         ticks: list[int] = []
         with _coord(cache_dir=tmp_path, on_fetch=lambda: ticks.append(1)) as coord:
-            coord.request_listing("pkg")
-            coord.shutdown()
-            assert ticks == [1]
-            assert coord.warm_sync_stats.listing_hits == 1
+            assert coord.request_listing("pkg").is_set()
+
+        assert ticks == [1]
+        assert coord.warm_sync_stats.listing_hits == 1
 
     @respx.mock
     def test_warm_hit_no_network(self, tmp_path: Path) -> None:
         """A warm hit touches no transport at all."""
         cache = OnDiskCache(tmp_path, _PYPI)
-        files: list[WheelFile | SdistFile] = [_sync_sdist("1.0")]
+        files = [make_sdist()]
         _warm_parsed(cache, "pkg", files)
 
         coord = FetchCoordinator(
@@ -3739,9 +3253,6 @@ class TestWarmSyncListingPath:
         )
         coord._warm_sync_min_blob_bytes = 0
         with coord:
-            coord._prefetch_metadata_after_listing = (  # type: ignore[method-assign]
-                lambda package, records, metadata_filter=None: None
-            )
             event = coord.request_listing("pkg")
             assert event.is_set()
             assert coord.index.get_listing("pkg") == files
@@ -3751,22 +3262,19 @@ class TestWarmSyncListingPath:
     def test_preexisting_pending_joins_without_probe(self, tmp_path: Path) -> None:
         """A pending key joins the event without probing, storing, or submitting."""
         cache = OnDiskCache(tmp_path, _PYPI)
-        _warm_parsed(cache, "pkg", [_sync_sdist("1.0")])
+        _warm_parsed(cache, "pkg", [make_sdist()])
 
-        with _coord(cache_dir=tmp_path) as coord:
-            probed: list[str] = []
-
-            def _probe(package: str) -> None:
-                probed.append(package)
-
-            coord._try_listing_sync = _probe  # type: ignore[method-assign]
-            calls = _spy_submit(coord)
+        with (
+            _coord(cache_dir=tmp_path) as coord,
+            _submissions(coord) as calls,
+            patch.object(coord, "_try_listing_sync") as probe,
+        ):
             claimed, _ = coord.index.get_or_create_pending(("listing", "pkg"))
 
             event = coord.request_listing("pkg")
 
             assert event is claimed
-            assert probed == []
+            probe.assert_not_called()
             assert _listing_submits(calls) == []
             assert coord.index.get_listing("pkg") is None
             assert coord.warm_sync_stats.listing_hits == 0
@@ -3779,11 +3287,10 @@ class TestWarmSyncListingPath:
             return_value=httpx.Response(200, json=LISTING_JSON, headers={"etag": "v2"})
         )
         cache = OnDiskCache(tmp_path, _PYPI)
-        _warm_parsed(cache, "pkg", [_sync_sdist("1.0")], fresh=False)
+        _warm_parsed(cache, "pkg", [make_sdist()], fresh=False)
 
-        with _coord(cache_dir=tmp_path) as coord:
-            calls = _spy_submit(coord)
-            coord.request_listing("pkg").wait(timeout=5)
+        with _coord(cache_dir=tmp_path) as coord, _submissions(coord) as calls:
+            assert coord.request_listing("pkg").wait(timeout=5)
 
             assert coord.index.get_listing("pkg") is not None
             assert len(_listing_submits(calls)) == 1
@@ -3798,60 +3305,59 @@ class TestWarmSyncListingPath:
         respx.get(f"{_PYPI}pkg/").mock(
             return_value=httpx.Response(200, json=LISTING_JSON)
         )
-        with _coord(cache_dir=tmp_path, cache_file_filters=prepare) as coord:
-            calls = _spy_submit(coord)
-            coord.request_listing("pkg").wait(timeout=5)
+        with (
+            _coord(cache_dir=tmp_path, cache_file_filters=prepare) as coord,
+            _submissions(coord) as calls,
+        ):
+            assert coord.request_listing("pkg").wait(timeout=5)
 
             assert coord.index.get_listing("pkg") is not None
             assert len(_listing_submits(calls)) == 1
             assert coord.warm_sync_stats.declined_no_policy == 1
             assert coord.warm_sync_stats.listing_declines == 1
 
+    @pytest.mark.parametrize("blob", [False, True], ids=["missing", "wrong-digest"])
     @respx.mock
-    def test_decline_no_blob(self, tmp_path: Path) -> None:
-        """A fresh policy with no parsed blob declines; async rebuilds from body."""
+    def test_rebuild_unusable_parsed_listing_from_the_cached_page(
+        self, tmp_path: Path, *, blob: bool
+    ) -> None:
         cache = OnDiskCache(tmp_path, _PYPI)
-        _warm_parsed(cache, "testpkg", [_sync_sdist("1.0")], blob=False)
+        files = [make_sdist()]
+        _warm_parsed(cache, "pkg", files, blob=blob, digest_override="0" * 64)
 
-        with _coord(cache_dir=tmp_path) as coord:
-            calls = _spy_submit(coord)
-            coord.request_listing("testpkg").wait(timeout=5)
+        with _coord(cache_dir=tmp_path) as coord, _submissions(coord) as calls:
+            assert coord.request_listing("pkg").wait(timeout=5)
 
-            assert coord.index.get_listing("testpkg") is not None
-            assert len(_listing_submits(calls)) == 1
+            assert coord.index.get_listing("pkg") == files
+            assert _listing_submits(calls) == [fetch_requests.Listing("pkg")]
             assert coord.warm_sync_stats.declined_no_blob == 1
             assert coord.warm_sync_stats.listing_declines == 1
+            assert not coord._crashed
 
     def test_gate_default_threshold(self, tmp_path: Path) -> None:
-        """A fresh coordinator carries the module default blob-size threshold."""
-        coord = FetchCoordinator(
-            transport=HttpxAsyncTransport(),
-            cache_dir=tmp_path,
-        )
-        try:
-            assert coord._warm_sync_min_blob_bytes == _WARM_SYNC_MIN_BLOB_BYTES
-        finally:
-            coord.shutdown()
+        coord = FetchCoordinator(_RaiseOnGetTransport(), cache_dir=tmp_path)
+
+        assert coord._warm_sync_min_blob_bytes == _WARM_SYNC_MIN_BLOB_BYTES
 
     def test_gate_admits_when_sync_disabled(self) -> None:
         """The overlap check defers to the separate eligibility condition."""
-        coord = _coord()
-        try:
-            assert coord._sync_listing_enabled is False
-            assert coord._overlap_gate_admits("pkg") is True
-        finally:
-            coord.shutdown()
+        coord = FetchCoordinator(_RaiseOnGetTransport())
+
+        assert not coord._sync_listing_enabled
+        assert coord._overlap_gate_admits("pkg")
 
     @respx.mock
     def test_gate_declines_small_blob_to_async(self, tmp_path: Path) -> None:
         """A parsed blob below the threshold declines to the async path."""
         cache = OnDiskCache(tmp_path, _PYPI)
-        _warm_parsed(cache, "pkg", [_sync_sdist("1.0")])
+        _warm_parsed(cache, "pkg", [make_sdist()])
 
-        with _coord(cache_dir=tmp_path) as coord:
-            coord._warm_sync_min_blob_bytes = 10**9
-            calls = _spy_submit(coord)
-            coord.request_listing("pkg").wait(timeout=5)
+        size = cache.get_simple_parsed_size("pkg")
+        assert size is not None
+
+        with _coord(cache_dir=tmp_path) as coord, _submissions(coord) as calls:
+            coord._warm_sync_min_blob_bytes = size + 1
+            assert coord.request_listing("pkg").wait(timeout=5)
 
             assert coord.index.get_listing("pkg") is not None
             assert len(_listing_submits(calls)) == 1
@@ -3863,14 +3369,13 @@ class TestWarmSyncListingPath:
     def test_gate_admits_blob_at_threshold(self, tmp_path: Path) -> None:
         """A parsed blob at or above the threshold serves inline."""
         cache = OnDiskCache(tmp_path, _PYPI)
-        files: list[WheelFile | SdistFile] = [_sync_sdist("1.0")]
+        files = [make_sdist()]
         _warm_parsed(cache, "pkg", files)
         size = cache.get_simple_parsed_size("pkg")
         assert size is not None
 
-        with _coord(cache_dir=tmp_path) as coord:
+        with _coord(cache_dir=tmp_path) as coord, _submissions(coord) as calls:
             coord._warm_sync_min_blob_bytes = size
-            calls = _spy_submit(coord)
             event = coord.request_listing("pkg")
 
             assert event.is_set()
@@ -3883,36 +3388,16 @@ class TestWarmSyncListingPath:
     def test_gate_admits_when_blob_size_unknown(self, tmp_path: Path) -> None:
         """A missing blob passes the size check before _try declines."""
         cache = OnDiskCache(tmp_path, _PYPI)
-        _warm_parsed(cache, "pkg", [_sync_sdist("1.0")], blob=False)
+        _warm_parsed(cache, "pkg", [make_sdist()], blob=False)
         assert cache.get_simple_parsed_size("pkg") is None
 
         with _coord(cache_dir=tmp_path) as coord:
-            coord._warm_sync_min_blob_bytes = 10**9
-            coord.request_listing("pkg").wait(timeout=5)
+            coord._warm_sync_min_blob_bytes = _WARM_SYNC_MIN_BLOB_BYTES
+            assert coord.request_listing("pkg").wait(timeout=5)
 
             assert coord.warm_sync_stats.declined_small_blob == 0
             assert coord.warm_sync_stats.declined_no_blob == 1
             assert coord.warm_sync_stats.listing_declines == 1
-
-    @respx.mock
-    def test_decline_digest_mismatch(self, tmp_path: Path) -> None:
-        """A blob bound to a foreign body declines; the sync path never rebuilds."""
-        cache = OnDiskCache(tmp_path, _PYPI)
-        _warm_parsed(
-            cache,
-            "testpkg",
-            [_sync_sdist("1.0")],
-            digest_override="0" * 64,
-        )
-
-        with _coord(cache_dir=tmp_path) as coord:
-            calls = _spy_submit(coord)
-            coord.request_listing("testpkg").wait(timeout=5)
-
-            assert coord.index.get_listing("testpkg") is not None
-            assert len(_listing_submits(calls)) == 1
-            assert coord.warm_sync_stats.declined_no_blob == 1
-            assert not coord._crashed
 
     @respx.mock
     def test_decline_multi_index(self, tmp_path: Path) -> None:
@@ -3921,17 +3406,19 @@ class TestWarmSyncListingPath:
             return_value=httpx.Response(200, json=LISTING_JSON)
         )
         cache = OnDiskCache(tmp_path, _PYPI)
-        _warm_parsed(cache, "pkg", [_sync_sdist("1.0")])
+        _warm_parsed(cache, "pkg", [make_sdist()])
 
-        with _coord(
-            cache_dir=tmp_path,
-            indexes=[
-                IndexConfig("pypi", _PYPI),
-                IndexConfig("alt", "https://alt.example/"),
-            ],
-        ) as coord:
-            calls = _spy_submit(coord)
-            coord.request_listing("pkg").wait(timeout=5)
+        with (
+            _coord(
+                cache_dir=tmp_path,
+                indexes=[
+                    IndexConfig("pypi", _PYPI),
+                    IndexConfig("alt", "https://alt.example/"),
+                ],
+            ) as coord,
+            _submissions(coord) as calls,
+        ):
+            assert coord.request_listing("pkg").wait(timeout=5)
 
             assert len(_listing_submits(calls)) == 1
             assert coord.warm_sync_stats.declined_ineligible == 1
@@ -3942,12 +3429,14 @@ class TestWarmSyncListingPath:
         """A file:// index is ineligible; it declines to the local async path."""
         wheelhouse = tmp_path / "wheelhouse"
         wheelhouse.mkdir()
-        with _coord(
-            cache_dir=tmp_path / "cache",
-            indexes=[IndexConfig("local", wheelhouse.as_uri())],
-        ) as coord:
-            calls = _spy_submit(coord)
-            coord.request_listing("pkg").wait(timeout=5)
+        with (
+            _coord(
+                cache_dir=tmp_path / "cache",
+                indexes=[IndexConfig("local", wheelhouse.as_uri())],
+            ) as coord,
+            _submissions(coord) as calls,
+        ):
+            assert coord.request_listing("pkg").wait(timeout=5)
 
             assert len(_listing_submits(calls)) == 1
             assert coord.warm_sync_stats.declined_ineligible == 1
@@ -3958,9 +3447,8 @@ class TestWarmSyncListingPath:
         respx.get(f"{_PYPI}pkg/").mock(
             return_value=httpx.Response(200, json=LISTING_JSON)
         )
-        with _coord() as coord:
-            calls = _spy_submit(coord)
-            coord.request_listing("pkg").wait(timeout=5)
+        with _coord() as coord, _submissions(coord) as calls:
+            assert coord.request_listing("pkg").wait(timeout=5)
 
             assert coord.index.get_listing("pkg") is not None
             assert len(_listing_submits(calls)) == 1
@@ -3969,9 +3457,11 @@ class TestWarmSyncListingPath:
     @respx.mock
     def test_decline_offline_cold_stores_empty(self, tmp_path: Path) -> None:
         """Offline with a cold cache declines (no policy) and records empty."""
-        with _coord(cache_dir=tmp_path, offline=True) as coord:
-            calls = _spy_submit(coord)
-            coord.request_listing("missing").wait(timeout=5)
+        with (
+            _coord(cache_dir=tmp_path, offline=True) as coord,
+            _submissions(coord) as calls,
+        ):
+            assert coord.request_listing("missing").wait(timeout=5)
 
             assert coord.index.get_listing("missing") == []
             assert len(_listing_submits(calls)) == 1
@@ -3981,35 +3471,31 @@ class TestWarmSyncListingPath:
     def test_start_resets_stats(self, tmp_path: Path) -> None:
         """``start`` zeroes the warm-sync counters for a reused coordinator."""
         coord = _coord(cache_dir=tmp_path)
-        try:
-            coord.start()
+        with coord:
             coord._warm_sync_stats.listing_hits = 7
             coord._warm_sync_stats.declined_no_blob = 3
-            coord.shutdown()
-            coord.start()
+
+        with coord:
             assert coord.warm_sync_stats == WarmSyncStats()
-        finally:
-            coord.shutdown()
 
     @respx.mock
     def test_speculative_skips_probe_and_routes_async(self, tmp_path: Path) -> None:
         """A speculative call skips the sync probe and dispatches async.
 
-        S-CRIT keeps speculative listing reads on the fetcher thread so their
-        read+parse work overlaps resolver CPU; only blocking critical-path
-        callers serve the warm cache inline.
+        The fetcher can read and parse a speculative listing while the resolver
+        works. Only blocking callers serve the warm cache inline.
         """
         cache = OnDiskCache(tmp_path, _PYPI)
-        _warm_parsed(cache, "pkg", [_sync_sdist("1.0")])
+        _warm_parsed(cache, "pkg", [make_sdist()])
 
-        with _coord(cache_dir=tmp_path) as coord:
-            probed: list[str] = []
-            coord._try_listing_sync = probed.append  # type: ignore[method-assign]
-            calls = _spy_submit(coord)
+        with (
+            _coord(cache_dir=tmp_path) as coord,
+            _submissions(coord) as calls,
+            patch.object(coord, "_try_listing_sync") as probe,
+        ):
+            assert coord.request_listing("pkg", speculative=True).wait(timeout=5)
 
-            coord.request_listing("pkg", speculative=True).wait(timeout=5)
-
-            assert probed == []
+            probe.assert_not_called()
             assert len(_listing_submits(calls)) == 1
             assert coord.warm_sync_stats.listing_hits == 0
             assert coord.warm_sync_stats.listing_declines == 0
@@ -4018,15 +3504,10 @@ class TestWarmSyncListingPath:
     def test_default_call_serves_synchronously(self, tmp_path: Path) -> None:
         """The default (critical-path) call still serves the warm cache inline."""
         cache = OnDiskCache(tmp_path, _PYPI)
-        files: list[WheelFile | SdistFile] = [_sync_sdist("1.0")]
+        files = [make_sdist()]
         _warm_parsed(cache, "pkg", files)
 
-        with _coord(cache_dir=tmp_path) as coord:
-            coord._prefetch_metadata_after_listing = (  # type: ignore[method-assign]
-                lambda package, records, metadata_filter=None: None
-            )
-            calls = _spy_submit(coord)
-
+        with _coord(cache_dir=tmp_path) as coord, _submissions(coord) as calls:
             event = coord.request_listing("pkg")
 
             assert event.is_set()
@@ -4036,84 +3517,105 @@ class TestWarmSyncListingPath:
 
     def test_warm_hit_stores_the_all_yanked_report(self, tmp_path: Path) -> None:
         cache = OnDiskCache(tmp_path, _PYPI)
-        file = mark_yanked(_sync_sdist("1.0"), reason="withdrawn")
-        body = json.dumps(
-            {
-                "files": [
-                    {"filename": file.filename, "url": file.url, "yanked": "withdrawn"}
-                ]
-            }
-        ).encode()
-        _warm_parsed(cache, "pkg", [file], body=body)
+        file = mark_yanked(make_sdist(), reason="withdrawn")
+        _warm_parsed(cache, "pkg", [file])
 
         with _coord(cache_dir=tmp_path) as coord:
             assert coord.request_listing("pkg").is_set()
             assert coord.warm_sync_stats.listing_hits == 1
             assert coord.index.listing_diagnostics("pkg").all_yanked
 
-    def test_skew_reader_never_serves_torn_pair(self, tmp_path: Path) -> None:
-        """Interleaved writer/reader: every non-None probe is a bound pair."""
+    @pytest.mark.timeout(30)
+    def test_skew_reader_never_serves_torn_pair(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Each hit must match the exact response policy the reader observed."""
         cache = OnDiskCache(tmp_path, _PYPI)
-        files_a: list[WheelFile | SdistFile] = [_sync_sdist("1.0")]
-        files_b: list[WheelFile | SdistFile] = [_sync_sdist("2.0")]
-        _warm_parsed(cache, "pkg", files_a)
+        policy = CachePolicy(fetched_at=int(time.time()), max_age=3600, etag="x")
+        pages: dict[bytes, bytes] = {}
+        expected: dict[str, ListingResult] = {}
+        for version in ("1.0", "2.0"):
+            file = make_sdist(version)
+            body = _listing_page([file])
+            digest = cache.put_simple("pkg", body, policy)
+            assert digest is not None
+            pages[body] = encode_parsed([file], digest)
+            expected[digest] = ListingResult([file])
 
-        coord = _coord(cache_dir=tmp_path)
         stop = threading.Event()
 
-        def writer() -> None:
-            toggle = False
+        def writer() -> int:
+            writes = 0
             while not stop.is_set():
-                try:
-                    if toggle:
-                        _warm_parsed(cache, "pkg", files_b)
-                        _warm_parsed(cache, "pkg", files_a, blob=False)
+                for body, parsed in pages.items():
+                    if cache.put_simple("pkg", body, policy) is None:
+                        continue
+
+                    try:
+                        cache.put_simple_parsed("pkg", parsed)
+                    except PermissionError:
+                        # Windows can refuse replacement while a reader holds the file.
+                        if sys.platform != "win32":
+                            raise
                     else:
-                        _warm_parsed(cache, "pkg", files_a)
-                        _warm_parsed(cache, "pkg", files_b, blob=False)
-                except PermissionError:
-                    # Windows refuses os.replace onto a file the reader has open;
-                    # retry. Production single-flight keeps a sync read and a
-                    # fetcher write off the same file, so this race is harness-only.
-                    continue
-                toggle = not toggle
+                        writes += 1
+            return writes
 
-        def reader() -> None:
-            for _ in range(3000):
-                result = coord._try_listing_sync("pkg")
-                if result is not None:
-                    assert isinstance(result, ListingResult)
-                    assert result.files in (files_a, files_b)
+        # Rereading the policy after a hit could see an unrelated update.
+        read_policy = cache.get_response_policy
+        policies: list[CachePolicy | None] = []
 
-        try:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                writing = pool.submit(writer)
-                try:
-                    pool.submit(reader).result(timeout=30)
-                finally:
-                    stop.set()
+        def observe(package: str) -> tuple[CachePolicy | None, CachePolicy | None]:
+            pair = read_policy(package)
+            policies.append(pair[0])
+            return pair
 
-                # A failed writer would leave the reader testing a static file.
-                writing.result(timeout=5)
-        finally:
-            coord.shutdown()
+        with (
+            _coord(cache_backend=cache) as coord,
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            # The policy still names the second page. Try both blobs before racing.
+            first, second = pages
+            cache.put_simple_parsed("pkg", pages[first])
+            assert coord._try_listing_sync("pkg") is None
+            cache.put_simple_parsed("pkg", pages[second])
+            assert coord._try_listing_sync("pkg") == ListingResult([make_sdist("2.0")])
+
+            monkeypatch.setattr(cache, "get_response_policy", observe)
+            writing = pool.submit(writer)
+            try:
+                for _ in range(3000):
+                    listing = coord._try_listing_sync("pkg")
+                    observed = policies.pop()
+                    if listing is not None:
+                        assert observed is not None
+                        assert observed.body_digest is not None
+                        assert listing == expected[observed.body_digest]
+            finally:
+                stop.set()
+                writes = writing.result(timeout=5)
+
+            assert writes > 0
 
 
 class TestWarmSyncTailOffload:
-    """The post-listing tail runs on the fetcher loop, not the caller thread."""
+    """Listing callbacks and metadata prefetch run on the fetcher loop."""
 
     @respx.mock
-    def test_sync_hit_runs_tail_off_the_caller_thread(self, tmp_path: Path) -> None:
+    def test_sync_hit_runs_tail_off_the_caller_thread(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """The newest-version selection walk executes on the fetcher thread only."""
         cache = OnDiskCache(tmp_path, _PYPI)
-        files: list[WheelFile | SdistFile] = [_sync_wheel("1.0"), _sync_wheel("2.0")]
+        files = [make_wheel(), make_wheel("2.0")]
         _warm_parsed(cache, "pkg", files)
 
-        with _coord(cache_dir=tmp_path) as coord:
+        with _coord(cache_dir=tmp_path) as coord, _submissions(coord) as calls:
+            assert coord._thread is not None
             fetcher_ident = coord._thread.ident
             caller_ident = threading.get_ident()
 
-            tail_idents: list[int | None] = []
+            tail_idents: list[int] = []
             done = threading.Event()
             original = coord._prefetch_metadata_after_listing
 
@@ -4126,19 +3628,23 @@ class TestWarmSyncTailOffload:
                 original(package, records, metadata_filter)
                 done.set()
 
-            coord._prefetch_metadata_after_listing = _record  # type: ignore[method-assign]
+            monkeypatch.setattr(coord, "_prefetch_metadata_after_listing", _record)
 
             meta_idents: list[int] = []
 
-            def _spy_meta(*args: object, **kwargs: object) -> threading.Event:
+            def _spy_meta(
+                package: str,
+                version: str,
+                url: str,
+                metadata_hash: tuple[str, str] | None,
+            ) -> threading.Event:
                 meta_idents.append(threading.get_ident())
                 ev = threading.Event()
                 ev.set()
                 return ev
 
-            coord.request_metadata = _spy_meta  # type: ignore[method-assign]
+            monkeypatch.setattr(coord, "request_metadata", _spy_meta)
 
-            calls = _spy_submit(coord)
             event = coord.request_listing("pkg")
 
             assert event.is_set()
@@ -4154,69 +3660,48 @@ class TestWarmSyncTailOffload:
 
     @respx.mock
     def test_offloaded_tail_prefetches_metadata(self, tmp_path: Path) -> None:
-        """The offloaded tail enqueues the newest version's metadata and it lands."""
-        metadata_body = "Metadata-Version: 2.1\n"
-        respx.get(url__regex=r".*\.whl\.metadata$").mock(
-            return_value=httpx.Response(200, text=metadata_body)
-        )
+        """The offloaded tail enqueues and fetches the newest version's metadata."""
+        metadata = make_metadata("pkg", "2.0")
+        sidecar = "https://example.com/pkg-2.0-py3-none-any.whl.metadata"
+        respx.get(sidecar).respond(text=metadata)
         cache = OnDiskCache(tmp_path, _PYPI)
-        files: list[WheelFile | SdistFile] = [_sync_wheel("1.0"), _sync_wheel("2.0")]
-        _warm_parsed(cache, "pkg", files)
+        _warm_parsed(cache, "pkg", [make_wheel(), make_wheel("2.0")])
 
-        with _coord(cache_dir=tmp_path) as coord:
-            done = threading.Event()
-            original = coord._prefetch_metadata_after_listing
+        with _coord(cache_dir=tmp_path) as coord, _submissions(coord) as calls:
+            assert coord.request_listing("pkg").is_set()
+            assert _prefetched_metadata(coord, "pkg", "2.0", sidecar) == metadata
 
-            def _wrap(
-                package: str,
-                records: Sequence[WheelFile | SdistFile],
-                metadata_filter: Callable[[str], bool] | None = None,
-            ) -> None:
-                original(package, records, metadata_filter)
-                done.set()
+            assert calls == [fetch_requests.SidecarMetadata("pkg", "2.0", sidecar)]
 
-            coord._prefetch_metadata_after_listing = _wrap  # type: ignore[method-assign]
-            calls = _spy_submit(coord)
-
-            coord.request_listing("pkg")
-            assert done.wait(timeout=5)
-
-            meta_submits = {
-                (item.package, item.version, item.url)
-                for item in calls
-                if isinstance(item, fetch_requests.SidecarMetadata)
-            }
-            sidecar = "https://f.example/pkg-2.0-py3-none-any.whl.metadata"
-            assert meta_submits == {("pkg", "2.0", sidecar)}
-
-            assert _prefetched_metadata(coord, "pkg", "2.0", sidecar) == metadata_body
-
-    @respx.mock
-    def test_dead_loop_runs_tail_inline(self, tmp_path: Path) -> None:
-        """No live loop: the tail is a last-resort inline run on the caller."""
+    def test_dead_loop_runs_tail_inline(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Without a live loop the caller runs the tail inline."""
         cache = OnDiskCache(tmp_path, _PYPI)
-        files: list[WheelFile | SdistFile] = [_sync_sdist("1.0")]
+        files = [make_sdist()]
         _warm_parsed(cache, "pkg", files)
 
         # An unstarted coordinator has no loop, so _post_to_loop declines.
-        coord = _coord(cache_dir=tmp_path)
+        coord = FetchCoordinator(_RaiseOnGetTransport(), cache_dir=tmp_path)
+        coord._warm_sync_min_blob_bytes = 0
         caller_ident = threading.get_ident()
         idents: list[int] = []
-        coord._prefetch_metadata_after_listing = (  # type: ignore[method-assign]
-            lambda package, records, metadata_filter=None: idents.append(
-                threading.get_ident()
-            )
-        )
-        try:
-            event = coord.request_listing("pkg")
 
-            assert event.is_set()
-            assert coord.index.get_listing("pkg") == files
-            assert idents == [caller_ident]
-            assert coord.warm_sync_stats.listing_hits == 1
-            assert not coord._crashed
-        finally:
-            coord.shutdown()
+        def record(
+            package: str,
+            files: Sequence[WheelFile | SdistFile],
+            metadata_filter: Callable[[str], bool] | None,
+        ) -> None:
+            idents.append(threading.get_ident())
+
+        monkeypatch.setattr(coord, "_prefetch_metadata_after_listing", record)
+        event = coord.request_listing("pkg")
+
+        assert event.is_set()
+        assert coord.index.get_listing("pkg") == files
+        assert idents == [caller_ident]
+        assert coord.warm_sync_stats.listing_hits == 1
+        assert not coord._crashed
 
     def test_post_to_loop_false_on_closed_loop(self, tmp_path: Path) -> None:
         """A closed loop makes call_soon_threadsafe raise; the post declines."""
@@ -4232,11 +3717,14 @@ class TestWarmSyncTailOffload:
 
     @respx.mock
     def test_offloaded_tail_exception_logged_and_listing_survives(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A raising tail logs WARNING and leaves the served listing intact."""
         cache = OnDiskCache(tmp_path, _PYPI)
-        files: list[WheelFile | SdistFile] = [_sync_sdist("1.0")]
+        files = [make_sdist()]
         _warm_parsed(cache, "pkg", files)
 
         ran = threading.Event()
@@ -4250,7 +3738,7 @@ class TestWarmSyncTailOffload:
             raise RuntimeError("boom")
 
         with _coord(cache_dir=tmp_path) as coord:
-            coord._prefetch_metadata_after_listing = _boom  # type: ignore[method-assign]
+            monkeypatch.setattr(coord, "_prefetch_metadata_after_listing", _boom)
             with caplog.at_level(logging.WARNING):
                 event = coord.request_listing("pkg")
                 assert ran.wait(timeout=5)
@@ -4263,25 +3751,6 @@ class TestWarmSyncTailOffload:
             "listing prefetch tail failed" in record.getMessage()
             for record in caplog.records
         )
-
-
-class _SdistFilesClient:
-    """A client whose PKG-INFO read returns a fixed pair of files."""
-
-    def __init__(self, pyproject: str | None) -> None:
-        self._pyproject = pyproject
-
-    async def get_sdist_files(
-        self,
-        package: str,
-        version: str,
-        sdist_url: str,
-        sdist_hashes: tuple[tuple[str, str], ...] = (),
-    ) -> tuple[str | None, str | None]:
-        return ("Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n", self._pyproject)
-
-
-_HELD_SDIST_KEY = sdist_artifact_key("1.0", "https://f.example/pkg-1.0.tar.gz")
 
 
 class TestSdistArchiveHolding:
@@ -4324,57 +3793,43 @@ class TestSdistArchiveHolding:
     ) -> None:
         assert builds_remote_sdists(config) is holds
 
-    def _fetched_with_pyproject(
+    def _publish_with_held_archive(
         self, pyproject: str | None, config: ResolveInputs | None
     ) -> tuple[FetchCoordinator, SdistArchiveHold]:
-        """Fetch one version's sdist files with its archive already held.
-
-        The hold is attached to the coordinator only when ``config`` would give
-        it one, so it comes back untouched for a resolve that holds nothing.
-        Returns the coordinator and the hold.
-        """
-        coord = _coord(build_config=config)
+        """Publish the metadata while the archive is held for a possible build."""
+        coord = FetchCoordinator(_RaiseOnGetTransport(), build_config=config)
         hold = SdistArchiveHold()
-        hold.put("pkg", _HELD_SDIST_KEY, b"archive bytes")
+        hold.put("pkg", _SDIST_KEY, b"archive bytes")
         coord._sdist_archive_hold = hold if coord._holds_sdist_archives else None
 
-        asyncio.run(
-            coord._fetch_sdist(
-                client=_SdistFilesClient(pyproject),  # type: ignore[arg-type]
-                req=fetch_requests.SdistMetadata(
-                    package="pkg",
-                    version="1.0",
-                    url="https://f.example/pkg-1.0.tar.gz",
-                ),
-            )
-        )
+        coord._publish_sdist_files("pkg", _SDIST_KEY, _PKG_INFO, pyproject)
         return coord, hold
 
     def test_a_static_pyproject_releases_the_archive(self) -> None:
         """A pyproject that declares the deps means the version never builds."""
         config = ResolveInputs(build_policy=BuildPolicy.BUILD_REMOTE)
-        coord, hold = self._fetched_with_pyproject(
+        coord, hold = self._publish_with_held_archive(
             '[project]\nname = "pkg"\ndependencies = []\n', config
         )
 
-        assert hold.take("pkg", _HELD_SDIST_KEY) is None
-        assert coord.index.get_sdist_pyproject("pkg", _HELD_SDIST_KEY) is not None
+        assert hold.take("pkg", _SDIST_KEY) is None
+        assert coord.index.get_sdist_pyproject("pkg", _SDIST_KEY) is not None
 
     @pytest.mark.parametrize("field", ["dependencies", "requires-python"])
     def test_a_dynamic_pyproject_keeps_the_archive(self, field: str) -> None:
         """Keep the source bytes when the backend supplies resolution metadata."""
         config = ResolveInputs(build_policy=BuildPolicy.BUILD_REMOTE)
-        _, hold = self._fetched_with_pyproject(
+        _, hold = self._publish_with_held_archive(
             f'[project]\nname = "pkg"\ndynamic = ["{field}"]\n', config
         )
 
-        assert hold.take("pkg", _HELD_SDIST_KEY) == b"archive bytes"
+        assert hold.take("pkg", _SDIST_KEY) == b"archive bytes"
 
     def test_an_sdist_without_a_pyproject_keeps_the_archive(self) -> None:
         config = ResolveInputs(build_policy=BuildPolicy.BUILD_REMOTE)
-        _, hold = self._fetched_with_pyproject(None, config)
+        _, hold = self._publish_with_held_archive(None, config)
 
-        assert hold.take("pkg", _HELD_SDIST_KEY) == b"archive bytes"
+        assert hold.take("pkg", _SDIST_KEY) == b"archive bytes"
 
     def test_an_unparseable_pyproject_keeps_the_archive_and_the_pkg_info(self) -> None:
         """A pyproject that will not parse reads as one the sdist never shipped.
@@ -4382,80 +3837,44 @@ class TestSdistArchiveHolding:
         The source here starts with a UTF-8 BOM, which tomli rejects.
         """
         config = ResolveInputs(build_policy=BuildPolicy.BUILD_REMOTE)
-        coord, hold = self._fetched_with_pyproject(
+        coord, hold = self._publish_with_held_archive(
             '\ufeff[project]\nname = "pkg"\ndependencies = []\n', config
         )
 
-        assert hold.take("pkg", _HELD_SDIST_KEY) == b"archive bytes"
-        assert coord.index.get_sdist_pyproject("pkg", _HELD_SDIST_KEY) is None
-        assert coord.index.get_metadata("pkg", _HELD_SDIST_KEY) == (
-            "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n"
-        )
+        assert hold.take("pkg", _SDIST_KEY) == b"archive bytes"
+        assert coord.index.get_sdist_pyproject("pkg", _SDIST_KEY) is None
+        assert coord.index.get_metadata("pkg", _SDIST_KEY) == _PKG_INFO
 
     def test_a_resolve_that_holds_nothing_still_stores_the_pyproject(self) -> None:
         """The release is skipped when there is no hold to release from."""
-        coord, hold = self._fetched_with_pyproject(
+        coord, hold = self._publish_with_held_archive(
             '[project]\nname = "pkg"\ndependencies = []\n', None
         )
 
         assert coord._sdist_archive_hold is None
-        assert hold.take("pkg", _HELD_SDIST_KEY) == b"archive bytes"
-        assert coord.index.get_sdist_pyproject("pkg", _HELD_SDIST_KEY) is not None
+        assert hold.take("pkg", _SDIST_KEY) == b"archive bytes"
+        assert coord.index.get_sdist_pyproject("pkg", _SDIST_KEY) is not None
 
-    def _sdist_bytes(self) -> bytes:
-        """A gzipped sdist carrying a PKG-INFO and no pyproject.toml."""
-        body = b"Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n"
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            info = tarfile.TarInfo(name="pkg-1.0/PKG-INFO")
-            info.size = len(body)
-            tar.addfile(info, io.BytesIO(body))
-        return buf.getvalue()
-
+    @pytest.mark.parametrize(
+        ("config", "downloads"),
+        [
+            (ResolveInputs(build_policy=BuildPolicy.BUILD_REMOTE), 1),
+            (None, 2),
+        ],
+    )
     @respx.mock
-    def test_a_build_remote_run_reads_the_archive_once(self) -> None:
-        """The build's archive is the PKG-INFO read's own download."""
-        archive = self._sdist_bytes()
-        url = "https://files.example.com/pkg-1.0.tar.gz"
-        route = respx.get(url).mock(return_value=httpx.Response(200, content=archive))
-        config = ResolveInputs(build_policy=BuildPolicy.BUILD_REMOTE)
+    def test_only_a_remote_build_reuses_the_download(
+        self, config: ResolveInputs | None, downloads: int
+    ) -> None:
+        archive = _sdist_bytes()
+        route = respx.get(_SDIST_URL).respond(content=archive)
 
         with _coord(build_config=config) as coord:
-            coord.request_sdist("pkg", "1.0", url).wait(timeout=5)
-            coord.request_sdist_archive("pkg", "1.0", url).wait(timeout=5)
+            assert coord.request_sdist("pkg", "1.0", _SDIST_URL).wait(timeout=5)
+            assert coord.request_sdist_archive("pkg", "1.0", _SDIST_URL).wait(timeout=5)
 
-            assert (
-                coord.index.get_sdist_archive(
-                    "pkg",
-                    sdist_artifact_key(
-                        "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-                    ),
-                )
-                == archive
-            )
-            assert route.call_count == 1
-
-    @respx.mock
-    def test_a_run_that_cannot_build_reads_the_archive_twice(self) -> None:
-        """A config without build-remote holds nothing, so the build downloads."""
-        archive = self._sdist_bytes()
-        url = "https://files.example.com/pkg-1.0.tar.gz"
-        route = respx.get(url).mock(return_value=httpx.Response(200, content=archive))
-
-        with _coord() as coord:
-            coord.request_sdist("pkg", "1.0", url).wait(timeout=5)
-            coord.request_sdist_archive("pkg", "1.0", url).wait(timeout=5)
-
-            assert (
-                coord.index.get_sdist_archive(
-                    "pkg",
-                    sdist_artifact_key(
-                        "1.0", "https://files.example.com/pkg-1.0.tar.gz"
-                    ),
-                )
-                == archive
-            )
-            assert route.call_count == 2
+            assert coord.index.get_sdist_archive("pkg", _SDIST_KEY) == archive
+            assert route.call_count == downloads
 
     def test_the_fetcher_loop_drops_what_it_still_holds(self) -> None:
         """Nothing takes from the hold once the loop is gone."""
@@ -4550,6 +3969,7 @@ class TestSyncMetadata:
         reads: list[str] = []
 
         class ThreadCache(OnDiskCache):
+            @override
             def get_metadata(self, package: str, metadata_url: str) -> str | None:
                 reads.append(threading.current_thread().name)
                 return super().get_metadata(package, metadata_url)
@@ -4574,8 +3994,7 @@ class TestSyncMetadata:
         cold_url = "https://f.com/cold.whl.metadata"
         cache.put_metadata("pkg", warm_url, "warm text")
         route = respx.get(cold_url).respond(200, text="cold text")
-        with _coord(cache_backend=cache) as coord:
-            calls = _spy_submit(coord)
+        with _coord(cache_backend=cache) as coord, _submissions(coord) as calls:
             results = coord.request_metadata_batch(
                 [
                     ("pkg", "1.0", warm_url, None),
@@ -4675,10 +4094,11 @@ def cache_first_network(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             headers={"Cache-Control": "max-age=3600", "Content-Type": content_type},
         )
 
-    def create(**options: Any) -> httpx2.AsyncClient:
-        return client_type(transport=httpx2.MockTransport(response), **options)
-
-    monkeypatch.setattr(httpx2, "AsyncClient", create)
+    monkeypatch.setattr(
+        httpx2,
+        "AsyncClient",
+        partial(client_type, transport=httpx2.MockTransport(response)),
+    )
     return requests
 
 
@@ -4734,7 +4154,7 @@ class TestCacheFirst:
         backend = OnDiskCache(tmp_path / "explicit", _PYPI)
         backend.put_negative("pkg", CachePolicy(int(time.time()), 600, None))
         directory = tmp_path / "worker"
-        files = [_sync_sdist()]
+        files = [make_sdist()]
         _warm_parsed(OnDiskCache(directory, _PYPI), "pkg", files)
 
         with FetchCoordinator(
@@ -4751,24 +4171,21 @@ class TestCacheFirst:
         cache_first_network: list[str],
         fetcher_starts: list[threading.Thread],
     ) -> None:
-        url = "https://files.example.com/pkg-1.0.tar.gz"
-        source = sdist_artifact_key("1.0", url)
         cache = OnDiskCache(tmp_path, _PYPI)
-        metadata = make_metadata("pkg", "1.0")
         pyproject = '[project]\nname = "pkg"\ndependencies = ["idna"]\n'
-        cache.put_sdist_files("pkg", source, metadata, pyproject)
+        cache.put_sdist_files("pkg", _SDIST_KEY, _PKG_INFO, pyproject)
 
         with FetchCoordinator(
             Httpx2AsyncTransport(), cache_backend=cache, start_on_demand=True
         ) as coord:
-            event = coord.request_sdist("pkg", "1.0", url)
+            event = coord.request_sdist("pkg", "1.0", _SDIST_URL)
 
             assert event.is_set()
-            assert coord.index.get_metadata("pkg", source) == metadata
-            assert coord.index.get_sdist_pyproject("pkg", source) == {
+            assert coord.index.get_metadata("pkg", _SDIST_KEY) == _PKG_INFO
+            assert coord.index.get_sdist_pyproject("pkg", _SDIST_KEY) == {
                 "project": {"name": "pkg", "dependencies": ["idna"]}
             }
-            assert coord.request_sdist("pkg", "1.0", url).is_set()
+            assert coord.request_sdist("pkg", "1.0", _SDIST_URL).is_set()
 
         assert not fetcher_starts
         assert not cache_first_network
@@ -4780,7 +4197,6 @@ class TestCacheFirst:
         fetcher_starts: list[threading.Thread],
     ) -> None:
         cache = OnDiskCache(tmp_path, _PYPI)
-        url = "https://files.example.com/pkg-1.0.tar.gz"
 
         with FetchCoordinator(
             Httpx2AsyncTransport(),
@@ -4788,7 +4204,7 @@ class TestCacheFirst:
             offline=True,
             start_on_demand=True,
         ) as coord:
-            event = coord.request_sdist("pkg", "1.0", url)
+            event = coord.request_sdist("pkg", "1.0", _SDIST_URL)
 
             assert event.wait(timeout=5)
             assert len(fetcher_starts) == 1
@@ -4805,7 +4221,7 @@ class TestCacheFirst:
         offline: bool,
     ) -> None:
         cache = OnDiskCache(tmp_path, "https://pypi.org/simple/")
-        files = [_sync_sdist()]
+        files = [make_sdist()]
         _warm_parsed(cache, "pkg", files, fresh=fresh)
         transport = Httpx2AsyncTransport()
         coord = FetchCoordinator(
@@ -4831,7 +4247,7 @@ class TestCacheFirst:
         fetcher_starts: list[threading.Thread],
     ) -> None:
         cache = OnDiskCache(tmp_path, "https://pypi.org/simple/")
-        wheel = _sync_wheel()
+        wheel = make_wheel()
         _warm_parsed(cache, "pkg", [wheel])
         url = wheel.metadata_url
         assert url is not None
@@ -4864,13 +4280,14 @@ class TestCacheFirst:
         _warm_parsed(
             cache,
             "pkg",
-            [_sync_sdist()],
+            [make_sdist()],
             fresh=condition != "stale",
             blob=condition != "missing",
-            digest_override="foreign" if condition == "digest" else None,
+            digest_override="0" * 64 if condition == "digest" else None,
         )
         if condition == "garbage":
             cache.put_simple_parsed("pkg", b"broken parsed snapshot")
+
         coord = FetchCoordinator(
             Httpx2AsyncTransport(), cache_backend=cache, start_on_demand=True
         )
@@ -4888,7 +4305,7 @@ class TestCacheFirst:
         fetcher_starts: list[threading.Thread],
     ) -> None:
         cache = OnDiskCache(tmp_path, "https://pypi.org/simple/")
-        _warm_parsed(cache, "pkg", [_sync_sdist()])
+        _warm_parsed(cache, "pkg", [make_sdist()])
         coord = FetchCoordinator(
             Httpx2AsyncTransport(), cache_backend=cache, start_on_demand=True
         )
@@ -4995,7 +4412,7 @@ class TestCacheFirst:
         fetcher_starts: list[threading.Thread],
     ) -> None:
         cache = OnDiskCache(tmp_path, "https://pypi.org/simple/")
-        files = [_sync_sdist()]
+        files = [make_sdist()]
         _warm_parsed(cache, "pkg", files)
         coord = FetchCoordinator(
             Httpx2AsyncTransport(), cache_backend=cache, start_on_demand=True
@@ -5084,7 +4501,7 @@ class TestCacheFirst:
         ready = coord._queue_ready
         later = threading.Event()
 
-        def failed_run(coroutine: Any) -> NoReturn:
+        def failed_run(coroutine: CoroutineType[object, None, None]) -> NoReturn:
             coroutine.close()
             coord._queue_ready = later
             msg = "event loop creation failed"

@@ -59,8 +59,8 @@ from nab_index.simple.cached import CachedAsyncSimpleClient
 from nab_index.simple.client import AsyncSimpleClient
 from nab_index.simple.files import SdistFile, WheelFile
 from nab_test_support import get_int_max_str_digits
+from nab_test_support.archives import build_tarball
 
-from ..archives import build_tarball
 from ..http_fixtures import QueueTransport, Response
 
 pytestmark = pytest.mark.anyio

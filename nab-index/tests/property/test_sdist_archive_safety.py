@@ -26,8 +26,8 @@ from hypothesis import strategies as st
 from nab_index.archive.extract import extract_sdist_archive
 from nab_index.archive.sdist import read_sdist_metadata
 from nab_index.file_urls import parse_file_url
+from nab_test_support.archives import build_tarball
 
-from ..archives import build_tarball
 from .settings import PROPERTY_SETTINGS
 
 pytestmark = pytest.mark.property
