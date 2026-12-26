@@ -12,7 +12,7 @@ import errno
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 import tomli
@@ -20,12 +20,14 @@ from packaging.requirements import InvalidRequirement
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
+from nab_project._build import runner
 from nab_project.build_backend import (
     BuildBackendError,
     extract_metadata,
     extract_static_metadata,
 )
-from nab_provider.metadata import parse_metadata
+from nab_project.inputs import ResolveInputs
+from nab_provider.metadata import WheelMetadata, parse_metadata
 from nab_provider.requirements.project import InvalidProjectRequirementError
 from nab_test_support import get_int_max_str_digits
 
@@ -506,54 +508,41 @@ class TestExtractMetadata:
             extract_metadata(tmp_path)
 
     def test_dynamic_path_with_config_invokes_runner(self, tmp_path: Path) -> None:
-        """When config is supplied, the dynamic path imports and calls
-        ``run_build_backend``.  We mock the runner so the test stays
-        hermetic: covering the import + happy-path call.
-        """
         _write_pyproject(
-            tmp_path,
-            """
-            [project]
-            name = "foo"
-            version = "1.0"
-            dynamic = ["dependencies"]
-            """,
+            tmp_path, '[project]\nname="foo"\nversion="1.0"\ndynamic=["dependencies"]'
         )
-        sentinel = MagicMock(name="WheelMetadata")
-        with patch(
-            "nab_project._build.runner.run_build_backend",
-            return_value=sentinel,
-        ) as m:
-            result = extract_metadata(tmp_path, config=MagicMock(name="config"))
-        assert result is sentinel
-        m.assert_called_once()
+        config = ResolveInputs()
+        metadata = WheelMetadata(name="foo", version=Version("1.0"))
 
-    def test_dynamic_path_remaps_runner_error(self, tmp_path: Path) -> None:
-        """``BuildBackendError`` from the runner is re-raised under the
-        legacy class so existing call sites' ``except`` clauses
-        continue to match.
-        """
-        _write_pyproject(
+        with patch.object(
+            runner, "run_build_backend", autospec=True, return_value=metadata
+        ) as build:
+            result = extract_metadata(tmp_path, config=config)
+
+        assert result is metadata
+        build.assert_called_once_with(
             tmp_path,
-            """
-            [project]
-            name = "foo"
-            version = "1.0"
-            dynamic = ["dependencies"]
-            """,
+            config=config,
+            offline=False,
+            transport_factory=None,
+            on_metadata=None,
         )
-        from nab_project._build.runner import (
-            BuildBackendError as RunnerError,
+
+    def test_dynamic_path_preserves_runner_error(self, tmp_path: Path) -> None:
+        _write_pyproject(
+            tmp_path, '[project]\nname="foo"\nversion="1.0"\ndynamic=["dependencies"]'
         )
+        failure = BuildBackendError("backend exploded")
 
         with (
-            patch(
-                "nab_project._build.runner.run_build_backend",
-                side_effect=RunnerError("backend exploded"),
+            patch.object(
+                runner, "run_build_backend", autospec=True, side_effect=failure
             ),
-            pytest.raises(BuildBackendError, match="backend exploded"),
+            pytest.raises(BuildBackendError, match="backend exploded") as caught,
         ):
-            extract_metadata(tmp_path, config=MagicMock(name="config"))
+            extract_metadata(tmp_path, config=ResolveInputs())
+
+        assert caught.value is failure
 
 
 class TestStaticRequirementValidation:

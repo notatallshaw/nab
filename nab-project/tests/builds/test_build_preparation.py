@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import pytest
@@ -454,9 +455,7 @@ def test_prepared_wheels_follow_the_selected_lock(tmp_path: Path) -> None:
     assert destination.get(stale.url, "sha256", digest) is None
 
 
-def test_worker_declines_non_index_pins(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_worker_declines_non_index_pins(tmp_path: Path) -> None:
     target = ResolveTarget.for_host()
     lock = LockInput(
         targets={
@@ -466,13 +465,13 @@ def test_worker_declines_non_index_pins(
             ),
         }
     )
-    monkeypatch.setattr(
-        BuildRequirements, "_resolve_requirements", lambda *_args, **_kwargs: lock
-    )
 
-    assert (
-        BuildRequirements.prepare_requirement_metadata(
+    with patch.object(
+        BuildRequirements, "_resolve_requirements", autospec=True, return_value=lock
+    ) as resolve:
+        wheel = BuildRequirements.prepare_requirement_metadata(
             "builder", ResolveInputs(), tmp_path, Urllib3AsyncTransport
         )
-        is None
-    )
+
+    resolve.assert_called_once()
+    assert wheel is None

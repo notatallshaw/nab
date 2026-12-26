@@ -631,6 +631,7 @@ include = [
     "nab-provider/src",
     "nab-provider/tests",
     "nab-project/src",
+    "nab-project/tests/builds",
     "nab-project/tests/inputs",
     "nab-project/tests/universal",
     "nab-project/tests/yanking",
