@@ -1467,7 +1467,7 @@ class TestBuildResolverInputs:
     def test_vcs_url_refused_by_default_policy(self) -> None:
         """The default policy requires a source declaration."""
         env = _linux_311().marker_env
-        with pytest.raises(UnsupportedVcsError, match='vcs.policy is "declared"'):
+        with pytest.raises(UnsupportedVcsError, match=r'vcs\.policy is "declared"'):
             build_resolver_inputs(
                 _reqs(f"pkg @ git+https://example.com/pkg.git@{_FORTY_SHA}"),
                 VcsConfig(),
@@ -1478,7 +1478,7 @@ class TestBuildResolverInputs:
     def test_url_constraint_refused(self) -> None:
         """A direct-URL constraint is refused the same way as a requirement."""
         env = _linux_311().marker_env
-        with pytest.raises(UnsupportedVcsError, match='vcs.policy is "declared"'):
+        with pytest.raises(UnsupportedVcsError, match=r'vcs\.policy is "declared"'):
             build_resolver_inputs(
                 _reqs(f"pkg @ git+https://example.com/pkg.git@{_FORTY_SHA}"),
                 VcsConfig(),
@@ -2627,7 +2627,7 @@ class TestResolveWithCoordinator:
         The constraint leaves ``aaa==3.0`` the only candidate, so the
         proxy pins it and the miss is reported against it.
         """
-        with pytest.raises(MissingExtraError, match="aaa==3.0"):
+        with pytest.raises(MissingExtraError, match=r"aaa==3\.0"):
             resolve_with_coordinator(
                 self._dropped_extra_coordinator(),
                 _one_target(),

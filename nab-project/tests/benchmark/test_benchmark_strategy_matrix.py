@@ -1082,7 +1082,7 @@ def test_target_marker_declarations_require_string_values(
     definition: dict[str, object],
 ) -> None:
 
-    with pytest.raises(TypeError, match="must be .*string"):
+    with pytest.raises(TypeError, match=r"must be .*string"):
         scenarios.parse_marker_environment("invalid", definition)
 
 
@@ -3558,7 +3558,7 @@ def test_canonical_scenario_cannot_override_execution_strategy(tmp_path: Path) -
     path = tmp_path / "quick.toml"
     path.write_text('[example]\nresolution = "lowest"\n', encoding="utf-8")
 
-    with pytest.raises(ValueError, match="declares resolution policy.*example"):
+    with pytest.raises(ValueError, match=r"declares resolution policy.*example"):
         scenarios.load_standard_corpus([path])
 
 
@@ -4538,7 +4538,7 @@ def test_profile_rejects_an_unsupported_scenario_with_its_reason() -> None:
     profile = profile_scenario
     scenario = {"unsupported_reason": "requires a Windows-only distribution"}
     with pytest.raises(
-        SystemExit, match="example:.*requires a Windows-only distribution"
+        SystemExit, match=r"example:.*requires a Windows-only distribution"
     ):
         profile.build_inputs("example", scenario)
 

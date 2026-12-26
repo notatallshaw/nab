@@ -1037,7 +1037,7 @@ class TestListingFilterSharedAcrossPythons:
         assert py311.stats.excluded_by_python == 1
 
         with pytest.raises(
-            InvalidUploadTimeError, match="pkg 2.0 has a timezone-naive"
+            InvalidUploadTimeError, match=r"pkg 2\.0 has a timezone-naive"
         ):
             py312.fetch_versions("pkg")
 
@@ -1393,7 +1393,7 @@ class TestVcsConfigPlumbing:
             name="pkg",
             url=f"git+https://example.com/pkg.git@{_FORTY_SHA}",
         )
-        with pytest.raises(UnsupportedVcsError, match="vcs.allowed-schemes"):
+        with pytest.raises(UnsupportedVcsError, match=r"vcs\.allowed-schemes"):
             Provider(
                 coordinator,
                 _LINUX_TARGET,
@@ -1803,5 +1803,5 @@ class TestTwoInstallableSiblingWheels:
             metadata_by_url={_sidecar(_PURE_WHEEL): _PURE_WHEEL_METADATA},
         )
         provider = Provider(coordinator, _LINUX_TARGET)
-        with pytest.raises(MetadataError, match="No metadata for pkg==1.0"):
+        with pytest.raises(MetadataError, match=r"No metadata for pkg==1\.0"):
             provider.get_dependencies("pkg", Version("1.0"))

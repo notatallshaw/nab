@@ -28,6 +28,7 @@ from .graph_oracles import (
 )
 from .strategies import (
     PROPERTY_SETTINGS,
+    dependency_graphs,
     empty_dep_graphs,
     graph_and_constraints,
     small_exhaustive_graphs,
@@ -56,6 +57,13 @@ def _check_proof(
 
 class TestProofLeavesAreTrueFacts:
     """Every external clause in an unsat proof is true in the universe."""
+
+    @pytest.mark.timeout(PROOF_TIMEOUT_SECONDS)
+    @given(graph=dependency_graphs())
+    @PROPERTY_SETTINGS
+    def test_pinned_root(self, graph: Graph) -> None:
+        """Check the proof even when the root package is itself a solver decision."""
+        _check_proof(graph, {"root": Range[int].singleton(1)})
 
     @pytest.mark.timeout(PROOF_TIMEOUT_SECONDS)
     @given(graph=small_exhaustive_graphs())

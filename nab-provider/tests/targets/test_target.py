@@ -238,7 +238,7 @@ class TestTargetPythonIsComparable:
 
     def test_an_unparseable_minor_names_itself(self) -> None:
         """Requires-Python is compared against the minor, so it is checked too."""
-        with pytest.raises(ValueError, match="python_version '3.11\\+'"):
+        with pytest.raises(ValueError, match=r"python_version '3\.11\+'"):
             ResolveTarget.for_host(
                 env_source=lambda: {**_HOST_ENV, "python_version": "3.11+"},
                 tags_source=_host_tags,
@@ -2142,7 +2142,7 @@ class TestCheckFreeThreaded:
 
     def test_a_python_below_the_abi_floor_raises(self) -> None:
         """The ``cpXYt`` ABI ships from 3.13, so no older build satisfies it."""
-        with pytest.raises(ValueError, match="CPython 3.13 or newer"):
+        with pytest.raises(ValueError, match=r"CPython 3\.13 or newer"):
             check_free_threaded(
                 platforms=[PlatformSpec("linux_x86_64", free_threaded=True)],
                 implementations=["cpython"],

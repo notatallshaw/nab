@@ -36,7 +36,8 @@ def reject_stream(kind: str, module_path: Path, target: Path) -> None:
     try:
         WRITERS[kind](target)
     except PermissionError as error:
-        assert error.errno == errno.EACCES
+        if error.errno != errno.EACCES:
+            raise
     else:
         msg = "The stream audit boundary was not reached"
         raise AssertionError(msg)
@@ -45,7 +46,8 @@ def reject_stream(kind: str, module_path: Path, target: Path) -> None:
     try:
         os.fstat(descriptor)
     except OSError as error:
-        assert error.errno == errno.EBADF
+        if error.errno != errno.EBADF:
+            raise
     else:
         os.close(descriptor)
         msg = "The staging descriptor was still open"

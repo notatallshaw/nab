@@ -517,7 +517,8 @@ class TestSpecificModeConflictValidation:
                 python_version="3.12.0",
                 inputs=ResolveInputs(conflicts=(_extras_conflict("cpu", "gpu"),)),
             )
-        label_for = {v: label for v, label in result.merged_pins()["numpy"]}
+
+        label_for = dict(result.merged_pins()["numpy"])
         assert set(label_for) == {"2.0.0", "2.1.2"}
         assert label_for["2.1.2"].endswith("-extra-cpu")
         assert label_for["2.0.0"].endswith("-extra-gpu")
@@ -2779,7 +2780,7 @@ class TestResolvePyprojectVcs:
             f'["foo @ git+https://github.com/foo/bar.git@{_FORTY}"]\n',
         )
 
-        with pytest.raises(UnsupportedVcsError, match='vcs.policy is "declared"'):
+        with pytest.raises(UnsupportedVcsError, match=r'vcs\.policy is "declared"'):
             _resolved(pyproject, _FAKE_TRANSPORT, python_version="3.12.0")
 
     def test_admitted_vcs_dependency_raises_not_implemented(
@@ -7853,42 +7854,26 @@ class TestPyprojectParsedOnce:
         assert parsed.count(body) == 1
 
 
-class TestFetchWidth:
-    """The width the resolve opens its fetches at is the caller's to set."""
+@pytest.mark.parametrize("width", [None, 3], ids=["default", "explicit"])
+def test_the_coordinator_receives_the_selected_width(
+    tmp_path: Path, width: int | None
+) -> None:
+    project = tmp_path / "pyproject.toml"
+    project.write_text('[project]\nname = "x"\nversion = "0"\ndependencies = []\n')
+    options = {} if width is None else {"max_concurrency": width}
 
-    @staticmethod
-    def _project(tmp_path: Path) -> Path:
-        pyproject = tmp_path / "pyproject.toml"
-        pyproject.write_text(
-            '[project]\nname = "x"\nversion = "0"\ndependencies = []\n'
+    with patch("nab_project.resolve.FetchCoordinator") as coordinator:
+        coordinator.return_value.__enter__.side_effect = RuntimeError(
+            "stop after construction"
         )
-        return pyproject
+        with pytest.raises(RuntimeError, match="stop after construction"):
+            _resolved(project, **options)
 
-    @staticmethod
-    def _width(path: Path, **kwargs: object) -> int:
-        """The ``max_concurrency`` the resolve hands its coordinator."""
-        with patch("nab_project.resolve.FetchCoordinator") as mock_coord_cls:
-            mock_coord_cls.return_value.__enter__ = MagicMock(
-                side_effect=RuntimeError("stop after construction")
-            )
-            try:
-                _resolved(path, **kwargs)
-            except RuntimeError:
-                pass
-
-        assert mock_coord_cls.call_args.kwargs["start_on_demand"] is True
-
-        return mock_coord_cls.call_args.kwargs["max_concurrency"]
-
-    def test_an_unset_width_is_the_named_default(self, tmp_path: Path) -> None:
-        path = self._project(tmp_path)
-
-        assert self._width(path) == DEFAULT_MAX_CONCURRENCY
-
-    def test_the_callers_width_reaches_the_coordinator(self, tmp_path: Path) -> None:
-        path = self._project(tmp_path)
-
-        assert self._width(path, max_concurrency=3) == 3
+    arguments = coordinator.call_args.kwargs
+    assert arguments["start_on_demand"] is True
+    assert arguments["max_concurrency"] == (
+        DEFAULT_MAX_CONCURRENCY if width is None else width
+    )
 
 
 @pytest.mark.parametrize(

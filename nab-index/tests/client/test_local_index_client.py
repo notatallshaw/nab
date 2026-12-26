@@ -1110,7 +1110,7 @@ class TestPep503Directory:
         )
         client = LocalIndexClient(tmp_path.as_uri())
         with pytest.raises(
-            IndexAccessError, match="requires Simple API version 2.0"
+            IndexAccessError, match=r"requires Simple API version 2\.0"
         ) as error:
             run(client.get_listing("foo"))
         assert (package_dir / "index.html").as_uri() in str(error.value)

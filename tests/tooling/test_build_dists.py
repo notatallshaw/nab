@@ -127,7 +127,7 @@ def test_install_checks_use_only_packages_in_the_target(tmp_path: Path) -> None:
     check = REPO_ROOT / "tests/native_install_checks.py"
     build_dists.run([str(python), "-I", str(check), "exact", "example"])
     # The runner has packaging, but this deliberately incomplete install does not.
-    with pytest.raises(SystemExit, match="pip .*check"):
+    with pytest.raises(SystemExit, match=r"pip .*check"):
         build_dists.check_installed(python)
 
 
@@ -200,7 +200,7 @@ def test_smoke_rejects_a_wrong_installed_version(
     monkeypatch.setattr(build_dists, "run", run)
     monkeypatch.setattr(build_dists.shutil, "which", _console)
 
-    with pytest.raises(SystemExit, match="expected.*0.0.3"):
+    with pytest.raises(SystemExit, match=r"expected.*0\.0\.3"):
         build_dists.smoke_test(dist)
 
 

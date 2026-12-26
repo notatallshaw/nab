@@ -194,7 +194,7 @@ class TestMatrixExpand:
             platforms=(PlatformSpec("linux_x86_64"),),
             python_patches={"3.11": "3.12.4"},
         )
-        with pytest.raises(ValueError, match="not a patch release of '3.11'"):
+        with pytest.raises(ValueError, match=r"not a patch release of '3\.11'"):
             matrix.expand()
 
     def test_patch_level_marker_evaluation(self) -> None:
@@ -476,7 +476,7 @@ class TestImplementationOverrides:
             },
         )
         with pytest.raises(
-            ValueError, match="free-threaded platform needs CPython 3.13"
+            ValueError, match=r"free-threaded platform needs CPython 3\.13"
         ):
             matrix.expand()
 

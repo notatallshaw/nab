@@ -391,7 +391,7 @@ class TestArchiveMaterialize:
             name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
         )
         provider = _provider([source], None)
-        with pytest.raises(UnsupportedSdistError, match="no.*archive_cache_dir"):
+        with pytest.raises(UnsupportedSdistError, match=r"no.*archive_cache_dir"):
             provider.fetch_versions("foo")
 
     def test_download_failure_raises(self, tmp_path: Path) -> None:
@@ -401,7 +401,7 @@ class TestArchiveMaterialize:
         )
         provider = _provider([source], tmp_path / "arch")
         # No bytes stored: the fetch produced nothing.
-        with pytest.raises(UnsupportedSdistError, match="download.*failed"):
+        with pytest.raises(UnsupportedSdistError, match=r"download.*failed"):
             provider.fetch_versions("foo")
 
     def test_tampered_archive_is_hard_error(self, tmp_path: Path) -> None:
@@ -1034,7 +1034,7 @@ class TestWarmArchiveCache:
 
         provider = _provider([source], cache)
 
-        with pytest.raises(UnsupportedSdistError, match="download.*failed"):
+        with pytest.raises(UnsupportedSdistError, match=r"download.*failed"):
             provider.fetch_versions("foo")
         with pytest.raises(UnsupportedSdistError, match="cache entry is incomplete"):
             archive_cache._extracted_root(target)
@@ -1052,7 +1052,7 @@ class TestWarmArchiveCache:
         (partial / "pyproject.toml").write_text(_PYPROJECT, encoding="utf-8")
         provider = _provider([source], cache)
 
-        with pytest.raises(UnsupportedSdistError, match="download.*failed"):
+        with pytest.raises(UnsupportedSdistError, match=r"download.*failed"):
             provider.fetch_versions("foo")
 
     def test_added_hash_is_checked_against_the_bytes(self, tmp_path: Path) -> None:
@@ -1125,7 +1125,7 @@ class TestWarmArchiveCache:
         (cache / digest / ".nab-hashes").unlink()
         provider = _provider([source], cache)
 
-        with pytest.raises(UnsupportedSdistError, match="download.*failed"):
+        with pytest.raises(UnsupportedSdistError, match=r"download.*failed"):
             provider.fetch_versions("foo")
 
     def test_tree_with_undecodable_hash_record_is_not_served(
@@ -1142,7 +1142,7 @@ class TestWarmArchiveCache:
         (cache / digest / ".nab-hashes").write_bytes(b"sha256=\xff\xfe\n")
         provider = _provider([source], cache)
 
-        with pytest.raises(UnsupportedSdistError, match="download.*failed"):
+        with pytest.raises(UnsupportedSdistError, match=r"download.*failed"):
             provider.fetch_versions("foo")
 
     def test_tree_with_unreadable_hash_record_is_not_served(
@@ -1159,7 +1159,7 @@ class TestWarmArchiveCache:
         _deny_access(monkeypatch, "read_text", cache / digest / ".nab-hashes")
         provider = _provider([source], cache)
 
-        with pytest.raises(UnsupportedSdistError, match="download.*failed"):
+        with pytest.raises(UnsupportedSdistError, match=r"download.*failed"):
             provider.fetch_versions("foo")
 
     def test_entry_with_unreadable_marker_is_not_served(
@@ -1176,7 +1176,7 @@ class TestWarmArchiveCache:
         _deny_access(monkeypatch, "stat", cache / digest / ".nab-complete")
         provider = _provider([source], cache)
 
-        with pytest.raises(UnsupportedSdistError, match="download.*failed"):
+        with pytest.raises(UnsupportedSdistError, match=r"download.*failed"):
             provider.fetch_versions("foo")
 
     @respx.mock
@@ -1281,7 +1281,7 @@ class TestArchiveFetch:
 
         with FetchCoordinator(transport=HttpxAsyncTransport()) as coordinator:
             provider = _fetching_provider(coordinator, source, tmp_path / "arch")
-            with pytest.raises(UnsupportedSdistError, match="absent-1.0.0"):
+            with pytest.raises(UnsupportedSdistError, match=r"absent-1\.0\.0"):
                 _fetch_bytes(provider, source)
 
 

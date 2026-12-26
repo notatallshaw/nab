@@ -98,7 +98,9 @@ def test_joint_construction_rejects_marker_subclasses_like_ordinary_construction
 
     marker = Derived('sys_platform == "linux"')
     for constructor in (MarkerSet.from_marker, MarkerSet.from_marker_with_variables):
-        with pytest.raises(TypeError, match="expected str or packaging.markers.Marker"):
+        with pytest.raises(
+            TypeError, match=r"expected str or packaging\.markers\.Marker"
+        ):
             constructor(marker)
 
 

@@ -244,7 +244,7 @@ def test_import_uv_packages_validates_a_requested_choice(
     root = tmp_path / "pyproject.toml"
     root.write_text('[project]\nname="app"\n' + settings, encoding="utf-8")
 
-    with pytest.raises(LockValidationError, match="tool.uv"):
+    with pytest.raises(LockValidationError, match=r"tool\.uv"):
         read_uv_packages(root, ())
 
 

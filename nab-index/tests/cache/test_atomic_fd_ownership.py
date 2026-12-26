@@ -50,12 +50,9 @@ def test_descriptor_is_closed_before_replacement(
     def replace(source: Path, destination: Path) -> None:
         assert opened
         for descriptor in opened:
-            try:
+            with pytest.raises(OSError, check=lambda error: error.errno == errno.EBADF):
                 os.fstat(descriptor)
-            except OSError as error:
-                assert error.errno == errno.EBADF
-            else:
-                pytest.fail("staging descriptor is still open before replacement")
+
         real_replace(source, destination)
 
     monkeypatch.setattr(atomic.os, "open", open_file)

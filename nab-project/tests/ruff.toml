@@ -1,1 +1,6 @@
 extend = "../../tests/ruff.toml"
+
+[lint.extend-per-file-ignores]
+# These are import fixtures for an isolated build, outside the test package.
+"data/backends/versioned_demo/src/versioned_demo/__init__.py" = ["INP001"]
+"data/shadowed_modules/*.py" = ["INP001"]

@@ -121,5 +121,7 @@ def test_override_conflict_preempts_no_versions(scenario: str, package: str) -> 
     )
     resolver = Resolver(provider, range_type=VersionRange, root_version="0")
 
-    with pytest.raises(OverrideConflictError, match="override conflict for bravo==1.0"):
+    with pytest.raises(
+        OverrideConflictError, match=r"override conflict for bravo==1\.0"
+    ):
         resolver.resolve(requirements)

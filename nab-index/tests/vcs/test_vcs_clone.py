@@ -299,14 +299,16 @@ class TestPrepareClone:
 
         run_calls: list[list[str]] = []
 
-        def fake_run(cmd: list[str], **_kwargs: object) -> object:
+        def fake_run(
+            cmd: list[str], **_kwargs: object
+        ) -> subprocess.CompletedProcess[bytes]:
             run_calls.append(cmd)
             if cmd[:3] == ["git", "init", "--quiet"]:
-                # Simulate a populated .git directory after init
-                (cmd_cwd := _kwargs.get("cwd"))  # type: ignore[func-returns-value]
-                if cmd_cwd is not None:
-                    (Path(str(cmd_cwd)) / ".git").mkdir(exist_ok=True)
-            return type("P", (), {"returncode": 0})()
+                directory = _kwargs["cwd"]
+                assert isinstance(directory, Path)
+                (directory / ".git").mkdir(exist_ok=True)
+
+            return subprocess.CompletedProcess(cmd, 0)
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         req = VcsRequest("git", "https://example/repo.git", sha, "")
@@ -324,10 +326,13 @@ class TestPrepareClone:
     ) -> None:
         sha = "e" * 40
 
-        def fake_run(cmd: list[str], **_kwargs: object) -> object:
+        def fake_run(
+            cmd: list[str], **_kwargs: object
+        ) -> subprocess.CompletedProcess[bytes]:
             if cmd[:2] == ["git", "fetch"]:
                 raise subprocess.CalledProcessError(128, cmd)
-            return type("P", (), {"returncode": 0})()
+
+            return subprocess.CompletedProcess(cmd, 0)
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         req = VcsRequest("git", "https://example/repo.git", sha, "")
@@ -339,7 +344,7 @@ class TestPrepareClone:
             for entry in cache.rglob("*"):
                 assert (
                     not entry.is_dir()
-                    or entry.name in {"vcs"}
+                    or entry.name == "vcs"
                     or not list(entry.iterdir())
                 ), f"partial clone left behind at {entry}"
 

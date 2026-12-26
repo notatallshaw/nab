@@ -54,7 +54,7 @@ def _resolve_path_as(
     original_resolve = Path.resolve
     resolved_target = target.resolve()
 
-    def resolve(candidate: Path, strict: bool = False) -> Path:
+    def resolve(candidate: Path, *, strict: bool = False) -> Path:
         if candidate == path:
             return resolved_target
         return original_resolve(candidate, strict=strict)

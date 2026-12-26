@@ -272,7 +272,7 @@ def test_plan_rejects_non_release_version() -> None:
 
 
 def test_plan_rejects_non_dev_current() -> None:
-    with pytest.raises(SystemExit, match="expected a .dev"):
+    with pytest.raises(SystemExit, match=r"expected a \.dev"):
         release._plan("0.0.3", "0.0.2", None)
 
 
