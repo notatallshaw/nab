@@ -14,13 +14,14 @@ from nab.cli import run
 from nab.config.ladder import (
     Layer,
     Origin,
+    Settings,
     SourceKind,
     build_cli_layer,
     build_cli_overrides,
     resolve_config,
 )
 from nab.config.model import read_pyproject_config
-from nab.config.registry import OPTIONS
+from nab.config.registry import LOCAL_SOURCES, OPTIONS
 from nab_project import toml_io
 from nab_project.project_input.document import InputFormat
 from nab_project.toml_writer import dumps_value
@@ -62,11 +63,11 @@ def project(directory: Path) -> Path:
 
 
 def test_every_file_only_setting_has_a_roundtrip_case() -> None:
-    assert {key for key, _value in _FILE_ONLY_SETTINGS} == {
-        row.name
-        for row in OPTIONS
-        if row.scope is Scope.PROJECT and row.cli_flag is None
-    }
+    keys = {key for key, _value in _FILE_ONLY_SETTINGS}
+    project_rows = [row for row in OPTIONS if row.scope is Scope.PROJECT]
+
+    assert keys == {row.name for row in project_rows if row.cli_flag is None}
+    assert keys == {row.name for row in project_rows if row.cli_param is None}
 
 
 @pytest.mark.parametrize(("key", "value"), _FILE_ONLY_SETTINGS)
@@ -247,6 +248,7 @@ def test_every_user_setting_reaches_the_run_controls(spec: Opt, tmp_path: Path) 
     elif spec.vtype is VType.STR:
         raw = spec.sample
     else:
+        assert isinstance(spec.rdefault, int)
         raw = spec.rdefault + 1
 
     expected = spec.parse(raw, "test CLI value")
@@ -478,5 +480,6 @@ def test_relative_source_assignment_uses_the_cli_working_directory(
         discover_workspace=False,
     )
 
-    assert effective["local-sources"].value[0].path == str(working / "source")
-    assert config.local_sources[0].path == str(working / "source")
+    sources = Settings(effective)[LOCAL_SOURCES].value
+    assert sources == config.local_sources
+    assert [item.path for item in sources] == [str(working / "source")]

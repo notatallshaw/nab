@@ -13,7 +13,9 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "nab._run",
+    "nab.config",
     "nab.config.errors",
+    "nab.config.ladder",
     "nab.output",
     "nab_index.cache",
     "pathlib",
@@ -28,7 +30,9 @@ from typing import get_args
 from nab_index.cache import OnDiskCache, is_recognized_bucket
 
 from .._run import default_cache_dir, effective_config, exit_config_error
+from ..config import registry
 from ..config.errors import SourceConfigError
+from ..config.ladder import Settings
 from ..flagtypes import CacheAction, CacheKind
 from ..output import printer
 
@@ -79,7 +83,7 @@ def _cache_root(cache_dir: Path | None) -> Path:
     except SourceConfigError as exc:
         exit_config_error(exc)
 
-    configured = effective["cache-dir"].value
+    configured = Settings(effective)[registry.CACHE_DIR].value
     return default_cache_dir() if configured is None else configured
 
 

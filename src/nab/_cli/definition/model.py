@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import enum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar
 
 from ..._compat import override
 
@@ -14,7 +14,15 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from typing import NoReturn
 
+    from typing_extensions import TypeVar as TypeVarWithDefault
+
     from ...flagtypes import EnumValue
+
+    _Default_co = TypeVarWithDefault("_Default_co", covariant=True, default=object)
+    _Value_co = TypeVarWithDefault("_Value_co", covariant=True, default=object)
+else:
+    _Default_co = TypeVar("_Default_co", covariant=True)
+    _Value_co = TypeVar("_Value_co", covariant=True)
 
 
 __all__ = [
@@ -122,7 +130,7 @@ _ALLOWED_TOML_SOURCES = {
 }
 
 
-class Opt:
+class Opt(Generic[_Value_co, _Default_co]):
     """One option: everything nab knows about it, in one place.
 
     The first argument is the configuration key on a layered row and the
@@ -171,7 +179,6 @@ class Opt:
     env: bool
     commands: tuple[str, ...]
     default: Default
-    rdefault: Any
     required: bool
     type_label: str
     sample: str
@@ -196,10 +203,10 @@ class Opt:
         env: bool = False,
         commands: tuple[str, ...] = (),
         default: Default = UNSET,
-        rdefault: Any = UNSET,
+        rdefault: _Default_co | Unset = UNSET,
         required: bool = False,
-        parse: Callable[[object, str], Any] | None = None,
-        render: Callable[[Any], str] | None = None,
+        parse: Callable[[object, str], _Value_co] | None = None,
+        render: Callable[[_Value_co | _Default_co], str] | None = None,
         type_label: str = "",
         sample: str = "",
         short: str = "",
@@ -226,13 +233,19 @@ class Opt:
         self.env = env
         self.commands = commands
         self.default = default
-        self.rdefault = rdefault
+        self.rdefault: Final = rdefault
         self.required = required
 
-        # Annotated here, not in the field block: zuban reads a class-level
-        # ``Callable`` as a method and drops the first argument at every call.
-        self.parse: Callable[[object, str], Any] = _no_hook if parse is None else parse
-        self.render: Callable[[Any], str] = _no_hook if render is None else render
+        # A class-level Callable would bind the parser's first argument in zuban.
+        self.parse: Final[Callable[[object, str], _Value_co]] = (
+            _no_hook if parse is None else parse
+        )
+
+        # The constructor checks both accepted types. The inspector iterates
+        # mixed rows and always passes the renderer its own row's value.
+        self.render: Final[Callable[[Any], str]] = (
+            _no_hook if render is None else render
+        )
 
         self.type_label = type_label
         self.sample = sample

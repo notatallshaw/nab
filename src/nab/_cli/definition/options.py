@@ -580,7 +580,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
     )
 
     http_backend = Value[HttpBackend | None](
-        key=Layer[str](
+        key=Layer[HttpBackend](
             rdefault="urllib3",
             parse=scalars.parse_http_backend,
             render=hooks.render_text,
@@ -617,7 +617,7 @@ class UserKeys(Table, on=_LAYERED, scope=Scope.USER, docs="reference/cli.md"):
     )
 
     format = Value[LockFormat | None](
-        key=Layer[str](
+        key=Layer[LockFormat](
             rdefault="pylock", parse=scalars.parse_lock_format, render=hooks.render_text
         ),
         env=True,

@@ -410,6 +410,11 @@ def _source(module: str) -> str:
     return module
 
 
+def _option_name(row: Opt) -> str:
+    """Return the Python identifier for a configuration key."""
+    return row.name.upper().replace("-", "_")
+
+
 def _registry_text() -> str:
     """Build the generated registry from keyed and sub-table rows."""
     imports = _Imports()
@@ -417,15 +422,30 @@ def _registry_text() -> str:
     options = _tuple_text("OPTIONS", keyed, imports)
     sub_rows = _tuple_text("SUB_ROWS", [row for row in ALL if row.under], imports)
 
-    body = f"{options}\n\n{sub_rows}"
+    # Keep a name for each row so consumers retain its parser and default types.
+    names = [_option_name(row) for row in keyed]
+    groups = _wrapped("", names, ",", indent=_INDENT)
+    bindings = "\n".join(["(", *groups, ") = OPTIONS"])
+    body = f"{options}\n\n{bindings}\n\n{sub_rows}"
     return f"{_REGISTRY_HEADER}\n{imports.block()}\n\n{body}\n\n# fmt: on\n"
 
 
 def _tuple_text(name: str, rows: Sequence[Opt], imports: _Imports) -> str:
-    """Write one named tuple of rows, in declaration order."""
+    """Write the rows in declaration order and preserve literal defaults."""
+    # A bare string would widen a choice like "pylock" to any string.
+    defaults = []
+    for row in rows:
+        if type(row.rdefault) is str:
+            literal = imports.add("typing", "Literal")
+            value = _literal(row.rdefault)
+            defaults.append(
+                f"_DEFAULT_{_option_name(row)}: {literal}[{value}] = {value}"
+            )
+
     lines = [line for row in rows for line in _opt_lines(row, imports)]
+    prefix = "\n".join(defaults) + "\n\n" if defaults else ""
     body = "\n".join(lines)
-    return f"{name}: tuple[Opt, ...] = (\n{body}\n)"
+    return f"{prefix}{name} = (\n{body}\n)"
 
 
 def _opt_lines(row: Opt, imports: _Imports) -> list[str]:
@@ -437,7 +457,9 @@ def _opt_lines(row: Opt, imports: _Imports) -> list[str]:
             continue
 
         value = getattr(row, name)
-        if value != unwritten:
+        if name == "rdefault" and type(value) is str:
+            lines.append(f"{_INDENT * 2}rdefault=_DEFAULT_{_option_name(row)},")
+        elif value != unwritten:
             lines.extend(_keyword(f"{name}=", value, imports, row))
 
     # The per-row rules already ran on the declaration this row came from.
@@ -487,11 +509,15 @@ def _named(cls: type, imports: _Imports) -> str:
 
 def _proxy(value: MappingProxyType[Any, Any], imports: _Imports, row: Opt) -> str:
     """Write a read-only mapping as the ``MappingProxyType`` call that builds it."""
+    call = imports.add("types", "MappingProxyType")
+    if not value:
+        no_return = imports.add("typing", "NoReturn")
+        return f"{call}[str, {no_return}]({{}})"
+
     entries = ", ".join(
         f"{_spell(key, imports, row)}: {_spell(item, imports, row)}"
         for key, item in value.items()
     )
-    call = imports.add("types", "MappingProxyType")
     return f"{call}({{{entries}}})"
 
 

@@ -180,7 +180,7 @@ def _cli_option_registry() -> None:
     from nab._commands.lock import lock
     from nab.config.registry import OPTIONS
 
-    assert OPTIONS
+    assert any(option.key == "mode" for option in OPTIONS)
     annotations = get_type_hints(lock)
     assert annotations["project_mode"] == (Literal["specific", "universal"] | None)
     assert "nab.flagtypes" in sys.modules

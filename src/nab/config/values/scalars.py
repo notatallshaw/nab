@@ -17,7 +17,7 @@ __lazy_modules__ = (
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, TypeVar, cast, get_args
 
 import tomli
 from packaging.specifiers import SpecifierSet
@@ -33,6 +33,7 @@ from nab_provider.policy import (
     ResolveMode,
 )
 
+from ...flagtypes import HttpBackend, LockFormat
 from ..errors import SourceConfigError
 
 if TYPE_CHECKING:
@@ -219,20 +220,22 @@ def parse_path(value: object, where: str) -> Path:
     return Path(value)
 
 
-HTTP_BACKENDS = ("urllib3", "httpx", "httpx2")
+HTTP_BACKENDS = get_args(HttpBackend)
+_LOCK_FORMATS = get_args(LockFormat)
 
 
-def parse_http_backend(value: object, where: str) -> str:
+def parse_http_backend(value: object, where: str) -> HttpBackend:
     """Return the ``http-backend`` row's backend name."""
     if not isinstance(value, str):
         msg = f"{where} must be a string, got {type(value).__name__}"
         raise SourceConfigError(msg)
 
-    lowered = value.strip()
-    if lowered not in HTTP_BACKENDS:
+    backend = value.strip()
+    if backend not in HTTP_BACKENDS:
         msg = f"{where} must be one of {list(HTTP_BACKENDS)!r}, got {value!r}"
         raise SourceConfigError(msg)
-    return lowered
+
+    return cast("HttpBackend", backend)
 
 
 def parse_lock_policy(value: object, where: str) -> LockPolicy:
@@ -263,20 +266,13 @@ def parse_run_selection(value: object, where: str) -> tuple[str, ...]:
     return parse_string_list(value, where)
 
 
-def parse_lock_format(value: object, where: str) -> str:
+def parse_lock_format(value: object, where: str) -> LockFormat:
     """Read the output format selected for lock generation."""
-    formats = (
-        "pylock",
-        "pdm",
-        "poetry",
-        "uv",
-        "requirements",
-        "requirements-without-hashes",
-    )
-    if not isinstance(value, str) or value not in formats:
-        msg = f"{where} must be one of {formats!r}, got {value!r}"
+    if not isinstance(value, str) or value not in _LOCK_FORMATS:
+        msg = f"{where} must be one of {_LOCK_FORMATS!r}, got {value!r}"
         raise SourceConfigError(msg)
-    return value
+
+    return cast("LockFormat", value)
 
 
 def parse_positive_int(value: object, where: str) -> int:

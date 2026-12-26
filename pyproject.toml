@@ -780,9 +780,7 @@ include = [
     "nab-project/src/**",
     "nab-provider/src/**",
     "nab-resolver/src/**",
-    "src/nab/_cli/**",
-    "src/nab/cli.py",
-    "src/nab/env.py",
+    "src/**",
 ]
 
 [tool.ty.overrides.rules]
@@ -826,9 +824,7 @@ enable_error_code = [
 
 [[tool.mypy.overrides]]
 module = [
-    "nab._cli.*",
-    "nab.cli",
-    "nab.env",
+    "nab.*",
     "nab_candidates.*",
     "nab_index.*",
     "nab_markersets.*",

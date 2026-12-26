@@ -33,14 +33,12 @@ __lazy_modules__ = (
 
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, NamedTuple, NoReturn
 
 import tomli
 
-from nab_candidates.records import Record
 from nab_markersets.python_versions import validate_python_version
 from nab_project import toml_io
-from nab_project.lockfile.policy import LockPolicy
 from nab_project.paths import PathState, path_state, realpath
 from nab_project.project_input.document import InputFormat
 from nab_provider.policy import ResolveMode
@@ -49,6 +47,7 @@ from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 from . import env
 from ._cli.definition.model import Kind, Scope
 from ._cli.parse import option_tokens
+from .config import registry
 from .config.assignments import CliSetting
 from .config.discovery import (
     SourceRoots,
@@ -61,11 +60,11 @@ from .config.hooks import inspector_anchor
 from .config.ladder import (
     EffectiveValue,
     RejectedLayer,
+    Settings,
     build_cli_layer,
     build_cli_overrides,
     resolve_config,
 )
-from .config.registry import OPTIONS
 from .config.report import project_cli_override_notice, project_cli_override_records
 from .config.subflags import CliTable
 from .output import printer
@@ -73,11 +72,12 @@ from .output import printer
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from nab_project.lockfile.policy import LockPolicy
     from nab_project.project_input.prepared import PreparedProjectInput
 
     from ._cli.definition.model import Opt
     from .config.ladder import Layer
-    from .flagtypes import LockFormat
+    from .flagtypes import HttpBackend, LockFormat
 
 
 def require_pyproject_file(
@@ -258,31 +258,12 @@ def check_script_options(
         sys.exit(1)
 
 
-class RunSettings(Record):
-    """The run knobs a subcommand reads from the layered config for one run."""
-
-    __slots__ = __match_args__ = (
-        "offline",
-        "cache_dir",
-        "http_backend",
-        "max_concurrency",
-        "cli_project_overrides",
-        "lock_policy",
-        "format",
-        "cache",
-        "plan",
-        "groups",
-        "all_groups",
-        "extras",
-        "all_extras",
-        "workspace_discovery",
-        "build_requirements",
-        "no_emit_workspace",
-    )
+class RunSettings(NamedTuple):
+    """Command settings after configuration precedence has selected every value."""
 
     offline: bool
     cache_dir: Path | None
-    http_backend: str
+    http_backend: HttpBackend
     max_concurrency: int
     lock_policy: LockPolicy
     format: LockFormat
@@ -297,45 +278,6 @@ class RunSettings(Record):
     no_emit_workspace: bool
     # Explicit --project-* overrides as rendered flag/value pairs.
     cli_project_overrides: tuple[tuple[str, str], ...]
-
-    def __init__(  # noqa: PLR0913 - one keyword per validated run setting
-        self,
-        *,
-        offline: bool,
-        cache_dir: Path | None,
-        http_backend: str,
-        max_concurrency: int,
-        cli_project_overrides: tuple[tuple[str, str], ...],
-        lock_policy: LockPolicy = LockPolicy.RESOLVE,
-        format: LockFormat = "pylock",  # noqa: A002 - the matching record/configuration field
-        cache: bool = True,
-        plan: str | None = None,
-        groups: tuple[str, ...] = (),
-        all_groups: bool = False,
-        extras: tuple[str, ...] = (),
-        all_extras: bool = False,
-        workspace_discovery: bool = True,
-        build_requirements: bool = False,
-        no_emit_workspace: bool = False,
-    ) -> None:
-        self.offline = offline
-        self.cache_dir = cache_dir
-        self.http_backend = http_backend
-        self.max_concurrency = max_concurrency
-        self.cli_project_overrides = cli_project_overrides
-        self.lock_policy = lock_policy
-        self.format = format
-        self.cache = cache
-
-        self.plan = plan
-        self.groups = groups
-        self.all_groups = all_groups
-        self.extras = extras
-        self.all_extras = all_extras
-
-        self.workspace_discovery = workspace_discovery
-        self.build_requirements = build_requirements
-        self.no_emit_workspace = no_emit_workspace
 
 
 _BOTH_PYTHON_AXES = "--python and --project-environment-python both set the python axis"
@@ -398,14 +340,16 @@ def project_config_overrides(
     cli_overrides: Mapping[str, object],
 ) -> dict[str, object]:
     """Select CLI overrides that belong in the merged project configuration."""
-    project_keys = {spec.name for spec in OPTIONS if spec.scope is Scope.PROJECT}
+    project_keys = {
+        spec.name for spec in registry.OPTIONS if spec.scope is Scope.PROJECT
+    }
     return {key: value for key, value in cli_overrides.items() if key in project_keys}
 
 
 def config_override_arguments(cli_overrides: Mapping[str, object]) -> list[str]:
     """Return the arguments that reapply explicit configuration overrides."""
     arguments: list[str] = []
-    for spec in OPTIONS:
+    for spec in registry.OPTIONS:
         arguments += _override_tokens(spec, cli_overrides.get(spec.name))
     return arguments
 
@@ -450,22 +394,23 @@ def _toggle_tokens(spec: Opt, flag: str, value: object) -> list[str]:
 
 def layered_run_settings(effective: Mapping[str, EffectiveValue]) -> RunSettings:
     """Build command settings from the effective configuration."""
+    settings = Settings(effective)
     return RunSettings(
-        offline=effective["offline"].value,
-        cache_dir=effective["cache-dir"].value,
-        http_backend=effective["http-backend"].value,
-        max_concurrency=effective["max-concurrency"].value,
-        lock_policy=effective["lock-policy"].value,
-        format=effective["format"].value,
-        cache=effective["cache"].value,
-        plan=effective["plan"].value,
-        groups=effective["groups"].value,
-        all_groups=effective["all-groups"].value,
-        extras=effective["extras"].value,
-        all_extras=effective["all-extras"].value,
-        workspace_discovery=effective["workspace-discovery"].value,
-        build_requirements=effective["build-requirements"].value,
-        no_emit_workspace=effective["no-emit-workspace"].value,
+        offline=settings[registry.OFFLINE].value,
+        cache_dir=settings[registry.CACHE_DIR].value,
+        http_backend=settings[registry.HTTP_BACKEND].value,
+        max_concurrency=settings[registry.MAX_CONCURRENCY].value,
+        lock_policy=settings[registry.LOCK_POLICY].value,
+        format=settings[registry.FORMAT].value,
+        cache=settings[registry.CACHE].value,
+        plan=settings[registry.PLAN].value,
+        groups=settings[registry.GROUPS].value,
+        all_groups=settings[registry.ALL_GROUPS].value,
+        extras=settings[registry.EXTRAS].value,
+        all_extras=settings[registry.ALL_EXTRAS].value,
+        workspace_discovery=settings[registry.WORKSPACE_DISCOVERY].value,
+        build_requirements=settings[registry.BUILD_REQUIREMENTS].value,
+        no_emit_workspace=settings[registry.NO_EMIT_WORKSPACE].value,
         cli_project_overrides=project_cli_override_records(effective),
     )
 
@@ -505,9 +450,10 @@ def check_project_overrides_or_exit(project_overrides: Mapping[str, object]) -> 
     parses under.  Without this the value is validated by the ``[tool.nab]``
     parse instead, which points at a table the project may not have.
     """
-    for spec in OPTIONS:
+    for spec in registry.OPTIONS:
         if spec.name not in project_overrides:
             continue
+
         try:
             build_cli_layer({spec.name: project_overrides[spec.name]})
         except SourceConfigError as exc:

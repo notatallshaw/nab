@@ -22,6 +22,8 @@ __lazy_modules__ = (
     "nab._resolve",
     "nab._run",
     "nab._version",
+    "nab.config",
+    "nab.config.ladder",
     "nab.config.lock_plans",
     "nab.config.model",
     "nab.flagtypes",
@@ -168,7 +170,9 @@ from .._run import (
     select_input,
 )
 from .._version import __version__
+from ..config import registry
 from ..config.hooks import resolve_anchor
+from ..config.ladder import Settings
 from ..config.model import NabProjectConfig, ResolveMode
 from ..flagtypes import (  # noqa: TC001 - get_type_hints resolves these at runtime
     BuildPolicyFlag,
@@ -424,12 +428,13 @@ def _selected_plans(
 
     from ..config.lock_plans import read_lock_plans  # noqa: PLC0415 - named plans only
 
+    settings = Settings(ladder)
     try:
         return read_lock_plans(
             path,
-            ladder["plans"].value,
-            ladder["input-sources"].value,
-            ladder["format"],
+            settings[registry.PLANS].value,
+            settings[registry.INPUT_SOURCES].value,
+            settings[registry.FORMAT],
             selected=None if all_plans else selected,
         )
     except (OSError, ValueError, TypeError) as exc:
@@ -498,6 +503,7 @@ def _prepare_lock_configuration(
             "edit the plan or lock without --plan"
         )
         raise ValueError(msg)
+
     if peers is not None and peers.prepared is not None:
         original = peers.prepared
         prepared = original.with_identity({**original.identity, "plan": plan.name})
@@ -514,7 +520,7 @@ def _prepare_lock_configuration(
             path,
             document,
             plan,
-            sources=ladder["input-sources"].value,
+            sources=Settings(ladder)[registry.INPUT_SOURCES].value,
             reader=reader,
             workspace_discovery=settings.workspace_discovery,
             project_overrides=project_config_overrides(overrides),
@@ -610,7 +616,7 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
     reject_python_flag_in_universal(ladder, actions.python)
     settings = run_settings_with_notice(ladder)
     if actions.upgrade_packages:
-        settings = replace_record(settings, lock_policy=LockPolicy.PREFER_EXISTING)
+        settings = settings._replace(lock_policy=LockPolicy.PREFER_EXISTING)
 
     output = _lock_output(
         path,

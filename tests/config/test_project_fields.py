@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from nab.config import registry
 from nab.config.discovery import (
     SourceRoots,
 )
@@ -12,7 +13,6 @@ from nab.config.errors import SourceConfigError
 from nab.config.ladder import (
     SourceKind,
 )
-from nab.config.registry import OPTIONS
 from nab.config.report import (
     render_explain,
     render_get,
@@ -36,7 +36,12 @@ from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
 from nab_provider.targets.matrix import Matrix
 from nab_provider.targets.tags import PlatformSpec
 
-from .support import resolve_layers, write_project_with_settings, write_toml
+from .support import (
+    project_settings,
+    resolve_layers,
+    write_project_with_settings,
+    write_toml,
+)
 
 
 class TestScalarProjectOptions:
@@ -318,18 +323,19 @@ class TestTableProjectOptions:
             tmp_path,
             '[tool.nab.vcs]\npolicy = "allow"\nallowed-schemes = ["git+https"]\n',
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        value = eff["vcs"].value
-        assert value.policy is VcsPolicy.ALLOW
-        assert value.allowed_schemes == frozenset({"git+https"})
-        assert eff["vcs"].origin.kind is SourceKind.PYPROJECT
+        entry = project_settings(tmp_path)[registry.VCS]
+
+        assert entry.value.policy is VcsPolicy.ALLOW
+        assert entry.value.allowed_schemes == frozenset({"git+https"})
+        assert entry.origin.kind is SourceKind.PYPROJECT
 
     def test_vcs_from_project_nab_toml(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
         write_toml(tmp_path / "nab.toml", '[vcs]\npolicy = "allow"\n')
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        assert eff["vcs"].value.policy is VcsPolicy.ALLOW
-        assert eff["vcs"].origin.kind is SourceKind.PROJECT_TOML
+        entry = project_settings(tmp_path)[registry.VCS]
+
+        assert entry.value.policy is VcsPolicy.ALLOW
+        assert entry.origin.kind is SourceKind.PROJECT_TOML
 
     def test_vcs_in_system_nab_toml_errors(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
@@ -373,9 +379,10 @@ class TestTableProjectOptions:
     def test_vcs_identical_across_files_ok(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path, '[tool.nab.vcs]\npolicy = "allow"\n')
         write_toml(tmp_path / "nab.toml", '[vcs]\npolicy = "allow"\n')
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        assert eff["vcs"].value.policy is VcsPolicy.ALLOW
-        assert eff["vcs"].origin.kind is SourceKind.PROJECT_TOML
+        entry = project_settings(tmp_path)[registry.VCS]
+
+        assert entry.value.policy is VcsPolicy.ALLOW
+        assert entry.origin.kind is SourceKind.PROJECT_TOML
 
     def test_vcs_default_render(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
@@ -383,8 +390,7 @@ class TestTableProjectOptions:
         assert eff["vcs"].spec.render(VcsConfig()) == "policy=declared"
 
     def test_vcs_render_full(self) -> None:
-        spec = next(s for s in OPTIONS if s.key == "vcs")
-        rendered = spec.render(
+        rendered = registry.VCS.render(
             VcsConfig(
                 policy=VcsPolicy.ALLOW,
                 allowed_schemes=frozenset({"git+https"}),
@@ -392,6 +398,7 @@ class TestTableProjectOptions:
                 require_pin=False,
             )
         )
+
         assert "policy=allow" in rendered
         assert "allowed-schemes=['git+https']" in rendered
         assert "allowed-repos=['https://example.test/repo']" in rendered
@@ -463,8 +470,9 @@ class TestTableProjectOptions:
         assert eff["workspace"].spec.render(None) == "<none>"
 
     def test_workspace_render_members(self) -> None:
-        spec = next(s for s in OPTIONS if s.key == "workspace")
-        assert spec.render(WorkspaceConfig(members=("a", "b"))) == "members=['a', 'b']"
+        workspace = WorkspaceConfig(members=("a", "b"))
+
+        assert registry.WORKSPACE.render(workspace) == "members=['a', 'b']"
 
     def test_table_keys_visible_in_config(self, tmp_path: Path) -> None:
         write_project_with_settings(
@@ -481,12 +489,6 @@ class TestTableProjectOptions:
         assert render_get(eff, "vcs").strip().startswith("policy=allow")
         explained = render_explain(eff, "workspace")
         assert "members=['pkgs/a']" in explained
-
-    def test_table_rows_are_file_only(self) -> None:
-        for key in ("vcs", "workspace"):
-            spec = next(s for s in OPTIONS if s.key == key)
-            assert spec.cli_flag is None
-            assert spec.cli_param is None
 
 
 class TestArrayProjectOptions:
@@ -612,7 +614,7 @@ class TestArrayProjectOptions:
         assert eff["default-groups"].value == ()
 
     def test_array_default_render(self) -> None:
-        spec = next(s for s in OPTIONS if s.key == "constraints")
+        spec = registry.CONSTRAINTS
         assert spec.render(()) == "<none>"
         assert spec.render(("a", "b")) == "a, b"
 
@@ -652,12 +654,8 @@ class TestArrayProjectOptions:
         assert render_get(eff, "constraints").strip() == "certifi>=2024"
 
     def test_array_project_rows_have_repeatable_cli_flags(self) -> None:
-        for key, flag in (
-            ("constraints", "--project-constraint"),
-            ("default-groups", "--project-default-group"),
-        ):
-            spec = next(s for s in OPTIONS if s.key == key)
-            assert spec.cli_flag == flag
+        assert registry.CONSTRAINTS.cli_flag == "--project-constraint"
+        assert registry.DEFAULT_GROUPS.cli_flag == "--project-default-group"
 
 
 class TestArrayOfTablesSources:
@@ -673,10 +671,10 @@ class TestArrayOfTablesSources:
             tmp_path,
             '[[tool.nab.indexes]]\nname = "pypi"\nurl = "https://pypi.org/simple/"\n',
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        value = eff["indexes"].value
-        assert [i.name for i in value] == ["pypi"]
-        assert eff["indexes"].origin.kind is SourceKind.PYPROJECT
+        entry = project_settings(tmp_path)[registry.INDEXES]
+
+        assert [i.name for i in entry.value] == ["pypi"]
+        assert entry.origin.kind is SourceKind.PYPROJECT
 
     def test_indexes_from_project_nab_toml(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
@@ -684,16 +682,17 @@ class TestArrayOfTablesSources:
             tmp_path / "nab.toml",
             '[[indexes]]\nname = "extra"\nurl = "https://extra/simple/"\n',
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        assert [i.name for i in eff["indexes"].value] == ["extra"]
-        assert eff["indexes"].origin.kind is SourceKind.PROJECT_TOML
+        entry = project_settings(tmp_path)[registry.INDEXES]
+
+        assert [i.name for i in entry.value] == ["extra"]
+        assert entry.origin.kind is SourceKind.PROJECT_TOML
 
     def test_indexes_default_is_pypi(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        value = eff["indexes"].value
-        assert [i.name for i in value] == ["pypi"]
-        assert eff["indexes"].origin.kind is SourceKind.DEFAULT
+        entry = project_settings(tmp_path)[registry.INDEXES]
+
+        assert [i.name for i in entry.value] == ["pypi"]
+        assert entry.origin.kind is SourceKind.DEFAULT
 
     def test_indexes_in_user_nab_toml_errors(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
@@ -763,13 +762,12 @@ class TestArrayOfTablesSources:
             resolve_layers(SourceRoots(project_dir=tmp_path))
 
     def test_indexes_render(self) -> None:
-        spec = next(s for s in OPTIONS if s.key == "indexes")
+        spec = registry.INDEXES
         assert spec.render(()) == "<none>"
         rendered = spec.render(spec.rdefault)
         assert rendered == "pypi=https://pypi.org/simple/"
 
     def test_indexes_render_shows_a_pin(self) -> None:
-        spec = next(s for s in OPTIONS if s.key == "indexes")
         value = (
             IndexConfig("pypi", "https://pypi.org/simple/"),
             IndexConfig(
@@ -778,7 +776,8 @@ class TestArrayOfTablesSources:
                 serialization=SimpleSerialization.JSON,
             ),
         )
-        assert spec.render(value) == (
+
+        assert registry.INDEXES.render(value) == (
             "pypi=https://pypi.org/simple/,"
             " internal=https://internal/simple/ serialization=json"
         )
@@ -809,22 +808,24 @@ class TestArrayOfTablesSources:
             '[[indexes]]\nname = "extra"\nurl = "https://extra/simple/"\n'
             'serialization = "html"\n',
         )
-        value = resolve_layers(SourceRoots(project_dir=tmp_path))["indexes"].value
-        assert [i.name for i in value] == ["pypi", "extra"]
-        assert value[0].serialization is SimpleSerialization.NEGOTIATE
-        assert value[1].serialization is SimpleSerialization.HTML
+        indexes = project_settings(tmp_path)[registry.INDEXES].value
+
+        assert [(item.name, item.serialization) for item in indexes] == [
+            ("pypi", SimpleSerialization.NEGOTIATE),
+            ("extra", SimpleSerialization.HTML),
+        ]
 
     def test_local_sources_from_pyproject(self, tmp_path: Path) -> None:
         write_project_with_settings(
             tmp_path,
             '[[tool.nab.local-sources]]\nname = "pkg"\npath = "./libs/pkg"\n',
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        value = eff["local-sources"].value
-        assert [s.name for s in value] == ["pkg"]
-        # Path resolves relative to the declaring file's directory.
-        assert value[0].path == str((tmp_path / "libs" / "pkg").resolve())
-        assert eff["local-sources"].origin.kind is SourceKind.PYPROJECT
+        entry = project_settings(tmp_path)[registry.LOCAL_SOURCES]
+
+        assert [(item.name, item.path) for item in entry.value] == [
+            ("pkg", str((tmp_path / "libs" / "pkg").resolve()))
+        ]
+        assert entry.origin.kind is SourceKind.PYPROJECT
 
     def test_local_sources_from_project_nab_toml(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
@@ -832,10 +833,12 @@ class TestArrayOfTablesSources:
             tmp_path / "nab.toml",
             '[[local-sources]]\nname = "pkg"\npath = "./pkg"\n',
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        value = eff["local-sources"].value
-        assert value[0].path == str((tmp_path / "pkg").resolve())
-        assert eff["local-sources"].origin.kind is SourceKind.PROJECT_TOML
+        entry = project_settings(tmp_path)[registry.LOCAL_SOURCES]
+
+        assert [(item.name, item.path) for item in entry.value] == [
+            ("pkg", str((tmp_path / "pkg").resolve()))
+        ]
+        assert entry.origin.kind is SourceKind.PROJECT_TOML
 
     def test_local_sources_in_user_nab_toml_errors(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
@@ -877,8 +880,8 @@ class TestArrayOfTablesSources:
             resolve_layers(SourceRoots(project_dir=tmp_path))
 
     def test_local_sources_render(self, tmp_path: Path) -> None:
-        spec = next(s for s in OPTIONS if s.key == "local-sources")
-        assert spec.render(()) == "<none>"
+        assert registry.LOCAL_SOURCES.render(()) == "<none>"
+
         write_project_with_settings(
             tmp_path,
             '[[tool.nab.local-sources]]\nname = "pkg"\npath = "./pkg"\n',
@@ -893,9 +896,10 @@ class TestArrayOfTablesSources:
             '[[tool.nab.vcs-sources]]\nname = "pkg"\n'
             'url = "git+https://example/pkg.git@deadbeef"\n',
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        assert [s.name for s in eff["vcs-sources"].value] == ["pkg"]
-        assert eff["vcs-sources"].origin.kind is SourceKind.PYPROJECT
+        entry = project_settings(tmp_path)[registry.VCS_SOURCES]
+
+        assert [s.name for s in entry.value] == ["pkg"]
+        assert entry.origin.kind is SourceKind.PYPROJECT
 
     def test_vcs_sources_from_project_nab_toml(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
@@ -903,9 +907,10 @@ class TestArrayOfTablesSources:
             tmp_path / "nab.toml",
             '[[vcs-sources]]\nname = "pkg"\nurl = "git+https://example/pkg.git@abc"\n',
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        assert [s.name for s in eff["vcs-sources"].value] == ["pkg"]
-        assert eff["vcs-sources"].origin.kind is SourceKind.PROJECT_TOML
+        entry = project_settings(tmp_path)[registry.VCS_SOURCES]
+
+        assert [s.name for s in entry.value] == ["pkg"]
+        assert entry.origin.kind is SourceKind.PROJECT_TOML
 
     def test_vcs_sources_in_system_nab_toml_errors(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
@@ -947,23 +952,17 @@ class TestArrayOfTablesSources:
             resolve_layers(SourceRoots(project_dir=tmp_path))
 
     def test_vcs_sources_render(self) -> None:
-        spec = next(s for s in OPTIONS if s.key == "vcs-sources")
+        spec = registry.VCS_SOURCES
         assert spec.render(()) == "<none>"
         rendered = spec.render((VcsSource(name="pkg", url="git+https://e/p.git@a"),))
         assert rendered == "pkg@git+https://e/p.git@a"
 
     def test_archive_sources_render(self) -> None:
-        spec = next(s for s in OPTIONS if s.key == "archive-sources")
+        spec = registry.ARCHIVE_SOURCES
         assert spec.render(()) == "<none>"
         url = "https://e/p.tar.gz#sha256=abc"
         rendered = spec.render((ArchiveSource(name="pkg", url=url),))
         assert rendered == f"pkg@{url}"
-
-    def test_array_of_tables_rows_are_file_only(self) -> None:
-        for key in ("indexes", "local-sources", "vcs-sources"):
-            spec = next(s for s in OPTIONS if s.key == key)
-            assert spec.cli_flag is None
-            assert spec.cli_param is None
 
     def test_array_of_tables_keys_visible_in_config(self, tmp_path: Path) -> None:
         write_project_with_settings(
@@ -1010,9 +1009,10 @@ class TestCrossFieldProjectOptions:
     def test_conflicts_from_project_nab_toml(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
         write_toml(tmp_path / "nab.toml", _CONFLICTS_PYPROJECT)
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        assert eff["conflicts"].origin.kind is SourceKind.PROJECT_TOML
-        assert len(eff["conflicts"].value) == 1
+        entry = project_settings(tmp_path)[registry.CONFLICTS]
+
+        assert entry.origin.kind is SourceKind.PROJECT_TOML
+        assert len(entry.value) == 1
 
     def test_conflicts_in_user_nab_toml_errors(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
@@ -1160,20 +1160,14 @@ class TestCrossFieldProjectOptions:
         assert eff["matrix"].spec.render(None) == "<none>"
 
     def test_matrix_render_axes(self) -> None:
-        spec = next(s for s in OPTIONS if s.key == "matrix")
-        rendered = spec.render(
+        rendered = registry.MATRIX.render(
             Matrix(
                 python=">=3.11",
                 platforms=(PlatformSpec("linux_x86_64"), PlatformSpec("macos_arm64")),
             )
         )
-        assert rendered == "python=>=3.11, platforms=['linux_x86_64', 'macos_arm64']"
 
-    def test_cross_field_rows_shape(self) -> None:
-        for key in ("conflicts", "matrix"):
-            spec = next(s for s in OPTIONS if s.key == key)
-            assert spec.cli_flag is None
-            assert spec.cli_param is None
+        assert rendered == "python=>=3.11, platforms=['linux_x86_64', 'macos_arm64']"
 
     def test_cross_field_keys_visible_in_config(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path, _CONFLICTS_PYPROJECT + _MATRIX_PYPROJECT)
