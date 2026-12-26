@@ -7,22 +7,22 @@ created-by = "nab"
 
 [[packages]]
 name = "uv"
-version = "0.13.15"
+version = "0.14.0"
 requires-python = ">=3.8"
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "uv-0.13.15-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
-upload-time = 2026-12-12T10:33:52.680879+00:00
-url = "https://files.pythonhosted.org/packages/3c/02/3b4eb5ec9e7fa1dc7d195a09e46dbc828ba671f728d7fe257ae6ec77c7b5/uv-0.13.15-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
-size = 18220893
+name = "uv-0.14.0-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+upload-time = 2026-12-17T22:57:06.821432+00:00
+url = "https://files.pythonhosted.org/packages/82/2e/71128f4d8235d7d82560f0c9ab305f26880a2122e4402f464dff7aae14f1/uv-0.14.0-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+size = 17846710
 
 [packages.wheels.hashes]
-sha256 = "58264a947daa2a6da71cd7d63542c0cb3369e70aec905fa13d936d7c67c93b28"
+sha256 = "db600d1278ae358b79cad74f956e1e147a9d234303dbf67c2749bb9f0446bb66"
 
 [tool.nab]
-nab-version = "0.0.35.dev0"
-created-at = 2026-12-21T13:21:12.292248+00:00
+nab-version = "0.0.36.dev0"
+created-at = 2026-12-26T00:57:09.333573+00:00
 command-line = [
     "nab",
     "lock",
@@ -43,6 +43,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "db0fc33006540e9047fdda9f4e6d7de51c0fc88bcfb622b4cacb8c2d1dedc658"
-selection-inputs-sha256 = "82bdea70333dd55eba8a331dfea74ba22d5a4cdcda20ed5fc8b4873da366333f"
-contents-sha256 = "9c95ce697fd07f8973625af6e0e15bfd8979a14cebef2b9841ef2c94dff1cc37"
+all-inputs-sha256 = "bc986c90afd261c236d6d0510920db2968c9c837993d0c048c9cdb5db506f1c9"
+selection-inputs-sha256 = "a2f2f4f2b3cad27182fb41f32e64472911947f0d5848d8b5de68a0218a2a401b"
+contents-sha256 = "de1cdb16ce529d3182132824f8462a97d389438a944c9a7d4622e5b0d0e3c599"
