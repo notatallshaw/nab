@@ -28,7 +28,7 @@ from collections import defaultdict
 from collections.abc import Mapping
 from enum import Enum, auto
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar, cast, overload
+from typing import TYPE_CHECKING, Final, Generic, TypeVar, cast, overload
 from weakref import ref
 
 from .._compat import override
@@ -38,13 +38,23 @@ from ..root import ROOT
 from ..types import PackageType, RangeFactory, RangeProtocol, VersionType
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, ItemsView, Iterable, Iterator, Sequence
+    from collections.abc import (
+        Callable,
+        Hashable,
+        ItemsView,
+        Iterable,
+        Iterator,
+        Sequence,
+    )
     from collections.abc import Set as AbstractSet
     from typing import Literal, TypeAlias
 
     from ..types import Incompatibility, Term
 
-    _RangeOp: TypeAlias = Callable[[RangeProtocol[Any], RangeProtocol[Any]], Any]
+    _RangeOp: TypeAlias = Callable[
+        [RangeProtocol[VersionType], RangeProtocol[VersionType]],
+        RangeProtocol[VersionType],
+    ]
 
 
 __all__ = [
@@ -135,8 +145,7 @@ class _Snapshot(Mapping[PackageType, _ValueType]):
             raise KeyError(package)
         return frozen
 
-    # ``object`` rather than ``PackageType``: narrowing the key would not
-    # substitute for ``Mapping.get``.
+    # A mapping accepts lookups by any key, including keys of another type.
     @overload
     def get(self, package: object, /) -> _ValueType | None: ...
     @overload
@@ -145,16 +154,18 @@ class _Snapshot(Mapping[PackageType, _ValueType]):
     ) -> _ValueType | _DefaultType: ...
     @override
     def get(
-        self, package: Any, /, default: _ValueType | _DefaultType | None = None
+        self, package: object, /, default: _ValueType | _DefaultType | None = None
     ) -> _ValueType | _DefaultType | None:
         """Return the package's value as of the snapshot, else ``default``.
 
         Defined rather than inherited: ``Mapping.get`` routes every read
         through ``__getitem__``, and every miss through a raised ``KeyError``.
         """
-        frozen = self._shadow.get(package, _UNSET)
+        # dict.get's key annotation is narrower than Mapping.get. No key is stored.
+        key = cast("PackageType", package)
+        frozen = self._shadow.get(key, _UNSET)
         if frozen is _UNSET:
-            return self._live.get(package, default)
+            return self._live.get(key, default)
         if frozen is _ABSENT:
             return default
         return frozen
@@ -375,7 +386,7 @@ class PartialSolution(Generic[PackageType, VersionType]):
         # identity.  A key is only sound while both its operands are alive, so
         # the list beside the memo holds them and the two clear together.
         self._range_ops: dict[
-            tuple[int, int, _RangeOp], RangeProtocol[VersionType]
+            tuple[int, int, _RangeOp[VersionType]], RangeProtocol[VersionType]
         ] = {}
         self._range_op_operands: list[RangeProtocol[VersionType]] = []
 
@@ -415,7 +426,7 @@ class PartialSolution(Generic[PackageType, VersionType]):
 
     def _combine(
         self,
-        op: _RangeOp,
+        op: _RangeOp[VersionType],
         left: RangeProtocol[VersionType],
         right: RangeProtocol[VersionType],
     ) -> RangeProtocol[VersionType]:
@@ -461,7 +472,7 @@ class PartialSolution(Generic[PackageType, VersionType]):
             return cached
 
         # Backtracking invalidates the cache but retains the surviving trail prefix.
-        entries = self.assignments_by_package.get(package)
+        entries = self.assignments_for(package)
         if not entries:
             return default
 
@@ -502,6 +513,15 @@ class PartialSolution(Generic[PackageType, VersionType]):
         if effective.is_empty:
             self._contradiction_epoch += 1
         return effective
+
+    def decide_root(
+        self, version: Hashable
+    ) -> tuple[PackageType, RangeProtocol[VersionType]]:
+        """Open level one with the virtual root and return its clause inputs."""
+        # Only the root can use a key and version outside the provider's
+        # domain. It stays decided and both kinds of snapshot omit it.
+        root = cast("PackageType", ROOT)
+        return root, self.decide(root, cast("VersionType", version))
 
     def decide(
         self, package: PackageType, version: VersionType

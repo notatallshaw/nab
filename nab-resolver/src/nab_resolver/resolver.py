@@ -29,7 +29,7 @@ __lazy_modules__ = (
 
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Final, Generic, Protocol, TypeVar
+from typing import TYPE_CHECKING, Final, Generic, Protocol, TypeVar
 
 from ._compat import override
 from ._search import decide, incompat_index, propagate
@@ -659,7 +659,7 @@ class Resolver(Generic[PackageType, VersionType]):
         observer: ResolverObserver[PackageType, VersionType] | None = None,
         max_iterations: int = DEFAULT_MAX_ITERATIONS,
         range_type: type[RangeFactory[VersionType]] = Range,
-        root_version: Any = 1,
+        root_version: Hashable = 1,
         format_range: Callable[[RangeProtocol[VersionType]], str] = str,
         *,
         availability_generation: Callable[[], int] | None = None,
@@ -737,8 +737,7 @@ class Resolver(Generic[PackageType, VersionType]):
         self.term_range_by_id: dict[int, RangeProtocol[VersionType]] = {}
         self.term_range_keepalive: list[RangeProtocol[VersionType]] = []
 
-        # Root clauses include the virtual package and its own version type.
-        self.incompatibilities: list[Incompatibility[Any, Any]] = []
+        self.incompatibilities: list[Incompatibility[PackageType, VersionType]] = []
         self.package_to_incompatibilities: defaultdict[object, list[int]] = defaultdict(
             list
         )
@@ -747,7 +746,7 @@ class Resolver(Generic[PackageType, VersionType]):
         # terms, that entry's trail index, and the contradiction epoch it was
         # read in.  Unit propagation skips the clause while the entry stands.
         self.clause_contradicted_by: list[
-            tuple[Assignment[object, Hashable], int, int] | None
+            tuple[Assignment[PackageType, VersionType], int, int] | None
         ] = []
         self.unchecked_provider_clauses: deque[int] = deque()
 
@@ -763,7 +762,7 @@ class Resolver(Generic[PackageType, VersionType]):
             _RecordedDependencies[PackageType, VersionType],
         ] = {}
 
-        self.solution: PartialSolution[Any, Any] = PartialSolution(
+        self.solution: PartialSolution[PackageType, VersionType] = PartialSolution(
             range_type=range_type
         )
         self.stats: ResolverStats[PackageType] = ResolverStats()
@@ -1201,7 +1200,7 @@ class Resolver(Generic[PackageType, VersionType]):
 
     def _handle_conflict(
         self,
-        conflicting_incompatibility: Incompatibility[Any, Any],
+        conflicting_incompatibility: Incompatibility[PackageType, VersionType],
         restart_threshold: int,
         restarts_remaining: int,
     ) -> tuple[object, int, int]:
@@ -1376,20 +1375,21 @@ class Resolver(Generic[PackageType, VersionType]):
         self, requirements: Sequence[RootRequirement[PackageType, VersionType]]
     ) -> None:
         """Decide the virtual root and record each requirement as its dependency."""
-        root_range = self.solution.decide(ROOT, self.root_version)
+        root_package, root_range = self.solution.decide_root(self.root_version)
         self.stats.decisions += 1
 
         for idx, root in enumerate(requirements):
             term_range = self.as_term_range(root.constraint)
-            root_clause: Incompatibility[object, Any] = Incompatibility(
+            root_clause: Incompatibility[PackageType, VersionType] = Incompatibility(
                 [
-                    Term(ROOT, root_range, positive=True),
+                    Term(root_package, root_range, positive=True),
                     Term(root.package, term_range, positive=False),
                 ],
                 cause=IncompatibilityCause.ROOT,
                 origin=root.origin,
             )
             incompat_index.append_incompatibility(self, root_clause)
+
             # First mention fixes the tiebreak, so naming a package twice
             # does not push its decision later.
             self.root_package_order.setdefault(root.package, (0, idx, ""))
