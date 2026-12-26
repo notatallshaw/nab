@@ -15,9 +15,9 @@ from packaging.pylock import PackageWheel, Pylock
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
-from typing_extensions import override
 
 from benchmarks.project import deterministic_smoke as smoke
+from nab_project._compat import override
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.model import IndexPin, TargetLock, WheelArtifact
 from nab_project.resolve import ResolveResult, TargetResult
