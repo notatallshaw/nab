@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Sequence
 from functools import partial
 from itertools import permutations
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, NoReturn
 from unittest.mock import ANY, patch
-
-if TYPE_CHECKING:
-    from nab_project.resolve import TargetResult
-    from nab_provider.requirements.inputs import MarkerHolds
-
-import sys
 
 import pytest
 from packaging.ranges import VersionRange
@@ -33,17 +28,13 @@ from nab_provider.provider import Provider, ResolutionStrategy
 from nab_provider.requirements.inputs import ProxyConstraints, build_resolver_inputs
 from nab_provider.sources.vcs_admission import VcsConfig
 from nab_provider.targets.markers import dependency_marker_holds
-from nab_provider.targets.matrix import (
-    Matrix,
-)
-from nab_provider.targets.model import (
-    ResolveTarget,
-)
+from nab_provider.targets.matrix import Matrix
+from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import FakeFetchPort, make_sdist, pkg_override
 from nab_provider.yanked.files import mark_yanked
 from nab_provider.yanked.search import YankSearchProvider
-from nab_resolver._search import decide
+from nab_resolver._search import decide, propagate
 from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import (
     ResolutionError,
@@ -55,10 +46,30 @@ from nab_resolver.errors import (
 from nab_resolver.priority import CONFLICT_THRESHOLD, CULPRIT_DEMOTE_THRESHOLD
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver
-from nab_resolver.types import Incompatibility, IncompatibilityCause
+from nab_resolver.root import ROOT
+from nab_resolver.types import Incompatibility, IncompatibilityCause, RootRequirement
 from nab_test_support.coordinator import make_coordinator
 
-from ..yanked_releases import ReleaseExtras, ReleaseRow, make_release_coordinator
+from ..yanked_releases import (
+    ReleaseExtras,
+    ReleaseRow,
+    make_release_coordinator,
+    requested_metadata,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from nab_candidates.file_search import FileSearchKey
+    from nab_project.resolve import TargetResult
+    from nab_provider.requirements.inputs import MarkerHolds
+    from nab_resolver.types import PackageType, RangeProtocol, VersionType
+
+    PackageRanges = Mapping[PackageType, RangeProtocol[VersionType]]
+    SolverRequirements = (
+        PackageRanges[PackageType, VersionType]
+        | Sequence[RootRequirement[PackageType, VersionType]]
+    )
 
 
 def run_graph(
@@ -87,15 +98,6 @@ def run_graph(
         include_dependency_requirements=include_dependency_requirements,
     )
     return result.target_results, port
-
-
-def _requested_metadata(port: FakeFetchPort, package: str, version: str) -> bool:
-    """Check individual requests and every item submitted in a metadata batch."""
-    requests = port.calls_to("request_metadata")
-    for (items,) in port.calls_to("request_metadata_batch"):
-        assert isinstance(items, list)
-        requests.extend(items)
-    return any(call[:2] == (package, version) for call in requests)
 
 
 @pytest.mark.parametrize("parents", [("early", "late"), ("late", "early")])
@@ -161,9 +163,9 @@ def test_transitive_pin_may_need_an_explicit_input_pin(
 
 def test_unpinned_yank_is_not_prepared() -> None:
     results, port = run_graph([("dep", "2", True, [])], ["dep"])
+
     assert not results[0].success
-    assert not port.calls_to("request_metadata")
-    assert not port.calls_to("request_metadata_batch")
+    assert not requested_metadata(port)
 
 
 def test_yanked_fallback_preserves_collected_dependency_requirements() -> None:
@@ -254,9 +256,9 @@ def test_unused_constraint_does_not_start_a_yanked_cycle() -> None:
         ["app"],
         constraints=["dep==2"],
     )
+
     assert not results[0].success
-    assert not port.calls_to("request_metadata")
-    assert not port.calls_to("request_metadata_batch")
+    assert not requested_metadata(port)
 
 
 def test_inactive_marker_does_not_admit_a_yank() -> None:
@@ -477,14 +479,13 @@ def test_withdrawn_alternative_can_wait_for_a_propagated_range() -> None:
         {"parent": Version("1")},
     )
 
-    selected = provider.choose_version("adapter", VersionRange.full())
-
-    assert selected == Version("3")
-    assert provider.get_dependencies("adapter", selected) == {
+    expected = Version("3")
+    assert provider.choose_version("adapter", VersionRange.full()) == expected
+    assert provider.get_dependencies("adapter", expected) == {
         "shared": Requirement("shared<2").specifier.to_range()
     }
     assert not provider.consume_pending_clauses()
-    assert not _requested_metadata(port, "adapter", "1")
+    assert ("adapter", "1") not in requested_metadata(port)
 
 
 def test_withdrawn_alternative_still_needs_admission_after_a_decision() -> None:
@@ -503,7 +504,7 @@ def test_withdrawn_alternative_still_needs_admission_after_a_decision() -> None:
 
     assert raised.value.package == "adapter"
     assert raised.value.version == Version("1")
-    assert not _requested_metadata(port, "adapter", "1")
+    assert ("adapter", "1") not in requested_metadata(port)
 
 
 def test_live_file_at_a_mixed_release_keeps_its_normal_preference() -> None:
@@ -519,7 +520,7 @@ def test_live_file_at_a_mixed_release_keeps_its_normal_preference() -> None:
 
     assert result.success, result.error
     assert result.pins == {"app": Version("2")}
-    assert not _requested_metadata(port, "app", "3")
+    assert ("app", "3") not in requested_metadata(port)
 
 
 def _withdrawn_blocker_releases(*fallback_dependencies: str) -> list[ReleaseRow]:
@@ -535,11 +536,12 @@ def _withdrawn_blocker_releases(*fallback_dependencies: str) -> list[ReleaseRow]
 
 
 def test_live_alternative_after_a_withdrawn_blocker() -> None:
-    releases = [
+    releases: list[ReleaseRow] = [
         *_withdrawn_blocker_releases("other==1"),
         ("other", "1", False, []),
         ("other", "2", True, []),
     ]
+
     with patch.object(
         YankSearchProvider,
         "resolve",
@@ -568,7 +570,7 @@ def test_failed_live_search_retries_with_a_pin_from_an_older_parent() -> None:
 
 
 def test_a_pin_from_another_parent_can_keep_the_newest_plugin() -> None:
-    releases = [
+    releases: list[ReleaseRow] = [
         *_withdrawn_blocker_releases(),
         ("grant", "1", False, []),
         ("grant", "2", False, ["lib==2"]),
@@ -587,13 +589,14 @@ def test_a_pin_from_another_parent_can_keep_the_newest_plugin() -> None:
 
 @pytest.mark.parametrize("case", ["unread-parent", "declared-range", "mixed-release"])
 def test_withdrawn_choice_needs_evidence_for_a_live_alternative(case: str) -> None:
-    releases = [
+    releases: list[ReleaseRow] = [
         *_withdrawn_blocker_releases(),
         ("peer", "1", False, ["lib>=2,<3"]),
         ("unrelated", "1", False, []),
     ]
     if case == "mixed-release":
         releases.append(("lib", "2", False, []))
+
     port = make_release_coordinator(releases)
     full = VersionRange.full()
     provider = Provider(
@@ -617,7 +620,7 @@ def test_withdrawn_choice_needs_evidence_for_a_live_alternative(case: str) -> No
     ):
         provider.choose_version("lib", VersionRange.singleton(Version("2")))
 
-    assert not _requested_metadata(port, "lib", "2")
+    assert ("lib", "2") not in requested_metadata(port)
 
 
 @pytest.mark.parametrize(
@@ -633,23 +636,29 @@ def test_termination_is_not_retried_as_a_yank_conflict(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     diagnostic = (
-        Incompatibility([], cause=IncompatibilityCause.NO_VERSIONS)
+        Incompatibility[str, Version]([], cause=IncompatibilityCause.NO_VERSIONS)
         if has_diagnostic
         else None
     )
     error = error_type("resolution stopped", diagnostic)
     calls = 0
 
-    def stopped_resolve(self: Resolver[Any, Any], *_args: Any, **_kwargs: Any) -> Any:
+    def stopped_resolve(
+        resolver: Resolver[PackageType, VersionType],
+        requirements: SolverRequirements[PackageType, VersionType],
+        constraints: PackageRanges[PackageType, VersionType] | None = None,
+    ) -> NoReturn:
         """Expose withdrawal state, then simulate termination at the solver boundary."""
         nonlocal calls
         calls += 1
-        if isinstance(self.provider, Provider):
-            self.provider.fetch_versions("dep")
-            self.provider.yank_admissions = {("dep", Version("2")): ()}
-            self.provider.get_dependencies("dep", Version("2"))
-            self.provider.yank_admissions = {}
-            assert self.provider.has_withdrawn_alternative()
+        provider = resolver.provider
+        if isinstance(provider, Provider):
+            provider.fetch_versions("dep")
+            provider.yank_admissions = {("dep", Version("2")): ()}
+            provider.get_dependencies("dep", Version("2"))
+            provider.yank_admissions = {}
+            assert provider.has_withdrawn_alternative()
+
         raise error
 
     monkeypatch.setattr(Resolver, "resolve", stopped_resolve)
@@ -670,19 +679,16 @@ def test_termination_is_not_retried_as_a_yank_conflict(
     assert calls == 1
 
 
-def test_proxy_error_without_a_conflict_report_is_incomplete(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_proxy_error_without_a_conflict_report_is_incomplete() -> None:
     error = ResolutionError("provider did not supply a conflict report")
-
-    def stopped_resolve(*_args: Any, **_kwargs: Any) -> Any:
-        """Simulate a provider stopping without a solver conflict proof."""
-        raise error
-
-    monkeypatch.setattr(Resolver, "resolve", stopped_resolve)
     search = graph_search([("dep", "2", False, [])], ["dep==2"])
-    with pytest.raises(IncompleteAdmissionError) as caught:
+
+    with (
+        patch.object(Resolver, "resolve", autospec=True, side_effect=error),
+        pytest.raises(IncompleteAdmissionError) as caught,
+    ):
         search.resolve()
+
     assert caught.value.__cause__ is error
     assert not search.catalogue.facts
 
@@ -695,9 +701,10 @@ def test_unknown_offline_listing_does_not_certify_fallback() -> None:
     result = resolve_with_coordinator(
         port, [ResolveTarget.for_host()], [Requirement("dep==2")]
     )
+
     assert not result.success
     assert "missing offline" in str(result.target_results[0].error)
-    assert not _requested_metadata(port, "dep", "2")
+    assert ("dep", "2") not in requested_metadata(port)
 
 
 def test_deep_admission_uses_no_recursive_solver_stack() -> None:
@@ -706,31 +713,15 @@ def test_deep_admission_uses_no_recursive_solver_stack() -> None:
         (f"p{i}", "1", i == count - 1, [f"p{i + 1}==1"] if i + 1 < count else [])
         for i in range(count)
     ]
-    port = make_release_coordinator(releases)
-    target = ResolveTarget.for_host()
-    roots = [Requirement("p0")]
-    prepared = build_resolver_inputs(
-        roots,
-        VcsConfig(),
-        environment=target.marker_env,
-        marker_holds=dependency_marker_holds,
-    )
-    factory = partial(
-        Provider,
-        port,
-        target=target,
-        root_requirements=prepared.ranges,
-        defer_yanked=True,
-    )
-    search = YankSearchProvider.from_requirements(
-        factory(), factory, prepared.roots, roots, ProxyConstraints({}), preferences={}
-    )
+    search = graph_search(releases, ["p0"], extras_mode=ExtrasMode.ERROR_USER)
+
     original_limit = sys.getrecursionlimit()
     try:
         sys.setrecursionlimit(180)
         pins, _ = search.resolve()
     finally:
         sys.setrecursionlimit(original_limit)
+
     assert len(pins) == count
 
 
@@ -741,6 +732,7 @@ def test_live_artifact_wins_without_reading_withdrawn_metadata(
         [("dep", "2", False, []), ("dep", "2", True, ["missing"])],
         ["dep==2"],
     )
+
     assert results[0].success, results[0].error
     lock = results[0].lock
     assert lock is not None
@@ -749,9 +741,9 @@ def test_live_artifact_wins_without_reading_withdrawn_metadata(
     assert [wheel.url for wheel in pin.wheels] == [
         "https://example.test/dep-2-False.whl"
     ]
-    assert all(
-        "True.whl" not in str(call) for call in port.calls_to("request_metadata")
-    )
+    assert requested_metadata(port) == {
+        ("dep", "2"): {"https://example.test/dep-2-False.whl.metadata"}
+    }
     assert "Selected yanked" not in caplog.text
 
 
@@ -965,8 +957,17 @@ def graph_search(
     *,
     extras_mode: ExtrasMode = ExtrasMode.BACKTRACK,
 ) -> YankSearchProvider:
-    """Create a real provider search for admission-proof and metadata-boundary tests."""
-    port = make_release_coordinator(releases)
+    return _search_with_port(
+        make_release_coordinator(releases), roots, extras_mode=extras_mode
+    )
+
+
+def _search_with_port(
+    port: FakeFetchPort,
+    roots: Sequence[str],
+    *,
+    extras_mode: ExtrasMode = ExtrasMode.BACKTRACK,
+) -> YankSearchProvider:
     target = ResolveTarget.for_host()
     requirements = [Requirement(root) for root in roots]
     prepared = build_resolver_inputs(
@@ -1031,17 +1032,17 @@ def test_requested_metadata_proxy_requires_a_prepared_candidate() -> None:
 def test_root_listing_failure_cannot_certify_that_no_solution_exists(
     failure: ResolutionError,
 ) -> None:
-    search = graph_search([], ["missing"])
-    port = search.catalogue.provider.coordinator
-    assert isinstance(port, FakeFetchPort)
+    port = make_release_coordinator([])
+    search = _search_with_port(port, ["missing"])
 
-    def fail_listing(package: str, _speculative: bool) -> None:
+    def fail_listing(package: str, _speculative: bool) -> NoReturn:
         assert package == "missing"
         raise failure
 
     port.override("request_listing", fail_listing)
     with pytest.raises(ResolutionError) as caught:
         search.resolve()
+
     if isinstance(failure, ResolutionTerminatedError):
         assert caught.value is failure
     else:
@@ -1200,22 +1201,34 @@ def test_live_trial_revisits_shared_dependency_before_trying_old_prerelease() ->
     )
 
 
-@pytest.mark.parametrize("counter", ["conflict", "culprit"])
-def test_proxy_decision_scan_uses_shared_conflict_priorities(counter: str) -> None:
+@pytest.mark.parametrize(
+    ("counter", "expected"),
+    [(None, "first"), ("conflict", "second"), ("culprit", "second")],
+)
+def test_proxy_decision_scan_uses_shared_conflict_priorities(
+    counter: str | None, expected: str
+) -> None:
     search = graph_search(
         [("first", "1", False, []), ("second", "1", False, [])],
         ["first", "second"],
     )
     resolver = Resolver(search)
-    resolver.solution.derive("first", Range.full(), positive=True, cause=None)
-    resolver.solution.derive("second", Range.full(), positive=True, cause=None)
-    resolver.root_package_order.update({"first": (0, 0, ""), "second": (0, 1, "")})
+
+    # Propagation gives each candidate a real cause and preserves root order.
+    resolver._add_root_requirements(
+        [
+            RootRequirement(name, allowed)
+            for name, allowed in search.encode_roots().items()
+        ]
+    )
+    assert propagate.unit_propagation(resolver, ROOT) is None
+
     if counter == "conflict":
         resolver.stats.package_conflict_counts["second"] = CONFLICT_THRESHOLD
-    else:
+    elif counter == "culprit":
         resolver.stats.package_culprit_counts["first"] = CULPRIT_DEMOTE_THRESHOLD
 
-    assert decide.choose_package_to_decide(resolver) == "second"
+    assert decide.choose_package_to_decide(resolver) == expected
 
 
 def test_missing_offline_metadata_cannot_certify_live_failure() -> None:
@@ -1556,16 +1569,30 @@ def test_live_dependencies_are_specific_to_the_release() -> None:
     assert set(search.get_dependencies(old, 0)) == {"old"}
 
 
-def test_candidate_queries_do_not_prepare_or_conflate_artifacts() -> None:
-    search = graph_search([("dep", "2", False, []), ("dep", "2", True, [])], ["dep==2"])
+@pytest.mark.parametrize(
+    "order", [(False, True), (True, False)], ids=["live-first", "yanked-first"]
+)
+def test_candidate_queries_do_not_prepare_or_conflate_artifacts(
+    order: tuple[bool, bool],
+) -> None:
+    port = make_release_coordinator([("dep", "2", yanked, []) for yanked in order])
+    search = _search_with_port(port, ["dep==2"])
     allowed = search.encode_range("dep", VersionRange.full())
-    tokens = tuple(search.identify(c) for c in search.catalogue.choices("dep"))
-    assert len(tokens) == 2
-    assert all(token in allowed for token in tokens)
+
+    # Loading the listing prefetches the live wheel. Queries must not request more.
+    assert requested_metadata(port) == {
+        ("dep", "2"): {"https://example.test/dep-2-False.whl.metadata"}
+    }
+    port.reset()
+
+    first, second = (search.identify(c) for c in search.catalogue.choices("dep"))
+    assert first != second
+    assert first in allowed
+    assert second in allowed
     assert search.has_satisfying_version("dep", allowed)
-    assert not search.has_satisfying_version("dep", Range.empty())
+    assert not search.has_satisfying_version("dep", Range[int].empty())
     assert not search.catalogue.facts
-    assert not search.catalogue.provider.coordinator.calls_to("request_metadata")
+    assert not requested_metadata(port)
 
 
 def test_permission_proofs_retain_the_complete_ancestor_path() -> None:
@@ -1577,17 +1604,19 @@ def test_permission_proofs_retain_the_complete_ancestor_path() -> None:
         ],
         ["root"],
     )
-    decisions = {}
+    decisions: dict[FileSearchKey, int] = {}
     for name in ("root", "helper", "dep"):
         candidate = search.catalogue.choices(name)[0]
         if name != "dep":
             search.catalogue.prepare(candidate)
         decisions[name] = search.identify(candidate)
+
     search.receive_decision_scan_hint(
         {name: Range.singleton(token) for name, token in decisions.items()}, decisions
     )
-    proxy, proofs = next(iter(search.proofs.items()))
-    support, version = next(iter(proofs.items()))
+
+    ((proxy, proofs),) = search.proofs.items()
+    ((support, version),) = proofs.items()
     assert support == {decisions["root"], decisions["helper"]}
     dependencies = search.get_dependencies(proxy, version)
     assert set(dependencies) == {"root", "helper"}
@@ -1647,7 +1676,7 @@ def test_selected_parent_can_supply_a_pin_in_either_root_order(
         "parent": Version("1"),
         "leaf": Version("2"),
     }
-    assert not _requested_metadata(port, "leaf", "3")
+    assert ("leaf", "3") not in requested_metadata(port)
 
 
 @pytest.mark.parametrize("offline", [False, True])
@@ -1965,16 +1994,15 @@ def test_target_stats_include_every_scoped_solver_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     observed: list[tuple[int, int, int, int]] = []
-    original = Resolver.resolve
 
     def recorded_resolve(
-        resolver: Resolver[Any, Any],
-        *args: Any,
-        **kwargs: Any,
-    ) -> dict[Any, Any]:
+        resolver: Resolver[PackageType, VersionType],
+        requirements: SolverRequirements[PackageType, VersionType],
+        constraints: PackageRanges[PackageType, VersionType] | None = None,
+    ) -> dict[PackageType, VersionType]:
         """Snapshot real counters before the project aggregates completed searches."""
         try:
-            return original(resolver, *args, **kwargs)
+            return resolver.solve(requirements, constraints).pins
         finally:
             stats = resolver.stats
             observed.append(
@@ -1989,7 +2017,8 @@ def test_target_stats_include_every_scoped_solver_call(
         ],
         ["dep==2"],
     )
-    result = results[0]
+
+    (result,) = results
     assert result.success is (not withdrawn_dependencies)
     assert len(observed) > 1
     expected = tuple(sum(values) for values in zip(*observed, strict=True))

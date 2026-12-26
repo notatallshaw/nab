@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from collections import defaultdict
+from collections.abc import Sequence
 from functools import partial
 
 import pytest
@@ -19,6 +20,7 @@ from nab_candidates.admission import (
 from nab_candidates.versions import is_pin
 from nab_provider.policy import ExtrasMode
 from nab_provider.provider import Provider
+from nab_provider.testing import FakeFetchPort
 from nab_provider.yanked.admission import TargetYankAdmission
 from nab_provider.yanked.catalogue import Candidate, ProviderCandidateCatalogue
 from nab_resolver.errors import (
@@ -30,18 +32,30 @@ from nab_resolver.errors import (
 )
 from nab_resolver.resolver import ResolverStats
 
-from ..yanked_releases import ReleaseExtras, ReleaseRow, make_release_coordinator
+from ..yanked_releases import (
+    ReleaseExtras,
+    ReleaseRow,
+    make_release_coordinator,
+    requested_metadata,
+)
 
 
 def preference(
-    rows: list[ReleaseRow],
+    rows: Sequence[ReleaseRow],
     roots: list[str],
     *,
     max_steps: int = 100_000,
     extras: ReleaseExtras | None = None,
 ) -> TargetYankAdmission:
     """Keep real metadata and original declarations while testing the query protocol."""
-    port = make_release_coordinator(rows, extras)
+    return _preference_with_port(
+        make_release_coordinator(rows, extras), roots, max_steps
+    )
+
+
+def _preference_with_port(
+    port: FakeFetchPort, roots: list[str], max_steps: int = 100_000
+) -> TargetYankAdmission:
     factory = partial(
         Provider, port, defer_yanked=True, extras_mode=ExtrasMode.BACKTRACK
     )
@@ -64,7 +78,7 @@ def fail_live_then_check(
     policy: TargetYankAdmission, candidate: Candidate, selected: dict[str, Candidate]
 ) -> AdmissionStatus:
     """Finish a deliberately refuted live query, then expose the context verdict."""
-    statuses = []
+    statuses: list[AdmissionStatus] = []
 
     def trial(scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         if scope.target:
@@ -73,7 +87,8 @@ def fail_live_then_check(
         return selected
 
     assert policy.run(trial) == selected
-    return statuses[0]
+    (status,) = statuses
+    return status
 
 
 def test_live_candidates_and_unmixed_yanks_need_no_query() -> None:
@@ -104,10 +119,12 @@ def test_scope_preserves_only_independently_grounded_ancestors() -> None:
     }
     for candidate in selected.values():
         assert policy.catalogue.prepare(candidate) is not None
+
     assert policy.parents(selected["a"], selected) == frozenset(
         {selected["app"], selected["helper"]}
     )
-    seen = []
+
+    seen: list[AdmissionScope[Candidate]] = []
 
     def trial(scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         seen.append(scope)
@@ -183,7 +200,7 @@ def test_deeper_queries_keep_live_classes_but_reconsider_unrelated_fixed_choices
     )
     parent = item("parent")
     initial = AdmissionScope(frozenset({parent}), frozenset({"a", "unselected"}), "a")
-    seen = []
+    seen: list[AdmissionScope[Candidate]] = []
 
     def trial(scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         if scope.target == "b":
@@ -203,18 +220,20 @@ def test_deeper_queries_keep_live_classes_but_reconsider_unrelated_fixed_choices
 
 
 def test_failed_live_proof_checks_context_without_preparing_unknown_metadata() -> None:
-    policy = preference([("a", "1", False, []), ("a", "1", True, [])], ["a==1"])
+    port = make_release_coordinator([("a", "1", False, []), ("a", "1", True, [])])
+    policy = _preference_with_port(port, ["a==1"])
     selected = {"a": item("a", yanked=True)}
+
     assert (
         fail_live_then_check(policy, selected["a"], selected) is AdmissionStatus.ALLOWED
     )
     assert not policy.catalogue.facts
-    port = policy.catalogue.provider.coordinator
-    assert all(
-        "True.whl" not in str(call) for call in port.calls_to("request_metadata")
-    )
-    assert policy.stats.rounds > 0
+    assert requested_metadata(port) == {
+        ("a", "1"): {"https://example.test/a-1-False.whl.metadata"}
+    }
     rounds = policy.stats.rounds
+    assert rounds > 0
+
     assert (
         policy.check(selected["a"], selected, AdmissionScope())
         is AdmissionStatus.ALLOWED
@@ -296,7 +315,7 @@ def test_callback_unwinds_and_spends_before_running_the_next_query() -> None:
         [("a", "1", False, []), ("a", "1", True, [])], ["a==1"], max_steps=2
     )
     selected = {"a": item("a", yanked=True)}
-    visits = []
+    visits: list[AdmissionScope[Candidate]] = []
 
     def trial(scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         visits.append(scope)
@@ -308,6 +327,7 @@ def test_callback_unwinds_and_spends_before_running_the_next_query() -> None:
 
     with pytest.raises(ResolutionLimitError, match="search limit"):
         policy.run(trial)
+
     assert visits == [AdmissionScope()]
     assert policy.remaining == 0
 
@@ -381,9 +401,11 @@ def test_all_solver_counters_accumulate_without_aliasing_maps() -> None:
 
 def test_nested_live_queries_use_an_explicit_stack() -> None:
     count = 220
-    rows = [(f"p{i}", "1", state, []) for i in range(count) for state in (False, True)]
+    rows: list[ReleaseRow] = [
+        (f"p{i}", "1", state, []) for i in range(count) for state in (False, True)
+    ]
     policy = preference(rows, [])
-    visits = []
+    visits: list[int] = []
 
     def trial(scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         visits.append(len(scope.live))
@@ -399,6 +421,7 @@ def test_nested_live_queries_use_an_explicit_stack() -> None:
         selected = policy.run(trial)
     finally:
         sys.setrecursionlimit(original_limit)
+
     assert selected == {f"p{count - 1}": item(f"p{count - 1}")}
     assert visits == list(range(count + 1))
     assert not policy.catalogue.facts
@@ -577,7 +600,7 @@ def test_inactive_extra_constraint_does_not_exclude_a_live_alternative() -> None
     policy = preference([("a", "1", False, []), ("a", "1", True, [])], ["a==1"])
     policy.constraints = {"a[x]": VersionRange.singleton(Version("2"))}
     selected = {"a": item("a", yanked=True)}
-    visited = []
+    visited: list[AdmissionScope[Candidate]] = []
 
     def trial(scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         visited.append(scope)
@@ -603,7 +626,8 @@ def test_cached_target_cycle_cannot_narrow_its_live_alternatives() -> None:
     selected = {"a": item("a", "2", yanked=True), "b": item("b")}
     for candidate in selected.values():
         assert policy.catalogue.prepare(candidate) is not None
-    visited = []
+
+    visited: list[AdmissionScope[Candidate]] = []
 
     def trial(scope: AdmissionScope[Candidate]) -> dict[str, Candidate]:
         visited.append(scope)
