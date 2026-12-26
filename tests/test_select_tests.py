@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 from tasks.ci import select_tests
+from tasks.ci.workspaces import WORKSPACES, Workspace
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-WORKSPACES = select_tests.workspace_inputs(REPO_ROOT / "noxfile.py")
 GIT = shutil.which("git")
 assert GIT is not None
 
@@ -171,7 +171,7 @@ def test_combined_changes_and_empty_comparison() -> None:
 def test_install_closure_changes_affect_selection() -> None:
     workspaces = {
         **WORKSPACES,
-        "host": (["nab-resolver", "nab-index"], ["host/tests"], []),
+        "host": Workspace(("nab-resolver", "nab-index"), ("host/tests",), ()),
     }
     assert select_tests.select_workspaces(
         ["nab-index/src/nab_index/simple/client.py"], workspaces
@@ -194,7 +194,9 @@ def test_selected_pytest_paths_keep_downstream_properties() -> None:
 def test_crosshair_is_owned_by_the_resolver() -> None:
     """Keep the conditional CrossHair job aligned with the marked tests it runs."""
     marked = []
-    test_paths = {path for _, paths, _ in WORKSPACES.values() for path in paths}
+    test_paths = {
+        path for workspace in WORKSPACES.values() for path in workspace.suites
+    }
     for path in sorted(
         path
         for directory in test_paths
@@ -288,20 +290,7 @@ def test_main_and_failed_comparisons_run_everything(
     ]
 
 
-def test_missing_workspace_definition_fails(tmp_path: Path) -> None:
-    noxfile = tmp_path / "noxfile.py"
-    noxfile.write_text("", encoding="utf-8")
-
-    with pytest.raises(ValueError, match="defines no WORKSPACES"):
-        select_tests.workspace_inputs(noxfile)
-
-
 def test_pr_comparison_writes_selected_arguments(repository: Path) -> None:
-    (repository / "noxfile.py").write_text(
-        f"WORKSPACES = {WORKSPACES!r}\n", encoding="utf-8"
-    )
-    _git(repository, "add", ".")
-    _git(repository, "commit", "-m", "Add workspace configuration")
     _git(repository, "checkout", "-b", "topic")
     (repository / "nab-index").mkdir()
     (repository / "nab-index" / "client.py").write_text("changed\n", encoding="utf-8")
@@ -371,22 +360,3 @@ def test_auxiliary_jobs_and_allowed_skips(
         == {"benchmarks", "dists", "standalone"} - expected
     )
     assert ("crosshair-tests" in skipped) == (outputs["resolver"] == "false")
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        "[]",
-        "{}",
-        "{1: ([], [], [])}",
-        "{'resolver': ([], [])}",
-        "{'resolver': ((), [], [])}",
-        "{'resolver': ([1], [], [])}",
-    ],
-)
-def test_invalid_workspace_table_fails(tmp_path: Path, value: str) -> None:
-    noxfile = tmp_path / "noxfile.py"
-    noxfile.write_text(f"WORKSPACES = {value}\n", encoding="utf-8")
-
-    with pytest.raises(ValueError, match="WORKSPACES|workspace"):
-        select_tests.workspace_inputs(noxfile)

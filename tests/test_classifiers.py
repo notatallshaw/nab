@@ -13,25 +13,10 @@ import sys
 from pathlib import Path
 
 import tomli
+from tasks.release import PYPROJECT_PATHS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# Every distribution except the umbrella, which builds from the repo root.
-WORKSPACE_PACKAGES = (
-    "nab-resolver",
-    "nab-markersets",
-    "nab-candidates",
-    "nab-provider",
-    "nab-project",
-    "nab-index",
-)
-
-PYPROJECT_PATHS = (
-    REPO_ROOT / "pyproject.toml",
-    *(REPO_ROOT / name / "pyproject.toml" for name in WORKSPACE_PACKAGES),
-)
-
-SELECTOR = REPO_ROOT / "tasks" / "ci" / "select_tests.py"
 PREFIX = "Programming Language :: Python :: "
 
 # A matrix entry may carry an implementation or build tag (pypy3.11, 3.14t);
@@ -41,7 +26,7 @@ _LANGUAGE_VERSION = re.compile(r"\d+\.\d+")
 
 def _tested_versions(output: Path) -> set[str]:
     subprocess.run(  # noqa: S603 - execute the repository selector with a temporary output path
-        [sys.executable, str(SELECTOR), "--output", str(output)],
+        [sys.executable, "-m", "tasks.ci.select_tests", "--output", str(output)],
         cwd=REPO_ROOT,
         check=True,
     )
