@@ -35,7 +35,6 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from datetime import datetime
 
-    from packaging.ranges import VersionRange
     from typing_extensions import TypedDict
 
     from nab_project.inputs import ResolveInputs
@@ -44,13 +43,17 @@ if TYPE_CHECKING:
     from nab_provider.sources.vcs_admission import VcsConfig
     from nab_provider.targets.model import ResolveTarget
 
-    from .config import ScenarioProjectMetadata, ScenarioRequirementStrings
+    from .config import (
+        BenchmarkRequirements,
+        ScenarioProjectMetadata,
+        ScenarioRequirementStrings,
+    )
 
     class PreparedRun(TypedDict, closed=True):
         """Arguments for a single solve after admitting its host."""
 
-        requirements: dict[str, VersionRange]
-        constraints: dict[str, VersionRange] | None
+        requirements: BenchmarkRequirements
+        constraints: BenchmarkRequirements | None
         config: ResolveInputs
         target: ResolveTarget
         host: BenchmarkHost

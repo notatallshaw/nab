@@ -2,19 +2,27 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
-from contextlib import contextmanager
+import sys
+from contextlib import nullcontext
 from functools import partial
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
 from packaging.version import Version
 
 from benchmarks.project import canary, scenarios
-from benchmarks.project._shared.config import build_benchmark_config, parse_requirements
-from nab_provider.index.files import WheelFile
+from benchmarks.project._shared import solve
+from benchmarks.project._shared.config import (
+    YankStats,
+    build_benchmark_config,
+    build_benchmark_provider,
+    build_benchmark_resolver_inputs,
+    parse_requirements,
+    retry_yanked_resolution,
+)
+from benchmarks.project._shared.host import BenchmarkHost, BenchmarkTimeout
 from nab_provider.targets.model import ResolveTarget
-from nab_provider.yanked.files import mark_yanked
 from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver.errors import (
     ResolutionInvariantError,
@@ -24,7 +32,6 @@ from nab_resolver.errors import (
 )
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility, IncompatibilityCause
-from nab_test_support.coordinator import make_coordinator
 
 from ..yanked_releases import make_release_coordinator
 
@@ -32,8 +39,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from nab_provider.errors import YankAdmissionRequiredError
+    from nab_provider.fetch_port import FetchPort
     from nab_provider.provider import Provider
-    from nab_provider.testing import FakeFetchPort
     from nab_resolver.types import (
         PackageType,
         RangeProtocol,
@@ -52,21 +59,54 @@ SOLVER_COUNTERS = (
 )
 
 
-@pytest.mark.parametrize("runner", ["scenarios", "canary"])
+def _run(
+    monkeypatch: pytest.MonkeyPatch,
+    runner: str,
+    coordinator: FetchPort,
+    roots: list[str],
+    constraint: str | None = None,
+) -> tuple[bool, str | None, Mapping[str, float]]:
+    """Use the real retry path in each runner with an in-memory index."""
+    monkeypatch.setattr(
+        solve, "FetchCoordinator", Mock(return_value=nullcontext(coordinator))
+    )
+    monkeypatch.setattr(solve, "HttpxAsyncTransport", object)
+    host = BenchmarkHost(ResolveTarget.for_host(), sys.version, None)
+    config = build_benchmark_config(indexes=[], trust_unverified_sdist_deps=False)
+    requirements = parse_requirements(roots)
+    constraints = parse_requirements([constraint]) if constraint else None
+
+    if runner == "scenarios":
+        report = scenarios.resolve_scenario(
+            requirements, constraints, config=config, target=host.target, host=host
+        )
+        outcome = report["result"]
+        return outcome["success"], outcome["error"], report["stats"]
+
+    run = canary.run_one(
+        requirements, constraints, config=config, target=host.target, host=host
+    )
+    return (
+        run["success"],
+        run["error"],
+        {
+            name: run[name]
+            for name in (*SOLVER_COUNTERS, "yanked_proxy_rounds", "wall_time_seconds")
+        },
+    )
+
+
 @pytest.mark.parametrize(
     "error_type",
     [ResolutionLimitError, ResolutionInvariantError, ResolutionStalledError],
 )
 def test_benchmark_termination_does_not_start_yanked_fallback(
-    runner: str, error_type: type[ResolutionTerminatedError]
+    error_type: type[ResolutionTerminatedError],
 ) -> None:
-    module = canary if runner == "canary" else scenarios
     port = make_release_coordinator([("dep", "1", False, []), ("dep", "1", True, [])])
-    inputs = module.build_benchmark_resolver_inputs(
-        parse_requirements(["dep==1"]), None
-    )
+    inputs = build_benchmark_resolver_inputs(parse_requirements(["dep==1"]), None)
     factory = partial(
-        module.build_benchmark_provider,
+        build_benchmark_provider,
         port,
         config=build_benchmark_config(indexes=[], trust_unverified_sdist_deps=False),
         target=ResolveTarget.for_host(),
@@ -86,9 +126,7 @@ def test_benchmark_termination_does_not_start_yanked_fallback(
     )
 
     with pytest.raises(error_type) as caught:
-        module.retry_yanked_resolution(
-            provider, resolver, factory, inputs, error, module.YankStats()
-        )
+        retry_yanked_resolution(provider, resolver, factory, inputs, error, YankStats())
 
     assert caught.value is error
     assert port.calls_to("request_metadata") == prepared
@@ -114,7 +152,6 @@ def test_runners_admit_only_original_exact_pins(
     success: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = canary if runner == "canary" else scenarios
     proxy_decisions: list[int] = []
     original_resolve = YankSearchProvider.resolve
 
@@ -130,57 +167,22 @@ def test_runners_admit_only_original_exact_pins(
             proxy_decisions.append(self.stats.decisions)
 
     monkeypatch.setattr(YankSearchProvider, "resolve", counted_resolve)
-    files = {}
-    metadata = {}
-    for name, declarations in (("app", (dependency,)), ("dep", ())):
-        wheel = WheelFile(
-            filename=f"{name}-1-py3-none-any.whl",
-            url=f"https://index.test/{name}-1.whl",
-            version="1",
-            requires_python=None,
-            has_metadata=True,
-            upload_time=None,
-        )
-        files[name] = [
-            mark_yanked(wheel, reason="withdrawn") if name == "dep" else wheel
-        ]
-        metadata[wheel.metadata_url] = (
-            f"Metadata-Version: 2.2\nName: {name}\nVersion: 1\n"
-            + "".join(f"Requires-Dist: {req}\n" for req in declarations)
-            + "\n"
-        )
-    coordinator = make_coordinator(listings=files, metadata_by_url=metadata)
-
-    @contextmanager
-    def opened_coordinator(
-        *_args: object, **_kwargs: object
-    ) -> Generator[FakeFetchPort, None, None]:
-        yield coordinator
-
-    monkeypatch.setattr(module, "FetchCoordinator", opened_coordinator)
-    monkeypatch.setattr(module, "HttpxAsyncTransport", object)
-    host = module.BenchmarkHost.current(None)
-    config = build_benchmark_config(indexes=[], trust_unverified_sdist_deps=False)
-    requirements = parse_requirements(
-        [requested, "app"] if requested is not None else ["app"]
+    coordinator = make_release_coordinator(
+        [("app", "1", False, [dependency]), ("dep", "1", True, [])]
     )
-    constraints = parse_requirements([constraint]) if constraint else None
-    execute = module.resolve_scenario if runner == "scenarios" else module.run_one
-    result = execute(
-        requirements, constraints, config=config, target=host.target, host=host
-    )
-    outcome = result["result"] if runner == "scenarios" else result
-    stats = result["stats"] if runner == "scenarios" else result
+    roots = [requested, "app"] if requested is not None else ["app"]
 
-    assert outcome["success"] is success, outcome.get("error")
+    accepted, error, stats = _run(monkeypatch, runner, coordinator, roots, constraint)
+
+    assert accepted is success, error
     assert stats["yanked_proxy_rounds"] > 0
     assert len(proxy_decisions) == 1
     assert stats["decisions"] >= proxy_decisions[0]
     if not success:
-        assert "YankAdmissionRequiredError" not in outcome["error"]
+        assert error is not None
+        assert "YankAdmissionRequiredError" not in error
         assert all(
-            "dep-1.whl" not in str(call)
-            for call in coordinator.calls_to("request_metadata")
+            call[0] != "dep" for call in coordinator.calls_to("request_metadata")
         )
 
 
@@ -188,7 +190,8 @@ def test_runners_admit_only_original_exact_pins(
 def test_retry_counters_include_every_actual_solve(
     runner: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    module = canary if runner == "canary" else scenarios
+    clock = Mock(side_effect=[1.0, 2.1234])
+    monkeypatch.setattr(solve, "monotonic", clock)
     observed: list[dict[str, int]] = []
     original_resolve = Resolver.resolve
 
@@ -199,11 +202,19 @@ def test_retry_counters_include_every_actual_solve(
         constraints: Mapping[PackageType, RangeProtocol[VersionType]] | None = None,
     ) -> dict[PackageType, VersionType]:
         """Snapshot actual counters before the benchmark aggregates into them."""
+        assert clock.call_count == 1
         try:
             return original_resolve(self, requirements, constraints)
         finally:
+            stats = self.stats
             observed.append(
-                {name: getattr(self.stats, name) for name in SOLVER_COUNTERS}
+                {
+                    "decisions": stats.decisions,
+                    "conflicts": stats.conflicts,
+                    "backjumps": stats.backjumps,
+                    "restarts": stats.restarts,
+                    "incompatibilities_learned": stats.incompatibilities_learned,
+                }
             )
 
     monkeypatch.setattr(Resolver, "resolve", counted_resolve)
@@ -222,25 +233,13 @@ def test_retry_counters_include_every_actual_solve(
     )
     coordinator = make_release_coordinator(releases)
 
-    @contextmanager
-    def opened_coordinator(
-        *_args: object, **_kwargs: object
-    ) -> Generator[FakeFetchPort, None, None]:
-        yield coordinator
+    roots = [*(f"noise{i}" for i in range(5)), "app", "yanked==1"]
 
-    monkeypatch.setattr(module, "FetchCoordinator", opened_coordinator)
-    monkeypatch.setattr(module, "HttpxAsyncTransport", object)
-    host = module.BenchmarkHost.current(None)
-    config = build_benchmark_config(indexes=[], trust_unverified_sdist_deps=False)
-    requirements = parse_requirements(
-        [*(f"noise{i}" for i in range(5)), "app", "yanked==1"]
-    )
-    execute = module.resolve_scenario if runner == "scenarios" else module.run_one
-    result = execute(requirements, None, config=config, target=host.target, host=host)
-    outcome = result["result"] if runner == "scenarios" else result
-    stats = result["stats"] if runner == "scenarios" else result
+    success, _, stats = _run(monkeypatch, runner, coordinator, roots)
 
-    assert not outcome["success"]
+    assert not success
+    assert clock.call_count == 2
+    assert stats["wall_time_seconds"] == 1.123
     assert len(observed) > 1
     assert sum(row["decisions"] for row in observed[1:]) > 0
     for name in SOLVER_COUNTERS:
@@ -249,3 +248,21 @@ def test_retry_counters_include_every_actual_solve(
             stats,
             observed,
         )
+
+
+@pytest.mark.parametrize("runner", ["scenarios", "canary"])
+def test_timeout_is_a_failed_run_but_interruption_propagates(
+    monkeypatch: pytest.MonkeyPatch, runner: str
+) -> None:
+    coordinator = make_release_coordinator([])
+    resolve = Mock(side_effect=[BenchmarkTimeout("time limit"), KeyboardInterrupt()])
+    monkeypatch.setattr(Resolver, "resolve", resolve)
+
+    success, error, counts = _run(monkeypatch, runner, coordinator, [])
+
+    assert not success
+    assert error == "BenchmarkTimeout: time limit"
+    assert counts["yanked_proxy_rounds"] == 0
+
+    with pytest.raises(KeyboardInterrupt):
+        _run(monkeypatch, runner, coordinator, [])

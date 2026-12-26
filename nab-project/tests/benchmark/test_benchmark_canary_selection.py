@@ -5,11 +5,12 @@ import json
 import re
 from collections import Counter
 from pathlib import Path
-from types import ModuleType
+from unittest.mock import Mock
 
 import pytest
 
 from benchmarks.project import canary
+from benchmarks.project._shared import solve
 
 pytestmark = pytest.mark.benchmark
 
@@ -62,49 +63,17 @@ def _resolve_path_as(
     monkeypatch.setattr(Path, "resolve", resolve)
 
 
-def _assert_main_preflight_error(
-    module: ModuleType,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    scenario: dict[str, object],
-    message: str,
-) -> None:
-    """Assert selection fails before canary host capture or result creation."""
-    results_dir = tmp_path / "results"
-    monkeypatch.setattr(module, "find_scenario", lambda _name: scenario)
-    monkeypatch.setattr(module, "RESULTS_DIR", results_dir)
-    monkeypatch.setattr(
-        module,
-        "get_git_source_state",
-        lambda: {"commit": "a" * 40, "dirty": False, "diff_hash": None},
-    )
-
-    def fail_host(*_args: object, **_kwargs: object) -> object:
-        pytest.fail("scenario preflight reached host capture")
-
-    monkeypatch.setattr(module.BenchmarkHost, "current", classmethod(fail_host))
-
-    with pytest.raises(SystemExit) as exc_info:
-        module.main(["--commit", "safe", "--scenario", "quick:example"])
-
-    assert exc_info.value.code == 2
-    assert message in capsys.readouterr().err
-    assert not results_dir.exists()
-
-
 def test_default_canary_manifest_preserves_19_strategies() -> None:
-
     cases = canary.load_canary_manifest()
     selected = canary.select_scenarios(cases)
 
     assert len(selected) == _EXPECTED_CANARY_CASES
     assert selected == cases
     assert len({case.scenario for case in cases}) == _EXPECTED_CANARY_CASES
-    assert Counter(case.resolution.value for case in cases) == {
-        "highest": 4,
-        "lowest": 10,
-        "lowest-direct": 5,
+    assert Counter(case.resolution for case in cases) == {
+        canary.ResolutionStrategy.HIGHEST: 4,
+        canary.ResolutionStrategy.LOWEST: 10,
+        canary.ResolutionStrategy.LOWEST_DIRECT: 5,
     }
     assert all("-lowest" not in case.scenario.split(":", 1)[0] for case in cases)
 
@@ -117,10 +86,10 @@ def test_canary_runs_the_definition_read_during_selection(
     results = tmp_path / "results"
     monkeypatch.setattr(canary, "SCENARIOS_DIR", tmp_path)
     monkeypatch.setattr(canary, "RESULTS_DIR", results)
-    monkeypatch.setattr(canary, "CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(solve, "CACHE_DIR", tmp_path / "cache")
     find = canary.find_scenario
 
-    def read_then_remove(spec: str) -> dict | None:
+    def read_then_remove(spec: str) -> dict[str, object] | None:
         definition = find(spec)
         scenario.unlink(missing_ok=True)
         return definition
@@ -137,9 +106,10 @@ def test_canary_runs_the_definition_read_during_selection(
 def test_default_canaries_do_not_build_packages() -> None:
     cases = canary.load_canary_manifest()
 
-    assert all(
-        "build_packages" not in canary.find_scenario(case.scenario) for case in cases
-    )
+    for case in cases:
+        scenario = canary.find_scenario(case.scenario)
+        assert scenario is not None
+        assert "build_packages" not in scenario
 
 
 def test_default_canary_manifest_preserves_v2_input_identities() -> None:
@@ -691,7 +661,7 @@ def test_selection_validates_index_routes(
         "indexes": [{"name": "private", "url": "https://example.test/simple"}],
         "index_routes": [{"name": "demo>=1", "index": "private"}],
     }
-    monkeypatch.setattr(canary, "find_scenario", lambda _name: scenario)
+    monkeypatch.setattr(canary, "find_scenario", Mock(return_value=scenario))
     message = (
         "quick:example: index_routes[0].name must be a valid distribution name, "
         "got 'demo>=1'"
@@ -793,7 +763,7 @@ def test_selection_validates_build_compatibility_before_resolution_and_host(
         "resolution": "middle",
         "requires_matching_host": "yes",
     }
-    monkeypatch.setattr(canary, "find_scenario", lambda _name: scenario)
+    monkeypatch.setattr(canary, "find_scenario", Mock(return_value=scenario))
     message = (
         "quick:example: build_packages cannot be combined "
         "with a marker environment overlay"
@@ -821,11 +791,11 @@ def test_selection_validates_unsupported_build_shape_but_not_compatibility(
     monkeypatch.setattr(
         canary,
         "find_scenario",
-        lambda _name: valid_quarantine,
+        Mock(return_value=valid_quarantine),
     )
     assert canary.select_scenarios(selected) == selected
 
-    monkeypatch.setattr(canary, "find_scenario", lambda _name: invalid_quarantine)
+    monkeypatch.setattr(canary, "find_scenario", Mock(return_value=invalid_quarantine))
     with pytest.raises(ValueError, match="valid distribution name"):
         canary.select_scenarios(selected)
 
@@ -838,7 +808,7 @@ def test_selection_rejects_unknown_marker_variables_on_unsupported_rows(
         "unsupported_reason": "not runnable",
         "marker_environment": {"platform_codename": "Windows"},
     }
-    monkeypatch.setattr(canary, "find_scenario", lambda _name: scenario)
+    monkeypatch.setattr(canary, "find_scenario", Mock(return_value=scenario))
 
     with pytest.raises(
         ValueError,
@@ -902,14 +872,26 @@ def test_selected_scenario_preflight_fails_before_host_and_output(
     scenario: dict[str, object],
     message: str,
 ) -> None:
-    _assert_main_preflight_error(
+    results_dir = tmp_path / "results"
+    monkeypatch.setattr(canary, "find_scenario", Mock(return_value=scenario))
+    monkeypatch.setattr(canary, "RESULTS_DIR", results_dir)
+    monkeypatch.setattr(
         canary,
-        tmp_path,
-        monkeypatch,
-        capsys,
-        scenario,
-        message,
+        "get_git_source_state",
+        lambda: {"commit": "a" * 40, "dirty": False, "diff_hash": None},
     )
+
+    def fail_host(*_args: object, **_kwargs: object) -> object:
+        pytest.fail("scenario preflight reached host capture")
+
+    monkeypatch.setattr(canary.BenchmarkHost, "current", classmethod(fail_host))
+
+    with pytest.raises(SystemExit) as exc_info:
+        canary.main(["--commit", "safe", "--scenario", "quick:example"])
+
+    assert exc_info.value.code == 2
+    assert message in capsys.readouterr().err
+    assert not results_dir.exists()
 
 
 @pytest.mark.parametrize(

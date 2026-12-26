@@ -19,38 +19,29 @@ import statistics
 import sys
 import time
 from collections import Counter
-from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, TypedDict
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from packaging.ranges import VersionRange
+
     from nab_project.inputs import ResolveInputs
     from nab_provider.targets.model import ResolveTarget
 
+    from ._shared.config import BenchmarkRequirements
     from ._shared.scenario import PreparedRun
+    from ._shared.source import SourceState
 
-from packaging.ranges import VersionRange
 
-from nab_index.http.httpx import HttpxAsyncTransport
-from nab_project.fetch.coordinator import FetchCoordinator
 from nab_project.fetch.indexes import index_routes
 from nab_project.toml_io import load_path, require_table
-from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
-from nab_provider.provider import (
-    BuildPolicy,
-    ResolutionStrategy,
-    split_extra,
-)
-from nab_resolver.errors import ResolutionError
-from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS, Resolver
+from nab_provider.provider import BuildPolicy, ResolutionStrategy
+from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS
 
 from ._shared.config import (
-    YankStats,
     benchmark_index_settings,
-    build_benchmark_provider,
-    build_benchmark_resolver_inputs,
     direct_packages_from_requirements,
     parse_scenario_build_packages,
     parse_scenario_index_routes,
@@ -63,13 +54,11 @@ from ._shared.config import (
     parse_vcs_allowed_schemes,
     parse_vcs_policy,
     parse_vcs_require_pin,
-    retry_yanked_resolution,
     validate_scenario_build_policy,
     validate_scenario_settings,
 )
 from ._shared.host import (
     BenchmarkHost,
-    BenchmarkTimeout,
     parse_requires_matching_host,
     parse_target_marker_environment,
 )
@@ -80,12 +69,12 @@ from ._shared.scenario import (
     scenario_python,
     scenario_resolution,
 )
+from ._shared.solve import solve
 from ._shared.source import get_git_source_state
 
 BENCHMARKS_DIR = Path(__file__).parent
 SCENARIOS_DIR = BENCHMARKS_DIR / "scenarios"
 RESULTS_DIR = BENCHMARKS_DIR / "canary_results"
-CACHE_DIR = BENCHMARKS_DIR / "cache"
 CANARY_MANIFEST = BENCHMARKS_DIR / "canary.toml"
 CANARY_MANIFEST_SCHEMA = 1
 _LEGACY_STRATEGY_SUFFIXES = ("-lowest", "-lowest-direct")
@@ -115,6 +104,66 @@ WALL_TIMEOUT_S = 60
 CANARY_CONTRACT_VERSION = 2
 
 
+class _Target(TypedDict):
+    label: str
+    platform_id: str
+    host_faithful: bool
+    tags_faithful: bool
+    marker_environment: dict[str, str]
+    wheel_tags_count: int
+    wheel_tags_hash: str
+
+
+class CanarySettings(TypedDict):
+    """The effective settings recorded in the canary execution hash."""
+
+    resolution: str
+    dist_policy: str
+    build_policy: str
+    trust_unverified_sdist_deps: bool
+    max_iterations: int
+    wall_timeout_seconds: int | None
+    runtime: dict[str, str]
+    direct_packages: list[str]
+    target: _Target
+    indexes: list[dict[str, str]]
+    index_routes: list[dict[str, str]]
+    build_policy_overrides: dict[str, str]
+
+
+class CanaryRun(TypedDict):
+    """One complete observation recorded alongside the other repeats."""
+
+    settings: CanarySettings
+    success: bool
+    error: str | None
+    yanked_proxy_rounds: int
+    decisions: int
+    conflicts: int
+    backjumps: int
+    restarts: int
+    incompatibilities_learned: int
+    metadata_fetched: int
+    distributions_seen: int
+    look_ahead_rejections: int
+    packages: int
+    wall_time_seconds: float
+
+
+class CanaryRecord(TypedDict):
+    """Inputs, provenance and repeated observations saved for a selected case."""
+
+    contract_version: int
+    scenario: str
+    source: SourceState
+    input_hash: str
+    execution_hash: str
+    input: dict[str, object]
+    effective_settings: CanarySettings | None
+    runs: list[CanaryRun]
+    summary: dict[str, str | float]
+
+
 def scenario_input_hash(scenario_name: str, scenario: dict[str, object]) -> str:
     """Hash the selected source and its complete executable TOML definition."""
     encoded = json.dumps(
@@ -127,7 +176,7 @@ def scenario_input_hash(scenario_name: str, scenario: dict[str, object]) -> str:
 
 def scenario_execution_hash(
     input_hash: str,
-    effective_settings: dict | None,
+    effective_settings: CanarySettings | None,
 ) -> str:
     """Hash the source input together with the effective host-dependent policy."""
     encoded = json.dumps(
@@ -138,7 +187,7 @@ def scenario_execution_hash(
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _target_manifest(target: ResolveTarget) -> dict[str, object]:
+def _target_manifest(target: ResolveTarget) -> _Target:
     """Return the contract-v2 identity of an effective canary target."""
     tags = [str(tag) for tag in target.tags.ordered]
     return {
@@ -164,112 +213,65 @@ def _runtime_manifest(host: BenchmarkHost) -> dict[str, str]:
     }
 
 
+def effective_settings(
+    requirements: Mapping[str, VersionRange],
+    config: ResolveInputs,
+    target: ResolveTarget,
+    host: BenchmarkHost,
+) -> CanarySettings:
+    """Describe the host and resolution policy that produced one result."""
+    return {
+        "resolution": config.resolution.value,
+        "dist_policy": config.dist_policy.value,
+        "build_policy": config.build_policy.value,
+        "trust_unverified_sdist_deps": config.trust_unverified_sdist_deps,
+        "max_iterations": DEFAULT_MAX_ITERATIONS,
+        "wall_timeout_seconds": host.wall_timeout_seconds,
+        "runtime": _runtime_manifest(host),
+        "direct_packages": sorted(direct_packages_from_requirements(requirements)),
+        "target": _target_manifest(target),
+        "indexes": benchmark_index_settings(config.indexes),
+        "index_routes": [
+            {"name": name, "index": index}
+            for name, index in index_routes(config).items()
+        ],
+        "build_policy_overrides": {
+            override.name: override.build_policy.value
+            for override in config.package_overrides
+            if override.build_policy is not None
+        },
+    }
+
+
 def run_one(
-    requirements: dict[str, VersionRange],
-    constraints: dict[str, VersionRange] | None,
+    requirements: BenchmarkRequirements,
+    constraints: BenchmarkRequirements | None,
     *,
     config: ResolveInputs,
     target: ResolveTarget,
     host: BenchmarkHost,
-) -> dict:
-    direct_packages = direct_packages_from_requirements(requirements)
-    inputs = build_benchmark_resolver_inputs(requirements, constraints)
-    with FetchCoordinator(
-        HttpxAsyncTransport(),
-        indexes=list(config.indexes),
-        cache_dir=CACHE_DIR,
-        index_routes=index_routes(config),
-    ) as coordinator:
-        provider = build_benchmark_provider(
-            coordinator,
-            config=config,
-            target=target,
-            inputs=inputs,
-        )
-        resolver = Resolver(
-            provider,
-            range_type=VersionRange,
-            root_version="0",
-            format_range=provider.format_range,
-        )
+) -> CanaryRun:
+    """Record one solve with the settings used for comparison."""
+    observed = solve(requirements, constraints, config, target, host)
+    search = observed.search
+    provider = observed.provider
 
-        yanked_stats = YankStats()
-        start = time.monotonic()
-        try:
-            with host.wall_timeout():
-                try:
-                    raw = resolver.resolve(
-                        inputs.requirements,
-                        constraints=inputs.constraints,
-                    )
-                except (
-                    ResolutionError,
-                    MissingExtraError,
-                    YankAdmissionRequiredError,
-                ) as exc:
-                    raw, provider = retry_yanked_resolution(
-                        provider,
-                        resolver,
-                        partial(
-                            build_benchmark_provider,
-                            coordinator,
-                            config=config,
-                            target=target,
-                            inputs=inputs,
-                        ),
-                        inputs,
-                        exc,
-                        yanked_stats,
-                    )
-            elapsed = time.monotonic() - start
-            result = {k: v for k, v in raw.items() if split_extra(k)[1] is None}
-            success = True
-            error = None
-            packages = len(result)
-        except (BenchmarkTimeout, Exception) as exc:
-            elapsed = time.monotonic() - start
-            success = False
-            error = f"{type(exc).__name__}: {exc}"
-            packages = 0
-
-        rs = resolver.stats
-        ps = provider.stats
-        return {
-            "settings": {
-                "resolution": config.resolution.value,
-                "dist_policy": config.dist_policy.value,
-                "build_policy": config.build_policy.value,
-                "trust_unverified_sdist_deps": config.trust_unverified_sdist_deps,
-                "max_iterations": DEFAULT_MAX_ITERATIONS,
-                "wall_timeout_seconds": host.wall_timeout_seconds,
-                "runtime": _runtime_manifest(host),
-                "direct_packages": sorted(direct_packages),
-                "target": _target_manifest(target),
-                "indexes": benchmark_index_settings(config.indexes),
-                "index_routes": [
-                    {"name": name, "index": index}
-                    for name, index in index_routes(config).items()
-                ],
-                "build_policy_overrides": {
-                    override.name: override.build_policy.value
-                    for override in config.package_overrides
-                    if override.build_policy is not None
-                },
-            },
-            "success": success,
-            "error": error,
-            "yanked_proxy_rounds": yanked_stats.rounds,
-            "decisions": rs.decisions,
-            "conflicts": rs.conflicts,
-            "backjumps": rs.backjumps,
-            "restarts": rs.restarts,
-            "incompatibilities_learned": rs.incompatibilities_learned,
-            "metadata_fetched": ps.metadata_fetched,
-            "distributions_seen": ps.distributions_seen,
-            "look_ahead_rejections": ps.look_ahead_rejections,
-            "packages": packages,
-            "wall_time_seconds": round(elapsed, 3),
-        }
+    return {
+        "settings": effective_settings(requirements, config, target, host),
+        "success": observed.error is None,
+        "error": observed.error,
+        "yanked_proxy_rounds": observed.yanked_proxy_rounds,
+        "decisions": search.decisions,
+        "conflicts": search.conflicts,
+        "backjumps": search.backjumps,
+        "restarts": search.restarts,
+        "incompatibilities_learned": search.incompatibilities_learned,
+        "metadata_fetched": provider.metadata_fetched,
+        "distributions_seen": provider.distributions_seen,
+        "look_ahead_rejections": provider.look_ahead_rejections,
+        "packages": sum(1 for _ in observed.packages()),
+        "wall_time_seconds": observed.wall_time_seconds,
+    }
 
 
 class _SelectionError(ValueError):
@@ -513,25 +515,6 @@ def _load_selection(
     return found_scenarios
 
 
-def _parse_scenario_selection(
-    parser: argparse.ArgumentParser,
-    specs: list[str],
-) -> list[tuple[CanaryCase, dict[str, object]]]:
-    try:
-        return _load_selection([parse_canary_case(spec) for spec in specs])
-    except (TypeError, ValueError) as exc:
-        parser.error(str(exc))
-
-
-def _parse_default_selection(
-    parser: argparse.ArgumentParser,
-) -> list[tuple[CanaryCase, dict[str, object]]]:
-    try:
-        return _load_selection(load_canary_manifest())
-    except (TypeError, ValueError) as exc:
-        parser.error(str(exc))
-
-
 def _check_result_directory(
     parser: argparse.ArgumentParser,
     label: str,
@@ -640,28 +623,28 @@ def _prepare_canary_execution(
     )
 
 
-def _median_metric(runs_data: list[dict], key: str) -> float:
-    values = [run[key] for run in runs_data if isinstance(run.get(key), (int, float))]
-    return statistics.median(values) if values else 0
+def _summarize_runs(runs: list[CanaryRun]) -> dict[str, str | float]:
+    decisions = [run["decisions"] for run in runs]
+    wall = [run["wall_time_seconds"] for run in runs]
+    successes = sum(run["success"] for run in runs)
 
-
-def _summarize_runs(runs_data: list[dict]) -> dict[str, object]:
-    successes = sum(1 for run in runs_data if run["success"])
     return {
-        "success_runs": f"{successes}/{len(runs_data)}",
-        "median_decisions": int(_median_metric(runs_data, "decisions")),
+        "success_runs": f"{successes}/{len(runs)}",
+        "median_decisions": int(statistics.median(decisions)),
         "median_distributions_seen": int(
-            _median_metric(runs_data, "distributions_seen")
+            statistics.median(run["distributions_seen"] for run in runs)
         ),
-        "median_metadata_fetched": int(_median_metric(runs_data, "metadata_fetched")),
-        "median_packages": int(_median_metric(runs_data, "packages")),
-        "median_conflicts": int(_median_metric(runs_data, "conflicts")),
-        "median_backjumps": int(_median_metric(runs_data, "backjumps")),
-        "median_wall": round(_median_metric(runs_data, "wall_time_seconds"), 2),
-        "min_decisions": min(run["decisions"] for run in runs_data),
-        "max_decisions": max(run["decisions"] for run in runs_data),
-        "min_wall": round(min(run["wall_time_seconds"] for run in runs_data), 2),
-        "max_wall": round(max(run["wall_time_seconds"] for run in runs_data), 2),
+        "median_metadata_fetched": int(
+            statistics.median(run["metadata_fetched"] for run in runs)
+        ),
+        "median_packages": int(statistics.median(run["packages"] for run in runs)),
+        "median_conflicts": int(statistics.median(run["conflicts"] for run in runs)),
+        "median_backjumps": int(statistics.median(run["backjumps"] for run in runs)),
+        "median_wall": round(statistics.median(wall), 2),
+        "min_decisions": min(decisions),
+        "max_decisions": max(decisions),
+        "min_wall": round(min(wall), 2),
+        "max_wall": round(max(wall), 2),
     }
 
 
@@ -672,7 +655,8 @@ def median_run(
     scenario_name: str = "canary",
     resolution_override: ResolutionStrategy | None = None,
     host: BenchmarkHost | None = None,
-) -> tuple[list[dict], dict]:
+) -> tuple[list[CanaryRun], dict[str, str | float]]:
+    """Prepare the target once and report every run, including failures."""
     reason = parse_unsupported_reason(scenario_name, scenario)
     if reason is not None:
         return [], {"skipped": reason}
@@ -698,6 +682,7 @@ class _Arguments(argparse.Namespace):
 
 
 def main(argv: list[str] | None = None) -> None:
+    """Run the selected cases and save their report for one checkout."""
     parser = argparse.ArgumentParser(description="Run canary benchmark")
     parser.add_argument("--commit", type=_result_directory_label, default=None)
     parser.add_argument("--runs", type=int, default=3)
@@ -716,7 +701,8 @@ def main(argv: list[str] | None = None) -> None:
 
     source = get_git_source_state()
     commit = args.commit or source["commit"] or "no-git"
-    cases_to_run: list[tuple[CanaryCase, dict[str, object]]]
+
+    specs = args.scenario
     if args.scenarios_list is not None:
         try:
             lines = args.scenarios_list.read_text(encoding="utf-8").splitlines()
@@ -726,13 +712,17 @@ def main(argv: list[str] | None = None) -> None:
             )
         except UnicodeDecodeError:
             parser.error(f"scenario list {args.scenarios_list} contains invalid UTF-8")
-        cases_to_run = _parse_scenario_selection(
-            parser, [line.strip() for line in lines if line.strip()]
+        specs = [line.strip() for line in lines if line.strip()]
+
+    try:
+        cases = (
+            load_canary_manifest()
+            if specs is None
+            else [parse_canary_case(spec) for spec in specs]
         )
-    elif args.scenario:
-        cases_to_run = _parse_scenario_selection(parser, args.scenario)
-    else:
-        cases_to_run = _parse_default_selection(parser)
+        cases_to_run = _load_selection(cases)
+    except (TypeError, ValueError) as exc:
+        parser.error(str(exc))
 
     host = BenchmarkHost.current(WALL_TIMEOUT_S)
 
@@ -752,7 +742,7 @@ def main(argv: list[str] | None = None) -> None:
     print("-" * 110)
     _check_result_directory(parser, commit)
 
-    summary_all: dict[str, dict] = {}
+    summary_all: dict[str, CanaryRecord] = {}
     for case, scenario in cases_to_run:
         label = case.label
         resolution = scenario_resolution(
