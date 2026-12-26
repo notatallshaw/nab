@@ -24,19 +24,19 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from nab_project.inputs import ResolveInputs
     from nab_provider.targets.model import ResolveTarget
 
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib  # type: ignore[no-redef]
+    from ._shared.scenario import PreparedRun
 
 from packaging.ranges import VersionRange
 
 from nab_index.http.httpx import HttpxAsyncTransport
 from nab_project.fetch.coordinator import FetchCoordinator
 from nab_project.fetch.indexes import index_routes
+from nab_project.toml_io import load_path, require_table
 from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
 from nab_provider.provider import (
     BuildPolicy,
@@ -49,18 +49,14 @@ from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS, Resolver
 from ._shared.config import (
     YankStats,
     benchmark_index_settings,
-    build_benchmark_config,
     build_benchmark_provider,
     build_benchmark_resolver_inputs,
     direct_packages_from_requirements,
-    expand_project_extras,
-    parse_requirements,
     parse_scenario_build_packages,
     parse_scenario_index_routes,
     parse_scenario_indexes,
     parse_scenario_project_metadata,
     parse_scenario_requirement_strings,
-    parse_scenario_vcs_config,
     parse_trust_unverified_sdist_deps,
     parse_unsupported_reason,
     parse_vcs_allowed_repos,
@@ -71,7 +67,6 @@ from ._shared.config import (
     validate_scenario_build_policy,
     validate_scenario_settings,
 )
-from ._shared.datetime import parse_datetime
 from ._shared.host import (
     BenchmarkHost,
     BenchmarkTimeout,
@@ -79,6 +74,12 @@ from ._shared.host import (
     parse_target_marker_environment,
 )
 from ._shared.paths import is_portable_path_component
+from ._shared.scenario import (
+    prepare_for_host,
+    scenario_cutoff,
+    scenario_python,
+    scenario_resolution,
+)
 from ._shared.source import get_git_source_state
 
 BENCHMARKS_DIR = Path(__file__).parent
@@ -106,17 +107,7 @@ class CanaryV2Identity(NamedTuple):
     """The selector and definition stored under canary contract v2."""
 
     scenario: str
-    definition: dict
-
-
-class PreparedCanaryExecution(NamedTuple):
-    """Validated inputs for one or more runs of a canary scenario."""
-
-    requirements: dict[str, VersionRange]
-    constraints: dict[str, VersionRange] | None
-    config: ResolveInputs
-    target: ResolveTarget
-    host: BenchmarkHost
+    definition: dict[str, object]
 
 
 WALL_TIMEOUT_S = 60
@@ -124,7 +115,7 @@ WALL_TIMEOUT_S = 60
 CANARY_CONTRACT_VERSION = 2
 
 
-def scenario_input_hash(scenario_name: str, scenario: dict) -> str:
+def scenario_input_hash(scenario_name: str, scenario: dict[str, object]) -> str:
     """Hash the selected source and its complete executable TOML definition."""
     encoded = json.dumps(
         {"scenario": scenario_name, "definition": scenario},
@@ -289,9 +280,8 @@ def load_canary_manifest(path: Path | None = None) -> list[CanaryCase]:
     """Load the strict, ordered default-canary execution manifest."""
     manifest_path = path or CANARY_MANIFEST
     try:
-        with manifest_path.open("rb") as f:
-            data = tomllib.load(f)
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+        data = load_path(manifest_path)
+    except (OSError, ValueError) as exc:
         msg = f"cannot read canary manifest {manifest_path}: {exc}"
         raise _SelectionError(msg) from exc
 
@@ -414,7 +404,7 @@ def _scenario_file(toml_stem: str) -> Path:
 
 
 def _validate_selected_execution_fields(
-    scenarios: list[tuple[CanaryCase, dict]],
+    scenarios: list[tuple[CanaryCase, dict[str, object]]],
 ) -> None:
     """Validate marker, build, resolution, and host fields by phase."""
     marker_environments = [
@@ -449,11 +439,12 @@ def _validate_selected_execution_fields(
             scenario_name=case.scenario,
             override=case.resolution,
         )
-        parse_requires_matching_host(
-            case.scenario,
-            scenario,
-            marker_environment,
-        )
+        parse_requires_matching_host(case.scenario, scenario, marker_environment)
+
+    for case, scenario in scenarios:
+        if "unsupported_reason" not in scenario:
+            scenario_python(case.scenario, scenario)
+            scenario_cutoff(case.scenario, scenario)
 
 
 def select_scenarios(cases: list[CanaryCase]) -> list[CanaryCase]:
@@ -462,19 +453,23 @@ def select_scenarios(cases: list[CanaryCase]) -> list[CanaryCase]:
     return cases
 
 
-def _load_selection(cases: list[CanaryCase]) -> list[tuple[CanaryCase, dict]]:
+def _load_selection(
+    cases: list[CanaryCase],
+) -> list[tuple[CanaryCase, dict[str, object]]]:
     """Read and validate the definitions that will be executed."""
     if not cases:
         msg = "at least one scenario must be selected"
         raise _SelectionError(msg)
+
     missing: list[str] = []
-    found_scenarios: list[tuple[CanaryCase, dict]] = []
+    found_scenarios: list[tuple[CanaryCase, dict[str, object]]] = []
     for case in cases:
         scenario = find_scenario(case.scenario)
         if scenario is None:
             missing.append(case.scenario)
             continue
         found_scenarios.append((case, scenario))
+
     if missing:
         label = "scenario" if len(missing) == 1 else "scenarios"
         msg = f"{label} not found: {', '.join(repr(spec) for spec in missing)}"
@@ -489,10 +484,9 @@ def _load_selection(cases: list[CanaryCase]) -> list[tuple[CanaryCase, dict]]:
         )
         raise _SelectionError(msg)
 
-    for case, scenario in found_scenarios:
-        validate_scenario_settings(case.scenario, scenario)
-
+    # Check one field across the selection before moving to the next.
     field_validators = (
+        validate_scenario_settings,
         parse_trust_unverified_sdist_deps,
         parse_scenario_requirement_strings,
         parse_vcs_require_pin,
@@ -522,7 +516,7 @@ def _load_selection(cases: list[CanaryCase]) -> list[tuple[CanaryCase, dict]]:
 def _parse_scenario_selection(
     parser: argparse.ArgumentParser,
     specs: list[str],
-) -> list[tuple[CanaryCase, dict]]:
+) -> list[tuple[CanaryCase, dict[str, object]]]:
     try:
         return _load_selection([parse_canary_case(spec) for spec in specs])
     except (TypeError, ValueError) as exc:
@@ -531,7 +525,7 @@ def _parse_scenario_selection(
 
 def _parse_default_selection(
     parser: argparse.ArgumentParser,
-) -> list[tuple[CanaryCase, dict]]:
+) -> list[tuple[CanaryCase, dict[str, object]]]:
     try:
         return _load_selection(load_canary_manifest())
     except (TypeError, ValueError) as exc:
@@ -556,7 +550,7 @@ def _summary_path(parser: argparse.ArgumentParser, label: str) -> Path:
     return out_dir / f"canary_{int(time.time())}.json"
 
 
-def find_scenario(spec: str) -> dict | None:
+def find_scenario(spec: str) -> dict[str, object] | None:
     """Locate a canonical scenario by name or qualified ``stem:name``."""
     replacement = _retired_selector_replacement(spec)
     if replacement is not None:
@@ -575,10 +569,11 @@ def find_scenario(spec: str) -> dict | None:
         toml_path = _scenario_file(toml_stem)
         if not toml_path.is_file():
             return None
-        with toml_path.open("rb") as f:
-            return tomllib.load(f).get(name)
 
-    matches: list[tuple[str, dict]] = []
+        data = load_path(toml_path)
+        return require_table(data[name], spec) if name in data else None
+
+    matches: list[tuple[str, dict[str, object]]] = []
     entries = sorted(SCENARIOS_DIR.glob("*.toml"))
     clones = [
         entry.name
@@ -594,10 +589,10 @@ def find_scenario(spec: str) -> dict | None:
         if entry.stem.startswith("universal"):
             continue
         toml_file = _scenario_file(entry.stem)
-        with toml_file.open("rb") as f:
-            data = tomllib.load(f)
+        data = load_path(toml_file)
         if spec in data:
-            matches.append((toml_file.stem, data[spec]))
+            definition = require_table(data[spec], f"{toml_file.stem}:{spec}")
+            matches.append((toml_file.stem, definition))
     if not matches:
         return None
     if len(matches) > 1:
@@ -610,29 +605,9 @@ def find_scenario(spec: str) -> dict | None:
     return matches[0][1]
 
 
-def scenario_resolution(
-    scenario: dict,
-    *,
-    scenario_name: str,
-    override: ResolutionStrategy | None = None,
-) -> ResolutionStrategy:
-    """Return a validated scenario strategy, optionally overridden explicitly."""
-    resolution_raw = scenario.get("resolution", ResolutionStrategy.HIGHEST.value)
-    try:
-        declared = ResolutionStrategy(resolution_raw)
-    except (TypeError, ValueError) as exc:
-        valid = sorted(strategy.value for strategy in ResolutionStrategy)
-        msg = (
-            f"{scenario_name}: resolution must be one of {valid!r},"
-            f" got {resolution_raw!r}"
-        )
-        raise ValueError(msg) from exc
-    return override or declared
-
-
 def canary_v2_identity(
     case: CanaryCase,
-    scenario: dict,
+    scenario: dict[str, object],
     resolution: ResolutionStrategy,
 ) -> CanaryV2Identity:
     """Build the contract-v2 identity for a canonical scenario."""
@@ -653,106 +628,15 @@ def canary_v2_identity(
 
 
 def _prepare_canary_execution(
-    scenario: dict,
+    scenario: Mapping[str, object],
     *,
     scenario_name: str,
     resolution_override: ResolutionStrategy | None,
-    host: BenchmarkHost,
-) -> PreparedCanaryExecution | str:
-    """Validate and prepare a supported canary scenario for this host."""
-    validate_scenario_settings(scenario_name, scenario)
-    trust_unverified_sdist_deps = parse_trust_unverified_sdist_deps(
-        scenario_name,
-        scenario,
-    )
-    requirement_inputs = parse_scenario_requirement_strings(scenario_name, scenario)
-    vcs_config = parse_scenario_vcs_config(scenario_name, scenario)
-    project_metadata = parse_scenario_project_metadata(scenario_name, scenario)
-    indexes = parse_scenario_indexes(scenario_name, scenario)
-    index_routes = parse_scenario_index_routes(scenario_name, scenario, indexes)
-    python_version = scenario["python_version"]
-    requirement_strings = requirement_inputs.requirements
-    constraint_strings = requirement_inputs.constraints
-    marker_environment = parse_target_marker_environment(scenario_name, scenario)
-    build_policy_overrides = parse_scenario_build_packages(scenario_name, scenario)
-    validate_scenario_build_policy(
-        scenario_name,
-        marker_environment,
-        build_policy_overrides,
-    )
-
-    resolution_strategy = scenario_resolution(
-        scenario,
-        scenario_name=scenario_name,
-        override=resolution_override,
-    )
-
-    requires_matching_host = parse_requires_matching_host(
-        scenario_name,
-        scenario,
-        marker_environment,
-    )
-    admission = host.target_for(
-        python_version,
-        marker_environment,
-        requires_matching_host=requires_matching_host,
-    )
-    if admission.target is None:
-        return admission.inapplicable_reason
-    target = admission.target
-
-    project_name = project_metadata.project_name
-    if project_name:
-        requirement_strings.extend(
-            expand_project_extras(
-                project_name,
-                project_metadata.project_extras,
-                project_metadata.optional_dependencies,
-                marker_environment=target.marker_env,
-            )
-        )
-
-    requirement_marker_env = dict(target.marker_env)
-    requirements = parse_requirements(
-        requirement_strings,
-        vcs_config=vcs_config,
-        marker_environment=requirement_marker_env,
-    )
-    constraints = (
-        parse_requirements(
-            constraint_strings,
-            vcs_config=vcs_config,
-            marker_environment=requirement_marker_env,
-        )
-        if constraint_strings
-        else None
-    )
-    datetime_str = scenario.get("datetime")
-    config = build_benchmark_config(
-        uploaded_prior_to=parse_datetime(datetime_str) if datetime_str else None,
-        indexes=indexes,
-        index_routes=index_routes,
-        build_policy_overrides=build_policy_overrides,
-        resolution=resolution_strategy,
-        trust_unverified_sdist_deps=trust_unverified_sdist_deps,
-        vcs=vcs_config,
-    )
-    return PreparedCanaryExecution(
-        requirements=requirements,
-        constraints=constraints,
-        config=config,
-        target=target,
-        host=host,
-    )
-
-
-def _run_prepared_canary(execution: PreparedCanaryExecution) -> dict:
-    return run_one(
-        execution.requirements,
-        execution.constraints,
-        config=execution.config,
-        target=execution.target,
-        host=execution.host,
+    host: BenchmarkHost | None,
+) -> PreparedRun | str:
+    """Prepare a canary on the same host for every repeat."""
+    return prepare_for_host(
+        scenario_name, scenario, resolution_override, host, WALL_TIMEOUT_S
     )
 
 
@@ -782,7 +666,7 @@ def _summarize_runs(runs_data: list[dict]) -> dict[str, object]:
 
 
 def median_run(
-    scenario: dict,
+    scenario: Mapping[str, object],
     runs: int,
     *,
     scenario_name: str = "canary",
@@ -793,18 +677,24 @@ def median_run(
     if reason is not None:
         return [], {"skipped": reason}
 
-    effective_host = host or BenchmarkHost.current(WALL_TIMEOUT_S)
     preparation = _prepare_canary_execution(
         scenario,
         scenario_name=scenario_name,
         resolution_override=resolution_override,
-        host=effective_host,
+        host=host,
     )
     if isinstance(preparation, str):
         return [], {"skipped": preparation}
 
-    runs_data = [_run_prepared_canary(preparation) for _ in range(runs)]
+    runs_data = [run_one(**preparation) for _ in range(runs)]
     return runs_data, _summarize_runs(runs_data)
+
+
+class _Arguments(argparse.Namespace):
+    commit: str | None
+    runs: int
+    scenarios_list: Path | None
+    scenario: list[str] | None
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -820,13 +710,13 @@ def main(argv: list[str] | None = None) -> None:
     selection.add_argument(
         "--scenarios-list", type=Path, help="File with one scenario per line"
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_args(argv, namespace=_Arguments())
     if args.runs < 1:
         parser.error("--runs must be at least 1")
 
     source = get_git_source_state()
-    commit = args.commit or str(source["commit"] or "no-git")
-    cases_to_run: list[tuple[CanaryCase, dict]]
+    commit = args.commit or source["commit"] or "no-git"
+    cases_to_run: list[tuple[CanaryCase, dict[str, object]]]
     if args.scenarios_list is not None:
         try:
             lines = args.scenarios_list.read_text(encoding="utf-8").splitlines()

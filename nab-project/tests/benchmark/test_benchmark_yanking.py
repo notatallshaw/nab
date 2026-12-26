@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections.abc import Generator
 from contextlib import contextmanager
 from functools import partial
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING
 
 import pytest
 from packaging.version import Version
 
 from benchmarks.project import canary, scenarios
+from benchmarks.project._shared.config import build_benchmark_config, parse_requirements
 from nab_provider.index.files import WheelFile
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.yanked.files import mark_yanked
@@ -33,12 +34,15 @@ if TYPE_CHECKING:
     from nab_provider.errors import YankAdmissionRequiredError
     from nab_provider.provider import Provider
     from nab_provider.testing import FakeFetchPort
-    from nab_resolver.types import RangeProtocol, RootRequirement
+    from nab_resolver.types import (
+        PackageType,
+        RangeProtocol,
+        RootRequirement,
+        VersionType,
+    )
 
 pytestmark = pytest.mark.benchmark
 
-PackageT = TypeVar("PackageT")
-VersionT = TypeVar("VersionT")
 SOLVER_COUNTERS = (
     "decisions",
     "conflicts",
@@ -59,14 +63,12 @@ def test_benchmark_termination_does_not_start_yanked_fallback(
     module = canary if runner == "canary" else scenarios
     port = make_release_coordinator([("dep", "1", False, []), ("dep", "1", True, [])])
     inputs = module.build_benchmark_resolver_inputs(
-        module.parse_requirements(["dep==1"]), None
+        parse_requirements(["dep==1"]), None
     )
     factory = partial(
         module.build_benchmark_provider,
         port,
-        config=module.build_benchmark_config(
-            indexes=[], trust_unverified_sdist_deps=False
-        ),
+        config=build_benchmark_config(indexes=[], trust_unverified_sdist_deps=False),
         target=ResolveTarget.for_host(),
         inputs=inputs,
     )
@@ -82,10 +84,12 @@ def test_benchmark_termination_does_not_start_yanked_fallback(
         "resolution stopped",
         Incompatibility([], cause=IncompatibilityCause.NO_VERSIONS),
     )
+
     with pytest.raises(error_type) as caught:
         module.retry_yanked_resolution(
             provider, resolver, factory, inputs, error, module.YankStats()
         )
+
     assert caught.value is error
     assert port.calls_to("request_metadata") == prepared
 
@@ -156,19 +160,18 @@ def test_runners_admit_only_original_exact_pins(
     monkeypatch.setattr(module, "FetchCoordinator", opened_coordinator)
     monkeypatch.setattr(module, "HttpxAsyncTransport", object)
     host = module.BenchmarkHost.current(None)
-    config = module.build_benchmark_config(
-        indexes=[], trust_unverified_sdist_deps=False
-    )
-    requirements = module.parse_requirements(
+    config = build_benchmark_config(indexes=[], trust_unverified_sdist_deps=False)
+    requirements = parse_requirements(
         [requested, "app"] if requested is not None else ["app"]
     )
-    constraints = module.parse_requirements([constraint]) if constraint else None
+    constraints = parse_requirements([constraint]) if constraint else None
     execute = module.resolve_scenario if runner == "scenarios" else module.run_one
     result = execute(
         requirements, constraints, config=config, target=host.target, host=host
     )
     outcome = result["result"] if runner == "scenarios" else result
     stats = result["stats"] if runner == "scenarios" else result
+
     assert outcome["success"] is success, outcome.get("error")
     assert stats["yanked_proxy_rounds"] > 0
     assert len(proxy_decisions) == 1
@@ -190,11 +193,11 @@ def test_retry_counters_include_every_actual_solve(
     original_resolve = Resolver.resolve
 
     def counted_resolve(
-        self: Resolver[PackageT, VersionT],
-        requirements: Mapping[PackageT, RangeProtocol[VersionT]]
-        | Sequence[RootRequirement[PackageT, VersionT]],
-        constraints: Mapping[PackageT, RangeProtocol[VersionT]] | None = None,
-    ) -> dict[PackageT, VersionT]:
+        self: Resolver[PackageType, VersionType],
+        requirements: Mapping[PackageType, RangeProtocol[VersionType]]
+        | Sequence[RootRequirement[PackageType, VersionType]],
+        constraints: Mapping[PackageType, RangeProtocol[VersionType]] | None = None,
+    ) -> dict[PackageType, VersionType]:
         """Snapshot actual counters before the benchmark aggregates into them."""
         try:
             return original_resolve(self, requirements, constraints)
@@ -228,10 +231,8 @@ def test_retry_counters_include_every_actual_solve(
     monkeypatch.setattr(module, "FetchCoordinator", opened_coordinator)
     monkeypatch.setattr(module, "HttpxAsyncTransport", object)
     host = module.BenchmarkHost.current(None)
-    config = module.build_benchmark_config(
-        indexes=[], trust_unverified_sdist_deps=False
-    )
-    requirements = module.parse_requirements(
+    config = build_benchmark_config(indexes=[], trust_unverified_sdist_deps=False)
+    requirements = parse_requirements(
         [*(f"noise{i}" for i in range(5)), "app", "yanked==1"]
     )
     execute = module.resolve_scenario if runner == "scenarios" else module.run_one

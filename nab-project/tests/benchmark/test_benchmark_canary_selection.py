@@ -879,6 +879,11 @@ def test_selection_rejects_unknown_marker_variables_on_unsupported_rows(
             },
             "unknown marker_environment variables: ['platform_codename']",
         ),
+        ({"requirements": []}, "python_version must be a non-empty string"),
+        (
+            {"requirements": [], "python_version": "3.11", "datetime": False},
+            "datetime must be a non-empty string",
+        ),
     ],
     ids=(
         "unknown-setting",
@@ -886,6 +891,8 @@ def test_selection_rejects_unknown_marker_variables_on_unsupported_rows(
         "resolution",
         "host-requirement",
         "marker-variable",
+        "missing-python",
+        "boolean-cutoff",
     ),
 )
 def test_selected_scenario_preflight_fails_before_host_and_output(
