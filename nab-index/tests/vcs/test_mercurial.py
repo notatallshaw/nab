@@ -5,11 +5,12 @@ from __future__ import annotations
 import io
 import os
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.error import URLError
-from urllib.request import Request, build_opener
+from urllib.request import BaseHandler, Request, build_opener
 
 import pytest
 
@@ -20,7 +21,7 @@ _NODE = "a" * 40
 _COMMANDS = {"version", "init", "pull", "nab-pull", "log", "manifest", "update"}
 
 
-class Client:
+class MercurialClient:
     """Represent the result of each external client operation."""
 
     def __init__(self, executable: Path) -> None:
@@ -57,24 +58,23 @@ class Client:
         assert options["timeout"]
 
         command = next(arg for arg in args if arg in _COMMANDS)
-        data = b""
         reads_output = command in {"version", "log", "manifest"}
         assert options["stdout"] == (
             subprocess.PIPE if reads_output else subprocess.DEVNULL
         )
-        if command == "init":
-            repository = Path(args[-1])
-        elif command != "version":
-            repository = Path(args[args.index("--repository") + 1])
-
-        if command != "version":
-            assert repository.is_absolute()
-            assert cwd == repository.parent
 
         if command == "version":
-            data = self.version
             assert cwd == Path(Path(self.executable).anchor)
-        elif command == "init":
+            return subprocess.CompletedProcess(args, 0, self.version)
+
+        repository = Path(
+            args[-1] if command == "init" else args[args.index("--repository") + 1]
+        )
+        assert repository.is_absolute()
+        assert cwd == repository.parent
+
+        data = None
+        if command == "init":
             (repository / ".hg").mkdir()
         elif command in {"pull", "nab-pull"} and self.failure is not None:
             raise self.failure
@@ -88,33 +88,29 @@ class Client:
             (repository / "pyproject.toml").write_text(
                 '[project]\nname="demo"\nversion="1"\n', encoding="utf-8"
             )
-        return subprocess.CompletedProcess(
-            args, 0, data if reads_output else None, None
-        )
+
+        return subprocess.CompletedProcess(args, 0, data)
 
 
 @pytest.fixture
-def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Client:
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MercurialClient:
     directory = tmp_path / "bin"
     executable = directory / ("hg.exe" if os.name == "nt" else "hg")
-    result = Client(executable)
+    result = MercurialClient(executable)
     monkeypatch.setenv(
         "PATH", os.pathsep.join(("relative", str(tmp_path / "missing"), str(directory)))
     )
     monkeypatch.setenv("HGRCPATH", "ambient.rc")
     monkeypatch.setenv("PYTHONPATH", "ambient")
-    monkeypatch.setattr(
-        _mercurial.shutil,
-        "which",
-        lambda path: path if path == str(executable) else None,
-    )
+    on_path = {result.executable: result.executable}
+    monkeypatch.setattr(_mercurial.shutil, "which", on_path.get)
     monkeypatch.setattr(_mercurial.subprocess, "run", result.run)
     return result
 
 
 @pytest.mark.parametrize("scheme", ["https", "file"])
 def test_hg_checks_out_the_node_and_reuses_the_completed_tree(
-    tmp_path: Path, client: Client, scheme: str
+    tmp_path: Path, client: MercurialClient, scheme: str
 ) -> None:
     repo = "https://example.com/demo" if scheme == "https" else "file:///tmp/demo"
     request = VcsRequest("hg", repo, _NODE.upper(), "")
@@ -141,7 +137,7 @@ def test_hg_checks_out_the_node_and_reuses_the_completed_tree(
 
 
 def test_hg_refuses_an_uncached_remote_source_offline(
-    tmp_path: Path, client: Client
+    tmp_path: Path, client: MercurialClient
 ) -> None:
     request = VcsRequest("hg", "https://example.com/demo", _NODE, "")
 
@@ -152,7 +148,7 @@ def test_hg_refuses_an_uncached_remote_source_offline(
 
 
 def test_hg_refuses_floating_refs_before_using_the_client(
-    tmp_path: Path, client: Client
+    tmp_path: Path, client: MercurialClient
 ) -> None:
     request = VcsRequest("hg", "https://example.com/demo", "tip", "")
 
@@ -163,7 +159,7 @@ def test_hg_refuses_floating_refs_before_using_the_client(
 
 
 def test_unrecognized_backend_does_not_run_a_client(
-    tmp_path: Path, client: Client
+    tmp_path: Path, client: MercurialClient
 ) -> None:
     request = VcsRequest("svn", "https://example.com/demo", _NODE, "")
 
@@ -176,7 +172,7 @@ def test_unrecognized_backend_does_not_run_a_client(
 @pytest.mark.parametrize("absolute", [False, True])
 def test_hg_requires_an_absolute_executable_on_path(
     tmp_path: Path,
-    client: Client,
+    client: MercurialClient,
     monkeypatch: pytest.MonkeyPatch,
     *,
     absolute: bool,
@@ -192,7 +188,7 @@ def test_hg_requires_an_absolute_executable_on_path(
 
 @pytest.mark.parametrize("version", [b"6.3.1", b"7.3rc1", b"unknown", b"\xff"])
 def test_hg_refuses_unverified_client_versions(
-    tmp_path: Path, client: Client, version: bytes
+    tmp_path: Path, client: MercurialClient, version: bytes
 ) -> None:
     client.version = version
     request = VcsRequest("hg", "file:///tmp/demo", _NODE, "")
@@ -212,7 +208,7 @@ def test_hg_refuses_unverified_client_versions(
     ],
 )
 def test_hg_pull_failures_leave_no_cache_entry(
-    tmp_path: Path, client: Client, failure: Exception, message: str
+    tmp_path: Path, client: MercurialClient, failure: Exception, message: str
 ) -> None:
     client.failure = failure
     request = VcsRequest("hg", "file:///tmp/demo", _NODE, "")
@@ -235,7 +231,7 @@ def test_hg_pull_failures_leave_no_cache_entry(
     ],
 )
 def test_hg_refuses_unintended_checkout_contents(
-    tmp_path: Path, client: Client, field: str, data: bytes, message: str
+    tmp_path: Path, client: MercurialClient, field: str, data: bytes, message: str
 ) -> None:
     setattr(client, field, data)
     request = VcsRequest("hg", "file:///tmp/demo", _NODE, "")
@@ -249,7 +245,7 @@ def test_hg_refuses_unintended_checkout_contents(
 
 
 def test_hg_marker_write_failure_leaves_no_cache_entry(
-    tmp_path: Path, client: Client, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, client: MercurialClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def fail(_path: Path) -> None:
         raise OSError("read only")
@@ -279,20 +275,20 @@ def test_hg_checkout_links_stay_within_the_tree(
     except OSError:
         # Some Windows runners cannot create symlinks.
         is_symlink, readlink, resolve = Path.is_symlink, Path.readlink, Path.resolve
-        monkeypatch.setattr(
-            Path, "is_symlink", lambda path: path == link or is_symlink(path)
-        )
-        monkeypatch.setattr(
-            Path,
-            "readlink",
-            lambda path: destination if path == link else readlink(path),
-        )
+
+        def is_link(path: Path) -> bool:
+            return path == link or is_symlink(path)
+
+        def read_link(path: Path) -> Path:
+            return destination if path == link else readlink(path)
 
         def resolve_link(path: Path, *, strict: bool = False) -> Path:
             if path == link:
                 return resolve(root / destination, strict=strict)
             return resolve(path, strict=strict)
 
+        monkeypatch.setattr(Path, "is_symlink", is_link)
+        monkeypatch.setattr(Path, "readlink", read_link)
         monkeypatch.setattr(Path, "resolve", resolve_link)
 
     if target == "file":
@@ -308,20 +304,23 @@ def test_extension_registers_a_pull_that_refuses_redirects(
     monkeypatch: pytest.MonkeyPatch,
     status: int,
 ) -> None:
-    url = ModuleType("mercurial.url")
-    url.handlerfuncs = []
-    commands = ModuleType("mercurial.commands")
-    commands.table = {b"pull": object()}
-    modules = {"mercurial.url": url, "mercurial.commands": commands}
+    handlers: list[Callable[[None, None], BaseHandler]] = []
+    pull = object()
+    modules = {
+        "mercurial.url": SimpleNamespace(handlerfuncs=handlers),
+        "mercurial.commands": SimpleNamespace(table={b"pull": pull}),
+    }
     monkeypatch.setattr(_hg_no_redirect, "import_module", modules.__getitem__)
 
     with patch.dict(_hg_no_redirect.cmdtable, clear=True):
         _hg_no_redirect.extsetup(None)
-        assert _hg_no_redirect.cmdtable == {b"nab-pull": commands.table[b"pull"]}
 
-    (handler_factory,) = url.handlerfuncs
+        assert _hg_no_redirect.cmdtable == {b"nab-pull": pull}
+
+    (handler_factory,) = handlers
     opener = build_opener(handler_factory(None, None))
     request = Request("https://example.com/admitted")
+
     with pytest.raises(URLError, match="Mercurial HTTPS redirects are disabled"):
         opener.error(
             "http",
