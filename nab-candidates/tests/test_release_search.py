@@ -14,6 +14,7 @@ from packaging.version import Version
 from nab_candidates._compat import override
 from nab_candidates.admission import IncompleteAdmissionError
 from nab_candidates.release_search import PythonFileResolution
+from nab_candidates.resolution import CandidateResolution
 from nab_candidates.versions import (
     VersionCandidate,
     VersionCandidateCatalogue,
@@ -1266,6 +1267,355 @@ def test_release_scan_reconsiders_a_parent_when_it_can_avoid_building_an_archive
         }
         assert older not in catalogue.reads
         assert (archive in catalogue.reads) is (context != "prepared")
+
+
+@pytest.mark.parametrize(
+    ("defer_builds", "needs_helper"),
+    [
+        pytest.param(True, False, id="wheel-plan"),
+        pytest.param(True, True, id="competing-builds"),
+        pytest.param(False, False, id="live-without-deferral"),
+    ],
+)
+def test_live_files_only_change_the_plan_if_it_avoids_a_build(
+    *, defer_builds: bool, needs_helper: bool
+) -> None:
+    newer, older = File("client", "2"), File("client", "1")
+    high, low = File("lib", "2"), File("lib", "1")
+    installed = File("plugin", "2", "installed")
+    wheel = File("plugin", "2")
+    archive = File("plugin", "1", "sdist")
+    helper = File("helper", "1", "sdist")
+    host = ArchiveCatalogue(newer, older, high, low, installed, wheel, archive, helper)
+
+    for file, library in (
+        (newer, high),
+        (archive, high),
+        (installed, low),
+        (wheel, low),
+        (older, low),
+    ):
+        dependencies = {"lib": VersionRange.singleton(library.version)}
+        if file == older and needs_helper:
+            dependencies["helper"] = VersionRange.full()
+        host.metadata[file] = VersionCandidateMetadata(dependencies, ())
+
+    # The installed copy and wheel have distinct identities at the same version.
+    roots = dict.fromkeys(("client", "lib", "plugin"), VersionRange.full())
+    session = PythonFileResolution.from_catalogue(
+        host,
+        roots,
+        (),
+        {},
+        try_live=True,
+        defer_builds=defer_builds,
+        extend_exact_listings=False,
+    )
+
+    result = session.solve()
+
+    assert helper not in host.reads
+    if needs_helper or not defer_builds:
+        assert result.candidates == {"client": newer, "lib": high, "plugin": archive}
+        assert host.reads.count(archive) == 1
+    else:
+        assert result.candidates == {"client": older, "lib": low, "plugin": installed}
+        assert archive not in host.reads
+
+
+@pytest.mark.parametrize("pinned", ["client", "lib"])
+def test_live_files_preserve_a_build_required_by_a_pin(pinned: str) -> None:
+    newer, older = File("client", "2"), File("client", "1")
+    high, low = File("lib", "2"), File("lib", "1")
+    wheel, archive = File("plugin", "2"), File("plugin", "1", "sdist")
+    host = ArchiveCatalogue(newer, older, high, low, wheel, archive)
+    for file, library in ((newer, high), (older, low), (wheel, low)):
+        host.metadata[file] = VersionCandidateMetadata(
+            {"lib": VersionRange.singleton(library.version)}, ()
+        )
+    roots = dict.fromkeys(("client", "plugin"), VersionRange.full())
+    roots[pinned] = VersionRange.singleton(Version("2"))
+
+    result = CandidateResolution.from_catalogue(
+        host, roots, (), {}, defer_builds=True, extend_exact_listings=False
+    ).solve()
+
+    assert result.candidates == {"client": newer, "plugin": archive, "lib": high}
+    assert host.reads.count(archive) == 1
+
+
+@pytest.mark.parametrize("versions", [16, 128])
+def test_build_trial_does_not_read_the_entire_client_history(versions: int) -> None:
+    clients = [File("client", str(i)) for i in range(1, versions + 1)]
+    high, low = File("lib", "2"), File("lib", "1")
+    wheel, archive = File("plugin", "2"), File("plugin", "1", "sdist")
+    host = ArchiveCatalogue(*clients, high, low, wheel, archive)
+    for client in clients:
+        host.metadata[client] = VersionCandidateMetadata(
+            {"lib": VersionRange.singleton(high.version)}, ()
+        )
+    host.metadata[wheel] = VersionCandidateMetadata(
+        {"lib": VersionRange.singleton(low.version)}, ()
+    )
+    roots = dict.fromkeys(("client", "plugin"), VersionRange.full())
+
+    session = CandidateResolution.from_catalogue(
+        host, roots, (), {}, defer_builds=True, extend_exact_listings=False
+    )
+
+    result = session.solve()
+
+    assert result.candidates == {"client": clients[-1], "lib": high, "plugin": archive}
+
+    # Four initial choices plus two attempts for each root. Include the
+    # original client in the read count.
+    client_reads = sum(file.package == "client" for file in host.reads)
+    assert client_reads <= 1 + 4 + 2 * len(roots)
+    assert host.reads.count(archive) == 1
+
+
+@pytest.mark.parametrize(("depth", "direct"), [(16, False), (16, True), (64, True)])
+def test_build_trial_does_not_replay_a_chain_at_every_level(
+    depth: int, *, direct: bool
+) -> None:
+    high, low = File("lib", "2"), File("lib", "1")
+    installed = File("plugin", "2", "installed")
+    wheel, archive = File("plugin", "2"), File("plugin", "1", "sdist")
+    host = ArchiveCatalogue(high, low, installed, wheel, archive)
+    for file in (installed, wheel):
+        host.metadata[file] = VersionCandidateMetadata(
+            {"lib": VersionRange.singleton(low.version)}, ()
+        )
+
+    # Every path ends at lib 2. Changing a middle release cannot help.
+    for index in range(depth):
+        dependency = (
+            {"lib": VersionRange.singleton(high.version)}
+            if index == depth - 1
+            else {f"step{index + 1}": VersionRange.full()}
+        )
+        for version in ("1", "2"):
+            host.metadata[File(f"step{index}", version)] = VersionCandidateMetadata(
+                dependency, ()
+            )
+
+    requests = ("step0", "lib", "plugin") if direct else ("step0", "plugin")
+    roots = dict.fromkeys(requests, VersionRange.full())
+    session = CandidateResolution.from_catalogue(
+        host, roots, (), {}, defer_builds=True, extend_exact_listings=False
+    )
+
+    result = session.solve()
+
+    assert result.candidates["plugin"] == archive
+    assert result.candidates["lib"] == high
+
+    if direct:
+        # Allow two passes with a file, metadata and conflict round per file.
+        assert session.stats.rounds <= 6 * len(host.metadata)
+    else:
+        # The indirect conflict has already revisited every level.
+        # Replaying it would force a read of the older root as well.
+        assert File("step0", "1") not in host.reads
+
+
+@pytest.mark.parametrize(("transitive", "budget"), [(False, 11), (True, 9)])
+def test_missing_dependency_does_not_trigger_a_second_search(
+    *, transitive: bool, budget: int
+) -> None:
+    wheel, archive = File("app", "2"), File("app", "1", "sdist")
+    shared = File("shared", "1")
+    host = ArchiveCatalogue(wheel, archive, shared)
+    full = VersionRange.full()
+    if transitive:
+        host.metadata[wheel] = VersionCandidateMetadata({"shared": full}, ())
+        host.metadata[shared] = VersionCandidateMetadata({"missing": full}, ())
+        roots = {"app": full}
+    else:
+        host.metadata[wheel] = VersionCandidateMetadata(
+            {"shared": full, "missing": full}, ()
+        )
+        roots = {"shared": full, "app": full}
+
+    # Each budget fits one ordinary solve, including the missing dependency
+    # conflict and the final check. Neither leaves room for a replay.
+    result = CandidateResolution.from_catalogue(
+        host,
+        roots,
+        (),
+        {},
+        defer_builds=True,
+        extend_exact_listings=False,
+        max_rounds=budget,
+    ).solve()
+
+    assert result.candidates["app"] == archive
+    assert host.reads.count(archive) == 1
+
+
+@pytest.mark.parametrize("older_wheel", [False, True])
+def test_live_files_keep_other_wheels_when_deferring_a_build(
+    *, older_wheel: bool
+) -> None:
+    high, low = File("lib", "2"), File("lib", "1")
+    wheel, archive = File("plugin", "3"), File("plugin", "2", "sdist")
+    fallback = File("plugin", "1")
+    host = ArchiveCatalogue(high, low, wheel, archive)
+    host.metadata[wheel] = VersionCandidateMetadata(
+        {"lib": VersionRange.singleton(low.version)}, ()
+    )
+    if older_wheel:
+        host.metadata[fallback] = VersionCandidateMetadata({}, ())
+
+    roots = dict.fromkeys(("lib", "plugin"), VersionRange.full())
+    result = CandidateResolution.from_catalogue(
+        host, roots, (), {}, defer_builds=True, extend_exact_listings=False
+    ).solve()
+
+    assert archive not in host.reads
+    if older_wheel:
+        assert result.candidates == {"lib": high, "plugin": fallback}
+    else:
+        assert result.candidates == {"lib": low, "plugin": wheel}
+
+
+def test_build_deferral_cannot_restore_a_rejected_file() -> None:
+    source = File("plugin", "1", "sdist")
+    host = ArchiveCatalogue(source)
+    host.facts[source] = None
+    session = CandidateResolution.from_catalogue(
+        host,
+        {"plugin": VersionRange.full()},
+        (),
+        {},
+        defer_builds=True,
+        extend_exact_listings=False,
+    )
+
+    with pytest.raises(ResolutionError) as caught:
+        session.solve()
+
+    assert caught.value.incompatibility is not None
+    assert not host.reads
+
+
+def test_build_deferral_keeps_a_first_choice_source_in_release_search() -> None:
+    source = File("app", "2", "sdist")
+    wheel = File("app", "1")
+    host = ArchiveCatalogue(source, wheel)
+
+    # One decision and the completion check leave no room to restart.
+    result = PythonFileResolution.from_catalogue(
+        host, {"app": VersionRange.full()}, (), {}, defer_builds=True, max_rounds=2
+    ).solve()
+
+    assert result.candidates == {"app": source}
+    assert host.reads == [source]
+
+
+@pytest.mark.parametrize("excluded_by", ["root", "constraint", "rejection"])
+def test_build_deferral_ignores_unavailable_wheels(excluded_by: str) -> None:
+    runtime = File("runtime", "1")
+    newest = File("app", "3")
+    source = File("app", "2", "sdist")
+    wheel = File("app", "1")
+    host = ArchiveCatalogue(runtime, newest, source, wheel)
+    host.metadata[newest] = VersionCandidateMetadata(
+        {"runtime": Requirement("runtime>=2").specifier.to_range()}, ()
+    )
+
+    roots = {
+        "runtime": VersionRange.singleton(runtime.version),
+        "app": VersionRange.full(),
+    }
+    constraints = {}
+    allowed = Requirement("app>=2").specifier.to_range()
+    if excluded_by == "root":
+        roots["app"] = allowed
+    elif excluded_by == "constraint":
+        constraints["app"] = allowed
+    else:
+        host.facts[wheel] = None
+
+    # The two decisions and the completion check fit without a restart.
+    result = PythonFileResolution.from_catalogue(
+        host,
+        roots,
+        (),
+        constraints,
+        defer_builds=True,
+        max_rounds=3,
+    ).solve()
+
+    assert result.candidates == {"runtime": runtime, "app": source}
+    assert wheel not in host.reads
+
+
+@pytest.mark.parametrize("defer_builds", [False, True])
+@pytest.mark.parametrize("transitive", [False, True])
+def test_release_search_respects_the_build_preference_after_a_conflict(
+    *, defer_builds: bool, transitive: bool
+) -> None:
+    high, low = File("lib", "2"), File("lib", "1")
+    newest = File("plugin", "3")
+    source = File("plugin", "2", "sdist")
+    oldest = File("plugin", "1")
+    helper = File("helper", "1")
+    host = ArchiveCatalogue(high, low, newest, source, oldest, helper)
+
+    # A direct conflict is visible during the scan. An indirect conflict
+    # only rules out the newest release after the solver selects it.
+    if transitive:
+        host.metadata[newest] = VersionCandidateMetadata(
+            {"helper": VersionRange.full()}, ()
+        )
+    host.metadata[helper if transitive else newest] = VersionCandidateMetadata(
+        {"lib": VersionRange.singleton(low.version)}, ()
+    )
+    roots = {"lib": VersionRange.singleton(high.version), "plugin": VersionRange.full()}
+
+    result = PythonFileResolution.from_catalogue(
+        host,
+        roots,
+        (),
+        {},
+        try_live=True,
+        defer_builds=defer_builds,
+        extend_exact_listings=False,
+    ).solve()
+
+    if defer_builds:
+        assert result.candidates == {"lib": high, "plugin": oldest}
+        assert source not in host.reads
+    else:
+        assert result.candidates == {"lib": high, "plugin": source}
+        assert oldest not in host.reads
+
+
+@pytest.mark.parametrize("try_live", [False, True])
+def test_file_search_keeps_a_preferred_source_ahead_of_an_older_wheel(
+    *, try_live: bool
+) -> None:
+    high, low = File("lib", "2"), File("lib", "1")
+    newest = File("plugin", "3")
+    source = File("plugin", "2", "sdist")
+    oldest = File("plugin", "1")
+    host = ArchiveCatalogue(high, low, newest, source, oldest)
+    host.metadata[newest] = VersionCandidateMetadata(
+        {"lib": VersionRange.singleton(low.version)}, ()
+    )
+
+    result = CandidateResolution.from_catalogue(
+        host,
+        dict.fromkeys(("lib", "plugin"), VersionRange.full()),
+        (),
+        {},
+        try_live=try_live,
+        extend_exact_listings=False,
+    ).solve()
+
+    assert result.candidates == {"lib": high, "plugin": source}
+    assert oldest not in host.reads
 
 
 def test_release_scan_preserves_an_archive_when_the_conflict_has_two_parents() -> None:

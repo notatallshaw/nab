@@ -12,6 +12,7 @@ from nab_resolver.errors import (
 )
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver
+from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 
 from ._compat import override
 from .admission import (
@@ -68,11 +69,13 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         *,
         preferred_candidate: Callable[[str], CandidateType | None] | None = None,
         try_live: bool = False,
+        defer_builds: bool = False,
     ) -> None:
         """Configure candidate selection using the provider's cached metadata."""
         self.provider = provider
         self.preferred_candidate = preferred_candidate
-        self.try_live = try_live
+        self.try_live = try_live or defer_builds
+        self.defer_builds = defer_builds
         if preferred_candidate is not None:
             provider.preferred_candidate = preferred_candidate
 
@@ -93,11 +96,15 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         | None = None,
         max_rounds: int | None = None,
         try_live: bool = False,
+        defer_builds: bool = False,
     ) -> CandidateResolution[CandidateType, RangeType, PinnedRequirementType]:
         """Resolve files using the supplied catalogue and selection rules.
 
         ``try_live`` first excludes yanked choices, returning to admission
         proofs when a matching exact pin could permit one.
+        ``defer_builds`` enables that trial and lets the file search try
+        older wheels before a preferred source build after a conflict.
+
         The default expands listings when prepared exact edges or known
         extra files identify an unlisted artifact. Set
         ``extend_exact_listings=True`` if reading other candidates can
@@ -128,6 +135,7 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
             provider,
             preferred_candidate=preferred_candidate,
             try_live=try_live,
+            defer_builds=defer_builds,
         )
 
     @property
@@ -189,11 +197,18 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
 
     def try_live_candidates(self) -> dict[str, CandidateType] | None:
         """Try live choices, yielding to admission proofs when an exact pin matters."""
+        try:
+            return self._try_live_files(allow_retry=self.defer_builds)
+        except _RetryWithBuildError:
+            return self._try_live_files(allow_retry=False)
+
+    def _try_live_files(self, *, allow_retry: bool) -> dict[str, CandidateType] | None:
         self.provider.admission.require_remaining_rounds()
         trial = _LiveProvider(
             self.provider.admission,
             preferred_candidate=self.preferred_candidate,
             on_candidate_considered=self.provider.on_candidate_considered,
+            allow_retry=allow_retry,
         )
         trial.tokens = self.provider.tokens
         resolver = trial.new_resolver(self.remaining_rounds)
@@ -207,11 +222,14 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
                 return None
 
             pins = resolver.resolve(roots)
-        except (_NeedsYankAdmissionError, CatalogueExpandedError):
+        except (_NeedsFullSearchError, CatalogueExpandedError):
             return None
         except ResolutionTerminatedError:
             raise
         except ResolutionError as error:
+            if trial.deferred_build:
+                raise _RetryWithBuildError from error
+
             if (
                 error.incompatibility is not None
                 and not trial.skipped_yanked
@@ -284,8 +302,12 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         )
 
 
-class _NeedsYankAdmissionError(Exception):
-    """An observed exact declaration can permit a yanked candidate."""
+class _RetryWithBuildError(Exception):
+    """Resume the original order after trying to avoid a build."""
+
+
+class _NeedsFullSearchError(Exception):
+    """The live trial needs the full file search."""
 
 
 class _LiveProvider(
@@ -297,6 +319,7 @@ class _LiveProvider(
         self,
         admission: CatalogueAdmission[CandidateType, RangeType, PinnedRequirementType],
         *,
+        allow_retry: bool,
         preferred_candidate: Callable[[str], CandidateType | None] | None,
         on_candidate_considered: Callable[[CandidateType], None] | None,
     ) -> None:
@@ -307,6 +330,71 @@ class _LiveProvider(
         )
         self.pins: Sequence[PinnedRequirementType] = self.input_pins
         self.skipped_yanked = False
+        self._allow_retry = allow_retry
+        self.deferred_build = False
+        self._choice_budget = 0
+        self._tried: set[str] = set()
+
+    def _needs_build(self, token: int) -> bool:
+        file = self.tokens.files[token]
+        return (
+            file not in self.catalogue.facts
+            and not self.catalogue.allows_metadata_lookahead(file)
+        )
+
+    @override
+    def candidate_token(
+        self, package: str, version_range: RangeProtocol[int]
+    ) -> int | None:
+        if not self._allow_retry:
+            return super().candidate_token(package, version_range)
+
+        # Count the work to replay the current search. Once we defer a
+        # build, every choice consumes that allowance, including cache hits.
+        if self.deferred_build:
+            if not self._choice_budget:
+                raise _RetryWithBuildError
+            self._choice_budget -= 1
+        else:
+            self._choice_budget += 1
+
+        token = super().candidate_token(package, version_range)
+        if token is None:
+            return None
+        if not self.deferred_build and package not in self._tried:
+            return token
+
+        if not self._needs_build(token):
+            return token
+
+        # If the alternative needs a build too, restore the original file order
+        # before the installer runs either build.
+        if self.deferred_build:
+            raise _RetryWithBuildError
+
+        # There must be an earlier choice to change. Avoid repeating a
+        # search that has already tried each registered file twice on average.
+        if not self.decisions or self._choice_budget > 2 * len(self.tokens.files):
+            return token
+
+        # Limit only this trial. Keep older wheels available and discard
+        # any proof of failure that relied on skipping these files.
+        self.deferred_build = True
+        # In addition to replay, allow each request a first choice and
+        # one alternative. Discovering more versions cannot grow this budget.
+        self._choice_budget += 2 * len(self.roots)
+        archives = self.encode_tokens(
+            other
+            for other in self.tokens.by_package[package]
+            if self._needs_build(other)
+        )
+        self.pending.append(
+            Incompatibility(
+                [Term(package, archives, positive=True)],
+                cause=IncompatibilityCause.NO_VERSIONS,
+            )
+        )
+        return None
 
     @override
     def receive_decision_scan_hint(
@@ -328,7 +416,7 @@ class _LiveProvider(
         if candidate.yanked:
             self.skipped_yanked = True
             if any(self.catalogue.pin_allows(pin, candidate) for pin in self.pins):
-                raise _NeedsYankAdmissionError
+                raise _NeedsFullSearchError
 
             return False
 
@@ -364,9 +452,16 @@ class _LiveProvider(
         data = self.prepared_data(package.candidate)
         self.pins = (*self.input_pins, *data.pins)
         try:
-            return super().get_dependencies(package, version)
+            dependencies = super().get_dependencies(package, version)
         finally:
             self.pins = self.input_pins
+
+        # A missing dependency cannot be repaired by changing a decision.
+        if self._allow_retry and all(
+            not domain.is_empty for domain in dependencies.values()
+        ):
+            self._tried.add(self.tokens.files[package.candidate].package)
+        return dependencies
 
 
 class _PreferredProvider(

@@ -127,6 +127,14 @@ The release phase treats versions such as `2` and `2.0` as equal. Exact-file sea
 wheels separately if they have different dependencies. Both searches enforce version bounds.
 Exact-file search also makes sure `renderer[fast]` uses the same wheel as `renderer`.
 
+By default, the file search follows the installer's order even when the next file needs a build. For
+example, if version 3 conflicts with another requirement, a source archive for version 2 can still
+take precedence over a wheel for version 1.
+
+Set `defer_builds=True` to let the file search try the older wheel first after a conflict. This also
+enables `try_live`. The trial limits how many alternatives it checks. If it reaches that limit or
+needs a different build, it retries with the original file preferences.
+
 Yanked files need an exact pin from a root, a constraint or a selected dependency. If metadata is
 missing, the search may be unable to tell whether a yanked file is needed.
 

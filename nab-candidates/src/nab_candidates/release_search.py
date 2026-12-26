@@ -168,6 +168,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         self.constraints = session.provider.constraints
         self.root_order = {name: index for index, name in enumerate(self.roots)}
         self.file_trial_budget = session.remaining_rounds
+        self.defer_builds = session.defer_builds
         self.preferred = session.preferred_candidate
         self.considered = session.provider.on_candidate_considered
         self.exact_dependencies = session.provider.admission.exact_dependencies
@@ -498,18 +499,46 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
 
         if conflict is None:
             self._reconsider_prepared_source(choice.package)
-            return True
+        elif (blocker := self._blocking_decision(conflict)) is not None:
+            queue_blocker(blocker, self.backtrack_counts, self.backtracks)
 
-        blocker = self._blocking_decision(conflict)
-        if blocker is None:
-            return True
+            # Keep the dependency clause even if the parent cannot be revisited
+            # directly. The solver can use it during ordinary conflict resolution.
+            self.clauses.extend(rejected)
+            return ReleaseProbeOutcome.RECONSIDER
 
-        queue_blocker(blocker, self.backtrack_counts, self.backtracks)
+        # Only the file search can try another wheel and restore the
+        # original order if the trial fails.
+        if self.defer_builds and self._has_build_alternative(choice):
+            raise _NeedsFileSearchError
 
-        # Keep the dependency clause even if the parent cannot be revisited
-        # directly. The solver can use it during ordinary conflict resolution.
-        self.clauses.extend(rejected)
-        return ReleaseProbeOutcome.RECONSIDER
+        return True
+
+    def _has_build_alternative(self, choice: _Choice) -> bool:
+        """Look for an untried release after an earlier choice failed."""
+        package = choice.package
+        files = self.catalogue.choices(package)
+        if not any(
+            file.version != choice.version and (package, file.version) in self.files
+            for file in files
+        ):
+            return False
+
+        allowed = self._input_range(package)
+        return any(
+            (package, file.version) not in self.files
+            and file.version in allowed
+            and not file.yanked
+            and not self._file_rejected(file)
+            and self.catalogue.allows_metadata_lookahead(file)
+            for file in files
+        )
+
+    def _input_range(self, package: str) -> VersionRange:
+        """Keep the user's bounds when reconsidering a release."""
+        allowed = self.roots.get(package, VersionRange.full())
+        constraint = self.constraints.get(package)
+        return allowed if constraint is None else allowed & constraint
 
     def _reconsider_prepared_source(self, package: str) -> None:
         """Reuse the result of a deferred read before building the next file."""
@@ -529,11 +558,7 @@ class _ReleaseProvider(BaseProvider[_Package, Version], Generic[_Choice]):
         if blocker is None:
             return
 
-        allowed = self.roots.get(blocker, VersionRange.full())
-        constraint = self.constraints.get(blocker)
-        if constraint is not None:
-            allowed &= constraint
-
+        allowed = self._input_range(blocker)
         selected = self.decisions[blocker]
         if any(
             not choice.yanked
