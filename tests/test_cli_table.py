@@ -9,14 +9,24 @@ top, for the shape the rest of the CLI derives from it.
 from __future__ import annotations
 
 import enum
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, TypedDict
 
 import pytest
 import tomli
 
 from nab._cli.definition import model as optiondefs
-from nab._cli.definition.model import COMMANDS, GLOBAL, UNSET, Kind, Opt, Scope, VType
+from nab._cli.definition.model import (
+    COMMANDS,
+    GLOBAL,
+    UNSET,
+    Default,
+    Kind,
+    Opt,
+    Scope,
+    VType,
+)
 from nab._cli.definition.options import ALL, TABLES
 from nab._cli.definition.tables import rows
 from nab.config import hooks
@@ -24,6 +34,9 @@ from nab.config.ladder import SourceKind
 from nab.config.report import docs_url
 from nab.config.values import scalars
 from nab_provider import policy
+
+if TYPE_CHECKING:
+    from typing_extensions import Unpack
 
 _PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
 
@@ -148,9 +161,28 @@ _WRITTEN_LABELS = {
 }
 
 
-def _row(name: str, **fields: Any) -> Opt:
+class _Fields(TypedDict, total=False):
+    kind: Kind
+    scope: Scope | None
+    vtype: VType
+    default: Default
+    rdefault: None
+    commands: tuple[str, ...]
+    env: bool
+    negatable: bool
+    required: bool
+    parse: Callable[[object, str], bool] | None
+    render: Callable[[bool], str] | None
+    short: str
+    sample: str
+    help: str
+    docs: str
+    under: str
+
+
+def _row(name: str, **fields: Unpack[_Fields]) -> Opt:
     """A row that breaks no rule, with ``fields`` replacing what a case breaks."""
-    declared: dict[str, Any] = {
+    declared: _Fields = {
         "kind": Kind.FLAG,
         "commands": ("lock",),
         "default": False,
@@ -159,12 +191,13 @@ def _row(name: str, **fields: Any) -> Opt:
         "help": "what it does",
         "docs": "reference/cli.md",
     }
-    return Opt(name, **{**declared, **fields})
+    declared.update(fields)
+    return Opt(name, **declared)
 
 
-def _sub_row(name: str = "python", **fields: Any) -> Opt:
+def _sub_row(name: str = "python", **fields: Unpack[_Fields]) -> Opt:
     """A row that spells one key of ``matrix`` and carries none of its own."""
-    declared: dict[str, Any] = {
+    declared: _Fields = {
         "scope": Scope.PROJECT,
         "under": "matrix",
         "kind": Kind.VALUE,
@@ -173,17 +206,20 @@ def _sub_row(name: str = "python", **fields: Any) -> Opt:
         "parse": None,
         "render": None,
     }
-    return _row(name, **{**declared, **fields})
+    declared.update(fields)
+    return _row(name, **declared)
 
 
-def _refused(rows: tuple[Opt, ...], commands: Any = _LOCK_ONLY) -> str:
+def _refused(
+    rows: tuple[Opt, ...], commands: tuple[tuple[str, str, str], ...] = _LOCK_ONLY
+) -> str:
     """The message ``validate`` raises on ``rows``."""
     with pytest.raises(ValueError) as caught:  # noqa: PT011 - the message is the check
         optiondefs.validate(rows, commands)
     return str(caught.value)
 
 
-def _construction_error(name: str, **fields: Any) -> str:
+def _construction_error(name: str, **fields: Unpack[_Fields]) -> str:
     """The message building one row raises."""
     with pytest.raises(ValueError) as caught:  # noqa: PT011 - the message is the check
         _row(name, **fields)
@@ -518,6 +554,10 @@ class TestPerRowRules:
             == "constraint is repeatable, so its name has to be plural"
         )
 
+    def test_a_repeatable_flag_cannot_collapse_to_the_option_delimiter(self) -> None:
+        with pytest.raises(ValueError, match="singular"):
+            _row("s", kind=Kind.APPEND, vtype=VType.STR, default=())
+
     def test_refuses_an_environment_name_on_a_project_key(self) -> None:
         assert _construction_error(
             "mode", scope=Scope.PROJECT, env=True, sample="x"
@@ -562,9 +602,9 @@ class TestPerRowRules:
         "field", [{"short": "m"}, {"env": True}, {"default": None}]
     )
     def test_refuses_a_file_only_row_that_declares_a_cli_field(
-        self, field: dict[str, Any]
+        self, field: _Fields
     ) -> None:
-        fields: dict[str, Any] = {
+        fields: _Fields = {
             "scope": Scope.USER,
             "commands": (),
             "default": UNSET,
@@ -576,82 +616,26 @@ class TestPerRowRules:
             "matrix has no command line, so it takes no CLI fields"
         )
 
-    def test_refuses_a_sub_row_with_no_scope(self) -> None:
-        assert (
-            _construction_error(
-                "python",
-                under="matrix",
-                kind=Kind.VALUE,
-                vtype=VType.STR,
-                default=None,
-                parse=None,
-                render=None,
-            )
-            == "python is under 'matrix', so it needs a scope"
-        )
+    @pytest.mark.parametrize(
+        ("changes", "reason"),
+        [
+            ({"scope": None}, "needs a scope"),
+            ({"commands": (), "default": UNSET}, "needs a command line"),
+            ({"kind": Kind.POSITIONAL, "default": ""}, "cannot be an operand"),
+            ({"rdefault": None}, "takes no key of its own"),
+            ({"parse": scalars.parse_bool}, "takes no key of its own"),
+            ({"render": hooks.render_bool}, "takes no key of its own"),
+        ],
+    )
+    def test_sub_row_must_use_its_parent_setting(
+        self, changes: _Fields, reason: str
+    ) -> None:
+        with pytest.raises(ValueError, match=reason):
+            _sub_row(**changes)
 
-    def test_refuses_a_sub_row_with_no_command_line(self) -> None:
-        assert (
-            _construction_error(
-                "python",
-                scope=Scope.PROJECT,
-                under="matrix",
-                kind=Kind.VALUE,
-                vtype=VType.STR,
-                commands=(),
-                default=UNSET,
-                parse=None,
-                render=None,
-            )
-            == "python is under 'matrix', so it needs a command line"
-        )
-
-    def test_refuses_a_sub_row_that_binds_an_operand(self) -> None:
-        assert (
-            _construction_error(
-                "python",
-                scope=Scope.PROJECT,
-                under="matrix",
-                kind=Kind.POSITIONAL,
-                vtype=VType.STR,
-                default="",
-                parse=None,
-                render=None,
-            )
-            == "python is under 'matrix', so it cannot be an operand"
-        )
-
-    def test_refuses_a_sub_row_carrying_a_key_of_its_own(self) -> None:
-        """One registry key per table: a sub-row declares no rung 0 or hook."""
-        assert (
-            _construction_error(
-                "python",
-                scope=Scope.PROJECT,
-                under="matrix",
-                kind=Kind.VALUE,
-                vtype=VType.STR,
-                default=None,
-                rdefault=None,
-                parse=None,
-                render=None,
-            )
-            == "python is under 'matrix', so it takes no key of its own"
-        )
-
-    def test_refuses_a_sub_row_that_repeats_the_key_it_is_under(self) -> None:
-        assert (
-            _construction_error(
-                "matrix-python",
-                scope=Scope.PROJECT,
-                under="matrix",
-                kind=Kind.VALUE,
-                vtype=VType.STR,
-                default=None,
-                parse=None,
-                render=None,
-            )
-            == "matrix-python takes its matrix- prefix from the key it is under"
-        )
+    def test_a_sub_row_cannot_repeat_its_parent_prefix(self) -> None:
+        with pytest.raises(ValueError, match="matrix-python takes its matrix- prefix"):
+            _sub_row("matrix-python")
 
     def test_refuses_a_layered_free_form_row_with_no_sample(self) -> None:
         assert (
@@ -685,6 +669,24 @@ class TestCrossRowRules:
 
         assert _refused(rows) == "nab lock declares --upgrade twice"
 
+    def test_distinct_flags_cannot_share_a_configuration_key(self) -> None:
+        rows = (_row("cache", scope=Scope.PROJECT), _row("cache", scope=Scope.USER))
+
+        with pytest.raises(ValueError, match="cache"):
+            optiondefs.validate(rows, _LOCK_ONLY)
+
+    @pytest.mark.parametrize("two_operands", [False, True])
+    def test_two_bindings_cannot_overwrite_one_command_argument(
+        self, *, two_operands: bool
+    ) -> None:
+        path = _row("path", kind=Kind.POSITIONAL, vtype=VType.PATH, default=None)
+        first = (
+            path if two_operands else _row("path", kind=Kind.VALUE, vtype=VType.PATH)
+        )
+
+        with pytest.raises(ValueError, match="path"):
+            optiondefs.validate((first, path), _LOCK_ONLY)
+
     def test_refuses_one_command_declaring_a_short_name_twice(self) -> None:
         rows = (_row("upgrade", short="u"), _row("locked", short="u"))
 
@@ -716,15 +718,25 @@ class TestCrossRowRules:
             "'-lock' is not a usable command name"
         )
 
-    def test_refuses_two_operands_that_both_take_the_rest(self) -> None:
+    @pytest.mark.parametrize("name", ["", "lock"])
+    def test_empty_or_repeated_command_is_refused(self, name: str) -> None:
+        commands = (*_LOCK_ONLY, (name, "fixture", "other"))
+        rows = (_row("locked", commands=("lock", name)),)
+
+        with pytest.raises(ValueError, match="command"):
+            optiondefs.validate(rows, commands)
+
+    @pytest.mark.parametrize("default", [None, ()], ids=["optional", "repeatable"])
+    def test_no_operand_can_follow_one_that_consumes_the_rest(
+        self, default: tuple[()] | None
+    ) -> None:
         rows = (
-            _row("first", kind=Kind.POSITIONAL, vtype=VType.STR, default=()),
-            _row("second", kind=Kind.POSITIONAL, vtype=VType.STR, default=()),
+            _row("paths", kind=Kind.POSITIONAL, vtype=VType.PATH, default=()),
+            _row("output", kind=Kind.POSITIONAL, vtype=VType.PATH, default=default),
         )
 
-        assert _refused(rows) == (
-            "nab lock gives the rest of the line to first and then to second"
-        )
+        with pytest.raises(ValueError, match=r"output.*paths"):
+            optiondefs.validate(rows, _LOCK_ONLY)
 
     def test_refuses_a_declared_name_a_negation_would_generate(self) -> None:
         rows = (_row("cache", negatable=True), _row("no-cache"))

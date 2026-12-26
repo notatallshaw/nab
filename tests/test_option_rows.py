@@ -202,6 +202,17 @@ class TestWhatEachKindLowersTo:
         assert built["action"].vtype is VType.STR
         assert built["path"].default == "pyproject.toml"
 
+    def test_enum_default_is_one_of_the_parser_tokens(self) -> None:
+        class Fixture(Table, on=GLOBAL):
+            strategy = Value[Strategy](
+                default=Strategy.LOWEST, help="select a strategy"
+            )
+
+        option = build_option(_only(Fixture))
+
+        assert option.default == "lowest"
+        assert option.default in option.choices
+
     def test_a_flag_the_parser_may_leave_absent_hands_its_command_none(self) -> None:
         class Fixture(Table, on=GLOBAL, docs="reference/cli.md"):
             script = Value[Path | None](help="the input script", action=True)
@@ -289,6 +300,16 @@ class TestWhatIsRefusedAsTheTableIsBuilt:
             output = Value(help="where to write the lock")
 
         assert "output reads a value, so it needs a vtype" in _refused(Fixture)
+
+    def test_a_non_token_default_cannot_reach_the_generator(self) -> None:
+        class Fixture(Table, on=GLOBAL):
+            color = Value[str](help="select a color")
+
+        row = _only(Fixture)
+        row.default = ["blue"]
+
+        with pytest.raises(ValueError, match=r"color.*default"):
+            build_option(row)
 
     def test_container_annotation_is_not_a_nullable_scalar(self) -> None:
         class Fixture(Table, on=GLOBAL):
