@@ -15,7 +15,9 @@ Two rules, both computed statically over the shipped ``src`` trees.
     the engine take nab-markersets with it, even when nothing calls it.
     Reject such eager imports.
 
-The walk follows name loads and explicit imports inside reached definitions.
+The walk starts at the engine definition and the statements run on import.
+It follows explicit imports and named references, including module aliases.
+Dynamically constructed imports and attribute names are outside its scope.
 
 Run directly::
 
@@ -29,7 +31,7 @@ import ast
 import sys
 from collections import deque
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 # Direct script invocations need the checkout root, including under python -I.
 if __name__ == "__main__":
@@ -59,8 +61,9 @@ MARKER_SET_MODULES = frozenset(
     }
 )
 
-# The engine entry point: what the walk reaches from here is what a host takes
-# with it.
+_MARKER_SET_PREFIXES = tuple(f"{module}." for module in MARKER_SET_MODULES)
+
+# A host can use this entry point without the marker algebra.
 ENGINE_MODULE = "nab_project._resolve.engine"
 ENGINE_ENTRY = "resolve_with_micro_narrowing"
 
@@ -73,52 +76,60 @@ def _is_type_checking(test: ast.expr) -> bool:
 
 def _is_marker_set_module(name: str) -> bool:
     """Recognize the public marker API and its internal algebra modules."""
-    return name in MARKER_SET_MODULES or name.startswith("nab_markersets._algebra.")
+    return name in MARKER_SET_MODULES or name.startswith(_MARKER_SET_PREFIXES)
 
 
-def _name_loads(node: ast.AST) -> set[str]:
-    return {
-        sub.id
-        for sub in ast.walk(node)
-        if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load)
-    }
+def _runtime_nodes(node: ast.AST) -> Iterator[ast.AST]:
+    """Walk a reached definition or statement, skipping type-only branches."""
+    importing = isinstance(node, ast.Module)
+    pending = deque([node])
+    while pending:
+        current = pending.popleft()
+        if isinstance(current, ast.If) and _is_type_checking(current.test):
+            pending.extend(current.orelse)
+            continue
+
+        # Class bodies run on import. Functions only evaluate their decorators
+        # and defaults until the walk reaches the function itself.
+        if importing and isinstance(
+            current, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda
+        ):
+            if not isinstance(current, ast.Lambda):
+                pending.extend(current.decorator_list)
+            pending.extend(current.args.defaults)
+            pending.extend(arg for arg in current.args.kw_defaults if arg is not None)
+            continue
+
+        yield current
+        pending.extend(ast.iter_child_nodes(current))
 
 
-def _assigned(node: ast.AST) -> list[str]:
-    if isinstance(node, ast.Assign):
-        return [
-            n.id for t in node.targets for n in ast.walk(t) if isinstance(n, ast.Name)
-        ]
-    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-        return [node.target.id]
-    return []
+class _Import(NamedTuple):
+    """The import path and the object a local reference resolves to."""
+
+    path: str
+    local_name: str
+    bound_path: str
+    line: int
 
 
 class Module:
-    """One shipped module: its definitions, bindings and top-level imports."""
+    """Definitions, bindings and top-level imports in a shipped module."""
 
     def __init__(self, name: str, path: Path, *, is_package: bool) -> None:
         """Parse ``path`` and record what it defines, binds and imports."""
         self.name = name
-        self.path = path
         self.is_package = is_package
+        self.tree = parse_module(path)
         self.defs: dict[str, ast.AST] = {}
-        self.bindings: dict[str, tuple[str, str]] = {}
-        self.top_imports: list[tuple[str, int]] = []
-        self.body_refs: set[str] = set()
-        for node in parse_module(path).body:
-            if isinstance(node, ast.If) and _is_type_checking(node.test):
-                continue
+        self.bindings: dict[str, str] = {}
+
+        for node in self.tree.body:
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
                 self.defs[node.name] = node
             elif isinstance(node, ast.Import | ast.ImportFrom):
-                for bound, target, original in self.import_bindings(node):
-                    self.top_imports.append((target, node.lineno))
-                    self.bindings[bound] = (target, original)
-            else:
-                for target in _assigned(node):
-                    self.defs[target] = node
-                self.body_refs |= _name_loads(node)
+                for item in self.import_bindings(node):
+                    self.bindings[item.local_name] = item.bound_path
 
     def base(self, level: int) -> str:
         """Return the package a relative import of ``level`` dots resolves against."""
@@ -135,23 +146,24 @@ class Module:
             return f"{base}.{node.module}"
         return node.module or base
 
-    def import_bindings(
-        self, node: ast.Import | ast.ImportFrom
-    ) -> Iterator[tuple[str, str, str]]:
-        """Yield each local name, its source module and the imported member."""
+    def import_bindings(self, node: ast.Import | ast.ImportFrom) -> Iterator[_Import]:
+        """Resolve import paths without executing the code under test."""
         if isinstance(node, ast.Import):
             for alias in node.names:
-                yield alias.asname or alias.name.split(".")[0], alias.name, "*module*"
+                # ``import a.b`` binds a. With an alias the name refers to a.b.
+                root = alias.name.partition(".")[0]
+                yield _Import(
+                    alias.name,
+                    alias.asname or root,
+                    alias.name if alias.asname else root,
+                    node.lineno,
+                )
             return
 
-        target = self.absolute(node)
+        base = self.absolute(node)
         for alias in node.names:
-            bound = alias.asname or alias.name
-            submodule = f"{target}.{alias.name}"
-            if _is_marker_set_module(submodule):
-                yield bound, submodule, "*module*"
-            else:
-                yield bound, target, alias.name
+            target = f"{base}.{alias.name}"
+            yield _Import(target, alias.asname or alias.name, target, node.lineno)
 
 
 def load_modules() -> dict[str, Module]:
@@ -169,73 +181,95 @@ def load_modules() -> dict[str, Module]:
     return modules
 
 
+def _reference(node: ast.expr) -> str | None:
+    """Return a dotted name for an attribute reached through a module name."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+
+    if not isinstance(node, ast.Name):
+        return None
+
+    return ".".join((node.id, *reversed(parts)))
+
+
 class Walk:
-    """What an entry point imports, and which definitions it uses."""
+    """Imports and definitions reachable from the engine."""
 
     def __init__(self, modules: dict[str, Module]) -> None:
         """Start an empty walk over the shipped modules."""
         self.modules = modules
         self.imported: set[str] = set()
-        self.visited: set[tuple[str, str]] = set()
-        self.uses: list[tuple[str, str, str, str]] = []
-        self.queue: deque[tuple[str, str]] = deque()
+        self.visited: set[str] = set()
+        self.violations: set[tuple[str, int, str]] = set()
+        self.queue: deque[str] = deque()
 
     def run(self, module: str, name: str) -> None:
         """Walk everything ``module.name`` reaches."""
         self.import_module(module)
-        self.queue.append((module, name))
+        self.queue.append(f"{module}.{name}")
+
         while self.queue:
-            current = self.queue.popleft()
-            if current in self.visited:
+            path = self.queue.popleft()
+            if path in self.visited:
                 continue
-            self.visited.add(current)
-            self.visit(*current)
+
+            self.visited.add(path)
+            parent, _, symbol = path.rpartition(".")
+            owner = self.modules.get(parent)
+            if owner is None:
+                continue
+
+            if symbol in owner.bindings:
+                self.queue.append(owner.bindings[symbol])
+            elif symbol in owner.defs:
+                self.follow_code(owner, owner.defs[symbol])
 
     def import_module(self, name: str) -> None:
-        """Mark ``name`` and its parents imported, with their module-level imports."""
+        """Load every package on the import path, including sibling modules."""
         parts = name.split(".")
         for i in range(1, len(parts) + 1):
             prefix = ".".join(parts[:i])
             if prefix in self.imported or prefix not in self.modules:
                 continue
+
+            # Record the module first so mutually importing packages stop here.
             self.imported.add(prefix)
-            for target, _line in self.modules[prefix].top_imports:
-                self.import_module(target)
+            module = self.modules[prefix]
+            self.follow_code(module, module.tree)
 
-    def visit(self, module_name: str, name: str) -> None:
-        """Resolve one name: follow it into a sibling module, or into its body."""
-        module = self.modules.get(module_name)
-        if module is None:
-            return
+    def follow_import(self, module: Module, item: _Import) -> None:
+        """Follow an import even if the code never reads the bound name."""
+        if _is_marker_set_module(item.path):
+            self.violations.add((module.name, item.line, item.path))
 
-        if name in module.bindings:
-            self.follow_import(module_name, name, *module.bindings[name])
-            return
+        self.import_module(item.path)
 
-        node = module.defs.get(name)
-        if node is None:
-            return
+    def follow_code(self, module: Module, node: ast.AST) -> None:
+        """Follow ordinary names and module-qualified references in reached code."""
+        local: dict[str, str] = {}
+        references: set[str] = set()
 
-        for ref in _name_loads(node):
-            self.queue.append((module_name, ref))
-        self.follow_deferred_imports(module, node)
+        for sub in _runtime_nodes(node):
+            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
+                references.add(sub.id)
+            elif isinstance(sub, ast.Attribute) and isinstance(sub.ctx, ast.Load):
+                if path := _reference(sub):
+                    references.add(path)
+            elif isinstance(sub, ast.Import | ast.ImportFrom):
+                for item in module.import_bindings(sub):
+                    self.follow_import(module, item)
+                    local[item.local_name] = item.bound_path
 
-    def follow_import(
-        self, module_name: str, name: str, target: str, original: str
-    ) -> None:
-        """Record a cross-module use and queue the definition behind it."""
-        self.uses.append((module_name, name, target, original))
-        self.import_module(target)
-        if original != "*module*":
-            self.import_module(f"{target}.{original}")
-            self.queue.append((target, original))
-
-    def follow_deferred_imports(self, module: Module, node: ast.AST) -> None:
-        """Follow the imports written inside a reached definition."""
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.Import | ast.ImportFrom):
-                for bound, target, original in module.import_bindings(sub):
-                    self.follow_import(module.name, bound, target, original)
+        # Resolve names after collecting imports so local aliases stay local.
+        for ref in references:
+            name, dot, rest = ref.partition(".")
+            target = local.get(name) or module.bindings.get(name)
+            if target:
+                self.queue.append(target + dot + rest)
+            elif name in module.defs:
+                self.queue.append(f"{module.name}.{name}")
 
 
 def check_engine(
@@ -244,38 +278,25 @@ def check_engine(
     entry: str = ENGINE_ENTRY,
     verbose: bool = False,
 ) -> int:
-    """Check the engine's reachable imports and definitions."""
+    """Reject a missing entry point or reachable marker algebra import."""
+    engine = modules.get(ENGINE_MODULE)
+    if engine is None or (entry not in engine.defs and entry not in engine.bindings):
+        print(
+            f"cannot find engine entry point {ENGINE_MODULE}.{entry}", file=sys.stderr
+        )
+        return 1
+
     walk = Walk(modules)
     walk.run(ENGINE_MODULE, entry)
-
-    used = sorted(
-        f"{source}.{bound} -> {target}.{original}"
-        for source, bound, target, original in walk.uses
-        if _is_marker_set_module(target)
-    )
-    importers = {
-        name: line
-        for name in sorted(walk.imported)
-        for target, line in modules[name].top_imports
-        if _is_marker_set_module(target)
-    }
 
     if verbose:
         print(f"entry point:      {ENGINE_MODULE}.{entry}")
         print(f"modules imported: {len(walk.imported)}")
-        print(f"definitions used: {len(walk.visited)}")
+        print(f"names reached:    {len(walk.visited)}")
 
-    failures: list[str] = []
-    if used:
-        failures.append("the engine uses marker-set definitions:")
-        failures += [f"  {entry}" for entry in used]
-
-    if importers:
-        failures.append("marker sets imported by an engine dependency:")
-        failures += [f"  {name}:{line}" for name, line in importers.items()]
-
-    if failures:
-        print("\n".join(failures), file=sys.stderr)
+    if walk.violations:
+        for source, line, target in sorted(walk.violations):
+            print(f"{source}:{line} imports {target}", file=sys.stderr)
         return 1
 
     print(f"engine at {ENGINE_MODULE}.{entry} neither imports nor uses marker sets.")

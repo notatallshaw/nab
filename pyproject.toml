@@ -439,11 +439,10 @@ exclude = [
 "tasks/{refresh_locks,release,update_lock_pr,verify_published}.py" = ["S603"]
 "tasks/ci/select_tests.py" = ["S603", "S607"]
 
-# These modules are read directly by Sphinx or the import checker.
+# Sphinx reads the configuration directly.
 "docs/conf.py" = ["INP001"]
-"tasks/engine_markersets_fixtures/{deferred,eager}.py" = ["INP001"]
-# Each function models an import that the checker has to follow.
-"tasks/engine_markersets_fixtures/deferred.py" = ["PLC0415", "PLR0402"]
+# Local imports are the behavior under test in the deferred engine fixture.
+"tasks/engine_markersets_fixtures/deferred.py" = ["PLC0415"]
 
 # Resolving paths would follow symlinks and normalizing joins would change
 # the strings passed to the backend.
