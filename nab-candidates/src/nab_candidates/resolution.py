@@ -32,6 +32,8 @@ from .file_search import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
+    from typing_extensions import Self
+
     from nab_resolver.resolver import ResolverStats
     from nab_resolver.types import RangeProtocol
 
@@ -81,8 +83,8 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         cls,
         catalogue: CandidateCatalogue[CandidateType, RangeType, PinnedRequirementType],
         roots: Mapping[str, RangeType],
-        input_pins: Sequence[PinnedRequirementType],
-        constraints: Mapping[str, RangeType],
+        input_pins: Sequence[PinnedRequirementType] = (),
+        constraints: Mapping[str, RangeType] | None = None,
         *,
         refresh_incomplete: bool = False,
         extend_exact_listings: bool | None = None,
@@ -93,8 +95,12 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
         | None = None,
         max_rounds: int | None = None,
         try_live: bool = False,
-    ) -> CandidateResolution[CandidateType, RangeType, PinnedRequirementType]:
+    ) -> Self:
         """Resolve files using the supplied catalogue and selection rules.
+
+        Supply original exact pins in ``input_pins`` to permit yanked files.
+        A narrow range alone does not grant that permission. Omitted
+        constraints leave the roots and dependencies unchanged.
 
         ``try_live`` first excludes yanked choices, returning to admission
         proofs when a matching exact pin could permit one.
@@ -110,7 +116,7 @@ class CandidateResolution(Generic[CandidateType, RangeType, PinnedRequirementTyp
             catalogue,
             roots,
             input_pins,
-            constraints,
+            {} if constraints is None else constraints,
             refresh_incomplete=refresh_incomplete,
             extend_exact_listings=extend_exact_listings,
             exact_dependencies=exact_dependencies,

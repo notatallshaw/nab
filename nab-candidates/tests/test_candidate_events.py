@@ -32,8 +32,6 @@ def test_considered_candidates_retain_identity_and_lazy_metadata(
     result = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range[int].full()},
-        (),
-        {},
         preferred_candidate={"app": app, "dep": dep}.get if preferred else None,
         on_candidate_considered=considered,
     ).solve()
@@ -57,8 +55,6 @@ def test_refused_preference_is_reported_before_ordinary_fallback() -> None:
     result = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range[int].full()},
-        (),
-        {},
         preferred_candidate={"app": first}.get,
         on_candidate_considered=observed.append,
     ).solve()
@@ -81,15 +77,11 @@ def test_optional_callback_preserves_selection_metadata_and_work(
     control = CandidateResolution.from_catalogue(
         control_catalogue,
         {"app": Range[int].full()},
-        (),
-        {},
         preferred_candidate=preferred_candidate,
     )
     session = CandidateResolution.from_catalogue(
         observed_catalogue,
         {"app": Range[int].full()},
-        (),
-        {},
         preferred_candidate=preferred_candidate,
         on_candidate_considered=observed.append,
     )
@@ -109,7 +101,6 @@ def test_scoped_queries_report_repeated_real_choices_and_skip_proxy_events() -> 
         catalogue,
         {"app": Range[int].full()},
         (Pin("app", 1),),
-        {},
         refresh_incomplete=True,
         on_candidate_considered=observed.append,
     )
@@ -120,6 +111,7 @@ def test_scoped_queries_report_repeated_real_choices_and_skip_proxy_events() -> 
     assert first_count > 0
 
     scope = AdmissionScope(fixed=frozenset({app}))
+
     assert provider.run_query(scope) == {"app": app}
     assert len(observed) > first_count
     assert all(candidate is app for candidate in observed)
@@ -128,6 +120,7 @@ def test_scoped_queries_report_repeated_real_choices_and_skip_proxy_events() -> 
     token = query.identify(app)
     query.receive_decision_scan_hint({}, {"app": token})
     before = observed.copy()
+
     assert query.choose_version("app", Range[int].empty()) is None
     assert query.choose_version(YankAdmissionKey(token), Range[int].full()) is not None
     assert query.choose_version(FileMetadataKey(token), Range[int].full()) == 0
@@ -151,12 +144,11 @@ def test_candidate_callback_errors_preserve_identity_and_charge_rounds(
     session = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range[int].full()},
-        (),
-        {},
         preferred_candidate={"app": app}.get if preferred else None,
         on_candidate_considered=considered,
     )
     initial = session.remaining_rounds
+
     with pytest.raises(type(error)) as caught:
         session.solve()
 
@@ -174,8 +166,6 @@ def test_exhausted_session_does_not_report_candidates(preferred: bool) -> None:
     session = CandidateResolution.from_catalogue(
         Catalogue((app,)),
         {"app": Range[int].full()},
-        (),
-        {},
         preferred_candidate={"app": app}.get if preferred else None,
         on_candidate_considered=observed.append,
         max_rounds=0,

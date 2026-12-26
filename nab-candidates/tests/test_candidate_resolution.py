@@ -28,7 +28,7 @@ from nab_resolver.errors import (
 )
 from nab_resolver.ranges import Range
 
-from .catalogue_fixtures import Catalogue, Choice, Data, Pin
+from .catalogue_fixtures import Catalogue, Choice, Data, Pin, from_catalogue
 
 
 class ObservedCatalogue(Catalogue):
@@ -38,6 +38,7 @@ class ObservedCatalogue(Catalogue):
         super().__init__(choices)
         self.listed: list[str] = []
 
+    @override
     def choices(self, package: str) -> tuple[Choice, ...]:
         self.listed.append(package)
         return super().choices(package)
@@ -46,11 +47,9 @@ class ObservedCatalogue(Catalogue):
 def test_live_trial_retains_the_host_model_policy() -> None:
     newer, older = Choice("app", 2), Choice("app", 1)
     catalogue = Catalogue((newer, older))
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"app": Range.full()},
-        (),
-        {},
         selection_policy=lambda selected: selected["app"] == older,
         try_live=True,
     )
@@ -68,8 +67,8 @@ def test_live_trial_checks_the_complete_host_model_once() -> None:
         observed.append(dict(selected))
         return True
 
-    session = CandidateResolution.from_catalogue(
-        catalogue, {"app": Range.full()}, (), {}, selection_policy=policy, try_live=True
+    session = from_catalogue(
+        catalogue, {"app": Range.full()}, selection_policy=policy, try_live=True
     )
 
     assert session.solve().candidates == {"app": app, "dep": dep}
@@ -114,11 +113,9 @@ def test_extra_reaches_dependencies_declared_only_by_its_base(try_live: bool) ->
         observed.append(dict(selected))
         return selected["lib"] == older
 
-    result = CandidateResolution.from_catalogue(
+    result = from_catalogue(
         catalogue,
         {"app[x]": Range.full()},
-        (),
-        {},
         selection_policy=allow,
         try_live=try_live,
     ).solve()
@@ -134,9 +131,7 @@ def test_extra_base_metadata_can_supply_a_pin_for_a_withdrawn_dependency() -> No
     catalogue = Catalogue((extra, base, yanked))
     catalogue.metadata[base] = Data({"lib": Range.singleton(1)}, (Pin("lib", 1),))
 
-    result = CandidateResolution.from_catalogue(
-        catalogue, {"app[x]": Range.full()}, (), {}, try_live=True
-    ).solve()
+    result = from_catalogue(catalogue, {"app[x]": Range.full()}, try_live=True).solve()
 
     assert result.candidates == {"app[x]": extra, "app": base, "lib": yanked}
     assert result.admission_sources == {"lib": (f"app==1 requires {Pin('lib', 1)}",)}
@@ -153,12 +148,11 @@ def test_live_trial_checks_extra_base_bounds_before_reading_its_metadata(
     roots = {"app[x]": Range.singleton(1)}
     constraints: dict[str, Range[int]] = {}
     (constraints if as_constraint else roots)["app"] = Range.singleton(2)
-    session = CandidateResolution.from_catalogue(
-        catalogue, roots, (), constraints, try_live=True
-    )
+    session = from_catalogue(catalogue, roots, constraints=constraints, try_live=True)
 
     with pytest.raises(ResolutionError):
         session.solve()
+
     assert extra not in catalogue.facts
     assert Choice("app", 1) not in catalogue.facts
     assert not any(choice.package == "unused" for choice in catalogue.facts)
@@ -170,9 +164,7 @@ def test_live_trial_keeps_newer_parents_whose_pins_admit_a_withdrawn_child() -> 
     catalogue = Catalogue((newer, older, yanked, live))
     catalogue.metadata[newer] = Data({"dep": Range.singleton(2)}, (Pin("dep", 2),))
     catalogue.metadata[older] = Data({"dep": Range.singleton(1)})
-    session = CandidateResolution.from_catalogue(
-        catalogue, {"app": Range.full()}, (), {}, try_live=True
-    )
+    session = from_catalogue(catalogue, {"app": Range.full()}, try_live=True)
 
     assert session.solve().candidates == {"app": newer, "dep": yanked}
     assert older not in catalogue.facts
@@ -182,13 +174,14 @@ def test_missing_listing_cannot_establish_that_only_yanked_files_exist() -> None
     cached = Choice("dep", 1, yanked=True)
 
     class OfflineCatalogue(Catalogue):
+        @override
         def choices(self, package: str) -> tuple[Choice, ...]:
             self.missing_listings.add(package)
             return super().choices(package)
 
     catalogue = OfflineCatalogue((cached,))
-    session = CandidateResolution.from_catalogue(
-        catalogue, {"dep": Range.singleton(1)}, (Pin("dep", 1),), {}, try_live=True
+    session = from_catalogue(
+        catalogue, {"dep": Range.singleton(1)}, (Pin("dep", 1),), try_live=True
     )
 
     with pytest.raises(IncompleteAdmissionError):
@@ -200,11 +193,10 @@ def test_missing_listing_cannot_establish_that_only_yanked_files_exist() -> None
 def test_live_trial_retains_input_pin_permission() -> None:
     yanked = Choice("dep", 2, yanked=True)
     catalogue = Catalogue((yanked,))
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"dep": Range.singleton(2)},
         (Pin("dep", 2),),
-        {},
         try_live=True,
     )
 
@@ -215,9 +207,7 @@ def test_live_trial_uses_live_releases_without_reading_withdrawn_metadata() -> N
     live, older = Choice("dep", 2), Choice("dep", 1)
     yanked = Choice("dep", 3, yanked=True)
     catalogue = Catalogue((yanked, live, older))
-    session = CandidateResolution.from_catalogue(
-        catalogue, {"dep": Range.full()}, (), {}, try_live=True
-    )
+    session = from_catalogue(catalogue, {"dep": Range.full()}, try_live=True)
 
     assert session.solve().candidates == {"dep": live}
     assert yanked not in catalogue.facts
@@ -227,12 +217,13 @@ def test_live_trial_does_not_restart_after_spending_the_shared_budget() -> None:
     app, dep = Choice("app", 1), Choice("dep", 1)
     catalogue = Catalogue((app, dep))
     catalogue.metadata[app] = Data({"dep": Range.singleton(1)})
-    session = CandidateResolution.from_catalogue(
-        catalogue, {"app": Range.full()}, (), {}, try_live=True, max_rounds=1
+    session = from_catalogue(
+        catalogue, {"app": Range.full()}, try_live=True, max_rounds=1
     )
 
     with pytest.raises(ResolutionLimitError):
         session.solve()
+
     assert session.remaining_rounds == 0
 
 
@@ -240,12 +231,11 @@ def test_live_trial_preserves_a_real_unsatisfiable_result() -> None:
     app = Choice("app", 1)
     catalogue = Catalogue((app,))
     catalogue.metadata[app] = Data({"missing": Range.full()})
-    session = CandidateResolution.from_catalogue(
-        catalogue, {"app": Range.full()}, (), {}, try_live=True
-    )
+    session = from_catalogue(catalogue, {"app": Range.full()}, try_live=True)
 
     with pytest.raises(ResolutionError) as caught:
         session.solve()
+
     assert not isinstance(caught.value, ResolutionLimitError)
 
 
@@ -254,9 +244,7 @@ def test_unknown_metadata_does_not_hide_a_known_live_solution() -> None:
     catalogue = Catalogue((newer, older, unknown))
     catalogue.metadata[newer] = Data({"dep": Range.singleton(1)})
     catalogue.unavailable.add(unknown)
-    session = CandidateResolution.from_catalogue(
-        catalogue, {"app": Range.full()}, (), {}, try_live=True
-    )
+    session = from_catalogue(catalogue, {"app": Range.full()}, try_live=True)
 
     assert session.solve().candidates == {"app": older}
     assert unknown not in catalogue.facts
@@ -274,11 +262,9 @@ def test_preferred_trial_checks_a_cached_plan_once() -> None:
         observed.append(dict(selected))
         return True
 
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"app": Range.full(), "dep": Range.full()},
-        (),
-        {},
         preferred_candidate=preferred.get,
         selection_policy=policy,
     )
@@ -318,17 +304,16 @@ def test_cached_root_conflict_does_not_list_a_satisfied_root() -> None:
     catalogue = ObservedCatalogue((client, app))
     requested = Range.singleton(2)
     catalogue.choices("app")
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"client": Range.full(), "app": requested},
-        (),
-        {},
         preferred_candidate={"client": client}.get,
         extend_exact_listings=False,
         try_live=True,
     )
 
     initial_budget = session.remaining_rounds
+
     with pytest.raises(ResolutionError) as caught:
         session.solve()
 
@@ -348,11 +333,10 @@ def test_cached_yanked_root_can_still_satisfy_a_pin() -> None:
     app = Choice("app", 1, yanked=True)
     catalogue = Catalogue((app,))
     catalogue.choices("app")
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"app": Range.singleton(1)},
         (Pin("app", 1),),
-        {},
         preferred_candidate=lambda _: None,
         extend_exact_listings=False,
         try_live=True,
@@ -365,12 +349,11 @@ def test_cached_root_listing_can_grow_from_an_exact_dependency() -> None:
     app, dep = Choice("app", 1), Choice("dep", 2)
     catalogue = Catalogue((app,))
     catalogue.metadata[app] = Data({"dep": Range.singleton(2)})
+
     assert catalogue.choices("dep") == ()
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"dep": Range.full(), "app": Range.full()},
-        (),
-        {},
         preferred_candidate={"app": app}.get,
         exact_dependencies=lambda parent: (dep,) if parent == app else (),
         try_live=True,
@@ -383,11 +366,9 @@ def test_failed_root_listing_cannot_prove_absence() -> None:
     catalogue = Catalogue(())
     catalogue.choices("app")
     catalogue.missing_listings.add("app")
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"app": Range.full()},
-        (),
-        {},
         preferred_candidate=lambda _: None,
         extend_exact_listings=False,
         try_live=True,
@@ -404,11 +385,9 @@ def test_preferred_graph_needs_no_full_listing() -> None:
     catalogue.metadata[app] = Data({"dep": Range.singleton(1)})
     preferred = {"app": app, "dep": dep}
 
-    result = CandidateResolution.from_catalogue(
+    result = from_catalogue(
         catalogue,
         {"app": Range.full()},
-        (),
-        {},
         preferred_candidate=preferred.get,
     ).solve()
 
@@ -429,11 +408,10 @@ def test_preferred_extra_respects_constraint_on_implicit_base(
     catalogue = ObservedCatalogue((base, extra, required_base, required_extra))
     preferred = {name: Choice(name, preferred_version) for name in ("app", "app[x]")}
 
-    result = CandidateResolution.from_catalogue(
+    result = from_catalogue(
         catalogue,
         {"app[x]": Range.full()},
-        (),
-        {"app": Range.singleton(2)},
+        constraints={"app": Range.singleton(2)},
         preferred_candidate=preferred.get,
     ).solve()
 
@@ -451,11 +429,9 @@ def test_preferred_refusal_keeps_full_domain_for_ordinary_search() -> None:
     catalogue.metadata[app] = Data({"dep": Range.singleton(1)})
     catalogue.metadata[newer] = Data({"dep": Range.singleton(2)})
 
-    result = CandidateResolution.from_catalogue(
+    result = from_catalogue(
         catalogue,
         {"app": Range.full(), "dep": Range.singleton(2)},
-        (),
-        {},
         preferred_candidate={"app": app, "dep": dep}.get,
     ).solve()
 
@@ -470,11 +446,9 @@ def test_rejected_preference_does_not_make_ordinary_resolution_impossible() -> N
     catalogue = ObservedCatalogue((app, other))
     catalogue.metadata[app] = None
 
-    result = CandidateResolution.from_catalogue(
+    result = from_catalogue(
         catalogue,
         {"app": Range.full()},
-        (),
-        {},
         preferred_candidate={"app": app}.get,
     ).solve()
 
@@ -488,11 +462,10 @@ def test_preferred_trial_never_grants_withdrawal_permission() -> None:
     live = Choice("dep", 1)
     catalogue = ObservedCatalogue((yanked, live))
 
-    result = CandidateResolution.from_catalogue(
+    result = from_catalogue(
         catalogue,
         {"dep": Range.full()},
         (Pin("dep", 1),),
-        {},
         preferred_candidate={"dep": yanked}.get,
     ).solve()
 
@@ -506,13 +479,13 @@ def test_actual_unavailable_preference_cannot_authorize_a_withdrawn_file() -> No
     catalogue = ObservedCatalogue((live, yanked))
     catalogue.unavailable.add(live)
 
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"dep": Range.full()},
         (Pin("dep", 1),),
-        {},
         preferred_candidate={"dep": live}.get,
     )
+
     with pytest.raises(IncompleteAdmissionError):
         session.solve()
 
@@ -541,16 +514,15 @@ def test_preferred_metadata_terminal_error_is_not_a_refused_trial() -> None:
     error = ResolutionInvariantError("invalid prepared metadata")
 
     class FaultCatalogue(ObservedCatalogue):
+        @override
         def prepare(self, candidate: Choice) -> Data | None:
             raise error
 
     app = Choice("app", 1)
     catalogue = FaultCatalogue((app,))
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"app": Range[int].full()},
-        (),
-        {},
         preferred_candidate={"app": app}.get,
     )
 
@@ -572,11 +544,10 @@ def test_original_constraints_and_selected_policy_can_refuse_preferences() -> No
         observed.append(dict(selected))
         return selected["app"] == third
 
-    result = CandidateResolution.from_catalogue(
+    result = from_catalogue(
         catalogue,
         {"app": Range[int].full()},
-        (),
-        {"app": Range[int].singleton(2) | Range[int].singleton(3)},
+        constraints={"app": Range[int].singleton(2) | Range[int].singleton(3)},
         preferred_candidate={"app": second}.get,
         selection_policy=selection_is_admitted,
     ).solve()
@@ -598,11 +569,9 @@ def test_live_metadata_and_eligible_incumbent_precede_unrelated_choices() -> Non
     catalogue.metadata[installed] = Data({"other": Range[int].singleton(1)})
     catalogue.metadata[upgrade] = Data({"other": Range[int].singleton(2)})
 
-    result = CandidateResolution.from_catalogue(
+    result = from_catalogue(
         catalogue,
         {"parent": Range[int].full(), "other": Range[int].full()},
-        (),
-        {},
         preferred_candidate={"app": installed}.get,
     ).solve()
 
@@ -613,9 +582,11 @@ def test_live_metadata_and_eligible_incumbent_precede_unrelated_choices() -> Non
 def test_refreshable_ordinary_session_uses_real_fact_growth() -> None:
     app = Choice("app", 1)
     catalogue = ObservedCatalogue((app,))
-    result = CandidateResolution.from_catalogue(
-        catalogue, {"app": Range[int].full()}, (), {}, refresh_incomplete=True
+
+    result = from_catalogue(
+        catalogue, {"app": Range[int].full()}, refresh_incomplete=True
     ).solve()
+
     assert result.candidates == {"app": app}
     assert catalogue.facts[app] == Data({})
 
@@ -626,9 +597,10 @@ def test_refreshable_ordinary_session_uses_real_fact_growth() -> None:
 def test_finished_session_releases_its_catalogue_without_cyclic_gc() -> None:
     app = Choice("app", 1)
     catalogue = Catalogue((app,))
-    session = CandidateResolution.from_catalogue(
-        catalogue, {"app": Range[int].full()}, (), {}, refresh_incomplete=True
+    session = from_catalogue(
+        catalogue, {"app": Range[int].full()}, refresh_incomplete=True
     )
+
     assert session.solve().candidates == {"app": app}
     reference = weakref.ref(catalogue)
 
@@ -649,6 +621,7 @@ def test_nonterminal_trial_error_does_not_prove_global_absence() -> None:
     class RefusingCatalogue(ObservedCatalogue):
         first_read = True
 
+        @override
         def prepare(self, candidate: Choice) -> Data | None:
             if self.first_read:
                 self.first_read = False
@@ -657,13 +630,13 @@ def test_nonterminal_trial_error_does_not_prove_global_absence() -> None:
             return super().prepare(candidate)
 
     catalogue = RefusingCatalogue((app,))
-    result = CandidateResolution.from_catalogue(
+
+    result = from_catalogue(
         catalogue,
         {"app": Range[int].full()},
-        (),
-        {},
         preferred_candidate={"app": app}.get,
     ).solve()
+
     assert result.candidates == {"app": app}
     assert catalogue.listed
 
@@ -673,10 +646,12 @@ def test_selected_graph_requires_actual_prepared_records() -> None:
     catalogue = ObservedCatalogue((app,))
 
     class UnpreparedProvider(FileSearchProvider[Choice, Range[int], Pin]):
+        @override
         def select(self) -> dict[str, Choice]:
             return {"app": app}
 
     preference = CatalogueAdmission(catalogue, {"app": Range[int].full()}, (), {})
+
     with pytest.raises(ResolutionInvariantError, match="no prepared metadata"):
         CandidateResolution(UnpreparedProvider(preference)).solve()
 
@@ -694,11 +669,9 @@ def test_optional_selection_callback_controls_the_selected_model(
         observed.append(selected)
         return selected["app"].version == admitted_version
 
-    result = CandidateResolution.from_catalogue(
+    result = from_catalogue(
         catalogue,
         {"app": Range[int].full()},
-        (),
-        {},
         selection_policy=None if admitted_version is None else selection_is_admitted,
     ).solve()
 
@@ -725,11 +698,9 @@ class ObservedFiles(dict[int, Choice]):
 
 def test_plan_policy_does_not_read_unreachable_files() -> None:
     app, unused = Choice("app", 1), Choice("unused", 1)
-    provider = CandidateResolution.from_catalogue(
+    provider = from_catalogue(
         Catalogue((app, unused)),
         {"app": Range.full()},
-        (),
-        {},
         selection_policy=lambda selected: selected == {"app": app},
     ).provider
     first, other = map(provider.identify, (app, unused))
@@ -755,8 +726,8 @@ def test_selection_callback_is_cache_only_and_ignores_unreachable_metadata() -> 
         observed.append(selected)
         return False
 
-    session = CandidateResolution.from_catalogue(
-        catalogue, {"app": Range.full()}, (), {}, selection_policy=selection_is_admitted
+    session = from_catalogue(
+        catalogue, {"app": Range.full()}, selection_policy=selection_is_admitted
     )
     provider = session.provider
     app_token, dep_token, other_token = map(provider.identify, (app, dep, other))
@@ -766,6 +737,7 @@ def test_selection_callback_is_cache_only_and_ignores_unreachable_metadata() -> 
     assert observed == []
 
     catalogue.facts[app] = Data({"dep": Range[int].full()})
+
     assert session.admits_selection({"app": app}) is True
     assert session.admits_selection({"app": app, "dep": dep}) is True
     assert catalogue.facts == {app: Data({"dep": Range[int].full()})}
@@ -811,14 +783,13 @@ def test_metadata_priority_is_cache_only_for_wide_and_exact_choices() -> None:
     first = Choice("app", 1)
     second = Choice("app", 2)
     catalogue = ObservedCatalogue((first, second))
-    session = CandidateResolution.from_catalogue(
-        catalogue, {"app": Range[int].full()}, (), {}
-    )
+    session = from_catalogue(catalogue, {"app": Range[int].full()})
     provider = session.provider
     first_token = provider.identify(first)
     second_token = provider.identify(second)
     choices = Range[int].singleton(first_token) | Range[int].singleton(second_token)
     provider.prioritize("app", choices, {})
+
     assert catalogue.listed == []
     assert catalogue.facts == {}
 
@@ -829,6 +800,7 @@ def test_metadata_priority_is_cache_only_for_wide_and_exact_choices() -> None:
     ordinary = provider.prioritize(
         FileMetadataKey(first_token), Range[int].singleton(0), {}
     )
+
     assert ordinary < provider.prioritize("app", choices, {})
 
     assert (
@@ -837,6 +809,7 @@ def test_metadata_priority_is_cache_only_for_wide_and_exact_choices() -> None:
     forced = provider.prioritize(
         FileMetadataKey(first_token), Range[int].singleton(0), {}
     )
+
     assert forced == ordinary
 
     assert provider.choose_version("app", choices) == first_token
@@ -853,11 +826,9 @@ def test_scoped_query_preserves_eligible_preferred_identity_without_listing() ->
     other = Choice("other", 1)
     alternative = Choice("other", 2)
     catalogue = ObservedCatalogue((first, second, other, alternative))
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"app": Range[int].full()},
-        (),
-        {},
         preferred_candidate={"app": first}.get,
     )
     provider = session.provider
