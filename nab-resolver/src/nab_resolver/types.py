@@ -39,7 +39,7 @@ __all__ = [
 ]
 
 
-PackageType = TypeVar("PackageType")
+PackageType = TypeVar("PackageType", bound=Hashable)
 VersionType = TypeVar("VersionType", bound=Hashable)
 
 

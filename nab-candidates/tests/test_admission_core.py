@@ -30,6 +30,7 @@ from nab_resolver.errors import (
 from nab_resolver.proofs import select_dependency_causes
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver, ResolverProvider
+from nab_resolver.root import ROOT
 from nab_resolver.types import (
     Incompatibility,
     IncompatibilityCause,
@@ -84,6 +85,7 @@ def test_proxy_projects_original_dependency_choices_and_skips_permission_facts()
         ],
         cause=IncompatibilityCause.DEPENDENCY,
     )
+
     projected = proxy.project_requirements(dependency)
 
     assert len(projected) == 1
@@ -107,20 +109,27 @@ def test_proxy_projects_original_dependency_choices_and_skips_permission_facts()
         [Term("child", Range.full(), positive=True)],
         cause=IncompatibilityCause.NO_VERSIONS,
     )
+
     assert proxy.project_requirements(permission) == []
     assert proxy.project_requirements(absent) == []
-
-    assert (
-        proxy.project_requirements(
-            Incompatibility([], cause=IncompatibilityCause.ROOT),
-        )
-        == []
-    )
 
     assert list(proxy.empty_requirements(absent)) == []
     assert list(proxy.empty_requirements(dependency)) == []
     dependency.terms[1] = Term("child", Range.empty(), positive=False)
     assert list(proxy.empty_requirements(dependency)) == [("child", Range.singleton(2))]
+
+
+@pytest.mark.parametrize(
+    "cause", [IncompatibilityCause.ROOT, IncompatibilityCause.DEPENDENCY]
+)
+def test_an_empty_clause_contributes_no_requirements(
+    cause: IncompatibilityCause,
+) -> None:
+    proxy = FileSearchProvider(CatalogueAdmission(Catalogue(()), {}, (), {}))
+    clause = Incompatibility[FileSearchKey, int]([], cause=cause)
+
+    assert proxy.project_requirements(clause) == []
+    assert list(proxy.empty_requirements(clause)) == []
 
 
 def test_proxy_failure_preserves_empty_original_root_constraints() -> None:
@@ -143,7 +152,9 @@ def test_proxy_failure_preserves_empty_original_root_constraints() -> None:
     assert requests == [("child", Range.empty())]
 
     projected = proxy.project_requirements(proof)
+
     assert len(projected) == 1
+    assert projected[0].terms[0].package is ROOT
     assert projected[0].terms[1].package == "child"
     assert projected[0].terms[1].constraint.is_empty
 

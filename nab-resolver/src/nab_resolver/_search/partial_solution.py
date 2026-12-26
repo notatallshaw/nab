@@ -80,11 +80,11 @@ class _SnapshotState(Enum):
 _UNSET: Final[Literal[_SnapshotState.UNSET]] = _SnapshotState.UNSET
 _ABSENT: Final[Literal[_SnapshotState.ABSENT]] = _SnapshotState.ABSENT
 
-_ValueType = TypeVar("_ValueType")
-_DefaultType = TypeVar("_DefaultType")
+_SnapshotValue = TypeVar("_SnapshotValue")
+_Fallback = TypeVar("_Fallback")
 
 
-class _Snapshot(Mapping[PackageType, _ValueType]):
+class _Snapshot(Mapping[PackageType, _SnapshotValue]):
     """A read-only view of one of the solution's maps, pinned to one moment.
 
     Reads fall through to the live map, so nothing is copied up front.
@@ -94,11 +94,11 @@ class _Snapshot(Mapping[PackageType, _ValueType]):
 
     __slots__ = ("__weakref__", "_live", "_shadow", "_size", "_start")
 
-    def __init__(self, live: dict[PackageType, _ValueType]) -> None:
-        self._live: dict[PackageType, _ValueType] = live
+    def __init__(self, live: dict[PackageType, _SnapshotValue]) -> None:
+        self._live: dict[PackageType, _SnapshotValue] = live
         self._size = len(live)
         self._shadow: dict[
-            PackageType, _ValueType | Literal[_SnapshotState.ABSENT]
+            PackageType, _SnapshotValue | Literal[_SnapshotState.ABSENT]
         ] = {}
         self._start = 0
 
@@ -126,7 +126,7 @@ class _Snapshot(Mapping[PackageType, _ValueType]):
         self._size -= self._start
         self._start = 0
 
-    def _frozen_map(self) -> dict[PackageType, _ValueType]:
+    def _frozen_map(self) -> dict[PackageType, _SnapshotValue]:
         """Copy the original entries in insertion order."""
         frozen = self._live.copy()
         for package, value in self._shadow.items():
@@ -137,7 +137,7 @@ class _Snapshot(Mapping[PackageType, _ValueType]):
         return frozen
 
     @override
-    def __getitem__(self, package: PackageType) -> _ValueType:
+    def __getitem__(self, package: PackageType) -> _SnapshotValue:
         frozen = self._shadow.get(package, _UNSET)
         if frozen is _UNSET:
             return self._live[package]
@@ -147,19 +147,19 @@ class _Snapshot(Mapping[PackageType, _ValueType]):
 
     # A mapping accepts lookups by any key, including keys of another type.
     @overload
-    def get(self, package: object, /) -> _ValueType | None: ...
+    def get(self, package: object, /) -> _SnapshotValue | None: ...
     @overload
     def get(
-        self, package: object, /, default: _ValueType | _DefaultType
-    ) -> _ValueType | _DefaultType: ...
+        self, package: object, /, default: _SnapshotValue | _Fallback
+    ) -> _SnapshotValue | _Fallback: ...
     @override
     def get(
-        self, package: object, /, default: _ValueType | _DefaultType | None = None
-    ) -> _ValueType | _DefaultType | None:
+        self, package: object, /, default: _SnapshotValue | _Fallback | None = None
+    ) -> _SnapshotValue | _Fallback | None:
         """Return the package's value as of the snapshot, else ``default``.
 
-        Defined rather than inherited: ``Mapping.get`` routes every read
-        through ``__getitem__``, and every miss through a raised ``KeyError``.
+        A missing package is common during lookahead. The inherited
+        ``Mapping.get`` raises and catches ``KeyError`` on each miss.
         """
         # dict.get's key annotation is narrower than Mapping.get. No key is stored.
         key = cast("PackageType", package)
@@ -185,7 +185,7 @@ class _Snapshot(Mapping[PackageType, _ValueType]):
         return iter(tuple(islice(self._live, self._start, self._size)))
 
     @override
-    def items(self) -> ItemsView[PackageType, _ValueType]:
+    def items(self) -> ItemsView[PackageType, _SnapshotValue]:
         """Keep the entries stable while an iterator is suspended between decisions."""
         return self._frozen_map().items()
 
@@ -195,9 +195,9 @@ class _Snapshot(Mapping[PackageType, _ValueType]):
 
 
 def _take_snapshot(
-    live: dict[PackageType, _ValueType],
-    holders: list[ref[_Snapshot[PackageType, _ValueType]]],
-) -> _Snapshot[PackageType, _ValueType]:
+    live: dict[PackageType, _SnapshotValue],
+    holders: list[ref[_Snapshot[PackageType, _SnapshotValue]]],
+) -> _Snapshot[PackageType, _SnapshotValue]:
     """Snapshot ``live`` and hold a weak reference to it in ``holders``.
 
     Entries whose snapshot the caller has since released are dropped on the way.
@@ -209,7 +209,7 @@ def _take_snapshot(
 
 
 def _detach_snapshots(
-    holders: list[ref[_Snapshot[PackageType, _ValueType]]],
+    holders: list[ref[_Snapshot[PackageType, _SnapshotValue]]],
 ) -> None:
     """Detach every outstanding snapshot from the map it reads through."""
     for holder in holders:
