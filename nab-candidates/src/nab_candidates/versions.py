@@ -178,6 +178,7 @@ class VersionCandidateCatalogue(ABC, Generic[CandidateType, CandidateDataType]):
 
         # Keep the direct constructor for candidates with only the default fields.
         if candidate.__record_init_fields__ is VersionCandidate.__record_init_fields__:
+            # pyrefly: ignore[no-any-return-explicit] - 1.5.3 infers bare type.
             return type(candidate)(base, candidate.version, yanked=candidate.yanked)
 
         return replace_record(candidate, package=base)

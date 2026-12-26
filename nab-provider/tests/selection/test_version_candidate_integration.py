@@ -68,11 +68,10 @@ def _check_pickle(action: str) -> None:
         pickle.dump((hash(candidate), {candidate: "metadata"}), sys.stdout.buffer)
         return
 
-    payload: tuple[int, dict[Candidate, str]] = pickle.load(  # noqa: S301 - pickle from this test
-        sys.stdin.buffer
-    )
-    writer_hash, metadata = payload
+    writer_hash, metadata = pickle.load(sys.stdin.buffer)  # noqa: S301 - read this test's own data
 
+    assert isinstance(writer_hash, int)
+    assert isinstance(metadata, dict)
     assert writer_hash != hash(candidate)
     assert metadata[candidate] == "metadata"
 
