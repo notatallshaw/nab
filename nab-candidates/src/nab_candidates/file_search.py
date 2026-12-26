@@ -240,9 +240,9 @@ class FileSearchProvider(
     """Choose compatible candidates and check the pins that permit yanked files."""
 
     selection_policy: Callable[[Mapping[str, CandidateType]], bool] | None
-    _full_integer_range: Range[int] = Range.full()
-    _metadata_version: Range[int] = Range.singleton(0)
-    _metadata_cell: Range[int] = CandidateTokenRange.singleton(0)
+    _full_integer_range = Range[int].full()
+    _metadata_version = Range[int].singleton(0)
+    _metadata_cell = CandidateTokenRange.singleton(0)
 
     def __init__(
         self,
@@ -1418,7 +1418,8 @@ class FileSearchProvider(
             (name, allowed, None) for name, allowed in self.roots.items()
         )
         visited: set[CandidateType] = set()
-        listings: dict[str, frozenset[CandidateType] | None] = dict.fromkeys(domains)
+        listings: dict[str, frozenset[CandidateType]] = {}
+
         while pending:
             name, allowed, fixed_file = pending.popleft()
             allowed = self._bounded_range(name, allowed)
@@ -1431,7 +1432,8 @@ class FileSearchProvider(
 
             for file, base in self._reachable_files(files, allowed, visited):
                 if any(
-                    (not live_only or not source.yanked)
+                    source.package in domains
+                    and (not live_only or not source.yanked)
                     and self._unlisted_source(source, listings)
                     for source in (file, base)
                 ):
@@ -1518,13 +1520,10 @@ class FileSearchProvider(
         return allowed
 
     def _unlisted_source(
-        self, file: CandidateType, listings: dict[str, frozenset[CandidateType] | None]
+        self, file: CandidateType, listings: dict[str, frozenset[CandidateType]]
     ) -> bool:
         package = file.package
-        if package not in listings:
-            return False
-
-        listed = listings[package]
+        listed = listings.get(package)
         if listed is None:
             # A proof can probe many files against this same listing.
             listed = listings[package] = frozenset(

@@ -257,6 +257,21 @@ def test_explicit_choices_do_not_use_or_replace_default_order(
     assert default_calls == 0
 
 
+def test_order_candidates_rechecks_mutable_choices(
+    catalogue: ProviderCandidateCatalogue,
+) -> None:
+    allowed = VersionRange.full()
+    initial = Candidate("dep", Version("1"), yanked=False)
+    replacement = Candidate("dep", Version("1.0"), yanked=False)
+    choices = [initial]
+    assert catalogue.order_candidates("dep", allowed, choices)[0] is initial
+
+    choices[0] = replacement
+    updated = catalogue.order_candidates("dep", allowed, choices)
+
+    assert updated[0] is replacement
+
+
 def test_preferred_choices_bypass_default_order(
     catalogue: ProviderCandidateCatalogue,
 ) -> None:
