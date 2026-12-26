@@ -18,29 +18,27 @@ import json
 import socket
 import stat
 import statistics
-import sys
 import tempfile
 import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, NoReturn, TypedDict
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
+    from typing import Protocol, TypeGuard
 
     from packaging.pylock import Pylock
 
-    from nab_provider.targets.model import (
-        ResolveTarget,
-    )
+    from nab_provider.fetch_port import Waitable
+    from nab_provider.targets.model import ResolveTarget
 
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib  # type: ignore[no-redef]
+    class _ListingSource(Protocol):
+        def request_listing(self, package: str) -> Waitable: ...
+
 
 from packaging.markers import Marker
 from packaging.requirements import Requirement
@@ -63,16 +61,14 @@ from nab_project.resolve import (
     build_lock_input,
     resolve_with_coordinator,
 )
+from nab_project.toml_io import load_path
 from nab_provider.index.config import IndexConfig
 from nab_provider.provider import ResolutionStrategy
-from nab_provider.targets.matrix import (
-    Matrix,
-)
-from nab_provider.targets.selectors import (
-    environment_declaration,
-)
+from nab_provider.targets.matrix import Matrix
+from nab_provider.targets.selectors import environment_declaration
 from nab_provider.targets.tags import PlatformSpec
-from nab_resolver.errors import ResolutionError
+
+from ._shared.resolution import proved_conflict
 
 BENCHMARKS_DIR = Path(__file__).parent
 SMOKE_DIR = BENCHMARKS_DIR / "smoke"
@@ -269,39 +265,128 @@ class PreparedScenario:
     align_across_targets: bool
 
 
-@dataclass(frozen=True, slots=True)
-class _TargetSearch:
-    """Resolver search counters for one target, compared across repeated runs."""
+class _Failure(TypedDict):
+    type: str
+    message: str
+    has_incompatibility: bool
 
-    target: str
+
+class _SearchTotals(TypedDict):
     decisions: int
     rounds: int
     conflicts: int
     backjumps: int
 
 
+class _TargetSearch(_SearchTotals):
+    target: str
+
+
+class _TargetSamples(_TargetSearch):
+    distributions_seen: list[int]
+    metadata_fetched: list[int]
+
+
+class _Timing(TypedDict):
+    aggregate_samples: list[int]
+    raw_inner_samples: list[list[int]]
+    median: float
+    minimum: int
+    maximum: int
+
+
+class ScenarioReport(TypedDict):
+    """Checked solver output and measured work for a single scenario."""
+
+    id: str
+    lane: str
+    outcome: str
+    mode: str
+    provenance: str
+    purpose: str
+    resolution: str
+    build_policy: str
+    align_across_targets: bool
+    targets: list[str]
+    sample_count: int
+    warmup_batches: int
+    batch_size: int
+    measured_resolves: int
+    search: _SearchTotals
+    search_per_target: list[_TargetSamples]
+    pins_per_target: dict[str, dict[str, str]]
+    lock_projection_per_target: dict[str, dict[str, str]] | None
+    failures_per_target: dict[str, _Failure]
+    lock_validation: str | None
+    wall_time_ns: _Timing | None
+
+
+class _StorageEntry(TypedDict):
+    path: str
+    kind: str
+    st_dev: int
+    st_ino: int
+    mode: int
+    size: int
+    mtime_ns: int
+    ctime_ns: int
+    nlink: int
+
+
+class FixtureAccess(TypedDict):
+    """Storage identity checked on both sides of a suite run."""
+
+    schema: int
+    mode: str
+    resolved_root: str
+    digest: str
+    st_dev: int
+    st_ino: int
+    entry_count: int
+    file_count: int
+    stat_manifest_sha256: str
+
+
+class SuiteReport(TypedDict):
+    """The checked fixture identity and all scenarios in declaration order."""
+
+    schema: int
+    fixture_sha256: str
+    fixture_sha256_after: str
+    fixture_access: FixtureAccess
+    fixture_access_after: FixtureAccess
+    timing_boundary: str
+    cache_mode: str
+    scenarios: list[ScenarioReport]
+
+
 @dataclass(frozen=True, slots=True)
 class _ScenarioObservation:
-    """Everything one resolve produced: its timing and its semantic projection."""
+    """The timing, selected versions and work recorded for one solve."""
 
     elapsed_ns: int
     pins: dict[str, dict[str, str]]
     lock_projection: dict[str, dict[str, str]] | None
-    failures: dict[str, dict[str, object]]
+    failures: dict[str, _Failure]
     search: tuple[_TargetSearch, ...]
     fetch: tuple[tuple[str, int, int], ...]
 
 
-def _read_toml(path: Path) -> dict[str, Any]:
+def _read_toml(path: Path) -> dict[str, object]:
     try:
-        return tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+        return load_path(path)
+    except (OSError, ValueError) as exc:
         _fail(f"cannot read {path}: {exc}")
 
 
+def _string_array(value: object) -> TypeGuard[list[str]]:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
 def _as_strings(value: object, label: str) -> tuple[str, ...]:
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+    if not _string_array(value):
         _fail(f"{label} must be an array of strings")
+
     return tuple(value)
 
 
@@ -450,7 +535,7 @@ def load_fixture(path: Path = FIXTURE_PATH) -> tuple[list[Distribution], str]:
         _fail("fixture must be a table")
     _reject_unknown(fixture, _FIXTURE_KEYS, "fixture")
     schema = fixture.get("schema")
-    if not isinstance(schema, int) or isinstance(schema, bool) or schema != 1:
+    if type(schema) is not int or schema != 1:
         _fail("fixture.schema must be 1")
 
     expected_digest = fixture.get("sha256")
@@ -629,7 +714,7 @@ def load_scenarios(path: Path = SCENARIOS_PATH) -> list[Scenario]:
         _fail("suite must be a table")
     _reject_unknown(suite, _SUITE_KEYS, "suite")
     schema = suite.get("schema")
-    if not isinstance(schema, int) or isinstance(schema, bool) or schema != 1:
+    if type(schema) is not int or schema != 1:
         _fail("suite.schema must be 1")
 
     raw_scenarios = document.get("scenario", [])
@@ -744,7 +829,7 @@ def _canonical_hash(value: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _fixture_storage_manifest(root: Path) -> tuple[list[dict[str, object]], int]:
+def _fixture_storage_manifest(root: Path) -> tuple[list[_StorageEntry], int]:
     """Record the stat of every entry under a resolved fixture tree.
 
     Entries are visited depth-first with children sorted by name, so the manifest
@@ -753,7 +838,7 @@ def _fixture_storage_manifest(root: Path) -> tuple[list[dict[str, object]], int]
     a symlink would leave the fixture's real bytes outside the manifest.
     """
     pending = [root]
-    records: list[dict[str, object]] = []
+    records: list[_StorageEntry] = []
     file_count = 0
     while pending:
         path = pending.pop()
@@ -800,7 +885,7 @@ def fixture_access_identity(
     digest: str,
     *,
     mode: str,
-) -> dict[str, object]:
+) -> FixtureAccess:
     """Identify fixture bytes and the exact storage they were read from.
 
     Two trees holding identical bytes are deliberately not identical here: the
@@ -842,10 +927,10 @@ def validate_materialized_fixture(
     expected_digest: str,
     *,
     mode: str,
-) -> tuple[Path, str, dict[str, object]]:
+) -> tuple[Path, str, FixtureAccess]:
     """Validate an existing fixture and return its stable storage identity."""
     before = fixture_access_identity(root, expected_digest, mode=mode)
-    resolved = Path(str(before["resolved_root"]))
+    resolved = Path(before["resolved_root"])
     try:
         actual = fixture_digest(resolved)
     except OSError as exc:
@@ -1024,7 +1109,7 @@ def _artifact_location(value: str, lock_dir: Path) -> Path:
 
 
 def _marker_applies(
-    marker: object, environment: Mapping[str, str], extras: set[str]
+    marker: Marker | None, environment: Mapping[str, str], extras: set[str]
 ) -> bool:
     """Evaluate a marker against a target, once per extra the parent activates.
 
@@ -1034,9 +1119,9 @@ def _marker_applies(
     """
     if marker is None:
         return True
-    parsed = marker if isinstance(marker, Marker) else Marker(str(marker))
+
     candidates = extras or {""}
-    return any(parsed.evaluate({**environment, "extra": extra}) for extra in candidates)
+    return any(marker.evaluate({**environment, "extra": extra}) for extra in candidates)
 
 
 def _expected_fixture_edges(
@@ -1112,11 +1197,10 @@ def _validate_lock_environments(
             )
             if distribution is None:
                 _fail(f"lock selected non-fixture package {(name, version)}")
-            domain_markers.update(
-                dependency.marker
-                for raw_dependency in distribution.dependencies
-                if (dependency := Requirement(raw_dependency)).marker is not None
-            )
+            for raw_dependency in distribution.dependencies:
+                marker = Requirement(raw_dependency).marker
+                if marker is not None:
+                    domain_markers.add(marker)
         expected_environments.add(
             str(Marker(environment_declaration(item.target, domain_markers)))
         )
@@ -1441,7 +1525,7 @@ def _reachable_listing_packages(
     return tuple(sorted(reachable))
 
 
-def _await_listings(coordinator: FetchCoordinator, packages: Sequence[str]) -> None:
+def _await_listings(coordinator: _ListingSource, packages: Sequence[str]) -> None:
     """Land every named listing before the caller starts timing.
 
     The priority scan sorts a package whose listing is still in flight behind
@@ -1495,7 +1579,7 @@ def _validate_observation(
 ) -> tuple[
     dict[str, dict[str, str]],
     dict[str, dict[str, str]] | None,
-    dict[str, dict[str, object]],
+    dict[str, _Failure],
 ]:
     """Validate one result and return its stable semantic projection.
 
@@ -1503,6 +1587,9 @@ def _validate_observation(
     proof-bearing error on every target, with no pins and no lock left behind.
     """
     scenario = prepared.scenario
+    if len(result.target_results) != len(prepared.expected):
+        _fail(f"{scenario.id}: expected one resolution per target")
+
     if scenario.outcome == "unsatisfiable":
         unexpected = [
             target_result.target.label
@@ -1511,8 +1598,7 @@ def _validate_observation(
                 target_result.success
                 or target_result.pins
                 or target_result.lock is not None
-                or not isinstance(target_result.error, ResolutionError)
-                or target_result.error.incompatibility is None
+                or not proved_conflict(target_result.error)
             )
         ]
         if unexpected:
@@ -1522,7 +1608,7 @@ def _validate_observation(
                 f" got unexpected results for {unexpected}"
             )
 
-        actual = {
+        actual: dict[str, dict[str, str]] = {
             target_result.target.label: {} for target_result in result.target_results
         }
         if actual != prepared.expected:
@@ -1531,7 +1617,7 @@ def _validate_observation(
                 f" {prepared.expected}, got {actual}"
             )
 
-        failures = {
+        failures: dict[str, _Failure] = {
             target_result.target.label: {
                 "type": type(target_result.error).__name__,
                 "message": str(target_result.error),
@@ -1541,13 +1627,13 @@ def _validate_observation(
         }
         return actual, None, failures
 
-    failures = [
+    errors = [
         f"{target_result.target.label}: {target_result.error}"
         for target_result in result.target_results
         if not target_result.success
     ]
-    if failures:
-        _fail(f"{scenario.id}: resolve failed: {failures}")
+    if errors:
+        _fail(f"{scenario.id}: resolve failed: {errors}")
 
     actual = _pins(result)
     if actual != prepared.expected:
@@ -1597,80 +1683,29 @@ def _observe_scenario(
     )
 
 
-def _validate_repeatability(
+def _check_repeat(
     scenario: Scenario,
-    observations: Sequence[_ScenarioObservation],
-    distributions_seen: Mapping[str, Sequence[int]],
-    metadata_fetched: Mapping[str, Sequence[int]],
+    first: _ScenarioObservation,
+    current: _ScenarioObservation,
 ) -> None:
-    """Require every repeat of a scenario to agree, not just the first and last.
-
-    Timing may drift, but a search that reaches the same answer by a different
-    path, or that visits a different number of distributions, is not the same
-    measurement and cannot be compared with the runs around it.
-    """
-    first = observations[0]
-    if any(observation.search != first.search for observation in observations[1:]):
+    """Require the same answers, search path and fetch work, including warmups."""
+    if current.search != first.search:
         _fail(f"{scenario.id}: resolver search counters varied across repeated runs")
-    if any(
-        (
-            observation.pins,
-            observation.lock_projection,
-            observation.failures,
-        )
-        != (first.pins, first.lock_projection, first.failures)
-        for observation in observations[1:]
+    if (
+        current.pins != first.pins
+        or current.lock_projection != first.lock_projection
+        or current.failures != first.failures
     ):
         _fail(f"{scenario.id}: semantic output varied across repeated runs")
-    if any(observation.fetch != first.fetch for observation in observations[1:]):
+    if current.fetch != first.fetch:
         _fail(f"{scenario.id}: fetch counters varied across repeated runs")
-    for label in sorted(distributions_seen):
-        if (
-            len(set(distributions_seen[label])) != 1
-            or len(set(metadata_fetched[label])) != 1
-        ):
-            _fail(
-                f"{scenario.id}: fetch counters varied across repeated runs for {label}"
-            )
 
 
-def _search_report(
-    signature: Sequence[_TargetSearch],
-    distributions_seen: Mapping[str, Sequence[int]],
-    metadata_fetched: Mapping[str, Sequence[int]],
-) -> tuple[dict[str, int], list[dict[str, object]]]:
-    """Summarize search and fetch counters in total and per target."""
-    totals = {
-        "decisions": sum(row.decisions for row in signature),
-        "rounds": sum(row.rounds for row in signature),
-        "conflicts": sum(row.conflicts for row in signature),
-        "backjumps": sum(row.backjumps for row in signature),
-    }
-    per_target = [
-        {
-            "target": row.target,
-            "decisions": row.decisions,
-            "rounds": row.rounds,
-            "conflicts": row.conflicts,
-            "backjumps": row.backjumps,
-            "distributions_seen": distributions_seen[row.target],
-            "metadata_fetched": metadata_fetched[row.target],
-        }
-        for row in signature
-    ]
-    return totals, per_target
-
-
-def _timing_report(
-    scenario: Scenario, inner_walls: list[list[int]]
-) -> dict[str, object] | None:
-    """Summarize batched timings, or return None for the untimed semantic lane.
-
-    Raw intervals are kept alongside the aggregates so a reader can see the batch
-    a summary came from rather than take the summary on faith.
-    """
+def _timing_report(scenario: Scenario, inner_walls: list[list[int]]) -> _Timing | None:
+    """Keep each raw timing beside the sum of the batch it contributed to."""
     if scenario.lane != "performance":
         return None
+
     aggregate_walls = [sum(sample) for sample in inner_walls]
     return {
         "aggregate_samples": aggregate_walls,
@@ -1681,23 +1716,56 @@ def _timing_report(
     }
 
 
-def _scenario_report(
-    scenario: Scenario,
-    prepared: PreparedScenario,
-    observations: Sequence[_ScenarioObservation],
-    distributions_seen: Mapping[str, Sequence[int]],
-    metadata_fetched: Mapping[str, Sequence[int]],
-    inner_walls: list[list[int]],
-    sample_count: int,
-    batch_size: int,
-) -> dict[str, Any]:
-    """Assemble the JSON record for one scenario."""
-    final = observations[-1]
-    search, search_per_target = _search_report(
-        observations[0].search,
-        distributions_seen,
-        metadata_fetched,
+def run_scenario(scenario: Scenario, index_root: Path, runs: int) -> ScenarioReport:
+    """Validate one contract and, for performance cases, collect batched samples."""
+    if runs < 1:
+        _fail(f"{scenario.id}: runs must be at least 1")
+
+    _validate_asyncio_wakeup_transport()
+
+    # Use the shipped manifest for expectations. The suite verifies the
+    # materialized index against its digest before and after the run.
+    prepared = prepare_scenario(scenario, index_root)
+    distributions, _fixture_manifest_digest = load_fixture()
+
+    listing_packages = _reachable_listing_packages(
+        _fixture_dependency_names(distributions), _scenario_root_names(prepared)
     )
+
+    # Semantic scenarios run once without reporting a timing sample.
+    sample_count = runs if scenario.lane == "performance" else 0
+    batch_size = scenario.batch_size if sample_count else 1
+    first = _observe_scenario(prepared, distributions, index_root, listing_packages)
+    counters: list[_TargetSamples] = [
+        {**row, "distributions_seen": [], "metadata_fetched": []}
+        for row in first.search
+    ]
+
+    # Keep just the baseline and the current result. The first observation
+    # starts the first warmup, or the first measured batch if there are none.
+    inner_walls: list[list[int]] = []
+    for batch in range(scenario.warmups + (sample_count or 1)):
+        sample: list[int] = []
+        for index in range(batch_size):
+            if batch or index:
+                current = _observe_scenario(
+                    prepared, distributions, index_root, listing_packages
+                )
+                _check_repeat(scenario, first, current)
+            else:
+                current = first
+
+            if batch < scenario.warmups:
+                continue
+
+            sample.append(current.elapsed_ns)
+            for target, (_, seen, fetched) in zip(counters, current.fetch, strict=True):
+                target["distributions_seen"].append(seen)
+                target["metadata_fetched"].append(fetched)
+
+        if sample_count and sample:
+            inner_walls.append(sample)
+
     return {
         "id": scenario.id,
         "lane": scenario.lane,
@@ -1713,11 +1781,16 @@ def _scenario_report(
         "warmup_batches": scenario.warmups,
         "batch_size": batch_size,
         "measured_resolves": sample_count * batch_size,
-        "search": search,
-        "search_per_target": search_per_target,
-        "pins_per_target": final.pins,
-        "lock_projection_per_target": final.lock_projection,
-        "failures_per_target": final.failures,
+        "search": {
+            "decisions": sum(row["decisions"] for row in first.search),
+            "rounds": sum(row["rounds"] for row in first.search),
+            "conflicts": sum(row["conflicts"] for row in first.search),
+            "backjumps": sum(row["backjumps"] for row in first.search),
+        },
+        "search_per_target": counters,
+        "pins_per_target": first.pins,
+        "lock_projection_per_target": first.lock_projection,
+        "failures_per_target": first.failures,
         "lock_validation": (
             "exact PEP 751 domain, fixture sources, wheels, hashes, and edges"
             if scenario.outcome == "satisfiable"
@@ -1727,74 +1800,6 @@ def _scenario_report(
     }
 
 
-def run_scenario(scenario: Scenario, index_root: Path, runs: int) -> dict[str, Any]:
-    """Validate one contract and, for performance cases, collect batched samples."""
-    if runs < 1:
-        _fail(f"{scenario.id}: runs must be at least 1")
-    _validate_asyncio_wakeup_transport()
-
-    # Expectations come from the shipped manifest, not from whatever tree
-    # index_root happens to hold; the digest check is what ties the two together.
-    prepared = prepare_scenario(scenario, index_root)
-    distributions, _fixture_manifest_digest = load_fixture()
-
-    listing_packages = _reachable_listing_packages(
-        _fixture_dependency_names(distributions), _scenario_root_names(prepared)
-    )
-
-    # A semantic case is validated once and never timed, so it collapses to a
-    # single unmeasured batch of one.
-    sample_count = runs if scenario.lane == "performance" else 0
-    measurement_batches = sample_count if scenario.lane == "performance" else 1
-    batch_size = scenario.batch_size if scenario.lane == "performance" else 1
-
-    inner_walls: list[list[int]] = []
-    observations: list[_ScenarioObservation] = []
-    distributions_seen_per_target: dict[str, list[int]] = {
-        target: [] for target in sorted(prepared.expected)
-    }
-    metadata_fetched_per_target: dict[str, list[int]] = {
-        target: [] for target in sorted(prepared.expected)
-    }
-
-    for _ in range(scenario.warmups):
-        observations.extend(
-            _observe_scenario(prepared, distributions, index_root, listing_packages)
-            for _ in range(batch_size)
-        )
-
-    for _ in range(measurement_batches):
-        sample: list[int] = []
-        for _ in range(batch_size):
-            observation = _observe_scenario(
-                prepared, distributions, index_root, listing_packages
-            )
-            observations.append(observation)
-            sample.append(observation.elapsed_ns)
-            for label, seen, fetched in observation.fetch:
-                distributions_seen_per_target[label].append(seen)
-                metadata_fetched_per_target[label].append(fetched)
-        if scenario.lane == "performance":
-            inner_walls.append(sample)
-
-    _validate_repeatability(
-        scenario,
-        observations,
-        distributions_seen_per_target,
-        metadata_fetched_per_target,
-    )
-    return _scenario_report(
-        scenario,
-        prepared,
-        observations,
-        distributions_seen_per_target,
-        metadata_fetched_per_target,
-        inner_walls,
-        sample_count,
-        batch_size,
-    )
-
-
 def run_suite(
     index_root: Path,
     scenarios: Sequence[Scenario],
@@ -1802,7 +1807,7 @@ def run_suite(
     fixture_sha256: str,
     *,
     fixture_mode: str = "caller-materialized",
-) -> dict[str, Any]:
+) -> SuiteReport:
     """Run selected scenarios in manifest order against one shared fixture."""
     index_root, fixture_sha256, fixture_access = validate_materialized_fixture(
         index_root,
@@ -1812,8 +1817,7 @@ def run_suite(
 
     results = [run_scenario(scenario, index_root, runs) for scenario in scenarios]
 
-    # Re-checking the identity, not just the digest, is what makes every earlier
-    # result attributable to the same tree the suite started on.
+    # A fresh copy of the same files has the same digest and different storage.
     _resolved_after, fixture_sha256_after, fixture_access_after = (
         validate_materialized_fixture(
             index_root,
@@ -1836,8 +1840,8 @@ def run_suite(
     }
 
 
-def _print_summary(report: Mapping[str, Any]) -> None:
-    """Print one line per scenario; the JSON report carries the rest."""
+def _print_summary(report: SuiteReport) -> None:
+    """Print one summary line per scenario."""
     print(
         "scenario                             lane         targets  decisions"
         " conflicts median_ms"

@@ -33,7 +33,7 @@ import time
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, TypedDict
 from unittest.mock import patch
 
 from nab_resolver.ranges import Range
@@ -113,7 +113,7 @@ def conflict_free_fanout_graph(packages: int) -> Graph:
 
 def _hub_ceiling(cap: int) -> Range[int]:
     """Return ``hub <= cap`` with the yanked releases cut out of it."""
-    ceiling = Range.at_most(cap)
+    ceiling = Range[int].at_most(cap)
     for yanked in FANIN_YANKED:
         ceiling -= Range.singleton(yanked)
     return ceiling
@@ -261,7 +261,7 @@ def resolve_once(graph: Graph) -> Resolution:
     report cannot claim to have exercised ``Range`` when it did not.
     """
     resolver: Resolver[str, int] = Resolver(GraphProvider(graph))
-    solution = resolver.resolve({"root": Range.full()})
+    solution = resolver.resolve({"root": Range[int].full()})
     range_type = resolver.range_type
     return Resolution(
         solution=solution,
@@ -366,7 +366,28 @@ def measure(scenario: Scenario, repeats: int) -> Measurement:
     return Measurement(scenario, resolution, traffic, cpu_seconds)
 
 
-def build_report(measurements: Sequence[Measurement], repeats: int) -> dict[str, Any]:
+class _ScenarioReport(TypedDict):
+    id: str
+    size: int
+    range_type: str
+    digest: str
+    search: dict[str, int]
+    range_calls: dict[str, int]
+    hash_misses: int
+    intervals: dict[str, int | float]
+    cpu_seconds: list[float]
+
+
+class RangeReport(TypedDict):
+    """The interpreter and measurements for one suite invocation."""
+
+    schema: int
+    python: str
+    repeats: int
+    scenarios: list[_ScenarioReport]
+
+
+def build_report(measurements: Sequence[Measurement], repeats: int) -> RangeReport:
     """Assemble the JSON report for a finished run."""
     return {
         "schema": 1,

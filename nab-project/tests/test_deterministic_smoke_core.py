@@ -8,16 +8,20 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
-from packaging.pylock import Pylock
+from packaging.pylock import PackageWheel, Pylock
 from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 from packaging.version import Version
+from typing_extensions import override
 
 from benchmarks.project import deterministic_smoke as smoke
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile.model import IndexPin, TargetLock, WheelArtifact
 from nab_project.resolve import ResolveResult, TargetResult
+from nab_resolver.errors import ResolutionLimitError
 
 pytestmark = pytest.mark.benchmark
 
@@ -30,9 +34,18 @@ class _LockValidationCase:
     result: ResolveResult
     config: ResolveInputs
     requirements: Sequence[Requirement]
-    distributions: Sequence[object]
+    distributions: Sequence[smoke.Distribution]
     fixture: Path
     expected: Mapping[str, Mapping[str, str]]
+
+    @property
+    def first_wheel(self) -> PackageWheel:
+        """Each fixture package carries exactly one wheel."""
+        wheels = self.lock.packages[0].wheels
+        assert wheels is not None
+
+        (wheel,) = wheels
+        return wheel
 
     def validate(self, lock: Pylock) -> dict[str, dict[str, str]]:
         return smoke.validate_nab_lock(
@@ -73,9 +86,8 @@ def basic_lock_case(smoke_index: Path) -> _LockValidationCase:
     basic = smoke.load_scenarios()[0]
     prepared = smoke.prepare_scenario(basic, fixture)
     target = prepared.targets[0]
-    fixture_distributions = {
-        (smoke.canonicalize_name(item.name), item.version): item
-        for item in distributions
+    fixture_distributions: dict[tuple[str, str], smoke.Distribution] = {
+        (canonicalize_name(item.name), item.version): item for item in distributions
     }
 
     pins: dict[str, IndexPin] = {}
@@ -170,7 +182,7 @@ def _external_index(case: _LockValidationCase) -> Pylock:
 
 def _external_artifact(case: _LockValidationCase) -> Pylock:
     """Point the wheel one directory above the fixture, keeping its filename."""
-    first_wheel = case.lock.packages[0].wheels[0]
+    first_wheel = case.first_wheel
     outside = case.fixture.parent / first_wheel.filename
     artifact = (
         replace(first_wheel, url=outside.as_uri())
@@ -181,7 +193,7 @@ def _external_artifact(case: _LockValidationCase) -> Pylock:
 
 
 def _invalid_hash(case: _LockValidationCase) -> Pylock:
-    first_wheel = case.lock.packages[0].wheels[0]
+    first_wheel = case.first_wheel
     wheel = replace(first_wheel, hashes={"sha256": "0" * 64})
     return _replace_lock_package(case.lock, 0, wheels=(wheel,))
 
@@ -197,12 +209,12 @@ def _extra_dependency_field(
     case: _LockValidationCase, name: str, value: object
 ) -> Pylock:
     """Add a field beside `name` in the first dependency entry that has one."""
-    index, package = next(
-        (index, package)
+    index, entries = next(
+        (index, package.dependencies)
         for index, package in enumerate(case.lock.packages)
         if package.dependencies
     )
-    first, *remaining = package.dependencies
+    first, *remaining = entries
     dependency = {**first, name: value}
     return _replace_lock_package(
         case.lock,
@@ -369,16 +381,9 @@ def test_scenarios_use_product_defaults_except_declared_overrides(
     assert independent.config.resolution.value == "highest"
     assert independent.align_across_targets is False
 
-    calls: list[dict[str, object]] = []
-
-    def resolve(*_args: object, **kwargs: object) -> object:
-        calls.append(kwargs)
-        return object()
-
+    resolve = Mock(return_value=ResolveResult(targets=()))
     monkeypatch.setattr(
-        smoke,
-        "FetchCoordinator",
-        lambda *_args, **_kwargs: contextlib.nullcontext(object()),
+        smoke, "FetchCoordinator", Mock(return_value=contextlib.nullcontext())
     )
     monkeypatch.setattr(smoke, "Urllib3AsyncTransport", object)
     monkeypatch.setattr(smoke, "resolve_with_coordinator", resolve)
@@ -389,8 +394,9 @@ def test_scenarios_use_product_defaults_except_declared_overrides(
 
     # A scenario that declares nothing must reach the resolver with the argument
     # absent, so the suite tracks the shipped default instead of restating it.
-    assert "align_across_targets" not in calls[0]
-    assert calls[1]["align_across_targets"] is False
+    default_call, explicit_call = resolve.call_args_list
+    assert "align_across_targets" not in default_call.kwargs
+    assert explicit_call.kwargs["align_across_targets"] is False
 
 
 def test_cli_preserves_manifest_order_and_can_only_materialize(
@@ -404,7 +410,7 @@ def test_cli_preserves_manifest_order_and_can_only_materialize(
 
     def run_suite(
         _fixture: Path,
-        scenarios: list[object],
+        scenarios: Sequence[smoke.Scenario],
         _runs: int,
         _digest: str,
     ) -> dict[str, object]:
@@ -412,7 +418,6 @@ def test_cli_preserves_manifest_order_and_can_only_materialize(
         return {"schema": 1, "scenarios": []}
 
     monkeypatch.setattr(smoke, "run_suite", run_suite)
-    monkeypatch.setattr(smoke, "_print_summary", lambda _report: None)
 
     # Requested out of manifest order, to show the report follows the manifest
     # rather than the command line.
@@ -629,6 +634,7 @@ def test_no_scenario_asks_for_a_listing_its_prefetch_left_out(
     class _RecordingCoordinator(smoke.FetchCoordinator):
         """A real coordinator that records the listings it is asked for."""
 
+        @override
         def request_listing(
             self, package: str, *, speculative: bool = False
         ) -> threading.Event:
@@ -739,16 +745,18 @@ def test_every_smoke_scenario_satisfies_its_contract(smoke_index: Path) -> None:
                 for failure in result["failures_per_target"].values()
             )
 
+        timing = result["wall_time_ns"]
         if result["lane"] == "semantic":
             assert result["sample_count"] == 0
-            assert result["wall_time_ns"] is None
+            assert timing is None
         else:
             assert result["sample_count"] == 2
-            assert len(result["wall_time_ns"]["aggregate_samples"]) == 2
+            assert timing is not None
+            assert len(timing["aggregate_samples"]) == 2
             assert all(
                 len(sample) == result["batch_size"]
                 and all(value > 0 for value in sample)
-                for sample in result["wall_time_ns"]["raw_inner_samples"]
+                for sample in timing["raw_inner_samples"]
             )
 
     # Exact counters, so a change in how the solver walks these graphs surfaces
@@ -934,8 +942,11 @@ def test_nab_lock_validation_accepts_standard_dependency_identity(
     basic_lock_case: _LockValidationCase, field: str
 ) -> None:
     case = basic_lock_case
-    parent = next(package for package in case.lock.packages if package.dependencies)
-    child_name = parent.dependencies[0]["name"]
+    child_name = next(
+        package.dependencies[0]["name"]
+        for package in case.lock.packages
+        if package.dependencies
+    )
     child = next(
         package
         for package in case.lock.to_dict()["packages"]
@@ -949,12 +960,12 @@ def test_nab_lock_validation_accepts_a_source_only_dependency_reference(
     basic_lock_case: _LockValidationCase,
 ) -> None:
     case = basic_lock_case
-    index, parent = next(
-        (index, package)
+    index, entries = next(
+        (index, package.dependencies)
         for index, package in enumerate(case.lock.packages)
         if package.dependencies
     )
-    first, *remaining = parent.dependencies
+    first, *remaining = entries
     child = next(
         package
         for package in case.lock.to_dict()["packages"]
@@ -964,3 +975,93 @@ def test_nab_lock_validation_accepts_a_source_only_dependency_reference(
         case.lock, index, dependencies=({"wheels": child["wheels"]}, *remaining)
     )
     assert case.validate(qualified) == case.expected
+
+
+@pytest.mark.parametrize("fault", ["diagnostic", "duplicate"])
+def test_unsatisfiable_cases_require_one_proof_per_target(
+    smoke_index: Path, fault: str
+) -> None:
+    scenario = next(
+        case for case in smoke.load_scenarios() if case.outcome == "unsatisfiable"
+    )
+    prepared = smoke.prepare_scenario(scenario, smoke_index)
+    distributions, _ = smoke.load_fixture()
+    result, _ = smoke._resolve_once(prepared, ())
+    (failure,) = result.target_results
+    assert failure.error is not None
+    assert failure.error.incompatibility is not None
+
+    if fault == "diagnostic":
+        # A stopped solve can carry a diagnostic graph without proving a conflict.
+        error = ResolutionLimitError("round limit", failure.error.incompatibility)
+        rows = [TargetResult(target=failure.target, success=False, error=error)]
+    else:
+        rows = [failure, failure]
+
+    invalid = ResolveResult(targets=result.targets, target_results=rows)
+    with pytest.raises(smoke.SmokeContractError):
+        smoke._validate_observation(prepared, invalid, distributions, smoke_index)
+
+
+@pytest.fixture
+def measured_scenario(
+    smoke_index: Path,
+) -> tuple[smoke.Scenario, smoke._ScenarioObservation]:
+    scenario = replace(
+        smoke.load_scenarios()[0], lane="performance", warmups=1, batch_size=2
+    )
+    prepared = smoke.prepare_scenario(scenario, smoke_index)
+    distributions, _ = smoke.load_fixture()
+    first = smoke._observe_scenario(prepared, distributions, smoke_index, ())
+    return scenario, first
+
+
+def test_measurements_preserve_batch_order_and_exclude_warmups(
+    smoke_index: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    measured_scenario: tuple[smoke.Scenario, smoke._ScenarioObservation],
+) -> None:
+    scenario, first = measured_scenario
+    samples = [replace(first, elapsed_ns=duration) for duration in (41, 43, 1, 2, 3, 4)]
+    observe = Mock(side_effect=samples)
+    monkeypatch.setattr(smoke, "_observe_scenario", observe)
+
+    report = smoke.run_scenario(scenario, smoke_index, runs=2)
+
+    assert observe.call_count == 6
+    assert report["measured_resolves"] == 4
+    assert report["wall_time_ns"] == {
+        "raw_inner_samples": [[1, 2], [3, 4]],
+        "aggregate_samples": [3, 7],
+        "median": 5,
+        "minimum": 3,
+        "maximum": 7,
+    }
+
+
+@pytest.mark.parametrize(("index", "field"), [(1, "fetch"), (2, "search"), (4, "pins")])
+def test_repeats_reject_drift_inside_a_batch(
+    smoke_index: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    measured_scenario: tuple[smoke.Scenario, smoke._ScenarioObservation],
+    index: int,
+    field: str,
+) -> None:
+    scenario, first = measured_scenario
+    observations = [first] * 6
+    if field == "fetch":
+        ((label, seen, fetched),) = first.fetch
+        changed = replace(first, fetch=((label, seen + 1, fetched),))
+    elif field == "search":
+        (search,) = first.search
+        changed = replace(
+            first, search=({**search, "decisions": search["decisions"] + 1},)
+        )
+    else:
+        changed = replace(first, pins={})
+
+    observations[index] = changed
+    monkeypatch.setattr(smoke, "_observe_scenario", Mock(side_effect=observations))
+
+    with pytest.raises(smoke.SmokeContractError, match="varied across repeated runs"):
+        smoke.run_scenario(scenario, smoke_index, runs=2)

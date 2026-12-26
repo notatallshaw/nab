@@ -33,8 +33,10 @@ from nab_provider.requirements.expand import expand_self_extras
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy, admit_vcs_url
 from nab_provider.targets.markers import dependency_marker_holds, marker_uses_extra
 from nab_provider.yanked.search import YankSearchProvider
-from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
+from nab_resolver.errors import ResolutionError
 from nab_resolver.types import RootRequirement
+
+from .resolution import proved_conflict
 
 if TYPE_CHECKING:
     from collections.abc import AbstractSet, Callable, Mapping, Sequence
@@ -904,17 +906,14 @@ def retry_yanked_resolution(
     stats: YankStats,
 ) -> tuple[dict[str, Version], Provider]:
     """Run the production proxy provider after the ordinary solve stops."""
-    if isinstance(error, ResolutionError) and (
-        isinstance(error, ResolutionTerminatedError)
-        or error.incompatibility is None
-        or not provider.has_withdrawn_alternative()
-    ):
+    if isinstance(error, ResolutionError) and not proved_conflict(error):
         raise error
     if (
-        isinstance(error, MissingExtraError)
+        not isinstance(error, YankAdmissionRequiredError)
         and not provider.has_withdrawn_alternative()
     ):
         raise error
+
     roots = [
         RootRequirement(name, constraint, name)
         for name, constraint in inputs.requirements.items()
