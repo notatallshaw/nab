@@ -16,6 +16,7 @@ SUPPORTED_API = {
         "ProviderScenario",
         "check_provider",
         "check_provider_scenarios",
+        "check_resolution_scenarios",
     },
     "nab_resolver.errors": {
         "ResolutionError",

@@ -9,19 +9,26 @@ from typing import TYPE_CHECKING, Generic, TypeVar
 import pytest
 
 from nab_resolver._compat import override
-from nab_resolver.errors import ResolutionError
+from nab_resolver.errors import (
+    ResolutionError,
+    ResolutionLimitError,
+    ResolutionTerminatedError,
+)
 from nab_resolver.ranges import IntegerRangeMembership, Range
-from nab_resolver.resolver import BaseProvider, ResolverProvider
+from nab_resolver.resolver import BaseProvider, Resolver, ResolverProvider, Solution
 from nab_resolver.root import ROOT
 from nab_resolver.testing import (
     ProviderConformanceError,
     ProviderScenario,
     check_provider,
     check_provider_scenarios,
+    check_resolution_scenarios,
 )
 from nab_resolver.types import RangeProtocol
 
 if TYPE_CHECKING:
+    from typing import NoReturn
+
     from typing_extensions import Self
 
     from nab_resolver.types import RelationProtocol
@@ -104,6 +111,63 @@ def test_reusable_scenarios_cover_named_resolution_contracts() -> None:
         "unused constraint",
         "equal dependencies",
     }
+
+
+def _solve(scenario: ProviderScenario[str, int]) -> Solution[str, int] | None:
+    resolver = Resolver(ScenarioProvider(scenario))
+
+    try:
+        return resolver.solve(scenario.requirements, scenario.constraints)
+    except ResolutionTerminatedError:
+        raise
+    except ResolutionError as error:
+        assert error.incompatibility is not None
+        return None
+
+
+def test_complete_resolutions_include_reordered_and_singleton_queries() -> None:
+    roots: set[tuple[str, ...]] = set()
+
+    def solve(scenario: ProviderScenario[str, int]) -> Solution[str, int] | None:
+        if scenario.name == "diamond":
+            roots.add(tuple(scenario.requirements))
+
+        return _solve(scenario)
+
+    check_resolution_scenarios(
+        solve, packages=("a", "b", "c"), versions=(1, 2), range_type=Range
+    )
+
+    assert roots == {("a", "b"), ("b", "a"), ("a",), ("b",), ("c",)}
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (None, "resolver rejected a satisfiable fixture"),
+        (Solution({"a": 1, "b": 1}, (), ("a",)), "solution edges"),
+        (Solution({"a": 1, "b": 1}, (("a", "b"),) * 2, ("a",)), "solution edges"),
+        (Solution({"a": 1, "b": 1}, (("a", "b"),), ("b",)), "solution roots"),
+        (
+            Solution({"a": 1, "b": 1, "c": 1}, (("a", "b"),), ("a",)),
+            "solution includes unreachable packages",
+        ),
+    ],
+    ids=["false-conflict", "missing-edge", "duplicate-edge", "wrong-root", "extra-pin"],
+)
+def test_resolution_checks_reject_an_incorrect_answer_for_a_chain(
+    answer: Solution[str, int] | None, reason: str
+) -> None:
+    def solve(scenario: ProviderScenario[str, int]) -> Solution[str, int] | None:
+        if scenario.name == "chain" and "a" in scenario.requirements:
+            return answer
+
+        return _solve(scenario)
+
+    with pytest.raises(ProviderConformanceError, match=f"chain: {reason}"):
+        check_resolution_scenarios(
+            solve, packages=("a", "b", "c"), versions=(1, 2), range_type=Range
+        )
 
 
 @dataclass(frozen=True)
@@ -472,21 +536,29 @@ def test_suite_failure_names_the_scenario_and_preserves_conflict_context() -> No
 
 
 @pytest.mark.parametrize(
-    "failure", [OSError("unavailable"), AssertionError("bad state")]
+    "failure",
+    [
+        OSError("unavailable"),
+        AssertionError("bad state"),
+        ResolutionLimitError("limit"),
+    ],
 )
-def test_suite_propagates_provider_errors(failure: Exception) -> None:
-
-    def factory(scenario: ProviderScenario[str, int]) -> ScenarioProvider[str, int]:
+def test_suites_propagate_callback_errors(failure: Exception) -> None:
+    def fail(scenario: ProviderScenario[str, int]) -> NoReturn:
         raise failure
 
     original_args = failure.args
-    with pytest.raises(type(failure)) as caught:
-        check_provider_scenarios(
-            factory, packages=("one", "two", "three"), versions=(1, 2), range_type=Range
-        )
+    for check in (check_provider_scenarios, check_resolution_scenarios):
+        with pytest.raises(type(failure)) as caught:
+            check(
+                fail,
+                packages=("one", "two", "three"),
+                versions=(1, 2),
+                range_type=Range,
+            )
 
-    assert caught.value is failure
-    assert caught.value.args == original_args
+        assert caught.value is failure
+        assert caught.value.args == original_args
 
 
 class RootHintProvider(ScenarioProvider[str, int]):
