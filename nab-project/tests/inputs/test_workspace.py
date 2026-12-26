@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import errno
 import logging
 import re
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any
-from unittest.mock import patch
 
 import pytest
 from packaging.requirements import Requirement
@@ -62,18 +59,6 @@ def _write(path: Path, body: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body, encoding="utf-8")
     return path
-
-
-def _deny_open(target: Path) -> AbstractContextManager[Any]:
-    """Patch ``Path.open`` to refuse ``target`` and pass everything else through."""
-    real = Path.open
-
-    def opener(self: Path, *args: Any, **kwargs: Any) -> Any:
-        if self == target:
-            raise PermissionError(errno.EACCES, "Permission denied", str(target))
-        return real(self, *args, **kwargs)
-
-    return patch.object(Path, "open", opener)
 
 
 class TestDiscoverWorkspaceRoot:
@@ -566,7 +551,9 @@ class TestReadWorkspaceMembers:
         ):
             read_workspace_members(root)
 
-    def test_member_unreadable_raises(self, tmp_path: Path) -> None:
+    def test_member_unreadable_raises(
+        self, tmp_path: Path, deny_open: Callable[[Path], AbstractContextManager[None]]
+    ) -> None:
         root = _write(
             tmp_path / "pyproject.toml",
             '[project]\nname = "ws"\nversion = "0"\n'
@@ -577,8 +564,9 @@ class TestReadWorkspaceMembers:
             tmp_path / "pkg" / "pyproject.toml",
             '[project]\nname = "pkg"\nversion = "0"\n',
         )
+
         with (
-            _deny_open(member),
+            deny_open(member),
             pytest.raises(
                 WorkspaceDiscoveryError,
                 match=rf"cannot read {re.escape(str(member))}.*Permission denied",
@@ -779,13 +767,16 @@ def test_workspace_document_preserves_unselected_inputs() -> None:
         },
         "dependency-groups": {"dev": [{"include-group": "unused"}]},
     }
+
     result = workspace_document(doc, names)
-    assert result["project"]["dependencies"] == 5
-    assert result["project"]["optional-dependencies"]["unused"] == [
-        "not valid @@@",
-        "demo",
-    ]
-    assert result["dependency-groups"] == doc["dependency-groups"]
+
+    assert result == {
+        "project": {
+            "dependencies": 5,
+            "optional-dependencies": {"unused": ["not valid @@@", "demo"]},
+        },
+        "dependency-groups": doc["dependency-groups"],
+    }
     assert workspace_document({"project": {}}, names) == {"project": {}}
     assert workspace_document({}, names) == {}
 

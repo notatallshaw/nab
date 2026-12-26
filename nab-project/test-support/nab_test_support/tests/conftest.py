@@ -10,8 +10,8 @@ import os
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
-from unittest.mock import patch
+from typing import TYPE_CHECKING, Generic, TypeVar
+from unittest.mock import DEFAULT, patch
 
 import pytest
 
@@ -19,18 +19,25 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator
     from contextlib import AbstractContextManager
     from types import TracebackType
+    from typing import IO, Concatenate, ParamSpec
 
     from typing_extensions import Self
 
+    _FileOptions = ParamSpec("_FileOptions")
+    _FileName = TypeVar("_FileName")
+    _FileResult = TypeVar("_FileResult")
 
-class _CappedHandle:
+_Contents = TypeVar("_Contents", str, bytes)
+
+
+class _CappedHandle(Generic[_Contents]):
     """A writable file handle that stops accepting content past a budget."""
 
-    def __init__(self, handle: Any, budget: int) -> None:
+    def __init__(self, handle: IO[_Contents], budget: int) -> None:
         self._handle = handle
         self._budget = budget
 
-    def write(self, payload: Any) -> int:
+    def write(self, payload: _Contents) -> int:
         if len(payload) > self._budget:
             self._handle.write(payload[: self._budget])
             self._handle.flush()
@@ -39,15 +46,13 @@ class _CappedHandle:
             raise OSError(errno.ENOSPC, msg)
 
         self._budget -= len(payload)
-        written: int = self._handle.write(payload)
-        return written
+        return self._handle.write(payload)
 
     def flush(self) -> None:
         self._handle.flush()
 
     def fileno(self) -> int:
-        fd: int = self._handle.fileno()
-        return fd
+        return self._handle.fileno()
 
     def __enter__(self) -> Self:
         return self
@@ -61,34 +66,40 @@ class _CappedHandle:
         self._handle.close()
 
 
-@contextmanager
-def _cap_writes(budget: int) -> Generator[None, None, None]:
-    real_open = io.open
-
-    def capped_open(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
-        handle = real_open(file, mode, *args, **kwargs)
-        if "w" not in mode:
+def _limited_open(
+    open_file: Callable[_FileOptions, IO[_Contents]], budget: int
+) -> Callable[_FileOptions, IO[_Contents] | _CappedHandle[_Contents]]:
+    def limited(
+        *args: _FileOptions.args, **kwargs: _FileOptions.kwargs
+    ) -> IO[_Contents] | _CappedHandle[_Contents]:
+        handle = open_file(*args, **kwargs)
+        if "w" not in handle.mode:
             return handle
+
         return _CappedHandle(handle, budget)
 
-    io.open = capped_open  # type: ignore[assignment]
-    try:
+    return limited
+
+
+@contextmanager
+def _cap_writes(budget: int) -> Generator[None, None, None]:
+    # Python 3.10 binds its opener inside pathlib. Route both entry points
+    # through the same function so a file gets exactly one budget.
+    limited = _limited_open(io.open, budget)
+    with patch.object(io, "open", limited), patch.object(Path, "open", limited):
         yield
-    finally:
-        io.open = real_open  # type: ignore[assignment]
 
 
 @contextmanager
 def _refuse_over_nested(payload: bytes) -> Generator[None, None, None]:
-    real_loads = json.loads
-
-    def refusing_loads(raw: Any, *args: Any, **kwargs: Any) -> Any:
+    def refuse(raw: str | bytes | bytearray, **_options: object) -> object:
         if raw == payload:
             msg = "maximum recursion depth exceeded while decoding a JSON array"
             raise RecursionError(msg)
-        return real_loads(raw, *args, **kwargs)
 
-    with patch.object(json, "loads", refusing_loads):
+        return DEFAULT
+
+    with patch.object(json, "loads", wraps=json.loads, side_effect=refuse):
         yield
 
 
@@ -101,7 +112,7 @@ def _record_parses() -> Generator[list[str], None, None]:
     parsed: list[str] = []
     real_loads = toml_io.loads
 
-    def recording_loads(text: str | bytes) -> dict[str, Any]:
+    def recording_loads(text: str | bytes) -> dict[str, object]:
         parsed.append(text.decode() if isinstance(text, bytes) else text)
         return real_loads(text)
 
@@ -109,33 +120,43 @@ def _record_parses() -> Generator[list[str], None, None]:
         yield parsed
 
 
-@contextmanager
-def _deny_access(target: Path) -> Generator[None, None, None]:
-    real_os_stat, real_path_stat, real_open = os.stat, Path.stat, Path.open
+def _denying(
+    target: Path,
+    operation: Callable[Concatenate[_FileName, _FileOptions], _FileResult],
+) -> Callable[Concatenate[_FileName, _FileOptions], _FileResult]:
     denied = os.fspath(target)
 
-    def refuse(candidate: Any) -> None:
-        if isinstance(candidate, (str, os.PathLike)) and os.fspath(candidate) == denied:
+    def checked(
+        path: _FileName, *args: _FileOptions.args, **kwargs: _FileOptions.kwargs
+    ) -> _FileResult:
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path) == denied:
             raise PermissionError(errno.EACCES, "Permission denied", denied)
 
-    def denying_os_stat(path: Any, *args: Any, **kwargs: Any) -> Any:
-        refuse(path)
-        return real_os_stat(path, *args, **kwargs)
+        return operation(path, *args, **kwargs)
 
-    def denying_path_stat(self: Path, *args: Any, **kwargs: Any) -> Any:
-        refuse(self)
-        return real_path_stat(self, *args, **kwargs)
+    return checked
 
-    def denying_open(self: Path, *args: Any, **kwargs: Any) -> Any:
-        refuse(self)
-        return real_open(self, *args, **kwargs)
 
+@contextmanager
+def _deny_open(target: Path) -> Generator[None, None, None]:
+    with patch.object(Path, "open", _denying(target, Path.open)):
+        yield
+
+
+@contextmanager
+def _deny_access(target: Path) -> Generator[None, None, None]:
     with (
-        patch.object(os, "stat", denying_os_stat),
-        patch.object(Path, "stat", denying_path_stat),
-        patch.object(Path, "open", denying_open),
+        patch.object(os, "stat", _denying(target, os.stat)),
+        patch.object(Path, "stat", _denying(target, Path.stat)),
+        _deny_open(target),
     ):
         yield
+
+
+@pytest.fixture
+def deny_open() -> Callable[[Path], AbstractContextManager[None]]:
+    """Refuse to open one file while still allowing its presence check."""
+    return _deny_open
 
 
 @pytest.fixture

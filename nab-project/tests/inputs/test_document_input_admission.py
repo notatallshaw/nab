@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
+from itertools import cycle
 from typing import TYPE_CHECKING, TypeVar
+from unittest.mock import Mock, patch
 
+import pytest
 from packaging.markers import Marker
 
 from nab_project import toml_io, toml_writer
 from nab_project.lockfile import pylock
 from nab_project.lockfile.model import IndexPin, LockInput, PinShape, TargetLock
-from nab_provider.targets.model import (
-    ResolveTarget,
-)
-from nab_provider.targets.selectors import (
-    environment_declaration,
-)
+from nab_provider.targets.model import ResolveTarget
+from nab_provider.targets.selectors import environment_declaration
 from nab_provider.targets.tags import PlatformSpec
 
 from ..lock_artifacts import make_wheel_artifact
@@ -22,43 +21,39 @@ from ..lock_artifacts import make_wheel_artifact
 if TYPE_CHECKING:
     from collections.abc import Mapping, ValuesView
     from pathlib import Path
-    from typing import ClassVar
 
-_Value = TypeVar("_Value")
-
-
-class _SwapOnSecondValues(dict[str, _Value]):
-    """Swap the advertised records when a second values view is requested."""
-
-    __slots__ = ("_reads", "_second")
-
-    def __init__(
-        self, first: Mapping[str, _Value], second: Mapping[str, _Value]
-    ) -> None:
-        super().__init__(first)
-        self._second = second
-        self._reads = 0
-
-    def values(self) -> ValuesView[str, _Value]:
-        self._reads += 1
-        if self._reads == 2:
-            self.update(self._second)
-        return super().values()
+_LockRecord = TypeVar("_LockRecord")
 
 
-class _PinTimeline:
-    """Supply alternating pin maps through the public record properties."""
+class _Records(dict[str, _LockRecord]):
+    __slots__ = ()
 
-    def __init__(
-        self, first: Mapping[str, PinShape], second: Mapping[str, PinShape]
-    ) -> None:
-        self._first = first
-        self._second = second
-        self._reads = 0
 
-    def read(self) -> Mapping[str, PinShape]:
-        self._reads += 1
-        return self._first if self._reads % 2 else self._second
+def _changing_records(
+    monkeypatch: pytest.MonkeyPatch,
+    first: Mapping[str, _LockRecord],
+    second: Mapping[str, _LockRecord],
+) -> Mapping[str, _LockRecord]:
+    """Give the second values lookup different records without changing the keys."""
+    calls = 0
+
+    def values(table: dict[str, _LockRecord]) -> ValuesView[_LockRecord]:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            table.update(second)
+        return dict.values(table)
+
+    monkeypatch.setattr(_Records, "values", values)
+    return _Records(first)
+
+
+class _CustomTarget(TargetLock):
+    __slots__ = ()
+
+
+class _CustomInput(LockInput):
+    __slots__ = ()
 
 
 def _target() -> ResolveTarget:
@@ -90,9 +85,11 @@ def _native_first_text(target: ResolveTarget, lock_dir: Path) -> str:
     return toml_writer.dumps(pylock.build_pylock(value, lock_dir=lock_dir).to_dict())
 
 
-def test_custom_pin_mapping_keeps_native_pins(tmp_path: Path) -> None:
+def test_custom_pin_mapping_keeps_native_pins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     target = _target()
-    pins = _SwapOnSecondValues(_pins("1.0"), _pins("2.0"))
+    pins = _changing_records(monkeypatch, _pins("1.0"), _pins("2.0"))
     value = _input(target, {target.label: TargetLock(target, pins)})
 
     assert toml_io.loads(pylock.render_lock(value, lock_dir=tmp_path)) == toml_io.loads(
@@ -100,9 +97,12 @@ def test_custom_pin_mapping_keeps_native_pins(tmp_path: Path) -> None:
     )
 
 
-def test_custom_target_mapping_keeps_native_pins(tmp_path: Path) -> None:
+def test_custom_target_mapping_keeps_native_pins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     target = _target()
-    locks = _SwapOnSecondValues(
+    locks = _changing_records(
+        monkeypatch,
         {target.label: TargetLock(target, _pins("1.0"))},
         {target.label: TargetLock(target, _pins("2.0"))},
     )
@@ -112,48 +112,27 @@ def test_custom_target_mapping_keeps_native_pins(tmp_path: Path) -> None:
     ) == toml_io.loads(_native_first_text(target, tmp_path))
 
 
-def test_target_subclass_keeps_native_property_reads(tmp_path: Path) -> None:
+@pytest.mark.parametrize("field", ["pins", "targets"])
+def test_custom_record_keeps_native_property_reads(tmp_path: Path, field: str) -> None:
     target = _target()
+    first, second = _pins("1.0"), _pins("2.0")
+    if field == "pins":
+        record = _CustomTarget
+        value = _input(target, {target.label: _CustomTarget(target, first)})
+        reads = Mock(side_effect=cycle((first, second)))
+    else:
+        record = _CustomInput
+        locks = {target.label: TargetLock(target, first)}
+        alternate = {target.label: TargetLock(target, second)}
+        value = _CustomInput(
+            targets=locks, environments=[Marker(environment_declaration(target, []))]
+        )
+        reads = Mock(side_effect=cycle((locks, alternate)))
 
-    class ChangingTarget(TargetLock):
-        __slots__ = ()
-        timeline: ClassVar[_PinTimeline] = _PinTimeline(_pins("1.0"), _pins("2.0"))
+    # Reconstructing the record writes the field. Only reads advance the version.
+    with patch.object(record, field, property(reads, Mock()), create=True):
+        rendered = pylock.render_lock(value, lock_dir=tmp_path)
 
-        @property
-        def pins(self) -> Mapping[str, PinShape]:
-            return self.timeline.read()
-
-        @pins.setter
-        def pins(self, _value: Mapping[str, PinShape]) -> None:
-            """The inherited constructor must retain the supplied timeline."""
-
-    value = _input(target, {target.label: ChangingTarget(target, _pins("1.0"))})
-
-    assert toml_io.loads(pylock.render_lock(value, lock_dir=tmp_path)) == toml_io.loads(
-        _native_first_text(target, tmp_path)
-    )
-
-
-def test_input_subclass_keeps_native_property_reads(tmp_path: Path) -> None:
-    target = _target()
-
-    class ChangingInput(LockInput):
-        __slots__ = ()
-        timeline: ClassVar[_PinTimeline] = _PinTimeline(_pins("1.0"), _pins("2.0"))
-
-        @property
-        def targets(self) -> Mapping[str, TargetLock]:
-            return {target.label: TargetLock(target, self.timeline.read())}
-
-        @targets.setter
-        def targets(self, _value: Mapping[str, TargetLock]) -> None:
-            """The inherited constructor must retain the supplied timeline."""
-
-    value = ChangingInput(
-        targets={target.label: TargetLock(target, _pins("1.0"))},
-        environments=[Marker(environment_declaration(target, []))],
-    )
-
-    assert toml_io.loads(pylock.render_lock(value, lock_dir=tmp_path)) == toml_io.loads(
+    assert toml_io.loads(rendered) == toml_io.loads(
         _native_first_text(target, tmp_path)
     )

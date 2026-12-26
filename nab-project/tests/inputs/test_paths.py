@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import stat
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any
 from unittest.mock import patch
+
+import pytest
 
 from nab_project import paths
 from nab_project.paths import PathState, path_state, realpath, resolve_path
@@ -77,13 +79,40 @@ class TestDenyAccessFixture:
         # Rebuilding that binding puts every interpreter on the 3.10 route.
         bound_at_import = os.stat
 
-        def stat_through_binding(self: Path, **kwargs: Any) -> os.stat_result:
-            return bound_at_import(self, **kwargs)
+        def stat_through_binding(
+            self: Path, *, follow_symlinks: bool = True
+        ) -> os.stat_result:
+            return bound_at_import(self, follow_symlinks=follow_symlinks)
 
         with patch.object(Path, "stat", stat_through_binding), deny_access(path):
             state = path_state(path)
 
         assert state is PathState.UNREADABLE
+
+
+def test_capped_writes_leave_a_partial_file_and_reset_for_each_handle(
+    tmp_path: Path, cap_writes: Callable[[int], AbstractContextManager[None]]
+) -> None:
+    path = tmp_path / "partial"
+    with cap_writes(3):
+        with path.open("wb") as stream:
+            written = stream.write(b"ab")
+            assert written == 2
+
+            with pytest.raises(
+                OSError, match=re.escape(os.strerror(errno.ENOSPC))
+            ) as caught:
+                stream.write(b"cd")
+
+        assert caught.value.errno == errno.ENOSPC
+        assert path.read_bytes() == b"abc"
+
+        # Text writes spend one unit per character, even for multibyte UTF-8.
+        path.write_text("thé", encoding="utf-8")
+        assert path.read_text(encoding="utf-8") == "thé"
+
+    path.write_bytes(b"restored")
+    assert path.read_bytes() == b"restored"
 
 
 class TestRealpath:
