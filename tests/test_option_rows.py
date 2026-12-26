@@ -157,6 +157,16 @@ class TestWhatTheTypeParameterSays:
     def test_a_literal_and_its_enum_give_the_same_tokens(self) -> None:
         assert shape(StrategyFlag).choices == shape(Strategy).choices
 
+    def test_each_option_keeps_its_declared_choice_order(self) -> None:
+        class Fixture(Table, on=GLOBAL, docs="reference/cli.md"):
+            sort = Value[Literal["name", "size"]](help="primary sort key")
+            fallback = Value[Literal["size", "name"]](help="secondary sort key")
+
+        first, second = map(build_option, rows(Fixture))
+
+        assert first.choices == ("name", "size")
+        assert second.choices == ("size", "name")
+
     def test_none_in_a_literal_makes_the_choice_nullable(self) -> None:
         read = shape(Literal["all", None])  # noqa: PYI061 - exercise None inside Literal
         assert read.choices == ("all",)
