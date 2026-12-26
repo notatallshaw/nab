@@ -596,6 +596,7 @@ include = [
     "tests",
     "noxfile.py",
     "benchmarks",
+    "nab-project/tests/benchmark",
     "nab-project/test-support/nab_test_support/property_budgets.py",
     "nab-project/tests/data/backends/cache_backend.py",
     "nab-project/tests/data/backends/inspect_installation.py",
