@@ -81,7 +81,7 @@ def test_absent_contexts_do_not_construct_membership(
     selectors: Mapping[tuple[str, str], Iterable[str]] | None,
 ) -> None:
     provider = _provider()
-    pins = dict.fromkeys(("tool", "shared", "fancy-addon"), VERSION)
+    pins: dict[str, Version] = dict.fromkeys(("tool", "shared", "fancy-addon"), VERSION)
 
     with _membership_calls() as calls:
         lock = build_target_lock(
@@ -111,8 +111,9 @@ def test_empty_base_roots_keep_selector_membership(
     kind: str, empty_roots: Callable[[], Iterable[str]]
 ) -> None:
     provider = _provider()
-    pins = dict.fromkeys(("tool", "shared", "fancy-addon"), VERSION)
+    pins: dict[str, Version] = dict.fromkeys(("tool", "shared", "fancy-addon"), VERSION)
     member = (kind, "dev")
+
     lock = build_target_lock(
         provider,
         TARGET,
@@ -128,8 +129,11 @@ def test_empty_base_roots_keep_selector_membership(
 @pytest.mark.parametrize("kind", ["extra", "group"])
 def test_single_pass_roots_keep_base_and_extra_reachability(kind: str) -> None:
     provider = _provider()
-    pins = dict.fromkeys(("core", "tool", "shared", "fancy-addon"), VERSION)
+    pins: dict[str, Version] = dict.fromkeys(
+        ("core", "tool", "shared", "fancy-addon"), VERSION
+    )
     member = (kind, "dev")
+
     lock = build_target_lock(
         provider,
         TARGET,
@@ -149,7 +153,7 @@ def test_single_pass_roots_keep_base_and_extra_reachability(kind: str) -> None:
 
 def test_membership_normalizes_roots_without_enabling_unrequested_extras() -> None:
     provider = _provider()
-    pins = dict.fromkeys(("tool", "shared", "fancy-addon"), VERSION)
+    pins: dict[str, Version] = dict.fromkeys(("tool", "shared", "fancy-addon"), VERSION)
     member = ("group", "reports")
 
     lock = build_target_lock(

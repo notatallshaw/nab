@@ -10,6 +10,7 @@ import tomli
 from packaging.markers import Marker
 from packaging.version import Version
 
+from nab_project import toml_io
 from nab_project.conflicts import (
     ConflictKind,
     ConflictMember,
@@ -22,6 +23,7 @@ from nab_project.lockfile.model import (
     IndexPin,
     LocalPin,
     LockInput,
+    PinShape,
     SdistArtifact,
     TargetLock,
     VcsPin,
@@ -40,6 +42,7 @@ from nab_provider.targets.selectors import (
     environment_declaration,
 )
 from nab_provider.targets.tags import PlatformSpec
+from nab_test_support.lockfiles import named_packages, only_table, table, tables
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -387,15 +390,17 @@ def test_uv_rejects_an_invalid_root_version(tmp_path: Path, version: str | int) 
 def test_uv_empty_project_and_minimal_registry_rows(tmp_path: Path) -> None:
     target = ResolveTarget.for_host()
     lock = LockInput(targets={target.label: TargetLock(target, {})}, extras=("empty",))
-    project = {"project": {"name": "app", "optional-dependencies": {"empty": []}}}
-    root = tomli.loads(write_uv_lock(lock, project, project_dir=tmp_path))["package"][0]
+    project = toml_io.loads('[project]\nname="app"\noptional-dependencies.empty=[]')
+
+    text = write_uv_lock(lock, project, project_dir=tmp_path)
+    root = only_table(toml_io.loads(text), "package")
+
     assert root["optional-dependencies"] == {"empty": []}
-    assert "requires-dist" not in root["metadata"]
+    assert "requires-dist" not in table(root, "metadata")
 
     lock = LockInput(targets={target.label: TargetLock(target, {})})
-    root = tomli.loads(
-        write_uv_lock(lock, {"project": {"name": "app"}}, project_dir=tmp_path)
-    )["package"][0]
+    text = write_uv_lock(lock, {"project": {"name": "app"}}, project_dir=tmp_path)
+    root = only_table(toml_io.loads(text), "package")
 
     assert root == {"name": "app", "version": "0", "source": {"virtual": "."}}
 
@@ -405,7 +410,8 @@ def test_uv_can_omit_unselected_dynamic_extras(tmp_path: Path) -> None:
     lock = LockInput(targets={target.label: TargetLock(target, {})})
     project = {"project": {"name": "app", "dynamic": ["optional-dependencies"]}}
 
-    root = tomli.loads(write_uv_lock(lock, project, project_dir=tmp_path))["package"][0]
+    text = write_uv_lock(lock, project, project_dir=tmp_path)
+    root = only_table(toml_io.loads(text), "package")
 
     assert root["name"] == "app"
     assert "optional-dependencies" not in root
@@ -414,7 +420,7 @@ def test_uv_can_omit_unselected_dynamic_extras(tmp_path: Path) -> None:
 def test_uv_reuses_a_resolved_local_root_project(tmp_path: Path) -> None:
     target = ResolveTarget.for_host()
     index = "https://pypi.org/simple"
-    pins = {
+    pins: dict[str, PinShape] = {
         "app": LocalPin("app", "1", str(tmp_path), editable=True),
         "tool": IndexPin("tool", "2", index),
     }
@@ -422,15 +428,14 @@ def test_uv_reuses_a_resolved_local_root_project(tmp_path: Path) -> None:
         targets={target.label: TargetLock(target, pins, {"tool": ("app",)})},
         dependency_groups=("dev",),
     )
-    project = {
-        "project": {"name": "app", "dynamic": ["version"]},
-        "build-system": {"requires": []},
-        "dependency-groups": {"dev": ["tool"]},
-    }
+    project = toml_io.loads(
+        'project = {name = "app", dynamic = ["version"]}\n'
+        "build-system.requires = []\n"
+        'dependency-groups.dev = ["tool"]\n'
+    )
 
-    root, tool = tomli.loads(write_uv_lock(lock, project, project_dir=tmp_path))[
-        "package"
-    ]
+    text = write_uv_lock(lock, project, project_dir=tmp_path)
+    root, tool = tables(toml_io.loads(text), "package")
 
     assert root["name"] == "app"
     assert root["version"] == "1"
@@ -540,7 +545,7 @@ def test_uv_registry_paths_use_the_serving_index(tmp_path: Path) -> None:
     # The provider also accepts local find-links files alongside an HTTP index.
     archive = tmp_path / "bar-1.tar.gz"
     sdist = SdistArtifact(archive.name, archive.as_uri(), _HASH, local_path=archive)
-    pins = {
+    pins: dict[str, PinShape] = {
         "foo": IndexPin("foo", "1", index_dir.as_uri(), wheels=(wheel,)),
         "bar": IndexPin("bar", "1", "https://example.org/simple", sdist=sdist),
         "repo": VcsPin(
@@ -557,17 +562,16 @@ def test_uv_registry_paths_use_the_serving_index(tmp_path: Path) -> None:
     project = {
         "project": {"name": "app", "dependencies": ["foo", "foo>=1", "bar", "repo"]}
     }
-    rows = {
-        r["name"]: r
-        for r in tomli.loads(write_uv_lock(lock, project, project_dir=tmp_path))[
-            "package"
-        ]
-    }
+    text = write_uv_lock(lock, project, project_dir=tmp_path)
+    rows = named_packages(toml_io.loads(text), "package")
+
     assert rows["foo"]["source"] == {"registry": "index"}
-    assert rows["foo"]["wheels"][0]["path"] == "foo/" + path.name
-    assert rows["bar"]["sdist"]["url"] == archive.as_uri()
-    assert rows["repo"]["source"]["git"] == "https://example.org/repo#" + "b" * 40
-    assert rows["app"]["dependencies"].count({"name": "foo"}) == 1
+    assert only_table(rows["foo"], "wheels")["path"] == "foo/" + path.name
+    assert table(rows["bar"], "sdist")["url"] == archive.as_uri()
+    assert (
+        table(rows["repo"], "source")["git"] == "https://example.org/repo#" + "b" * 40
+    )
+    assert tables(rows["app"], "dependencies").count({"name": "foo"}) == 1
 
 
 def test_uv_encodes_conflict_members_in_forked_edges(tmp_path: Path) -> None:
@@ -623,13 +627,15 @@ def test_at_least_one_does_not_exclude_a_joint_uv_selection(tmp_path: Path) -> N
         extras=("cpu", "gpu"),
         conflicts=(ConflictSet(members, ConflictPolicy.AT_LEAST_ONE),),
     )
-    project = {
-        "project": {"name": "app", "optional-dependencies": {"cpu": [], "gpu": []}}
-    }
+    project = toml_io.loads(
+        '[project]\nname="app"\n[project.optional-dependencies]\ncpu=[]\ngpu=[]'
+    )
 
-    document = tomli.loads(write_uv_lock(lock, project, project_dir=tmp_path))
+    document = toml_io.loads(write_uv_lock(lock, project, project_dir=tmp_path))
+    root = only_table(document, "package")
+
     assert "conflicts" not in document
-    assert document["package"][0]["metadata"]["provides-extras"] == ["cpu", "gpu"]
+    assert table(root, "metadata")["provides-extras"] == ["cpu", "gpu"]
 
 
 def test_omitted_members_forward_only_activated_dependency_edges(

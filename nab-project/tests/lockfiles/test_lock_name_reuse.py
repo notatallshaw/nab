@@ -9,10 +9,13 @@ from contextlib import contextmanager
 from types import FrameType
 
 import pytest
+from packaging.utils import NormalizedName, canonicalize_name
 from packaging.version import Version
 
+from nab_project._compat import override
 from nab_project.lockfile import builder
 from nab_project.lockfile.builder import build_target_lock
+from nab_provider.index.files import WheelFile
 from nab_provider.provider import Provider
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
@@ -33,7 +36,7 @@ def _provider() -> Provider:
         ("other-tool", VERSION): ("shared-lib",),
         ("shared-lib", VERSION): (),
     }
-    listings = {}
+    listings: dict[str, list[WheelFile]] = {}
     metadata = {}
     for (name, version), dependencies in requirements.items():
         wheel = make_wheel(
@@ -49,6 +52,7 @@ def _provider() -> Provider:
             *dependencies,
             provides_extra=("fast",) if name == "core-tool" else (),
         )
+
     provider = Provider(
         make_coordinator(listings=listings, metadata_by_url=metadata), target=TARGET
     )
@@ -68,7 +72,7 @@ def _normalizations() -> Generator[list[str], None, None]:
     def observe(frame: FrameType, event: str, _value: object) -> None:
         if (
             event == "call"
-            and frame.f_code is builder.canonicalize_name.__code__
+            and frame.f_code is canonicalize_name.__code__
             and frame.f_back is not None
             and frame.f_back.f_code.co_filename == builder.__file__
         ):
@@ -83,7 +87,9 @@ def _normalizations() -> Generator[list[str], None, None]:
 
 def test_normalize_each_input_name_once_per_target() -> None:
     provider = _provider()
-    pins = dict.fromkeys(("Core_Tool", "Other.Tool", "SHARED_lib"), VERSION)
+    pins: dict[str, Version] = dict.fromkeys(
+        ("Core_Tool", "Other.Tool", "SHARED_lib"), VERSION
+    )
     expected = {
         "Core_Tool",
         "Other.Tool",
@@ -98,6 +104,7 @@ def test_normalize_each_input_name_once_per_target() -> None:
             lock = build_target_lock(
                 provider, TARGET, pins, resolved_keys=iter(("core-tool[fast]",))
             )
+
             assert set(lock.pins) == {"core-tool", "other-tool", "shared-lib"}
             assert lock.dependencies == {
                 "core-tool": ("other-tool", "shared-lib"),
@@ -115,7 +122,9 @@ def test_dependency_graph_reads_versions_after_provider_callbacks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = _provider()
-    pins = dict.fromkeys(("Core_Tool", "Other.Tool", "SHARED_lib"), VERSION)
+    pins: dict[str, Version] = dict.fromkeys(
+        ("Core_Tool", "Other.Tool", "SHARED_lib"), VERSION
+    )
     original = Provider.tag_excluded_wheel_count
 
     def change_pin(self: Provider, name: str, version: Version) -> int:
@@ -136,10 +145,11 @@ def test_custom_string_keys_do_not_gain_hash_calls() -> None:
     class UnhashableName(str):
         __slots__ = ()
 
+        @override
         def __hash__(self) -> int:
             raise AssertionError("Unexpected key hashing")
 
-    names = {}
+    names: dict[str, NormalizedName] = {}
 
     assert builder._lock_name(UnhashableName("Core_Tool"), names) == "core-tool"
     assert names == {}

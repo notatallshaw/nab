@@ -598,6 +598,7 @@ include = [
     "noxfile.py",
     "benchmarks",
     "nab-project/tests/benchmark",
+    "nab-project/tests/lockfiles",
     "nab-project/tests/packaging_provider.py",
     "nab-project/tests/property_python",
     "nab-project/tests/retrieval",

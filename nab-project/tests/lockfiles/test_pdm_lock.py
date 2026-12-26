@@ -10,6 +10,7 @@ import tomli
 from packaging.markers import Marker
 from packaging.tags import Tag
 
+from nab_project import toml_io
 from nab_project.lockfile.errors import LockValidationError
 from nab_project.lockfile.groups import BASE_MEMBER
 from nab_project.lockfile.model import (
@@ -17,6 +18,7 @@ from nab_project.lockfile.model import (
     IndexPin,
     LocalPin,
     LockInput,
+    PinShape,
     SdistArtifact,
     TargetLock,
     VcsPin,
@@ -25,6 +27,7 @@ from nab_project.lockfile.model import (
 from nab_project.lockfile.native.pdm import write_pdm_lock
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
+from nab_test_support.lockfiles import named_packages, only_table, string, table, tables
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -71,7 +74,7 @@ def test_source_files_and_groups(tmp_path: Path) -> None:
     )
     sdist = SdistArtifact("demo-1.tar.gz", "https://example.org/demo-1.tar.gz", _DIGEST)
 
-    pins = {
+    pins: dict[str, PinShape] = {
         "demo": IndexPin(
             "demo",
             "1",
@@ -133,8 +136,8 @@ def test_source_files_and_groups(tmp_path: Path) -> None:
     )
 
     text = destination.read_text()
-    doc = tomli.loads(text)
-    rows = {row["name"]: row for row in doc["package"]}
+    doc = toml_io.loads(text)
+    rows = named_packages(doc, "package")
 
     assert f'files = [\n    {{ url = "{(tmp_path / wheel.filename).as_uri()}", ' in text
     assert "[[metadata.targets]]" in text
@@ -147,7 +150,7 @@ def test_source_files_and_groups(tmp_path: Path) -> None:
 
     assert rows["demo"]["groups"] == ["default", "test"]
     assert rows["demo"]["requires_python"] == ">=3.10"
-    assert {f["url"] for f in rows["demo"]["files"]} == {
+    assert {string(f, "url") for f in tables(rows["demo"], "files")} == {
         (tmp_path / wheel.filename).as_uri(),
         sdist.url,
     }
@@ -160,7 +163,7 @@ def test_source_files_and_groups(tmp_path: Path) -> None:
         {"url": "https://example.org/archive.zip", "hash": "sha256:" + "ab" * 32}
     ]
 
-    assert doc["metadata"]["targets"] == [
+    assert table(doc, "metadata")["targets"] == [
         {
             "requires_python": "==3.12.*",
             "platform": "windows_amd64",
@@ -400,8 +403,10 @@ def test_local_vcs_url_records_localhost_and_the_changeset(
     target = ResolveTarget.for_host()
     inputs = LockInput(targets={target.label: TargetLock(target, {"demo": pin})})
 
-    (row,) = tomli.loads(write_pdm_lock(inputs, {}, project_dir=tmp_path))["package"]
-    url = urlsplit(row[kind])
+    text = write_pdm_lock(inputs, {}, project_dir=tmp_path)
+    row = only_table(toml_io.loads(text), "package")
+    url = urlsplit(string(row, kind))
+
     assert url.hostname == "localhost"
     assert url.path == urlsplit(repository).path
     assert row["revision"] == revision
