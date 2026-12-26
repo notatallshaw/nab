@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import venv
 import zipfile
 from pathlib import Path
 from typing import NamedTuple
@@ -38,23 +39,20 @@ PACKAGES = (
 )
 
 
-def _require_tools(*tools: str) -> None:
-    """Exit early if any required external tool is missing from PATH."""
-    missing = [tool for tool in tools if shutil.which(tool) is None]
-    if missing:
-        msg = f"required tools not found on PATH: {', '.join(missing)}"
-        raise SystemExit(msg)
-
-
-def _run(
-    command: list[str], *, env: dict[str, str] | None = None, capture: bool = False
+def run(
+    command: list[str],
+    *,
+    cwd: Path = REPO_ROOT,
+    env: dict[str, str] | None = None,
+    capture: bool = False,
 ) -> str:
-    """Run a command in the repo root, exiting cleanly if it is missing or fails."""
+    """Run a build or installation check and report a failing command."""
+    print("+ " + " ".join(command), flush=True)
     try:
         result = subprocess.run(
             command,
             check=True,
-            cwd=REPO_ROOT,
+            cwd=cwd,
             env=env,
             capture_output=capture,
             text=True,
@@ -66,6 +64,7 @@ def _run(
         details = (error.stderr or "").strip()
         msg = f"command failed ({' '.join(command)}):\n{details}".rstrip()
         raise SystemExit(msg) from error
+
     return (result.stdout or "").strip() if capture else ""
 
 
@@ -76,14 +75,14 @@ def source_dir(package: str) -> Path:
 
 def source_date_epoch() -> str:
     """Return the committer timestamp of HEAD for reproducible builds."""
-    return _run(["git", "log", "-1", "--pretty=%ct"], capture=True)
+    return run(["git", "log", "-1", "--pretty=%ct"], capture=True)
 
 
 def build_all(outdir: Path, source_date_epoch: str) -> None:
     """Build every package into ``outdir/<package>`` with a fixed timestamp."""
     env = {**os.environ, "SOURCE_DATE_EPOCH": source_date_epoch}
     for package in PACKAGES:
-        _run(
+        run(
             [
                 sys.executable,
                 "-m",
@@ -164,7 +163,7 @@ def _verify_reproducible(dist: Path, source_date_epoch: str) -> None:
 
 def _twine_check(dist: Path) -> None:
     """Run ``twine check --strict`` over every built artifact."""
-    _run(
+    run(
         [sys.executable, "-m", "twine", "check", "--strict", *map(str, _archives(dist))]
     )
 
@@ -209,35 +208,43 @@ def _wheel_version(wheel: Path) -> str:
 
 
 def create_install_env(path: Path) -> Path:
-    """Return the interpreter of a fresh environment for artifact checks."""
-    _run([sys.executable, "-m", "venv", str(path)])
-    bindir = path / ("Scripts" if os.name == "nt" else "bin")
-    python = bindir / "python"
-    _run([str(python), "-m", "pip", "install", "--upgrade", "pip>=26.1"])
-    return python
+    """Return the interpreter of a fresh environment with no bundled packages."""
+    venv.EnvBuilder(symlinks=os.name != "nt").create(path)
+    return path / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def install(python: Path, *requirements: str) -> None:
+    """Use the build runner's pip to install into a clean interpreter."""
+    run(
+        [sys.executable, "-m", "pip", "--python", str(python), "install", *requirements]
+    )
 
 
 def check_installed(python: Path, *packages: str) -> None:
-    """Run the import checks in the installed packages' own environment."""
-    _run([str(python), "-I", str(REPO_ROOT / "tasks/check_installed.py"), *packages])
+    """Check installed requirements and exercise imports in the target environment."""
+    run([sys.executable, "-m", "pip", "--python", str(python), "check"])
+    run([str(python), "-I", str(REPO_ROOT / "tasks/check_installed.py"), *packages])
 
 
 def smoke_test(dist: Path) -> None:
     """Check wheel imports, typing markers, CLI help, and both entry versions."""
-    wheels = [wheel_file(dist, package) for package in PACKAGES]
-    version = _wheel_version(wheel_file(dist, "nab"))
+    wheels = {package: wheel_file(dist, package) for package in PACKAGES}
+    version = _wheel_version(wheels["nab"])
+
     with tempfile.TemporaryDirectory() as tmp:
         python = create_install_env(Path(tmp) / "venv")
-        _run([str(python), "-m", "pip", "install", *(str(wheel) for wheel in wheels)])
+        install(python, *map(str, wheels.values()))
         check_installed(python, *PACKAGES)
+
         console = shutil.which("nab", path=str(python.parent))
         if console is None:
             msg = f"the built wheels installed no nab command in {python.parent}"
             raise SystemExit(msg)
-        _run([console, "--help"])
+
+        run([console, "--help"])
         for command in ([str(python), "-m", "nab"], [console]):
-            output = _run([*command, "--version"], capture=True)
-            if output.strip() != f"nab {version}":
+            output = run([*command, "--version"], capture=True)
+            if output != f"nab {version}":
                 shown = " ".join(command)
                 msg = f"{shown} --version reported {output!r}, expected nab {version}"
                 raise SystemExit(msg)
@@ -289,7 +296,6 @@ def report_sizes(dist: Path) -> None:
 
 def main() -> None:
     """Build, verify reproducibility, check metadata, and smoke-test."""
-    _require_tools("git")
     dist = REPO_ROOT / "dist"
     epoch = source_date_epoch()
     _verify_reproducible(dist, epoch)
