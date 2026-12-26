@@ -127,6 +127,14 @@ class TestRangeOperations:
         assert 1 not in c
         assert 5 not in c
 
+    def test_equal_intersection_bounds_keep_the_left_release(self) -> None:
+        first, second = Release(1), Release(1)
+
+        point = Range.singleton(first) & Range.singleton(second)
+
+        assert point.single_version() is first
+        assert point._intervals[0][2] is first
+
     def test_intersection_disjoint(self) -> None:
         a = Range.less_than(2)
         b = Range.at_least(5)
