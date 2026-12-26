@@ -177,23 +177,23 @@ def _prepare_at_node(
 ) -> VcsClone:
     """Open a completed checkout or publish a verified temporary tree."""
     dest = cache_root / "vcs" / repo_key / sha
+    clone = VcsClone(path=dest, commit_sha=sha, subdirectory=request.subdirectory)
+
     # The presence check stats the cache path, so it sits inside the guard too.
     try:
         if complete(dest):
-            return VcsClone(
-                path=dest,
-                commit_sha=sha,
-                subdirectory=request.subdirectory,
-            )
+            return clone
 
         if not may_reach_remote:
             msg = f"no cached clone of {request.repo_url} @ {sha} (offline mode)"
             raise VcsCloneError(msg)
 
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists() and not complete(dest):
-            # A concurrent run may have completed dest since the top check;
-            # only wipe a partial.
+        if dest.exists():
+            # Another run may have published a complete tree since the first lookup.
+            if complete(dest):
+                return clone
+
             shutil.rmtree(dest)
 
         tmp = Path(tempfile.mkdtemp(dir=dest.parent, prefix=f"{sha}.", suffix=".tmp"))
@@ -203,24 +203,30 @@ def _prepare_at_node(
 
     try:
         checkout(request.repo_url, sha, tmp)
+
         try:
-            tmp.rename(dest)
+            _publish_checkout(tmp, dest, complete)
         except OSError as exc:
-            # A concurrent run renamed its own finished clone first: use it.
-            if not complete(dest):
-                msg = (
-                    f"clone of {request.repo_url} @ {sha} could not be"
-                    f" moved into place: {exc}"
-                )
-                raise VcsCloneError(msg) from exc
+            msg = (
+                f"clone of {request.repo_url} @ {sha} could not be"
+                f" moved into place: {exc}"
+            )
+            raise VcsCloneError(msg) from exc
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    return VcsClone(
-        path=dest,
-        commit_sha=sha,
-        subdirectory=request.subdirectory,
-    )
+    return clone
+
+
+def _publish_checkout(
+    stage: Path, dest: Path, complete: Callable[[Path], bool]
+) -> None:
+    """Accept a competing checkout only when its completion marker is readable."""
+    try:
+        stage.rename(dest)
+    except OSError:
+        if not complete(dest):
+            raise
 
 
 def _clone_complete(dest: Path) -> bool:
@@ -329,10 +335,8 @@ def _shallow_clone(repo_url: str, sha: str, dest: Path) -> None:
     fetch step.  The completion marker is written last, so its
     presence proves the checkout finished.
 
-    ``dest`` is the temporary directory ``prepare_clone`` created with
-    :func:`tempfile.mkdtemp`, so it already exists.
+    The caller creates the temporary directory and removes it on failure.
     """
-    dest.mkdir(parents=True, exist_ok=True)
     env = _git_env(dest)
 
     init_args = ["git", "init", "--quiet"]
@@ -364,15 +368,12 @@ def _shallow_clone(repo_url: str, sha: str, dest: Path) -> None:
         subprocess.CalledProcessError,
         subprocess.TimeoutExpired,
     ) as exc:
-        # Roll back the partial clone so the cache stays clean.
-        shutil.rmtree(dest, ignore_errors=True)
         msg = f"failed to clone {repo_url} @ {sha}: {exc}"
         raise VcsCloneError(msg) from exc
 
     try:
         (dest / ".git" / _COMPLETE_MARKER).touch()
     except OSError as exc:
-        shutil.rmtree(dest, ignore_errors=True)
         msg = f"clone of {repo_url} @ {sha} could not be marked complete: {exc}"
         raise VcsCloneError(msg) from exc
 
