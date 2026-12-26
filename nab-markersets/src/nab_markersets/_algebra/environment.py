@@ -35,8 +35,8 @@ if TYPE_CHECKING:
 
     from .formula import Atom, Formula
 
-    MarkerValue: TypeAlias = "str | AbstractSet[str]"
-    MarkerEnvironment: TypeAlias = "Mapping[str, MarkerValue]"
+    MarkerValue: TypeAlias = str | AbstractSet[str]
+    MarkerEnvironment: TypeAlias = Mapping[str, MarkerValue]
 
 
 class _Missing(Enum):

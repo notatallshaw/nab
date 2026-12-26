@@ -109,5 +109,7 @@ def test_opaque_substring_cannot_return_an_unsupported_python_witness(
 def test_source_build_local_label_is_a_valid_python_witness() -> None:
     marker = MarkerSet.from_marker('"3.15.0a8+dev" in python_full_version')
     env = marker.witness()
+
+    assert env is not None
     assert env == {"python_full_version": "3.15.0a8+dev", "python_version": "3.15"}
     assert marker.evaluate(env)

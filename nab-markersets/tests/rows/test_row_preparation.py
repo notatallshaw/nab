@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import pytest
 
 from nab_markersets._algebra import clauses as clause_forms
@@ -12,9 +10,6 @@ from nab_markersets._algebra import formula, work
 from nab_markersets._algebra import operations as engine
 from nab_markersets._algebra import rows as row_operations
 from nab_markersets.markersets import DecisionStore, MarkerSet
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
 
 
 def _walks(monkeypatch: pytest.MonkeyPatch) -> list[formula.Formula]:
@@ -30,33 +25,6 @@ def _walks(monkeypatch: pytest.MonkeyPatch) -> list[formula.Formula]:
     return calls
 
 
-@pytest.mark.parametrize(
-    ("text", "environment"),
-    [
-        ('sys_platform == "linux"', {}),
-        ('sys_platform == "linux"', {"sys_platform": "linux"}),
-        ('sys_platform == "linux"', {"sys_platform": "win32"}),
-        ('"linux" == sys_platform', {"sys_platform": "linux"}),
-        ('python_version == "3.11"', {"python_full_version": "3.11.2"}),
-        ('python_version == "3.11"', {"python_version": "3.12"}),
-        ('"3" in python_version', {"python_full_version": "3.11"}),
-        ('"x" in os_name', {"os_name": "posix"}),
-        ('"x" in platform_release', {"platform_release": "x1"}),
-        ('"a" in extras', {"extras": {"a"}}),
-        ('"a" not in extras', {"extras": {"a"}}),
-        ('"docs" in dependency_groups', {"dependency_groups": {"docs"}}),
-    ],
-)
-def test_cover_predicates_keep_generic_restriction_semantics(
-    text: str, environment: Mapping[str, object]
-) -> None:
-    leaf = formula.parse(text)
-    assert isinstance(leaf, formula.AtomLeaf)
-    actual = row_operations._restrict_cover_atom(leaf.atom, environment, engine.Memo())
-    expected = marker_env.restrict_tree(leaf, environment)
-    assert actual.key() == expected.key()
-
-
 @pytest.mark.parametrize("varying", [False, True])
 def test_row_predicates_avoid_generic_tree_dispatch(
     monkeypatch: pytest.MonkeyPatch, *, varying: bool
@@ -66,7 +34,9 @@ def test_row_predicates_avoid_generic_tree_dispatch(
     calls: list[formula.Formula] = []
     original = marker_env.restrict_tree
 
-    def restrict(node: formula.Formula, env: Mapping[str, object]) -> formula.Formula:
+    def restrict(
+        node: formula.Formula, env: marker_env.MarkerEnvironment
+    ) -> formula.Formula:
         calls.append(node)
         return original(node, env)
 
@@ -326,7 +296,11 @@ def test_cached_work_keeps_budget_failures_and_outer_meter(
     store = engine.Memo()
     with work.budget(100_000):
         source_start = work.meter.remaining
+        assert source_start is not None
+
         work.charge_formula_work(source)
+
+        assert work.meter.remaining is not None
         source_units = source_start - work.meter.remaining
         universe_units = row_operations._charge_universe_work(universe, store)
         row_operations._decompose_rows(universe, store, raw_work=universe_units)

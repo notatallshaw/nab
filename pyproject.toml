@@ -469,7 +469,7 @@ extend-select = [
     "RUF050", "RUF056", "RUF072",
     # Class declarations, overrides and typing.
     "B043", "PLE0211", "PLR0202", "PLR0203", "PLW0244", "PLW3201", "UP051",
-    "FURB180", "RUF038", "RUF045", "RUF066", "RUF074", "RUF077",
+    "TC008", "FURB180", "RUF038", "RUF045", "RUF066", "RUF074", "RUF077",
     # Files, strings and diagnostics.
     "PLW1514", "FURB101", "FURB103", "RUF027", "RUF039", "RUF054",
     "RUF055", "RUF065", "RUF073",
@@ -575,6 +575,7 @@ include = [
     "nab-resolver/src",
     "nab-resolver/tests",
     "nab-markersets/src",
+    "nab-markersets/tests",
     "nab-candidates/src",
     "nab-candidates/tests",
     "nab-provider/src",

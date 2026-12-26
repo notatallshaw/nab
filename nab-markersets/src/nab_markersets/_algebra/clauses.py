@@ -39,8 +39,8 @@ if TYPE_CHECKING:
 
     from .formula import Atom, Formula, MarkerNode
 
-    AtomKey: TypeAlias = "tuple[str, str, str, bool, bool, str, str, bool]"
-    ClauseKey: TypeAlias = "tuple[AtomKey, ...]"
+    AtomKey: TypeAlias = tuple[str, str, str, bool, bool, str, str, bool]
+    ClauseKey: TypeAlias = tuple[AtomKey, ...]
 
 
 # Two clauses can share only atoms common to the whole disjunction.

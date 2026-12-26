@@ -196,29 +196,29 @@ def test_within_full_equals_context_free() -> None:
     )
 
 
-def _grouped_fixtures() -> dict[tuple[str, tuple[str, ...]], list[dict]]:
-    groups: dict[tuple[str, tuple[str, ...]], list[dict]] = defaultdict(list)
+def _grouped_fixtures() -> dict[tuple[str, tuple[str, ...]], list[str]]:
+    groups: dict[tuple[str, tuple[str, ...]], list[str]] = defaultdict(list)
     for fixture in corpus.FIXTURES:
         key = (fixture["lock"], tuple(fixture["environments"]))
-        groups[key].append(fixture)
+        groups[key].append(fixture["marker"])
     return groups
 
 
 def test_corpus_operator_sound_minimal_and_reproduces_tiers() -> None:
     total = context_aware = context_free = 0
-    for (_lock, environments), items in _grouped_fixtures().items():
+    aware_bound = free_bound = 0
+    for (_lock, environments), markers in _grouped_fixtures().items():
         within = union(*environments)
         universe = [corpus.env_dict_from_marker(e) for e in environments]
-        marker_strings = [item["marker"] for item in items]
-        marker_vars = corpus.marker_vars_of(marker_strings)
-        observed = corpus.observed_values(marker_strings, universe, marker_vars)
+        marker_vars = corpus.marker_vars_of(markers)
+        observed = corpus.observed_values(markers, universe, marker_vars)
         grid = corpus.build_grid_universe(marker_vars, observed)
 
-        for item in items:
-            marker = item["marker"]
+        for marker in markers:
             total += len(marker)
-            ca_text = ms(marker).simplify(within=within).to_marker_string()
-            cf_text = ms(marker).simplify(within=MarkerSet.full()).to_marker_string()
+            original = ms(marker)
+            ca_text = original.simplify(within=within).to_marker_string()
+            cf_text = original.simplify(within=MarkerSet.full()).to_marker_string()
             context_aware += len(ca_text or "")
             context_free += len(cf_text or "")
 
@@ -232,42 +232,21 @@ def test_corpus_operator_sound_minimal_and_reproduces_tiers() -> None:
             grid_selection = corpus.selects(marker, grid)
             assert corpus.selects(cf_text, grid) == grid_selection
             cf_oracle = corpus.achievable_min_marker(grid_selection, grid, marker_vars)
+            aware_bound += len(ca_oracle)
+            free_bound += len(cf_oracle)
+
+            assert corpus.selects(ca_oracle or None, universe) == original_selection
+            assert corpus.selects(cf_oracle or None, grid) == grid_selection
             assert len(ca_text or "") <= len(ca_oracle)
             assert len(cf_text or "") <= len(cf_oracle)
 
     assert total == corpus.TOTAL_CHARS
-    context_aware_pct = round(100 * (total - context_aware) / total, 1)
-    context_free_pct = round(100 * (total - context_free) / total, 1)
-    assert context_aware_pct >= corpus.CONTEXT_AWARE_PCT
+    assert aware_bound == corpus.CONTEXT_AWARE_CHARS
+    assert free_bound == corpus.CONTEXT_FREE_CHARS
     assert context_aware == corpus.OPERATOR_CONTEXT_AWARE_CHARS
     assert context_free == corpus.OPERATOR_CONTEXT_FREE_CHARS
-    assert context_free_pct >= corpus.CONTEXT_FREE_PCT
-
-
-def test_corpus_oracle_reproduces_documented_tiers() -> None:
-    total = context_aware = context_free = 0
-    for (_lock, environments), items in _grouped_fixtures().items():
-        universe = [corpus.env_dict_from_marker(e) for e in environments]
-        marker_strings = [item["marker"] for item in items]
-        marker_vars = corpus.marker_vars_of(marker_strings)
-        observed = corpus.observed_values(marker_strings, universe, marker_vars)
-        grid = corpus.build_grid_universe(marker_vars, observed)
-        for item in items:
-            marker = item["marker"]
-            total += len(marker)
-            context_aware += len(
-                corpus.achievable_min_marker(
-                    corpus.selects(marker, universe), universe, marker_vars
-                )
-            )
-            context_free += len(
-                corpus.achievable_min_marker(
-                    corpus.selects(marker, grid), grid, marker_vars
-                )
-            )
-    assert total == corpus.TOTAL_CHARS
-    assert context_aware == corpus.CONTEXT_AWARE_CHARS
-    assert context_free == corpus.CONTEXT_FREE_CHARS
+    assert round(100 * (total - context_aware) / total, 1) >= corpus.CONTEXT_AWARE_PCT
+    assert round(100 * (total - context_free) / total, 1) >= corpus.CONTEXT_FREE_PCT
 
 
 def _u(*texts: str) -> formula.Formula:
@@ -939,6 +918,10 @@ def test_the_store_reaches_every_decision_under_serialisation(
     assert partitions() == before
 
 
+def _serialize_wrong_platform(_node: formula.Formula) -> str:
+    return 'os_name == "nt"'
+
+
 @pytest.mark.parametrize("shared", [False, True])
 def test_serialisation_rejects_an_inequivalent_round_trip(
     monkeypatch: pytest.MonkeyPatch, *, shared: bool
@@ -946,7 +929,7 @@ def test_serialisation_rejects_an_inequivalent_round_trip(
     marker = ms('os_name == "posix"')
     store = DecisionStore() if shared else None
     assert marker.to_marker_string(store=store) == 'os_name == "posix"'
-    monkeypatch.setattr(rendering, "serialize", lambda _node: 'os_name == "nt"')
+    monkeypatch.setattr(rendering, "serialize", _serialize_wrong_platform)
 
     with pytest.raises(UnserializableMarkerSet, match="not round-trip sound"):
         marker.to_marker_string(store=store)

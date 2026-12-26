@@ -74,35 +74,21 @@ def _grid() -> list[dict[str, str]]:
                 "platform_version": "#1 SMP",
             }
         )
-    for release in ("6", "6.0.1", "6.1", "6.1.0.4", "7", "generic"):
-        envs.append({**envs[0], "platform_release": release})
+
+    # Vary each version-like field separately to cover its string comparisons.
+    for field, values in (
+        ("platform_release", ("6", "6.0.1", "6.1", "6.1.0.4", "7", "generic")),
+        (
+            "implementation_version",
+            ("pypy", "foo", "1!3.9", "2!0", "3.9.7+local", "3.14.0.post2", "3.9.0.1"),
+        ),
+    ):
+        envs.extend({**envs[0], field: value} for value in values)
+
     return envs
 
 
 GRID = _grid()
-
-# A twin such as implementation_version dispatches as a version yet may carry a
-# non-version string; pin environments that hold one so the differential covers
-# both the twin's string branch and its version-shaped default.
-GRID = [
-    *GRID,
-    {**GRID[0], "implementation_version": "pypy"},
-    {**GRID[0], "implementation_version": "foo"},
-    *(
-        {**GRID[0], "implementation_version": v}
-        for v in ("1!3.9", "2!0", "3.9.7+local", "3.14.0.post2", "3.9.0.1")
-    ),
-]
-
-# platform_release is one value for the whole product above, so the values that
-# separate its atoms are pinned here instead of widening every environment.
-GRID = [
-    *GRID,
-    *(
-        {**GRID[0], "platform_release": release}
-        for release in ("6", "6.0.1", "6.1", "6.1.0.4", "7", "generic")
-    ),
-]
 
 VERSION_ATOMS = [
     'python_full_version < "3.14"',

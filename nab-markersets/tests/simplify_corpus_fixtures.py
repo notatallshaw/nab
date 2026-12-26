@@ -15,22 +15,26 @@ from __future__ import annotations
 
 import itertools
 import json
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict
 
 from packaging.markers import Marker
 
 from nab_markersets.marker_syntax import marker_terms
 
+if TYPE_CHECKING:
+    from packaging._parser import MarkerItem, MarkerList
 
-class _CorpusEntry(TypedDict):
-    """One package marker and its lock's declared environments."""
 
-    lock: str
-    package: str
+class _MarkerCase(TypedDict):
     marker: str
     environments: list[str]
+
+
+class _CorpusEntry(_MarkerCase):
+    lock: str
+    package: str
 
 
 # The tiers the oracle reaches on FIXTURES, in marker-string characters.
@@ -92,29 +96,18 @@ def _clause_to_str(clause: frozenset[str]) -> str:
     return " and ".join(sorted(clause))
 
 
-def _render_factored(clauses: list[frozenset[str]]) -> str:
-    clauses = [c for c in clauses if c]
-    uniq: list[frozenset[str]] = []
-    for c in clauses:
-        if c not in uniq:
-            uniq.append(c)
-    if not uniq:
-        return ""
-    if len(uniq) == 1:
-        return _clause_to_str(uniq[0])
-    common = frozenset.intersection(*uniq)
-    residual = [c - common for c in uniq]
-    residual = [c for c in residual if c]
-    inner = " or ".join(
-        _clause_to_str(c) if len(c) == 1 else f"({_clause_to_str(c)})"
-        for c in sorted(residual, key=sorted)
-    )
-    if not common:
-        return inner
-    lead = " and ".join(sorted(common))
-    if not residual:
+def _render_factored(clauses: set[frozenset[str]]) -> str:
+    common = frozenset.intersection(*clauses)
+    lead = _clause_to_str(common)
+    if common in clauses:
         return lead
-    return f"{lead} and ({inner})"
+
+    residual = sorted((clause - common for clause in clauses), key=sorted)
+    inner = " or ".join(
+        _clause_to_str(part) if len(part) == 1 else f"({_clause_to_str(part)})"
+        for part in residual
+    )
+    return f"{lead} and ({inner})" if lead else inner
 
 
 def achievable_min_marker(
@@ -122,42 +115,33 @@ def achievable_min_marker(
     universe: list[dict[str, str]],
     marker_vars: list[str],
 ) -> str:
-    if not selected:
+    """Find the first smallest set of axes separating the two groups of rows."""
+    if not selected or len(selected) == len(universe):
         return ""
-    if len(selected) == len(universe):
-        return ""
 
-    def proj(idx_set: set[int], keys: tuple[str, ...]) -> set[tuple]:
-        return {tuple(universe[i].get(k) for k in keys) for i in idx_set}
+    for size in range(1, len(marker_vars) + 1):
+        for keys in itertools.combinations(marker_vars, size):
+            points = [tuple(row[key] for key in keys) for row in universe]
+            included = {points[index] for index in selected}
+            if any(
+                point in included
+                for index, point in enumerate(points)
+                if index not in selected
+            ):
+                continue
 
-    sel = set(selected)
-    universe_idx = set(range(len(universe)))
+            return _render_factored(
+                {
+                    frozenset(
+                        f'{key} == "{value}"'
+                        for key, value in zip(keys, point, strict=True)
+                    )
+                    for point in included
+                }
+            )
 
-    best_keys = marker_vars
-    for r in range(1, len(marker_vars) + 1):
-        found = None
-        for keys in itertools.combinations(marker_vars, r):
-            sel_proj = proj(sel, keys)
-            recon = {
-                i
-                for i in universe_idx
-                if tuple(universe[i].get(k) for k in keys) in sel_proj
-            }
-            if recon == sel:
-                found = list(keys)
-                break
-        if found is not None:
-            best_keys = found
-            break
-
-    tuples = sorted({tuple(universe[i].get(k) for k in best_keys) for i in sel})
-    clauses = []
-    for t in tuples:
-        atoms = frozenset(
-            f'{k} == "{v}"' for k, v in zip(best_keys, t, strict=True) if v is not None
-        )
-        clauses.append(atoms)
-    return _render_factored(clauses)
+    msg = "The observed marker variables cannot distinguish the selected rows"
+    raise AssertionError(msg)
 
 
 def build_grid_universe(
@@ -207,7 +191,7 @@ def observed_values(
     return observed
 
 
-def _iter_atoms(markers: Iterable[object]) -> Iterator[tuple]:
+def _iter_atoms(markers: MarkerList) -> Iterator[MarkerItem]:
     for node in markers:
         if isinstance(node, list):
             yield from _iter_atoms(node)
@@ -255,7 +239,7 @@ def _full_span(sp: str, mach: str, pys: list[str]) -> str:
     )
 
 
-def wide_curated() -> list[dict[str, object]]:
+def wide_curated() -> list[_MarkerCase]:
     """Single-platform full-span markers whose whole-matrix oracle overruns.
 
     Each pairs a marker with the declared multi-platform universe; the
