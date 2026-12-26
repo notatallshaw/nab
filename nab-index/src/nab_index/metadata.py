@@ -6,19 +6,25 @@ __all__ = ["metadata_header_block", "requires_python_header"]
 
 
 def metadata_header_block(text: str) -> str:
-    r"""Keep the headers through the first \n\n or \r\n\r\n, whichever comes first.
+    """Keep the headers through the first blank line, preserving line endings."""
+    if text.startswith(("\r", "\n")):
+        return text[:2] if text.startswith("\r\n") else text[:1]
 
-    If neither separator occurs, leave the text intact. A CRLF separator
-    starting before the LF match can end no later than ``lf + 3``.
-    """
     lf = text.find("\n\n")
-    crlf = text.find("\r\n\r\n", 0, None if lf == -1 else lf + 3)
-    if crlf != -1:
-        return text[: crlf + 4]
-    if lf != -1:
-        return text[: lf + 2]
+    end = len(text) if lf == -1 else lf + 2
+    if text.find("\r", 0, end) == -1:
+        return text[:end]
 
-    return text
+    # A CR starts a blank line after LF or bare CR. A single CRLF is one
+    # line ending, so include its LF only after locating the blank line.
+    for separator in ("\n\r", "\r\r"):
+        start = text.find(separator, 0, end)
+        if start != -1:
+            end = start + 2
+
+    if text.startswith("\r\n", end - 1):
+        end += 1
+    return text[:end]
 
 
 def requires_python_header(text: str) -> str | None:

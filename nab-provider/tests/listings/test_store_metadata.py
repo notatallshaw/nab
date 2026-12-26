@@ -43,14 +43,20 @@ class TestStoredMetadata:
         assert idx.get_metadata("foo", "1.0") == "Name: foo\nVersion: 1.0\n\n"
         assert idx.metadata_from_sdist("foo", "1.0")
 
-    def test_sdist_metadata_slot_drops_the_folded_description(self) -> None:
+    @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+    def test_sdist_metadata_slot_drops_the_folded_description(
+        self, newline: str
+    ) -> None:
         idx = InMemoryIndex()
-        idx.store_sdist_metadata(
-            "foo",
-            "1.0",
-            "Name: foo\nDescription: Foo\n        A long description.\nVersion: 1.0\n",
+        headers = newline.join(
+            ["Name: foo", "Description: Foo", "  More text", "Version: 1.0", "", ""]
         )
-        assert idx.get_metadata("foo", "1.0") == "Name: foo\nVersion: 1.0\n"
+
+        idx.store_sdist_metadata("foo", "1.0", headers + "Long description.")
+
+        assert idx.get_metadata("foo", "1.0") == newline.join(
+            ["Name: foo", "Version: 1.0", "", ""]
+        )
 
     def test_equal_metadata_texts_in_a_release_share_one_str(self) -> None:
         """Wheels of one version whose header blocks match hold one shared str."""
