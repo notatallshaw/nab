@@ -13,141 +13,41 @@ drops name-mismatched files, lowercases hex digests, never keeps a negative size
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
-from typing import TYPE_CHECKING, TypeVar
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from nab_index.cache import CachePolicy
+from nab_index.cache import OnDiskCache
 from nab_index.errors import MetadataHashMismatchError
 from nab_index.simple._records import parse_files
 from nab_index.simple.cached import CachedAsyncSimpleClient
 from nab_index.simple.client import AsyncSimpleClient
+from nab_index.simple.json_values import JsonObject
 
+from ..http_fixtures import QueueTransport, Response
 from .settings import PROPERTY_SETTINGS
 
-if TYPE_CHECKING:
-    from collections.abc import Coroutine
-    from typing import Any
-
-pytestmark = pytest.mark.property
-
-_T = TypeVar("_T")
+pytestmark = [pytest.mark.property, pytest.mark.anyio]
 
 INDEX = "https://idx.example/simple/"
 
 
-class FakeResponse:
-    """Minimal ``HttpResponse`` stand-in over canned bytes."""
-
-    def __init__(
-        self, status: int, headers: dict[str, str], body: bytes, url: str = INDEX
-    ) -> None:
-        self.status_code = status
-        self.headers = headers
-        self.content = body
-        self.url = url
-
-    @property
-    def text(self) -> str:
-        return self.content.decode("utf-8")
-
-    def raise_for_status(self) -> None:
-        if self.status_code >= 400:
-            msg = f"HTTP {self.status_code}"
-            raise RuntimeError(msg)
-
-
-class FakeTransport:
-    """URL -> list of scripted (status, headers, body); replays the last forever."""
-
-    def __init__(
-        self, script: dict[str, list[tuple[int, dict[str, str], bytes]]]
-    ) -> None:
-        self.script = script
-        self.calls: list[tuple[str, dict[str, str] | None]] = []
-
-    async def get(
-        self, url: str, *, headers: dict[str, str] | None = None
-    ) -> FakeResponse:
-        self.calls.append((url, headers))
-        responses = self.script[url]
-        entry = responses.pop(0) if len(responses) > 1 else responses[0]
-        return FakeResponse(*entry, url=url)
-
-    async def aclose(self) -> None:
-        pass
-
-
-class DictCache:
-    """In-memory ``CacheBackend`` whose state the tests can inspect."""
-
-    def __init__(self) -> None:
-        self.simple: dict[str, tuple[bytes, CachePolicy]] = {}
-        self.parsed: dict[str, bytes] = {}
-        self.metadata: dict[tuple[str, str], str] = {}
-        self.sdist: dict[tuple[str, str], tuple[str | None, str | None]] = {}
-        self.negative: dict[str, CachePolicy] = {}
-
-    def get_simple(self, package: str) -> tuple[bytes, CachePolicy] | None:
-        return self.simple.get(package)
-
-    def put_simple(self, package: str, body: bytes, policy: CachePolicy) -> str:
-        digest = hashlib.sha256(body).hexdigest()
-        self.simple[package] = (body, policy.with_body_digest(digest))
-        return digest
-
-    def refresh_simple_policy(self, package: str, policy: CachePolicy) -> None:
-        body, _ = self.simple[package]
-        self.simple[package] = (body, policy)
-
-    def get_simple_policy(self, package: str) -> CachePolicy | None:
-        entry = self.simple.get(package)
-        return None if entry is None else entry[1]
-
-    def get_simple_parsed(self, package: str) -> bytes | None:
-        return self.parsed.get(package)
-
-    def put_simple_parsed(self, package: str, blob: bytes) -> None:
-        self.parsed[package] = blob
-
-    def get_metadata(self, package: str, metadata_url: str) -> str | None:
-        return self.metadata.get((package, metadata_url))
-
-    def put_metadata(self, package: str, metadata_url: str, text: str) -> None:
-        self.metadata[(package, metadata_url)] = text
-
-    def get_sdist_files(
-        self, package: str, version: str
-    ) -> tuple[str | None, str | None] | None:
-        return self.sdist.get((package, version))
-
-    def put_sdist_files(
-        self,
-        package: str,
-        version: str,
-        pkg_info: str | None,
-        pyproject_toml: str | None,
-    ) -> None:
-        self.sdist[(package, version)] = (pkg_info, pyproject_toml)
-
-    def get_negative(self, package: str) -> CachePolicy | None:
-        return self.negative.get(package)
-
-    def put_negative(self, package: str, policy: CachePolicy) -> None:
-        self.negative[package] = policy
-
-    def drop_negative(self, package: str) -> None:
-        self.negative.pop(package, None)
-
-
-def run(coro: Coroutine[Any, Any, _T]) -> _T:
-    """Synchronously run an awaitable inside a property test."""
-    return asyncio.run(coro)
+@asynccontextmanager
+async def _cached(
+    transport: QueueTransport,
+) -> AsyncGenerator[tuple[CachedAsyncSimpleClient, OnDiskCache], None]:
+    """Give each generated example a clean cache and drain writes before cleanup."""
+    with TemporaryDirectory() as directory:
+        cache = OnDiskCache(Path(directory), INDEX)
+        async with CachedAsyncSimpleClient(transport, cache, INDEX) as client:
+            yield client, cache
 
 
 pkg_names = st.from_regex(r"[a-z][a-z0-9]{0,5}", fullmatch=True)
@@ -156,7 +56,7 @@ hex_chars = "0123456789abcdefABCDEF"
 
 
 @st.composite
-def file_entries(draw: st.DrawFn, package: str) -> dict[str, Any]:
+def file_entries(draw: st.DrawFn, package: str) -> JsonObject:
     """Generate a PEP 691 wheel, sdist, or invalid file entry."""
     kind = draw(st.integers(min_value=0, max_value=4))
     version = draw(versions)
@@ -169,7 +69,7 @@ def file_entries(draw: st.DrawFn, package: str) -> dict[str, Any]:
         filename = draw(st.text(max_size=20)) + draw(
             st.sampled_from([".whl", ".tar.gz", ".txt"])
         )
-    entry: dict[str, Any] = {
+    entry: JsonObject = {
         "filename": filename,
         "url": draw(
             st.sampled_from(
@@ -193,102 +93,119 @@ def file_entries(draw: st.DrawFn, package: str) -> dict[str, Any]:
 
 
 @st.composite
-def listings(draw: st.DrawFn) -> tuple[str, bytes]:
-    """A package name plus a PEP 691 project-page body for it."""
+def listings(draw: st.DrawFn) -> tuple[str, list[JsonObject]]:
+    """Choose each file independently for a package's project page."""
     package = draw(pkg_names)
     entries = draw(st.lists(file_entries(package), max_size=6))
-    body = json.dumps({"name": package, "files": entries}).encode()
-    return package, body
+    return package, entries
+
+
+def _body(package: str, entries: list[JsonObject]) -> bytes:
+    return json.dumps({"name": package, "files": entries}).encode()
 
 
 @given(data=listings())
 @PROPERTY_SETTINGS
-def test_cached_equals_uncached_first_call(data: tuple[str, bytes]) -> None:
+async def test_cached_equals_uncached_first_call(
+    data: tuple[str, list[JsonObject]],
+) -> None:
     """A cold cached client returns exactly what the plain client returns."""
-    package, body = data
-    url = f"{INDEX}{package}/"
+    package, entries = data
+    body = _body(package, entries)
     headers = {"Cache-Control": "max-age=10000", "ETag": '"e1"'}
+    plain = QueueTransport([Response(body, headers=headers)])
+    cached = QueueTransport([Response(body, headers=headers)])
 
-    plain = AsyncSimpleClient(FakeTransport({url: [(200, headers, body)]}), INDEX)
-    transport = FakeTransport({url: [(200, headers, body)]})
-    cached = CachedAsyncSimpleClient(transport, DictCache(), INDEX)
+    async with AsyncSimpleClient(plain, INDEX) as client:
+        expected = await client.get_listing(package)
+    async with _cached(cached) as (reader, _):
+        actual = await reader.get_listing(package)
 
-    assert (
-        run(cached.get_listing(package)).files == run(plain.get_listing(package)).files
-    )
-
-
-@given(data=listings())
-@PROPERTY_SETTINGS
-def test_warm_fresh_cache_serves_identically_without_network(
-    data: tuple[str, bytes],
-) -> None:
-    """A fresh cache entry is served as-is with no transport call."""
-    package, body = data
-    url = f"{INDEX}{package}/"
-    transport = FakeTransport({url: [(200, {"Cache-Control": "max-age=10000"}, body)]})
-    cached = CachedAsyncSimpleClient(transport, DictCache(), INDEX)
-    first = run(cached.get_listing(package)).files
-    n_calls = len(transport.calls)
-    second = run(cached.get_listing(package)).files
-    assert second == first
-    assert len(transport.calls) == n_calls
+    assert actual == expected
+    assert [url for url, _ in plain.calls] == [f"{INDEX}{package}/"]
+    assert [url for url, _ in cached.calls] == [f"{INDEX}{package}/"]
 
 
 @given(data=listings())
 @PROPERTY_SETTINGS
-def test_stale_304_revalidation_equals_cached_parse(data: tuple[str, bytes]) -> None:
-    """A 304 revalidation reuses the cached body and refreshes the policy."""
-    package, body = data
-    url = f"{INDEX}{package}/"
-    transport = FakeTransport(
-        {
-            url: [
-                (200, {"Cache-Control": "max-age=0", "ETag": '"e1"'}, body),
-                (304, {"Cache-Control": "max-age=10000"}, b""),
-            ]
-        }
-    )
-    cached = CachedAsyncSimpleClient(transport, DictCache(), INDEX)
-    first = run(cached.get_listing(package)).files
-    second = run(cached.get_listing(package)).files
-    assert second == first
-    # Conditional request carried the stored ETag.
-    assert transport.calls[-1][1] is not None
-    assert transport.calls[-1][1].get("If-None-Match") == '"e1"'
-    # 304 refreshed the policy: a third call is served from cache.
-    n_calls = len(transport.calls)
-    third = run(cached.get_listing(package)).files
-    assert third == first
-    assert len(transport.calls) == n_calls
-
-
-@given(data=listings(), data2=listings())
-@PROPERTY_SETTINGS
-def test_stale_200_revalidation_serves_new_body(
-    data: tuple[str, bytes], data2: tuple[str, bytes]
+async def test_warm_fresh_cache_serves_identically_without_network(
+    data: tuple[str, list[JsonObject]],
 ) -> None:
-    """A 200 revalidation replaces the cached body and re-caches as fresh."""
-    package, body = data
-    _, body2 = data2
-    body2 = json.dumps({**json.loads(body2), "name": package}).encode()
-    url = f"{INDEX}{package}/"
-    transport = FakeTransport(
-        {
-            url: [
-                (200, {"Cache-Control": "max-age=0"}, body),
-                (200, {"Cache-Control": "max-age=10000"}, body2),
-            ]
-        }
+    """A fresh entry serves the same files without a second request."""
+    package, entries = data
+    response = Response(
+        _body(package, entries), headers={"Cache-Control": "max-age=10000"}
     )
-    cached = CachedAsyncSimpleClient(transport, DictCache(), INDEX)
-    run(cached.get_listing(package))
-    second = run(cached.get_listing(package)).files
-    assert second == parse_files(json.loads(body2), INDEX, package)
-    # New body cached as fresh: third call hits cache and equals it.
-    n_calls = len(transport.calls)
-    assert run(cached.get_listing(package)).files == second
-    assert len(transport.calls) == n_calls
+    transport = QueueTransport([response])
+
+    async with _cached(transport) as (client, _):
+        first = await client.get_listing(package)
+        second = await client.get_listing(package)
+
+    assert second == first
+    assert [url for url, _ in transport.calls] == [f"{INDEX}{package}/"]
+
+
+@given(data=listings())
+@PROPERTY_SETTINGS
+async def test_stale_304_revalidation_equals_cached_parse(
+    data: tuple[str, list[JsonObject]],
+) -> None:
+    """A 304 refreshes the saved listing without replacing the response body."""
+    package, entries = data
+    body = _body(package, entries)
+    transport = QueueTransport(
+        [
+            Response(body, headers={"Cache-Control": "max-age=0", "ETag": '"e1"'}),
+            Response(b"", status=304, headers={"Cache-Control": "max-age=10000"}),
+        ]
+    )
+
+    async with _cached(transport) as (client, _):
+        first = await client.get_listing(package)
+        second = await client.get_listing(package)
+        assert len(transport.calls) == 2
+
+        third = await client.get_listing(package)
+
+    assert third == second == first
+    assert [url for url, _ in transport.calls] == [f"{INDEX}{package}/"] * 2
+    headers = transport.calls[1][1]
+    assert headers is not None
+    assert headers.get("If-None-Match") == '"e1"'
+
+
+@given(data=listings(), replacement=st.data())
+@PROPERTY_SETTINGS
+async def test_stale_200_revalidation_serves_new_body(
+    data: tuple[str, list[JsonObject]], replacement: st.DataObject
+) -> None:
+    """The new body replaces the old listing and supplies the next fresh hit."""
+    package, entries = data
+
+    # Generate both pages for the requested project so replacement files can match.
+    changed = replacement.draw(st.lists(file_entries(package), max_size=6))
+    body = _body(package, changed)
+    transport = QueueTransport(
+        [
+            Response(
+                _body(package, entries),
+                headers={"Cache-Control": "max-age=0", "ETag": '"e1"'},
+            ),
+            Response(body, headers={"Cache-Control": "max-age=10000"}),
+        ]
+    )
+
+    async with _cached(transport) as (client, _):
+        await client.get_listing(package)
+        second = await client.get_listing(package)
+        assert len(transport.calls) == 2
+
+        third = await client.get_listing(package)
+
+    assert third == second
+    assert second.files == parse_files(json.loads(body), INDEX, package)
+    assert [url for url, _ in transport.calls] == [f"{INDEX}{package}/"] * 2
 
 
 @given(
@@ -298,7 +215,7 @@ def test_stale_200_revalidation_serves_new_body(
     digest_ok=st.booleans(),
 )
 @PROPERTY_SETTINGS
-def test_metadata_hash_gate_and_immutability(
+async def test_metadata_hash_gate_and_immutability(
     package: str, version: str, text: str, digest_ok: bool
 ) -> None:
     """A verified sidecar is cached forever; a mismatch raises and caches nothing."""
@@ -306,42 +223,47 @@ def test_metadata_hash_gate_and_immutability(
     good = hashlib.sha256(body).hexdigest()
     bad = ("0" * 64) if good[0] != "0" else ("1" * 64)
     murl = "https://files.example/m.metadata"
-    transport = FakeTransport({murl: [(200, {}, body)]})
-    cache = DictCache()
-    client = CachedAsyncSimpleClient(transport, cache, INDEX)
+    transport = QueueTransport(
+        [Response(body), Response(b"CHANGED" if digest_ok else body)]
+    )
 
-    if digest_ok:
-        out = run(client.get_metadata_text(package, version, murl, ("sha256", good)))
-        assert out == text
-        # Immutable: second call with a now-different server is cache-served.
-        transport.script[murl] = [(200, {}, b"CHANGED")]
-        assert run(client.get_metadata_text(package, version, murl, None)) == text
-    else:
-        with pytest.raises(MetadataHashMismatchError):
-            run(client.get_metadata_text(package, version, murl, ("sha256", bad)))
-        # Mismatch must not poison the cache.
-        assert cache.get_metadata(package, murl) is None
-        out = run(client.get_metadata_text(package, version, murl, ("sha256", good)))
-        assert out == text
+    async with _cached(transport) as (client, cache):
+        if not digest_ok:
+            with pytest.raises(MetadataHashMismatchError):
+                await client.get_metadata_text(package, version, murl, ("sha256", bad))
+
+            assert cache.get_metadata(package, murl) is None
+
+        actual = await client.get_metadata_text(
+            package, version, murl, ("sha256", good)
+        )
+
+        assert actual == text
+        assert cache.get_metadata(package, murl) == text
+
+        # A later lookup can use the verified copy without another network read.
+        assert await client.get_metadata_text(package, version, murl, None) == text
+
+    assert [url for url, _ in transport.calls] == [murl] * (1 if digest_ok else 2)
 
 
 @given(data=listings())
 @PROPERTY_SETTINGS
-def test_parse_files_postconditions(data: tuple[str, bytes]) -> None:
+def test_parse_files_postconditions(data: tuple[str, list[JsonObject]]) -> None:
     """Retain withdrawal state while rejecting foreign names and invalid fields."""
-    package, body = data
-    payload = json.loads(body)
-    files = parse_files(payload, INDEX, package)
-    live_payload = {
-        **payload,
-        "files": [{**entry, "yanked": False} for entry in payload["files"]],
-    }
-    live_files = parse_files(live_payload, INDEX, package)
+    package, entries = data
+    files = parse_files({"name": package, "files": [*entries]}, INDEX, package)
+    live_files = parse_files(
+        {"name": package, "files": [{**entry, "yanked": False} for entry in entries]},
+        INDEX,
+        package,
+    )
+
     assert [(file.filename, file.url) for file in files] == [
         (file.filename, file.url) for file in live_files
     ]
     for f in files:
-        candidates = [e for e in payload["files"] if e["filename"] == f.filename]
+        candidates = [e for e in entries if e["filename"] == f.filename]
         assert any(f.yanked == (e.get("yanked") or False) for e in candidates)
         # Name always matches the queried package (pkg_names are canonical).
         assert f.filename.startswith((package, package.replace("-", "_")))
