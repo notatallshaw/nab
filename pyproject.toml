@@ -758,7 +758,11 @@ truthiness-test-of-none-union = "ignore"
 redundant-condition-strict = "ignore"
 
 [[tool.ty.overrides]]
-include = ["nab-markersets/src/**"]
+include = [
+    "nab-markersets/src/**",
+    "nab-resolver/src/nab_resolver/_search/**",
+    "nab-resolver/src/nab_resolver/resolver.py",
+]
 
 [tool.ty.overrides.rules]
 unsound-assignment = "error"
@@ -800,7 +804,7 @@ enable_error_code = [
 ]
 
 [[tool.mypy.overrides]]
-module = "nab_markersets.*"
+module = ["nab_markersets.*", "nab_resolver._search.*", "nab_resolver.resolver"]
 disallow_any_explicit = true
 
 # zuban reads [tool.mypy] and turns this on where mypy leaves it off. The

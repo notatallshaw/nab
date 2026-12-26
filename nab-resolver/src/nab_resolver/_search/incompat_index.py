@@ -13,7 +13,7 @@ from __future__ import annotations
 
 __lazy_modules__ = ("nab_resolver.types",)
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from ..types import Incompatibility, IncompatibilityCause, Term
 
@@ -48,7 +48,7 @@ def add_incompatibility(
 
 
 def append_incompatibility(
-    resolver: Resolver[Any, Any],
+    resolver: Resolver[PackageType, VersionType],
     incompatibility: Incompatibility[PackageType, VersionType],
 ) -> int:
     """Store a clause and register each package for unit propagation."""
