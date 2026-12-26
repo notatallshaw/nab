@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from nab_project.toml_io import is_table
 from nab_provider.requirements.expand import iter_group_requirements
 from nab_provider.requirements.pep508 import parse_requirement
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
@@ -22,17 +23,17 @@ def legacy_group_warnings(
 ) -> Iterator[DiagnosticMessage]:
     """Check the legacy declarations of the tool the user opted into."""
     tools = document.get("tool")
-    if not isinstance(tools, dict):
+    if not is_table(tools):
         return
 
     standard = document.get("dependency-groups")
-    groups: Mapping[str, object] = standard if isinstance(standard, dict) else {}
+    groups: Mapping[str, object] = standard if is_table(standard) else {}
     tool = tools.get(format_name)
-    if not isinstance(tool, dict) or not (legacy := tool.get("dev-dependencies")):
+    if not is_table(tool) or not (legacy := tool.get("dev-dependencies")):
         return
 
     declarations: Mapping[str, object] = (
-        legacy if format_name == "pdm" and isinstance(legacy, dict) else {"dev": legacy}
+        legacy if format_name == "pdm" and is_table(legacy) else {"dev": legacy}
     )
     for name, requirements in declarations.items():
         if not requirements:
@@ -66,7 +67,7 @@ def _matching_group(
     try:
         ((_, standard),) = iter_group_requirements(groups, (key,))
         if poetry:
-            if not isinstance(legacy, dict):
+            if not is_table(legacy):
                 return False
 
             old = [
@@ -83,7 +84,7 @@ def _matching_group(
 
 def _poetry_requirement(name: str, value: object) -> Requirement:
     """Translate a legacy Poetry registry requirement for comparison."""
-    fields = value if isinstance(value, dict) else {"version": value}
+    fields = value if is_table(value) else {"version": value}
     version = fields.get("version", "*")
     extras = fields.get("extras", [])
     marker = fields.get("markers", "")

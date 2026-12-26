@@ -7,6 +7,7 @@ from nab.config.discovery import SourceRoots, discover_layers, read_env_layer
 from nab.config.ladder import (
     EffectiveValue,
     RejectedLayer,
+    Settings,
     build_cli_layer,
     resolve_config,
 )
@@ -110,6 +111,11 @@ def resolve_layers(
         roots, environ=environ, cli=cli, collect_rejected=collect_rejected
     )
     return eff
+
+
+def project_settings(directory: Path) -> Settings:
+    """Read a project's settings by their declared options."""
+    return Settings(resolve_layers(SourceRoots(project_dir=directory)))
 
 
 def write_project_with_settings(tmp_path: Path, tool_nab: str = "") -> Path:

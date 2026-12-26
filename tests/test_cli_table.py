@@ -172,7 +172,7 @@ class _Fields(TypedDict, total=False):
     negatable: bool
     required: bool
     parse: Callable[[object, str], bool] | None
-    render: Callable[[bool], str] | None
+    render: Callable[[bool | None], str] | None
     short: str
     sample: str
     help: str
@@ -187,7 +187,7 @@ def _row(name: str, **fields: Unpack[_Fields]) -> Opt:
         "commands": ("lock",),
         "default": False,
         "parse": scalars.parse_bool,
-        "render": hooks.render_bool,
+        "render": str,
         "help": "what it does",
         "docs": "reference/cli.md",
     }
@@ -624,7 +624,7 @@ class TestPerRowRules:
             ({"kind": Kind.POSITIONAL, "default": ""}, "cannot be an operand"),
             ({"rdefault": None}, "takes no key of its own"),
             ({"parse": scalars.parse_bool}, "takes no key of its own"),
-            ({"render": hooks.render_bool}, "takes no key of its own"),
+            ({"render": str}, "takes no key of its own"),
         ],
     )
     def test_sub_row_must_use_its_parent_setting(

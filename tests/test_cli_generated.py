@@ -252,6 +252,7 @@ def _probe(
         kind=kind,
         commands=("lock",),
         default=False,
+        rdefault=False,
         parse=scalars.parse_bool,
         render=hooks.render_bool,
         help="a row written by a test",
@@ -388,7 +389,7 @@ def test_the_generator_refuses_a_rung_zero_it_cannot_render(
         scope=optiondefs.Scope.PROJECT,
         rdefault=object(),
         parse=scalars.parse_bool,
-        render=hooks.render_bool,
+        render=str,
         help="a row written by a test",
         docs="reference/cli.md",
     )

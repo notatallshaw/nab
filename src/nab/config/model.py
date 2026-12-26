@@ -88,6 +88,7 @@ from nab_provider.targets.tags import (
 from nab_provider.value import FACTORY, FactoryDefault, factory_value
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
+from . import registry
 from .assignments import CliSetting
 from .discovery import (
     SourceRoots,
@@ -99,6 +100,7 @@ from .hooks import resolve_anchor
 from .ladder import (
     EffectiveValue,
     Origin,
+    Settings,
     SourceKind,
     build_cli_layer,
     project_key_path,
@@ -112,6 +114,8 @@ from .values.targets import parse_platform
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from pathlib import Path
+    from types import MappingProxyType
+    from typing import NoReturn
 
     from nab_project.project_input.prepared import PreparedProjectInput
     from nab_provider.overrides import IndexOverride, PackageOverride
@@ -436,6 +440,7 @@ def read_pyproject_config(
             layers.append(plan_settings)
         cli_layer = build_cli_layer(cli_overrides or {})
         effective = resolve_config(layers, read_env_layer({}), cli_layer)
+
     if input_format is InputFormat.SCRIPT and any(
         effective[key].value
         for key in (
@@ -453,27 +458,36 @@ def read_pyproject_config(
             "or workspace"
         )
         raise ConfigError(message)
+
+    settings = Settings(effective)
     config = _config_from_effective(
-        effective,
+        settings,
         anchor=anchor,
         project_requires_python=project_requires_python,
         input_format=input_format,
     )
     _validate_configured_groups(
-        effective["base-group"], effective["build-group"], document
+        settings[registry.BASE_GROUP], settings[registry.BUILD_GROUP], document
     )
-    _validate_uv_package_mode(effective["import-uv-packages"], effective["uv-packages"])
+    _validate_uv_package_mode(
+        settings[registry.IMPORT_UV_PACKAGES], settings[registry.UV_PACKAGES]
+    )
+
     if input_format is InputFormat.SCRIPT:
         config = _script_python_bounds(
-            config, path, project_requires_python, effective["requires-python"].value
+            config,
+            path,
+            project_requires_python,
+            settings[registry.REQUIRES_PYTHON].value,
         )
     elif discover_workspace:
         config = _apply_workspace_discovery(
             project_path,
             config,
             document,
-            declared_in=effective["workspace"].origin.label,
+            declared_in=settings[registry.WORKSPACE].origin.label,
         )
+
     if project_input is not None and config.workspace_version_overrides is not None:
         # Plan preparation already substituted the workspace declarations before
         # mixing them with independent requirements from named inputs.
@@ -506,7 +520,7 @@ def _script_python_bounds(
 
 
 def _config_from_effective(
-    effective: Mapping[str, EffectiveValue],
+    settings: Settings,
     *,
     anchor: datetime,
     project_requires_python: str | None = None,
@@ -520,10 +534,10 @@ def _config_from_effective(
     ``project_requires_python`` is ``[project].requires-python``, the
     fallback source for the declaration when ``[tool.nab]`` sets none.
     """
-    mode_value = effective["mode"]
-    matrix_value = effective["matrix"]
-    mode: ResolveMode = mode_value.value
-    matrix: Matrix | None = matrix_value.value
+    mode_value = settings[registry.MODE]
+    matrix_value = settings[registry.MATRIX]
+    mode = mode_value.value
+    matrix = matrix_value.value
     if mode is ResolveMode.UNIVERSAL and matrix is None:
         raise ConfigError(
             _missing_matrix_message(mode_value, input_format=input_format)
@@ -535,42 +549,37 @@ def _config_from_effective(
         elif matrix.target_count() > 1:
             raise ConfigError(_specific_mode_message(matrix_value))
 
-    dist_policy, trust_unverified = effective["dist-policy"].value
-    indexes: tuple[IndexConfig, ...] = effective["indexes"].value
+    dist_policy, trust_unverified = settings[registry.DIST_POLICY].value
+    indexes = settings[registry.INDEXES].value
     declared_index_names = frozenset(i.name for i in indexes)
 
     package_overrides = (
-        *effective["packages"].value,
-        *effective["package-rules"].value,
+        *settings[registry.PACKAGES].value,
+        *settings[registry.PACKAGE_RULES].value,
     )
     check_package_override_overlap(package_overrides)
     _validate_routes_declared(package_overrides, declared_index_names)
 
-    index_overrides: Mapping[str, IndexOverride] = effective["index"].value
+    index_overrides = settings[registry.INDEX].value
     _validate_index_overrides_declared(index_overrides, declared_index_names)
 
-    environment_value = effective["environment"]
+    environment_value = settings[registry.ENVIRONMENT]
     environment = _declared_environment(environment_value)
     if matrix is not None and environment is not None:
         raise ConfigError(_matrix_environment_message(matrix_value, environment_value))
 
-    targets: Matrix | tuple[ResolveTarget, ...] | None = None
-    if matrix is not None:
-        targets = matrix
-    elif environment is not None:
-        targets = _plan_targets(None, environment)
-
+    # A matrix can be checked without expanding all its targets.
+    policy = settings[registry.BUILD_POLICY]
     build_policy = enforce_build_policy_for_targets(
-        targets=targets,
-        assume_universal_deps=effective["assume-universal-deps"].value,
-        build_policy=effective["build-policy"].value,
-        build_policy_set=effective["build-policy"].origin.kind
-        is not SourceKind.DEFAULT,
+        targets=matrix if environment is None else _plan_targets(None, environment),
+        assume_universal_deps=settings[registry.ASSUME_UNIVERSAL_DEPS].value,
+        build_policy=policy.value,
+        build_policy_set=policy.origin.kind is not SourceKind.DEFAULT,
         package_overrides=package_overrides,
         index_overrides=index_overrides,
     )
 
-    python_bound = effective["requires-python"]
+    python_bound = settings[registry.REQUIRES_PYTHON]
     requires_python = python_bound.value
     requires_python_source = _TOOL_NAB_REQUIRES_PYTHON
     if requires_python is not None:
@@ -579,64 +588,64 @@ def _config_from_effective(
         requires_python = project_requires_python
         requires_python_source = _PROJECT_REQUIRES_PYTHON
 
-    default_groups = effective["default-groups"].value
-    conflicts = effective["conflicts"].value
-    _validate_default_groups_against_conflicts(
-        default_groups, conflicts, effective["base-group"].value
-    )
-    _validate_configured_conflict_sets(
-        conflicts, effective["base-group"].value, effective["build-group"].value
-    )
+    base_group = settings[registry.BASE_GROUP].value
+    build_group = settings[registry.BUILD_GROUP].value
+    default_groups = settings[registry.DEFAULT_GROUPS].value
+    conflicts = settings[registry.CONFLICTS].value
+    _validate_default_groups_against_conflicts(default_groups, conflicts, base_group)
+    _validate_configured_conflict_sets(conflicts, base_group, build_group)
 
-    local_sources = effective["local-sources"].value
-    vcs_sources = effective["vcs-sources"].value
-    archive_sources = effective["archive-sources"].value
-    _reject_duplicate_source_names(local_sources, vcs_sources, archive_sources)
+    local_sources = settings[registry.LOCAL_SOURCES].value
+    vcs_sources = settings[registry.VCS_SOURCES]
+    archive_sources = settings[registry.ARCHIVE_SOURCES].value
+    _reject_duplicate_source_names(local_sources, vcs_sources.value, archive_sources)
 
-    vcs_config = effective["vcs"].value
-    _reject_vcs_sources_under_block(effective["vcs-sources"], effective["vcs"])
+    vcs = settings[registry.VCS]
+    _reject_vcs_sources_under_block(vcs_sources, vcs)
 
     return NabProjectConfig(
         mode=mode,
-        constraints=effective["constraints"].value,
+        constraints=settings[registry.CONSTRAINTS].value,
         default_groups=default_groups,
-        base_group=effective["base-group"].value,
-        build_group=effective["build-group"].value,
+        base_group=base_group,
+        build_group=build_group,
         requires_python=requires_python,
         requires_python_source=requires_python_source,
-        uploaded_prior_to=_upload_cutoff(effective["uploaded-prior-to"], anchor),
+        uploaded_prior_to=_upload_cutoff(settings[registry.UPLOADED_PRIOR_TO], anchor),
         dist_policy=dist_policy,
-        metadata_policy=effective["metadata-policy"].value,
-        allow_zip_sdists=effective["allow-zip-sdists"].value,
+        metadata_policy=settings[registry.METADATA_POLICY].value,
+        allow_zip_sdists=settings[registry.ALLOW_ZIP_SDISTS].value,
         build_policy=build_policy,
-        build_requires_depth=effective["build-requires-depth"].value,
+        build_requires_depth=settings[registry.BUILD_REQUIRES_DEPTH].value,
         trust_unverified_sdist_deps=trust_unverified,
-        assume_universal_deps=effective["assume-universal-deps"].value,
-        assume_consistent_metadata=effective["assume-consistent-metadata"].value,
-        cache_built_metadata=effective["cache-built-metadata"].value,
+        assume_universal_deps=settings[registry.ASSUME_UNIVERSAL_DEPS].value,
+        assume_consistent_metadata=settings[registry.ASSUME_CONSISTENT_METADATA].value,
+        cache_built_metadata=settings[registry.CACHE_BUILT_METADATA].value,
         environment=environment,
         indexes=indexes,
-        vcs=vcs_config,
+        vcs=vcs.value,
         local_sources=local_sources,
-        vcs_sources=vcs_sources,
+        vcs_sources=vcs_sources.value,
         archive_sources=archive_sources,
         matrix=matrix,
-        resolution=effective["resolution"].value,
-        decision_order=effective["decision-order"].value,
-        workspace=effective["workspace"].value,
-        uv_packages=effective["uv-packages"].value,
-        import_uv_packages=effective["import-uv-packages"].value,
-        import_pdm_settings=effective["import-pdm-settings"].value,
-        import_poetry_settings=effective["import-poetry-settings"].value,
+        resolution=settings[registry.RESOLUTION].value,
+        decision_order=settings[registry.DECISION_ORDER].value,
+        workspace=settings[registry.WORKSPACE].value,
+        uv_packages=settings[registry.UV_PACKAGES].value,
+        import_uv_packages=settings[registry.IMPORT_UV_PACKAGES].value,
+        import_pdm_settings=settings[registry.IMPORT_PDM_SETTINGS].value,
+        import_poetry_settings=settings[registry.IMPORT_POETRY_SETTINGS].value,
         conflicts=conflicts,
         package_overrides=package_overrides,
         index_overrides=index_overrides,
     )
 
 
-def _upload_cutoff(entry: EffectiveValue, anchor: datetime) -> datetime | None:
+def _upload_cutoff(
+    entry: EffectiveValue[datetime | str | None], anchor: datetime
+) -> datetime | None:
     """Resolve a duration from a plan prepared before the project read."""
-    value: datetime | str | None = entry.value
+    value = entry.value
     if not isinstance(value, str):
         return value
 
@@ -1109,7 +1118,7 @@ def _check_requires_python_admits_target(
 
 
 def _option_label(value: EffectiveValue) -> str:
-    """Name an option by its CLI flag when the CLI set it, else by its config key.
+    """Use the CLI flag when it supplied the value and the config key otherwise.
 
     ``base-group`` and ``build-group`` are the only values that reach here
     and both carry a flag, so a CLI origin on a flagless row is a bug.
@@ -1122,23 +1131,15 @@ def _option_label(value: EffectiveValue) -> str:
     return value.spec.cli_flag
 
 
-def _declared_group_names(document: Mapping[str, object]) -> tuple[str, ...]:
-    """Return the group names the project declares in ``[dependency-groups]``."""
-    groups = document.get("dependency-groups")
-    if not isinstance(groups, dict):
-        return ()
-    return tuple(groups)
-
-
 def _reject_declared_group_collision(
-    option: EffectiveValue, declared: Sequence[str]
+    option: EffectiveValue[str | None], declared: Mapping[str, object]
 ) -> None:
     """Reject ``option``'s group name when a declared group already spells it.
 
     Both would emit ``'name' in dependency_groups`` and no marker could
     say which was meant.
     """
-    name: str = option.value
+    name = option.value
     taken = sorted(group for group in declared if canonicalize_name(group) == name)
     if not taken:
         return
@@ -1152,7 +1153,7 @@ def _reject_declared_group_collision(
 
 
 def _validate_uv_package_mode(
-    import_setting: EffectiveValue, manual: EffectiveValue
+    import_setting: EffectiveValue[bool], manual: EffectiveValue[Mapping[str, bool]]
 ) -> None:
     """Require one package policy when importing settings from uv."""
     if import_setting.value and manual.origin.kind is not SourceKind.DEFAULT:
@@ -1161,74 +1162,42 @@ def _validate_uv_package_mode(
 
 
 def _validate_configured_groups(
-    base_group: EffectiveValue,
-    build_group: EffectiveValue,
+    base_group: EffectiveValue[str | None],
+    build_group: EffectiveValue[str | None],
     document: Mapping[str, object],
 ) -> None:
-    """Check ``base-group`` and ``build-group`` against each other and the file.
-
-    Checked as the file is read rather than at emission, so it costs no
-    resolve and holds for every output format.  ``[dependency-groups]`` is
-    consulted only when ``base-group`` is set, since a ``build-group``
-    without one has already been refused.
-    """
-    _validate_build_group_has_a_base_group(build_group, base_group)
-    if base_group.value is None:
-        return
-
-    declared = _declared_group_names(document)
-    _reject_declared_group_collision(base_group, declared)
-    _validate_build_group_is_free(build_group, base_group, declared)
-
-
-def _validate_build_group_has_a_base_group(
-    build_group: EffectiveValue, base_group: EffectiveValue
-) -> None:
-    """Reject a ``build-group`` without a ``base-group`` to answer for the rest.
-
-    Unnamed, the project's own dependencies carry no marker and install
-    under every selection, so asking for the build group returns them too
-    and nothing can install the build requirements alone, which is the
-    reason to name them.  Naming both costs nothing: an install that wants
-    them together selects both groups.
-    """
-    if build_group.value is None or base_group.value is not None:
-        return
-
-    report = DiagnosticMessage(
-        (
-            f"{_option_label(build_group)} is {build_group.value!r}, but base-group is "
-            "unset, so the project's own dependencies carry no marker and install "
-            "alongside every group"
-        ),
-        suggestions=(
-            Suggestion(
-                "set base-group to name them, or drop build-group and use nab lock "
-                "--build-requirements for a separate lock"
+    """Each named group must identify exactly one selection in a lock."""
+    base, build = base_group.value, build_group.value
+    if base is None and build is not None:
+        report = DiagnosticMessage(
+            (
+                f"{_option_label(build_group)} is {build!r}, but base-group is "
+                "unset, so the project's own dependencies carry no marker and install "
+                "alongside every group"
             ),
-        ),
-    )
-    raise ConfigError(report)
+            suggestions=(
+                Suggestion(
+                    "set base-group to name them, or drop build-group and use nab lock "
+                    "--build-requirements for a separate lock"
+                ),
+            ),
+        )
+        raise ConfigError(report)
 
-
-def _validate_build_group_is_free(
-    build_group: EffectiveValue, base_group: EffectiveValue, declared: Sequence[str]
-) -> None:
-    """Reject a ``build-group`` some other group already answers to.
-
-    A declared ``[dependency-groups]`` name and ``base-group`` are both
-    already spoken for, and all three emit ``'name' in dependency_groups``.
-    """
-    name: str | None = build_group.value
-    if name is None:
+    if base is None:
         return
 
-    if name == base_group.value:
-        build_label = _option_label(build_group)
-        base_label = _option_label(base_group)
+    # Report a collision with the base group before checking the build group.
+    groups = document.get("dependency-groups")
+    declared = groups if toml_io.is_table(groups) else {}
+    _reject_declared_group_collision(base_group, declared)
+    if build is None:
+        return
+
+    if build == base:
         msg = (
-            f"{build_label} and {base_label} are both {name!r};"
-            " one marker cannot mean both"
+            f"{_option_label(build_group)} and {_option_label(base_group)} "
+            f"are both {build!r}; one marker cannot mean both"
         )
         raise ConfigError(msg)
 
@@ -1248,10 +1217,13 @@ def _read_project_requires_python(document: Mapping[str, object]) -> str | None:
     return parse_requires_python(project["requires-python"], _PROJECT_REQUIRES_PYTHON)
 
 
-def _declared_environment(entry: EffectiveValue) -> EnvironmentConfig | None:
+def _declared_environment(
+    entry: EffectiveValue[EnvironmentAxes | MappingProxyType[str, NoReturn]],
+) -> EnvironmentConfig | None:
     """Build the target from the selected environment or leave it to the host."""
-    declared: EnvironmentAxes = entry.value
-    if not declared:
+    declared = entry.value
+    # The built-in default is an empty proxy. Parsed tables are dictionaries.
+    if not isinstance(declared, dict) or not declared:
         return None
 
     platform = declared.get("platform")
@@ -1300,8 +1272,7 @@ def _environment_file_origin(entry: EffectiveValue) -> Origin | None:
     CLI flags can narrow a file table and become the effective origin. The
     repair still needs the file's table name.
     """
-    stack: Sequence[tuple[Origin, object]] = entry.stack
-    for origin, value in reversed(stack):
+    for origin, value in reversed(entry.stack):
         if value and origin.kind is not SourceKind.CLI:
             return origin
     return None
@@ -1344,16 +1315,15 @@ def _declared_table(value: EffectiveValue) -> str:
 
 
 def _reject_vcs_sources_under_block(
-    vcs_sources: EffectiveValue,
-    vcs: EffectiveValue,
+    vcs_sources: EffectiveValue[tuple[VcsSource, ...]],
+    vcs: EffectiveValue[VcsConfig],
 ) -> None:
     """Reject declared VCS sources when their policy blocks cloning.
 
     Project files have equal precedence, so identical policies need matching edits.
     """
-    sources: tuple[VcsSource, ...] = vcs_sources.value
-    config: VcsConfig = vcs.value
-    if not sources or config.policy is not VcsPolicy.BLOCK:
+    config = vcs.value
+    if not vcs_sources.value or config.policy is not VcsPolicy.BLOCK:
         return
 
     sources_table = project_key_path("vcs-sources", vcs_sources.origin.kind)
