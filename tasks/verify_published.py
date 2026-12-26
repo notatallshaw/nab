@@ -30,8 +30,6 @@ import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from packaging.utils import canonicalize_name
-
 from . import build_dists, release
 
 if TYPE_CHECKING:
@@ -42,10 +40,6 @@ REPOSITORY = "https://github.com/notatallshaw/nab"
 
 # PyPI returns 404 for a version whose files have not propagated yet.
 _HTTP_NOT_FOUND = 404
-
-# Build order and package set come from the release build, so the checked files
-# are exactly the set the release publishes.
-PACKAGES = build_dists.PACKAGES
 
 # Total wall-clock a run spends waiting for CDN propagation, shared across every
 # file. A real failure never consumes it; it fails immediately.
@@ -66,21 +60,6 @@ class VerificationError(Exception):
 
 class NotYetAvailableError(Exception):
     """A file has not propagated to PyPI yet; retry within the budget."""
-
-
-def _file_stem(package: str) -> str:
-    """Return the PEP 625 normalized name a package's filenames start with."""
-    return canonicalize_name(package).replace("-", "_")
-
-
-def expected_files(version: str) -> list[tuple[str, str]]:
-    """Return ``(pypi_name, filename)`` for every published sdist and wheel."""
-    files: list[tuple[str, str]] = []
-    for package in PACKAGES:
-        stem = _file_stem(package)
-        files.append((package, f"{stem}-{version}.tar.gz"))
-        files.append((package, f"{stem}-{version}-py3-none-any.whl"))
-    return files
 
 
 def _retry_waits() -> Iterator[float]:
@@ -271,7 +250,7 @@ def verify_release(
     version = release.normalized_release_version(version)
     if deadline is None:
         deadline = time.monotonic() + RETRY_BUDGET_SECONDS
-    files = expected_files(version)
+    files = build_dists.expected_files(version)
     if dist_dir is not None:
         try:
             for _, filename in files:
