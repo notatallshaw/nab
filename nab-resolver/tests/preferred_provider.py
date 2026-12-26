@@ -9,7 +9,7 @@ from nab_resolver.ranges import Range
 from nab_resolver.resolver import BaseProvider
 from nab_resolver.types import Incompatibility, RangeProtocol
 
-Graph = dict[str, dict[int, dict[str, Range[int]]]]
+from .solver_fixtures import Graph
 
 
 class GraphProvider(BaseProvider[str, int]):

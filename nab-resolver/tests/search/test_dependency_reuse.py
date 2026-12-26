@@ -10,7 +10,7 @@ from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import IncompatibilityCause, RangeProtocol, SelfDependency
 
-from ..solver_fixtures import DecisionLogObserver, DictProvider, LogEntry
+from ..solver_fixtures import DecisionLogObserver, DictProvider, Graph, LogEntry
 
 
 class CountedDependencies(UserDict[str, RangeProtocol[int]]):
@@ -29,7 +29,7 @@ class CountedDependencies(UserDict[str, RangeProtocol[int]]):
 class CountingProvider(DictProvider):
     """Return a new dependency mapping on every request for d at version 4."""
 
-    def __init__(self, packages: dict[str, dict[int, dict[str, Range]]]) -> None:
+    def __init__(self, packages: Graph) -> None:
         super().__init__(packages)
         self.returned_mappings: list[CountedDependencies] = []
 
@@ -54,7 +54,7 @@ class WideningProvider(CountingProvider):
         return None
 
 
-def backjump_packages() -> dict[str, dict[int, dict[str, Range]]]:
+def backjump_packages() -> Graph:
     """Decide d after b, then let c's requirement on b undo both decisions."""
     return {
         "b": {1: {}, 2: {}, 3: {}, 4: {}},

@@ -29,6 +29,7 @@ from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver, ResolverObserver
 
 from ..solver_fixtures import is_proven_conflict
+from .graph_oracles import Graph
 from .providers import (
     FuzzProvider,
     OldestFirstProvider,
@@ -43,12 +44,12 @@ from .strategies import (
     PROPERTY_SETTINGS,
     deep_chain_graphs,
     dependency_graphs,
-    dependency_ranges,
     empty_dep_graphs,
     graph_and_constraints,
     guaranteed_solvable_graphs,
     mutual_back_edge_graphs,
     mutual_dep_exhaustive_graphs,
+    non_empty_ranges,
     pinning_cascade_graphs,
     single_version_conflict_graphs,
     small_exhaustive_graphs,
@@ -594,7 +595,7 @@ class TestAdversarialGraphShapes:
 
 
 def _check_against_brute_force(
-    graph: dict[str, dict[int, dict[str, Range[int]]]],
+    graph: Graph,
     requirements: dict[str, Range[int]],
     threshold: int,
     constraints: dict[str, Range[int]] | None = None,
@@ -657,7 +658,7 @@ class TestAgreesWithBruteForce:
     )
     @BRUTE_FORCE_SETTINGS
     def test_agrees_with_brute_force_under_constraints(
-        self, case: tuple[dict, dict]
+        self, case: tuple[Graph, dict[str, Range[int]]]
     ) -> None:
         """Resolver agrees with constrained brute force for small graphs.
 
@@ -923,7 +924,7 @@ class TestConstraintsRespected:
     @staticmethod
     def _draw_constraints(
         data: st.DataObject,
-        graph: dict[str, dict[int, dict[str, Range[int]]]],
+        graph: Graph,
     ) -> dict[str, Range[int]]:
         """Draw a small set of random constraints for packages in ``graph``."""
         packages = [p for p in graph if p != "root"]
@@ -942,4 +943,4 @@ class TestConstraintsRespected:
                 unique=True,
             )
         )
-        return {pkg: data.draw(dependency_ranges()) for pkg in constrained}
+        return {pkg: data.draw(non_empty_ranges()) for pkg in constrained}

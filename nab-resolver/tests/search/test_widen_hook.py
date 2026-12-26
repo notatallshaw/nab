@@ -28,15 +28,15 @@ from nab_resolver.types import (
     Term,
 )
 
-from ..solver_fixtures import DictProvider
+from ..solver_fixtures import DictProvider, Graph
 
 
 class _RecordingWidenProvider(DictProvider):
     """Records every ``widen_decision`` call and declines to widen."""
 
-    def __init__(self, packages: dict[str, dict[int, dict[str, Range]]]) -> None:
+    def __init__(self, packages: Graph) -> None:
         super().__init__(packages)
-        self.widen_calls: list[tuple[object, int]] = []
+        self.widen_calls: list[tuple[str, int]] = []
 
     @override
     def widen_decision(self, package: str, version: int) -> RangeProtocol[int] | None:
@@ -108,14 +108,14 @@ class _NarrowingProvider(DictProvider):
 
     def __init__(
         self,
-        packages: dict[str, dict[int, dict[str, Range]]],
+        packages: Graph,
         target: str,
         narrowed: Range[int],
     ) -> None:
         super().__init__(packages)
         self._target = target
         self._narrowed = narrowed
-        self.narrow_calls: list[object] = []
+        self.narrow_calls: list[str] = []
 
     @override
     def narrow_for_display(
@@ -357,22 +357,24 @@ class TestFormatErrorNarrow:
 
     def test_no_versions_term_renders_its_own_range(self) -> None:
         """Narrowing it is what let it stop covering the requirement below."""
-        clause = Incompatibility(
+        clause = Incompatibility[str, int](
             [Term("qux", Range.at_least(5), positive=True)],
             cause=IncompatibilityCause.NO_VERSIONS,
         )
-        for narrowed in (Range.singleton(7), Range.full()):
+        for narrowed in (Range[int].singleton(7), Range[int].full()):
             message = format_error(
                 clause, narrow=lambda package, constraint, r=narrowed: r
             )
             assert message == "because no versions of qux [5, +inf) are available"
 
     def test_other_causes_accept_a_narrowing_to_full(self) -> None:
-        clause = Incompatibility(
+        clause = Incompatibility[str, int](
             [Term("a", Range.between(1, 9), positive=True)],
             cause=IncompatibilityCause.DERIVED,
         )
-        message = format_error(clause, narrow=lambda package, constraint: Range.full())
+        message = format_error(
+            clause, narrow=lambda package, constraint: Range[int].full()
+        )
         assert message == "so all versions of a"
 
     def test_narrow_applies_to_derived_positive_terms(self) -> None:
@@ -492,9 +494,7 @@ _REJECTED_RUN = {
 class TestUnstatedVersions:
     """A line that reaches past its causes states the listing it needs, once."""
 
-    def _message(
-        self, packages: dict[str, dict[int, dict[str, Range]]], root: dict[str, Range]
-    ) -> str:
+    def _message(self, packages: Graph, root: dict[str, Range[int]]) -> str:
         with pytest.raises(ResolutionError) as exc_info:
             Resolver(_SnappingProvider(packages)).resolve(root)
         return str(exc_info.value)
@@ -555,21 +555,21 @@ class TestUnstatedVersions:
         assert message.endswith("so a [1, 3]")
 
     def test_states_nothing_for_a_derivation_without_causes(self) -> None:
-        clause = Incompatibility(
+        clause = Incompatibility[str, int](
             [Term("a", Range.at_least(2), positive=True)],
             cause=IncompatibilityCause.DERIVED,
         )
         message = format_error(
-            clause, narrow=lambda package, constraint: Range.singleton(3)
+            clause, narrow=lambda package, constraint: Range[int].singleton(3)
         )
         assert message == "so a 3"
 
     def test_states_nothing_for_a_package_the_line_shows_negated(self) -> None:
-        cause = Incompatibility(
+        cause = Incompatibility[str, int](
             [Term("a", Range.singleton(2), positive=True)],
             cause=IncompatibilityCause.NO_VERSIONS,
         )
-        clause = Incompatibility(
+        clause = Incompatibility[str, int](
             [Term("a", Range.at_least(1), positive=False)],
             cause=IncompatibilityCause.DERIVED,
             cause_left=cause,
