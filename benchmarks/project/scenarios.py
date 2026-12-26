@@ -24,15 +24,13 @@ from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from typing import TypeGuard
 
     from nab_project.inputs import ResolveInputs
-    from nab_provider.index.config import IndexConfig
     from nab_provider.targets.model import ResolveTarget
 
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib  # type: ignore[no-redef]
+    from ._shared.scenario import ScenarioSettings
+    from ._shared.standard_result import StandardResult, StandardRun
 
 from packaging.ranges import VersionRange
 from packaging.utils import canonicalize_name
@@ -40,6 +38,7 @@ from packaging.utils import canonicalize_name
 from nab_index.http.httpx import HttpxAsyncTransport
 from nab_project.fetch.coordinator import FetchCoordinator
 from nab_project.fetch.indexes import index_routes
+from nab_project.toml_io import load_path, require_table
 from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
 from nab_provider.provider import (
     BuildPolicy,
@@ -47,7 +46,7 @@ from nab_provider.provider import (
     ResolutionStrategy,
     split_extra,
 )
-from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
+from nab_provider.sources.vcs_admission import VcsPolicy
 from nab_resolver.errors import ResolutionError
 from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS, Resolver
 
@@ -56,24 +55,11 @@ from ._shared.config import (
     DEFAULT_SCENARIO_TRUST_UNVERIFIED_SDIST_DEPS,
     YankStats,
     benchmark_index_settings,
-    build_benchmark_config,
     build_benchmark_provider,
     build_benchmark_resolver_inputs,
-    expand_project_extras,
-    parse_requirements,
-    parse_scenario_build_packages,
-    parse_scenario_index_routes,
-    parse_scenario_indexes,
-    parse_scenario_project_metadata,
-    parse_scenario_requirement_strings,
-    parse_scenario_vcs_config,
-    parse_trust_unverified_sdist_deps,
     parse_unsupported_reason,
     retry_yanked_resolution,
-    validate_scenario_build_policy,
-    validate_scenario_settings,
 )
-from ._shared.datetime import parse_datetime
 from ._shared.host import (
     HOST_TAG_MISMATCH_REASON,
     BenchmarkHost,
@@ -84,6 +70,7 @@ from ._shared.host import (
 )
 from ._shared.json import read_benchmark_json
 from ._shared.paths import is_portable_path_component, result_directory_label
+from ._shared.scenario import parse_settings, prepare_run, scenario_python
 from ._shared.source import (
     SourceState,
     get_git_commit,
@@ -139,7 +126,7 @@ _STANDARD_MANIFEST_FIELDS = frozenset(
 
 def _is_standard_result_directory_component(value: str) -> bool:
     """Return whether *value* can name a standard result directory."""
-    return bool(
+    return (
         is_portable_path_component(value)
         and not value.casefold().endswith(".json")
         and value.casefold() not in _RESERVED_RESULT_DIRECTORIES
@@ -149,7 +136,7 @@ def _is_standard_result_directory_component(value: str) -> bool:
 def _is_standard_result_scenario_name(value: str) -> bool:
     """Return whether *value* can produce a standard JSON result filename."""
     filename = f"{value}.json"
-    return bool(
+    return (
         is_portable_path_component(value)
         and is_portable_path_component(
             filename,
@@ -244,7 +231,7 @@ def _safe_tree_members(root: Path) -> tuple[list[Path], list[Path]]:
 
 def _is_standard_json_path(path: Path, output_dir: Path) -> bool:
     relative = path.relative_to(output_dir)
-    return bool(
+    return (
         path.suffix.casefold() == ".json"
         and relative.as_posix() != "_provenance.json"
         and relative.parts[0] not in _RESERVED_RESULT_DIRECTORIES
@@ -333,9 +320,13 @@ def _preflight_standard_result_parents(
             )
             raise ValueError(msg)
         if not top_level[actual]:
-            parent = output_dir / actual
-            msg = f"expected standard result parent must be a directory: {parent}"
+            path = output_dir / actual
+            msg = f"expected standard result parent must be a directory: {path}"
             raise ValueError(msg)
+
+
+def _is_json_object(value: object) -> TypeGuard[dict[str, object]]:
+    return type(value) is dict and all(type(key) is str for key in value)
 
 
 def _strict_json_equal(
@@ -343,14 +334,10 @@ def _strict_json_equal(
     right: object,
 ) -> bool:
     """Compare JSON values without Python's bool/int or int/float coercions."""
-    if type(left) is dict and type(right) is dict:
-        if (
-            any(type(key) is not str for key in left)
-            or any(type(key) is not str for key in right)
-            or set(left) != set(right)
-        ):
-            return False
-        return all(_strict_json_equal(left[key], right[key]) for key in left)
+    if _is_json_object(left) and _is_json_object(right):
+        return left.keys() == right.keys() and all(
+            _strict_json_equal(value, right[key]) for key, value in left.items()
+        )
     if type(left) is list and type(right) is list:
         return len(left) == len(right) and all(
             _strict_json_equal(left_item, right_item)
@@ -407,7 +394,7 @@ class StandardScenario(NamedTuple):
 
     toml_stem: str
     name: str
-    definition: dict
+    definition: dict[str, object]
 
     @property
     def logical_key(self) -> str:
@@ -510,12 +497,13 @@ def load_standard_corpus(files: list[Path]) -> list[StandardScenario]:
         ):
             msg = f"scenario file stem must be a portable ASCII filename: {path.stem!r}"
             raise ValueError(msg)
-        with path.open("rb") as f:
-            scenarios = tomllib.load(f)
+
+        scenarios = {
+            name: require_table(value, f"{path.stem}:{name}")
+            for name, value in load_path(path).items()
+        }
         invalid_names = sorted(
-            name
-            for name in scenarios
-            if not isinstance(name, str) or not _is_standard_result_scenario_name(name)
+            name for name in scenarios if not _is_standard_result_scenario_name(name)
         )
         if invalid_names:
             msg = f"{path.name} has non-portable scenario name(s): " + ", ".join(
@@ -542,26 +530,14 @@ def load_standard_corpus(files: list[Path]) -> list[StandardScenario]:
             StandardScenario(path.stem, name, definition)
             for name, definition in scenarios.items()
         )
+
+    # Preflight the whole corpus before selecting files or creating results.
     for row in rows:
-        validate_scenario_settings(row.logical_key, row.definition)
-        parse_trust_unverified_sdist_deps(row.logical_key, row.definition)
-        parse_scenario_requirement_strings(row.logical_key, row.definition)
-        parse_scenario_vcs_config(row.logical_key, row.definition)
-        parse_scenario_project_metadata(row.logical_key, row.definition)
-        indexes = parse_scenario_indexes(row.logical_key, row.definition)
-        parse_scenario_index_routes(row.logical_key, row.definition, indexes)
-        marker_environment = parse_marker_environment(row.name, row.definition)
-        build_policy_overrides = parse_scenario_build_packages(
-            row.name,
-            row.definition,
-        )
-        if parse_unsupported_reason(row.logical_key, row.definition) is None:
-            validate_scenario_build_policy(
-                row.name,
-                marker_environment,
-                build_policy_overrides,
-            )
-        parse_requires_matching_host(row.name, row.definition, marker_environment)
+        settings = parse_settings(row.logical_key, row.definition)
+        parse_requires_matching_host(row.name, row.definition, settings.markers)
+        if "unsupported_reason" not in row.definition:
+            scenario_python(row.logical_key, row.definition)
+
     return rows
 
 
@@ -586,14 +562,15 @@ def standard_run_plan(
     for row in rows:
         if parse_unsupported_reason(row.logical_key, row.definition) is not None:
             continue
-        marker_environment = parse_marker_environment(row.name, row.definition)
+
+        marker_environment = parse_target_marker_environment(row.name, row.definition)
         requires_matching_host = parse_requires_matching_host(
             row.name,
             row.definition,
             marker_environment,
         )
         admission = host.target_for(
-            row.definition["python_version"],
+            scenario_python(row.name, row.definition),
             marker_environment,
             requires_matching_host=requires_matching_host,
         )
@@ -642,7 +619,7 @@ def _requires_matching_host_logical_keys(rows: list[StandardScenario]) -> list[s
     """Return scenarios whose target must match the physical host."""
     required: list[str] = []
     for row in rows:
-        marker_environment = parse_marker_environment(row.name, row.definition)
+        marker_environment = parse_target_marker_environment(row.name, row.definition)
         if parse_requires_matching_host(
             row.name,
             row.definition,
@@ -674,7 +651,7 @@ def standard_benchmark_settings(host: BenchmarkHost) -> dict[str, object]:
 
 def _standard_result_data_valid(
     data: object,
-    expected_input: dict,
+    expected_input: dict[str, object],
 ) -> bool:
     if not isinstance(data, dict) or set(data) != {"input", "result", "stats"}:
         return False
@@ -684,25 +661,6 @@ def _standard_result_data_valid(
     return valid_outcome(outcome) and valid_statistics(
         data["stats"], len(outcome["pins"])
     )
-
-
-def _result_input(
-    execution: StandardExecution,
-    *,
-    commit: str,
-    source: SourceState,
-    corpus_hash: str,
-    settings_digest: str,
-) -> dict[str, object]:
-    return {
-        "benchmark_schema": STANDARD_MANIFEST_SCHEMA,
-        "commit": commit,
-        "source": source,
-        "corpus_hash": corpus_hash,
-        "logical_key": execution.scenario.logical_key,
-        "execution_key": execution.result_key,
-        "settings_hash": settings_digest,
-    }
 
 
 def _standard_result_files(output_dir: Path) -> list[str]:
@@ -784,9 +742,9 @@ def _standard_manifest_matches_contract(
     contract: dict[str, object],
 ) -> bool:
     """Return whether an existing manifest owns this exact run namespace."""
-    return bool(
+    return (
         isinstance(data, dict)
-        and set(data) == _STANDARD_MANIFEST_FIELDS
+        and frozenset(data) == _STANDARD_MANIFEST_FIELDS
         and all(
             key in data and _strict_json_equal(data[key], value)
             for key, value in contract.items()
@@ -958,7 +916,7 @@ def _standard_run_is_complete(
     selected_logical_keys = sorted(row.logical_key for row in selected_rows)
     selected_execution_keys = standard_execution_keys(selected_rows, strategies)
     expected_execution_keys = sorted(item.result_key for item in plan.executions)
-    return bool(
+    return (
         same_clean_source(source_start, source_end)
         and _is_exact_partition(
             selected_logical_keys,
@@ -1024,8 +982,8 @@ def resolve_scenario(
     config: ResolveInputs,
     target: ResolveTarget,
     host: BenchmarkHost,
-) -> dict:
-    """Resolve requirements and return stats dict."""
+) -> StandardRun:
+    """Resolve requirements and collect statistics for one run."""
     inputs = build_benchmark_resolver_inputs(requirements, constraints)
     with FetchCoordinator(
         HttpxAsyncTransport(),
@@ -1076,13 +1034,12 @@ def resolve_scenario(
                         yanked_stats,
                     )
             elapsed = time.monotonic() - start
-            pins = dict(
-                sorted(
-                    (canonicalize_name(name), str(version))
-                    for name, version in raw.items()
-                    if split_extra(name)[1] is None
-                )
+            ordered: list[tuple[str, str]] = sorted(
+                (canonicalize_name(name), str(version))
+                for name, version in raw.items()
+                if split_extra(name)[1] is None
             )
+            pins = dict(ordered)
             success = True
             error = None
             packages_resolved = len(pins)
@@ -1130,64 +1087,49 @@ def resolve_scenario(
         }
 
 
-def _expected_input(  # noqa: PLR0913 - assembling the JSON dump key
+def _expected_input(
     commit: str,
-    python_version: str,
-    requirement_strings: list[str],
-    constraint_strings: list[str],
-    datetime_str: str | None,
-    project_name: str | None,
-    project_extras: list[str],
-    *,
-    vcs_config: VcsConfig,
-    marker_environment: dict[str, str],
-    indexes: list[IndexConfig],
-    index_routes: Mapping[str, str],
-    build_packages: list[str] | None = None,
-    resolution_strategy: ResolutionStrategy = ResolutionStrategy.HIGHEST,
-    trust_unverified_sdist_deps: bool = False,
-) -> dict:
-    """Build the JSON-serialisable ``input`` block describing the scenario."""
-    expected_input: dict = {
+    settings: ScenarioSettings,
+    requirements: list[str],
+    execution: StandardExecution,
+) -> dict[str, object]:
+    """Keep the declared names and timestamps in the result."""
+    row = execution.scenario
+    expected: dict[str, object] = {
         "commit": commit,
-        "python_version": python_version,
-        "requirements": requirement_strings,
+        "python_version": scenario_python(row.name, row.definition),
+        "requirements": requirements,
     }
-    if constraint_strings:
-        expected_input["constraints"] = constraint_strings
-    if datetime_str:
-        expected_input["datetime"] = datetime_str
-    if project_name:
-        expected_input["project_name"] = project_name
-        expected_input["project_extras"] = project_extras
-    if vcs_config.policy is not VcsPolicy.BLOCK:
-        expected_input["vcs_policy"] = vcs_config.policy.value
-        expected_input["vcs_allowed_schemes"] = sorted(vcs_config.allowed_schemes)
-        expected_input["vcs_allowed_repos"] = list(vcs_config.allowed_repos)
-        expected_input["vcs_require_pin"] = vcs_config.require_pin
-    if marker_environment:
-        expected_input["marker_environment"] = dict(sorted(marker_environment.items()))
-    if list(indexes) != list(DEFAULT_INDEXES):
-        expected_input["indexes"] = benchmark_index_settings(indexes)
-    if index_routes:
-        expected_input["index_routes"] = [
-            {"name": name, "index": index} for name, index in index_routes.items()
+    if settings.roots.constraints:
+        expected["constraints"] = settings.roots.constraints
+    if settings.cutoff:
+        expected["datetime"] = settings.cutoff
+    if settings.project.project_name:
+        expected["project_name"] = settings.project.project_name
+        expected["project_extras"] = settings.project.project_extras
+
+    vcs = settings.vcs
+    if vcs.policy is not VcsPolicy.BLOCK:
+        expected["vcs_policy"] = vcs.policy.value
+        expected["vcs_allowed_schemes"] = sorted(vcs.allowed_schemes)
+        expected["vcs_allowed_repos"] = list(vcs.allowed_repos)
+        expected["vcs_require_pin"] = vcs.require_pin
+
+    if settings.markers:
+        expected["marker_environment"] = dict(sorted(settings.markers.items()))
+    if tuple(settings.indexes) != DEFAULT_INDEXES:
+        expected["indexes"] = benchmark_index_settings(settings.indexes)
+    if settings.routes:
+        expected["index_routes"] = [
+            {"name": name, "index": index} for name, index in settings.routes.items()
         ]
-    if build_packages:
-        expected_input["build_packages"] = list(build_packages)
-    if resolution_strategy is not ResolutionStrategy.HIGHEST:
-        expected_input["resolution"] = resolution_strategy.value
-    if trust_unverified_sdist_deps:
-        expected_input["trust_unverified_sdist_deps"] = True
-    return expected_input
-
-
-def parse_marker_environment(
-    scenario_name: str,
-    scenario: dict,
-) -> dict[str, str]:
-    """Read the ``marker_environment`` table + ``platform_system`` shorthand."""
-    return parse_target_marker_environment(scenario_name, scenario)
+    if settings.builds:
+        expected["build_packages"] = list(settings.builds)
+    if execution.strategy is not ResolutionStrategy.HIGHEST:
+        expected["resolution"] = execution.strategy.value
+    if settings.trust_unverified_sdist_deps:
+        expected["trust_unverified_sdist_deps"] = True
+    return expected
 
 
 def prepare_standard_execution(
@@ -1200,80 +1142,21 @@ def prepare_standard_execution(
     settings_digest: str,
 ) -> PreparedStandardExecution:
     """Prepare and identify one execution without performing network work."""
-    scenario_name = execution.scenario.name
-    scenario = execution.scenario.definition
-    validate_scenario_settings(scenario_name, scenario)
-    trust_unverified_sdist_deps = parse_trust_unverified_sdist_deps(
-        scenario_name,
-        scenario,
-    )
-    requirement_inputs = parse_scenario_requirement_strings(scenario_name, scenario)
-    vcs_config = parse_scenario_vcs_config(scenario_name, scenario)
-    project_metadata = parse_scenario_project_metadata(scenario_name, scenario)
-    indexes = parse_scenario_indexes(scenario_name, scenario)
-    index_routes = parse_scenario_index_routes(scenario_name, scenario, indexes)
-    python_version: str = scenario["python_version"]
-    requirement_strings = requirement_inputs.requirements
-    constraint_strings = requirement_inputs.constraints
-    marker_environment = parse_marker_environment(scenario_name, scenario)
-    build_policy_overrides = parse_scenario_build_packages(scenario_name, scenario)
-    if parse_unsupported_reason(scenario_name, scenario) is None:
-        validate_scenario_build_policy(
-            scenario_name,
-            marker_environment,
-            build_policy_overrides,
-        )
-    datetime_str: str | None = scenario.get("datetime")
-    project_name = project_metadata.project_name
-    project_extras = project_metadata.project_extras
-    if project_name:
-        requirement_strings.extend(
-            expand_project_extras(
-                project_name,
-                project_extras,
-                project_metadata.optional_dependencies,
-                marker_environment=target.marker_env,
-            )
-        )
-    uploaded_prior_to = parse_datetime(datetime_str) if datetime_str else None
-    config = build_benchmark_config(
-        uploaded_prior_to=uploaded_prior_to,
-        indexes=indexes,
-        index_routes=index_routes,
-        build_policy_overrides=build_policy_overrides,
-        resolution=execution.strategy,
-        trust_unverified_sdist_deps=trust_unverified_sdist_deps,
-        vcs=vcs_config,
-    )
+    settings = parse_settings(execution.scenario.name, execution.scenario.definition)
+    requirements = settings.requirements_for(target)
     expected_input = {
-        **_expected_input(
-            commit,
-            python_version,
-            requirement_strings,
-            constraint_strings,
-            datetime_str,
-            project_name,
-            project_extras,
-            vcs_config=vcs_config,
-            marker_environment=marker_environment,
-            indexes=indexes,
-            index_routes=index_routes,
-            build_packages=list(build_policy_overrides),
-            resolution_strategy=execution.strategy,
-            trust_unverified_sdist_deps=trust_unverified_sdist_deps,
-        ),
-        **_result_input(
-            execution,
-            commit=commit,
-            source=source,
-            corpus_hash=corpus_hash,
-            settings_digest=settings_digest,
-        ),
+        **_expected_input(commit, settings, requirements, execution),
+        "benchmark_schema": STANDARD_MANIFEST_SCHEMA,
+        "source": source,
+        "corpus_hash": corpus_hash,
+        "logical_key": execution.scenario.logical_key,
+        "execution_key": execution.result_key,
+        "settings_hash": settings_digest,
     }
     return PreparedStandardExecution(
-        requirement_strings=requirement_strings,
-        constraint_strings=constraint_strings,
-        config=config,
+        requirement_strings=requirements,
+        constraint_strings=settings.roots.constraints,
+        config=settings.config(execution.strategy),
         target=target,
         expected_input=expected_input,
     )
@@ -1304,29 +1187,19 @@ def process_scenario(
 
     print(f"  {scenario_name} ", end="", flush=True)
 
-    requirement_marker_env = dict(prepared.target.marker_env)
-    requirements = parse_requirements(
+    inputs = prepare_run(
         prepared.requirement_strings,
-        vcs_config=prepared.config.vcs,
-        marker_environment=requirement_marker_env,
+        prepared.constraint_strings,
+        prepared.config,
+        prepared.target,
+        host,
     )
-    constraints = (
-        parse_requirements(
-            prepared.constraint_strings,
-            vcs_config=prepared.config.vcs,
-            marker_environment=requirement_marker_env,
-        )
-        if prepared.constraint_strings
-        else None
-    )
-    data = resolve_scenario(
-        requirements,
-        constraints,
-        config=prepared.config,
-        target=prepared.target,
-        host=host,
-    )
-    data["input"] = prepared.expected_input
+    run = resolve_scenario(**inputs)
+    data: StandardResult = {
+        "result": run["result"],
+        "stats": run["stats"],
+        "input": prepared.expected_input,
+    }
 
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(data, indent=2) + "\n")
@@ -1341,6 +1214,13 @@ def process_scenario(
         )
     else:
         print(f"FAILED: {data['result']['error']}")
+
+
+class _Arguments(argparse.Namespace):
+    commit: str | None
+    force: bool
+    strategy_matrix: bool
+    toml: list[str] | None
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -1366,19 +1246,18 @@ def main(argv: list[str] | None = None) -> None:
         action="append",
         help="Restrict the canonical corpus to a TOML stem; may be repeated",
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_args(argv, namespace=_Arguments())
 
-    commit = args.commit
-    if commit is None:
-        try:
-            commit = result_directory_label(get_git_commit(short=True))
-        except (FileNotFoundError, subprocess.CalledProcessError):
-            parser.error(
-                "cannot read the benchmark checkout's revision. "
-                "Use --commit to name this run."
-            )
-        except argparse.ArgumentTypeError as exc:
-            parser.error(str(exc))
+    try:
+        commit = args.commit or result_directory_label(get_git_commit(short=True))
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        parser.error(
+            "cannot read the benchmark checkout's revision. "
+            "Use --commit to name this run."
+        )
+    except argparse.ArgumentTypeError as exc:
+        parser.error(str(exc))
+
     source_start = get_git_source_state()
 
     if not SCENARIOS_DIR.is_dir():
@@ -1418,6 +1297,7 @@ def main(argv: list[str] | None = None) -> None:
         all_rows = load_standard_corpus(all_files)
     except (TypeError, ValueError) as exc:
         parser.error(str(exc))
+
     selected_stems = {path.stem for path in selected_files}
     selected_rows = [row for row in all_rows if row.toml_stem in selected_stems]
     strategies = (

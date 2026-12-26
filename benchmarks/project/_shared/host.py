@@ -21,6 +21,7 @@ from nab_provider.targets.selectors import (
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Mapping
+    from typing import TypeGuard
 
 
 HOST_TAG_MISMATCH_REASON = (
@@ -65,15 +66,19 @@ def _complete_marker_family(
             markers.setdefault(key, value)
 
 
+def _is_marker_table(raw: object) -> TypeGuard[dict[str, str]]:
+    return isinstance(raw, dict) and all(
+        type(key) is str and type(value) is str for key, value in raw.items()
+    )
+
+
 def parse_target_marker_environment(
     scenario_name: str,
     scenario: Mapping[str, object],
 ) -> dict[str, str]:
     """Read and validate one scenario's target marker overrides."""
     raw = scenario.get("marker_environment", {})
-    if not isinstance(raw, dict) or any(
-        type(key) is not str or type(value) is not str for key, value in raw.items()
-    ):
+    if not _is_marker_table(raw):
         msg = f"{scenario_name}: marker_environment must be a table of strings"
         raise TypeError(msg)
 
