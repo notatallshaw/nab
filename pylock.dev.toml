@@ -180,7 +180,7 @@ sha256 = "c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026"
 [[packages]]
 name = "argcomplete"
 version = "3.9.1"
-marker = "\"nox\" in dependency_groups"
+marker = "\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"nox\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups"
 requires-python = ">=3.10"
 index = "https://pypi.org/simple/"
 
@@ -356,7 +356,7 @@ sha256 = "ddf7cbc9c8abf70102c4a088efe154bb86bfb825b0a10e556d2b15972cf99bd7"
 [[packages]]
 name = "attrs"
 version = "26.1.0"
-marker = "\"crosshair\" in dependency_groups or \"nox\" in dependency_groups"
+marker = "\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"nox\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups"
 requires-python = ">=3.9"
 index = "https://pypi.org/simple/"
 
@@ -1351,7 +1351,7 @@ sha256 = "4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6"
 [[packages]]
 name = "colorlog"
 version = "6.12.0"
-marker = "\"nox\" in dependency_groups"
+marker = "\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"nox\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups"
 requires-python = ">=3.6"
 dependencies = [
     { name = "colorama" },
@@ -2478,7 +2478,7 @@ sha256 = "8c337f7b92445823b0d0ea507f611390c58dcd2112be00aebcd738a2ca7a1c64"
 [[packages]]
 name = "distlib"
 version = "0.4.5"
-marker = "\"nox\" in dependency_groups or \"pre-commit\" in dependency_groups"
+marker = "\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"nox\" in dependency_groups or \"pre-commit\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups"
 index = "https://pypi.org/simple/"
 
 [packages.sdist]
@@ -2710,7 +2710,7 @@ sha256 = "67fba928dd5a544b783f6056f449e5e3931a5c378b128bc18501f7ea79e296ec"
 [[packages]]
 name = "filelock"
 version = "4.1.0"
-marker = "(\"nox\" in dependency_groups or \"pre-commit\" in dependency_groups) and python_version == \"3.10\""
+marker = "(\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"nox\" in dependency_groups or \"pre-commit\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups) and python_version == \"3.10\""
 requires-python = ">=3.10"
 index = "https://pypi.org/simple/"
 
@@ -2735,7 +2735,7 @@ sha256 = "2ce9818e3e2d8f284c1a964414447ef148d42a5fd5e2a477a7118e574b293ec1"
 [[packages]]
 name = "filelock"
 version = "4.7.0"
-marker = "(\"nox\" in dependency_groups or \"pre-commit\" in dependency_groups) and (python_version == \"3.11\" or python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")"
+marker = "(\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"nox\" in dependency_groups or \"pre-commit\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups) and (python_version == \"3.11\" or python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")"
 requires-python = ">=3.11"
 index = "https://pypi.org/simple/"
 
@@ -3057,7 +3057,7 @@ sha256 = "72412b3d2491b60287ed0d261b197e3b1b884212a2054925cc486a8f3d878372"
 [[packages]]
 name = "humanize"
 version = "4.16.0"
-marker = "\"nox\" in dependency_groups and python_version == \"3.10\""
+marker = "(\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"nox\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups) and python_version == \"3.10\""
 requires-python = ">=3.10"
 index = "https://pypi.org/simple/"
 
@@ -3082,7 +3082,7 @@ sha256 = "353eb2f34c09d098b2880eee8bef21832eae6d174f48c5762fff7e5fcb74d01d"
 [[packages]]
 name = "humanize"
 version = "4.17.0"
-marker = "\"nox\" in dependency_groups and (python_version == \"3.11\" or python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")"
+marker = "(\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"nox\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups) and (python_version == \"3.11\" or python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")"
 requires-python = ">=3.11"
 index = "https://pypi.org/simple/"
 
@@ -5631,7 +5631,7 @@ sha256 = "80644d65c10cc2be12e3e4b54b3367ff288c7ad24ae75c2dcc65454fc7449d4d"
 [[packages]]
 name = "nox"
 version = "2026.10.20"
-marker = "\"nox\" in dependency_groups"
+marker = "\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"nox\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups"
 requires-python = ">=3.10"
 dependencies = [
     { name = "argcomplete" },
@@ -5719,7 +5719,7 @@ sha256 = "a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189"
 [[packages]]
 name = "platformdirs"
 version = "4.12.4"
-marker = "(\"nox\" in dependency_groups or \"pre-commit\" in dependency_groups or \"release\" in dependency_groups) and python_version == \"3.10\""
+marker = "(\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"nox\" in dependency_groups or \"pre-commit\" in dependency_groups or \"pyright\" in dependency_groups or \"release\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups) and python_version == \"3.10\""
 requires-python = ">=3.10"
 index = "https://pypi.org/simple/"
 
@@ -5744,7 +5744,7 @@ sha256 = "78bfb9db2a8471ed7eebe3c3c932da413911042994e699b384fbb4493fa872d7"
 [[packages]]
 name = "platformdirs"
 version = "4.16.0"
-marker = "(\"nox\" in dependency_groups or \"pre-commit\" in dependency_groups or \"release\" in dependency_groups) and (python_version == \"3.11\" or python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")"
+marker = "(\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"nox\" in dependency_groups or \"pre-commit\" in dependency_groups or \"pyright\" in dependency_groups or \"release\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups) and (python_version == \"3.11\" or python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")"
 requires-python = ">=3.11"
 index = "https://pypi.org/simple/"
 
@@ -6851,7 +6851,7 @@ sha256 = "e382b84c0dbd00d6183b03ca2e10a1f39778e0fadc9f36a50096417bbb577186"
 [[packages]]
 name = "python-discovery"
 version = "1.9.15"
-marker = "\"nox\" in dependency_groups or \"pre-commit\" in dependency_groups"
+marker = "\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"nox\" in dependency_groups or \"pre-commit\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups"
 requires-python = ">=3.9"
 dependencies = [
     { name = "filelock", version = "4.1.0" },
@@ -9026,7 +9026,7 @@ sha256 = "438461e63406d4d7688c70cfe5b83ac9bbb3dae0554e653fe4d154c64665603e"
 [[packages]]
 name = "virtualenv"
 version = "21.19.0"
-marker = "\"nox\" in dependency_groups or \"pre-commit\" in dependency_groups"
+marker = "\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"nox\" in dependency_groups or \"pre-commit\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups"
 requires-python = ">=3.10"
 dependencies = [
     { name = "distlib" },
@@ -9844,7 +9844,6 @@ command-line = [
     "release",
     "dists",
     "--no-emit-workspace",
-    "--upgrade",
 ]
 input-path = "pyproject.toml"
 mode = "universal"
@@ -9862,6 +9861,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "a9614a1b99eccc41c89a60e134c805c8dab3b10d2d17684686808583256c15ef"
-selection-inputs-sha256 = "393b9c40c5c541f9aec74c84c7ef5ecf3199ecab84c520b4340334c5d0fef34a"
-contents-sha256 = "aa17b7a9e73b4d4ace6617cf707e7f393928f5c84e378822944859aa8ab66a49"
+all-inputs-sha256 = "f80d1defdd5bfc59b6bb863d6bcf0a6e6866f5d3d532a585724bb03b91ce0ac7"
+selection-inputs-sha256 = "6c5a4dfc3d964c20d3cf25d51175477d5963cf7321bab2b68d54843bde453d20"
+contents-sha256 = "d65c595a6eae39ce26d46eae30ca67867db5ac449fb52eaea7cc9d1747e1d97f"

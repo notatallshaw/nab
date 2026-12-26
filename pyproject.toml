@@ -95,6 +95,8 @@ http-backends = [
     "httpx2[http2]>=2.14.0",
 ]
 tests = [
+    # Workspace tests exercise the Nox sessions directly.
+    {include-group = "nox"},
     {include-group = "editable-build"},
     {include-group = "http-backends"},
     "dependency-groups>=1.3.2",
@@ -628,6 +630,8 @@ include = [
     "tasks/ci/check_target.py",
     "tasks/ci/check_test_results.py",
     "tasks/ci/select_tests.py",
+    "tasks/ci/workspaces.py",
+    "noxfile.py",
     "tasks/engine_markersets_fixtures/deferred.py",
     "tasks/engine_markersets_fixtures/eager.py",
     "nab-project/test-support/nab_test_support/property_budgets.py",
@@ -669,8 +673,8 @@ extraPaths = [
 [tool.pyrefly]
 preset = "all"
 min-severity = "warn"
-# Resolve imports from isolated build and candidate fixtures.
-search-path = ["nab-candidates", "nab-project/tests/data"]
+# Resolve isolated test fixtures before checkout tools under tasks/.
+search-path = ["nab-candidates", "nab-project/tests/data", "."]
 project-includes = [
     "nab-resolver/src",
     "nab-markersets/src",

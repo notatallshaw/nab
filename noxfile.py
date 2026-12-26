@@ -17,11 +17,20 @@ lookup. Run a single cell locally::
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING
 
 import nox
 from nox.command import CommandFailed
+
+# The nox console script leaves the checkout off the module search path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from tasks.ci.workspaces import ALL_PACKAGES, MEMBERS, WORKSPACES
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 # Stdlib venv keeps the backend explicit; nab never resolves through uv.
 nox.options.default_venv_backend = "venv"
@@ -29,113 +38,27 @@ nox.options.default_venv_backend = "venv"
 DEV_LOCK = "pylock.dev.toml"
 BUILD_LOCK = ".github/requirements/pylock.build.toml"
 
-# workspace -> (editable packages, pytest paths, coverage-gated packages).
-# The umbrella builds from the repo root, so it installs as ".".
-#
-# Order matters: each entry extends the packages of the one above it, so the
-# tests session can run them all in one environment.
-#
-# Provider tests use the base index records. Full coverage of the provider
-# and index clients also needs the project workspace and its fetch tests.
-WORKSPACES = {
-    "resolver": (
-        ["nab-resolver"],
-        ["nab-resolver/tests"],
-        ["nab_resolver"],
-    ),
-    "candidates": (
-        ["nab-resolver", "nab-candidates"],
-        ["nab-candidates/tests"],
-        ["nab_candidates"],
-    ),
-    "provider": (
-        [
-            "nab-resolver",
-            "nab-candidates",
-            "nab-markersets",
-            "nab-index",
-            "nab-provider",
-        ],
-        ["nab-markersets/tests", "nab-provider/tests"],
-        ["nab_markersets"],
-    ),
-    "project": (
-        [
-            "nab-resolver",
-            "nab-candidates",
-            "nab-markersets",
-            "nab-index",
-            "nab-provider",
-            "nab-project",
-        ],
-        ["nab-provider/tests", "nab-project/tests", "nab-index/tests"],
-        ["nab_provider", "nab_project", "nab_index"],
-    ),
-    "umbrella": (
-        [
-            "nab-resolver",
-            "nab-candidates",
-            "nab-markersets",
-            "nab-index",
-            "nab-provider",
-            "nab-project",
-            ".",
-        ],
-        ["tests"],
-        ["nab"],
-    ),
+ROOT = Path(__file__).resolve().parent
+TYPED_TREES = [*(f"{member}/src" for member in MEMBERS), "src"]
+
+# Only the Pyright environment installs Nox and the property test dependencies.
+_PYRIGHT_ONLY = {
+    "noxfile.py",
+    "nab-project/test-support/nab_test_support/property_budgets.py",
 }
-
-# Every shipped tree.
-TYPED_TREES = [
-    "nab-resolver/src",
-    "nab-markersets/src",
-    "nab-candidates/src",
-    "nab-provider/src",
-    "nab-project/src",
-    "nab-index/src",
-    "src",
-]
-
-# Check the CLI bijection, CI scripts, and standalone test programs.
+_PYRIGHT = nox.project.load_toml(ROOT / "pyproject.toml")["tool"]["pyright"]
 TYPED_TEST_FILES = [
-    "tests/_dispatch_fixture.py",
-    "tests/cli_bijection.py",
-    "tests/console_shutdown_check.py",
-    "tests/dispatch_order_check.py",
-    "tests/entry_import_failure.py",
-    "tests/_hidden_backend.py",
-    "tests/lazy_import_checks.py",
-    "tests/native_install_checks.py",
-    "tasks/ci/check_target.py",
-    "tasks/ci/check_test_results.py",
-    "tasks/ci/select_tests.py",
-    "tasks/engine_markersets_fixtures/deferred.py",
-    "tasks/engine_markersets_fixtures/eager.py",
-    "nab-candidates/tests/test_solver_only.py",
-    "nab-index/tests/cache/atomic_fd_checks.py",
-    "nab-index/tests/http_backend_install_checks.py",
-    "nab-project/tests/data/backends/cache_backend.py",
-    "nab-project/tests/data/backends/inspect_installation.py",
-    "nab-project/tests/data/backends/legacy_backend.py",
-    "nab-project/tests/data/backends/metadata_backend.py",
-    "nab-project/tests/data/backends/project_backend.py",
-    "nab-project/tests/data/backends/sdist_backend.py",
-    "nab-project/tests/data/backends/wheel_backend.py",
-    "nab-project/tests/data/backends/wheels.py",
-    "nab-project/tests/retrieval/test_project_fetch_port.py",
-    "nab-provider/tests/test_provider_imports.py",
-    "nab-provider/tests/selection/test_version_candidate_integration.py",
-    "nab-provider/tests/diagnostics/priority_conflict_case.py",
-    "nab-resolver/tests/ranges/range_hash_seed_checks.py",
+    path
+    for path in _PYRIGHT["include"]
+    if path.endswith((".py", ".pyi")) and path not in _PYRIGHT_ONLY
 ]
 CHECKED = [*TYPED_TREES, *TYPED_TEST_FILES]
 
 # ty's directory discovery omits _build even when ignore files are disabled.
 TYPED_FILES = sorted(
-    str(path)
+    str(path.relative_to(ROOT))
     for tree in TYPED_TREES
-    for path in Path(tree).rglob("*")
+    for path in (ROOT / tree).rglob("*")
     if path.suffix in {".py", ".pyi"}
 )
 
@@ -158,82 +81,33 @@ TYPE_CHECKERS = {
 
 def _install_lock(session: nox.Session, group: str) -> None:
     """Install one pinned development group and the editable build backend."""
-    # Pylock dependency-group selection requires pip 26.3.
+    # Pip 26.3 supports group selection but rejects a package locked in
+    # two files in the same install, even when both pin the same wheel.
     session.install("pip>=26.3")
     session.install("--group", f"{DEV_LOCK}:{group}")
     session.install("-r", BUILD_LOCK)
 
 
-def _install_editable(session: nox.Session, packages: list[str]) -> None:
+def _install_editable(session: nox.Session, packages: Sequence[str]) -> None:
     """Install the given workspace packages editable."""
-    if not packages:
-        return
-
     # --no-deps keeps the run pinned to the locked closure.
     editable_args = [arg for package in packages for arg in ("-e", package)]
     session.install("--no-deps", "--no-build-isolation", *editable_args)
 
 
-def _install(session: nox.Session, group: str, editables: list[str]) -> None:
+def _install(session: nox.Session, group: str, editables: Sequence[str]) -> None:
     """Install a pinned lock, then the given workspace packages editable."""
     _install_lock(session, group)
     _install_editable(session, editables)
 
 
-class _Step(NamedTuple):
-    """One workspace's turn in the shared environment.
-
-    ``adds`` is what this workspace installs on top of what the steps before it
-    already put there. An unselected step still installs, so a later workspace
-    gets the whole chain.
-    """
-
-    workspace: str
-    adds: list[str]
-    paths: list[str]
-    gated: list[str]
-    selected: bool
-
-
-def _test_steps(session: nox.Session, selected: set[str]) -> list[_Step]:
-    """Order ``WORKSPACES`` into install steps, ending at the last one selected.
-
-    Fails the session, before anything is installed, if an entry does not
-    extend the one above it: one environment has to serve them all.
-    """
-    steps: list[_Step] = []
-    installed: list[str] = []
-    for workspace, (editables, paths, gated) in WORKSPACES.items():
-        if editables[: len(installed)] != installed:
-            session.error(
-                f"workspace {workspace!r} installs {editables}, "
-                f"which does not extend {installed}"
-            )
-
-        adds = editables[len(installed) :]
-        steps.append(_Step(workspace, adds, paths, gated, workspace in selected))
-        installed = list(editables)
-
-    last = max(index for index, step in enumerate(steps) if step.selected)
-    return steps[: last + 1]
-
-
-def _run_workspace(session: nox.Session, step: _Step, paths: list[str]) -> bool:
-    """Run ``paths`` and its coverage checks.
-
-    Return ``True`` only when both pass.
-
-    ``paths`` is the workspace's suites less any an earlier workspace already
-    ran; the coverage they recorded is still in the session's data file.
-    Returns instead of raising so the caller can go on to the workspaces after
-    this one. Within a workspace the first failure stops the rest.
-    """
+def _run_workspace(
+    session: nox.Session, paths: list[str], coverage: tuple[str, ...]
+) -> bool:
+    """Stop at the first failure in this workspace and let later suites run."""
     try:
-        # pytest-cov measures the xdist workers, which a bare `coverage run`
-        # cannot see, and combines their data files at the end. Its own
-        # threshold is off because it scores all source packages,
-        # and a workspace
-        # only imports the ones it owns.
+        # pytest-cov combines the xdist workers' data. Check each package
+        # separately because a workspace imports only part of the tree.
         if paths:
             session.run(
                 "python",
@@ -250,7 +124,7 @@ def _run_workspace(session: nox.Session, step: _Step, paths: list[str]) -> bool:
                 *paths,
             )
 
-        for package in step.gated:
+        for package in coverage:
             session.run("coverage", "report", f"--include=*/{package}/*")
     except CommandFailed:
         return False
@@ -265,14 +139,9 @@ def tests(session: nox.Session) -> None:
     Positional arguments select workspaces (``nox -s tests -- project``);
     without them every workspace runs.
 
-    One environment serves them all: each workspace extends the one before it,
-    so installing what it adds right before its own suites leaves it importing
-    exactly the packages it declares. A reused environment would already hold
-    what the last run installed, so this session never reuses one.
-
-    One coverage data file serves them all too. A suite runs once, in the first
-    selected workspace that lists it. Later workspaces check what every
-    suite before it recorded.
+    Start with a clean environment so earlier suites cannot import a package
+    that only a later workspace installs. Run each suite once and accumulate
+    coverage across the selected workspaces.
 
     A failing workspace does not stop the others, so one run reports them all.
     """
@@ -281,21 +150,24 @@ def tests(session: nox.Session) -> None:
     if unknown:
         session.error(f"no such workspace: {', '.join(sorted(unknown))}")
 
-    steps = _test_steps(session, selected)
     _install_lock(session, "tests")
     session.run("coverage", "erase")
 
     ran: set[str] = set()
     failed: list[str] = []
-    for step in steps:
-        _install_editable(session, step.adds)
-        if not step.selected:
+    installed = 0
+    for name, workspace in WORKSPACES.items():
+        if name not in selected:
             continue
 
-        paths = [path for path in step.paths if path not in ran]
+        # A partial run can install all missing prerequisites together.
+        _install_editable(session, workspace.packages[installed:])
+        installed = len(workspace.packages)
+
+        paths = [path for path in workspace.suites if path not in ran]
         ran.update(paths)
-        if not _run_workspace(session, step, paths):
-            failed.append(step.workspace)
+        if not _run_workspace(session, paths, workspace.coverage):
+            failed.append(name)
 
     if failed:
         session.error(f"failing workspaces: {', '.join(failed)}")
@@ -316,18 +188,7 @@ def standalone(session: nox.Session) -> None:
 def benchmarks(session: nox.Session) -> None:
     """Run the benchmark-harness tests the workspace sessions deselect."""
     # These exercise the checkout-only benchmark commands.
-    _install(
-        session,
-        "tests",
-        [
-            "nab-resolver",
-            "nab-candidates",
-            "nab-markersets",
-            "nab-index",
-            "nab-provider",
-            "nab-project",
-        ],
-    )
+    _install(session, "tests", MEMBERS)
     session.run(
         "python",
         "-m",
@@ -339,21 +200,18 @@ def benchmarks(session: nox.Session) -> None:
     )
 
 
-@nox.session
+@nox.session()
 @nox.parametrize("checker", list(TYPE_CHECKERS))
 def types(session: nox.Session, checker: str) -> None:
-    """Run one checker over its own scope: :data:`CHECKED`, or pyright's include."""
-    # The umbrella entry installs every distribution, so every import resolves.
-    editables, _, _ = WORKSPACES["umbrella"]
-    _install(session, checker, editables)
+    """Run the selected checker with its own locked dependencies."""
+    _install(session, checker, ALL_PACKAGES)
     session.run(*TYPE_CHECKERS[checker])
 
 
 @nox.session
 def locks(session: nox.Session) -> None:
-    """Check or refresh both locks with the current checkout."""
-    editables, _, _ = WORKSPACES["umbrella"]
-    _install(session, "editable-build", editables)
+    """Check or refresh the development, build and consumer locks."""
+    _install(session, "editable-build", ALL_PACKAGES)
     session.run("python", "tasks/refresh_locks.py", *session.posargs)
 
 
