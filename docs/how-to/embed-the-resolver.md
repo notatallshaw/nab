@@ -302,7 +302,7 @@ releases, so pin the version you tested.
 - `nab_resolver.result` exports `IncompleteSelectionError`, `dependency_origins` and
   `walk_selected`.
 - `nab_resolver.testing` exports `ProviderScenario`, `ProviderConformanceError`, `check_provider`,
-  `check_provider_scenarios`.
+  `check_provider_scenarios`, `check_resolution_scenarios`.
 
 ## Checking a provider
 
@@ -332,3 +332,15 @@ failed. Read its `scenario` attribute to identify the failing fixture.
 
 Use `probe_state` to return an independent snapshot of decision state around
 `has_satisfying_version`. Exclude caches and diagnostics from that snapshot.
+
+## Checking complete resolutions
+
+If your installer handles the search, use `check_resolution_scenarios` with the same package keys,
+versions and range type. Pass a function that takes a `ProviderScenario`, supplies its graph to the
+installer and resolves the given requirements and constraints. Start each query with fresh resolver
+state.
+
+Return a `Solution` with the selected versions, dependency edges and ordered roots. Return `None`
+only for a dependency conflict. Let other errors, including search limits, propagate. This runs the
+same scenarios as `check_provider_scenarios` and checks the results without observing individual
+provider calls.
