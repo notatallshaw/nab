@@ -28,6 +28,7 @@ from nab_project.resolve import (
     ResolveResult,
 )
 from nab_provider.provider import InvalidUploadTimeError
+from nab_provider.targets.environment import marker_environment
 from nab_provider.targets.markers import (
     IntractableMarkerError,
 )
@@ -574,7 +575,8 @@ class TestLockCommandUniversal:
             selected = {
                 package.name
                 for package, _artifact in pylock.select(
-                    environment=dict(make_target().marker_env), dependency_groups=groups
+                    environment=marker_environment(make_target().marker_env),
+                    dependency_groups=groups,
                 )
             }
             assert selected == expected, groups

@@ -4,7 +4,7 @@ import asyncio
 import builtins
 import os
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 import pytest
 
@@ -96,22 +96,27 @@ class TestMakeTransport:
     @pytest.mark.parametrize("backend", ["httpx", "httpx2"])
     def test_optional_transport_import_failure_names_the_cause(
         self,
-        monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
         backend: str,
     ) -> None:
         """A broken adapter reports the original import error."""
-        original_import = builtins.__import__
 
-        def fake_import(name: str, *args: object, **kwargs: object) -> object:
+        def reject_backend(name: str, *args: object, **kwargs: object) -> object:
             if name == f"nab_index.http.{backend}":
                 raise ImportError("incompatible dependency")
 
-            return original_import(name, *args, **kwargs)
+            return DEFAULT
 
-        monkeypatch.setattr(builtins, "__import__", fake_import)
-        with pytest.raises(SystemExit) as info:
+        with (
+            patch(
+                "builtins.__import__",
+                wraps=builtins.__import__,
+                side_effect=reject_backend,
+            ),
+            pytest.raises(SystemExit) as info,
+        ):
             make_transport(backend)
+
         assert info.value.code == 1
         assert f"cannot initialize {backend} transport: incompatible dependency" in (
             capsys.readouterr().err

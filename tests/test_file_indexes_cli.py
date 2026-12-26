@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 
 import pytest
+from packaging.pylock import Pylock
 
 from nab.cli import run
 from nab.config.model import read_pyproject_config
@@ -66,9 +67,10 @@ def test_localhost_file_index_keeps_query_and_fragment(
     path = _project(tmp_path, url, ("demo==1.0",))
     lock = tmp_path / "pylock.toml"
     assert run(("lock", str(path), "--offline", "--output", str(lock))) == 0
-    (package,) = toml_io.load_path(lock)["packages"]
-    assert package["index"] == url
-    assert package["wheels"][0]["hashes"]["sha256"] == hashlib.sha256(wheel).hexdigest()
+    (package,) = Pylock.from_dict(toml_io.load_path(lock)).packages
+    assert package.wheels
+    assert package.index == url
+    assert package.wheels[0].hashes["sha256"] == hashlib.sha256(wheel).hexdigest()
 
 
 def test_flat_wheelhouse_supplies_hashes_for_lock_and_download(tmp_path: Path) -> None:
@@ -84,10 +86,9 @@ def test_flat_wheelhouse_supplies_hashes_for_lock_and_download(tmp_path: Path) -
     downloads = tmp_path / "downloads"
 
     assert run(("lock", str(path), "--offline", "--output", str(lock))) == 0
-    (package,) = toml_io.load_path(lock)["packages"]
-    assert package["wheels"][0]["hashes"] == {
-        "sha256": hashlib.sha256(wheel).hexdigest()
-    }
+    (package,) = Pylock.from_dict(toml_io.load_path(lock)).packages
+    assert package.wheels
+    assert package.wheels[0].hashes == {"sha256": hashlib.sha256(wheel).hexdigest()}
     assert run(("download", str(path), "--offline", "--output", str(downloads))) == 0
     assert (downloads / filename).read_bytes() == wheel
 

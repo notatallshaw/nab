@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 from packaging.pylock import Pylock
+from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from nab._commands.lock import (
@@ -282,7 +283,7 @@ class TestNoEmitWorkspace:
         pylock.validate()
         packages = {package.name: package for package in pylock.packages}
         assert set(packages) == ({"foo"} if omit_member else {"alpha", "foo"})
-        assert packages["foo"].dependencies == (
+        assert packages[canonicalize_name("foo")].dependencies == (
             None if omit_member else [{"name": "alpha"}]
         )
         if omit_member and not universal:

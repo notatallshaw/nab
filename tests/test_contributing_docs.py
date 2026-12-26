@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import itertools
 import shlex
-import subprocess
-import sys
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -21,7 +19,7 @@ from dependency_groups import DependencyGroupResolver
 from packaging.utils import canonicalize_name
 
 from ._markdown import commands
-from ._subprocess import unmeasured_subprocess_env
+from ._subprocess import run_python, unmeasured_subprocess_env
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -174,23 +172,18 @@ def test_documented_pytest_arguments_are_accepted() -> None:
     env.pop("PYTEST_ADDOPTS", None)
 
     for args in sorted(documented):
-        result = subprocess.run(  # noqa: S603 - arguments come from the page
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                *args,
-                "--collect-only",
-                "-q",
-                # Parse the arguments and resolve their paths, collect no test.
-                "--ignore-glob=*",
-            ],
-            capture_output=True,
-            text=True,
+        result = run_python(
+            "-m",
+            "pytest",
+            *args,
+            "--collect-only",
+            "-q",
+            # Parse the arguments and resolve their paths, collect no test.
+            "--ignore-glob=*",
             cwd=REPO_ROOT,
             env=env,
-            check=False,
         )
+
         assert result.returncode != pytest.ExitCode.USAGE_ERROR, (
             f"contributing.md documents `pytest {shlex.join(args)}`, which the "
             f"installed pytest will not run:\n{result.stdout}{result.stderr}"

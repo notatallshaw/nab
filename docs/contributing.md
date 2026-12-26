@@ -219,8 +219,9 @@ over its own scope:
 .venv/bin/nox -s "types(checker='pyright')"   # or mypy, ty, pyrefly, zuban
 ```
 
-CI runs all five rather than one, so a change pyright accepts can still fail the matrix; the trees
-are `TYPED_TREES` in `noxfile.py`.
+All five checkers cover the packages and the scripts in `tasks/`. Pyright also checks the CLI and
+resolver test suites. See `TYPED_TREES` in `noxfile.py` and `[tool.pyright]` in `pyproject.toml` for
+the checked paths.
 
 ## The build backend
 

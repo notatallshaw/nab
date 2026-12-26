@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import enum
 from pathlib import Path
-from types import NoneType
+from types import NoneType, new_class
 from typing import Literal, NewType
 
 import pytest
@@ -50,7 +50,7 @@ def _render(value: object) -> str:
     return str(value)
 
 
-def _layer(*, rdefault: object, **fields: str) -> Layer:
+def _layer(*, rdefault: object, **fields: str) -> Layer[object]:
     """A ladder half carrying the hooks every keyed row has to declare."""
     return Layer(rdefault=rdefault, parse=_parse, render=_render, **fields)
 
@@ -254,33 +254,31 @@ class TestWhatIsRefusedAsTheTableIsBuilt:
 
         assert build_options(Fixture)[0].rdefault is None
 
-    def test_one_name_declared_twice_is_refused_as_the_body_binds_it(self) -> None:
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            (
+                Switch(default=False, help="check the lock"),
+                Switch(default=True, help="replace it"),
+            ),
+            (Switch(default=False, help="check the lock"), True),
+            (False, Switch(default=True, help="replace the default")),
+        ],
+    )
+    def test_a_row_cannot_share_a_name_with_another_binding(
+        self,
+        first: Switch | bool,
+        second: Switch | bool,
+    ) -> None:
+        # Bind twice in the namespace prepared by Table's metaclass.
+        def bind(namespace: dict[str, object]) -> None:
+            namespace["locked"] = first
+            namespace["locked"] = second
+
         with pytest.raises(ValueError, match="locked is declared twice in one table"):
-
-            class Fixture(Table, on=GLOBAL, docs="reference/cli.md"):
-                """Two rows under one name, where the second would win."""
-
-                locked = Switch(default=False, help="check the lock is current")
-                locked = Switch(default=True, help="the row that would have won")  # noqa: PIE794 - the point of the case
-
-    def test_a_row_rebound_to_a_plain_value_is_refused_as_well(self) -> None:
-        """The direction that would otherwise drop the row and raise nothing."""
-        with pytest.raises(ValueError, match="locked is declared twice in one table"):
-
-            class Fixture(Table, on=GLOBAL, docs="reference/cli.md"):
-                """A row a later binding replaces with something that is not one."""
-
-                locked = Switch(default=False, help="check the lock is current")
-                locked = True  # noqa: PIE794 - the point of the case
-
-    def test_a_row_landing_on_a_name_already_bound_is_refused(self) -> None:
-        with pytest.raises(ValueError, match="width is declared twice in one table"):
-
-            class Fixture(Table, on=GLOBAL, docs="reference/cli.md"):
-                """A plain attribute a row then lands on."""
-
-                width = 88
-                width = Count(help="how wide the report runs")  # noqa: PIE794 - the point of the case
+            new_class(
+                "Fixture", (Table,), {"on": GLOBAL, "docs": "reference/cli.md"}, bind
+            )
 
     def test_a_value_row_written_without_its_subscript_is_refused(self) -> None:
         class Fixture(Table, on=GLOBAL, docs="reference/cli.md"):
@@ -410,36 +408,31 @@ def test_a_row_under_no_key_reads_its_tokens_as_nothing() -> None:
     assert build_option(_only(Fixture)).tokens is None
 
 
-def test_a_table_refuses_needs_without_under() -> None:
-    """``needs`` names the keys of a table, so there has to be one."""
-    with pytest.raises(ValueError, match="Fixture declares needs without under"):
+@pytest.mark.parametrize(
+    ("parent", "key", "message"),
+    [
+        ("", "python", "Fixture declares needs without under"),
+        (
+            "matrix",
+            "python_order",
+            "Fixture needs 'python_order', which it does not declare",
+        ),
+    ],
+)
+def test_needs_requires_a_parent_and_a_declared_key(
+    parent: str, key: str, message: str
+) -> None:
+    """A row named python_order declares the hyphenated key python-order."""
+    row = Value[str | None](help="a property of the target")
 
-        class Fixture(
-            Table,
+    with pytest.raises(ValueError, match=message):
+        type(
+            "Fixture",
+            (Table,),
+            {key: row},
             on=("lock",),
             scope=Scope.PROJECT,
             docs="reference/cli.md",
-            needs=("python",),
-        ):
-            """A table naming a needed key without an ``under``."""
-
-            python = Value[str | None](help="the python range")
-
-
-def test_a_table_refuses_needs_it_does_not_declare() -> None:
-    """``needs`` takes the hyphenated name, which is the one the row carries."""
-    with pytest.raises(
-        ValueError, match="Fixture needs 'python_order', which it does not declare"
-    ):
-
-        class Fixture(
-            Table,
-            on=("lock",),
-            scope=Scope.PROJECT,
-            docs="reference/cli.md",
-            under="matrix",
-            needs=("python_order",),
-        ):
-            """A table naming a needed key with underscores, not the hyphenated name."""
-
-            python_order = Value[str | None](help="the direction the axis aligns")
+            under=parent,
+            needs=(key,),
+        )

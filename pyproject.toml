@@ -598,7 +598,8 @@ reportUnnecessaryIsInstance = "none"
 executionEnvironments = [
     { root = "nab-resolver/tests", reportMissingParameterType = "none", reportMissingTypeArgument = "none", reportUnknownLambdaType = "none" },
 ]
-# Include the CLI bijection, CI scripts, and standalone test programs.
+# Nox uses the standalone script paths here to build the file lists for
+# the other checkers. Pyright also checks the CLI and resolver suites.
 include = [
     "nab-resolver/src",
     "nab-resolver/tests",
@@ -616,7 +617,7 @@ include = [
     "tests/_hidden_backend.py",
     "tests/lazy_import_checks.py",
     "tasks",
-    "tests/tooling",
+    "tests",
     "noxfile.py",
     "nab-project/test-support/nab_test_support/property_budgets.py",
     "nab-project/tests/data/backends/cache_backend.py",

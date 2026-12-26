@@ -13,7 +13,11 @@ TREES = {*(f"{member}/src" for member in MEMBERS), "src"}
 
 
 def test_checker_settings_cover_every_shipped_tree() -> None:
-    assert set(TOOLS["pyright"]["include"]) >= TREES | {"tasks", "tests/tooling"}
+    assert set(TOOLS["pyright"]["include"]) >= TREES | {
+        "tasks",
+        "tests",
+        "nab-resolver/tests",
+    }
     assert set(TOOLS["pyrefly"]["project-includes"]) >= TREES | {"tasks"}
     assert set(TOOLS["mypy"]["mypy_path"]) >= TREES
 
