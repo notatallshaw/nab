@@ -8,6 +8,7 @@ from typing import TypeAlias
 import pytest
 
 from nab_markersets._algebra import environment, formula
+from nab_markersets._compat import override
 
 EnvironmentValue: TypeAlias = str | frozenset[str]
 
@@ -19,6 +20,7 @@ class ObservedEnvironment(UserDict[str, EnvironmentValue]):
         self.reads: set[str] = set()
         super().__init__(values)
 
+    @override
     def __getitem__(self, key: str) -> EnvironmentValue:
         """Record the requested key before reading it from the environment."""
         self.reads.add(key)

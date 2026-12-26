@@ -17,6 +17,7 @@ def test_checker_settings_cover_every_shipped_tree() -> None:
         "tasks",
         "tests",
         "nab-candidates/tests",
+        "nab-markersets/tests",
         "nab-resolver/tests",
     }
     assert set(TOOLS["pyrefly"]["project-includes"]) >= TREES | {"tasks"}

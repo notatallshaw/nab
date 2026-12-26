@@ -11,18 +11,23 @@ from nab_markersets._algebra import clauses as clause_forms
 from nab_markersets._algebra import formula, partitions, rendering, work
 from nab_markersets._algebra import operations as engine
 from nab_markersets._algebra import rows as row_operations
+from nab_markersets._compat import override
 from nab_markersets.errors import IntractableMarkerSet
 from nab_markersets.markersets import DecisionStore, MarkerSet
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
+
+
+def _assignments(
+    variables: tuple[str, ...], points: Iterable[tuple[str, ...]]
+) -> tuple[dict[str, str], ...]:
+    return tuple(dict(zip(variables, values, strict=True)) for values in points)
 
 
 _VARIABLES = ("sys_platform", "os_name", "platform_machine")
 _VALUES = (("linux", "win32"), ("posix", "nt"), ("x86_64", "aarch64"))
-_ENVIRONMENTS = tuple(
-    dict(zip(_VARIABLES, values, strict=True)) for values in product(*_VALUES)
-)
+_ENVIRONMENTS = _assignments(_VARIABLES, product(*_VALUES))
 _MEMBER_NAMES = ("a", "b", "c", "d")
 
 
@@ -107,9 +112,8 @@ def test_cover_masks_retain_patterns_above_bit_64() -> None:
         "implementation_name",
         "platform_python_implementation",
     )
-    environments = tuple(
-        dict(zip(variables, values, strict=True))
-        for values in product(("selected", "other"), repeat=len(variables))
+    environments = _assignments(
+        variables, product(("selected", "other"), repeat=len(variables))
     )
     source = _point_marker(dict.fromkeys(variables, "selected"))
     within = _point_universe(environments)
@@ -409,11 +413,12 @@ def test_work_limit_precedes_normalization_and_large_child_stack(
     charges = []
     iterated = []
 
-    class TrackedChildren(tuple):
+    class TrackedChildren(tuple[formula.Formula, ...]):
         """Observe when the real child sequence is copied into the work stack."""
 
         __slots__ = ()
 
+        @override
         def __iter__(self) -> Iterator[formula.Formula]:
             iterated.append(True)
             return super().__iter__()

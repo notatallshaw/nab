@@ -34,11 +34,11 @@ if TYPE_CHECKING:
     from packaging._parser import MarkerAtom, MarkerList, Op
 
     # The walkers read the parser's recursive node types without mutating them.
-    MarkerOperand: TypeAlias = "Variable | Value"
-    MarkerComparison: TypeAlias = "tuple[MarkerOperand, Op, MarkerOperand]"
-    MarkerNode: TypeAlias = "MarkerAtom | MarkerList | str"
-    NodeKey: TypeAlias = "tuple[object, ...]"
-    AxisValue: TypeAlias = "str | AbstractSet[str] | bool"
+    MarkerOperand: TypeAlias = Variable | Value
+    MarkerComparison: TypeAlias = tuple[MarkerOperand, Op, MarkerOperand]
+    MarkerNode: TypeAlias = MarkerAtom | MarkerList | str
+    NodeKey: TypeAlias = tuple[object, ...]
+    AxisValue: TypeAlias = str | AbstractSet[str] | bool
 
 
 # Axis kinds. Atoms on one axis share a partition and are constant on each cell.
