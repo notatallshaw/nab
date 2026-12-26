@@ -18,6 +18,10 @@ import pytest
 from tasks import build_dists
 from tasks import verify_published as published
 
+from nab_provider.testing import make_metadata
+
+from ._local_artifacts import make_wheel_archive
+
 _CHECK_INSTALLED = Path(__file__).resolve().parents[1] / "tasks" / "check_installed.py"
 
 
@@ -101,7 +105,7 @@ def test_build_rejects_missing_or_unexpected_release_files(
         (dist / "nab-index" / add).write_bytes(b"extra")
 
     # The fixture already holds the files the build commands would leave.
-    monkeypatch.setattr(build_dists, "_run", Mock(return_value=""))
+    monkeypatch.setattr(build_dists, "run", Mock(return_value=""))
 
     with pytest.raises(SystemExit) as error:
         build_dists.build_all(dist, "1234567890")
@@ -109,6 +113,25 @@ def test_build_rejects_missing_or_unexpected_release_files(
     for filename in (remove, add):
         if filename:
             assert filename in str(error.value)
+
+
+def test_install_checks_use_only_packages_in_the_target(tmp_path: Path) -> None:
+    python = build_dists.create_install_env(tmp_path / "target")
+    wheel = tmp_path / "example-1-py3-none-any.whl"
+    metadata = make_metadata("example", "1", "packaging")
+    wheel.write_bytes(make_wheel_archive("example", "1", metadata, "py3-none-any"))
+
+    build_dists.install(python, "--no-index", "--no-deps", str(wheel))
+
+    check = Path(__file__).with_name("native_install_checks.py")
+    build_dists.run([str(python), "-I", str(check), "exact", "example"])
+    # The runner has packaging, but this deliberately incomplete install does not.
+    with pytest.raises(SystemExit, match="pip .*check"):
+        build_dists.check_installed(python)
+
+
+def _console(name: str, *, path: str) -> str:
+    return str(Path(path) / name)
 
 
 def test_smoke_installs_every_built_wheel_and_checks_both_entries(
@@ -119,26 +142,21 @@ def test_smoke_installs_every_built_wheel_and_checks_both_entries(
 
     def run(command: list[str], **kwargs: object) -> str:
         calls.append(command)
-        return "nab 0.0.3\n" if "--version" in command else ""
+        return "nab 0.0.3" if "--version" in command else ""
 
-    monkeypatch.setattr(build_dists, "_run", run)
-    monkeypatch.setattr(
-        build_dists.shutil, "which", lambda name, *, path: str(Path(path) / name)
-    )
+    monkeypatch.setattr(build_dists, "run", run)
+    monkeypatch.setattr(build_dists.shutil, "which", _console)
+
     build_dists.smoke_test(dist)
 
-    installs = [
-        command
-        for command in calls
-        if command[1:4] == ["-m", "pip", "install"] and "--upgrade" not in command
-    ]
-    assert len(installs) == 1
-    assert installs[0][4:] == [str(wheel) for wheel in wheels]
-
-    assert any(
-        command[1:] == ["-I", str(_CHECK_INSTALLED), *build_dists.PACKAGES]
-        for command in calls
-    )
+    pip = [command for command in calls if command[1:3] == ["-m", "pip"]]
+    install, check = pip
+    python = install[4]
+    assert python != sys.executable
+    runner = [sys.executable, "-m", "pip", "--python", python]
+    assert install == [*runner, "install", *map(str, wheels)]
+    assert check == [*runner, "check"]
+    assert [python, "-I", str(_CHECK_INSTALLED), *build_dists.PACKAGES] in calls
 
     versions = [command for command in calls if command[-1] == "--version"]
     assert len(versions) == 2
@@ -189,10 +207,9 @@ def test_smoke_rejects_a_wrong_installed_version(
         selected = "module" if command[1:3] == ["-m", "nab"] else "console"
         return f"nab {reported if selected == entry else '0.0.3'}"
 
-    monkeypatch.setattr(build_dists, "_run", run)
-    monkeypatch.setattr(
-        build_dists.shutil, "which", lambda name, *, path: str(Path(path) / name)
-    )
+    monkeypatch.setattr(build_dists, "run", run)
+    monkeypatch.setattr(build_dists.shutil, "which", _console)
+
     with pytest.raises(SystemExit, match="expected.*0.0.3"):
         build_dists.smoke_test(dist)
 
@@ -207,13 +224,14 @@ def test_smoke_requires_one_wheel_for_every_package(
         wheel.unlink()
     else:
         wheel.with_name("other.whl").write_bytes(wheel.read_bytes())
-    calls: list[list[str]] = []
-    monkeypatch.setattr(
-        build_dists, "_run", lambda command, **kwargs: calls.append(command) or ""
-    )
+
+    run = Mock()
+    monkeypatch.setattr(build_dists, "run", run)
+
     with pytest.raises(SystemExit, match="exactly one wheel"):
         build_dists.smoke_test(dist)
-    assert calls == []
+
+    run.assert_not_called()
 
 
 @pytest.mark.parametrize("copies", [0, 2])

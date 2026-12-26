@@ -15,25 +15,13 @@ Run through nox::
 from __future__ import annotations
 
 import email
-import subprocess
 import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
 
 from . import build_dists
-
-# The checked artifacts are the set the release publishes.
-PACKAGES = build_dists.PACKAGES
-
-
-def _run(command: list[str], *, cwd: Path | None = None) -> None:
-    """Run a command, streaming its output, and stop the check if it fails."""
-    print("+ " + " ".join(command), flush=True)
-    result = subprocess.run(command, check=False, cwd=cwd)
-    if result.returncode != 0:
-        msg = f"command failed: {' '.join(command)}"
-        raise SystemExit(msg)
+from .build_dists import PACKAGES, install, run
 
 
 def _find_links(dist_root: Path) -> list[str]:
@@ -42,10 +30,7 @@ def _find_links(dist_root: Path) -> list[str]:
     They point the nab-* cross-dependencies at the in-tree build rather than an
     older release on PyPI.
     """
-    links: list[str] = []
-    for package in PACKAGES:
-        links += ["--find-links", str(dist_root / package)]
-    return links
+    return [arg for name in PACKAGES for arg in ("--find-links", str(dist_root / name))]
 
 
 def _dist_info(names: list[str]) -> str:
@@ -64,19 +49,20 @@ def _install_each_sdist(dist_root: Path, scratch: Path) -> None:
     for package in PACKAGES:
         sdist = build_dists.sdist_file(dist_root, package)
         python = build_dists.create_install_env(scratch / f"sdist-{package}")
-        _run([str(python), "-m", "pip", "install", *links, str(sdist)])
+        install(python, *links, str(sdist))
         build_dists.check_installed(python, package)
+
         if package == "nab-resolver":
             test = build_dists.REPO_ROOT / "nab-resolver/tests/test_import_footprint.py"
-            _run([str(python), "-I", str(test), "--stdlib-only"])
-        if package == "nab-index":
+            run([str(python), "-I", str(test), "--stdlib-only"])
+        elif package == "nab-index":
             test = build_dists.REPO_ROOT / "nab-index/tests/test_standalone.py"
-            _run([str(python), "-I", str(test)])
+            run([str(python), "-I", str(test)])
             _check_index_backends(dist_root, python)
-        if package == "nab-provider":
+        elif package == "nab-provider":
             test = build_dists.REPO_ROOT / "nab-provider/tests/test_provider_imports.py"
-            _run([str(python), "-I", str(test)])
-        if package == "nab":
+            run([str(python), "-I", str(test)])
+        elif package == "nab":
             _check_optional_backends(dist_root, python)
 
 
@@ -85,8 +71,8 @@ def _check_index_backends(dist_root: Path, python: Path) -> None:
     wheel = build_dists.wheel_file(dist_root, "nab-index")
     test = build_dists.REPO_ROOT / "nab-index/tests/http_backend_install_checks.py"
     extras = f"nab-index[httpx,httpx2] @ {wheel.as_uri()}"
-    _run([str(python), "-m", "pip", "install", extras])
-    _run([str(python), "-I", str(test), "--with-http2", "--without-urllib3"])
+    install(python, extras)
+    run([str(python), "-I", str(test), "--with-http2", "--without-urllib3"])
 
 
 def _check_optional_backends(dist_root: Path, python: Path) -> None:
@@ -94,13 +80,13 @@ def _check_optional_backends(dist_root: Path, python: Path) -> None:
     test = build_dists.REPO_ROOT / "nab-index/tests/http_backend_install_checks.py"
     installed = build_dists.REPO_ROOT / "tasks/check_installed.py"
     runner = str(python)
-    _run([runner, "-m", "pip", "install", "httpx", "httpx2"])
-    _run([runner, "-I", str(installed), "--without-http2"])
-    _run([runner, "-I", str(test), "--without-http2"])
+    install(python, "httpx", "httpx2")
+    run([runner, "-I", str(installed), "--without-http2"])
+    run([runner, "-I", str(test), "--without-http2"])
 
     wheel = build_dists.wheel_file(dist_root, "nab")
-    _run([runner, "-m", "pip", "install", f"nab[httpx2] @ {wheel.as_uri()}"])
-    _run([runner, "-I", str(test), "--with-http2"])
+    install(python, f"nab[httpx2] @ {wheel.as_uri()}")
+    run([runner, "-I", str(test), "--with-http2"])
 
 
 def _check_solver_only(dist_root: Path, scratch: Path) -> None:
@@ -111,8 +97,8 @@ def _check_solver_only(dist_root: Path, scratch: Path) -> None:
         for package in ("nab-resolver", "nab-candidates")
     ]
     # Packaging is a dependency of the PEP 440 adapter, outside this test's path.
-    _run([str(python), "-m", "pip", "install", "--no-deps", *wheels])
-    _run(
+    install(python, "--no-deps", *wheels)
+    run(
         [str(python), "-E", "-s", "-m", "tests.test_solver_only"],
         cwd=build_dists.source_dir("nab-candidates"),
     )
