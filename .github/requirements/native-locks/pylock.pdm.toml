@@ -44,18 +44,18 @@ sha256 = "cb345dc4f76f6b37f768d7a0b3e9cf5c700dfcb7a6356af8ab46a11f666edbe7"
 
 [[packages]]
 name = "argcomplete"
-version = "3.9.1"
+version = "3.9.3"
 requires-python = ">=3.10"
 index = "https://pypi.org/simple/"
 
 [[packages.wheels]]
-name = "argcomplete-3.9.1-py3-none-any.whl"
-upload-time = 2026-12-10T16:57:41.533879+00:00
-url = "https://files.pythonhosted.org/packages/2c/77/2beca712cbe28d13c3f5a67abcd83e0903727bdd45b2a3c9a2506bab8bd3/argcomplete-3.9.1-py3-none-any.whl"
-size = 45777
+name = "argcomplete-3.9.3-py3-none-any.whl"
+upload-time = 2026-12-19T04:48:10.239977+00:00
+url = "https://files.pythonhosted.org/packages/9a/7a/e32fbe6c4ef02934fa1188035039d5bc9d5b8928c8e8d4f74ab78bd31e9c/argcomplete-3.9.3-py3-none-any.whl"
+size = 45288
 
 [packages.wheels.hashes]
-sha256 = "5bb5a4babbc5d57d2a5a935a3fd2f544f81085ef0102ef47be573f88b5ac2b21"
+sha256 = "ef2964bcf8ec0b46015be696bf5fa2ad78e2f3b176163da58a0439f01a11cc3b"
 
 [[packages]]
 name = "blinker"
@@ -644,7 +644,7 @@ sha256 = "184ab6a8b4653ad148ab9bedab2c8b5c79c83736b3a7ece1d5c629780cccbb5b"
 
 [tool.nab]
 nab-version = "0.0.36.dev0"
-created-at = 2026-12-26T00:57:09.333573+00:00
+created-at = 2026-12-26T23:20:28.063343+00:00
 command-line = [
     "nab",
     "lock",
@@ -665,6 +665,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "e45169f7b33f1529a641ca5378efb08a4fd4561c24bb2df2dbf5688e351fdd0a"
-selection-inputs-sha256 = "6109aa528a460c85c865f40bcf742455c73e96c7724802de2608a3e4032042a8"
-contents-sha256 = "a6e3faae8f8828946cdb534e2e6f3f61262180ba5a9aa5283cbf0f0917ddd7f7"
+all-inputs-sha256 = "e59f97671ec33c186822f1f19945475fb87bb196b3bbf9c2947765b46ab66407"
+selection-inputs-sha256 = "a9fbc344acee8c954d3d0f55196b219c7752a92cacbd0e3eaa29d07c7e303764"
+contents-sha256 = "3def23f5302e5a8cd2fc7b452eb996bde1e39533f3672641922d2d2c50ea98ed"

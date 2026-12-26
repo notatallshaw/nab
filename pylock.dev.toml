@@ -179,28 +179,28 @@ sha256 = "c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026"
 
 [[packages]]
 name = "argcomplete"
-version = "3.9.1"
+version = "3.9.3"
 marker = "\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"nox\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"types\" in dependency_groups"
 requires-python = ">=3.10"
 index = "https://pypi.org/simple/"
 
 [packages.sdist]
-name = "argcomplete-3.9.1.tar.gz"
-upload-time = 2026-12-10T16:57:42.724439+00:00
-url = "https://files.pythonhosted.org/packages/5b/cb/cfe53c9a30fdd57bc0bf69b8b25cf3f7b136e871ea381282cf8a77c3da3d/argcomplete-3.9.1.tar.gz"
-size = 84145
+name = "argcomplete-3.9.3.tar.gz"
+upload-time = 2026-12-19T04:48:11.358778+00:00
+url = "https://files.pythonhosted.org/packages/81/49/ed5eda857def796df933e7f09e44af15f585408f5baa80fe0415197ff751/argcomplete-3.9.3.tar.gz"
+size = 85500
 
 [packages.sdist.hashes]
-sha256 = "d69812b827ca8e5fb8fdac2c2732660f23bc5aa79ff2311379ae4d0c547abbe0"
+sha256 = "4a5c5e3fa695b75c0d8691c9240d9720c076f22590009f34f3ee5695f8bef138"
 
 [[packages.wheels]]
-name = "argcomplete-3.9.1-py3-none-any.whl"
-upload-time = 2026-12-10T16:57:41.533879+00:00
-url = "https://files.pythonhosted.org/packages/2c/77/2beca712cbe28d13c3f5a67abcd83e0903727bdd45b2a3c9a2506bab8bd3/argcomplete-3.9.1-py3-none-any.whl"
-size = 45777
+name = "argcomplete-3.9.3-py3-none-any.whl"
+upload-time = 2026-12-19T04:48:10.239977+00:00
+url = "https://files.pythonhosted.org/packages/9a/7a/e32fbe6c4ef02934fa1188035039d5bc9d5b8928c8e8d4f74ab78bd31e9c/argcomplete-3.9.3-py3-none-any.whl"
+size = 45288
 
 [packages.wheels.hashes]
-sha256 = "5bb5a4babbc5d57d2a5a935a3fd2f544f81085ef0102ef47be573f88b5ac2b21"
+sha256 = "ef2964bcf8ec0b46015be696bf5fa2ad78e2f3b176163da58a0439f01a11cc3b"
 
 [[packages]]
 name = "ast-serialize"
@@ -4417,28 +4417,28 @@ sha256 = "9c67ede964192c970426aa09d6a7ccfb6a5e41b75462309d93547c6a11e15b10"
 
 [[packages]]
 name = "linkify-it-py"
-version = "2.2.2"
+version = "2.2.3"
 marker = "(\"docs\" in dependency_groups or \"docs-live\" in dependency_groups) and (python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")"
 requires-python = ">=3.10"
 index = "https://pypi.org/simple/"
 
 [packages.sdist]
-name = "linkify_it_py-2.2.2.tar.gz"
-upload-time = 2026-12-17T12:29:34.997032+00:00
-url = "https://files.pythonhosted.org/packages/3a/21/aeafa270264c3669b0b65014e56c23780b8c00f038af8db5f8a4ce0ac185/linkify_it_py-2.2.2.tar.gz"
-size = 36112
+name = "linkify_it_py-2.2.3.tar.gz"
+upload-time = 2026-12-19T07:01:38.234640+00:00
+url = "https://files.pythonhosted.org/packages/eb/8a/96f4a7347bf753e2b383d4b6234ad3a913549015472884c85ff3705b6663/linkify_it_py-2.2.3.tar.gz"
+size = 39782
 
 [packages.sdist.hashes]
-sha256 = "974aaec3a48b5045aa8f3416aeb0b8f54a39582216a8ec761e0bd2f67b090286"
+sha256 = "a0b0f5a80780d0898e414976c3f1aebba64247f2cdcefaa3f9565a8e1af7a767"
 
 [[packages.wheels]]
-name = "linkify_it_py-2.2.2-py3-none-any.whl"
-upload-time = 2026-12-17T12:29:33.690106+00:00
-url = "https://files.pythonhosted.org/packages/31/9f/944a9eba0883a252ff71f5dcface420ceb0037d5394b51740e3c2d7ca96f/linkify_it_py-2.2.2-py3-none-any.whl"
-size = 22869
+name = "linkify_it_py-2.2.3-py3-none-any.whl"
+upload-time = 2026-12-19T07:01:37.207155+00:00
+url = "https://files.pythonhosted.org/packages/fe/e2/e26daa8172ea1ca04bb6e1f54985f3089b5b1a565de84a0a1b7e28a91c3d/linkify_it_py-2.2.3-py3-none-any.whl"
+size = 23805
 
 [packages.wheels.hashes]
-sha256 = "224df954e0a9409b6ec36ce0968edb9c1c882e1ba76ba0523b29065d5bedc3cd"
+sha256 = "6f559c39c0a40dcb935f3b1e98c7ee6c82d9f1fe6da4d17bdc7be6276b1a647f"
 
 [[packages]]
 name = "lsprotocol"
@@ -7911,28 +7911,28 @@ sha256 = "a163dcaede0f1c021485e957a39245190e74249897e2ae4b2aa38595db237ee0"
 
 [[packages]]
 name = "soupsieve"
-version = "4.1.5"
+version = "4.1.6"
 marker = "(\"docs\" in dependency_groups or \"docs-live\" in dependency_groups) and (python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")"
 requires-python = ">=3.11.5"
 index = "https://pypi.org/simple/"
 
 [packages.sdist]
-name = "soupsieve-4.1.5.tar.gz"
-upload-time = 2026-12-12T18:35:43.733126+00:00
-url = "https://files.pythonhosted.org/packages/6a/1a/6be7f2948e3451db491bda7a8aaa4838d93c41953a3bc450ddba343b2038/soupsieve-4.1.5.tar.gz"
-size = 193121
+name = "soupsieve-4.1.6.tar.gz"
+upload-time = 2026-12-19T16:47:36.533828+00:00
+url = "https://files.pythonhosted.org/packages/57/81/cca525e61310a48ce0e1e52e91e6decd9dbdf3c2c349ff650a97fb401378/soupsieve-4.1.6.tar.gz"
+size = 206795
 
 [packages.sdist.hashes]
-sha256 = "ecf116ecab8a6e45683751760e7b0808a830695ee0323ccb297bb25cb2f40646"
+sha256 = "7bf8e1f92ffd3fffa5ed6e6bea5522ffebb7ea54e1d50e53552f3f5973bd6290"
 
 [[packages.wheels]]
-name = "soupsieve-4.1.5-py3-none-any.whl"
-upload-time = 2026-12-12T18:35:42.488489+00:00
-url = "https://files.pythonhosted.org/packages/c5/3b/91a60d8304276888a5f4cbf0430de9d8fe68e5ac15e0721f858d368c4011/soupsieve-4.1.5-py3-none-any.whl"
-size = 62697
+name = "soupsieve-4.1.6-py3-none-any.whl"
+upload-time = 2026-12-19T16:47:35.489736+00:00
+url = "https://files.pythonhosted.org/packages/68/61/738a07f9d9db838bb0b81d3c99f3e0c812cbff141863174fcd6d5dea5517/soupsieve-4.1.6-py3-none-any.whl"
+size = 66010
 
 [packages.wheels.hashes]
-sha256 = "dc826c879da19a5f4bac5bc326dbf02972eaae9fb63da33737ffa176112e073e"
+sha256 = "85558f511c7d71e6695637939f3ff5997d54100abeca44df0d02903fe9368808"
 
 [[packages]]
 name = "sphinx"
@@ -8295,7 +8295,7 @@ sha256 = "6e2cb0eef194e10c27ec0023bfeb25badbbb5868244cf5bc5bdc04e4464bf331"
 
 [[packages]]
 name = "starlette"
-version = "1.11.1"
+version = "1.11.2"
 marker = "\"docs-live\" in dependency_groups and (python_version == \"3.12\" or python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\")"
 requires-python = ">=3.11"
 dependencies = [
@@ -8305,22 +8305,22 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [packages.sdist]
-name = "starlette-1.11.1.tar.gz"
-upload-time = 2026-12-18T21:18:40.223864+00:00
-url = "https://files.pythonhosted.org/packages/96/0a/b60362b536207417381ff19d5efe78628d4610247609f650c5c91f6b1318/starlette-1.11.1.tar.gz"
-size = 2751180
+name = "starlette-1.11.2.tar.gz"
+upload-time = 2026-12-19T14:19:32.972544+00:00
+url = "https://files.pythonhosted.org/packages/91/87/250059077b15ef8892c054aa12a5cf4c7dc9e546c5d91bc07ccfb04c6e56/starlette-1.11.2.tar.gz"
+size = 2752172
 
 [packages.sdist.hashes]
-sha256 = "7a64dce8da5876dbb8d5d2e973c1c46e72afcdaa1ad69635a8162913e60c3649"
+sha256 = "1b1fea89bb142be4c71d5f5570ad4f113a418c5909c5bb351a69a041a4cd89dc"
 
 [[packages.wheels]]
-name = "starlette-1.11.1-py3-none-any.whl"
-upload-time = 2026-12-18T21:18:38.121500+00:00
-url = "https://files.pythonhosted.org/packages/35/70/1534f824662a75d52de400e00ad5e83b1b8f9e9922fa7e691cb2188abbf7/starlette-1.11.1-py3-none-any.whl"
-size = 81433
+name = "starlette-1.11.2-py3-none-any.whl"
+upload-time = 2026-12-19T14:19:31.431315+00:00
+url = "https://files.pythonhosted.org/packages/4f/c5/fe416a5a1e7666ad242bfe3fc875a3e0bc41636d0dbe55392ea6cabdda36/starlette-1.11.2-py3-none-any.whl"
+size = 81601
 
 [packages.wheels.hashes]
-sha256 = "46888dc77b765c260339ff1e0a60e99af9b3b7b2c99406f82659aa38d2fa289a"
+sha256 = "90b90d0111f9dee1411d613b4a57efb31e6cd8c3f506efddd5f7b15dd32e1aa1"
 
 [[packages]]
 name = "toml"
@@ -9815,7 +9815,7 @@ sha256 = "9a2cfe932f33a4807a3ea050456425e3fc0c54f47871e4a43b896bdb16b9d180"
 
 [tool.nab]
 nab-version = "0.0.36.dev0"
-created-at = 2026-12-26T00:56:32.624873+00:00
+created-at = 2026-12-26T23:20:12.470460+00:00
 command-line = [
     "nab",
     "lock",
@@ -9844,6 +9844,7 @@ command-line = [
     "release",
     "dists",
     "--no-emit-workspace",
+    "--upgrade",
 ]
 input-path = "pyproject.toml"
 mode = "universal"
@@ -9861,6 +9862,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "37da89f7d0e41c156c441f6c6f43e4b4e19a13fc44860dbfdd2e01c205b15df5"
-selection-inputs-sha256 = "198774125dcdd8241a2e991049a04b208814dd3ed237fb76b20c3ae3b19865be"
-contents-sha256 = "d65c595a6eae39ce26d46eae30ca67867db5ac449fb52eaea7cc9d1747e1d97f"
+all-inputs-sha256 = "d2dfc98c2f07cdeb224f5839dc81e33325bd68ff98d2314f1248d95dcf920e9d"
+selection-inputs-sha256 = "1924ce5f870e80691cf72c4b767662d452269adbe59418b8eb57d18d4b1f94aa"
+contents-sha256 = "d1cc3c96045a3f36f54a3bf8131ec827848f811fdacc74920ccf15fe01680bfa"
