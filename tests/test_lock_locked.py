@@ -9,6 +9,7 @@ reports when the tier defers.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
@@ -19,7 +20,7 @@ import tomli
 from packaging.version import Version
 
 from nab import _resolve
-from nab._commands.lock import _join_command, _join_for_cmd, _quote_for_cmd
+from nab._commands.lock import _join_command, _quote_for_cmd
 from nab.cli import run
 from nab_project.lockfile.model import (
     IndexPin,
@@ -1713,4 +1714,17 @@ def test_the_windows_remedy_quotes_what_cmd_reads_as_syntax() -> None:
         '"foo; sys_platform == ""win32"""'
     )
 
-    assert _join_for_cmd(["nab", "lock", "--extras", "gpu"]) == "nab lock --extras gpu"
+    assert (
+        _join_command(["nab", "lock", "--extras", "gpu"], windows=True)
+        == "nab lock --extras gpu"
+    )
+
+
+def test_lock_remedy_quotes_constraints_for_the_target_shell() -> None:
+    arguments = ["nab", "lock", "--project-constraint", "foo<2", "a b", ""]
+    windows = 'nab lock --project-constraint "foo<2" "a b" ""'
+    posix = "nab lock --project-constraint 'foo<2' 'a b' ''"
+
+    assert _join_command(arguments, windows=True) == windows
+    assert _join_command(arguments, windows=False) == posix
+    assert _join_command(arguments) == (windows if sys.platform == "win32" else posix)

@@ -46,6 +46,7 @@ if TYPE_CHECKING:
 
 
 _GENERATOR = _ROOT / "tasks" / "gen_cli.py"
+_SIGNATURE_CHECKS = _ROOT / "tests" / "cli_bijection.py"
 _SPEC = _ROOT / "src" / "nab" / "_cli" / "spec.py"
 _REGISTRY = _ROOT / "src" / "nab" / "config" / "registry.py"
 _REFERENCE = _ROOT / "docs" / "reference" / "cli.md"
@@ -205,6 +206,30 @@ def test_every_root_row_carries_the_fields_the_walk_reads() -> None:
 
 def test_the_commands_are_declared_in_one_order() -> None:
     assert list(spec.DISPATCH) == list(spec.COMMANDS) == list(spec.PATH_DESTS)
+
+
+def test_signature_checks_do_not_load_commands_at_runtime() -> None:
+    finished = run_python("-I", "-S", _SIGNATURE_CHECKS)
+
+    assert finished.returncode == 0, finished.stderr
+
+
+def test_signature_checks_cover_every_command_argument() -> None:
+    tree = ast.parse(_SIGNATURE_CHECKS.read_text(encoding="utf-8"))
+    calls = sorted(
+        (node for node in ast.walk(tree) if isinstance(node, ast.Call)),
+        key=lambda node: node.lineno,
+    )
+
+    for call, (name, _, function) in zip(calls, optiondefs.COMMANDS, strict=True):
+        options = _declared(name)
+
+        assert isinstance(call.func, ast.Name)
+        assert call.func.id == function
+        assert len(call.args) == sum(option.is_positional for option in options)
+        assert [keyword.arg for keyword in call.keywords] == [
+            option.dest for option in options if not option.is_positional
+        ]
 
 
 def test_every_coerced_dest_is_a_path_the_command_takes() -> None:

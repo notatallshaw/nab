@@ -1112,14 +1112,14 @@ def _quote_for_cmd(argument: str) -> str:
     return '"' + argument.replace('"', '""') + '"'
 
 
-def _join_for_cmd(arguments: Iterable[str]) -> str:
-    """Join ``arguments`` into one line a Windows shell splits back into them."""
-    return " ".join(_quote_for_cmd(argument) for argument in arguments)
+def _join_command(
+    arguments: Iterable[str], *, windows: bool = sys.platform == "win32"
+) -> str:
+    """Render a lock command for cmd.exe on Windows or a POSIX shell elsewhere."""
+    if windows:
+        return " ".join(_quote_for_cmd(argument) for argument in arguments)
 
-
-_join_command: Callable[[Iterable[str]], str] = (
-    _join_for_cmd if sys.platform == "win32" else shlex.join
-)
+    return shlex.join(arguments)
 
 
 class _LockRun(Record):
