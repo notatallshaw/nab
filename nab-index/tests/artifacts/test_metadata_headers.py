@@ -9,16 +9,28 @@ import pytest
 from nab_index.metadata import metadata_header_block, requires_python_header
 
 
-@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    "separator",
+    ["\n\n", "\r\n\r\n", "\r\r", "\n\r", "\n\r\n", "\r\r\n", "\r\n\n", "\r\n\r"],
+)
 @pytest.mark.parametrize("body", ["Description.\r\n", "First.\n\nSecond.\n"])
-def test_metadata_stops_at_the_first_blank_line(newline: str, body: str) -> None:
-    headers = newline.join(["Name: foo", "Version: 1.0", "", ""])
+def test_metadata_stops_at_the_first_blank_line(separator: str, body: str) -> None:
+    headers = "Name: foo\r\nVersion: 1.0" + separator
 
     assert metadata_header_block(headers + body) == headers
 
 
-def test_document_without_a_blank_line_comes_back_whole() -> None:
-    text = "Name: foo\nVersion: 1.0\n"
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_an_empty_header_block_keeps_only_its_line_ending(newline: str) -> None:
+    text = newline + "Requires-Python: >=4"
+
+    assert metadata_header_block(text) == newline
+    assert requires_python_header(text) is None
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_document_without_a_blank_line_comes_back_whole(newline: str) -> None:
+    text = newline.join(["Name: foo", "Version: 1.0", ""])
 
     assert metadata_header_block(text) is text
 

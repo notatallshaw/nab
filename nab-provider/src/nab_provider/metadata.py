@@ -311,17 +311,11 @@ def _logical_lines(text: str) -> list[str]:
     return _logical_line_boundary(text).split(text)
 
 
-def _description_start(text: str) -> int:
-    """Return the index where a ``Description:`` line starts in ``text``, or -1."""
-    if text.startswith("Description:"):
-        return 0
-    at = text.find("\nDescription:")
-    return -1 if at < 0 else at + 1
-
-
 def metadata_without_description(text: str) -> str:
     """Remove the first case-sensitive ``Description:`` field and its folds."""
-    start = _description_start(text)
+    start = text.find("Description:")
+    while start > 0 and text[start - 1] not in "\r\n":
+        start = text.find("Description:", start + 1)
     if start < 0:
         return text
 

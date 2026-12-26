@@ -346,6 +346,16 @@ class TestMetadataWithoutDescription:
         text = "Summary: foo\n Description: still the summary\nVersion: 1.0\n"
         assert metadata_without_description(text) is text
 
+    def test_only_the_first_field_is_removed_with_mixed_line_endings(self) -> None:
+        text = (
+            "Name: foo\rDescription: First\r  more\nVersion: 1.0\nDescription: Second\n"
+        )
+
+        assert (
+            metadata_without_description(text)
+            == "Name: foo\rVersion: 1.0\nDescription: Second\n"
+        )
+
     def test_field_opening_the_document(self) -> None:
         text = "Description: Foo\n        more\nName: foo\nVersion: 1.0\n"
         assert metadata_without_description(text) == "Name: foo\nVersion: 1.0\n"
