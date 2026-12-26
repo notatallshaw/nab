@@ -99,30 +99,6 @@ def non_empty_ranges(draw: st.DrawFn) -> Range[int]:
 
 
 @st.composite
-def dependency_ranges(draw: st.DrawFn) -> Range[int]:
-    """Generate ranges suitable for dependency constraints.
-
-    Excludes empty ranges; an empty dependency is unsatisfiable on its
-    face which makes the resolver's behavior trivial to predict.
-    """
-    candidate = draw(version_ranges())
-    if candidate.is_empty:
-        return Range.full()
-    return candidate
-
-
-@st.composite
-def dependency_ranges_with_empty(draw: st.DrawFn) -> Range[int]:
-    """Generate ranges that may include empty ranges.
-
-    An empty dependency range means "this version requires something
-    impossible". The resolver must reject such versions rather than
-    crash or include them in a solution.
-    """
-    return draw(version_ranges())
-
-
-@st.composite
 def terms(draw: st.DrawFn) -> Term[str, int]:
     """Generate a random ``Term[str, int]`` for package ``pkg``."""
     constraint = draw(version_ranges())
@@ -138,6 +114,71 @@ def non_empty_terms(draw: st.DrawFn) -> Term[str, int]:
     return Term("pkg", constraint, positive=positive)
 
 
+def _requirements(
+    draw: st.DrawFn,
+    packages: list[str],
+    count: int,
+    ranges: st.SearchStrategy[Range[int]],
+) -> dict[str, Range[int]]:
+    """Choose distinct packages and give each its own constraint."""
+    # The requested count can exceed the remaining names in a small graph.
+    size = min(count, len(packages))
+    if not size:
+        return {}
+
+    names = draw(
+        st.lists(st.sampled_from(packages), min_size=size, max_size=size, unique=True)
+    )
+    return {name: draw(ranges) for name in names}
+
+
+def _versions(
+    draw: st.DrawFn,
+    packages: list[str],
+    package: str,
+    count: int,
+    *,
+    max_dependencies: int,
+    ranges: st.SearchStrategy[Range[int]],
+) -> dict[int, dict[str, Range[int]]]:
+    """Choose dependencies separately for each release, excluding self-edges."""
+    other = [name for name in packages if name != package]
+    versions = {}
+    for version in range(1, count + 1):
+        required = draw(st.integers(min_value=0, max_value=max_dependencies))
+        versions[version] = _requirements(draw, other, required, ranges)
+    return versions
+
+
+def _graph(
+    draw: st.DrawFn,
+    packages: list[str],
+    *,
+    max_versions: int,
+    max_dependencies: int,
+    ranges: st.SearchStrategy[Range[int]],
+) -> Graph:
+    """Build the releases before adding scenario-specific edges or roots."""
+    graph: Graph = {}
+    for package in packages:
+        count = draw(st.integers(min_value=1, max_value=max_versions))
+        graph[package] = _versions(
+            draw,
+            packages,
+            package,
+            count,
+            max_dependencies=max_dependencies,
+            ranges=ranges,
+        )
+    return graph
+
+
+def _add_root(draw: st.DrawFn, graph: Graph, limit: int) -> None:
+    """Require at least one package with a nonempty range at the root."""
+    count = draw(st.integers(min_value=1, max_value=min(limit, len(graph))))
+    graph["root"] = {1: _requirements(draw, list(graph), count, non_empty_ranges())}
+
+
 @st.composite
 def dependency_graphs(draw: st.DrawFn) -> Graph:
     """Generate a random dependency graph over up to 8 packages.
@@ -149,44 +190,10 @@ def dependency_graphs(draw: st.DrawFn) -> Graph:
     num_packages = draw(st.integers(min_value=2, max_value=8))
     packages = PACKAGE_NAMES[:num_packages]
 
-    graph: Graph = {}
-
-    for package in packages:
-        num_versions = draw(st.integers(min_value=1, max_value=5))
-        versions = list(range(1, num_versions + 1))
-        package_versions: dict[int, dict[str, Range[int]]] = {}
-        for version in versions:
-            num_deps = draw(st.integers(min_value=0, max_value=3))
-            deps: dict[str, Range[int]] = {}
-            other_packages = [p for p in packages if p != package]
-            if num_deps > 0 and other_packages:
-                dep_packages = draw(
-                    st.lists(
-                        st.sampled_from(other_packages),
-                        min_size=min(num_deps, len(other_packages)),
-                        max_size=min(num_deps, len(other_packages)),
-                        unique=True,
-                    )
-                )
-                for dep_package in dep_packages:
-                    deps[dep_package] = draw(dependency_ranges())
-            package_versions[version] = deps
-        graph[package] = package_versions
-
-    root_dep_count = draw(st.integers(min_value=1, max_value=min(3, len(packages))))
-    root_dep_packages = draw(
-        st.lists(
-            st.sampled_from(packages),
-            min_size=root_dep_count,
-            max_size=root_dep_count,
-            unique=True,
-        )
+    graph = _graph(
+        draw, packages, max_versions=5, max_dependencies=3, ranges=non_empty_ranges()
     )
-    root_deps: dict[str, Range[int]] = {
-        dep_package: draw(dependency_ranges()) for dep_package in root_dep_packages
-    }
-    graph["root"] = {1: root_deps}
-
+    _add_root(draw, graph, 3)
     return graph
 
 
@@ -210,7 +217,7 @@ def deep_chain_graphs(draw: st.DrawFn) -> Graph:
         for version in range(1, num_versions + 1):
             if index + 1 < len(packages):
                 versions_dict[version] = {
-                    packages[index + 1]: draw(dependency_ranges()),
+                    packages[index + 1]: draw(non_empty_ranges()),
                 }
             else:
                 versions_dict[version] = {}
@@ -221,9 +228,7 @@ def deep_chain_graphs(draw: st.DrawFn) -> Graph:
 
 
 @st.composite
-def pinning_cascade_graphs(
-    draw: st.DrawFn,
-) -> Graph:
+def pinning_cascade_graphs(draw: st.DrawFn) -> Graph:
     """Generate version-pinning cascades.
 
         pinner@1 -> pinned==1
@@ -259,9 +264,7 @@ def pinning_cascade_graphs(
 
 
 @st.composite
-def guaranteed_solvable_graphs(
-    draw: st.DrawFn,
-) -> Graph:
+def guaranteed_solvable_graphs(draw: st.DrawFn) -> Graph:
     """Generate graphs where a solution is guaranteed.
 
     Every package has a version 1 with no dependencies.  Whatever the
@@ -274,16 +277,12 @@ def guaranteed_solvable_graphs(
 
     graph: Graph = {}
     for package in packages:
-        versions_dict: dict[int, dict[str, Range[int]]] = {1: {}}
+        other = [p for p in packages if p != package]
         num_extra = draw(st.integers(min_value=0, max_value=3))
+        graph[package] = {1: {}}
         for version in range(2, 2 + num_extra):
-            other = [p for p in packages if p != package]
-            if other:
-                dep_pkg = draw(st.sampled_from(other))
-                versions_dict[version] = {dep_pkg: Range.full()}
-            else:
-                versions_dict[version] = {}
-        graph[package] = versions_dict
+            dependency = draw(st.sampled_from(other))
+            graph[package][version] = {dependency: Range.full()}
 
     root_deps = {p: Range.full() for p in packages}
     graph["root"] = {1: root_deps}
@@ -291,9 +290,7 @@ def guaranteed_solvable_graphs(
 
 
 @st.composite
-def small_exhaustive_graphs(
-    draw: st.DrawFn,
-) -> Graph:
+def small_exhaustive_graphs(draw: st.DrawFn) -> Graph:
     """Generate tiny graphs (2-3 packages, 1-3 versions) for brute-force comparison.
 
     Small enough that we can enumerate every (package, version) tuple
@@ -304,48 +301,15 @@ def small_exhaustive_graphs(
     num_packages = draw(st.integers(min_value=2, max_value=3))
     packages = PACKAGE_NAMES[:num_packages]
 
-    graph: Graph = {}
-    for package in packages:
-        num_versions = draw(st.integers(min_value=1, max_value=3))
-        package_versions: dict[int, dict[str, Range[int]]] = {}
-        for version in range(1, num_versions + 1):
-            num_deps = draw(st.integers(min_value=0, max_value=2))
-            deps: dict[str, Range[int]] = {}
-            other_packages = [p for p in packages if p != package]
-            if num_deps > 0 and other_packages:
-                dep_packages = draw(
-                    st.lists(
-                        st.sampled_from(other_packages),
-                        min_size=min(num_deps, len(other_packages)),
-                        max_size=min(num_deps, len(other_packages)),
-                        unique=True,
-                    )
-                )
-                for dep_package in dep_packages:
-                    deps[dep_package] = draw(dependency_ranges())
-            package_versions[version] = deps
-        graph[package] = package_versions
-
-    root_dep_count = draw(st.integers(min_value=1, max_value=min(2, len(packages))))
-    root_dep_packages = draw(
-        st.lists(
-            st.sampled_from(packages),
-            min_size=root_dep_count,
-            max_size=root_dep_count,
-            unique=True,
-        )
+    graph = _graph(
+        draw, packages, max_versions=3, max_dependencies=2, ranges=non_empty_ranges()
     )
-    root_deps: dict[str, Range[int]] = {
-        dep_package: draw(dependency_ranges()) for dep_package in root_dep_packages
-    }
-    graph["root"] = {1: root_deps}
+    _add_root(draw, graph, 2)
     return graph
 
 
 @st.composite
-def graph_and_constraints(
-    draw: st.DrawFn,
-) -> tuple[Graph, dict[str, Range[int]]]:
+def graph_and_constraints(draw: st.DrawFn) -> tuple[Graph, dict[str, Range[int]]]:
     """Draw a small graph together with constraints over its packages.
 
     Constraints lean toward singletons because pinning a package to one
@@ -355,30 +319,16 @@ def graph_and_constraints(
     graph = draw(small_exhaustive_graphs())
     packages = [p for p in graph if p != "root"]
     num_constraints = draw(st.integers(min_value=0, max_value=min(2, len(packages))))
-    constrained = (
-        draw(
-            st.lists(
-                st.sampled_from(packages),
-                min_size=num_constraints,
-                max_size=num_constraints,
-                unique=True,
-            )
-        )
-        if num_constraints
-        else []
-    )
     constraint_range = st.one_of(
-        st.builds(Range.singleton, st.integers(min_value=1, max_value=3)),
-        dependency_ranges(),
+        st.builds(Range[int].singleton, st.integers(min_value=1, max_value=3)),
+        non_empty_ranges(),
     )
-    constraints = {pkg: draw(constraint_range) for pkg in constrained}
+    constraints = _requirements(draw, packages, num_constraints, constraint_range)
     return graph, constraints
 
 
 @st.composite
-def empty_dep_graphs(
-    draw: st.DrawFn,
-) -> Graph:
+def empty_dep_graphs(draw: st.DrawFn) -> Graph:
     """Generate graphs where some dependencies use empty ranges.
 
     An empty range dependency means "this version requires something
@@ -388,48 +338,15 @@ def empty_dep_graphs(
     num_packages = draw(st.integers(min_value=2, max_value=4))
     packages = PACKAGE_NAMES[:num_packages]
 
-    graph: Graph = {}
-    for package in packages:
-        num_versions = draw(st.integers(min_value=1, max_value=3))
-        package_versions: dict[int, dict[str, Range[int]]] = {}
-        for version in range(1, num_versions + 1):
-            num_deps = draw(st.integers(min_value=0, max_value=2))
-            deps: dict[str, Range[int]] = {}
-            other_packages = [p for p in packages if p != package]
-            if num_deps > 0 and other_packages:
-                dep_packages = draw(
-                    st.lists(
-                        st.sampled_from(other_packages),
-                        min_size=min(num_deps, len(other_packages)),
-                        max_size=min(num_deps, len(other_packages)),
-                        unique=True,
-                    )
-                )
-                for dep_package in dep_packages:
-                    deps[dep_package] = draw(dependency_ranges_with_empty())
-            package_versions[version] = deps
-        graph[package] = package_versions
-
-    root_dep_count = draw(st.integers(min_value=1, max_value=min(2, len(packages))))
-    root_dep_packages = draw(
-        st.lists(
-            st.sampled_from(packages),
-            min_size=root_dep_count,
-            max_size=root_dep_count,
-            unique=True,
-        )
+    graph = _graph(
+        draw, packages, max_versions=3, max_dependencies=2, ranges=version_ranges()
     )
-    root_deps: dict[str, Range[int]] = {
-        dep_package: draw(dependency_ranges()) for dep_package in root_dep_packages
-    }
-    graph["root"] = {1: root_deps}
+    _add_root(draw, graph, 2)
     return graph
 
 
 @st.composite
-def mutual_back_edge_graphs(
-    draw: st.DrawFn,
-) -> Graph:
+def mutual_back_edge_graphs(draw: st.DrawFn) -> Graph:
     """Generate graphs with at least one circular dependency.
 
         A@high -> B
@@ -446,30 +363,13 @@ def mutual_back_edge_graphs(
     num_packages = draw(st.integers(min_value=3, max_value=6))
     packages = PACKAGE_NAMES[:num_packages]
 
-    graph: Graph = {}
-    for package in packages:
-        num_versions = draw(st.integers(min_value=1, max_value=4))
-        package_versions: dict[int, dict[str, Range[int]]] = {}
-        for version in range(1, num_versions + 1):
-            deps: dict[str, Range[int]] = {}
-            other_packages = [p for p in packages if p != package]
-            if other_packages:
-                num_deps = draw(
-                    st.integers(min_value=0, max_value=min(3, len(other_packages)))
-                )
-                if num_deps > 0:
-                    dep_packages = draw(
-                        st.lists(
-                            st.sampled_from(other_packages),
-                            min_size=num_deps,
-                            max_size=num_deps,
-                            unique=True,
-                        )
-                    )
-                    for dep_package in dep_packages:
-                        deps[dep_package] = draw(dependency_ranges())
-            package_versions[version] = deps
-        graph[package] = package_versions
+    graph = _graph(
+        draw,
+        packages,
+        max_versions=4,
+        max_dependencies=min(3, len(packages) - 1),
+        ranges=non_empty_ranges(),
+    )
 
     # Make the two edges agree on actual releases, so the resolver can follow both.
     pkg_a, pkg_b = packages[:2]
@@ -481,16 +381,14 @@ def mutual_back_edge_graphs(
     root_deps: dict[str, Range[int]] = {pkg_a: Range.full()}
     others = draw(st.lists(st.sampled_from(packages[1:]), max_size=2, unique=True))
     for package in others:
-        root_deps[package] = draw(dependency_ranges())
+        root_deps[package] = draw(non_empty_ranges())
     graph["root"] = {1: root_deps}
     return graph
 
 
 @st.composite
-def single_version_conflict_graphs(
-    draw: st.DrawFn,
-) -> Graph:
-    """Generate graphs where some packages have exactly one version.
+def single_version_conflict_graphs(draw: st.DrawFn) -> Graph:
+    """Bias the graph toward packages with a single version.
 
     When the only available version of a package conflicts with other
     constraints there is no alternative version to try.  The resolver
@@ -506,28 +404,17 @@ def single_version_conflict_graphs(
             num_versions = 1
         else:
             num_versions = draw(st.integers(min_value=1, max_value=4))
-        package_versions: dict[int, dict[str, Range[int]]] = {}
-        for version in range(1, num_versions + 1):
-            deps: dict[str, Range[int]] = {}
-            other = [p for p in packages if p != package]
-            if other:
-                num_deps = draw(st.integers(min_value=0, max_value=min(2, len(other))))
-                if num_deps > 0:
-                    dep_packages = draw(
-                        st.lists(
-                            st.sampled_from(other),
-                            min_size=num_deps,
-                            max_size=num_deps,
-                            unique=True,
-                        )
-                    )
-                    for dep_package in dep_packages:
-                        deps[dep_package] = draw(dependency_ranges())
-            package_versions[version] = deps
-        graph[package] = package_versions
+        graph[package] = _versions(
+            draw,
+            packages,
+            package,
+            num_versions,
+            max_dependencies=2,
+            ranges=non_empty_ranges(),
+        )
 
     root_deps = {
-        p: draw(dependency_ranges())
+        p: draw(non_empty_ranges())
         for p in packages[
             : draw(st.integers(min_value=1, max_value=min(3, len(packages))))
         ]
@@ -537,9 +424,7 @@ def single_version_conflict_graphs(
 
 
 @st.composite
-def wide_fan_in_graphs(
-    draw: st.DrawFn,
-) -> Graph:
+def wide_fan_in_graphs(draw: st.DrawFn) -> Graph:
     """Generate graphs where many packages constrain a single bottleneck.
 
         root -> parent0, parent1, parent2, ...
@@ -568,7 +453,7 @@ def wide_fan_in_graphs(
         num_versions = draw(st.integers(min_value=1, max_value=3))
         parent_versions: dict[int, dict[str, Range[int]]] = {}
         for version in range(1, num_versions + 1):
-            parent_versions[version] = {bottleneck: draw(dependency_ranges())}
+            parent_versions[version] = {bottleneck: draw(non_empty_ranges())}
         graph[parent] = parent_versions
 
     graph["root"] = {1: {p: Range.full() for p in parents}}
@@ -576,9 +461,7 @@ def wide_fan_in_graphs(
 
 
 @st.composite
-def mutual_dep_exhaustive_graphs(
-    draw: st.DrawFn,
-) -> Graph:
+def mutual_dep_exhaustive_graphs(draw: st.DrawFn) -> Graph:
     """Small graphs (2-3 packages) with at least one mutual-dep pair.
 
     Combines :func:`small_exhaustive_graphs` (small enough for
@@ -589,51 +472,18 @@ def mutual_dep_exhaustive_graphs(
     num_packages = draw(st.integers(min_value=2, max_value=3))
     packages = PACKAGE_NAMES[:num_packages]
 
-    graph: Graph = {}
-    for package in packages:
-        num_versions = draw(st.integers(min_value=1, max_value=3))
-        package_versions: dict[int, dict[str, Range[int]]] = {}
-        for version in range(1, num_versions + 1):
-            deps: dict[str, Range[int]] = {}
-            other_packages = [p for p in packages if p != package]
-            if other_packages:
-                num_deps = draw(
-                    st.integers(min_value=0, max_value=min(2, len(other_packages)))
-                )
-                if num_deps > 0:
-                    dep_packages = draw(
-                        st.lists(
-                            st.sampled_from(other_packages),
-                            min_size=num_deps,
-                            max_size=num_deps,
-                            unique=True,
-                        )
-                    )
-                    for dep_package in dep_packages:
-                        deps[dep_package] = draw(dependency_ranges())
-            package_versions[version] = deps
-        graph[package] = package_versions
-
-    if len(packages) >= 2:
-        pkg_a, pkg_b = packages[0], packages[1]
-        a_versions = sorted(graph[pkg_a].keys())
-        b_versions = sorted(graph[pkg_b].keys())
-        v_a = draw(st.sampled_from(a_versions))
-        v_b = draw(st.sampled_from(b_versions))
-        graph[pkg_a][v_a][pkg_b] = draw(dependency_ranges())
-        graph[pkg_b][v_b][pkg_a] = draw(dependency_ranges())
-
-    root_dep_count = draw(st.integers(min_value=1, max_value=min(2, len(packages))))
-    root_dep_packages = draw(
-        st.lists(
-            st.sampled_from(packages),
-            min_size=root_dep_count,
-            max_size=root_dep_count,
-            unique=True,
-        )
+    graph = _graph(
+        draw,
+        packages,
+        max_versions=3,
+        max_dependencies=len(packages) - 1,
+        ranges=non_empty_ranges(),
     )
-    root_deps: dict[str, Range[int]] = {
-        dep_package: draw(dependency_ranges()) for dep_package in root_dep_packages
-    }
-    graph["root"] = {1: root_deps}
+    pkg_a, pkg_b = packages[:2]
+    v_a = draw(st.sampled_from(sorted(graph[pkg_a])))
+    v_b = draw(st.sampled_from(sorted(graph[pkg_b])))
+    graph[pkg_a][v_a][pkg_b] = draw(non_empty_ranges())
+    graph[pkg_b][v_b][pkg_a] = draw(non_empty_ranges())
+
+    _add_root(draw, graph, 2)
     return graph

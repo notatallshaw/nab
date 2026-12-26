@@ -1736,7 +1736,7 @@ class TestForceBacktrack:
 
 
 def _dependency(versions: Range[int]) -> Incompatibility[str, int]:
-    """Each version of a in the range requires b at version 2 or later."""
+    """Require b >= 2 for the given versions of a."""
     return Incompatibility(
         [
             Term("a", versions, positive=True),

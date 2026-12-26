@@ -605,6 +605,7 @@ reportPrivateUsage = "none"
 reportUnusedFunction = "none"
 # Defensive checks also reject values supplied outside the annotated API.
 reportUnnecessaryIsInstance = "none"
+# Some generated graphs and observers in the property suite still omit type arguments.
 executionEnvironments = [
     { root = "nab-resolver/tests/property/test_pubgrub_resolver.py", reportMissingTypeArgument = "none", reportUnknownParameterType = "none" },
 ]
