@@ -1,13 +1,13 @@
 """Define the typed row classes used by :mod:`nab._cli.definition.options`.
 
-Descriptor overloads exist only during type checking. The builder reads the row
-objects on each table class.
+Type checkers see the value passed to a command. At runtime the builder reads
+the row object itself from the table.
 """
 
 from __future__ import annotations
 
 from types import GenericAlias
-from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
+from typing import TYPE_CHECKING, Generic, TypeVar, cast
 
 from ..._compat import override
 from .model import UNSET
@@ -15,8 +15,19 @@ from .model import UNSET
 if TYPE_CHECKING:
     import enum
     from collections.abc import Callable
+    from typing import Any, TypedDict
+
+    from typing_extensions import NotRequired, Unpack
 
     from .model import Scope, Unset
+
+    class _Description(TypedDict):
+        help: str
+        docs: NotRequired[str]
+
+    class _CommandOptions(_Description, total=False):
+        on: tuple[str, ...]
+
 
 _ArgumentValue = TypeVar("_ArgumentValue")
 _ConfigValue = TypeVar("_ConfigValue")
@@ -84,44 +95,30 @@ class Row:
         "under",
     )
 
-    def __init__(  # noqa: PLR0913 - the row's own fields, in its own order
-        self,
-        *,
-        help: str,  # noqa: A002 - the row's own field name
-        docs: str = "",
-        short: str = "",
-        default: object = UNSET,
-        on: tuple[str, ...] = (),
-        key: Layer[Any] | None = None,
-        negatable: bool = False,
-        env: bool = False,
-        required: bool = False,
-        mirrors: type[enum.Enum] | None = None,
-        action: bool = False,
-        alias: str = "",
-        environ: tuple[str, ...] = (),
-    ) -> None:
-        """Record one row; the table names it and fills its defaults."""
-        self.action = action
-        self.alias = alias
-        self.argument_type: object = None
-        self.environ = environ
+    def __init__(self, *, help: str, docs: str = "") -> None:  # noqa: A002 - the declaration keyword
+        """Initialize the common fields before a row sets its own options."""
         self.help = help
         self.docs = docs
-        self.short = short
-        self.default = default
-        self.on = on
-        self.key = key
-        self.negatable = negatable
-        self.env = env
-        self.required = required
-        self.mirrors = mirrors
-
         self.name = ""
         self.scope: Scope | None = None
-        self.opened_by = ""
+        self.on: tuple[str, ...] = ()
         self.under = ""
+        self.opened_by = ""
         self.needed = False
+
+        # Layer pairs the parser, renderer and default before the builder
+        # collects rows for settings of different types.
+        self.key: Layer[Any] | None = None
+        self.argument_type: object = None
+        self.default: object = UNSET
+        self.mirrors: type[enum.Enum] | None = None
+        self.short = ""
+        self.negatable = False
+        self.required = False
+        self.env = False
+        self.action = False
+        self.alias = ""
+        self.environ: tuple[str, ...] = ()
 
     def __set_name__(self, owner: type, name: str) -> None:
         """Take the row's long name from the attribute it is bound to."""
@@ -136,129 +133,129 @@ class Row:
 class _RowAlias(GenericAlias):
     """Runtime alias for a subscripted CLI row class."""
 
-    def __call__(self, *args: Any, **kwargs: Any) -> Row:
-        """Construct a row with its declared argument type."""
-        # _TypedRow supplies its own class as the origin.
-        row_type = cast("type[Row]", self.__origin__)
-        row = row_type(*args, **kwargs)
+    def __call__(self, **options: Unpack[_CommandOptions]) -> Row:
+        """Construct a row with the type argument used in its declaration."""
+        # _TypedRow creates this alias. At each declaration the checker sees
+        # the concrete constructor, including its row-specific keywords.
+        row_type = cast("type[_TypedRow[object]]", self.__origin__)
+        row = row_type(**options)
         (row.argument_type,) = self.__args__
         return row
 
 
-class _TypedRow(Row, Generic[_ArgumentValue]):
+class _Argument(Row, Generic[_ArgumentValue]):
+    """Expose the command's value type without changing runtime attribute access."""
+
+    __slots__ = ()
+
+    if TYPE_CHECKING:
+
+        def __get__(self, obj: object, owner: type | None = None) -> _ArgumentValue: ...
+
+
+class _TypedRow(_Argument[_ArgumentValue]):
     """A row whose argument type is used by the checker and the CLI builder."""
 
     __slots__ = ()
+
+    def __init__(
+        self, *, on: tuple[str, ...] = (), **description: Unpack[_Description]
+    ) -> None:
+        """Record any command restriction that overrides the table default."""
+        super().__init__(**description)
+        self.on = on
 
     def __class_getitem__(cls, item: object) -> _RowAlias:
         """Bind the argument type while keeping the row constructor."""
         return _RowAlias(cls, item)
 
 
-class Count(Row):
+class Count(_Argument[int]):
     """A repeatable flag whose value is how many times it was written."""
 
     kind = "count"
     __slots__ = ()
 
-    if TYPE_CHECKING:
-
-        def __get__(self, obj: object, owner: type | None = None) -> int:
-            """Read the value a command receives for this row."""
-            ...
-
     def __init__(
         self,
         *,
-        help: str,  # noqa: A002 - the declaration help field
         short: str = "",
-        docs: str = "",
         environ: tuple[str, ...] = (),
+        **description: Unpack[_Description],
     ) -> None:
-        """Record one row; the table names it and fills its defaults."""
-        super().__init__(help=help, short=short, docs=docs, default=0, environ=environ)
+        """Start counting occurrences from zero."""
+        super().__init__(**description)
+        self.short = short
+        self.default = 0
+        self.environ = environ
 
 
-class Switch(Row):
+class Switch(_Argument[bool]):
     """A flag that stores a constant."""
 
     kind = "flag"
     __slots__ = ()
 
-    if TYPE_CHECKING:
-
-        def __get__(self, obj: object, owner: type | None = None) -> bool:
-            """Read the value a command receives for this row."""
-            ...
-
     def __init__(
         self,
         *,
-        help: str,  # noqa: A002
         default: bool,
         short: str = "",
-        docs: str = "",
         on: tuple[str, ...] = (),
         negatable: bool = False,
         action: bool = False,
         environ: tuple[str, ...] = (),
+        **description: Unpack[_Description],
     ) -> None:
-        """Record one row; the table names it and fills its defaults."""
-        super().__init__(
-            help=help,
-            default=default,
-            short=short,
-            docs=docs,
-            on=on,
-            negatable=negatable,
-            action=action,
-            environ=environ,
-        )
+        """Record the value used when the switch is absent."""
+        super().__init__(**description)
+        self.default = default
+        self.short = short
+        self.on = on
+        self.negatable = negatable
+        self.action = action
+        self.environ = environ
 
 
-class Eager(Row):
+class Eager(_Argument[bool]):
     """A flag acted on before anything else is parsed."""
 
     kind = "eager"
     __slots__ = ()
 
-    if TYPE_CHECKING:
+    def __init__(
+        self,
+        *,
+        short: str = "",
+        **description: Unpack[_Description],
+    ) -> None:
+        """Leave the early action disabled until the flag is present."""
+        super().__init__(**description)
+        self.short = short
+        self.default = False
 
-        def __get__(self, obj: object, owner: type | None = None) -> bool:
-            """Read the value a command receives for this row."""
-            ...
 
-    def __init__(self, *, help: str, short: str = "", docs: str = "") -> None:  # noqa: A002
-        """Record one row; the table names it and fills its defaults."""
-        super().__init__(help=help, short=short, docs=docs, default=False)
-
-
-class Tri(Row):
+class Tri(_Argument[bool | None]):
     """A flag with a negation, absent until one of the two is written."""
 
     kind = "tri"
     __slots__ = ()
 
-    if TYPE_CHECKING:
-
-        def __get__(self, obj: object, owner: type | None = None) -> bool | None:
-            """Read the value a command receives for this row."""
-            ...
-
     def __init__(
         self,
         *,
-        help: str,  # noqa: A002
-        key: Layer[Any] | None = None,
-        docs: str = "",
+        key: Layer[_ConfigValue] | None = None,
         on: tuple[str, ...] = (),
         env: bool = False,
         negatable: bool = True,
+        **description: Unpack[_Description],
     ) -> None:
-        """Record one row; the table names it and fills its defaults."""
-        super().__init__(
-            help=help, key=key, docs=docs, on=on, env=env, negatable=negatable
-        )
+        """Leave an absent boolean to the lower configuration layers."""
+        super().__init__(**description)
+        self.key = key
+        self.on = on
+        self.env = env
+        self.negatable = negatable
 
 
 class Toggle(Tri):
@@ -274,44 +271,32 @@ class Value(_TypedRow[_ArgumentValue]):
     kind = "value"
     __slots__ = ()
 
-    if TYPE_CHECKING:
-
-        def __get__(self, obj: object, owner: type | None = None) -> _ArgumentValue:
-            """Read the value a command receives for this row."""
-            ...
-
-    def __init__(  # noqa: PLR0913 - the row's own fields, in its own order
+    def __init__(
         self,
         *,
-        help: str,  # noqa: A002
         default: _ArgumentValue | Unset = UNSET,
         short: str = "",
-        docs: str = "",
-        on: tuple[str, ...] = (),
-        key: Layer[Any] | None = None,
+        key: Layer[_ConfigValue] | None = None,
         env: bool = False,
         mirrors: type[enum.Enum] | None = None,
         action: bool = False,
         alias: str = "",
         environ: tuple[str, ...] = (),
+        **options: Unpack[_CommandOptions],
     ) -> None:
-        """Record one row; the table names it and fills its defaults."""
-        super().__init__(
-            help=help,
-            default=default,
-            short=short,
-            docs=docs,
-            on=on,
-            key=key,
-            env=env,
-            mirrors=mirrors,
-            action=action,
-            alias=alias,
-            environ=environ,
-        )
+        """Bind a scalar default to its declared argument type."""
+        super().__init__(**options)
+        self.default = default
+        self.short = short
+        self.key = key
+        self.env = env
+        self.mirrors = mirrors
+        self.action = action
+        self.alias = alias
+        self.environ = environ
 
 
-class Many(_TypedRow[_ArgumentValue]):
+class Many(_TypedRow[tuple[_ArgumentValue, ...]]):
     """A repeatable option: one occurrence contributes one value.
 
     The name is plural and the flag is its singular, so ``constraints``
@@ -321,55 +306,40 @@ class Many(_TypedRow[_ArgumentValue]):
     kind = "append"
     __slots__ = ()
 
-    if TYPE_CHECKING:
-
-        def __get__(
-            self, obj: object, owner: type | None = None
-        ) -> tuple[_ArgumentValue, ...]:
-            """Read the value a command receives for this row."""
-            ...
-
     def __init__(
         self,
         *,
-        help: str,  # noqa: A002
-        docs: str = "",
-        on: tuple[str, ...] = (),
-        key: Layer[Any] | None = None,
+        key: Layer[_ConfigValue] | None = None,
         action: bool = False,
         alias: str = "",
+        **options: Unpack[_CommandOptions],
     ) -> None:
-        """Record one row; the table names it and fills its defaults."""
-        super().__init__(
-            help=help, docs=docs, on=on, key=key, default=(), action=action, alias=alias
-        )
+        """Accumulate one value per occurrence into a tuple."""
+        super().__init__(**options)
+        self.key = key
+        self.default = ()
+        self.action = action
+        self.alias = alias
 
 
-class Star(_TypedRow[_ArgumentValue]):
+class Star(_TypedRow[tuple[_ArgumentValue, ...]]):
     """An option that takes every token up to the next flag."""
 
     kind = "star"
     __slots__ = ()
 
-    if TYPE_CHECKING:
-
-        def __get__(
-            self, obj: object, owner: type | None = None
-        ) -> tuple[_ArgumentValue, ...]:
-            """Read the value a command receives for this row."""
-            ...
-
     def __init__(
         self,
         *,
-        help: str,  # noqa: A002
-        docs: str = "",
-        on: tuple[str, ...] = (),
-        key: Layer[Any] | None = None,
+        key: Layer[_ConfigValue] | None = None,
         env: bool = False,
+        **options: Unpack[_CommandOptions],
     ) -> None:
-        """Record one row; the table names it and fills its defaults."""
-        super().__init__(help=help, docs=docs, on=on, default=(), key=key, env=env)
+        """Use an empty tuple when no tokens are supplied."""
+        super().__init__(**options)
+        self.default = ()
+        self.key = key
+        self.env = env
 
 
 class Items(Star[_ArgumentValue]):
@@ -386,13 +356,11 @@ class Items(Star[_ArgumentValue]):
     def __init__(
         self,
         *,
-        help: str,  # noqa: A002
         opened_by: str,
-        docs: str = "",
-        on: tuple[str, ...] = (),
+        **options: Unpack[_CommandOptions],
     ) -> None:
-        """Record one row; the table names it and fills its defaults."""
-        super().__init__(help=help, docs=docs, on=on)
+        """Record the key that starts each item."""
+        super().__init__(key=None, env=False, **options)
         self.opened_by = opened_by
 
 
@@ -418,22 +386,15 @@ class Operand(_TypedRow[_ArgumentValue]):
     kind = "positional"
     __slots__ = ()
 
-    if TYPE_CHECKING:
-
-        def __get__(self, obj: object, owner: type | None = None) -> _ArgumentValue:
-            """Read the value a command receives for this row."""
-            ...
-
     def __init__(
         self,
         *,
-        help: str,  # noqa: A002
         default: _ArgumentValue | Unset = UNSET,
-        docs: str = "",
-        on: tuple[str, ...] = (),
+        **options: Unpack[_CommandOptions],
     ) -> None:
-        """Record one row; the table names it and fills its defaults."""
-        super().__init__(help=help, default=default, docs=docs, on=on)
+        """Use the declared default for an omitted positional argument."""
+        super().__init__(**options)
+        self.default = default
 
 
 class Verb(_TypedRow[_ArgumentValue]):
@@ -442,21 +403,13 @@ class Verb(_TypedRow[_ArgumentValue]):
     kind = "verb"
     __slots__ = ()
 
-    if TYPE_CHECKING:
-
-        def __get__(self, obj: object, owner: type | None = None) -> _ArgumentValue:
-            """Read the value a command receives for this row."""
-            ...
-
     def __init__(
         self,
-        *,
-        help: str,  # noqa: A002
-        docs: str = "",
-        on: tuple[str, ...] = (),
+        **options: Unpack[_CommandOptions],
     ) -> None:
-        """Record one row; the table names it and fills its defaults."""
-        super().__init__(help=help, docs=docs, on=on, required=True)
+        """Require a command verb."""
+        super().__init__(**options)
+        self.required = True
 
 
 class Key(Row):
@@ -466,10 +419,9 @@ class Key(Row):
 
     def __init__(
         self,
-        layer: Layer[Any],
-        *,
-        help: str,  # noqa: A002
-        docs: str = "",
+        layer: Layer[_ConfigValue],
+        **description: Unpack[_Description],
     ) -> None:
-        """Record one row; the table names it and fills its defaults."""
-        super().__init__(help=help, docs=docs, key=layer)
+        """Associate the setting with its configuration hooks."""
+        super().__init__(**description)
+        self.key = layer
