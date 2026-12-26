@@ -47,7 +47,7 @@ from contextlib import asynccontextmanager
 from functools import partial
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from packaging.utils import canonicalize_name
@@ -221,11 +221,7 @@ class _FetchSlots:
         if self._free:
             self._free -= 1
         else:
-            # The loop chooses the future implementation. Only _release
-            # sets its result, always to None.
-            waiter = cast(
-                "asyncio.Future[None]", asyncio.get_running_loop().create_future()
-            )
+            waiter = asyncio.get_running_loop().create_future()
 
             # Archive requests block the caller. Listings, sidecars and wheel
             # ranges can be speculative and may already fill the queue.

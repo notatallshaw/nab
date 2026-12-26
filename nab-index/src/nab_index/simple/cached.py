@@ -36,7 +36,7 @@ import re
 import threading
 import time
 from datetime import timezone
-from typing import TYPE_CHECKING, ParamSpec, cast, overload
+from typing import TYPE_CHECKING, ParamSpec, overload
 
 from .._compat import override
 from .._json_decode import decode_json
@@ -1042,11 +1042,7 @@ class CachedAsyncSimpleClient(IndexClient):
                 package, version, metadata_url, metadata_hash
             )
 
-        # The loop supplies the future. Only this request sets its result.
-        completion = cast(
-            "asyncio.Future[str | None]", asyncio.get_running_loop().create_future()
-        )
-        self._metadata_pending[key] = completion
+        self._metadata_pending[key] = asyncio.get_running_loop().create_future()
         result: str | None = None
         try:
             result = await self._fetch_metadata_text(
@@ -1054,9 +1050,10 @@ class CachedAsyncSimpleClient(IndexClient):
             )
             return result
         finally:
-            if self._metadata_pending.get(key) is completion:
-                del self._metadata_pending[key]
-            if not completion.done():
+            # Only the owner completes this entry. Closing the client cancels
+            # and removes it before any late result can reach a waiter.
+            completion = self._metadata_pending.pop(key, None)
+            if completion is not None:
                 completion.set_result(result)
 
     async def _fetch_metadata_text(
