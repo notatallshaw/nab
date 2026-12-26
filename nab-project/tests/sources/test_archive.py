@@ -464,11 +464,10 @@ class TestArchiveMaterialize:
     def test_full_cache_filesystem_reports_the_os_error(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # "unpacked" is the first write inside the entry's temporary directory,
-        # so this failure lands after ``mkdtemp`` succeeded.
+        # The payload directory is created after the temporary directory.
         data = _make_sdist("foo", "1.0.0", _PYPROJECT)
         cache = tmp_path / "arch"
-        _deny_disk_space(monkeypatch, "mkdir", "unpacked")
+        _deny_disk_space(monkeypatch, "mkdir", archive_cache._TREE_DIR)
         provider = _archive_provider(data, cache)
 
         with pytest.raises(
@@ -840,6 +839,110 @@ class TestArchiveMaterialize:
         assert (target / "tree" / "WINNER").is_file()
         assert list(cache.iterdir()) == [target]
 
+    def test_extract_only_sees_a_private_tree_during_repair(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        data = b"fixture"
+        digest = hashlib.sha256(data).hexdigest()
+        target = tmp_path / digest
+        target.mkdir()
+        (target / "stale").touch()
+
+        def extract(payload: bytes, tree: Path, *, allow_zip: bool) -> Path:
+            assert payload == data
+            assert not allow_zip
+            assert not target.exists()
+            (tree / "pyproject.toml").write_text(_PYPROJECT)
+            return tree.resolve()
+
+        monkeypatch.setattr(archive_cache, "extract_sdist_archive", extract)
+        root = archive_cache._extract_archive(
+            tmp_path, digest, data, (("sha256", digest),)
+        )
+
+        assert root == target.resolve() / "tree"
+        assert (root / "pyproject.toml").read_text() == _PYPROJECT
+        assert (target / ".nab-hashes").read_text() == f"sha256={digest}"
+        assert (target / ".nab-complete").is_file()
+        assert not (target / "stale").exists()
+        assert list(tmp_path.iterdir()) == [target]
+
+    @pytest.mark.parametrize("winner", [False, True], ids=["denied", "race"])
+    def test_failed_move_of_stale_tree(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, winner: bool
+    ) -> None:
+        data = b"fixture"
+        digest = hashlib.sha256(data).hexdigest()
+        target = tmp_path / digest
+        target.mkdir()
+        (target / "stale").touch()
+        error = PermissionError(errno.EACCES, "move denied", str(target))
+
+        def deny_move(path: Path, dest: Path) -> NoReturn:
+            assert path == target
+            if winner:
+                (target / "stale").unlink()
+                _warm_extracted_tree(tmp_path, digest, "winner")
+            raise error
+
+        monkeypatch.setattr(Path, "rename", deny_move)
+        provider = _archive_provider(data, tmp_path)
+        if winner:
+            versions = provider.fetch_versions("foo")
+
+            assert versions[0][0] == Version("1.0.0")
+            assert (target / "tree" / "winner").is_dir()
+        else:
+            with pytest.raises(UnsupportedSdistError, match="move denied") as caught:
+                provider.fetch_versions("foo")
+
+            assert caught.value.__cause__ is error
+            assert (target / "stale").is_file()
+
+        assert list(tmp_path.iterdir()) == [target]
+
+    def test_concurrent_publisher_finishes_as_a_stale_tree_moves(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+        digest = hashlib.sha256(data).hexdigest()
+        cache = tmp_path / "arch"
+        target = cache / digest
+        target.mkdir(parents=True)
+        (target / "stale").touch()
+        rename = Path.rename
+
+        def finish_first(stage: Path, dest: Path) -> Path:
+            if stage == target:
+                # A completed tree replaces the partial one just before the move.
+                (target / "stale").unlink()
+                _warm_extracted_tree(cache, digest, "foo-1.0.0")
+                (target / "winner").touch()
+
+            return rename(stage, dest)
+
+        monkeypatch.setattr(Path, "rename", finish_first)
+        provider = _archive_provider(data, cache)
+
+        versions = provider.fetch_versions("foo")
+
+        assert versions[0][0] == Version("1.0.0")
+        assert (target / "winner").is_file()
+        assert list(cache.iterdir()) == [target]
+
+    @requires_data_filter
+    def test_file_at_cache_path_is_preserved(self, tmp_path: Path) -> None:
+        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+        target = tmp_path / hashlib.sha256(data).hexdigest()
+        target.write_bytes(b"keep")
+        provider = _archive_provider(data, tmp_path)
+
+        with pytest.raises(UnsupportedSdistError, match="could not be written"):
+            provider.fetch_versions("foo")
+
+        assert target.read_bytes() == b"keep"
+        assert list(tmp_path.iterdir()) == [target]
+
     @requires_data_filter
     def test_interrupted_extraction_leaves_no_temp_tree(
         self,
@@ -884,9 +987,7 @@ class TestArchiveMaterialize:
 
     @requires_data_filter
     def test_flat_archive_reuse_through_symlinked_cache(self, tmp_path: Path) -> None:
-        # The cache dir is reached through a symlink, so the extractor's root
-        # comes back resolved while the temp dir it moves into does not.  For a
-        # flat archive the whole extraction dir is what moves.
+        # A flat archive has no wrapper, even when the cache path is a symlink.
         real = tmp_path / "real"
         real.mkdir()
         link = tmp_path / "link"
@@ -905,6 +1006,7 @@ class TestArchiveMaterialize:
         second = _provider([source], cache)
         second.coordinator.index.store_sdist_archive("foo", digest, data)
         versions = second.fetch_versions("foo")
+
         assert str(versions[0][0]) == "1.0.0"
 
 
