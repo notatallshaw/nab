@@ -41,9 +41,13 @@ from nab_resolver.resolver import BaseProvider, Resolver
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
+    from typing import Concatenate, ParamSpec, TypeVar
 
     from nab_resolver.resolver import ResolverStats
     from nab_resolver.types import RangeProtocol
+
+    _Operands = ParamSpec("_Operands")
+    _RangeResult = TypeVar("_RangeResult")
 
 # package -> version -> dependency -> required range.
 Graph = dict[str, dict[int, dict[str, Range[int]]]]
@@ -302,27 +306,36 @@ class RangeTraffic:
     hash_misses: int = 0
 
 
+def _count_calls(
+    traffic: RangeTraffic,
+    name: str,
+    original: Callable[Concatenate[Range[int], _Operands], _RangeResult],
+) -> Callable[Concatenate[Range[int], _Operands], _RangeResult]:
+    """Count calls without changing the operation's arguments or result."""
+
+    def counted(
+        self: Range[int], /, *args: _Operands.args, **kwargs: _Operands.kwargs
+    ) -> _RangeResult:
+        traffic.counts[name] += 1
+        if name == "__contains__":
+            traffic.census.record(len(self._intervals))
+        elif name == "__hash__" and self._hash == 0:
+            traffic.hash_misses += 1
+
+        return original(self, *args, **kwargs)
+
+    return counted
+
+
 def resolve_with_counters(graph: Graph) -> tuple[Resolution, RangeTraffic]:
     """Return the solution, search counts and Range calls from one resolve."""
     traffic = RangeTraffic()
 
-    def counter(name: str, original: Callable[..., object]) -> Callable[..., object]:
-        def counted(self: Range[int], *args: object, **kwargs: object) -> object:
-            traffic.counts[name] += 1
-            if name == "__contains__":
-                traffic.census.record(len(self._intervals))
-            elif name == "__hash__" and self._hash == 0:
-                traffic.hash_misses += 1
-            return original(self, *args, **kwargs)
-
-        return counted
-
     # Restore Range's methods before the first timed run, even if the resolve fails.
     with ExitStack() as patches:
         for name in COUNTED_METHODS:
-            patches.enter_context(
-                patch.object(Range, name, counter(name, getattr(Range, name)))
-            )
+            counted = _count_calls(traffic, name, getattr(Range, name))
+            patches.enter_context(patch.object(Range, name, counted))
         resolution = resolve_once(graph)
     return resolution, traffic
 

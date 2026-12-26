@@ -684,10 +684,8 @@ def test_every_smoke_scenario_satisfies_its_contract(smoke_index: Path) -> None:
     _distributions, expected_digest = smoke.load_fixture()
     fixture = smoke_index
 
-    # The manifest's batch sizes size a resolve up until a wall-clock reading is
-    # stable, which is the CLI's job. Two batches of two still exercise warmups,
-    # batching, and cross-run agreement, and the declared values stay pinned by
-    # test_performance_scenarios_use_scaled_batches_and_two_warmups.
+    # Two batches of two exercise warmups and repeatability. The CLI uses
+    # larger batches to measure elapsed time.
     scenarios = [
         replace(scenario, warmups=1, batch_size=2)
         if scenario.lane == "performance"
@@ -715,7 +713,14 @@ def test_every_smoke_scenario_satisfies_its_contract(smoke_index: Path) -> None:
     assert {item["build_policy"] for item in results.values()} == {"never"}
 
     for result in results.values():
-        assert len(result["search_per_target"]) == len(result["targets"])
+        rows = result["search_per_target"]
+        assert sorted(row["target"] for row in rows) == result["targets"]
+        assert result["search"] == {
+            "decisions": sum(row["decisions"] for row in rows),
+            "rounds": sum(row["rounds"] for row in rows),
+            "conflicts": sum(row["conflicts"] for row in rows),
+            "backjumps": sum(row["backjumps"] for row in rows),
+        }
 
         # One fetch reading per measured resolve, and every reading identical:
         # a resolve that saw a different slice of the index is not a repeat.
@@ -727,7 +732,7 @@ def test_every_smoke_scenario_satisfies_its_contract(smoke_index: Path) -> None:
             and len(target["metadata_fetched"]) == expected_fetch_samples
             and len(set(target["distributions_seen"])) == 1
             and len(set(target["metadata_fetched"])) == 1
-            for target in result["search_per_target"]
+            for target in rows
         )
 
         if result["outcome"] == "satisfiable":

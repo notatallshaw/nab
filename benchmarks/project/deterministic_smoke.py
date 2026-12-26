@@ -1737,7 +1737,15 @@ def run_scenario(scenario: Scenario, index_root: Path, runs: int) -> ScenarioRep
     batch_size = scenario.batch_size if sample_count else 1
     first = _observe_scenario(prepared, distributions, index_root, listing_packages)
     counters: list[_TargetSamples] = [
-        {**row, "distributions_seen": [], "metadata_fetched": []}
+        {
+            "target": row["target"],
+            "decisions": row["decisions"],
+            "rounds": row["rounds"],
+            "conflicts": row["conflicts"],
+            "backjumps": row["backjumps"],
+            "distributions_seen": [],
+            "metadata_fetched": [],
+        }
         for row in first.search
     ]
 
