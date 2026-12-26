@@ -2,34 +2,33 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import noxfile
 import tomli
 from tasks.ci.workspaces import MEMBERS
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+from . import REPO_ROOT
+
 TOOLS = tomli.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]
 TREES = {*(f"{member}/src" for member in MEMBERS), "src"}
 
 
 def test_checker_settings_cover_every_shipped_tree() -> None:
-    assert set(TOOLS["pyright"]["include"]) >= TREES
-    assert set(TOOLS["pyrefly"]["project-includes"]) >= TREES
+    assert set(TOOLS["pyright"]["include"]) >= TREES | {"tasks", "tests/tooling"}
+    assert set(TOOLS["pyrefly"]["project-includes"]) >= TREES | {"tasks"}
     assert set(TOOLS["mypy"]["mypy_path"]) >= TREES
 
 
 def test_nox_checks_shipped_modules_and_standalone_scripts() -> None:
     commands = noxfile.TYPE_CHECKERS
-    scripts = {"tasks/ci/select_tests.py", "tests/cli_bijection.py"}
+    scripts = {"tasks", "tests/cli_bijection.py"}
     for checker in ("mypy", "pyrefly", "zuban"):
         assert TREES | scripts <= set(commands[checker])
 
     # Directory discovery in ty skips shipped _build packages.
     files = {
         str(path.relative_to(REPO_ROOT))
-        for tree in TREES
+        for tree in TREES | {"tasks"}
         for path in (REPO_ROOT / tree).rglob("*")
         if path.suffix in {".py", ".pyi"}
     }
-    assert files | scripts <= set(commands["ty"])
+    assert files | {"tests/cli_bijection.py"} <= set(commands["ty"])

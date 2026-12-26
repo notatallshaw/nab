@@ -6,12 +6,12 @@ so these point the checker at synthetic trees that break one rule each.
 
 from __future__ import annotations
 
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 from tasks import check_boundaries
+
+from .._subprocess import run_python
 
 SUPPORTED_TABLE = """Package with a table.
 
@@ -64,11 +64,15 @@ class FakeWorkspace:
 
         (source / "__init__.py").write_text(f'"""{docstring}"""\n', encoding="utf-8")
         for module, body in modules.items():
-            path = source / f"{module.replace('.', '/')}.py"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(body, encoding="utf-8")
-
+            self.add_module(name, module, body)
         self.release(name)
+
+    def add_module(self, name: str, module: str, body: str) -> None:
+        """Write a module at its dotted path, including nested packages."""
+        source = self.root / name / "src" / name.replace("-", "_")
+        path = source / f"{module.replace('.', '/')}.py"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
 
     def release(self, name: str) -> None:
         """Add ``name`` to the release list, whether or not it has a directory."""
@@ -90,9 +94,9 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeWorkspace:
 def test_check_boundaries_reads_source_under_optimized_python(tmp_path: Path) -> None:
     script = Path(check_boundaries.__file__)
 
-    subprocess.run(  # noqa: S603 - the interpreter and checked-in script are fixed
-        [sys.executable, "-I", "-OO", str(script)], cwd=tmp_path, check=True
-    )
+    result = run_python("-I", "-OO", script, cwd=tmp_path)
+
+    assert result.returncode == 0, result.stderr
 
 
 def test_packages_are_the_ones_the_release_builds() -> None:
@@ -143,7 +147,8 @@ def test_only_the_provider_parser_constructs_requirements(
         "other = RootRequirement('d')\n"
         "annotation: Requirement\n"
     )
-    workspace.add("nab-provider", **{"requirements.pep508": source})
+    workspace.add("nab-provider")
+    workspace.add_module("nab-provider", "requirements.pep508", source)
     workspace.add("pkg-a", pep508=source)
 
     assert check_boundaries.main() == 1

@@ -18,7 +18,7 @@ import argparse
 import shutil
 import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import tomlkit
@@ -28,7 +28,14 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
+    from typing import TypedDict
+
+    _Project = TypedDict(
+        "_Project",
+        {"dependencies": list[str], "optional-dependencies": dict[str, list[str]]},
+        total=False,
+    )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -114,14 +121,12 @@ def _version_module(version: str) -> str:
     )
 
 
-def _dependency_arrays(project: Any) -> list[Any]:
-    """Return every dependency array in a parsed ``[project]`` table."""
-    arrays: list[Any] = []
+def _dependency_arrays(project: _Project) -> Iterator[list[str]]:
+    """Yield the editable dependency arrays in a workspace manifest."""
     if "dependencies" in project:
-        arrays.append(project["dependencies"])
+        yield project["dependencies"]
     if "optional-dependencies" in project:
-        arrays.extend(project["optional-dependencies"].values())
-    return arrays
+        yield from project["optional-dependencies"].values()
 
 
 def apply_version(version: str) -> None:
@@ -131,7 +136,7 @@ def apply_version(version: str) -> None:
         document["project"]["version"] = version
         for array in _dependency_arrays(document["project"]):
             for index, dependency in enumerate(array):
-                array[index] = _rewrite_requirement(str(dependency), version)
+                array[index] = _rewrite_requirement(dependency, version)
         path.write_text(tomlkit.dumps(document), encoding="utf-8")
 
     for path in VERSION_LITERAL_PATHS:
@@ -160,18 +165,20 @@ def check_release(tag: str) -> None:
     if not tag.startswith("v"):
         msg = f"release tag {tag!r} must start with 'v'"
         raise SystemExit(msg)
+
     expected = tag[1:]
     version = read_current_version()
     if version != expected:
         msg = f"tag {tag!r} does not match package version {version!r}"
         raise SystemExit(msg)
+
     normalized_release_version(version)
     wanted = cross_pin(version)
     for path in PYPROJECT_PATHS:
         document = tomlkit.parse(path.read_text(encoding="utf-8"))
         for array in _dependency_arrays(document["project"]):
             for dependency in array:
-                requirement = Requirement(str(dependency))
+                requirement = Requirement(dependency)
                 specifier = str(requirement.specifier)
                 if (
                     canonicalize_name(requirement.name) in _WORKSPACE

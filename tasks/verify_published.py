@@ -98,20 +98,23 @@ def _published_sha256(
     pypi_name: str, version: str, filename: str, digests: DigestCache | None = None
 ) -> str:
     """Reuse listed files, refreshing a snapshot when the requested file is absent."""
-    cache = {} if digests is None else digests
+    cache: DigestCache = {} if digests is None else digests
     key = (pypi_name, version)
-    files = cache.get(key, {})
-    if filename not in files:
+    files = cache.get(key)
+    if files is None or filename not in files:
         files = _published_files(pypi_name, version)
         cache[key] = files
-    if filename in files:
-        digest = files[filename]
-        if not digest:
-            msg = f"{filename}: PyPI lists no sha256 digest"
-            raise VerificationError(msg)
-        return digest
-    msg = f"{filename} is not listed for {pypi_name} {version} yet"
-    raise NotYetAvailableError(msg)
+
+    if filename not in files:
+        msg = f"{filename} is not listed for {pypi_name} {version} yet"
+        raise NotYetAvailableError(msg)
+
+    digest = files[filename]
+    if not digest:
+        msg = f"{filename}: PyPI lists no sha256 digest"
+        raise VerificationError(msg)
+
+    return digest
 
 
 def _verify_attestation(filename: str, repository: str) -> None:

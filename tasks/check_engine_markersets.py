@@ -64,9 +64,6 @@ MARKER_SET_MODULES = frozenset(
 ENGINE_MODULE = "nab_project._resolve.engine"
 ENGINE_ENTRY = "resolve_with_micro_narrowing"
 
-# Empty: every definition in the engine module is walked.
-ENGINE_GROUP = frozenset()
-
 
 def _is_type_checking(test: ast.expr) -> bool:
     return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
@@ -175,13 +172,9 @@ def load_modules() -> dict[str, Module]:
 class Walk:
     """What an entry point imports, and which definitions it uses."""
 
-    def __init__(self, modules: dict[str, Module], split: frozenset[str]) -> None:
-        """Walk ``modules``.
-
-        A non-empty ``split`` restricts entry to ``ENGINE_MODULE``.
-        """
+    def __init__(self, modules: dict[str, Module]) -> None:
+        """Start an empty walk over the shipped modules."""
         self.modules = modules
-        self.split = split
         self.imported: set[str] = set()
         self.visited: set[tuple[str, str]] = set()
         self.uses: list[tuple[str, str, str, str]] = []
@@ -214,14 +207,15 @@ class Walk:
         module = self.modules.get(module_name)
         if module is None:
             return
+
         if name in module.bindings:
             self.follow_import(module_name, name, *module.bindings[name])
             return
+
         node = module.defs.get(name)
         if node is None:
             return
-        if self.split and module_name == ENGINE_MODULE and name not in self.split:
-            return
+
         for ref in _name_loads(node):
             self.queue.append((module_name, ref))
         self.follow_deferred_imports(module, node)
@@ -251,7 +245,7 @@ def check_engine(
     verbose: bool = False,
 ) -> int:
     """Check the engine's reachable imports and definitions."""
-    walk = Walk(modules, ENGINE_GROUP)
+    walk = Walk(modules)
     walk.run(ENGINE_MODULE, entry)
 
     used = sorted(

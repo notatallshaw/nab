@@ -63,24 +63,13 @@ only-include = [
 # tests/test_sdist_manifest.py keeps this list and the suite in step.
 # (hatchling always ships pyproject.toml, hatch.toml, and .gitignore itself.)
 exclude = [
-    "tests/test_build_dists.py",
-    "tests/test_check_boundaries.py",
-    "tests/test_check_engine_markersets.py",
-    "tests/test_check_test_results.py",
-    "tests/test_classifiers.py",
+    "tests/tooling",
     "tests/test_cli_docs.py",
-    "tests/test_cli_generated.py",
     "tests/test_contributing_docs.py",
     "tests/test_embedding_docs.py",
     "tests/config/test_environment.py",
     "tests/test_markerset_docs.py",
     "tests/test_readme_docs.py",
-    "tests/test_refresh_locks.py",
-    "tests/test_release.py",
-    "tests/test_select_tests.py",
-    "tests/test_type_check_scope.py",
-    "tests/test_update_lock_pr.py",
-    "tests/test_workspace_shape.py",
 ]
 
 # Development groups share pylock.dev.toml; regenerate via tasks/refresh_locks.py.
@@ -626,13 +615,9 @@ include = [
     "tests/entry_import_failure.py",
     "tests/_hidden_backend.py",
     "tests/lazy_import_checks.py",
-    "tasks/ci/check_target.py",
-    "tasks/ci/check_test_results.py",
-    "tasks/ci/select_tests.py",
-    "tasks/ci/workspaces.py",
+    "tasks",
+    "tests/tooling",
     "noxfile.py",
-    "tasks/engine_markersets_fixtures/deferred.py",
-    "tasks/engine_markersets_fixtures/eager.py",
     "nab-project/test-support/nab_test_support/property_budgets.py",
     "nab-project/tests/data/backends/cache_backend.py",
     "nab-project/tests/data/backends/inspect_installation.py",
@@ -682,6 +667,7 @@ project-includes = [
     "nab-project/src",
     "nab-index/src",
     "src",
+    "tasks",
 ]
 
 [tool.pyrefly.errors]

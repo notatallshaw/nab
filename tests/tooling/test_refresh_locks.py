@@ -2,31 +2,19 @@
 
 from __future__ import annotations
 
-import importlib.util
 import subprocess
 import sys
 from pathlib import Path
-from types import ModuleType
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
+from tasks import refresh_locks
 
 from nab_project.toml_writer import dumps
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-
-TASK = Path(__file__).resolve().parents[1] / "tasks/refresh_locks.py"
-
-
-@pytest.fixture
-def task() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("refresh_locks_task", TASK)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def _workspace(root: Path) -> None:
@@ -80,29 +68,31 @@ def _lock(
 
 
 def test_build_mismatch_stops_before_generation(
-    tmp_path: Path, task: ModuleType, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _workspace(tmp_path)
     (tmp_path / "nab-child/pyproject.toml").write_text(
         '[build-system]\nrequires=["other"]\nbuild-backend="other.build"\n'
     )
 
-    def unexpected(*args: object, **kwargs: object) -> None:
-        pytest.fail("different build systems must be refused before generation")
+    run = Mock()
+    monkeypatch.setattr(subprocess, "run", run)
 
-    monkeypatch.setattr(task.subprocess, "run", unexpected)
-    assert task.main(["--locked"], tmp_path) == 1
+    status = refresh_locks.main(["--locked"], tmp_path)
+
+    assert status == 1
+    run.assert_not_called()
     assert not (tmp_path / "pylock.dev.toml").exists()
 
 
 @pytest.mark.parametrize("exit_code", [0, 1])
 def test_generation_uses_the_active_python_and_preserves_failure(
-    tmp_path: Path, task: ModuleType, monkeypatch: pytest.MonkeyPatch, exit_code: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_code: int
 ) -> None:
     _workspace(tmp_path)
     _lock(tmp_path, "pylock.dev.toml", ("1", None))
     _lock(tmp_path, ".github/requirements/pylock.build.toml", ("1", None))
-    calls = []
+    calls: list[tuple[str, ...]] = []
 
     def invoke(
         command: Sequence[str], *, cwd: Path, check: bool
@@ -112,8 +102,11 @@ def test_generation_uses_the_active_python_and_preserves_failure(
         assert check is False
         return subprocess.CompletedProcess(command, exit_code)
 
-    monkeypatch.setattr(task.subprocess, "run", invoke)
-    assert task.main(["--locked"], tmp_path) == exit_code
+    monkeypatch.setattr(subprocess, "run", invoke)
+
+    result = refresh_locks.main(["--locked"], tmp_path)
+
+    assert result == exit_code
     assert len(calls) == (3 if exit_code == 0 else 1)
     assert calls[0][:4] == (sys.executable, "-m", "nab", "lock")
     assert calls[0][4:8] == ("--groups", "tests", "lint", "--no-emit-workspace")
@@ -124,22 +117,19 @@ def test_generation_uses_the_active_python_and_preserves_failure(
 
 
 def test_shared_version_mismatch_is_refused(
-    tmp_path: Path, task: ModuleType, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _workspace(tmp_path)
     _lock(tmp_path, "pylock.dev.toml", ("2", None))
     _lock(tmp_path, ".github/requirements/pylock.build.toml", ("1", None))
     monkeypatch.setattr(
-        task.subprocess,
-        "run",
-        lambda command, **kwargs: subprocess.CompletedProcess(command, 0),
+        subprocess, "run", Mock(return_value=subprocess.CompletedProcess([], 0))
     )
-    assert task.main(["--locked"], tmp_path) == 1
+
+    assert refresh_locks.main(["--locked"], tmp_path) == 1
 
 
-def test_shared_versions_cannot_swap_at_a_python_boundary(
-    tmp_path: Path, task: ModuleType
-) -> None:
+def test_shared_versions_cannot_swap_at_a_python_boundary(tmp_path: Path) -> None:
     earlier = 'python_full_version < "3.12.4"'
     later = 'python_full_version >= "3.12.4"'
     _lock(tmp_path, "pylock.dev.toml", ("1", earlier), ("2", later))
@@ -148,12 +138,10 @@ def test_shared_versions_cannot_swap_at_a_python_boundary(
     )
 
     with pytest.raises(ValueError, match="backend"):
-        task.check_shared_pins(tmp_path)
+        refresh_locks.check_shared_pins(tmp_path)
 
 
-def test_separate_package_markers_allow_different_pins(
-    tmp_path: Path, task: ModuleType
-) -> None:
+def test_separate_package_markers_allow_different_pins(tmp_path: Path) -> None:
     _lock(tmp_path, "pylock.dev.toml", ("1", 'python_full_version < "3.12.4"'))
     _lock(
         tmp_path,
@@ -161,7 +149,7 @@ def test_separate_package_markers_allow_different_pins(
         ("2", 'python_full_version >= "3.12.4"'),
     )
 
-    task.check_shared_pins(tmp_path)
+    refresh_locks.check_shared_pins(tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -177,7 +165,6 @@ def test_separate_package_markers_allow_different_pins(
 )
 def test_differences_outside_the_lock_targets_are_ignored(
     tmp_path: Path,
-    task: ModuleType,
     limited: str,
     other: str,
     limits: dict[str, object],
@@ -185,4 +172,4 @@ def test_differences_outside_the_lock_targets_are_ignored(
     _lock(tmp_path, other, ("1", 'python_version < "3.12"'))
     _lock(tmp_path, limited, ("2", None), **limits)
 
-    task.check_shared_pins(tmp_path)
+    refresh_locks.check_shared_pins(tmp_path)
