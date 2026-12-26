@@ -33,7 +33,7 @@ import time
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, TypedDict
 from unittest.mock import patch
 
 from nab_resolver.ranges import Range
@@ -41,9 +41,13 @@ from nab_resolver.resolver import BaseProvider, Resolver
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
+    from typing import Concatenate, ParamSpec, TypeVar
 
     from nab_resolver.resolver import ResolverStats
     from nab_resolver.types import RangeProtocol
+
+    _Operands = ParamSpec("_Operands")
+    _RangeResult = TypeVar("_RangeResult")
 
 # package -> version -> dependency -> required range.
 Graph = dict[str, dict[int, dict[str, Range[int]]]]
@@ -113,7 +117,7 @@ def conflict_free_fanout_graph(packages: int) -> Graph:
 
 def _hub_ceiling(cap: int) -> Range[int]:
     """Return ``hub <= cap`` with the yanked releases cut out of it."""
-    ceiling = Range.at_most(cap)
+    ceiling = Range[int].at_most(cap)
     for yanked in FANIN_YANKED:
         ceiling -= Range.singleton(yanked)
     return ceiling
@@ -261,7 +265,7 @@ def resolve_once(graph: Graph) -> Resolution:
     report cannot claim to have exercised ``Range`` when it did not.
     """
     resolver: Resolver[str, int] = Resolver(GraphProvider(graph))
-    solution = resolver.resolve({"root": Range.full()})
+    solution = resolver.resolve({"root": Range[int].full()})
     range_type = resolver.range_type
     return Resolution(
         solution=solution,
@@ -302,27 +306,36 @@ class RangeTraffic:
     hash_misses: int = 0
 
 
+def _count_calls(
+    traffic: RangeTraffic,
+    name: str,
+    original: Callable[Concatenate[Range[int], _Operands], _RangeResult],
+) -> Callable[Concatenate[Range[int], _Operands], _RangeResult]:
+    """Count calls without changing the operation's arguments or result."""
+
+    def counted(
+        self: Range[int], /, *args: _Operands.args, **kwargs: _Operands.kwargs
+    ) -> _RangeResult:
+        traffic.counts[name] += 1
+        if name == "__contains__":
+            traffic.census.record(len(self._intervals))
+        elif name == "__hash__" and self._hash == 0:
+            traffic.hash_misses += 1
+
+        return original(self, *args, **kwargs)
+
+    return counted
+
+
 def resolve_with_counters(graph: Graph) -> tuple[Resolution, RangeTraffic]:
     """Return the solution, search counts and Range calls from one resolve."""
     traffic = RangeTraffic()
 
-    def counter(name: str, original: Callable[..., object]) -> Callable[..., object]:
-        def counted(self: Range[int], *args: object, **kwargs: object) -> object:
-            traffic.counts[name] += 1
-            if name == "__contains__":
-                traffic.census.record(len(self._intervals))
-            elif name == "__hash__" and self._hash == 0:
-                traffic.hash_misses += 1
-            return original(self, *args, **kwargs)
-
-        return counted
-
     # Restore Range's methods before the first timed run, even if the resolve fails.
     with ExitStack() as patches:
         for name in COUNTED_METHODS:
-            patches.enter_context(
-                patch.object(Range, name, counter(name, getattr(Range, name)))
-            )
+            counted = _count_calls(traffic, name, getattr(Range, name))
+            patches.enter_context(patch.object(Range, name, counted))
         resolution = resolve_once(graph)
     return resolution, traffic
 
@@ -366,7 +379,28 @@ def measure(scenario: Scenario, repeats: int) -> Measurement:
     return Measurement(scenario, resolution, traffic, cpu_seconds)
 
 
-def build_report(measurements: Sequence[Measurement], repeats: int) -> dict[str, Any]:
+class _ScenarioReport(TypedDict):
+    id: str
+    size: int
+    range_type: str
+    digest: str
+    search: dict[str, int]
+    range_calls: dict[str, int]
+    hash_misses: int
+    intervals: dict[str, int | float]
+    cpu_seconds: list[float]
+
+
+class RangeReport(TypedDict):
+    """The interpreter and measurements for one suite invocation."""
+
+    schema: int
+    python: str
+    repeats: int
+    scenarios: list[_ScenarioReport]
+
+
+def build_report(measurements: Sequence[Measurement], repeats: int) -> RangeReport:
     """Assemble the JSON report for a finished run."""
     return {
         "schema": 1,
