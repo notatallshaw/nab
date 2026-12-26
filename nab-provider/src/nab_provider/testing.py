@@ -28,7 +28,6 @@ from typing import (
     TYPE_CHECKING,
     Generic,
     NamedTuple,
-    TypedDict,
     TypeVar,
     cast,
     overload,
@@ -52,13 +51,33 @@ if TYPE_CHECKING:
     from typing import Literal
 
     from packaging.requirements import Requirement
+    from typing_extensions import TypedDict, TypeVarTuple, Unpack
     from typing_extensions import TypeVar as TypeVarWithDefault
-    from typing_extensions import TypeVarTuple, Unpack
 
     from .fetch_port import RangeMetadataResult, Waitable
     from .metadata import WheelMetadata
     from .policy import BuildPolicy, DistPolicy, MetadataPolicy
     from .sources.model import SourceMaterialization, SourceRequest
+
+    class _OverrideBody(TypedDict, total=False, closed=True):
+        """The body of a :class:`~nab_provider.overrides.PackageOverride`."""
+
+        dist_policy: DistPolicy | None
+        metadata_policy: MetadataPolicy | None
+        dist_trust_unverified_deps: bool | None
+        assume_universal_deps: bool | None
+        assume_consistent_metadata: bool | None
+        cache_built_metadata: bool | None
+        build_policy: BuildPolicy | None
+        allow_zip_sdists: bool | None
+        uploaded_prior_to: datetime | None
+        uploaded_prior_to_disabled: bool
+        index: str | None
+        dependencies: tuple[Requirement, ...] | None
+        requires_python: str | None
+        provides_extra: tuple[str, ...] | None
+        name_keyed: bool
+        source_label: str
 
     _BuildConfig = TypeVarWithDefault("_BuildConfig", default=None)
     _Arguments = TypeVarTuple("_Arguments")
@@ -234,27 +253,6 @@ class _ListingEvent(threading.Event):
         self._index.store_listing_index(self._package, DEFAULT_INDEX_NAME)
         self.set()
         return super().wait(timeout)
-
-
-class _OverrideBody(TypedDict, total=False):
-    """The body of a :class:`~nab_provider.overrides.PackageOverride`."""
-
-    dist_policy: DistPolicy | None
-    metadata_policy: MetadataPolicy | None
-    dist_trust_unverified_deps: bool | None
-    assume_universal_deps: bool | None
-    assume_consistent_metadata: bool | None
-    cache_built_metadata: bool | None
-    build_policy: BuildPolicy | None
-    allow_zip_sdists: bool | None
-    uploaded_prior_to: datetime | None
-    uploaded_prior_to_disabled: bool
-    index: str | None
-    dependencies: tuple[Requirement, ...] | None
-    requires_python: str | None
-    provides_extra: tuple[str, ...] | None
-    name_keyed: bool
-    source_label: str
 
 
 def pkg_override(req_str: str, **body: Unpack[_OverrideBody]) -> PackageOverride:

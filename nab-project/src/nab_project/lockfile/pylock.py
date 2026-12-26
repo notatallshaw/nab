@@ -45,14 +45,14 @@ from .model import LOCK_VERSION, IndexPin, LockInput, TargetLock
 if TYPE_CHECKING:
     import os
     from collections.abc import Iterable, Mapping, Sequence
-    from typing import TypedDict
 
     from packaging.utils import NormalizedName
+    from typing_extensions import TypedDict
 
     from ._emission.artifacts import ArtifactFields, IndexFields
     from .model import PinShape
 
-    class _RootFields(TypedDict):
+    class _RootFields(TypedDict, closed=True):
         """Shared top-level policy values for native and direct document outputs."""
 
         lock_version: Version
