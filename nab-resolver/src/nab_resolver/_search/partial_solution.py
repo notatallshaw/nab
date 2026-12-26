@@ -161,7 +161,8 @@ class _Snapshot(Mapping[PackageType, _SnapshotValue]):
         A missing package is common during lookahead. The inherited
         ``Mapping.get`` raises and catches ``KeyError`` on each miss.
         """
-        # dict.get's key annotation is narrower than Mapping.get. No key is stored.
+        # Some Mapping stubs accept any lookup key, while dict.get asks for
+        # the package type. Both dictionaries only read this key.
         key = cast("PackageType", package)
         frozen = self._shadow.get(key, _UNSET)
         if frozen is _UNSET:
@@ -172,10 +173,11 @@ class _Snapshot(Mapping[PackageType, _SnapshotValue]):
 
     @override
     def __contains__(self, package: object) -> bool:
-        frozen = self._shadow.get(cast("PackageType", package), _UNSET)
-        if frozen is _UNSET:
-            return package in self._live
-        return frozen is not _ABSENT
+        if package in self._shadow:
+            # A decision for version zero still counts as present.
+            return self.get(package, _ABSENT) is not _ABSENT
+
+        return package in self._live
 
     @override
     def __iter__(self) -> Iterator[PackageType]:

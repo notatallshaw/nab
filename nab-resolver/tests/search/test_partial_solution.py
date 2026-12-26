@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import gc
-from collections import UserDict
+from collections import UserDict, UserString
 from collections.abc import Iterator
 from typing import Any
 from weakref import ref
@@ -15,6 +15,7 @@ from nab_resolver._search import partial_solution
 from nab_resolver._search.partial_solution import Assignment, PartialSolution
 from nab_resolver.errors import ResolutionInvariantError
 from nab_resolver.ranges import Range
+from nab_resolver.root import ROOT
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 
 # Incompatibility declares no __eq__, so entries that have to compare equal
@@ -654,16 +655,19 @@ class TestSnapshots:
 
         assert list(keys) == ["second"]
 
-    def test_a_frozen_package_keeps_its_place_in_the_order(self) -> None:
-        ps = PartialSolution()
-        ps.decide("foo", 3)
-        ps.decide("bar", 1)
-        snapshot = ps.decisions()
-
+    def test_a_frozen_package_keeps_its_value_and_place(self) -> None:
+        solution: PartialSolution[str, int] = PartialSolution()
+        solution.decide_root(1)
+        solution.decide("foo", 0)
+        solution.decide("bar", 1)
+        snapshot = solution.decisions()
         assert list(snapshot) == ["foo", "bar"]
 
-        ps.decide("foo", 4)
+        solution.decide("foo", 4)
 
+        assert ROOT not in snapshot
+        assert UserString("foo") in snapshot
+        assert snapshot["foo"] == 0
         assert list(snapshot) == ["foo", "bar"]
         assert list(dict(snapshot)) == ["foo", "bar"]
 
