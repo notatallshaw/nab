@@ -12,6 +12,7 @@ from ..errors import UnserializableMarkerSet
 from .formula import (
     AXIS_CONTAINS,
     AXIS_SET,
+    FALSE,
     TRUE,
     AndNode,
     AtomLeaf,
@@ -111,21 +112,23 @@ def to_nnf(node: Formula) -> Formula:
     if isinstance(node, OrNode):
         return make_or(to_nnf(child) for child in node.children)
     if isinstance(node, NotNode):
-        return _negate(node.child)
+        return complement(node.child)
+
     return node
 
 
-def _negate(node: Formula) -> Formula:
+def complement(node: Formula) -> Formula:
+    """Negate a formula, reducing complements to individual atoms or constants."""
     if isinstance(node, AtomLeaf):
         return _complement_leaf(node.atom)
     if isinstance(node, AndNode):
-        return make_or(_negate(child) for child in node.children)
+        return make_or(complement(child) for child in node.children)
     if isinstance(node, OrNode):
-        return make_and(_negate(child) for child in node.children)
+        return make_and(complement(child) for child in node.children)
     if isinstance(node, NotNode):
         return to_nnf(node.child)
-    msg = "a bare constant cannot reach _negate"  # pragma: no cover
-    raise RuntimeError(msg)  # pragma: no cover
+
+    return FALSE if node.value else TRUE
 
 
 def _quote(literal: str) -> str:
