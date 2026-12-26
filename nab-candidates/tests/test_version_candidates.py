@@ -138,8 +138,6 @@ def test_bracketed_extra_respects_base_root_with_default_identity(
     session = PythonFileResolution.from_catalogue(
         host,
         {"app": VersionRange.singleton(base.version), "app[x]": VersionRange.full()},
-        (),
-        {},
         try_live=try_live,
     )
 
@@ -314,7 +312,6 @@ def test_prepared_version_catalogue_resolves_a_permitted_yanked_file() -> None:
         catalogue,
         {root.name: catalogue.full_range()},
         tuple(req for req in (root, approved) if is_pin(req)),
-        {},
         try_live=True,
     )
 

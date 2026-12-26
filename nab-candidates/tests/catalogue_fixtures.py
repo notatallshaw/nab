@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from nab_candidates.resolution import CandidateResolution
 from nab_resolver.ranges import Range
 
 
@@ -34,6 +35,10 @@ class Pin:
 class Data:
     dependencies: dict[str, Range[int]]
     pins: tuple[Pin, ...] = ()
+
+
+# Give the catalogue callbacks a concrete candidate and range type.
+from_catalogue = CandidateResolution[Choice, Range[int], Pin].from_catalogue
 
 
 class Catalogue:
@@ -106,6 +111,5 @@ class Catalogue:
     def base_name(package: str) -> str:
         return package.partition("[")[0]
 
-    @staticmethod
-    def base_candidate(candidate: Choice) -> Choice:
+    def base_candidate(self, candidate: Choice) -> Choice:
         return Choice(candidate.base, candidate.version, candidate.yanked)

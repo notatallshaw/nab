@@ -37,7 +37,7 @@ from nab_resolver.types import (
     Term,
 )
 
-from .catalogue_fixtures import Catalogue, Choice, Data, Pin
+from .catalogue_fixtures import Catalogue, Choice, Data, Pin, from_catalogue
 
 
 class Search(YankAdmissionSearch[Choice, Range[int], Pin]):
@@ -175,11 +175,9 @@ def test_complete_live_failure_preserves_proof_with_a_limited_budget() -> None:
     catalogue = Catalogue(files)
     declaration = Data({"absent": Range.singleton(1)}, (Pin("absent", 1),))
     catalogue.metadata.update(dict.fromkeys(files, declaration))
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"dep": Range[int].full()},
-        (),
-        {},
         extend_exact_listings=False,
         refresh_incomplete=True,
         max_rounds=180,
@@ -208,11 +206,9 @@ def test_live_failure_keeps_a_prepared_candidate_with_unencoded_dependencies() -
     parent = Choice("parent", 1)
     catalogue = Catalogue((parent,))
     catalogue.prepare(parent)
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"absent": Range[int].full(), "parent": Range[int].full()},
-        (),
-        {},
         extend_exact_listings=False,
         try_live=True,
     )
@@ -238,11 +234,9 @@ def test_live_failure_rechecks_a_listing_filtered_by_catalogue_policy(
 
     catalogue = ChangingOrder((parent, older, newer))
     catalogue.metadata[older] = None
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"parent": Range[int].full(), "dep": Range[int].full()},
-        (),
-        {},
         extend_exact_listings=False,
         refresh_incomplete=True,
         try_live=True,
@@ -619,6 +613,7 @@ class FileChoice(Choice):
 
     __slots__ = ()
 
+    @override
     def __eq__(self, other: object) -> bool:
         """Compare opaque file identity without equating version labels."""
         return self is other
@@ -640,14 +635,17 @@ class ExactCatalogue(Catalogue):
         self.bases: dict[Choice, Choice] = {}
         self.forbidden = forbidden
 
+    @override
     def choices(self, package: str) -> tuple[Choice, ...]:
         self.listed.append(package)
         if package in self.forbidden:
             pytest.fail("exact child triggered an unrelated candidate listing")
         return super().choices(package)
 
+    @override
     def base_candidate(self, candidate: Choice) -> Choice:
-        return self.bases.get(candidate, Catalogue.base_candidate(candidate))
+        base = self.bases.get(candidate)
+        return super().base_candidate(candidate) if base is None else base
 
 
 def test_compact_query_selects_a_known_exact_child_without_listing() -> None:
@@ -701,11 +699,9 @@ def test_exact_child_is_selected_without_listing_in_trials_and_fallback(
             child if preferred_child == "same" else FileChoice("child", 1)
         )
 
-    result = CandidateResolution.from_catalogue(
+    result = from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
-        (),
-        {},
         preferred_candidate=preferred.get,
         extend_exact_listings=False if closed else None,
         refresh_incomplete=closed,
@@ -731,15 +727,14 @@ def test_exact_child_still_requires_available_valid_metadata(unavailable: bool) 
         catalogue.unavailable.add(child)
     else:
         catalogue.metadata[child] = None
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
-        (),
-        {},
         exact_dependencies=lambda candidate: (child,) if candidate is parent else (),
     )
 
     error = IncompleteAdmissionError if unavailable else ResolutionError
+
     with pytest.raises(error):
         session.solve()
 
@@ -758,15 +753,14 @@ def test_exact_callback_error_preserves_classification_and_round_budget(
     def exact_dependencies(_candidate: Choice) -> tuple[Choice, ...]:
         raise error
 
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
-        (),
-        {},
         preferred_candidate={"parent": parent}.get if preferred else None,
         exact_dependencies=exact_dependencies,
     )
     initial = session.remaining_rounds
+
     with pytest.raises(type(error)) as caught:
         session.solve()
 
@@ -785,11 +779,10 @@ def test_exact_child_keeps_original_edge_and_input_bounds(constraint: bool) -> N
             "child": Range[int].full() if constraint else Range[int].singleton(2),
         }
     )
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
-        (),
-        {"child": Range[int].singleton(2)} if constraint else {},
+        constraints={"child": Range[int].singleton(2)} if constraint else {},
         exact_dependencies=lambda candidate: (child,) if candidate is parent else (),
     )
 
@@ -807,11 +800,9 @@ def test_exact_dependencies_are_conjunctive_at_equal_versions(duplicate: bool) -
     second = first if duplicate else FileChoice("child", 1)
     catalogue = ExactCatalogue((parent,))
     catalogue.metadata[parent] = Data({"child": Range[int].full()})
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
-        (),
-        {},
         exact_dependencies=lambda candidate: (
             (first, second) if candidate is parent else ()
         ),
@@ -822,6 +813,7 @@ def test_exact_dependencies_are_conjunctive_at_equal_versions(duplicate: bool) -
     else:
         with pytest.raises(ResolutionError):
             session.solve()
+
     assert "child" not in catalogue.listed
 
 
@@ -834,11 +826,9 @@ def test_different_parents_cannot_choose_distinct_files_at_one_version() -> None
     catalogue.metadata[first] = Data({"child": Range[int].full()})
     catalogue.metadata[second] = Data({"child": Range[int].full()})
     exact = {first: (child,), second: (other,)}
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"first": Range[int].full(), "second": Range[int].full()},
-        (),
-        {},
         exact_dependencies=lambda candidate: exact.get(candidate, ()),
     )
 
@@ -852,11 +842,9 @@ def test_exact_dependency_requires_an_original_prepared_edge() -> None:
     parent = Choice("parent", 1)
     child = FileChoice("child", 1)
     catalogue = ExactCatalogue((parent,))
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
-        (),
-        {},
         exact_dependencies=lambda candidate: (child,) if candidate is parent else (),
     )
 
@@ -876,17 +864,16 @@ def test_scoped_queries_preserve_exact_identity_and_live_restrictions(
     other = FileChoice("child", 1)
     catalogue = ExactCatalogue((parent,))
     catalogue.metadata[parent] = Data({"child": Range[int].full()})
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
         (Pin("child", 1),),
-        {},
         exact_dependencies=lambda candidate: (child,) if candidate is parent else (),
     )
     scope = (
         AdmissionScope[Choice](live=frozenset({"child"}))
         if live
-        else AdmissionScope(fixed=frozenset({other}))
+        else AdmissionScope[Choice](fixed=frozenset({other}))
     )
 
     with pytest.raises(ResolutionError):
@@ -942,11 +929,10 @@ def test_exact_withdrawn_child_still_needs_original_pin_permission(
         {"child": Range[int].full()},
         (Pin("child", 1),) if pin_source == "parent" else (),
     )
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
         (Pin("child", 1),) if pin_source == "input" else (),
-        {},
         exact_dependencies=lambda candidate: (child,) if candidate is parent else (),
     )
 
@@ -960,6 +946,7 @@ def test_exact_withdrawn_child_still_needs_original_pin_permission(
         assert result.admission_sources["child"]
         assert session.provider.admission.outcomes
         assert session.provider.admission.possible
+
     assert "child" not in catalogue.listed
 
 
@@ -1024,18 +1011,18 @@ def test_ordinary_file_query_cannot_choose_an_unlisted_file_without_its_owner() 
     full = Range[int].full()
     catalogue = Catalogue((parent,))
     catalogue.facts[parent] = Data({"child": full})
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"parent": full},
-        (),
-        {},
         exact_dependencies=lambda file: (child,) if file == parent else (),
     )
+
     assert session.solve().candidates == {"parent": parent, "child": child}
 
     query = session.provider.new_query(AdmissionScope())
     token = query.identify(child)
     domain = Range[int].singleton(token)
+
     assert token in query.encode_range("child", full)
     assert query.choose_version("child", domain) is None
 
@@ -1061,17 +1048,18 @@ def test_unrelated_exact_edge_does_not_suppress_a_working_live_alternative(
         catalogue.bases[auxiliary] = base
         catalogue.metadata[auxiliary] = Data({base.package: Range[int].full()})
         exact[auxiliary] = (base,)
-    result = CandidateResolution.from_catalogue(
+
+    result = from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
         (Pin("child", 1),),
-        {},
         exact_dependencies=lambda candidate: exact.get(candidate, ()),
     ).solve()
 
     expected = {"parent": parent, "child": live, auxiliary.package: auxiliary}
     if with_extra:
         expected[base.package] = base
+
     assert result.candidates == expected
     assert yanked not in catalogue.facts
     assert "child" in catalogue.listed
@@ -1111,11 +1099,10 @@ def test_exact_withdrawn_extra_keeps_base_identity_and_pin_permission(
     catalogue.metadata[parent] = Data({extra.package: Range[int].full()})
     catalogue.metadata[extra] = Data({"child": Range[int].singleton(1)})
     exact = {parent: (extra,), extra: (child,)}
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
         (Pin("child", 1),) if pinned else (),
-        {},
         exact_dependencies=lambda candidate: exact.get(candidate, ()),
     )
 
@@ -1132,6 +1119,7 @@ def test_exact_withdrawn_extra_keeps_base_identity_and_pin_permission(
             session.solve()
         assert extra not in catalogue.facts
         assert child not in catalogue.facts
+
     assert not {"child", extra.package}.intersection(catalogue.listed)
 
 
@@ -1147,11 +1135,10 @@ def test_exact_extra_cannot_require_a_different_base_file() -> None:
     catalogue.metadata[parent] = Data({extra.package: Range[int].full()})
     catalogue.metadata[extra] = Data({"child": Range[int].full()})
     exact = {parent: (extra,), extra: (other,)}
-    session = CandidateResolution.from_catalogue(
+    session = from_catalogue(
         catalogue,
         {"parent": Range[int].full()},
         (Pin("child", 1),),
-        {},
         exact_dependencies=lambda candidate: exact.get(candidate, ()),
     )
 
@@ -1172,13 +1159,15 @@ def test_new_metadata_revises_permission_for_unchanged_choices() -> None:
         CatalogueAdmission(catalogue, {"app": Range.full()}, (), {})
     )
     app_token, dep_token = provider.identify(app), provider.identify(dep)
-    decisions = {"app": app_token, "dep": dep_token}
+    decisions: dict[FileSearchKey, int] = {"app": app_token, "dep": dep_token}
 
     provider.receive_decision_scan_hint({}, decisions)
+
     assert not provider.is_ready(FileMetadataKey(dep_token))
 
     catalogue.prepare(app)
     provider.receive_decision_scan_hint({}, decisions)
+
     assert provider.is_ready(FileMetadataKey(dep_token))
 
 
@@ -1194,13 +1183,15 @@ def test_changed_parent_revokes_permission_with_unchanged_metadata() -> None:
         CatalogueAdmission(catalogue, {"app": Range.full()}, (), {})
     )
     old_token, new_token, dep_token = map(provider.identify, (old, new, dep))
-    decisions = {"app": new_token, "dep": dep_token}
+    decisions: dict[FileSearchKey, int] = {"app": new_token, "dep": dep_token}
 
     provider.receive_decision_scan_hint({}, decisions)
+
     assert provider.is_ready(FileMetadataKey(dep_token))
 
     decisions["app"] = old_token
     provider.receive_decision_scan_hint({}, decisions)
+
     assert not provider.is_ready(FileMetadataKey(dep_token))
 
 
@@ -1311,7 +1302,9 @@ def test_yanked_root_waits_for_the_first_matching_parent_pin() -> None:
     catalogue.facts[dep] = Data({"grant": Range.singleton(1)}, (Pin("grant", 1),))
     roots = {item.package: Range[int].full() for item in choices}
     provider = FileSearchProvider(CatalogueAdmission(catalogue, roots, (), {}))
-    decisions = {item.package: provider.identify(item) for item in choices}
+    decisions: dict[FileSearchKey, int] = {
+        item.package: provider.identify(item) for item in choices
+    }
     key = YankAdmissionKey(decisions["dep"])
 
     provider.receive_decision_scan_hint({}, decisions)
@@ -1359,7 +1352,9 @@ def test_yanked_parents_prove_the_next_yank_and_reach_live_children() -> None:
     provider = FileSearchProvider(
         CatalogueAdmission(catalogue, {"app": Range.full()}, (), {})
     )
-    decisions = {item.package: provider.identify(item) for item in catalogue.items}
+    decisions: dict[FileSearchKey, int] = {
+        item.package: provider.identify(item) for item in catalogue.items
+    }
     key = YankAdmissionKey(decisions["second"])
 
     provider.receive_decision_scan_hint({}, decisions)
@@ -1593,9 +1588,7 @@ def test_host_listing_failure_cannot_prove_a_prepared_query_impossible(
         def choices(self, package: str) -> tuple[Choice, ...]:
             raise failure
 
-    session = CandidateResolution.from_catalogue(
-        BrokenListing(()), {"dep": Range.full()}, (), {}
-    )
+    session = from_catalogue(BrokenListing(()), {"dep": Range.full()})
     if isinstance(failure, ResolutionLimitError):
         with pytest.raises(ResolutionLimitError) as stopped:
             session.solve()
