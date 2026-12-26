@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import NamedTuple, NoReturn
 
 from ._shared.json import read_benchmark_json
+from ._shared.source import same_clean_source
 from ._shared.standard_result import (
     STAT_LABELS,
     StandardResult,
@@ -122,18 +123,6 @@ def _manifest_lists(data: dict[str, object]) -> dict[str, list[str]]:
     return lists
 
 
-def _clean_source(value: object) -> bool:
-    if not isinstance(value, dict) or set(value) != {"commit", "dirty", "diff_hash"}:
-        return False
-    commit = value.get("commit")
-    return (
-        isinstance(commit, str)
-        and len(commit) in {40, 64}
-        and all(character in "0123456789abcdef" for character in commit)
-        and value == {"commit": commit, "dirty": False, "diff_hash": None}
-    )
-
-
 def _is_sha256(value: object) -> bool:
     return bool(
         isinstance(value, str)
@@ -143,7 +132,7 @@ def _is_sha256(value: object) -> bool:
 
 
 def _validate_settings(value: object, run_dir: Path) -> None:
-    if not isinstance(value, dict) or set(value) != _STANDARD_SETTINGS_FIELDS:
+    if not isinstance(value, dict) or frozenset(value) != _STANDARD_SETTINGS_FIELDS:
         _fail(f"invalid standard benchmark settings: {run_dir}")
     timeout = value["wall_timeout_seconds"]
     if (
@@ -157,7 +146,7 @@ def _validate_settings(value: object, run_dir: Path) -> None:
         _fail(f"invalid standard benchmark settings: {run_dir}")
 
     host = value["host"]
-    if not isinstance(host, dict) or set(host) != _HOST_IDENTITY_FIELDS:
+    if not isinstance(host, dict) or frozenset(host) != _HOST_IDENTITY_FIELDS:
         _fail(f"invalid standard benchmark host identity: {run_dir}")
     marker_environment = host["marker_environment"]
     if (
@@ -237,8 +226,7 @@ def _validate_manifest_identity(
         _fail(f"standard benchmark run is not complete: {run_dir}")
     if data["commit"] != run_dir.name:
         _fail(f"standard benchmark manifest does not own {run_dir}")
-    source = data["source_start"]
-    if not _clean_source(source) or source != data["source_end"]:
+    if not same_clean_source(data["source_start"], data["source_end"]):
         _fail(f"standard benchmark source is not clean and stable: {run_dir}")
     if not _is_sha256(data["corpus_hash"]):
         _fail(f"invalid standard benchmark identity: {run_dir}")
@@ -307,7 +295,7 @@ def _validate_manifest_partitions(
 
 def _validate_manifest(run_dir: Path) -> tuple[dict[str, object], dict[str, str]]:
     data = _read_json(run_dir / MANIFEST_FILENAME)
-    if not isinstance(data, dict) or set(data) != _MANIFEST_FIELDS:
+    if not isinstance(data, dict) or frozenset(data) != _MANIFEST_FIELDS:
         _fail(f"invalid standard benchmark manifest: {run_dir}")
     lists = _validate_manifest_identity(data, run_dir)
     return data, _validate_manifest_partitions(lists, run_dir)

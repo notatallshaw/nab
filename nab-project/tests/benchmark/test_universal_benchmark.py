@@ -21,12 +21,21 @@ from nab_provider.testing import FakeFetchPort, make_metadata, make_sdist, make_
 from nab_test_support.coordinator import make_coordinator
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from typing_extensions import Self
+
+    from benchmarks.project._shared.source import SourceState
 
 pytestmark = pytest.mark.benchmark
 
-_CLEAN_SOURCE = {"commit": "a" * 40, "dirty": False, "diff_hash": None}
-_DIRTY_SOURCE = {**_CLEAN_SOURCE, "dirty": True, "diff_hash": "b" * 64}
+_SOURCE_COMMIT = "a" * 40
+_CLEAN_SOURCE: SourceState = {
+    "commit": _SOURCE_COMMIT,
+    "dirty": False,
+    "diff_hash": None,
+}
+_DIRTY_SOURCE: SourceState = {**_CLEAN_SOURCE, "dirty": True, "diff_hash": "b" * 64}
 _WINDOWS_DEVICE_NAMES = (
     "AUX",
     "CON",
@@ -824,11 +833,11 @@ def test_cached_result_must_match_the_shape_and_source(
         json.loads(result_path.read_text())["per_tuple"][0]["python_version"] == "3.11"
     )
 
-    other_source = {"commit": "b" * 40, "dirty": False, "diff_hash": None}
+    other_source: SourceState = {"commit": "b" * 40, "dirty": False, "diff_hash": None}
     assert universal_scenarios.process_scenario(
         "example", scenario, "label", force=False, source=other_source
     )
-    unknown_source = {"commit": "c" * 40, "dirty": True, "diff_hash": None}
+    unknown_source: SourceState = {"commit": "c" * 40, "dirty": True, "diff_hash": None}
     assert universal_scenarios.process_scenario(
         "example", scenario, "label", force=False, source=unknown_source
     )
@@ -1329,9 +1338,7 @@ def test_main_records_the_full_scenario_set_and_ending_source(
         universal_scenarios.main([])
 
     manifest = json.loads(
-        (
-            tmp_path / _CLEAN_SOURCE["commit"] / "universal" / "_manifest.json"
-        ).read_text()
+        (tmp_path / _SOURCE_COMMIT / "universal" / "_manifest.json").read_text()
     )
     assert manifest["run_kind"] == "full"
     assert manifest["complete"] is (not edited)
@@ -1364,6 +1371,34 @@ def test_universal_scenarios_only_override_alignment_for_noalign_cases() -> None
     )
 
 
+def _summary_directory(
+    root: Path,
+    *,
+    kind: str = "full",
+    start: Mapping[str, object] = _CLEAN_SOURCE,
+    end: Mapping[str, object] | None = _CLEAN_SOURCE,
+    available: tuple[str, ...] = ("example",),
+    selected: tuple[str, ...] = ("example",),
+    completed: tuple[str, ...] = ("example",),
+) -> Path:
+    """Write the manifest a reader sees after the run has ended."""
+    directory = root / "run" / "universal"
+    directory.mkdir(parents=True)
+    manifest = {
+        "benchmark_schema": 6,
+        "commit": "run",
+        "source": start,
+        "source_end": end,
+        "run_kind": kind,
+        "available_scenarios": available,
+        "selected_scenarios": selected,
+        "completed_scenarios": completed,
+        "complete": True,
+    }
+    (directory / "_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return directory
+
+
 @pytest.mark.parametrize(
     ("names", "valid"),
     [
@@ -1377,7 +1412,6 @@ def test_summary_requires_portable_distinct_scenario_names(
     names: list[str],
     valid: bool,
 ) -> None:
-
     assert universal_summary._valid_scenario_names(names) is valid
 
 
@@ -1438,32 +1472,13 @@ def test_summary_requires_portable_distinct_scenario_names(
 def test_summary_exit_status(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    result: dict,
+    result: dict[str, object],
     schema: int,
     exit_code: int,
 ) -> None:
-    result_dir = tmp_path / "run" / "universal"
-    result_dir.mkdir(parents=True)
+    result_dir = _summary_directory(tmp_path)
     data = _result_data(result, schema=schema)
-    data["input"].update(
-        {"scenario": "example", "commit": "run", "source": _CLEAN_SOURCE}
-    )
-    (result_dir / "example.json").write_text(json.dumps(data))
-    (result_dir / "_manifest.json").write_text(
-        json.dumps(
-            {
-                "benchmark_schema": 6,
-                "commit": "run",
-                "source": _CLEAN_SOURCE,
-                "source_end": _CLEAN_SOURCE,
-                "run_kind": "full",
-                "available_scenarios": ["example"],
-                "selected_scenarios": ["example"],
-                "completed_scenarios": ["example"],
-                "complete": True,
-            }
-        )
-    )
+    (result_dir / "example.json").write_text(json.dumps(data), encoding="utf-8")
     (result_dir / "removed.json").write_text(
         json.dumps(
             {
@@ -1525,59 +1540,82 @@ def test_summary_rejects_a_selected_run_manifest(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    result_dir = tmp_path / "run" / "universal"
-    result_dir.mkdir(parents=True)
-    (result_dir / "_manifest.json").write_text(
-        json.dumps(
-            {
-                "benchmark_schema": 6,
-                "commit": "run",
-                "source": _CLEAN_SOURCE,
-                "source_end": _CLEAN_SOURCE,
-                "run_kind": "selected",
-                "available_scenarios": ["a", "b"],
-                "selected_scenarios": ["a"],
-                "completed_scenarios": ["a"],
-                "complete": True,
-            }
-        )
+    # Even a selected run covering every available name cannot own a full report.
+    result_dir = _summary_directory(tmp_path, kind="selected")
+    data = _result_data(
+        {"success": True, "resolution_success": True, "lock_consistent": True}
     )
+    (result_dir / "example.json").write_text(json.dumps(data), encoding="utf-8")
     monkeypatch.setattr(universal_summary, "RESULTS_DIR", tmp_path)
 
+    assert universal_summary.authoritative_result_paths(result_dir) is None
     assert universal_summary.main(["run"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("selected", "completed", "accepted"),
+    [
+        (("a", "b"), ("b", "a"), True),
+        (("a",), ("a", "b"), False),
+        (("a", "b"), ("a",), False),
+        (("a", "b"), ("b", "b"), False),
+    ],
+)
+def test_summary_matches_all_three_scenario_sets(
+    tmp_path: Path,
+    selected: tuple[str, ...],
+    completed: tuple[str, ...],
+    accepted: bool,
+) -> None:
+    result_dir = _summary_directory(
+        tmp_path, available=("b", "a"), selected=selected, completed=completed
+    )
+    first = result_dir / "a.json"
+    second = result_dir / "b.json"
+    first.touch()
+    second.touch()
+
+    result = universal_summary.authoritative_result_paths(result_dir)
+
+    if accepted:
+        assert result == ([first, second], "run", _CLEAN_SOURCE)
+    else:
+        assert result is None
 
 
 @pytest.mark.parametrize(
     ("start", "end", "accepted"),
     [
         (_CLEAN_SOURCE, _CLEAN_SOURCE, True),
+        pytest.param(
+            _CLEAN_SOURCE, {**_CLEAN_SOURCE, "dirty": 0}, False, id="numeric-flag"
+        ),
+        pytest.param(
+            {"commit": "a" * 40, "dirty": False},
+            {"commit": "a" * 40, "dirty": False},
+            False,
+            id="missing-diff-hash",
+        ),
+        pytest.param(
+            {**_CLEAN_SOURCE, "extra": 1},
+            {**_CLEAN_SOURCE, "extra": 1},
+            False,
+            id="unexpected-key",
+        ),
         (_CLEAN_SOURCE, {**_CLEAN_SOURCE, "commit": "b" * 40}, False),
         (_CLEAN_SOURCE, None, False),
         (_DIRTY_SOURCE, _DIRTY_SOURCE, False),
     ],
 )
 def test_summary_requires_one_clean_source(
-    tmp_path: Path, start: dict, end: dict | None, accepted: bool
+    tmp_path: Path,
+    start: Mapping[str, object],
+    end: Mapping[str, object] | None,
+    accepted: bool,
 ) -> None:
-    result_dir = tmp_path / "run" / "universal"
-    result_dir.mkdir(parents=True)
-    (result_dir / "example.json").write_text("{}")
-    (result_dir / "_manifest.json").write_text(
-        json.dumps(
-            {
-                "benchmark_schema": 6,
-                "commit": "run",
-                "source": start,
-                "source_end": end,
-                "run_kind": "full",
-                "available_scenarios": ["example"],
-                "selected_scenarios": ["example"],
-                "completed_scenarios": ["example"],
-                "complete": True,
-            }
-        )
-    )
+    result_dir = _summary_directory(tmp_path, start=start, end=end)
+    (result_dir / "example.json").touch()
 
-    assert (
-        universal_summary.authoritative_result_paths(result_dir) is not None
-    ) is accepted
+    result = universal_summary.authoritative_result_paths(result_dir)
+
+    assert (result is not None) is accepted

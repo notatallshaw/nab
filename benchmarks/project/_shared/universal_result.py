@@ -7,6 +7,7 @@ from typing import TypeGuard
 from .datetime import is_valid_datetime
 from .json import valid_wall_time
 from .paths import is_portable_path_component
+from .source import valid_source
 
 RESULT_SCHEMA_VERSION = 6
 MANIFEST_FILENAME = "_manifest.json"
@@ -45,7 +46,6 @@ _OPTIONAL_INPUT_FIELDS = frozenset(
         "expect_conflict",
     }
 )
-_SOURCE_FIELDS = frozenset({"commit", "diff_hash", "dirty"})
 _RESOLUTION_STRATEGIES = frozenset({"highest", "lowest", "lowest-direct"})
 _DIST_POLICIES = frozenset(
     {"prefer-wheel", "sdist-install", "sdist-only", "wheel-only", "wheel-or-sdist"}
@@ -109,7 +109,7 @@ _TUPLE_TOTALS = {
 }
 
 
-def is_portable_scenario_name(value: object) -> bool:
+def is_portable_scenario_name(value: object) -> TypeGuard[str]:
     """Return whether a scenario name can identify one universal result file."""
     if not isinstance(value, str):
         return False
@@ -126,29 +126,6 @@ def is_portable_scenario_name(value: object) -> bool:
 
 def _is_optional_bool(value: object) -> bool:
     return value is None or type(value) is bool
-
-
-def _is_hex_digest(value: object, lengths: set[int]) -> bool:
-    return (
-        isinstance(value, str)
-        and len(value) in lengths
-        and all(character in "0123456789abcdef" for character in value)
-    )
-
-
-def _valid_source(value: object) -> bool:
-    if not isinstance(value, dict) or set(value) != _SOURCE_FIELDS:
-        return False
-    commit = value["commit"]
-    diff_hash = value["diff_hash"]
-    dirty = value["dirty"]
-    if type(dirty) is not bool:
-        return False
-    if commit is not None and not _is_hex_digest(commit, {40, 64}):
-        return False
-    if diff_hash is not None and not _is_hex_digest(diff_hash, {64}):
-        return False
-    return dirty is True or (commit is not None and diff_hash is None)
 
 
 def _valid_string_list(value: object, *, unique: bool = False) -> bool:
@@ -192,7 +169,7 @@ def _valid_input(value: object, reason: object) -> bool:
         and is_portable_scenario_name(value["scenario"])
         and isinstance(value["commit"], str)
         and bool(value["commit"])
-        and _valid_source(value["source"])
+        and valid_source(value["source"])
         and isinstance(value["python"], str)
         and bool(value["python"])
         and _valid_string_list(value["platforms"], unique=True)

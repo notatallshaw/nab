@@ -30,6 +30,7 @@ from nab_resolver.resolver import ResolverStats
 from nab_test_support.coordinator import make_coordinator
 
 if TYPE_CHECKING:
+    from benchmarks.project._shared.source import SourceState
     from nab_provider.testing import FakeFetchPort
 
 
@@ -109,7 +110,7 @@ _MATCHING_HOST_MARKERS = {
         "sys_platform": "win32",
     },
 }
-_CLEAN_SOURCE = {"commit": "a" * 40, "dirty": False, "diff_hash": None}
+_CLEAN_SOURCE: SourceState = {"commit": "a" * 40, "dirty": False, "diff_hash": None}
 _DIGIT_LIMIT_VERSION = "1." + "0" * 5_000
 _MANIFEST_FIELDS = {
     "benchmark_schema",
@@ -374,7 +375,7 @@ def _prepare_standard_scenario(
         plan.executions[0],
         plan.targets_by_logical_key[row.logical_key],
         commit="run",
-        source=dict(_CLEAN_SOURCE),
+        source=_CLEAN_SOURCE.copy(),
         corpus_hash="f" * 64,
         settings_digest="settings",
     )
@@ -1389,7 +1390,7 @@ def test_process_scenario_uses_the_planned_target(
         execution,
         target,
         commit="run",
-        source=dict(_CLEAN_SOURCE),
+        source=_CLEAN_SOURCE.copy(),
         corpus_hash="f" * 64,
         settings_digest=scenarios.settings_hash(settings),
     )
@@ -3796,7 +3797,7 @@ def test_result_cache_identity_includes_the_host_settings_hash() -> None:
         execution,
         target,
         commit="run",
-        source=dict(_CLEAN_SOURCE),
+        source=_CLEAN_SOURCE.copy(),
         corpus_hash="f" * 64,
         settings_digest="first-host",
     )
@@ -3804,7 +3805,7 @@ def test_result_cache_identity_includes_the_host_settings_hash() -> None:
         execution,
         target,
         commit="run",
-        source=dict(_CLEAN_SOURCE),
+        source=_CLEAN_SOURCE.copy(),
         corpus_hash="f" * 64,
         settings_digest="second-host",
     )
@@ -4878,7 +4879,7 @@ def test_unknown_scenario_settings_fail_at_every_direct_runner_boundary() -> Non
             execution,
             target,
             commit="run",
-            source=dict(_CLEAN_SOURCE),
+            source=_CLEAN_SOURCE.copy(),
             corpus_hash="f" * 64,
             settings_digest="settings",
         )
