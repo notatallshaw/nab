@@ -339,6 +339,14 @@ class TestRangeUnionEdgeCases:
 
 
 class TestRangeComplementEdgeCases:
+    def test_gap_at_a_shared_excluded_endpoint_is_a_single_version(self) -> None:
+        excluded = Range.less_than(2) | Range.greater_than(2)
+
+        gap = ~excluded
+
+        assert gap == Range.singleton(2)
+        assert ~gap == excluded
+
     def test_complement_of_exact(self) -> None:
         r = Range.singleton(5)
         c = ~r

@@ -16,7 +16,8 @@ from __future__ import annotations
 __lazy_modules__ = ("bisect",)
 
 from bisect import bisect_left, bisect_right
-from typing import TYPE_CHECKING, Any, Generic, TypeAlias, cast
+from collections.abc import Hashable
+from typing import TYPE_CHECKING, Generic, Protocol, TypeAlias, TypeVar, cast
 
 from ._compat import override
 from .types import RangeRelation, VersionType
@@ -24,7 +25,13 @@ from .types import RangeRelation, VersionType
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-    from .types import RangeProtocol
+    from typing_extensions import Self
+
+    _Version_contra = TypeVar("_Version_contra", contravariant=True)
+
+    class _SupportsMembership(Protocol[_Version_contra]):
+        def __contains__(self, value: _Version_contra, /) -> bool: ...
+
 
 # Bound once so the hot return paths load a module global instead of a class
 # attribute.
@@ -114,9 +121,26 @@ class _PositiveInfinity:
 NEGATIVE_INFINITY = _NegativeInfinity()
 POSITIVE_INFINITY = _PositiveInfinity()
 
-# An interval is (lower, lower_inclusive, upper, upper_inclusive)
-# where lower/upper can be NEGATIVE_INFINITY/POSITIVE_INFINITY for unbounded.
-Bound: TypeAlias = Any  # V | _NegativeInfinity | _PositiveInfinity
+
+class Bound(Hashable, Protocol):
+    """Hashable endpoints that can be ordered within one version domain."""
+
+    def __lt__(self, other: Self, /) -> bool:
+        """Return whether this endpoint precedes the other."""
+        ...
+
+    def __le__(self, other: Self, /) -> bool:
+        """Return whether this endpoint precedes or equals the other."""
+        ...
+
+    def __gt__(self, other: Self, /) -> bool:
+        """Return whether this endpoint follows the other."""
+        ...
+
+
+_Version = TypeVar("_Version", bound=Bound)
+
+# An interval is (lower, lower_inclusive, upper, upper_inclusive).
 Interval: TypeAlias = tuple[Bound, bool, Bound, bool]
 
 
@@ -155,7 +179,8 @@ def _ends_before(interval: Interval, other: Interval) -> bool:
     if upper == lower:
         # They meet at a point, which they share only if both ends include it.
         return not (upper_inclusive and lower_inclusive)
-    return bool(upper < lower)
+
+    return upper < lower
 
 
 def _advance_left(left: Interval, right: Interval) -> bool:
@@ -170,7 +195,8 @@ def _advance_left(left: Interval, right: Interval) -> bool:
         return right_upper is POSITIVE_INFINITY
     if right_upper is POSITIVE_INFINITY:
         return True
-    return bool(left_upper <= right_upper)
+
+    return left_upper <= right_upper
 
 
 def _interval_is_empty(
@@ -188,7 +214,7 @@ def _interval_is_empty(
     return lower == upper and not (lower_inclusive and upper_inclusive)
 
 
-class Range(Generic[VersionType]):
+class Range(Generic[_Version]):
     """A set of versions represented as a canonical list of intervals.
 
     Modeled after pubgrub-rs ``version_ranges::Ranges<V>``:
@@ -219,12 +245,12 @@ class Range(Generic[VersionType]):
         self._hash = 0
 
     @classmethod
-    def empty(cls) -> Range[VersionType]:
+    def empty(cls) -> Range[_Version]:
         """Create a range containing no versions."""
         return cls(())
 
     @classmethod
-    def full(cls) -> Range[VersionType]:
+    def full(cls) -> Range[_Version]:
         """Create a range containing all versions.
 
         Mirrors :meth:`packaging.ranges.VersionRange.full`.
@@ -232,7 +258,7 @@ class Range(Generic[VersionType]):
         return cls(((NEGATIVE_INFINITY, False, POSITIVE_INFINITY, False),))
 
     @classmethod
-    def singleton(cls, version: VersionType) -> Range[VersionType]:
+    def singleton(cls, version: _Version) -> Range[_Version]:
         """Create a range containing exactly one version.
 
         Mirrors :meth:`packaging.ranges.VersionRange.singleton`.
@@ -241,7 +267,7 @@ class Range(Generic[VersionType]):
         return cls(((version, True, version, True),))
 
     @classmethod
-    def from_versions(cls, versions: Iterable[VersionType]) -> Range[VersionType]:
+    def from_versions(cls, versions: Iterable[_Version]) -> Range[_Version]:
         """Create a range holding exactly the given versions.
 
         The iterable is consumed once and equal versions collapse.
@@ -251,32 +277,31 @@ class Range(Generic[VersionType]):
 
         Cheaper than folding :meth:`singleton` with ``|``.
         """
-        # sorted() needs an ordering bound, which VersionType does not declare.
-        distinct = sorted(set(cast("Iterable[Any]", versions)))
+        distinct = sorted(set(versions))
         return cls(tuple((version, True, version, True) for version in distinct))
 
     @classmethod
-    def at_least(cls, version: VersionType) -> Range[VersionType]:
+    def at_least(cls, version: _Version) -> Range[_Version]:
         """Create ``[version, +inf)``."""
         return cls(((version, True, POSITIVE_INFINITY, False),))
 
     @classmethod
-    def greater_than(cls, version: VersionType) -> Range[VersionType]:
+    def greater_than(cls, version: _Version) -> Range[_Version]:
         """Create ``(version, +inf)``."""
         return cls(((version, False, POSITIVE_INFINITY, False),))
 
     @classmethod
-    def at_most(cls, version: VersionType) -> Range[VersionType]:
+    def at_most(cls, version: _Version) -> Range[_Version]:
         """Create ``(-inf, version]``."""
         return cls(((NEGATIVE_INFINITY, False, version, True),))
 
     @classmethod
-    def less_than(cls, version: VersionType) -> Range[VersionType]:
+    def less_than(cls, version: _Version) -> Range[_Version]:
         """Create ``(-inf, version)``."""
         return cls(((NEGATIVE_INFINITY, False, version, False),))
 
     @classmethod
-    def between(cls, lower: VersionType, upper: VersionType) -> Range[VersionType]:
+    def between(cls, lower: _Version, upper: _Version) -> Range[_Version]:
         """Create ``[lower, upper)``, or the empty range if ``lower >= upper``."""
         if _interval_is_empty(
             lower, lower_inclusive=True, upper=upper, upper_inclusive=False
@@ -284,13 +309,13 @@ class Range(Generic[VersionType]):
             return cls(())
         return cls(((lower, True, upper, False),))
 
-    def single_version(self) -> VersionType | None:
+    def single_version(self) -> _Version | None:
         """Return the value of a closed point, or None for any other range."""
         if len(self._intervals) == 1:
             lower, include_lower, upper, include_upper = self._intervals[0]
             if include_lower and include_upper and lower == upper:
                 # Infinite bounds are exclusive, so a closed point is a version.
-                return cast("VersionType", lower)
+                return cast("_Version", lower)
         return None
 
     @property
@@ -298,7 +323,7 @@ class Range(Generic[VersionType]):
         """``True`` if this range contains no versions."""
         return len(self._intervals) == 0
 
-    def __contains__(self, version: object) -> bool:
+    def __contains__(self, version: _Version) -> bool:
         """Test whether version falls within this range."""
         for lower, lower_inclusive, upper, upper_inclusive in self._intervals:
             if lower is not NEGATIVE_INFINITY and (
@@ -335,7 +360,7 @@ class Range(Generic[VersionType]):
 
         return count
 
-    def __and__(self, other: object) -> Range[VersionType]:
+    def __and__(self, other: object) -> Range[_Version]:
         """Compute the intersection of two ranges (versions in both)."""
         if not isinstance(other, Range):
             return NotImplemented
@@ -383,64 +408,34 @@ class Range(Generic[VersionType]):
 
         return Range(tuple(result))
 
-    def __or__(self, other: object) -> Range[VersionType]:
+    def __or__(self, other: object) -> Range[_Version]:
         """Union of two ranges (versions in either)."""
         if not isinstance(other, Range):
             return NotImplemented
         all_intervals = list(self._intervals) + list(other._intervals)
         return Range(_normalize_intervals(all_intervals))
 
-    def __invert__(self) -> Range[VersionType]:
-        """Complement (versions NOT in this range)."""
-        if self.is_empty:
-            return Range.full()
-
+    def __invert__(self) -> Range[_Version]:
+        """Return the gaps between and around the stored intervals."""
         result: list[Interval] = []
-        previous_upper: Bound = NEGATIVE_INFINITY
-        previous_upper_inclusive = False
+        start: Bound = NEGATIVE_INFINITY
+        include_start = False
 
-        for lower, lower_inclusive, upper, upper_inclusive in self._intervals:
-            # Gap between the previous interval's upper and this lower.
-            if (
-                previous_upper is not NEGATIVE_INFINITY
-                or lower is not NEGATIVE_INFINITY
-            ):
-                gap_lower = previous_upper
-                gap_lower_inclusive = (
-                    not previous_upper_inclusive
-                    and previous_upper is not NEGATIVE_INFINITY
-                )
-                gap_upper = lower
-                gap_upper_inclusive = (
-                    not lower_inclusive and lower is not POSITIVE_INFINITY
-                )
+        for lower, include_lower, upper, include_upper in self._intervals:
+            # Canonical intervals always leave a gap, even when that gap
+            # is just the one endpoint both neighboring intervals exclude.
+            if lower is not NEGATIVE_INFINITY:
+                result.append((start, include_start, lower, not include_lower))
+            start = upper
+            include_start = not include_upper
 
-                if (
-                    gap_lower is NEGATIVE_INFINITY
-                    or gap_upper is POSITIVE_INFINITY
-                    or gap_lower < gap_upper
-                    or (
-                        gap_lower == gap_upper
-                        and gap_lower_inclusive
-                        and gap_upper_inclusive
-                    )
-                ):
-                    result.append(
-                        (gap_lower, gap_lower_inclusive, gap_upper, gap_upper_inclusive)
-                    )
-
-            previous_upper = upper
-            previous_upper_inclusive = upper_inclusive
-
-        # Trailing gap after the last interval.
-        if previous_upper is not POSITIVE_INFINITY:
-            result.append(
-                (previous_upper, not previous_upper_inclusive, POSITIVE_INFINITY, False)
-            )
+        # With no intervals, the trailing gap spans the entire range.
+        if start is not POSITIVE_INFINITY:
+            result.append((start, include_start, POSITIVE_INFINITY, False))
 
         return Range(tuple(result))
 
-    def __sub__(self, other: object) -> Range[VersionType]:
+    def __sub__(self, other: object) -> Range[_Version]:
         """Set difference: versions in self but not in other.
 
         Carves each of this range's intervals against ``other``'s in a single
@@ -538,7 +533,7 @@ class Range(Generic[VersionType]):
 
         return Range(tuple(result))
 
-    def is_subset(self, other: Range[VersionType]) -> bool:
+    def is_subset(self, other: Range[_Version]) -> bool:
         """Return whether every version in self is also in other.
 
         Walks both interval lists once and stops at the first uncovered
@@ -582,11 +577,11 @@ class Range(Generic[VersionType]):
 
         return True
 
-    def is_superset(self, other: Range[VersionType]) -> bool:
+    def is_superset(self, other: Range[_Version]) -> bool:
         """Return whether every version in other is also in self."""
         return other.is_subset(self)
 
-    def is_disjoint(self, other: Range[VersionType]) -> bool:
+    def is_disjoint(self, other: Range[_Version]) -> bool:
         """Return whether self and other share no version.
 
         Stops at the first shared version rather than building the whole
@@ -623,7 +618,7 @@ class Range(Generic[VersionType]):
 
         return True
 
-    def relation(self, other: Range[VersionType]) -> RangeRelation:
+    def relation(self, other: Range[_Version]) -> RangeRelation:
         """Return how self's members sit against other's.
 
         The empty range is both a subset and disjoint, so it is answered
@@ -778,7 +773,7 @@ class Range(Generic[VersionType]):
         return not self.is_empty
 
 
-def _lower_bound_key(interval: Interval) -> tuple[Any, ...]:
+def _lower_bound_key(interval: Interval) -> tuple[int] | tuple[int, Bound, int]:
     lower, lower_inclusive, _upper, _upper_inclusive = interval
     if lower is NEGATIVE_INFINITY:
         return (0,)
@@ -799,7 +794,8 @@ def _normalize_intervals(intervals: list[Interval]) -> tuple[Interval, ...]:
     intervals.sort(key=_lower_bound_key)
 
     merged: list[Interval] = [intervals[0]]
-    for lower, lower_inclusive, upper, upper_inclusive in intervals[1:]:
+    for interval in intervals[1:]:
+        lower, lower_inclusive, upper, upper_inclusive = interval
         merged_lower, merged_lower_inclusive, merged_upper, merged_upper_inclusive = (
             merged[-1]
         )
@@ -817,25 +813,19 @@ def _normalize_intervals(intervals: list[Interval]) -> tuple[Interval, ...]:
             )
         )
 
-        if intervals_overlap:
-            if merged_upper is POSITIVE_INFINITY or upper is POSITIVE_INFINITY:
-                new_upper: Bound = POSITIVE_INFINITY
-                new_upper_inclusive = False
-            elif merged_upper > upper:
-                new_upper, new_upper_inclusive = merged_upper, merged_upper_inclusive
-            elif merged_upper == upper:
-                new_upper = merged_upper
-                new_upper_inclusive = merged_upper_inclusive or upper_inclusive
-            else:
-                new_upper, new_upper_inclusive = upper, upper_inclusive
-            merged[-1] = (
-                merged_lower,
-                merged_lower_inclusive,
-                new_upper,
-                new_upper_inclusive,
-            )
-        else:
-            merged.append((lower, lower_inclusive, upper, upper_inclusive))
+        if not intervals_overlap:
+            merged.append(interval)
+            continue
+
+        if merged_upper is POSITIVE_INFINITY or upper is POSITIVE_INFINITY:
+            upper, upper_inclusive = POSITIVE_INFINITY, False
+        elif merged_upper > upper:
+            continue
+        elif merged_upper == upper:
+            upper = merged_upper
+            upper_inclusive = merged_upper_inclusive or upper_inclusive
+
+        merged[-1] = (merged_lower, merged_lower_inclusive, upper, upper_inclusive)
 
     return tuple(merged)
 
@@ -868,7 +858,7 @@ class IntegerRangeMembership:
 
     def contains(
         self,
-        version_range: Range[VersionType] | RangeProtocol[VersionType],
+        version_range: _SupportsMembership[VersionType],
         value: VersionType,
     ) -> bool:
         """Index integer points and sorted half-open integer intervals."""

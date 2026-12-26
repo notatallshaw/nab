@@ -758,11 +758,7 @@ truthiness-test-of-none-union = "ignore"
 redundant-condition-strict = "ignore"
 
 [[tool.ty.overrides]]
-include = [
-    "nab-markersets/src/**",
-    "nab-resolver/src/nab_resolver/_search/**",
-    "nab-resolver/src/nab_resolver/resolver.py",
-]
+include = ["nab-markersets/src/**", "nab-resolver/src/**"]
 
 [tool.ty.overrides.rules]
 unsound-assignment = "error"
@@ -804,8 +800,13 @@ enable_error_code = [
 ]
 
 [[tool.mypy.overrides]]
-module = ["nab_markersets.*", "nab_resolver._search.*", "nab_resolver.resolver"]
+module = ["nab_markersets.*", "nab_resolver.*"]
 disallow_any_explicit = true
+
+[[tool.mypy.overrides]]
+# A caught resolution error can carry a proof from any provider.
+module = "nab_resolver.errors"
+disallow_any_explicit = false
 
 # zuban reads [tool.mypy] and turns this on where mypy leaves it off. The
 # guards it calls dead sit after exhaustive isinstance chains and are reached

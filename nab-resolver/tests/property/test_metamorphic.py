@@ -18,7 +18,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from nab_resolver.ranges import NEGATIVE_INFINITY, POSITIVE_INFINITY, Range
+from nab_resolver.ranges import Range
 
 from .graph_oracles import Graph, solve
 from .providers import verify_solution
@@ -33,8 +33,8 @@ def _shift_range(r: Range[int], offset: int) -> Range[int]:
     """Shift every finite interval bound by ``offset`` (strictly monotone)."""
     intervals = []
     for lower, lower_inc, upper, upper_inc in r._intervals:
-        new_lower = lower if lower is NEGATIVE_INFINITY else lower + offset
-        new_upper = upper if upper is POSITIVE_INFINITY else upper + offset
+        new_lower = lower + offset if isinstance(lower, int) else lower
+        new_upper = upper + offset if isinstance(upper, int) else upper
         intervals.append((new_lower, lower_inc, new_upper, upper_inc))
     return Range(tuple(intervals))
 
