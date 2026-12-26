@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 from packaging.version import Version
 
+from nab_provider._compat import override
 from nab_provider.index.files import DistFile, SdistFile
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import DistPolicy, MetadataPolicy
@@ -189,6 +190,7 @@ def test_interleaved_page_reads_keep_their_own_files_and_index_policy() -> None:
     )
 
     class Page(list[DistFile]):
+        @override
         def __iter__(self) -> Iterator[DistFile]:
             # Complete the newer read while the first reader traverses its page.
             coordinator.index.store_listing_index("pkg", "default")

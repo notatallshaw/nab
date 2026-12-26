@@ -72,7 +72,9 @@ def test_nonconsecutive_and_distinct_equal_versions_are_rechecked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     versions = [Version(text) for text in ("1", "2", "1", "1.0")]
-    rows = [(version, make_wheel(str(version), package="demo")) for version in versions]
+    rows: list[tuple[Version, DistFile]] = [
+        (version, make_wheel(str(version), package="demo")) for version in versions
+    ]
     port = make_coordinator(
         [dist for _, dist in rows], auto_metadata=True, package="demo"
     )
@@ -98,7 +100,9 @@ def test_nonconsecutive_and_distinct_equal_versions_are_rechecked(
 
 def test_equal_versions_can_have_distinct_literal_membership() -> None:
     wheels = [make_wheel(text, package="demo") for text in ("1", "1.0")]
-    rows = [(Version(wheel.version), wheel) for wheel in wheels]
+    rows: list[tuple[Version, DistFile]] = [
+        (Version(wheel.version), wheel) for wheel in wheels
+    ]
     port = make_coordinator(wheels, auto_metadata=True, package="demo")
     provider = Provider(port)
     root_range = SpecifierSet("===1.0").to_range()

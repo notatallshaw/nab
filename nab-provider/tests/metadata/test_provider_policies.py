@@ -10,6 +10,7 @@ from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
+from nab_provider._compat import override
 from nab_provider._provider.metadata_resolver import cache_deps_from_metadata
 from nab_provider.errors import OverrideConflictError
 from nab_provider.index.files import SdistFile, WheelFile
@@ -44,6 +45,7 @@ V = Version
 
 def test_custom_file_policy_can_apply_outside_a_named_override() -> None:
     class SourceOnly(Provider):
+        @override
         def effective_dist_policy(
             self, canonical_name: str, version: Version, index_name: str | None = None
         ) -> DistPolicy:
@@ -419,21 +421,17 @@ class TestMetadataFunnelBundle:
             provides_extra=["security"],
         )
 
-    def _apply(self, **body: object) -> Provider:
+    def _apply(self, rule: PackageOverride) -> Provider:
         coordinator = make_coordinator([make_wheel("1.0")], package="foo")
-        provider = Provider(
-            coordinator,
-            package_overrides=(pkg_override("foo", **body),),
-        )
+        provider = Provider(coordinator, package_overrides=(rule,))
         cache_deps_from_metadata(provider, ("foo", V("1.0")), self._parsed())
         return provider
 
     def test_dependencies_only(self) -> None:
         # deps set, rp/pe unset: requires_dist replaced, requires_python
         # kept from parsed, provides_extra emptied.
-        cached = self._apply(
-            dependencies=(Requirement("replacement>=2"),)
-        ).metadata_cache[("foo", V("1.0"))]
+        rule = pkg_override("foo", dependencies=(Requirement("replacement>=2"),))
+        cached = self._apply(rule).metadata_cache[("foo", V("1.0"))]
         assert [str(r) for r in cached.requires_dist] == ["replacement>=2"]
         assert cached.requires_python == SpecifierSet(">=3.8")
         assert cached.provides_extra == []
@@ -442,7 +440,7 @@ class TestMetadataFunnelBundle:
         # rp set, deps/pe unset: requires_python replaced, requires_dist and
         # provides_extra kept from parsed.  A non-deps override leaves the dep
         # list intact, so the parsed extras stay coherent and must survive.
-        provider = self._apply(requires_python=">=3.6")
+        provider = self._apply(pkg_override("foo", requires_python=">=3.6"))
         cache_key = ("foo", V("1.0"))
         cached = provider.metadata_cache[cache_key]
         assert cached.requires_python == SpecifierSet(">=3.6")
@@ -457,7 +455,7 @@ class TestMetadataFunnelBundle:
     def test_provides_extra_only(self) -> None:
         # pe set, deps/rp unset: provides_extra replaced, requires_dist and
         # requires_python kept from parsed.
-        provider = self._apply(provides_extra=("security",))
+        provider = self._apply(pkg_override("foo", provides_extra=("security",)))
         cached = provider.metadata_cache[("foo", V("1.0"))]
         assert cached.provides_extra == ["security"]
         assert cached.requires_python == SpecifierSet(">=3.8")
@@ -469,7 +467,8 @@ class TestMetadataFunnelBundle:
         assert "sec-dep" in provider.extra_deps_map[("foo", V("1.0"))]["security"]
 
     def test_full_bundle_extras_coherent(self) -> None:
-        provider = self._apply(
+        rule = pkg_override(
+            "foo",
             dependencies=(
                 Requirement("werkzeug>=0.14"),
                 Requirement('click>=5.1; extra == "dotenv"'),
@@ -477,6 +476,7 @@ class TestMetadataFunnelBundle:
             requires_python=">=3.6",
             provides_extra=("dotenv",),
         )
+        provider = self._apply(rule)
         cache_key = ("foo", V("1.0"))
         cached = provider.metadata_cache[cache_key]
         assert cached.requires_python == SpecifierSet(">=3.6")

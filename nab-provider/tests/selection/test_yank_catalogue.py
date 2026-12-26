@@ -302,11 +302,12 @@ def test_native_checkpoint_keeps_the_live_plan(
 def test_native_checkpoint_rejects_work_outside_the_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    def overrun(_session: PythonFileResolution[Candidate], budget: int) -> int:
+        return budget + 1
+
     monkeypatch.setattr(yanked_resolution, "_RELEASE_CHECKPOINT", 2)
     monkeypatch.setattr(
-        yanked_resolution._NativeResolution,
-        "release_checkpoint",
-        lambda _session, budget: budget + 1,
+        yanked_resolution._NativeResolution, "release_checkpoint", overrun
     )
     search = checkpoint_search()
 

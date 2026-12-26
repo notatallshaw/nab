@@ -33,6 +33,7 @@ from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
+from nab_provider._compat import override
 from nab_provider.index.files import WheelFile
 from nab_provider.provider import Provider
 from nab_provider.targets.model import ResolveTarget
@@ -144,17 +145,17 @@ class _CountingProvider(Provider):
     Decision-backed clauses are counted where the resolver consumes them.
     """
 
-    def __init__(self, *args: object, **kwargs: object) -> None:
-        super().__init__(*args, **kwargs)
-        self.root_rejections = 0
-        self.decision_backed_clauses = 0
+    root_rejections = 0
+    decision_backed_clauses = 0
 
+    @override
     def _flush_pending_blocks(self) -> None:
         self.root_rejections += sum(
             len(versions) for versions in self.pending_root_blocks.values()
         )
         super()._flush_pending_blocks()
 
+    @override
     def consume_pending_clauses(self) -> list[Incompatibility[str, Version]]:
         """Drain clauses and count those supported by a current decision."""
         clauses = super().consume_pending_clauses()
@@ -173,6 +174,7 @@ class _CountingProvider(Provider):
 class _NoLookAheadProvider(_CountingProvider):
     """Counting provider whose decision scan accepts every candidate it reaches."""
 
+    @override
     def _look_ahead_ok(
         self, package: str, version: Version, *, check_decisions: bool = True
     ) -> bool:

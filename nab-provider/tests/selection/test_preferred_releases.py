@@ -10,6 +10,7 @@ from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
+from nab_provider._compat import override
 from nab_provider.errors import (
     MetadataHashMismatchError,
     SiblingMetadataDivergenceError,
@@ -250,6 +251,7 @@ def test_selected_filter_restores_shared_context_on_success_and_error(
     fails: bool,
 ) -> None:
     class RejectingTags(TagSet):
+        @override
         def accepts(self, wheel_filename: str) -> bool:
             raise RuntimeError("tag backend failed")
 

@@ -121,25 +121,36 @@ def test_init_takes_the_fields_in_order(record: type[WheelFile | SdistFile]) -> 
     assert parameters[1:] == list(record_fields(record))
 
 
-@pytest.mark.parametrize("record", HAND_WRITTEN_INIT_RECORDS)
+@pytest.mark.parametrize(
+    "value",
+    [
+        WheelFile(
+            "pkg-1.0-py3-none-any.whl",
+            url=WHEEL_URL,
+            version="1.0",
+            requires_python=None,
+            upload_time=None,
+            has_metadata=False,
+        ),
+        SdistFile(
+            "pkg-1.0.tar.gz",
+            url="https://pypi.example/pkg-1.0.tar.gz",
+            version="1.0",
+            requires_python=None,
+            upload_time=None,
+        ),
+    ],
+    ids=["wheel", "sdist"],
+)
 def test_minimal_constructor_uses_expected_defaults(
-    record: type[WheelFile | SdistFile],
+    value: WheelFile | SdistFile,
 ) -> None:
     """Omitted optional fields retain the record defaults."""
-    required = {
-        "filename": "pkg-1.0-py3-none-any.whl",
-        "url": WHEEL_URL,
-        "version": "1.0",
-        "requires_python": None,
-        "upload_time": None,
-    }
-    expected = {"hashes": (), "size": None, "local_path": None}
-    if record is WheelFile:
-        required["has_metadata"] = False
-        expected["metadata_hash"] = None
-    value = record(**required)
-
-    assert {name: getattr(value, name) for name in expected} == expected
+    assert value.hashes == ()
+    assert value.size is None
+    assert value.local_path is None
+    if isinstance(value, WheelFile):
+        assert value.metadata_hash is None
 
 
 def test_withdrawn_wheel_releases_the_original_record_slots() -> None:

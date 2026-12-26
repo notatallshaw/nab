@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import Mock
+
 import pytest
 from packaging.version import Version
 
@@ -98,7 +100,7 @@ def test_build_supplies_the_wheels_python_requirement() -> None:
         [make_sdist()],
         sdist_pkg_info=make_metadata("pkg", "1.0", metadata_version="2.2")
         + "Dynamic: Requires-Python\n",
-        build_sdist=lambda *_args: built,
+        build_sdist=Mock(return_value=built),
     )
     provider = Provider(
         port, _TARGET, assume_universal_deps=True, build_policy=BuildPolicy.BUILD_REMOTE
