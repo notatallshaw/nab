@@ -7,7 +7,7 @@ the row object itself from the table.
 from __future__ import annotations
 
 from types import GenericAlias
-from typing import TYPE_CHECKING, Generic, TypeVar, cast
+from typing import TYPE_CHECKING, Generic, TypeVar
 
 from ..._compat import override
 from .model import UNSET
@@ -15,18 +15,20 @@ from .model import UNSET
 if TYPE_CHECKING:
     import enum
     from collections.abc import Callable
-    from typing import Any, TypedDict
+    from typing import Any
 
-    from typing_extensions import NotRequired, Unpack
+    from typing_extensions import NotRequired, TypedDict, Unpack
 
     from .model import Scope, Unset
 
-    class _Description(TypedDict):
+    class _HelpFields(TypedDict):
         help: str
         docs: NotRequired[str]
 
-    class _CommandOptions(_Description, total=False):
-        on: tuple[str, ...]
+    class _Description(_HelpFields, closed=True): ...
+
+    class _CommandOptions(_HelpFields, closed=True):
+        on: NotRequired[tuple[str, ...]]
 
 
 _ArgumentValue = TypeVar("_ArgumentValue")
@@ -74,9 +76,9 @@ class Row:
     kind = ""
 
     __slots__ = (
+        "__orig_class__",
         "action",
         "alias",
-        "argument_type",
         "default",
         "docs",
         "env",
@@ -109,7 +111,8 @@ class Row:
         # Layer pairs the parser, renderer and default before the builder
         # collects rows for settings of different types.
         self.key: Layer[Any] | None = None
-        self.argument_type: object = None
+
+        self.__orig_class__: GenericAlias | None = None
         self.default: object = UNSET
         self.mirrors: type[enum.Enum] | None = None
         self.short = ""
@@ -129,18 +132,14 @@ class Row:
         """Name the row, so a refusal says which one broke."""
         return f"{type(self).__name__}({self.name!r})"
 
+    @property
+    def argument_type(self) -> object:
+        """Read the argument that GenericAlias records after construction."""
+        if self.__orig_class__ is None:
+            return None
 
-class _RowAlias(GenericAlias):
-    """Runtime alias for a subscripted CLI row class."""
-
-    def __call__(self, **options: Unpack[_CommandOptions]) -> Row:
-        """Construct a row with the type argument used in its declaration."""
-        # _TypedRow creates this alias. At each declaration the checker sees
-        # the concrete constructor, including its row-specific keywords.
-        row_type = cast("type[_TypedRow[object]]", self.__origin__)
-        row = row_type(**options)
-        (row.argument_type,) = self.__args__
-        return row
+        (argument,) = self.__orig_class__.__args__
+        return argument
 
 
 class _Argument(Row, Generic[_ArgumentValue]):
@@ -165,9 +164,10 @@ class _TypedRow(_Argument[_ArgumentValue]):
         super().__init__(**description)
         self.on = on
 
-    def __class_getitem__(cls, item: object) -> _RowAlias:
-        """Bind the argument type while keeping the row constructor."""
-        return _RowAlias(cls, item)
+    def __class_getitem__(cls, item: object) -> GenericAlias:
+        """Keep the order of each row's choices."""
+        # Generic caches equal Literal types together, even when the order differs.
+        return GenericAlias(cls, item)
 
 
 class Count(_Argument[int]):
