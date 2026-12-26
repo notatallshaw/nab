@@ -708,8 +708,6 @@ unknown-variable-type = "ignore"
 partially-unknown-type = "ignore"
 # Ruff checks private member access and owns the exceptions at each use.
 protected-access = "ignore"
-# Existing TypedDict inputs do not promise PEP 728 closed dictionaries on Python 3.10.
-open-unpacking = "ignore"
 
 [[tool.pyrefly.sub-config]]
 matches = "nab-index/src/nab_index/http/urllib3.py"

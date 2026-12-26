@@ -37,14 +37,14 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from datetime import datetime
     from pathlib import Path
-    from typing import TypedDict
 
     from packaging.markers import Marker
     from packaging.utils import NormalizedName
+    from typing_extensions import TypedDict
 
     from ..model import PinShape, SdistArtifact, WheelArtifact
 
-    class ArtifactFields(TypedDict):
+    class ArtifactFields(TypedDict, closed=True):
         """Validated artifact constructor fields in PEP 751 field order."""
 
         name: str
@@ -54,7 +54,7 @@ if TYPE_CHECKING:
         size: int | None
         hashes: dict[str, str]
 
-    class IndexFields(TypedDict):
+    class IndexFields(TypedDict, closed=True):
         """One index package's normalized fields before string serialization."""
 
         name: NormalizedName

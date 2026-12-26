@@ -39,7 +39,7 @@ import logging
 import time
 from collections import defaultdict
 from functools import partial
-from typing import TYPE_CHECKING, Protocol, TypeAlias, TypedDict
+from typing import TYPE_CHECKING, Protocol, TypeAlias
 
 from packaging.utils import canonicalize_name
 
@@ -79,6 +79,7 @@ if TYPE_CHECKING:
     from packaging.markers import Marker
     from packaging.requirements import Requirement
     from packaging.version import Version
+    from typing_extensions import TypedDict
 
     from nab_provider.diagnostics import Diagnostic
     from nab_provider.requirements.declarations import DependencyDeclaration
@@ -98,6 +99,16 @@ if TYPE_CHECKING:
     from ..lockfile.preferences import SavedPreferences
     from ..project_input.plan import InstallContexts, ResolveFork
     from .port import ProjectFetchPort
+
+    class _TargetStats(TypedDict, closed=True):
+        """The counters a :class:`TargetResult` carries."""
+
+        rounds: int
+        decisions: int
+        conflicts: int
+        backjumps: int
+        metadata_fetched: int
+        distributions_seen: int
 
 
 _logger = logging.getLogger(__name__)
@@ -1462,17 +1473,6 @@ def _consulted_markers(
         if req.marker is not None:
             consulted.add(req.marker)
     return frozenset(consulted)
-
-
-class _TargetStats(TypedDict):
-    """The counters a :class:`TargetResult` carries."""
-
-    rounds: int
-    decisions: int
-    conflicts: int
-    backjumps: int
-    metadata_fetched: int
-    distributions_seen: int
 
 
 def _target_stats(
