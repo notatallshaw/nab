@@ -439,8 +439,9 @@ exclude = [
 "tasks/{refresh_locks,release,update_lock_pr,verify_published}.py" = ["S603"]
 "tasks/ci/select_tests.py" = ["S603", "S607"]
 
-# Sphinx reads the configuration directly.
+# Sphinx and pytest load these files outside Python packages.
 "docs/conf.py" = ["INP001"]
+"nab-{index,project}/conftest.py" = ["INP001"]
 # Local imports are the behavior under test in the deferred engine fixture.
 "tasks/engine_markersets_fixtures/deferred.py" = ["PLC0415"]
 
@@ -460,6 +461,16 @@ exclude = [
 # https://docs.astral.sh/ruff/settings/#lint
 [tool.ruff.lint]
 select = ["ALL"]
+# Each package re-exports typing.override on the Python versions that have it.
+typing-modules = [
+    "nab._compat",
+    "nab_candidates._compat",
+    "nab_index._compat",
+    "nab_markersets._compat",
+    "nab_project._compat",
+    "nab_provider._compat",
+    "nab_resolver._compat",
+]
 preview = true
 explicit-preview-rules = true
 # Select preview rules by code. Names differ between supported Ruff patches.
@@ -571,9 +582,13 @@ reportUnnecessaryIsInstance = "none"
 executionEnvironments = [
     { root = "nab-resolver/tests", reportMissingParameterType = "none", reportMissingTypeArgument = "none", reportUnknownLambdaType = "none" },
 ]
-# Nox uses the standalone script paths here to build the file lists for
-# the other checkers. Pyright also checks the listed test directories.
+# Nox shares the standalone script paths with the other checkers.
+# Pyright also expands the test and fixture patterns.
 include = [
+    "conftest.py",
+    "nab-index/conftest.py",
+    "nab-project/conftest.py",
+    "docs/conf.py",
     "nab-resolver/src",
     "nab-resolver/tests",
     "nab-markersets/src",
@@ -596,7 +611,9 @@ include = [
     "tests",
     "noxfile.py",
     "benchmarks",
+    "nab-project/tests/*.py",
     "nab-project/tests/benchmark",
+    "nab-project/tests/data",
     "nab-project/tests/lockfiles",
     "nab-project/tests/packaging_provider.py",
     "nab-project/tests/property_python",

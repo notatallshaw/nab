@@ -73,7 +73,7 @@ class _CacheWarnings(logging.Handler):
     """Decline a saved result when it would hide a resolver warning."""
 
     @override
-    def emit(self, record: logging.LogRecord) -> None:  # noqa: ARG002 - match Handler.emit
+    def emit(self, record: logging.LogRecord) -> None:
         invalidate_cache_reads()
 
 

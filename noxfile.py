@@ -41,7 +41,7 @@ BUILD_LOCK = ".github/requirements/pylock.build.toml"
 ROOT = Path(__file__).resolve().parent
 TYPED_TREES = [*(f"{member}/src" for member in MEMBERS), "src", "tasks", "benchmarks"]
 
-# Only the Pyright environment installs Nox and the property test dependencies.
+# Only the Pyright environment installs Nox, pytest and Hypothesis.
 _PYRIGHT_ONLY = {
     "noxfile.py",
     "nab-project/test-support/nab_test_support/property_budgets.py",
@@ -50,7 +50,10 @@ _PYRIGHT = nox.project.load_toml(ROOT / "pyproject.toml")["tool"]["pyright"]
 TYPED_SCRIPTS = [
     path
     for path in _PYRIGHT["include"]
-    if path.endswith((".py", ".pyi")) and path not in _PYRIGHT_ONLY
+    if path.endswith((".py", ".pyi"))
+    and "*" not in path
+    and Path(path).name != "conftest.py"
+    and path not in _PYRIGHT_ONLY
 ]
 CHECKED = [*TYPED_TREES, *TYPED_SCRIPTS]
 
