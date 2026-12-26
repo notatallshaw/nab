@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     import os
     from collections.abc import Mapping
 
-    from .model import LockInput, PinShape, SdistArtifact, WheelArtifact
+    from .model import LockInput, PinShape
 
 
 __all__ = [
@@ -154,12 +154,8 @@ def _render_index_pin(pin: IndexPin, *, with_hashes: bool) -> list[str]:
     if not with_hashes:
         return [f"{pin.name}=={pin.version}"]
 
-    artifacts: tuple[WheelArtifact | SdistArtifact, ...] = pin.wheels
-    if pin.sdist is not None:
-        artifacts += (pin.sdist,)
-
     digests: list[tuple[str, str]] = []
-    for artifact in artifacts:
+    for artifact in pin.artifacts:
         hashes = [
             pair for pair in artifact.hashes if pair[0] in ACCEPTED_HASH_ALGORITHMS
         ]

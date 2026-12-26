@@ -106,6 +106,7 @@ __all__ = [
     "VALIDATION_VERSION",
     "LockConsistencyError",
     "content_digest",
+    "local_artifact_digest",
     "make_validation_record",
     "read_validation_record",
     "selection_inputs_digest",
@@ -354,6 +355,16 @@ def _json(value: object) -> str:
         ensure_ascii=True,
         default=_json_default,
     )
+
+
+def local_artifact_digest(path: Path, algorithm: str) -> str:
+    """Read a locked file in bounded chunks even when it is a large wheel."""
+    digest = hashlib.new(algorithm)
+    with path.open("rb") as stream:
+        while block := stream.read(1024 * 1024):
+            digest.update(block)
+
+    return digest.hexdigest()
 
 
 def validation_digest(value: object) -> str:

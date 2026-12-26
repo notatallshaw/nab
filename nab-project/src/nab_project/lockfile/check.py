@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -29,6 +28,7 @@ from ..project_input.plan import plan_project_inputs
 from .evidence import (
     LockConsistencyError,
     content_digest,
+    local_artifact_digest,
     read_validation_record,
     selection_inputs_digest,
     validation_digest,
@@ -79,22 +79,22 @@ def _check_local_artifacts(lock: Pylock, base: Path) -> None:
                 path = parse_file_url(artifact.url)
             if path is None:
                 continue
+
             if artifact.size is not None and path.stat().st_size != artifact.size:
                 message = f"local artifact has unexpected size: {path}"
                 raise LockConsistencyError(message)
+
             selected_hash = select_artifact_hash(tuple(artifact.hashes.items()))
             if selected_hash is None:
                 msg = f"no supported hash for local artifact {path}"
                 raise LockConsistencyError(msg)
+
             algorithm, expected = selected_hash
             key = (path, algorithm)
             actual = checked.get(key)
             if actual is None:
-                digest = hashlib.new(algorithm)
-                with path.open("rb") as stream:
-                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                        digest.update(chunk)
-                actual = checked[key] = digest.hexdigest()
+                actual = checked[key] = local_artifact_digest(path, algorithm)
+
             if actual != expected:
                 msg = f"local artifact changed: {path}"
                 raise LockConsistencyError(msg)
