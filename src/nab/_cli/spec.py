@@ -92,7 +92,11 @@ HELP: tuple[str, ...] = (
 
 # fmt: off
 ROOT: tuple[
-    tuple[str, str, str, str, str, tuple[str, ...], object, object, bool, int], ...
+    tuple[
+        str, str, str, str, str, tuple[str, ...], bool | None,
+        str | int | bool | tuple[()] | None, bool, int,
+    ],
+    ...,
 ] = (
     ("--verbose", "v", "count", "verbose", "", (), True, 0, False, 0),
     ("--quiet", "q", "count", "quiet", "", (), True, 0, False, 1),
@@ -107,7 +111,11 @@ ROOT: tuple[
 COMMANDS: dict[
     str,
     tuple[
-        tuple[str, str, str, str, str, tuple[str, ...], object, object, bool, int], ...
+        tuple[
+            str, str, str, str, str, tuple[str, ...], bool | None,
+            str | int | bool | tuple[()] | None, bool, int,
+        ],
+        ...,
     ],
 ] = {
     "cache": (

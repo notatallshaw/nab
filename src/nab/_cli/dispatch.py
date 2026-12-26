@@ -22,8 +22,17 @@ from ..config.values.scalars import parse_path
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from typing import TypedDict
 
-    from .parse import Parsed
+    from .parse import Argument, Parsed
+
+    class _OutputFlags(TypedDict):
+        verbose: int
+        quiet: int
+        color: str | None
+        no_color: bool
+        no_progress: bool
+
 
 __all__ = ["dispatch"]
 
@@ -81,14 +90,16 @@ def _invoke(
     resume()
     command = getattr(module, function_name)
 
-    values = dict(parsed.values)
+    values: dict[str, Argument | Path] = dict(parsed.values)
     if values.get("script") is not None and "path" in parsed.supplied:
         return _USAGE_STATUS, "error: a project path and --script cannot be combined"
+
     for dest in path_dests.get(parsed.command, ()):
         value = values[dest]
         if isinstance(value, str):
             if dest == "script" and value.startswith(("http://", "https://")):
                 return _USAGE_STATUS, "error: --script requires a local file path"
+
             try:
                 values[dest] = _command_path(parsed.command, dest, value)
             except ValueError as exc:
@@ -117,14 +128,17 @@ def _command_path(command: str, dest: str, value: str) -> Path:
     return path
 
 
-def _options(values: dict[str, object]) -> output.OutputOptions:
+def _options(values: dict[str, Argument]) -> output.OutputOptions:
     """Fold the root flags into the knobs the run's printer takes."""
+    # Dispatch only runs after conversion. Help and version can return
+    # earlier with incomplete root options.
+    flags = cast("_OutputFlags", values)
     return output.options_from_flags(
-        verbose=cast("int", values["verbose"]),
-        quiet=cast("int", values["quiet"]),
-        color=cast("str | None", values["color"]),
-        no_color=cast("bool", values["no_color"]),
-        no_progress=cast("bool", values["no_progress"]),
+        verbose=flags["verbose"],
+        quiet=flags["quiet"],
+        color=flags["color"],
+        no_color=flags["no_color"],
+        no_progress=flags["no_progress"],
     )
 
 

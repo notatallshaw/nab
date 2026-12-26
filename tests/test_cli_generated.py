@@ -144,7 +144,18 @@ def test_the_generated_module_is_literals_alone() -> None:
     """No def, no if, no comprehension, no import, so importing it covers it."""
     tree = ast.parse(_SPEC.read_text(encoding="utf-8"))
 
-    found = {type(node) for node in ast.walk(tree)}
+    annotations = {
+        node
+        for statement in tree.body
+        if isinstance(statement, ast.AnnAssign)
+        for node in ast.walk(statement.annotation)
+    }
+    # Union types use |. Keep operators out of the generated values.
+    found = {
+        type(node)
+        for node in ast.walk(tree)
+        if node not in annotations or not isinstance(node, (ast.BinOp, ast.BitOr))
+    }
 
     assert found <= _LITERAL_NODES, sorted(
         node.__name__ for node in found - _LITERAL_NODES

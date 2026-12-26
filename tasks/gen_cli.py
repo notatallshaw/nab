@@ -174,14 +174,20 @@ def _module_text() -> str:
     return "".join(parts)
 
 
-# The row type, written out where the generated module cannot import it.
-_ROW_TYPE = "tuple[str, str, str, str, str, tuple[str, ...], object, object, bool, int]"
-
-_ROOT_ANNOTATION = f"tuple[\n{_INDENT}{_ROW_TYPE}, ...\n]"
-
+# The generated module cannot import Spec. Keep the two groups of fields
+# together when wrapping the row type for the root and command tables.
+_ROW_FIELDS = (
+    "str, str, str, str, str, tuple[str, ...], bool | None",
+    "str | int | bool | tuple[()] | None, bool, int",
+)
+_ROW_TYPE = f"tuple[{', '.join(_ROW_FIELDS)}]"
+_ROOT_ANNOTATION = (
+    "tuple[\n    tuple[\n        "
+    + ",\n        ".join(_ROW_FIELDS)
+    + ",\n    ],\n    ...,\n]"
+)
 _COMMANDS_ANNOTATION = (
-    f"dict[\n{_INDENT}str,\n{_INDENT}tuple[\n"
-    f"{_INDENT * 2}{_ROW_TYPE}, ...\n{_INDENT}],\n]"
+    f"dict[\n    str,\n{textwrap.indent(_ROOT_ANNOTATION, _INDENT)},\n]"
 )
 
 

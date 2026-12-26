@@ -11,6 +11,8 @@ __lazy_modules__ = ("nab.policy_migrations",)
 from ..policy_migrations import DIST_POLICY_REPLACEMENTS
 
 __all__ = [
+    "Argument",
+    "Default",
     "Parsed",
     "Row",
     "Spec",
@@ -24,7 +26,10 @@ __all__ = [
 
 # A generated row: long, short, kind, dest, vtype, choices, const, default,
 # required, help index.  ``nab/_cli/spec.py`` is a file of these.
-Spec = tuple[str, str, str, str, str, tuple[str, ...], object, object, bool, int]
+_Token = str | int | bool | None
+Default = str | int | bool | tuple[()] | None
+Argument = _Token | tuple[_Token, ...]
+Spec = tuple[str, str, str, str, str, tuple[str, ...], bool | None, Default, bool, int]
 
 # The kinds that read no value: a flag, its generated negation, a counter
 # and an option that ends the line where it stands.
@@ -72,7 +77,7 @@ class UsageError(Exception):
         self.message = message
         self.token = token
         self.candidates = candidates
-        self.root_options: dict[str, object] = {}
+        self.root_options: dict[str, Argument] = {}
 
 
 class Row:
@@ -148,8 +153,8 @@ class Parsed:
     def __init__(
         self,
         command: str,
-        values: dict[str, object],
-        options: dict[str, object],
+        values: dict[str, Argument],
+        options: dict[str, Argument],
         prog: str,
         eager: str = "",
         *,
@@ -163,11 +168,9 @@ class Parsed:
         self.supplied = supplied
 
 
-# One occurrence of a row: the row it was, and what it stored.
-_Hit = tuple[Row, object]
-
-# The pair conversion works over: the row that stored a value and its dest.
-_Pending = tuple[Row, str]
+# Repeated options accumulate tokens. For other options only the last
+# occurrence and its row matter, including a generated negation.
+_Seen = dict[str, tuple[Row, list[_Token]]]
 
 # Both live tables, innermost first. Command option names never repeat
 # the root's, so the order only makes the lookup deterministic.
@@ -204,7 +207,7 @@ def parse(
     A refusal carries the root flags read before it, so ``--color`` reaches
     a message the walk never finished reading the line for.
     """
-    seen: dict[str, list[_Hit]] = {}
+    seen: _Seen = {}
     try:
         return _walk(argv, root, commands, prog, seen)
     except UsageError as error:
@@ -217,7 +220,7 @@ def _walk(
     root: tuple[Spec, ...],
     commands: dict[str, tuple[Spec, ...]],
     prog: str,
-    seen: dict[str, list[_Hit]],
+    seen: _Seen,
 ) -> Parsed:
     """Walk ``argv`` once and return what it means.
 
@@ -278,19 +281,17 @@ def _walk(
     return _finish(command, table, root_table, seen, operands, prog_path, commands)
 
 
-def _reduce(hits: list[_Hit]) -> object:
-    """Fold every occurrence of one dest into the single value it stands for."""
-    row = hits[-1][0]
+def _reduce(row: Row, tokens: list[_Token]) -> Argument:
+    """Fold occurrences before converting the tokens supplied by the user."""
     if row.kind == "count":
-        return len(hits)
-    if row.kind == "append":
-        return tuple(hit[1] for hit in hits)
-    return hits[-1][1]
+        return len(tokens)
+    if row.kind in {"append", "star"}:
+        return tuple(tokens)
+
+    return tokens[0]
 
 
-def _short_circuit(
-    command: str, seen: dict[str, list[_Hit]], prog: str, eager: str
-) -> Parsed:
+def _short_circuit(command: str, seen: _Seen, prog: str, eager: str) -> Parsed:
     """End the line on an eager option, carrying the root flags it had read.
 
     Conversion has not run, so these are the tokens as typed; ``--color`` is
@@ -300,9 +301,11 @@ def _short_circuit(
     return Parsed(command, {}, _root_options(seen), prog, eager)
 
 
-def _root_options(seen: dict[str, list[_Hit]]) -> dict[str, object]:
+def _root_options(seen: _Seen) -> dict[str, Argument]:
     """Return the root flags read so far, as typed, before conversion runs."""
-    return {dest: _reduce(hits) for dest, hits in seen.items() if hits[-1][0].root}
+    return {
+        name: _reduce(row, tokens) for name, (row, tokens) in seen.items() if row.root
+    }
 
 
 def is_option(word: str) -> bool:
@@ -341,9 +344,13 @@ def _match(tables: _Tables, name: str) -> Row | None:
     return inner.options.get(alias) or outer.options.get(alias)
 
 
-def _store(seen: dict[str, list[_Hit]], row: Row, value: object) -> None:
-    """Record one occurrence of ``row``, to be reduced once the line is read."""
-    seen.setdefault(row.dest, []).append((row, value))
+def _store(seen: _Seen, row: Row, value: _Token) -> None:
+    """Record a flag or a single token without converting superseded values."""
+    if row.kind in {"count", "append"}:
+        _, tokens = seen.setdefault(row.dest, (row, []))
+        tokens.append(value)
+    else:
+        seen[row.dest] = row, [value]
 
 
 def _long(
@@ -351,7 +358,7 @@ def _long(
     argv: tuple[str, ...],
     index: int,
     tables: _Tables,
-    seen: dict[str, list[_Hit]],
+    seen: _Seen,
     prog: str,
     unnamed_commands: tuple[str, ...],
 ) -> tuple[int, str]:
@@ -391,7 +398,7 @@ def _short(
     argv: tuple[str, ...],
     index: int,
     tables: _Tables,
-    seen: dict[str, list[_Hit]],
+    seen: _Seen,
     prog: str,
 ) -> tuple[int, str]:
     """Read one ``-abc`` cluster, one letter at a time.
@@ -431,7 +438,7 @@ def _separated(
     argv: tuple[str, ...],
     index: int,
     name: str,
-    seen: dict[str, list[_Hit]],
+    seen: _Seen,
     prog: str,
 ) -> int:
     """Take the next token as ``row``'s value, refusing one that looks like an option.
@@ -456,9 +463,7 @@ def _numeric(row: Row, token: str) -> bool:
     return row.vtype == "int" and token[1].isdigit()
 
 
-def _tri_value(
-    row: Row, argv: tuple[str, ...], index: int, seen: dict[str, list[_Hit]]
-) -> int:
+def _tri_value(row: Row, argv: tuple[str, ...], index: int, seen: _Seen) -> int:
     """Take ``True``, ``False`` or ``None`` when it follows, else store the constant.
 
     A tri-state boolean reads as a flag when it stands alone and takes the
@@ -477,7 +482,7 @@ def _star_value(
     row: Row,
     argv: tuple[str, ...],
     index: int,
-    seen: dict[str, list[_Hit]],
+    seen: _Seen,
     attached: tuple[str, ...],
 ) -> int:
     """Take ``attached``, then every following token up to the next option-shaped one.
@@ -486,12 +491,12 @@ def _star_value(
     ``--groups=dev docs`` and ``--groups dev docs`` select the same two
     groups.
     """
-    taken = list(attached)
+    taken: list[_Token] = list(attached)
     while index < len(argv) and not is_option(argv[index]):
         taken.append(argv[index])
         index += 1
 
-    _store(seen, row, tuple(taken))
+    seen[row.dest] = row, taken
     return index
 
 
@@ -499,7 +504,7 @@ def _finish(
     command: str,
     table: Table,
     root: Table,
-    seen: dict[str, list[_Hit]],
+    seen: _Seen,
     operands: list[str],
     prog: str,
     commands: dict[str, tuple[Spec, ...]],
@@ -513,21 +518,20 @@ def _finish(
     _require(table.rows, seen, prog)
     _require(root.rows, seen, prog)
 
-    values = {row.dest: row.default for row in table.rows}
-    options = {row.dest: row.default for row in root.rows}
-    pending_root: list[_Pending] = []
-    pending_command: list[_Pending] = []
+    values: dict[str, Argument] = {row.dest: row.default for row in table.rows}
+    options: dict[str, Argument] = {row.dest: row.default for row in root.rows}
+    pending_root: list[Row] = []
+    pending_command: list[Row] = []
 
-    for dest, hits in seen.items():
-        row = hits[-1][0]
-        value = _reduce(hits)
+    for dest, (row, tokens) in seen.items():
+        value = _reduce(row, tokens)
 
         if row.root:
             options[dest] = value
-            pending_root.append((row, dest))
+            pending_root.append(row)
         else:
             values[dest] = value
-            pending_command.append((row, dest))
+            pending_command.append(row)
 
     _convert(pending_root, options, prog)
 
@@ -542,11 +546,11 @@ def _finish(
         values,
         options,
         prog,
-        supplied=frozenset(dest for _row, dest in pending_command),
+        supplied=frozenset(row.dest for row in pending_command),
     )
 
 
-def _require(rows: tuple[Row, ...], seen: dict[str, list[_Hit]], prog: str) -> None:
+def _require(rows: tuple[Row, ...], seen: _Seen, prog: str) -> None:
     """Refuse a required option one table declares and the line never gave.
 
     An operand's ``required`` is :func:`_bind`'s to answer, because only
@@ -560,8 +564,8 @@ def _require(rows: tuple[Row, ...], seen: dict[str, list[_Hit]], prog: str) -> N
 def _bind(
     operands: tuple[Row, ...],
     words: list[str],
-    values: dict[str, object],
-    pending: list[_Pending],
+    values: dict[str, Argument],
+    pending: list[Row],
     prog: str,
 ) -> None:
     """Fill the operand slots, in declaration order.
@@ -581,23 +585,23 @@ def _bind(
             raise _missing_operand(prog, row)
         else:
             continue
-        pending.append((row, row.dest))
+        pending.append(row)
 
     if index < len(words):
         raise _unexpected_operand(prog, words[index])
 
 
-def _convert(pending: list[_Pending], values: dict[str, object], prog: str) -> None:
+def _convert(pending: list[Row], values: dict[str, Argument], prog: str) -> None:
     """Convert every value that was given, leaving an absent one at its default."""
-    for row, dest in pending:
-        value = values[dest]
+    for row in pending:
+        value = values[row.dest]
         if isinstance(value, tuple):
-            values[dest] = tuple(_token(row, item, prog) for item in value)
+            values[row.dest] = tuple(_token(row, item, prog) for item in value)
         else:
-            values[dest] = _token(row, value, prog)
+            values[row.dest] = _token(row, value, prog)
 
 
-def _token(row: Row, value: object, prog: str) -> object:
+def _token(row: Row, value: _Token, prog: str) -> _Token:
     """Convert one raw token to the type ``row``'s parameter is annotated with.
 
     A value that is not a string was stored by the walk rather than typed by

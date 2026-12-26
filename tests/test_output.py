@@ -219,6 +219,22 @@ def test_should_color_never_asks_a_stream_it_does_not_need(
     assert should_color(choice, closed, {}) is (choice is ColorChoice.ALWAYS)
 
 
+def test_color_on_a_stream_with_no_callable_terminal_probe() -> None:
+    class WrappedStream:
+        isatty = False
+
+    assert not env.color_for_stream("auto", WrappedStream(), {})
+
+
+def test_color_on_a_stream_with_an_unavailable_terminal_probe() -> None:
+    class DetachedStream:
+        @property
+        def isatty(self) -> bool:
+            raise ValueError("detached")
+
+    assert not env.color_for_stream("auto", DetachedStream(), {})
+
+
 def test_color_enabled_reads_the_process_environment_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
