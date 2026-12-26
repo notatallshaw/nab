@@ -13,9 +13,9 @@ import re
 import threading
 import weakref
 from functools import lru_cache
-from typing import TYPE_CHECKING, cast, final
+from typing import TYPE_CHECKING, final
 
-from packaging._parser import Value, Variable
+from packaging._parser import Variable
 from packaging.markers import Marker, UndefinedComparison
 from packaging.specifiers import InvalidSpecifier, Specifier
 from packaging.utils import canonicalize_name
@@ -31,12 +31,10 @@ if TYPE_CHECKING:
     from collections.abc import Set as AbstractSet
     from typing import TypeAlias
 
-    from packaging._parser import MarkerAtom, MarkerList, Op
+    from packaging._parser import MarkerAtom, MarkerItem, MarkerLogical
 
     # The walkers read the parser's recursive node types without mutating them.
-    MarkerOperand: TypeAlias = Variable | Value
-    MarkerComparison: TypeAlias = tuple[MarkerOperand, Op, MarkerOperand]
-    MarkerNode: TypeAlias = MarkerAtom | MarkerList | str
+    MarkerNode: TypeAlias = MarkerAtom | MarkerLogical
     NodeKey: TypeAlias = tuple[object, ...]
     AxisValue: TypeAlias = str | AbstractSet[str] | bool
 
@@ -504,7 +502,7 @@ def variable_names(source: str | Marker) -> frozenset[str]:
     return frozenset(names)
 
 
-def syntax_comparisons(node: Sequence[MarkerNode]) -> Iterator[MarkerComparison]:
+def syntax_comparisons(node: Sequence[MarkerNode]) -> Iterator[MarkerItem]:
     """Walk comparison tuples from packaging's parsed marker."""
     for item in node:
         if isinstance(item, str):
@@ -537,12 +535,11 @@ def convert_syntax(node: Sequence[MarkerNode]) -> Formula:
         elif isinstance(item, list):
             or_groups[-1].append(convert_syntax(item))
         else:
-            # "and" and "or" are the only strings the grammar emits.
-            or_groups[-1].append(_convert_atom(cast("MarkerComparison", item)))
+            or_groups[-1].append(_convert_atom(item))
     return make_or(make_and(group) for group in or_groups)
 
 
-def _convert_atom(item: MarkerComparison) -> Formula:
+def _convert_atom(item: MarkerItem) -> Formula:
     """Return the atom or constant one parsed comparison denotes.
 
     Which operand is the variable decides the atom; a comparison of two

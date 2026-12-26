@@ -9,7 +9,7 @@ __lazy_modules__ = (
     "nab_markersets.errors",
 )
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from packaging._parser import Value, Variable
 
@@ -78,19 +78,18 @@ def to_clauses(
     *,
     max_literal_references: int | None = None,
 ) -> list[frozenset[Atom]]:
-    """Distribute an NNF tree into a disjunction of atom-set clauses (DNF).
+    """Distribute a formula into a disjunction of atom-set clauses (DNF).
 
-    An AND of ORs expands multiplicatively, so that product is held to
-    ``max_cells`` and a pathological non-DNF input raises
-    :class:`IntractableMarkerSet`. A plain OR chain is not counted.
-    ``max_literal_references`` also bounds the expanded atom references when supplied.
+    Distributing AND over OR can multiply the number of clauses. Refuse
+    products larger than ``max_cells`` before allocating them. A plain OR
+    chain incurs no product. When supplied, ``max_literal_references``
+    also bounds the expanded references to atoms.
     """
-    if isinstance(node, BoolConst):
-        return [frozenset()] if node.value else []
     if isinstance(node, AtomLeaf):
         if max_literal_references is not None:
             _check_dnf_references(1, max_literal_references)
         return [frozenset((node.atom,))]
+
     if isinstance(node, OrNode):
         clauses: list[frozenset[Atom]] = []
         references = 0
@@ -105,10 +104,24 @@ def to_clauses(
             clauses.extend(child_clauses)
         return clauses
 
-    # The other cases of a negation-normal-form tree have returned.
-    and_node = cast("AndNode", node)
+    if isinstance(node, AndNode):
+        return _distribute_and(node, max_cells, max_literal_references)
+    if isinstance(node, BoolConst):
+        return [frozenset()] if node.value else []
+
+    return to_clauses(
+        rendering.complement(node.child),
+        max_cells,
+        max_literal_references=max_literal_references,
+    )
+
+
+def _distribute_and(
+    node: AndNode, max_cells: int, max_literal_references: int | None
+) -> list[frozenset[Atom]]:
+    """Combine one child at a time, checking the product before each allocation."""
     product: list[frozenset[Atom]] = [frozenset()]
-    for child in and_node.children:
+    for child in node.children:
         child_clauses = to_clauses(
             child, max_cells, max_literal_references=max_literal_references
         )
@@ -117,6 +130,7 @@ def to_clauses(
         if len(product) * len(child_clauses) > max_cells:
             msg = f"DNF clause count exceeds max_cells={max_cells}"
             raise IntractableMarkerSet(msg)
+
         if max_literal_references is not None:
             left_references = sum(map(len, product))
             right_references = sum(map(len, child_clauses))
