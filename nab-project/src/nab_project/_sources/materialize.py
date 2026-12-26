@@ -577,7 +577,7 @@ def _materialize_archive(
     *,
     port: FetchPort,
     transport_factory: Callable[[], AsyncHttpTransport] | None = None,
-) -> SourceMaterialization:  # pragma: no cover (tar data filter)
+) -> SourceMaterialization:
     """Materialise ``source`` from its extracted tree, downloading if needed.
 
     Every hash ``source`` declares is checked: against the downloaded bytes in

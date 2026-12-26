@@ -18,10 +18,10 @@ import sys
 import tarfile
 import threading
 import traceback
-import zipfile
 import zlib
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, NoReturn
+from unittest.mock import ANY, Mock, patch
 
 import httpx
 import pytest
@@ -32,6 +32,7 @@ from packaging.version import Version
 
 from nab_index.archive.extract import extract_sdist_archive
 from nab_index.http.httpx import HttpxAsyncTransport
+from nab_project import build_backend
 from nab_project._sources import archive as archive_cache
 from nab_project._sources import materialize as sources
 from nab_project._sources.archive import fetch_archive_bytes
@@ -55,9 +56,10 @@ from nab_provider.provider import (
     UnsupportedSdistError,
 )
 from nab_provider.sources.archive import ArchiveRequest
-from nab_provider.sources.model import ArchiveSource
+from nab_provider.sources.model import ArchiveSource, LocalSource
 from nab_provider.targets.model import ResolveTarget
 from nab_test_support import get_int_max_str_digits
+from nab_test_support.archives import build_tarball, build_zip
 from nab_test_support.coordinator import make_coordinator
 
 requires_int_limit = pytest.mark.skipif(
@@ -68,45 +70,27 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from contextlib import AbstractContextManager
 
+    from nab_index.http.transport import AsyncHttpTransport
+    from nab_project.inputs import ResolveInputs
     from nab_project.lockfile.model import PinShape
-
-
-def _make_rooted_sdist(root: str, pyproject: str) -> bytes:
-    """Return ``.tar.gz`` bytes for a one-file sdist under the ``root`` directory.
-
-    ``root`` goes into the member name unchanged, so a test can give it any
-    name tarfile writes.
-    """
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        data = pyproject.encode("utf-8")
-        info = tarfile.TarInfo(f"{root}/pyproject.toml")
-        info.size = len(data)
-        tar.addfile(info, io.BytesIO(data))
-    return buf.getvalue()
-
-
-def _make_sdist(name: str, version: str, pyproject: str) -> bytes:
-    """Return ``.tar.gz`` bytes for a one-file sdist rooted at name-version."""
-    return _make_rooted_sdist(f"{name}-{version}", pyproject)
-
-
-def _make_flat_sdist(pyproject: str, *extra: tuple[str, bytes]) -> bytes:
-    """Return ``.tar.gz`` bytes with pyproject.toml at the top level (no root dir).
-
-    Each ``extra`` is one more top-level file as ``(name, body)``.
-    """
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        members = (("pyproject.toml", pyproject.encode("utf-8")), *extra)
-        for member_name, body in members:
-            info = tarfile.TarInfo(member_name)
-            info.size = len(body)
-            tar.addfile(info, io.BytesIO(body))
-    return buf.getvalue()
+    from nab_provider.fetch_port import FetchPort
 
 
 _PYPROJECT = '[project]\nname = "foo"\nversion = "1.0.0"\ndependencies = ["bar>=1"]\n'
+
+
+def _make_sdist(pyproject: str = _PYPROJECT, *, root: str = "foo-1.0.0") -> bytes:
+    return build_tarball([(f"{root}/pyproject.toml", pyproject.encode())])
+
+
+def _make_flat_sdist(*extra: tuple[str, bytes]) -> bytes:
+    return build_tarball([("pyproject.toml", _PYPROJECT.encode()), *extra])
+
+
+def _source(digest: str) -> ArchiveSource:
+    return ArchiveSource(
+        name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
+    )
 
 
 def _half(data: bytes) -> bytes:
@@ -159,45 +143,31 @@ def _provider(
     cache_dir: Path | None,
     *,
     build_policy: BuildPolicy = BuildPolicy.NEVER,
-    offline: bool = False,
+    port: FetchPort | None = None,
 ) -> Provider:
     return Provider(
-        make_coordinator(offline=offline),
+        make_coordinator() if port is None else port,
         archive_sources=archive_sources,
         archive_cache_dir=cache_dir,
         build_policy=build_policy,
     )
 
 
-def _fetching_provider(
-    coordinator: FetchCoordinator, source: ArchiveSource, cache_dir: Path
-) -> Provider:
-    """Provider wired to a real coordinator, so the archive is really fetched."""
-    return Provider(
-        coordinator,
-        archive_sources=[source],
-        archive_cache_dir=cache_dir,
-        build_policy=BuildPolicy.NEVER,
-    )
-
-
-def _fetch_bytes(provider: Provider, source: ArchiveSource) -> bytes:
-    """Fetch and verify ``source``'s archive the way materialisation does."""
+def _fetch_bytes(coordinator: FetchCoordinator, source: ArchiveSource) -> bytes:
     return fetch_archive_bytes(
         canonicalize_name(source.name),
         source,
         ArchiveRequest.parse(source.url),
-        port=provider.coordinator,
+        port=coordinator,
     )
 
 
-def _archive_provider(data: bytes, cache: Path) -> Provider:
-    """Return a provider that serves ``data`` as archive source "foo"."""
+def _archive_provider(
+    data: bytes, cache: Path, *, port: FetchPort | None = None
+) -> Provider:
+    """Serve a verified archive using its digest as the fetch key."""
     digest = hashlib.sha256(data).hexdigest()
-    source = ArchiveSource(
-        name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-    )
-    provider = _provider([source], cache)
+    provider = _provider([_source(digest)], cache, port=port)
     provider.coordinator.index.store_sdist_archive("foo", digest, data)
     return provider
 
@@ -226,37 +196,6 @@ def _warm_dynamic_archive_tree(cache: Path, digest: str) -> Path:
         encoding="utf-8",
     )
     return tree
-
-
-def _deny_access(monkeypatch: pytest.MonkeyPatch, method: str, target: Path) -> None:
-    """Make one ``Path`` call on ``target`` fail with EACCES.
-
-    A real chmod would not do: root ignores the mode bits and Windows has none.
-    """
-    original = getattr(Path, method)
-
-    def failing(self: Path, *args: Any, **kwargs: Any) -> Any:
-        if self == target:
-            raise PermissionError(errno.EACCES, "Permission denied", str(target))
-        return original(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, method, failing)
-
-
-def _deny_disk_space(monkeypatch: pytest.MonkeyPatch, method: str, name: str) -> None:
-    """Make every ``Path`` call on a path named ``name`` fail with ENOSPC.
-
-    ``mkdtemp`` picks the entry's directory name, so paths beneath it cannot
-    be named up front and the denial matches on the basename instead.
-    """
-    original = getattr(Path, method)
-
-    def failing(self: Path, *args: Any, **kwargs: Any) -> Any:
-        if self.name == name:
-            raise OSError(errno.ENOSPC, "No space left on device", str(self))
-        return original(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, method, failing)
 
 
 def _lock_input(pins: Mapping[str, PinShape]) -> LockInput:
@@ -329,8 +268,6 @@ class TestArchiveIndexing:
             )
 
     def test_archive_collides_with_local_source(self, tmp_path: Path) -> None:
-        from nab_provider.sources.model import LocalSource
-
         digest = "a" * 64
         with pytest.raises(ValueError, match="duplicate source"):
             Provider(
@@ -352,13 +289,8 @@ class TestArchiveMaterialize:
 
     @requires_data_filter
     def test_resolves_and_seeds_single_version(self, tmp_path: Path) -> None:
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
-        digest = hashlib.sha256(data).hexdigest()
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
-        provider = _provider([source], tmp_path / "arch")
-        provider.coordinator.index.store_sdist_archive("foo", digest, data)
+        data = _make_sdist()
+        provider = _archive_provider(data, tmp_path / "arch")
 
         versions = provider.fetch_versions("foo")
 
@@ -374,191 +306,156 @@ class TestArchiveMaterialize:
             '[project]\nname = "bar"\nversion = "9.9.9"\n'
             'dependencies = ["unrelated-dep==6.6.6"]\n'
         )
-        data = _make_sdist("bar", "9.9.9", pyproject)
+        data = _make_sdist(pyproject, root="bar-9.9.9")
         digest = hashlib.sha256(data).hexdigest()
         source = ArchiveSource(
             name="foo", url=f"https://ex.com/bar-9.9.9.tar.gz#sha256={digest}"
         )
         provider = _provider([source], tmp_path / "arch")
         provider.coordinator.index.store_sdist_archive("foo", digest, data)
+
         with pytest.raises(SourceNameMismatchError, match="bar") as excinfo:
             provider.fetch_versions("foo")
+
         assert "foo" in str(excinfo.value)
 
     def test_missing_cache_dir_raises(self) -> None:
-        digest = "a" * 64
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
-        provider = _provider([source], None)
+        provider = _provider([_source("a" * 64)], None)
+
         with pytest.raises(UnsupportedSdistError, match=r"no.*archive_cache_dir"):
             provider.fetch_versions("foo")
 
     def test_download_failure_raises(self, tmp_path: Path) -> None:
-        digest = "a" * 64
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
-        provider = _provider([source], tmp_path / "arch")
-        # No bytes stored: the fetch produced nothing.
+        provider = _provider([_source("a" * 64)], tmp_path / "arch")
+
         with pytest.raises(UnsupportedSdistError, match=r"download.*failed"):
             provider.fetch_versions("foo")
 
     def test_tampered_archive_is_hard_error(self, tmp_path: Path) -> None:
-        # Tampered bytes fail the resolve loudly, not as an UnsupportedSdistError
-        # the look-ahead would treat as a skippable version.
+        # A verification failure must stop resolution even during look-ahead.
         digest = "a" * 64
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
-        provider = _provider([source], tmp_path / "arch")
+        provider = _provider([_source(digest)], tmp_path / "arch")
         provider.coordinator.index.store_sdist_archive("foo", digest, b"tampered")
+
         with pytest.raises(SdistHashMismatchError):
             provider.fetch_versions("foo")
 
-    def test_unextractable_archive_raises(self, tmp_path: Path) -> None:
-        # Bytes whose hash matches (so verification passes) but which are not a
-        # valid tarball: the failure is extraction, not the hash check.
-        data = b"not a tarball"
-        digest = hashlib.sha256(data).hexdigest()
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
-        provider = _provider([source], tmp_path / "arch")
-        provider.coordinator.index.store_sdist_archive("foo", digest, data)
-        with pytest.raises(UnsupportedSdistError, match="could not be extracted"):
-            provider.fetch_versions("foo")
-        assert list((tmp_path / "arch").iterdir()) == []
-
-    def test_truncated_archive_raises(self, tmp_path: Path) -> None:
-        # The hash covers the truncated bytes, so this fails in extraction
-        # rather than in the hash check.
-        data = _half(_make_sdist("foo", "1.0.0", _PYPROJECT))
-        digest = hashlib.sha256(data).hexdigest()
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
-        provider = _provider([source], tmp_path / "arch")
-        provider.coordinator.index.store_sdist_archive("foo", digest, data)
-        with pytest.raises(UnsupportedSdistError, match="could not be extracted"):
-            provider.fetch_versions("foo")
-        assert list((tmp_path / "arch").iterdir()) == []
-
-    def test_unwritable_cache_dir_reports_the_os_error(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # A cache directory this process cannot write fails the resolve the
-        # way an unextractable archive does.
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+    @pytest.mark.parametrize(
+        "data", [b"not a tarball", _half(_make_sdist())], ids=["invalid", "truncated"]
+    )
+    def test_unextractable_archive_raises(self, tmp_path: Path, data: bytes) -> None:
+        # Hash the actual bytes so verification succeeds and extraction fails.
         cache = tmp_path / "arch"
-        _deny_access(monkeypatch, "mkdir", cache)
         provider = _archive_provider(data, cache)
 
-        with pytest.raises(
-            UnsupportedSdistError, match="could not be written"
-        ) as excinfo:
+        with pytest.raises(UnsupportedSdistError, match="could not be extracted"):
             provider.fetch_versions("foo")
 
-        assert "Permission denied" in str(excinfo.value)
-
-    def test_full_cache_filesystem_reports_the_os_error(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # The payload directory is created after the temporary directory.
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
-        cache = tmp_path / "arch"
-        _deny_disk_space(monkeypatch, "mkdir", archive_cache._TREE_DIR)
-        provider = _archive_provider(data, cache)
-
-        with pytest.raises(
-            UnsupportedSdistError, match="could not be written"
-        ) as excinfo:
-            provider.fetch_versions("foo")
-
-        assert "No space left on device" in str(excinfo.value)
         assert list(cache.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        ("name", "code", "message"),
+        [
+            ("arch", errno.EACCES, "Permission denied"),
+            (archive_cache._TREE_DIR, errno.ENOSPC, "No space left on device"),
+        ],
+    )
+    def test_cache_write_failure_reports_the_os_error(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        name: str,
+        code: int,
+        message: str,
+    ) -> None:
+        cache = tmp_path / "arch"
+        provider = _archive_provider(_make_sdist(), cache)
+        mkdir = Path.mkdir
+        error = OSError(code, message)
+
+        def deny_write(
+            path: Path,
+            mode: int = 0o777,
+            *,
+            parents: bool = False,
+            exist_ok: bool = False,
+        ) -> None:
+            # The payload directory lives below a fresh temporary name.
+            if path.name == name:
+                raise error
+
+            mkdir(path, mode, parents=parents, exist_ok=exist_ok)
+
+        monkeypatch.setattr(Path, "mkdir", deny_write)
+        with pytest.raises(
+            UnsupportedSdistError, match="could not be written"
+        ) as caught:
+            provider.fetch_versions("foo")
+
+        assert caught.value.__cause__ is error
+        assert message in str(caught.value)
+        if name == archive_cache._TREE_DIR:
+            assert list(cache.iterdir()) == []
 
     @requires_data_filter
     def test_reextraction_replaces_stale_partial_tree(self, tmp_path: Path) -> None:
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+        data = _make_sdist()
         digest = hashlib.sha256(data).hexdigest()
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
-        # A partial dir from a crashed run (no completion marker) is discarded.
+
+        # A crash can leave a directory without a completion marker.
         stale = tmp_path / "arch" / digest
         stale.mkdir(parents=True)
         (stale / "stale.txt").write_text("old", encoding="utf-8")
 
-        provider = _provider([source], tmp_path / "arch")
-        provider.coordinator.index.store_sdist_archive("foo", digest, data)
+        provider = _archive_provider(data, tmp_path / "arch")
 
         versions = provider.fetch_versions("foo")
+
         assert str(versions[0][0]) == "1.0.0"
         assert not (stale / "stale.txt").exists()
 
     @requires_data_filter
     def test_second_resolve_reuses_extracted_tree(self, tmp_path: Path) -> None:
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+        data = _make_sdist()
         digest = hashlib.sha256(data).hexdigest()
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
         cache = tmp_path / "arch"
-        first = _provider([source], cache)
-        first.coordinator.index.store_sdist_archive("foo", digest, data)
+        first = _archive_provider(data, cache)
         first.fetch_versions("foo")
 
-        # A sentinel dropped into the extracted tree survives a later resolve,
-        # proving the tree is reused rather than wiped and re-extracted.
+        # Only reuse preserves a file added after extraction.
         sentinel = cache / digest / "SENTINEL"
         sentinel.write_text("keep", encoding="utf-8")
 
-        second = _provider([source], cache)
-        second.coordinator.index.store_sdist_archive("foo", digest, data)
+        second = _archive_provider(data, cache)
         versions = second.fetch_versions("foo")
 
         assert str(versions[0][0]) == "1.0.0"
         assert sentinel.exists()
 
     @requires_data_filter
-    def test_dynamic_backend_receives_wrapped_root_name(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
+    def test_dynamic_backend_receives_wrapped_root_name(self, tmp_path: Path) -> None:
         pyproject = (
             '[project]\nname = "foo"\nversion = "1.0.0"\ndynamic = ["dependencies"]\n'
         )
-        data = _make_sdist("foo", "1.0.0", pyproject)
+        data = _make_sdist(pyproject)
         digest = hashlib.sha256(data).hexdigest()
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
         cache = tmp_path / "arch"
-        provider = _provider([source], cache, build_policy=BuildPolicy.BUILD_REMOTE)
+        provider = _provider(
+            [_source(digest)], cache, build_policy=BuildPolicy.BUILD_REMOTE
+        )
         provider.coordinator.index.store_sdist_archive("foo", digest, data)
 
-        backend_roots: list[str] = []
-
-        def capturing_backend(path: Path, **_kwargs: object) -> WheelMetadata:
-            backend_roots.append(path.name)
-            return WheelMetadata(
-                name="foo",
-                version=Version("1.0.0"),
-                requires_python=None,
-                requires_dist=[],
-                provides_extra=[],
-            )
-
-        monkeypatch.setattr(
-            "nab_project.build_backend.extract_metadata", capturing_backend
+        built = WheelMetadata(
+            name="foo", version=Version("1.0.0"), requires_python=None
         )
-
-        versions = provider.fetch_versions("foo")
+        with patch.object(
+            build_backend, "extract_metadata", autospec=True, return_value=built
+        ) as backend:
+            versions = provider.fetch_versions("foo")
 
         assert str(versions[0][0]) == "1.0.0"
-        assert backend_roots == ["foo-1.0.0"]
+        backend.assert_called_once()
+        assert backend.call_args.args[0].name == "foo-1.0.0"
         assert (cache / digest / "tree" / "foo-1.0.0" / "pyproject.toml").is_file()
 
     def test_dynamic_backend_mutation_does_not_poison_cached_tree(
@@ -567,9 +464,6 @@ class TestArchiveMaterialize:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         digest = "a" * 64
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
         cache = tmp_path / "arch"
         tree = _warm_dynamic_archive_tree(cache, digest)
         dependency = tree / "dependency.txt"
@@ -577,7 +471,13 @@ class TestArchiveMaterialize:
         dependency_alias = tree / "dependency-alias.txt"
         os.link(dependency, dependency_alias)
 
-        def mutating_backend(path: Path, **_kwargs: object) -> WheelMetadata:
+        def mutating_backend(
+            path: Path,
+            *,
+            config: ResolveInputs | None,
+            offline: bool,
+            transport_factory: Callable[[], AsyncHttpTransport] | None,
+        ) -> WheelMetadata:
             assert path.name == tree.name
             backend_input = path / "dependency.txt"
             backend_alias = path / "dependency-alias.txt"
@@ -592,61 +492,49 @@ class TestArchiveMaterialize:
                 provides_extra=[],
             )
 
-        monkeypatch.setattr(
-            "nab_project.build_backend.extract_metadata", mutating_backend
-        )
+        monkeypatch.setattr(build_backend, "extract_metadata", mutating_backend)
 
-        first = _provider([source], cache, build_policy=BuildPolicy.BUILD_REMOTE)
-        first.fetch_versions("foo")
-        second = _provider([source], cache, build_policy=BuildPolicy.BUILD_REMOTE)
-        second.fetch_versions("foo")
+        for _ in range(2):
+            port = make_coordinator()
+            provider = _provider(
+                [_source(digest)],
+                cache,
+                build_policy=BuildPolicy.BUILD_REMOTE,
+                port=port,
+            )
+            provider.fetch_versions("foo")
 
-        metadata_key = ("foo", Version("1.0.0"))
-        assert [
-            str(first.metadata_cache[metadata_key].requires_dist[0]),
-            str(second.metadata_cache[metadata_key].requires_dist[0]),
-        ] == ["dep-two==2", "dep-two==2"]
+            metadata = provider.metadata_cache["foo", Version("1.0.0")]
+            assert str(metadata.requires_dist[0]) == "dep-two==2"
+            assert not port.calls_to("request_direct_archive")
+
         assert dependency.read_text(encoding="utf-8") == "dep-one==1"
         assert dependency_alias.read_text(encoding="utf-8") == "dep-one==1"
         assert dependency.samefile(dependency_alias)
-        assert first.coordinator.calls_to("request_direct_archive") == []
-        assert second.coordinator.calls_to("request_direct_archive") == []
 
-    def test_warm_tree_build_runs_offline(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
+    def test_warm_tree_build_runs_offline(self, tmp_path: Path) -> None:
         """A warm tree needs no download, so ``--offline`` only reaches its build."""
         digest = "a" * 64
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
         cache = tmp_path / "arch"
         _warm_dynamic_archive_tree(cache, digest)
-
-        captured: dict[str, object] = {}
-
-        def capturing_backend(_path: Path, **kwargs: object) -> WheelMetadata:
-            captured.update(kwargs)
-            return WheelMetadata(
-                name="foo",
-                version=Version("1.0.0"),
-                requires_python=None,
-                requires_dist=[],
-                provides_extra=[],
-            )
-
-        monkeypatch.setattr(
-            "nab_project.build_backend.extract_metadata", capturing_backend
-        )
-
         provider = _provider(
-            [source], cache, build_policy=BuildPolicy.BUILD_REMOTE, offline=True
+            [_source(digest)],
+            cache,
+            build_policy=BuildPolicy.BUILD_REMOTE,
+            port=make_coordinator(offline=True),
         )
-        provider.fetch_versions("foo")
+        built = WheelMetadata(
+            name="foo", version=Version("1.0.0"), requires_python=None
+        )
 
-        assert captured == {"config": None, "offline": True, "transport_factory": None}
+        with patch.object(
+            build_backend, "extract_metadata", autospec=True, return_value=built
+        ) as backend:
+            provider.fetch_versions("foo")
+
+        backend.assert_called_once_with(
+            ANY, config=None, offline=True, transport_factory=None
+        )
 
     @pytest.mark.parametrize(
         ("failure_target", "expected"),
@@ -673,21 +561,20 @@ class TestArchiveMaterialize:
         expected: str,
     ) -> None:
         digest = "a" * 64
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
         cache = tmp_path / "arch"
         tree = _warm_dynamic_archive_tree(cache, digest)
         dependency = tree / "dependency.txt"
         dependency.write_text("dep-one==1", encoding="utf-8")
         os.link(dependency, tree / "dependency-alias.txt")
 
-        def fail_copy(*args: object, **kwargs: object) -> NoReturn:
-            raise OSError("simulated copy failure")
+        monkeypatch.setattr(
+            failure_target, Mock(side_effect=OSError("simulated copy failure"))
+        )
+        port = make_coordinator()
+        provider = _provider(
+            [_source(digest)], cache, build_policy=BuildPolicy.BUILD_REMOTE, port=port
+        )
 
-        monkeypatch.setattr(failure_target, fail_copy)
-
-        provider = _provider([source], cache, build_policy=BuildPolicy.BUILD_REMOTE)
         with pytest.raises(UnsupportedSdistError) as excinfo:
             provider.fetch_versions("foo")
 
@@ -695,7 +582,12 @@ class TestArchiveMaterialize:
         assert "archive source 'foo'" in message
         assert expected in message
         assert "simulated copy failure" in message
-        assert provider.coordinator.calls_to("request_direct_archive") == []
+        cause = excinfo.value.__cause__
+        assert isinstance(cause, SourceCopyError)
+
+        # copytree collects individual link errors into a single OSError.
+        assert isinstance(cause.__cause__, OSError)
+        assert not port.calls_to("request_direct_archive")
 
     def test_cached_tree_too_deep_to_copy_names_archive_source(
         self, tmp_path: Path
@@ -708,14 +600,14 @@ class TestArchiveMaterialize:
         long enough to break Windows.
         """
         digest = "a" * 64
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
         cache = tmp_path / "arch"
         tree = _warm_dynamic_archive_tree(cache, digest)
         tree.joinpath(*["d"] * 25).mkdir(parents=True)
 
-        provider = _provider([source], cache, build_policy=BuildPolicy.BUILD_REMOTE)
+        port = make_coordinator()
+        provider = _provider(
+            [_source(digest)], cache, build_policy=BuildPolicy.BUILD_REMOTE, port=port
+        )
 
         original = sys.getrecursionlimit()
         try:
@@ -732,7 +624,7 @@ class TestArchiveMaterialize:
         assert "could not copy cached source tree" in message
         assert "nested too deeply to copy" in message
 
-        assert provider.coordinator.calls_to("request_direct_archive") == []
+        assert not port.calls_to("request_direct_archive")
 
         copy_failure = excinfo.value.__cause__
         assert isinstance(copy_failure, SourceCopyError)
@@ -742,7 +634,7 @@ class TestArchiveMaterialize:
     def test_every_verified_hash_is_recorded_for_reuse(self, tmp_path: Path) -> None:
         # A warm resolve tests its declaration against the record, so the
         # record has to name every hash the download was checked against.
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+        data = _make_sdist()
         digest = hashlib.sha256(data).hexdigest()
         sha512 = hashlib.sha512(data).hexdigest()
         source = ArchiveSource(
@@ -757,11 +649,12 @@ class TestArchiveMaterialize:
         record = (cache / digest / ".nab-hashes").read_text(encoding="utf-8")
         assert record.splitlines() == [f"sha256={digest}", f"sha512={sha512}"]
 
-        second = _provider([source], cache)
+        port = make_coordinator()
+        second = _provider([source], cache, port=port)
         versions = second.fetch_versions("foo")
 
         assert str(versions[0][0]) == "1.0.0"
-        assert not second.coordinator.calls_to("request_direct_archive")
+        assert not port.calls_to("request_direct_archive")
 
     @requires_data_filter
     def test_partial_tree_never_visible_at_cache_path(
@@ -769,14 +662,9 @@ class TestArchiveMaterialize:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        # The marker is the only completeness signal, so a concurrent run would
-        # read a half-written tree at the cache path as its own to wipe or to
-        # mark complete.  Nothing may appear there until extraction is done.
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+        # Concurrent readers can see the cache path as soon as the tree is published.
+        data = _make_sdist()
         digest = hashlib.sha256(data).hexdigest()
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
         cache = tmp_path / "arch"
         target = cache / digest
         seen_mid_extract: list[bool] = []
@@ -790,8 +678,7 @@ class TestArchiveMaterialize:
             return extract_sdist_archive(payload, target_dir, allow_zip=allow_zip)
 
         monkeypatch.setattr(archive_cache, "extract_sdist_archive", watching_extract)
-        provider = _provider([source], cache)
-        provider.coordinator.index.store_sdist_archive("foo", digest, data)
+        provider = _archive_provider(data, cache)
 
         versions = provider.fetch_versions("foo")
 
@@ -808,11 +695,8 @@ class TestArchiveMaterialize:
     ) -> None:
         # When a concurrent run publishes its own finished tree first, that tree
         # is used as-is and the temporary one is dropped.
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+        data = _make_sdist()
         digest = hashlib.sha256(data).hexdigest()
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
         cache = tmp_path / "arch"
         target = cache / digest
         seen_mid_extract: list[bool] = []
@@ -829,8 +713,7 @@ class TestArchiveMaterialize:
             return root
 
         monkeypatch.setattr(archive_cache, "extract_sdist_archive", racing_extract)
-        provider = _provider([source], cache)
-        provider.coordinator.index.store_sdist_archive("foo", digest, data)
+        provider = _archive_provider(data, cache)
 
         versions = provider.fetch_versions("foo")
 
@@ -904,7 +787,7 @@ class TestArchiveMaterialize:
     def test_concurrent_publisher_finishes_as_a_stale_tree_moves(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+        data = _make_sdist()
         digest = hashlib.sha256(data).hexdigest()
         cache = tmp_path / "arch"
         target = cache / digest
@@ -932,7 +815,7 @@ class TestArchiveMaterialize:
 
     @requires_data_filter
     def test_file_at_cache_path_is_preserved(self, tmp_path: Path) -> None:
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+        data = _make_sdist()
         target = tmp_path / hashlib.sha256(data).hexdigest()
         target.write_bytes(b"keep")
         provider = _archive_provider(data, tmp_path)
@@ -951,7 +834,7 @@ class TestArchiveMaterialize:
     ) -> None:
         # An interrupt lands after the bytes are on disk but before the rename.
         # Nothing sweeps the cache later, so the temp tree has to go now.
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+        data = _make_sdist()
         digest = hashlib.sha256(data).hexdigest()
         cache = tmp_path / "arch"
 
@@ -974,15 +857,11 @@ class TestArchiveMaterialize:
     def test_flat_archive_without_root_dir(self, tmp_path: Path) -> None:
         # A flat archive (pyproject.toml at the top level) extracts to the
         # target dir itself, with no single root subdirectory.
-        data = _make_flat_sdist(_PYPROJECT)
-        digest = hashlib.sha256(data).hexdigest()
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
-        provider = _provider([source], tmp_path / "arch")
-        provider.coordinator.index.store_sdist_archive("foo", digest, data)
+        data = _make_flat_sdist()
+        provider = _archive_provider(data, tmp_path / "arch")
 
         versions = provider.fetch_versions("foo")
+
         assert str(versions[0][0]) == "1.0.0"
 
     @requires_data_filter
@@ -993,21 +872,18 @@ class TestArchiveMaterialize:
         link = tmp_path / "link"
         link.symlink_to(real, target_is_directory=True)
         cache = link / "arch"
-        data = _make_flat_sdist(_PYPROJECT)
-        digest = hashlib.sha256(data).hexdigest()
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
-
-        first = _provider([source], cache)
-        first.coordinator.index.store_sdist_archive("foo", digest, data)
+        data = _make_flat_sdist()
+        first = _archive_provider(data, cache)
         first.fetch_versions("foo")
 
-        second = _provider([source], cache)
-        second.coordinator.index.store_sdist_archive("foo", digest, data)
+        port = make_coordinator()
+        second = _provider(
+            [_source(hashlib.sha256(data).hexdigest())], cache, port=port
+        )
         versions = second.fetch_versions("foo")
 
         assert str(versions[0][0]) == "1.0.0"
+        assert not port.calls_to("request_direct_archive")
 
 
 class TestArchiveChosenNames:
@@ -1029,7 +905,7 @@ class TestArchiveChosenNames:
     def test_root_named_like_a_cache_marker_resolves(
         self, marker: str, tmp_path: Path
     ) -> None:
-        data = _make_rooted_sdist(marker, _PYPROJECT)
+        data = _make_sdist(root=marker)
         cache = tmp_path / "arch"
         target = cache / hashlib.sha256(data).hexdigest()
 
@@ -1043,17 +919,18 @@ class TestArchiveChosenNames:
             "tree",
         ]
 
-        # Both markers are still files the warm path can read, so a second
-        # resolve is served from the cache.
-        second = _archive_provider(data, cache)
-        assert str(second.fetch_versions("foo")[0][0]) == "1.0.0"
-        assert not second.coordinator.calls_to("request_direct_archive")
+        # A second resolve must reuse the tree without fetching the archive.
+        port = make_coordinator()
+        second = _archive_provider(data, cache, port=port)
+        versions = second.fetch_versions("foo")
+
+        assert str(versions[0][0]) == "1.0.0"
+        assert not port.calls_to("request_direct_archive")
 
     @requires_data_filter
     def test_flat_archive_keeps_its_own_marker_named_file(self, tmp_path: Path) -> None:
-        # A flat archive ships its files where the cache keeps its bookkeeping,
-        # so a file of the same name has to survive with the archive's bytes.
-        data = _make_flat_sdist(_PYPROJECT, (archive_cache._HASHES_MARKER, b"shipped"))
+        # The archive and the cache can both supply a file with this name.
+        data = _make_flat_sdist((archive_cache._HASHES_MARKER, b"shipped"))
         digest = hashlib.sha256(data).hexdigest()
         cache = tmp_path / "arch"
         target = cache / digest
@@ -1061,7 +938,6 @@ class TestArchiveChosenNames:
         versions = _archive_provider(data, cache).fetch_versions("foo")
 
         assert str(versions[0][0]) == "1.0.0"
-
         assert (
             target / "tree" / archive_cache._HASHES_MARKER
         ).read_bytes() == b"shipped"
@@ -1074,25 +950,20 @@ class TestWarmArchiveCache:
 
     def test_warm_tree_is_served_without_a_fetch(self, tmp_path: Path) -> None:
         digest = "b" * 64
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
         cache = tmp_path / "arch"
         _warm_extracted_tree(cache, digest)
-        provider = _provider([source], cache)
+        port = make_coordinator()
+        provider = _provider([_source(digest)], cache, port=port)
 
         versions = provider.fetch_versions("foo")
 
         assert str(versions[0][0]) == "1.0.0"
-        assert not provider.coordinator.calls_to("request_direct_archive")
+        assert not port.calls_to("request_direct_archive")
 
     @requires_data_filter
     def test_fixed_tree_layout_is_reextracted(self, tmp_path: Path) -> None:
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+        data = _make_sdist()
         digest = hashlib.sha256(data).hexdigest()
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
         cache = tmp_path / "arch"
         target = cache / digest
         old_tree = target / "tree"
@@ -1103,15 +974,17 @@ class TestWarmArchiveCache:
         (target / ".nab-hashes").write_text(f"sha256={digest}", encoding="utf-8")
         (target / ".nab-complete").touch()
 
-        provider = _provider([source], cache)
-        provider.coordinator.index.store_sdist_archive("foo", digest, data)
+        port = make_coordinator()
+        provider = _archive_provider(data, cache, port=port)
 
         versions = provider.fetch_versions("foo")
 
         assert str(versions[0][0]) == "1.0.0"
         assert (target / ".nab-root").is_file()
         assert (target / "tree" / "foo-1.0.0" / "pyproject.toml").is_file()
-        assert len(provider.coordinator.calls_to("request_direct_archive")) == 1
+        assert port.calls_to("request_direct_archive") == [
+            ("foo", digest, "https://ex.com/foo-1.0.0.tar.gz")
+        ]
 
     @pytest.mark.parametrize(
         "root_record",
@@ -1126,15 +999,12 @@ class TestWarmArchiveCache:
         self, tmp_path: Path, root_record: str
     ) -> None:
         digest = "b" * 64
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
         cache = tmp_path / "arch"
         target = cache / digest
         _warm_extracted_tree(cache, digest)
         (target / ".nab-root").write_text(root_record, encoding="ascii")
 
-        provider = _provider([source], cache)
+        provider = _provider([_source(digest)], cache)
 
         with pytest.raises(UnsupportedSdistError, match=r"download.*failed"):
             provider.fetch_versions("foo")
@@ -1142,17 +1012,13 @@ class TestWarmArchiveCache:
             archive_cache._extracted_root(target)
 
     def test_partial_tree_without_marker_is_not_served(self, tmp_path: Path) -> None:
-        # Without the completion marker the tree is a crashed run's leftover,
-        # so the archive is fetched rather than read out of a half-written tree.
+        # A crash can leave a tree on disk without a completion marker.
         digest = "d" * 64
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
         cache = tmp_path / "arch"
         partial = cache / digest / "foo-1.0.0"
         partial.mkdir(parents=True)
         (partial / "pyproject.toml").write_text(_PYPROJECT, encoding="utf-8")
-        provider = _provider([source], cache)
+        provider = _provider([_source(digest)], cache)
 
         with pytest.raises(UnsupportedSdistError, match=r"download.*failed"):
             provider.fetch_versions("foo")
@@ -1160,7 +1026,7 @@ class TestWarmArchiveCache:
     def test_added_hash_is_checked_against_the_bytes(self, tmp_path: Path) -> None:
         # The tree records only the sha256 it is keyed on, so adding a hash
         # refetches and checks the bytes against it.
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+        data = _make_sdist()
         digest = hashlib.sha256(data).hexdigest()
         source = ArchiveSource(
             name="foo",
@@ -1177,27 +1043,30 @@ class TestWarmArchiveCache:
     def test_completed_tree_published_during_download_is_reused(
         self, tmp_path: Path
     ) -> None:
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+        data = _make_sdist()
         digest = hashlib.sha256(data).hexdigest()
         source = ArchiveSource(
             name="foo", url=f"https://ex.com/foo.tar.gz#sha256={digest}"
         )
         cache = tmp_path / "arch"
-        provider = _provider([source], cache)
+        port = make_coordinator()
+        provider = _provider([source], cache, port=port)
 
         def finish_download(package: str, key: str, _url: str) -> threading.Event:
             _warm_extracted_tree(cache, digest)
-            provider.coordinator.index.store_sdist_archive(package, key, data)
+            port.index.store_sdist_archive(package, key, data)
             ready = threading.Event()
             ready.set()
             return ready
 
-        provider.coordinator.override("request_direct_archive", finish_download)
-        assert str(provider.fetch_versions("foo")[0][0]) == "1.0.0"
+        port.override("request_direct_archive", finish_download)
+        versions = provider.fetch_versions("foo")
+
+        assert str(versions[0][0]) == "1.0.0"
         assert (cache / digest / ".nab-hashes").read_text() == f"sha256={digest}"
 
     def test_added_hash_can_be_reused_without_the_archive(self, tmp_path: Path) -> None:
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+        data = _make_sdist()
         digest = hashlib.sha256(data).hexdigest()
         sha512 = hashlib.sha512(data).hexdigest()
         source = ArchiveSource(
@@ -1211,21 +1080,20 @@ class TestWarmArchiveCache:
         first.coordinator.index.store_sdist_archive("foo", digest, data)
         assert str(first.fetch_versions("foo")[0][0]) == "1.0.0"
 
-        again = _provider([source], cache)
-        assert str(again.fetch_versions("foo")[0][0]) == "1.0.0"
-        assert not again.coordinator.calls_to("request_direct_archive")
+        port = make_coordinator()
+        again = _provider([source], cache, port=port)
+        versions = again.fetch_versions("foo")
+
+        assert str(versions[0][0]) == "1.0.0"
+        assert not port.calls_to("request_direct_archive")
 
     def test_tree_without_hash_record_is_not_served(self, tmp_path: Path) -> None:
-        # A tree extracted before the record was written says nothing about
-        # which hashes were checked, so it is refetched rather than trusted.
+        # A missing record leaves no evidence of which hashes were checked.
         digest = "e" * 64
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
         cache = tmp_path / "arch"
         _warm_extracted_tree(cache, digest)
         (cache / digest / ".nab-hashes").unlink()
-        provider = _provider([source], cache)
+        provider = _provider([_source(digest)], cache)
 
         with pytest.raises(UnsupportedSdistError, match=r"download.*failed"):
             provider.fetch_versions("foo")
@@ -1233,59 +1101,38 @@ class TestWarmArchiveCache:
     def test_tree_with_undecodable_hash_record_is_not_served(
         self, tmp_path: Path
     ) -> None:
-        # A record that will not decode covers no hashes, so the tree is
-        # refetched rather than trusted.
         digest = "c" * 64
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
         cache = tmp_path / "arch"
         _warm_extracted_tree(cache, digest)
         (cache / digest / ".nab-hashes").write_bytes(b"sha256=\xff\xfe\n")
-        provider = _provider([source], cache)
+        provider = _provider([_source(digest)], cache)
 
         with pytest.raises(UnsupportedSdistError, match=r"download.*failed"):
             provider.fetch_versions("foo")
 
-    def test_tree_with_unreadable_hash_record_is_not_served(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("marker", [".nab-hashes", ".nab-complete"])
+    def test_tree_with_unreadable_marker_is_not_served(
+        self,
+        tmp_path: Path,
+        deny_access: Callable[[Path], AbstractContextManager[None]],
+        marker: str,
     ) -> None:
-        # A record that stats as a file but will not open says as little as
-        # no record at all.
         digest = "f" * 64
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
         cache = tmp_path / "arch"
         _warm_extracted_tree(cache, digest)
-        _deny_access(monkeypatch, "read_text", cache / digest / ".nab-hashes")
-        provider = _provider([source], cache)
+        provider = _provider([_source(digest)], cache)
 
-        with pytest.raises(UnsupportedSdistError, match=r"download.*failed"):
-            provider.fetch_versions("foo")
-
-    def test_entry_with_unreadable_marker_is_not_served(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # mkdtemp leaves the entry 0700, so another user's entry is not
-        # traversable and its marker cannot be stat'ed at all.
-        digest = "1" * 64
-        source = ArchiveSource(
-            name="foo", url=f"https://ex.com/foo-1.0.0.tar.gz#sha256={digest}"
-        )
-        cache = tmp_path / "arch"
-        _warm_extracted_tree(cache, digest)
-        _deny_access(monkeypatch, "stat", cache / digest / ".nab-complete")
-        provider = _provider([source], cache)
-
-        with pytest.raises(UnsupportedSdistError, match=r"download.*failed"):
+        with (
+            deny_access(cache / digest / marker),
+            pytest.raises(UnsupportedSdistError, match=r"download.*failed"),
+        ):
             provider.fetch_versions("foo")
 
     @respx.mock
     def test_offline_resolve_reads_the_warm_tree(self, tmp_path: Path) -> None:
         # --offline never reaches the network, so the tree an earlier resolve
         # extracted is all there is to resolve from.
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+        data = _make_sdist()
         digest = hashlib.sha256(data).hexdigest()
         url = "https://ex.invalid/foo-1.0.0.tar.gz"
         route = respx.get(url).mock(return_value=httpx.Response(200, content=data))
@@ -1296,7 +1143,7 @@ class TestWarmArchiveCache:
         with FetchCoordinator(
             transport=HttpxAsyncTransport(), offline=True
         ) as coordinator:
-            provider = _fetching_provider(coordinator, source, cache)
+            provider = _provider([source], cache, port=coordinator)
             versions = provider.fetch_versions("foo")
 
         assert str(versions[0][0]) == "1.0.0"
@@ -1309,15 +1156,14 @@ class TestArchiveFetch:
     def test_file_archive_read_from_disk_under_https_index(
         self, tmp_path: Path
     ) -> None:
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+        data = _make_sdist()
         archive = tmp_path / "foo-1.0.0.tar.gz"
         archive.write_bytes(data)
         digest = hashlib.sha256(data).hexdigest()
         source = ArchiveSource(name="foo", url=f"{archive.as_uri()}#sha256={digest}")
 
         with FetchCoordinator(transport=HttpxAsyncTransport()) as coordinator:
-            provider = _fetching_provider(coordinator, source, tmp_path / "arch")
-            fetched = _fetch_bytes(provider, source)
+            fetched = _fetch_bytes(coordinator, source)
 
         assert fetched == data
 
@@ -1327,7 +1173,7 @@ class TestArchiveFetch:
     ) -> None:
         wheelhouse = tmp_path / "wheelhouse"
         wheelhouse.mkdir()
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+        data = _make_sdist()
         digest = hashlib.sha256(data).hexdigest()
         url = "https://ex.invalid/foo-1.0.0.tar.gz"
         respx.get(url).mock(return_value=httpx.Response(200, content=data))
@@ -1337,43 +1183,41 @@ class TestArchiveFetch:
             transport=HttpxAsyncTransport(),
             indexes=[IndexConfig("local", wheelhouse.as_uri())],
         ) as coordinator:
-            provider = _fetching_provider(coordinator, source, tmp_path / "arch")
-            fetched = _fetch_bytes(provider, source)
+            fetched = _fetch_bytes(coordinator, source)
 
         assert fetched == data
 
     @respx.mock
-    def test_offline_cold_archive_reports_offline_not_download_failure(
-        self, tmp_path: Path
-    ) -> None:
-        # Nothing was downloaded, so "download failed" would name the wrong
-        # cause: the run was told not to reach the network.
-        data = _make_sdist("foo", "1.0.0", _PYPROJECT)
+    def test_offline_cold_archive_reports_offline_not_download_failure(self) -> None:
+        # Offline mode must explain why a cold cache cannot serve this archive.
+        data = _make_sdist()
         digest = hashlib.sha256(data).hexdigest()
         url = "https://ex.invalid/foo-1.0.0.tar.gz"
         route = respx.get(url).mock(return_value=httpx.Response(200, content=data))
         source = ArchiveSource(name="foo", url=f"{url}#sha256={digest}")
 
-        with FetchCoordinator(
-            transport=HttpxAsyncTransport(), offline=True
-        ) as coordinator:
-            provider = _fetching_provider(coordinator, source, tmp_path / "arch")
-            with pytest.raises(UnsupportedSdistError, match="offline mode") as excinfo:
-                _fetch_bytes(provider, source)
+        with (
+            FetchCoordinator(
+                transport=HttpxAsyncTransport(), offline=True
+            ) as coordinator,
+            pytest.raises(UnsupportedSdistError, match="offline mode") as excinfo,
+        ):
+            _fetch_bytes(coordinator, source)
 
         assert url in str(excinfo.value)
         assert not route.called
 
     @respx.mock
-    def test_http_error_is_reported_with_its_status(self, tmp_path: Path) -> None:
+    def test_http_error_is_reported_with_its_status(self) -> None:
         url = "https://ex.invalid/foo-1.0.0.tar.gz"
         respx.get(url).mock(return_value=httpx.Response(404))
         source = ArchiveSource(name="foo", url=f"{url}#sha256={'a' * 64}")
 
-        with FetchCoordinator(transport=HttpxAsyncTransport()) as coordinator:
-            provider = _fetching_provider(coordinator, source, tmp_path / "arch")
-            with pytest.raises(UnsupportedSdistError, match="404") as excinfo:
-                _fetch_bytes(provider, source)
+        with (
+            FetchCoordinator(transport=HttpxAsyncTransport()) as coordinator,
+            pytest.raises(UnsupportedSdistError, match="404") as excinfo,
+        ):
+            _fetch_bytes(coordinator, source)
 
         assert isinstance(excinfo.value.__cause__, HttpError)
 
@@ -1381,10 +1225,11 @@ class TestArchiveFetch:
         absent = tmp_path / "absent-1.0.0.tar.gz"
         source = ArchiveSource(name="foo", url=f"{absent.as_uri()}#sha256={'a' * 64}")
 
-        with FetchCoordinator(transport=HttpxAsyncTransport()) as coordinator:
-            provider = _fetching_provider(coordinator, source, tmp_path / "arch")
-            with pytest.raises(UnsupportedSdistError, match=r"absent-1\.0\.0"):
-                _fetch_bytes(provider, source)
+        with (
+            FetchCoordinator(transport=HttpxAsyncTransport()) as coordinator,
+            pytest.raises(UnsupportedSdistError, match=r"absent-1\.0\.0"),
+        ):
+            _fetch_bytes(coordinator, source)
 
 
 class TestArchiveDownload:
@@ -1560,7 +1405,7 @@ class TestExtractArchive:
         this to the copying path.
         """
 
-        def refuse_symlink(*_args: object, **_kwargs: object) -> NoReturn:
+        def refuse_symlink(source: str, destination: str) -> NoReturn:
             raise OSError(errno.EPERM, "symbolic link privilege not held")
 
         monkeypatch.setattr(os, "symlink", refuse_symlink)
@@ -1597,7 +1442,7 @@ class TestExtractArchive:
             b"",
             b"not a gzip stream",
             gzip.compress(b"not a tar"),
-            _half(_make_sdist("foo", "1.0.0", _PYPROJECT)),
+            _half(_make_sdist()),
             _corrupt_deflate_sdist(),
             pytest.param(
                 _pax_sparse_map_sdist(_OVERSIZED_DIGITS + ",1"),
@@ -1627,20 +1472,15 @@ class TestExtractArchive:
     def test_flat_archive_with_one_package_dir_keeps_root(self, tmp_path: Path) -> None:
         # Top-level project files beside a lone package dir: the package dir is
         # not a wrapping root, so the source root stays the extraction root.
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            for name, text in (
-                ("pyproject.toml", _PYPROJECT),
-                ("setup.py", "from setuptools import setup\n\nsetup()\n"),
-                ("mypkg/__init__.py", ""),
-            ):
-                body = text.encode("utf-8")
-                info = tarfile.TarInfo(name)
-                info.size = len(body)
-                tar.addfile(info, io.BytesIO(body))
+        data = _make_flat_sdist(
+            ("setup.py", b"from setuptools import setup\n\nsetup()\n"),
+            ("mypkg/__init__.py", b""),
+        )
         out = tmp_path / "out"
         out.mkdir()
-        root = extract_sdist_archive(buf.getvalue(), out)
+
+        root = extract_sdist_archive(data, out)
+
         assert root == out.resolve()
         assert (root / "pyproject.toml").is_file()
 
@@ -1650,7 +1490,9 @@ class TestExtractArchive:
         # and that directory is the source root the build backend runs in.
         out = tmp_path / "out"
         out.mkdir()
-        root = extract_sdist_archive(_make_sdist("foo", "1.0.0", _PYPROJECT), out)
+
+        root = extract_sdist_archive(_make_sdist(), out)
+
         assert root == out.resolve() / "foo-1.0.0"
         assert (root / "pyproject.toml").is_file()
 
@@ -1659,19 +1501,17 @@ class TestExtractArchive:
         # A stray top-level file means no directory wraps every member, so the
         # root stays at the extraction dir instead of guessing that the lone
         # directory is the source tree.
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            for name, text in (
-                ("foo-1.0.0/pyproject.toml", _PYPROJECT),
-                ("README", "readme\n"),
-            ):
-                body = text.encode("utf-8")
-                info = tarfile.TarInfo(name)
-                info.size = len(body)
-                tar.addfile(info, io.BytesIO(body))
+        data = build_tarball(
+            [
+                ("foo-1.0.0/pyproject.toml", _PYPROJECT.encode()),
+                ("README", b"readme\n"),
+            ]
+        )
         out = tmp_path / "out"
         out.mkdir()
-        root = extract_sdist_archive(buf.getvalue(), out)
+
+        root = extract_sdist_archive(data, out)
+
         assert root == out.resolve()
         assert (root / "foo-1.0.0" / "pyproject.toml").is_file()
 
@@ -1999,9 +1839,7 @@ class TestArchiveBuildPolicyLevels:
         assert f"effective policy is '{policy.value}'" in msg
         assert "BuildPolicy." not in msg
 
-    def test_dynamic_archive_builds_at_build_remote(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_dynamic_archive_builds_at_build_remote(self, tmp_path: Path) -> None:
         (tmp_path / "pyproject.toml").write_text(
             '[project]\nname = "pkg"\nversion = "1.0.0"\ndynamic = ["dependencies"]\n',
             encoding="utf-8",
@@ -2013,11 +1851,12 @@ class TestArchiveBuildPolicyLevels:
             requires_dist=[],
             provides_extra=[],
         )
-        monkeypatch.setattr(
-            "nab_project.build_backend.extract_metadata",
-            lambda _path, **_kwargs: built,
-        )
-        assert self._extract(BuildPolicy.BUILD_REMOTE, tmp_path) is built
+        with patch.object(
+            build_backend, "extract_metadata", autospec=True, return_value=built
+        ):
+            result = self._extract(BuildPolicy.BUILD_REMOTE, tmp_path)
+
+        assert result is built
 
 
 class TestSourceWithoutProjectFile:
@@ -2092,11 +1931,9 @@ class TestSourceWithoutProjectFile:
 
 
 def test_declared_tarball_source_refuses_zip_bytes(tmp_path: Path) -> None:
-    output = io.BytesIO()
-    with zipfile.ZipFile(output, "w") as archive:
-        archive.writestr("foo-1.0.0/pyproject.toml", _PYPROJECT)
-    data = output.getvalue()
+    data = build_zip([("foo-1.0.0/pyproject.toml", _PYPROJECT.encode())])
     digest = hashlib.sha256(data).hexdigest()
+
     with pytest.raises(UnsupportedSdistError, match="archive could not be extracted"):
         archive_cache._extract_archive(
             tmp_path / "cache", digest, data, (("sha256", digest),)

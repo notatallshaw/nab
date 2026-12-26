@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
+from unittest.mock import DEFAULT, Mock, patch
 
 import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+from nab_index import vcs
 from nab_index.http.httpx import HttpxAsyncTransport
+from nab_project import build_backend, resolve
 from nab_project._resolve.cache import resolve_cache_scope
 from nab_project.fetch.coordinator import FetchCoordinator
 from nab_project.inputs import ResolveInputs
@@ -27,93 +30,84 @@ from nab_provider.sources.model import LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
 from nab_provider.sources.vcs_request import VcsClone, VcsCloneError, VcsRequest
 from nab_provider.targets.model import ResolveTarget
-from nab_provider.testing import FakeFetchPort
 from nab_test_support.coordinator import make_coordinator
 
 from ..vcs_fixtures import cached_git_checkout
 
 _GIT_REPO = "https://example.com/foo.git"
-_RUN = subprocess.run
+_PIN = "a" * 40
+_ALLOW_GIT = VcsConfig(
+    policy=VcsPolicy.ALLOW,
+    allowed_schemes=frozenset({"git+https"}),
+    allowed_repos=("https://example.com/",),
+    require_pin=True,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from nab_index.http.transport import AsyncHttpTransport
+    from nab_provider.fetch_port import FetchPort
 
 
-def _refuse_git(args: list[str], **kwargs: Any) -> object:
-    """Refuse Git commands while allowing the build interpreter to run."""
+def _git_provider(
+    cache: Path | None,
+    *,
+    port: FetchPort | None = None,
+    build_policy: BuildPolicy = BuildPolicy.NEVER,
+    subdirectory: str = "",
+) -> Provider:
+    url = f"git+{_GIT_REPO}@{_PIN}"
+    if subdirectory:
+        url += f"#subdirectory={subdirectory}"
+
+    return Provider(
+        make_coordinator() if port is None else port,
+        vcs_config=_ALLOW_GIT,
+        vcs_sources=[VcsSource(name="foo", url=url)],
+        vcs_cache_dir=cache,
+        build_policy=build_policy,
+    )
+
+
+def _refuse_git(args: list[str], **_kwargs: object) -> object:
     if args[0] == "git":
         msg = "cached and offline sources must not invoke git"
         raise AssertionError(msg)
 
-    return _RUN(args, **kwargs)
+    # The build interpreter still needs to run.
+    return DEFAULT
+
+
+@pytest.fixture(autouse=True)
+def _guard_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        subprocess, "run", Mock(wraps=subprocess.run, side_effect=_refuse_git)
+    )
 
 
 class TestProviderVcsIntegration:
-    def coordinator(self) -> FakeFetchPort:
-        return make_coordinator()
+    def test_declared_source_is_not_cloned_offline(self, tmp_path: Path) -> None:
+        with FetchCoordinator(transport=HttpxAsyncTransport(), offline=True) as port:
+            provider = _git_provider(tmp_path / "cache", port=port)
 
-    def test_declared_source_is_not_cloned_offline(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """Offline blocks a declared VCS source and remote archives.
+            with pytest.raises(UnsupportedSdistError, match="offline"):
+                provider.fetch_versions("foo")
 
-        Uses a real coordinator so the run's own ``offline`` setting
-        drives the check rather than a mock attribute.
-        """
-        monkeypatch.setattr(subprocess, "run", _refuse_git)
-        sha = "a" * 40
-
-        provider = Provider(
-            FetchCoordinator(transport=HttpxAsyncTransport(), offline=True),
-            vcs_config=VcsConfig(
-                policy=VcsPolicy.ALLOW,
-                allowed_schemes=frozenset({"git+https"}),
-                allowed_repos=("https://example.com/",),
-                require_pin=True,
-            ),
-            vcs_sources=[
-                VcsSource(name="foo", url=f"git+https://example.com/foo.git@{sha}"),
-            ],
-            vcs_cache_dir=tmp_path / "cache",
-            build_policy=BuildPolicy.NEVER,
-        )
-        with pytest.raises(UnsupportedSdistError, match="offline"):
-            provider.fetch_versions("foo")
-
-    def test_pinned_clone_resolves(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """End-to-end: provider materialises a VCS source via the cache."""
-        sha = "a" * 40
-        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, sha)
+    def test_pinned_clone_resolves(self, tmp_path: Path) -> None:
+        """Read a pinned revision from the existing checkout."""
+        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, _PIN)
         (clone_dir / "pyproject.toml").write_text(
             '[project]\nname = "foo"\nversion = "1.0.0"\n',
             encoding="utf-8",
         )
-        monkeypatch.setattr(subprocess, "run", _refuse_git)
 
-        provider = Provider(
-            self.coordinator(),
-            vcs_config=VcsConfig(
-                policy=VcsPolicy.ALLOW,
-                allowed_schemes=frozenset({"git+https"}),
-                allowed_repos=("https://example.com/",),
-                require_pin=True,
-            ),
-            vcs_sources=[
-                VcsSource(name="foo", url=f"git+https://example.com/foo.git@{sha}"),
-            ],
-            vcs_cache_dir=tmp_path / "cache",
-            build_policy=BuildPolicy.NEVER,
-        )
+        provider = _git_provider(tmp_path / "cache")
         versions = provider.fetch_versions("foo")
+
         assert len(versions) == 1
         assert str(versions[0][0]) == "1.0.0"
-        # Resolved commit SHA is recorded so the lockfile builder can
-        # emit a SHA-pinned VcsPin rather than the raw ``@<ref>`` token.
-        assert provider.vcs_pin_for("foo") == sha
-        # Unknown package returns None.
+        assert provider.vcs_pin_for("foo") == _PIN
         assert provider.vcs_pin_for("missing") is None
 
     def test_relative_cache_dir_yields_an_absolute_clone_uri(
@@ -121,35 +115,17 @@ class TestProviderVcsIntegration:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A cwd-relative cache dir still yields an absolute ``file:`` URI.
-
-        ``cache-dir`` is cwd-relative, so the provider can be handed a
-        relative clone root.
-        """
-        sha = "a" * 40
+        """A relative cache path must still yield an absolute file URI."""
         monkeypatch.chdir(tmp_path)
-        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, sha)
+        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, _PIN)
         (clone_dir / "pyproject.toml").write_text(
             '[project]\nname = "foo"\nversion = "1.0.0"\n',
             encoding="utf-8",
         )
-        monkeypatch.setattr(subprocess, "run", _refuse_git)
 
-        provider = Provider(
-            self.coordinator(),
-            vcs_config=VcsConfig(
-                policy=VcsPolicy.ALLOW,
-                allowed_schemes=frozenset({"git+https"}),
-                allowed_repos=("https://example.com/",),
-                require_pin=True,
-            ),
-            vcs_sources=[
-                VcsSource(name="foo", url=f"git+https://example.com/foo.git@{sha}"),
-            ],
-            vcs_cache_dir=Path("cache"),
-            build_policy=BuildPolicy.NEVER,
-        )
+        provider = _git_provider(Path("cache"))
         versions = provider.fetch_versions("foo")
+
         assert len(versions) == 1
         assert versions[0][1].url == clone_dir.resolve().as_uri()
 
@@ -167,15 +143,17 @@ class TestProviderVcsIntegration:
         repo = "https://example.com/foo"
 
         def prepare_clone(
-            cache_root: Path, request: VcsRequest, **_kwargs: object
+            cache_root: Path, request: VcsRequest, *, require_pin: bool, offline: bool
         ) -> VcsClone:
             assert cache_root == cache
+            assert require_pin
+            assert not offline
             assert request == VcsRequest("hg", repo, node.upper(), "packages/foo")
             return VcsClone(checkout, node, request.subdirectory)
 
-        monkeypatch.setattr("nab_index.vcs.prepare_clone", prepare_clone)
+        monkeypatch.setattr(vcs, "prepare_clone", prepare_clone)
         provider = Provider(
-            self.coordinator(),
+            make_coordinator(),
             vcs_sources=[
                 VcsSource(
                     name="foo",
@@ -226,12 +204,12 @@ class TestProviderVcsIntegration:
 
                 monkeypatch.setattr(Path, "resolve", resolve)
             message = "source subdirectory leaves the checkout"
+
         monkeypatch.setattr(
-            "nab_index.vcs.prepare_clone",
-            lambda *_args, **_kwargs: VcsClone(root, node, "package"),
+            vcs, "prepare_clone", Mock(return_value=VcsClone(root, node, "package"))
         )
         provider = Provider(
-            self.coordinator(),
+            make_coordinator(),
             vcs_config=VcsConfig(
                 policy=VcsPolicy.ALLOW,
                 allowed_schemes=frozenset({"git+https"}),
@@ -250,19 +228,8 @@ class TestProviderVcsIntegration:
         with pytest.raises(UnsupportedSdistError, match=message):
             provider.fetch_versions("foo")
 
-    def test_floating_ref_lock_records_resolved_sha(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """A branch ref under require_pin=False locks the resolved SHA.
-
-        End-to-end seam: the resolver materialises the clone (recording
-        the ls-remote SHA), then the lock builder reads it back.  PEP 751
-        wants commit_id to be the immutable SHA; the branch name lands in
-        requested_revision, never in commit_id.  Guards the path that
-        could otherwise emit a branch name as the commit id.
-        """
+    def test_floating_ref_lock_records_resolved_sha(self, tmp_path: Path) -> None:
+        """Keep the branch name separate from the immutable commit in the lock."""
         sha = "b" * 40
         clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, sha)
         (clone_dir / "pyproject.toml").write_text(
@@ -270,14 +237,11 @@ class TestProviderVcsIntegration:
             encoding="utf-8",
         )
 
-        def fake_run(cmd: list[str], **_kwargs: object) -> object:
-            assert cmd[:2] == ["git", "ls-remote"]
-            return type("P", (), {"stdout": f"{sha}\trefs/heads/main\n".encode()})()
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
-
+        remote = subprocess.CompletedProcess(
+            ["git", "ls-remote"], 0, stdout=f"{sha}\trefs/heads/main\n".encode()
+        )
         provider = Provider(
-            self.coordinator(),
+            make_coordinator(),
             vcs_config=VcsConfig(
                 policy=VcsPolicy.ALLOW,
                 allowed_schemes=frozenset({"git+https"}),
@@ -290,52 +254,42 @@ class TestProviderVcsIntegration:
             vcs_cache_dir=tmp_path / "cache",
             build_policy=BuildPolicy.NEVER,
         )
-        provider.fetch_versions("foo")
+
+        with patch.object(subprocess, "run", return_value=remote) as run:
+            provider.fetch_versions("foo")
+
+        run.assert_called_once()
+        assert run.call_args.args[0][:3] == ["git", "ls-remote", _GIT_REPO]
+
         lock = build_target_lock(
             provider, ResolveTarget.for_host(), {"foo": Version("1.0.0")}
         )
+
         pin = lock.pins["foo"]
         assert isinstance(pin, VcsPin)
         assert pin.commit_id == sha
         assert pin.requested_revision == "main"
 
-    def test_name_mismatch_refused(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
+    def test_name_mismatch_refused(self, tmp_path: Path) -> None:
         """A cloned repo whose [project].name differs from the source name aborts."""
-        sha = "a" * 40
-        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, sha)
+        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, _PIN)
         (clone_dir / "pyproject.toml").write_text(
             '[project]\nname = "bar"\nversion = "9.9.9"\n'
             'dependencies = ["unrelated-dep==6.6.6"]\n',
             encoding="utf-8",
         )
-        monkeypatch.setattr(subprocess, "run", _refuse_git)
 
-        provider = Provider(
-            self.coordinator(),
-            vcs_config=VcsConfig(
-                policy=VcsPolicy.ALLOW,
-                allowed_schemes=frozenset({"git+https"}),
-                allowed_repos=("https://example.com/",),
-                require_pin=True,
-            ),
-            vcs_sources=[
-                VcsSource(name="foo", url=f"git+https://example.com/foo.git@{sha}"),
-            ],
-            vcs_cache_dir=tmp_path / "cache",
-            build_policy=BuildPolicy.NEVER,
-        )
+        provider = _git_provider(tmp_path / "cache")
+
         with pytest.raises(SourceNameMismatchError, match="bar") as excinfo:
             provider.fetch_versions("foo")
+
         assert "foo" in str(excinfo.value)
 
     def test_vcs_under_block_policy_raises(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="current policy is block"):
             Provider(
-                self.coordinator(),
+                make_coordinator(),
                 vcs_config=VcsConfig(policy=VcsPolicy.BLOCK),
                 vcs_sources=[
                     VcsSource(name="foo", url="git+https://example.com/foo.git@abc"),
@@ -344,152 +298,91 @@ class TestProviderVcsIntegration:
                 build_policy=BuildPolicy.NEVER,
             )
 
-    def test_vcs_without_cache_dir_raises(self, tmp_path: Path) -> None:
-        provider = Provider(
-            self.coordinator(),
-            vcs_config=VcsConfig(
-                policy=VcsPolicy.ALLOW,
-                allowed_schemes=frozenset({"git+https"}),
-                allowed_repos=("https://example.com/",),
-                require_pin=True,
-            ),
-            vcs_sources=[
-                VcsSource(
-                    name="foo",
-                    url="git+https://example.com/foo.git@" + "a" * 40,
-                ),
-            ],
-            build_policy=BuildPolicy.NEVER,
-        )
+    def test_vcs_without_cache_dir_raises(self) -> None:
+        provider = _git_provider(None)
+
         with pytest.raises(UnsupportedSdistError, match=r"no.*vcs_cache_dir"):
             provider.fetch_versions("foo")
 
-    def test_clone_error_surfaces_as_unsupported_sdist(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """A VcsCloneError at clone time becomes UnsupportedSdistError."""
+    def test_clone_error_surfaces_as_unsupported_sdist(self, tmp_path: Path) -> None:
+        failure = VcsCloneError("simulated clone failure")
+        provider = _git_provider(tmp_path / "cache")
 
-        def boom(*_args: object, **_kwargs: object) -> None:
-            raise VcsCloneError("simulated clone failure")
-
-        monkeypatch.setattr("nab_index.vcs.prepare_clone", boom)
-        provider = Provider(
-            self.coordinator(),
-            vcs_config=VcsConfig(
-                policy=VcsPolicy.ALLOW,
-                allowed_schemes=frozenset({"git+https"}),
-                allowed_repos=("https://example.com/",),
-                require_pin=True,
-            ),
-            vcs_sources=[
-                VcsSource(
-                    name="foo",
-                    url="git+https://example.com/foo.git@" + "a" * 40,
-                ),
-            ],
-            vcs_cache_dir=tmp_path / "cache",
-            build_policy=BuildPolicy.NEVER,
-        )
-        with pytest.raises(UnsupportedSdistError, match="simulated"):
+        with (
+            patch.object(vcs, "prepare_clone", autospec=True, side_effect=failure),
+            pytest.raises(UnsupportedSdistError, match="simulated") as caught,
+        ):
             provider.fetch_versions("foo")
 
-    def test_vcs_dynamic_deps_under_build_local_raises(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """A VCS clone with dynamic deps under BUILD_LOCAL is rejected.
+        assert caught.value.__cause__ is failure
 
-        Building VCS clones requires BUILD_REMOTE; BUILD_LOCAL only
-        covers user-declared local checkouts.
-        """
-        sha = "a" * 40
-        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, sha)
+    def test_vcs_dynamic_deps_under_build_local_raises(self, tmp_path: Path) -> None:
+        """Warming the cache cannot authorize a remote build under BUILD_LOCAL."""
+        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, _PIN)
         (clone_dir / "pyproject.toml").write_text(
             '[project]\nname = "foo"\nversion = "1.0"\ndynamic = ["dependencies"]\n',
             encoding="utf-8",
         )
-        monkeypatch.setattr(subprocess, "run", _refuse_git)
 
         built = WheelMetadata(name="foo", version=Version("1.0"), requires_python=None)
-        monkeypatch.setattr(
-            "nab_project.build_backend.extract_metadata",
-            lambda *_args, **_kwargs: built,
-        )
+        cache = tmp_path / "cache"
 
-        def provider(policy: BuildPolicy) -> Provider:
-            return Provider(
-                self.coordinator(),
-                vcs_config=VcsConfig(
-                    policy=VcsPolicy.ALLOW,
-                    allowed_schemes=frozenset({"git+https"}),
-                    allowed_repos=("https://example.com/",),
-                    require_pin=True,
-                ),
-                vcs_sources=[
-                    VcsSource(name="foo", url=f"git+https://example.com/foo.git@{sha}"),
-                ],
-                vcs_cache_dir=tmp_path / "cache",
-                build_policy=policy,
-            )
+        with (
+            resolve_cache_scope(None),
+            patch.object(
+                build_backend, "extract_metadata", autospec=True, return_value=built
+            ) as backend,
+        ):
+            remote = _git_provider(cache, build_policy=BuildPolicy.BUILD_REMOTE)
+            remote.fetch_versions("foo")
 
-        with resolve_cache_scope(None):
-            provider(BuildPolicy.BUILD_REMOTE).fetch_versions("foo")
+            local = _git_provider(cache, build_policy=BuildPolicy.BUILD_LOCAL)
             with pytest.raises(
                 UnsupportedSdistError, match="build-policy 'build-remote'"
             ):
-                provider(BuildPolicy.BUILD_LOCAL).fetch_versions("foo")
+                local.fetch_versions("foo")
+
+        backend.assert_called_once()
 
     def test_warm_clone_build_refused_under_an_offline_coordinator(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
+        self, tmp_path: Path
     ) -> None:
-        """A warm clone needs no fetch, so the refusal comes from its build env."""
-        sha = "a" * 40
-        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, sha)
+        """A cached checkout still needs the backend dependencies offline."""
+        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, _PIN)
         (clone_dir / "pyproject.toml").write_text(
             '[project]\nname = "foo"\nversion = "1.0"\ndynamic = ["dependencies"]\n'
             '\n[build-system]\nrequires = ["hatchling"]\n'
             'build-backend = "hatchling.build"\n',
             encoding="utf-8",
         )
-        monkeypatch.setattr(subprocess, "run", _refuse_git)
 
-        def _boom(*_args: object, **_kwargs: object) -> object:
-            raise AssertionError("offline must not reach the network")
-
-        monkeypatch.setattr("nab_project.resolve.resolve_for_targets", _boom)
-
-        provider = Provider(
-            make_coordinator(build_config=ResolveInputs(), offline=True),
-            vcs_config=VcsConfig(
-                policy=VcsPolicy.ALLOW,
-                allowed_schemes=frozenset({"git+https"}),
-                allowed_repos=("https://example.com/",),
-                require_pin=True,
-            ),
-            vcs_sources=[
-                VcsSource(name="foo", url=f"git+https://example.com/foo.git@{sha}"),
-            ],
-            vcs_cache_dir=tmp_path / "cache",
+        provider = _git_provider(
+            tmp_path / "cache",
+            port=make_coordinator(build_config=ResolveInputs(), offline=True),
             build_policy=BuildPolicy.BUILD_REMOTE,
         )
-        with pytest.raises(
-            UnsupportedSdistError,
-            match="build requirements unavailable in offline mode: hatchling",
+
+        with (
+            patch.object(
+                resolve,
+                "resolve_for_targets",
+                side_effect=AssertionError("unexpected network resolution"),
+            ) as fetch,
+            pytest.raises(
+                UnsupportedSdistError,
+                match="build requirements unavailable in offline mode: hatchling",
+            ),
         ):
             provider.fetch_versions("foo")
+
+        fetch.assert_not_called()
 
     def test_dynamic_backend_mutation_does_not_poison_cached_clone(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        sha = "a" * 40
-        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, sha)
+        clone_dir = cached_git_checkout(tmp_path / "cache", _GIT_REPO, _PIN)
         project = clone_dir / "pkg"
         project.mkdir()
         (project / "pyproject.toml").write_text(
@@ -500,9 +393,13 @@ class TestProviderVcsIntegration:
         dependency.write_text("dep-one==1", encoding="utf-8")
         (clone_dir / "shared.txt").write_text("parent context", encoding="utf-8")
 
-        monkeypatch.setattr(subprocess, "run", _refuse_git)
-
-        def mutating_backend(path: Path, **_kwargs: object) -> WheelMetadata:
+        def mutating_backend(
+            path: Path,
+            *,
+            config: ResolveInputs | None,
+            offline: bool,
+            transport_factory: Callable[[], AsyncHttpTransport] | None,
+        ) -> WheelMetadata:
             assert path.parent.name == clone_dir.name
             assert (path.parent / "shared.txt").read_text(encoding="utf-8") == (
                 "parent context"
@@ -519,58 +416,28 @@ class TestProviderVcsIntegration:
                 provides_extra=[],
             )
 
-        monkeypatch.setattr(
-            "nab_project.build_backend.extract_metadata", mutating_backend
-        )
+        monkeypatch.setattr(build_backend, "extract_metadata", mutating_backend)
 
-        def make_provider() -> Provider:
-            return Provider(
-                self.coordinator(),
-                vcs_config=VcsConfig(
-                    policy=VcsPolicy.ALLOW,
-                    allowed_schemes=frozenset({"git+https"}),
-                    allowed_repos=("https://example.com/",),
-                    require_pin=True,
-                ),
-                vcs_sources=[
-                    VcsSource(
-                        name="foo",
-                        url=(f"git+https://example.com/foo.git@{sha}#subdirectory=pkg"),
-                    )
-                ],
-                vcs_cache_dir=tmp_path / "cache",
+        for _ in range(2):
+            provider = _git_provider(
+                tmp_path / "cache",
                 build_policy=BuildPolicy.BUILD_REMOTE,
+                subdirectory="pkg",
             )
+            provider.fetch_versions("foo")
 
-        first = make_provider()
-        first.fetch_versions("foo")
-        second = make_provider()
-        second.fetch_versions("foo")
+            metadata = provider.metadata_cache["foo", Version("1.0.0")]
+            assert str(metadata.requires_dist[0]) == "dep-one==1"
 
-        metadata_key = ("foo", Version("1.0.0"))
-        assert [
-            str(first.metadata_cache[metadata_key].requires_dist[0]),
-            str(second.metadata_cache[metadata_key].requires_dist[0]),
-        ] == ["dep-one==1", "dep-one==1"]
         assert dependency.read_text(encoding="utf-8") == "dep-one==1"
 
     def test_duplicate_source_across_local_vcs_raises(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="duplicate source"):
             Provider(
-                self.coordinator(),
+                make_coordinator(),
                 local_sources=[LocalSource("foo", str(tmp_path))],
-                vcs_config=VcsConfig(
-                    policy=VcsPolicy.ALLOW,
-                    allowed_schemes=frozenset({"git+https"}),
-                    allowed_repos=("https://example.com/",),
-                    require_pin=True,
-                ),
-                vcs_sources=[
-                    VcsSource(
-                        name="foo",
-                        url="git+https://example.com/foo.git@" + "a" * 40,
-                    ),
-                ],
+                vcs_config=_ALLOW_GIT,
+                vcs_sources=[VcsSource(name="foo", url=f"git+{_GIT_REPO}@{_PIN}")],
                 vcs_cache_dir=tmp_path / "cache",
                 build_policy=BuildPolicy.NEVER,
             )
