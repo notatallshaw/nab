@@ -6,11 +6,11 @@ import base64
 import csv
 import hashlib
 import io
-import zipfile
 from html import escape
 from typing import TYPE_CHECKING
 
 from nab_provider.testing import make_metadata
+from nab_test_support.archives import build_zip
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -23,41 +23,28 @@ def make_wheel_archive(name: str, version: str, metadata: str, tag: str) -> byte
     record_path = f"{directory}/RECORD"
     purelib = "true" if tag.endswith("-none-any") else "false"
     members = {
-        f"{name}/__init__.py": f'__version__ = "{version}"\n',
-        f"{directory}/METADATA": metadata + "\n",
+        f"{name}/__init__.py": f'__version__ = "{version}"\n'.encode(),
+        f"{directory}/METADATA": (metadata + "\n").encode(),
         f"{directory}/WHEEL": (
             f"Wheel-Version: 1.0\nRoot-Is-Purelib: {purelib}\nTag: {tag}\n"
-        ),
+        ).encode(),
     }
 
-    content = io.BytesIO()
     record = io.StringIO(newline="")
     rows = csv.writer(record, lineterminator="\n")
-    with zipfile.ZipFile(content, "w") as archive:
-        for path, text in members.items():
-            data = text.encode()
-            with archive.open(path, "w") as member:
-                member.write(data)
-            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode(
-                "ascii"
-            )
-            rows.writerow((path, f"sha256={digest.rstrip('=')}", len(data)))
+    for path, data in members.items():
+        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode("ascii")
+        rows.writerow((path, f"sha256={digest.rstrip('=')}", len(data)))
 
-        rows.writerow((record_path, "", ""))
-        with archive.open(record_path, "w") as member:
-            member.write(record.getvalue().encode("utf-8"))
-    return content.getvalue()
+    rows.writerow((record_path, "", ""))
+    members[record_path] = record.getvalue().encode()
+    return build_zip(members.items())
 
 
 def make_zip_sdist(name: str, version: str) -> bytes:
     """Build a legacy ZIP sdist with static package metadata."""
-    content = io.BytesIO()
-    with zipfile.ZipFile(content, "w") as archive:
-        archive.writestr(
-            f"{name}-{version}/PKG-INFO",
-            make_metadata(name, version, metadata_version="2.2"),
-        )
-    return content.getvalue()
+    metadata = make_metadata(name, version, metadata_version="2.2")
+    return build_zip([(f"{name}-{version}/PKG-INFO", metadata.encode())])
 
 
 def publish_artifacts(

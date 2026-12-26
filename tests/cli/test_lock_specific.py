@@ -3,7 +3,6 @@ from __future__ import annotations
 import contextlib
 import errno
 import hashlib
-import io
 import json
 import os
 import sys
@@ -42,6 +41,7 @@ from nab_provider.targets.model import (
 from nab_provider.testing import make_metadata
 from nab_resolver.errors import ResolutionError
 from nab_test_support import get_int_max_str_digits
+from nab_test_support.archives import build_tarball
 from nab_test_support.coordinator import make_coordinator
 
 from .._local_artifacts import make_wheel_archive, publish_artifacts
@@ -196,12 +196,7 @@ def _sdist_archive(name: str = "foo", version: str = "1.0") -> bytes:
         f"Metadata-Version: 2.2\nName: {name}\nVersion: {version}\n"
         "Requires-Dist: tampered-dep\n"
     ).encode()
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        info = tarfile.TarInfo(f"{name}-{version}/PKG-INFO")
-        info.size = len(pkg_info)
-        tar.addfile(info, io.BytesIO(pkg_info))
-    return buf.getvalue()
+    return build_tarball([(f"{name}-{version}/PKG-INFO", pkg_info)])
 
 
 def _static_sdist_archive(name: str = "foo", version: str = "1.0") -> bytes:
@@ -209,12 +204,7 @@ def _static_sdist_archive(name: str = "foo", version: str = "1.0") -> bytes:
     pyproject = (
         f'[project]\nname = "{name}"\nversion = "{version}"\ndependencies = []\n'
     ).encode()
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        info = tarfile.TarInfo(f"{name}-{version}/pyproject.toml")
-        info.size = len(pyproject)
-        tar.addfile(info, io.BytesIO(pyproject))
-    return buf.getvalue()
+    return build_tarball([(f"{name}-{version}/pyproject.toml", pyproject)])
 
 
 requires_data_filter = pytest.mark.skipif(

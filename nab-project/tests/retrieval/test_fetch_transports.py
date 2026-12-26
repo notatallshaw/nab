@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import tarfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -15,6 +14,7 @@ from nab_index.http.httpx2 import Httpx2AsyncTransport
 from nab_index.http.transport import AsyncHttpTransport
 from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_project.fetch.coordinator import FetchCoordinator
+from nab_test_support.archives import build_tarball
 
 
 class TestFetchCoordinatorTransport:
@@ -44,12 +44,10 @@ class TestArtifactContentEncoding:
         make_transport: Callable[[], AsyncHttpTransport],
         gzip_artifact_server: tuple[str, list[str | None]],
     ) -> None:
-        metadata = tmp_path / "PKG-INFO"
-        metadata.write_text("Metadata-Version: 2.2\nName: demo\nVersion: 1.0\n")
+        metadata = b"Metadata-Version: 2.2\nName: demo\nVersion: 1.0\n"
         path = tmp_path / "demo-1.0.tar.gz"
-        with tarfile.open(path, "w:gz") as archive:
-            archive.add(metadata, arcname="demo-1.0/PKG-INFO")
-        body = path.read_bytes()
+        body = build_tarball([("demo-1.0/PKG-INFO", metadata)])
+        path.write_bytes(body)
         digest = hashlib.sha256(body).hexdigest()
 
         base_url, encodings = gzip_artifact_server
