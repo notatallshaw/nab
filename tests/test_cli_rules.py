@@ -22,8 +22,6 @@ from __future__ import annotations
 import errno
 import io
 import json
-import os
-import subprocess
 import sys
 import types
 from pathlib import Path
@@ -36,10 +34,15 @@ from nab._cli.diagnose import diagnose, suggest
 from nab._cli.dispatch import dispatch
 from nab._cli.parse import Parsed, UsageError, build, parse
 from nab._cli.render import page, terminal_width, wrap
+from nab._compat import override
 from nab.cli import run
 from nab_test_support import get_int_max_str_digits
 
-from ._subprocess import unmeasured_subprocess_env
+from ._subprocess import (
+    run_python,
+    run_with_disconnected_pipe,
+    unmeasured_subprocess_env,
+)
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
@@ -1394,13 +1397,16 @@ class TestDispatch:
 
     def test_resume_runs_between_import_and_invocation(self) -> None:
         root = Path(__file__).resolve().parents[1]
-        subprocess.run(
-            [sys.executable, "-m", "tests.dispatch_order_check"],
+
+        result = run_python(
+            "-m",
+            "tests.dispatch_order_check",
             cwd=root,
             env=unmeasured_subprocess_env(),
-            check=True,
             timeout=30,
         )
+
+        assert result.returncode == 0, result.stderr
 
     def test_invalid_verbosity_skips_resume_and_invocation(
         self, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
@@ -1511,6 +1517,7 @@ def test_a_message_dispatch_returns_leaves_through_the_one_stderr_write(
 class _RefusingStream(io.StringIO):
     """Simulate a full disk by refusing every write."""
 
+    @override
     def write(self, text: str, /) -> int:
         raise OSError(errno.ENOSPC, "No space left on device")
 
@@ -1542,16 +1549,9 @@ def test_a_refused_write_replaces_the_status_it_would_have_returned(
 def test_console_reports_the_outcome_with_disconnected_pipes(
     line: list[str], block_stdout: bool, block_stderr: bool, status: int
 ) -> None:
-    read_fd, write_fd = os.pipe()
-    os.close(read_fd)
-    with os.fdopen(write_fd, "wb") as disconnected:
-        finished = subprocess.run(  # noqa: S603 - invoke the CLI with the current interpreter
-            [sys.executable, "-m", "nab", *line],
-            stdout=disconnected if block_stdout else subprocess.PIPE,
-            stderr=disconnected if block_stderr else subprocess.PIPE,
-            check=False,
-            timeout=30,
-        )
+    finished = run_with_disconnected_pipe(
+        "-m", "nab", *line, block_stdout=block_stdout, block_stderr=block_stderr
+    )
 
     assert finished.returncode == status
     if status == 0:

@@ -6,13 +6,13 @@ import hashlib
 import io
 import json
 import os
-import subprocess
 import sys
 import tarfile
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 from unittest.mock import patch
 
 import pytest
@@ -24,7 +24,6 @@ from packaging.requirements import Requirement
 from nab._commands.lock import (
     lock,
 )
-from nab.config.discovery import SourceRoots
 from nab.config.model import plan_targets, read_pyproject_config
 from nab_project.fetch.coordinator import FetchCoordinator
 from nab_project.resolve import (
@@ -46,6 +45,7 @@ from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator
 
 from .._local_artifacts import make_wheel_archive, publish_artifacts
+from .._subprocess import run_python
 from .support import (
     SidecarTransport,
     V,
@@ -343,22 +343,21 @@ def _lock_in_directory(directory: Path, project: Path, *flags: str) -> None:
         key: value for key, value in os.environ.items() if not key.startswith("NAB_")
     }
     environment["XDG_CONFIG_HOME"] = str(directory / "config")
-    subprocess.run(  # noqa: S603 - run the checked CLI module with test arguments
-        [
-            sys.executable,
-            "-m",
-            "nab",
-            "lock",
-            str(project),
-            "--offline",
-            "--no-cache",
-            *flags,
-        ],
+
+    result = run_python(
+        "-m",
+        "nab",
+        "lock",
+        project,
+        "--offline",
+        "--no-cache",
+        *flags,
         cwd=directory,
         env=environment,
         timeout=30,
-        check=True,
     )
+
+    assert result.returncode == 0, result.stderr
 
 
 class TestLockCommandSpecific:
@@ -556,28 +555,27 @@ class TestLockCommandSpecific:
     @pytest.mark.parametrize(
         "selection",
         [
-            {"groups": ("dev",)},
-            {"all_groups": True},
-            {"extras": ("gpu",)},
-            {"all_extras": True},
-            {"project_default_group": ("dev",)},
-            {"project_base_group": "default"},
-            {"project_build_group": "build"},
+            ("--groups", "dev"),
+            ("--all-groups",),
+            ("--extras", "gpu"),
+            ("--all-extras",),
+            ("--project-default-group", "dev"),
+            ("--project-base-group", "default"),
+            ("--project-build-group", "build"),
         ],
     )
     def test_build_requirements_refuses_a_selection(
-        self, tmp_path: Path, selection: dict[str, object]
+        self,
+        hermetic_roots: Path,
+        capsys: pytest.CaptureFixture[str],
+        selection: tuple[str, ...],
     ) -> None:
-        """[build-system].requires is one flat list with nothing to select."""
-        pyproject = make_pyproject(tmp_path, _BUILD_SYSTEM_PROJECT)
-        err = io.StringIO()
-        with (
-            contextlib.redirect_stderr(err),
-            pytest.raises(SystemExit) as exc,
-        ):
-            lock(pyproject, build_requirements=True, **selection)
-        assert exc.value.code == 1
-        assert "no groups or extras to select" in err.getvalue()
+        """The build requirements are a flat list without groups or extras."""
+        project = make_pyproject(hermetic_roots, _BUILD_SYSTEM_PROJECT)
+
+        lock_cli(str(project), "--build-requirements", *selection, status=1)
+
+        assert "no groups or extras to select" in capsys.readouterr().err
 
     def test_requirements_writes_to_file(self, tmp_path: Path) -> None:
         """`requirements` format renders --hash lines."""
@@ -593,27 +591,22 @@ class TestLockCommandSpecific:
 
     def test_archive_source_unescaped_space_exits_cleanly(
         self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
+        hermetic_roots: Path,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         """A URL that requirements syntax would split is rejected at config load."""
-        monkeypatch.setattr(
-            "nab._run.config_search_roots",
-            lambda p: SourceRoots(project_dir=p.parent, pyproject=p),
-        )
         pyproject, source_url = _make_archive_source_project(
-            tmp_path, percent_encoded=False
+            hermetic_roots, percent_encoded=False
         )
         url = source_url.partition("#")[0]
-        out = tmp_path / "requirements.txt"
+        out = hermetic_roots / "requirements.txt"
 
         with pytest.raises(SystemExit, match="1"):
             lock(
                 pyproject,
                 output=out,
                 format="requirements",
-                cache_dir=tmp_path / "cache",
+                cache_dir=hermetic_roots / "cache",
             )
 
         err = capsys.readouterr().err
@@ -625,24 +618,19 @@ class TestLockCommandSpecific:
     @requires_data_filter
     def test_archive_source_percent_encoded_space_renders_requirement(
         self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
+        hermetic_roots: Path,
     ) -> None:
         """A percent-encoded local archive resolves to a parseable requirement."""
-        monkeypatch.setattr(
-            "nab._run.config_search_roots",
-            lambda p: SourceRoots(project_dir=p.parent, pyproject=p),
-        )
         pyproject, source_url = _make_archive_source_project(
-            tmp_path, percent_encoded=True
+            hermetic_roots, percent_encoded=True
         )
-        out = tmp_path / "requirements.txt"
+        out = hermetic_roots / "requirements.txt"
 
         lock(
             pyproject,
             output=out,
             format="requirements",
-            cache_dir=tmp_path / "cache",
+            cache_dir=hermetic_roots / "cache",
         )
 
         rendered = out.read_text().strip()
@@ -961,59 +949,60 @@ class TestLockCommandSpecific:
         assert "tie-ranked wheels" in err
         assert "Traceback" not in err
 
-    def test_metadata_hash_mismatch_exits(
+    @pytest.mark.parametrize(
+        ("artifact", "diagnostic"),
+        [
+            ("sidecar", "sha256 mismatch"),
+            ("wheel", "wheel sha256 mismatch"),
+            ("sdist", "sdist sha256 mismatch"),
+        ],
+    )
+    def test_hash_mismatch_refuses_the_lock(
         self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
+        hermetic_roots: Path,
         capsys: pytest.CaptureFixture[str],
+        artifact: str,
+        diagnostic: str,
     ) -> None:
-        """A PEP 658 sidecar failing its published hash exits 1, not a traceback.
-
-        Drives a real resolve against a fake index that serves a wheel
-        advertising a ``core-metadata`` sha256 the sidecar bytes do not match.
-        """
-        monkeypatch.setattr(
-            "nab._run.config_search_roots",
-            lambda p: SourceRoots(project_dir=p.parent, pyproject=p),
+        project = make_pyproject(hermetic_roots)
+        output = hermetic_roots / "pylock.toml"
+        filename = (
+            "foo-1.0.tar.gz" if artifact == "sdist" else "foo-1.0-py3-none-any.whl"
         )
-        pyproject = make_pyproject(tmp_path)
-
-        wheel_url = "https://files.example.com/foo-1.0-py3-none-any.whl"
-        listing = {
-            "files": [
-                {
-                    "filename": "foo-1.0-py3-none-any.whl",
-                    "url": wheel_url,
-                    "core-metadata": {"sha256": "0" * 64},
-                }
-            ]
-        }
-        transport = SidecarTransport(
-            {
-                "https://pypi.org/simple/foo/": json.dumps(listing).encode(),
-                f"{wheel_url}.metadata": (
-                    b"Metadata-Version: 2.1\nName: foo\nVersion: 1.0\n\n"
-                ),
+        url = f"https://files.example.com/{filename}"
+        digest = {"sha256": "0" * 64}
+        if artifact == "sidecar":
+            declaration = {"core-metadata": digest}
+            bodies = {
+                f"{url}.metadata": b"Metadata-Version: 2.1\nName: foo\nVersion: 1.0\n\n"
             }
-        )
+        else:
+            # The transport ignores Range so the wheel check sees the whole archive.
+            declaration = {"hashes": digest}
+            bodies = {
+                url: _sdist_archive() if artifact == "sdist" else sidecarless_wheel()
+            }
+
+        listing = {"files": [{"filename": filename, "url": url, **declaration}]}
+        bodies["https://pypi.org/simple/foo/"] = json.dumps(listing).encode()
+        transport = SidecarTransport(bodies)
 
         with (
             patch("nab._resolve._make_urllib3_transport", return_value=transport),
             pytest.raises(SystemExit, match="1"),
         ):
-            lock(pyproject, output=tmp_path / "pylock.toml", cache=False)
+            lock(project, output=output, cache=False)
 
         err = capsys.readouterr().err
-
         assert "cannot lock" in err
-        assert "sha256 mismatch" in err
+        assert diagnostic in err
         assert "0" * 64 in err
         assert "Traceback" not in err
+        assert not output.exists()
 
     def test_metadata_hash_mismatch_below_prefetch_window_exits(
         self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
+        hermetic_roots: Path,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         """A pin no prefetch covers still has its sidecar checked.
@@ -1023,19 +1012,14 @@ class TestLockCommandSpecific:
         Pinning an older version leaves the provider's own request as the only
         carrier of that digest.
         """
-        monkeypatch.setattr(
-            "nab._run.config_search_roots",
-            lambda p: SourceRoots(project_dir=p.parent, pyproject=p),
-        )
 
-        # Guards the premise: the pin has to sit outside the prefetch window.
         versions = ("1.0", "2.0", "3.0")
         pinned = versions[0]
 
         assert len(versions) > FetchCoordinator.PREFETCH_METADATA_COUNT
 
         pyproject = make_pyproject(
-            tmp_path, f'[project]\ndependencies = ["foo=={pinned}"]\n'
+            hermetic_roots, f'[project]\ndependencies = ["foo=={pinned}"]\n'
         )
 
         files: list[dict[str, object]] = []
@@ -1066,109 +1050,14 @@ class TestLockCommandSpecific:
             patch("nab._resolve._make_urllib3_transport", return_value=transport),
             pytest.raises(SystemExit, match="1"),
         ):
-            lock(pyproject, output=tmp_path / "pylock.toml", cache=False)
+            lock(pyproject, output=hermetic_roots / "pylock.toml", cache=False)
 
         err = capsys.readouterr().err
 
         assert "cannot lock" in err
         assert "sha256 mismatch" in err
         assert "0" * 64 in err
-        assert not (tmp_path / "pylock.toml").exists()
-
-    def test_wheel_hash_mismatch_exits(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        """A full-body wheel failing its published hash exits 1, not a traceback.
-
-        Drives a real resolve against a fake index that publishes a sha256 for
-        a sidecar-less wheel.  The transport ignores ``Range``, so the read
-        steps down to the whole body and checks it against that digest.
-        """
-        monkeypatch.setattr(
-            "nab._run.config_search_roots",
-            lambda p: SourceRoots(project_dir=p.parent, pyproject=p),
-        )
-        pyproject = make_pyproject(tmp_path)
-
-        wheel_url = "https://files.example.com/foo-1.0-py3-none-any.whl"
-        listing = {
-            "files": [
-                {
-                    "filename": "foo-1.0-py3-none-any.whl",
-                    "url": wheel_url,
-                    "hashes": {"sha256": "0" * 64},
-                }
-            ]
-        }
-        transport = SidecarTransport(
-            {
-                "https://pypi.org/simple/foo/": json.dumps(listing).encode(),
-                wheel_url: sidecarless_wheel(),
-            }
-        )
-
-        with (
-            patch("nab._resolve._make_urllib3_transport", return_value=transport),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, output=tmp_path / "pylock.toml", cache=False)
-
-        err = capsys.readouterr().err
-
-        assert "cannot lock" in err
-        assert "wheel sha256 mismatch" in err
-        assert "0" * 64 in err
-        assert "Traceback" not in err
-
-    def test_sdist_hash_mismatch_exits(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        """An sdist failing its published hash exits 1, not a traceback.
-
-        Drives a real resolve against a fake index whose only file for ``foo``
-        is an sdist published with a sha256 the served archive does not match.
-        """
-        monkeypatch.setattr(
-            "nab._run.config_search_roots",
-            lambda p: SourceRoots(project_dir=p.parent, pyproject=p),
-        )
-        pyproject = make_pyproject(tmp_path)
-
-        sdist_url = "https://files.example.com/foo-1.0.tar.gz"
-        listing = {
-            "files": [
-                {
-                    "filename": "foo-1.0.tar.gz",
-                    "url": sdist_url,
-                    "hashes": {"sha256": "0" * 64},
-                }
-            ]
-        }
-        transport = SidecarTransport(
-            {
-                "https://pypi.org/simple/foo/": json.dumps(listing).encode(),
-                sdist_url: _sdist_archive(),
-            }
-        )
-
-        with (
-            patch("nab._resolve._make_urllib3_transport", return_value=transport),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, output=tmp_path / "pylock.toml", cache=False)
-
-        err = capsys.readouterr().err
-
-        assert "cannot lock" in err
-        assert "sdist sha256 mismatch" in err
-        assert "0" * 64 in err
-        assert "Traceback" not in err
+        assert not (hermetic_roots / "pylock.toml").exists()
 
     def test_dynamic_local_source_forbidden_build_exits(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -1495,148 +1384,75 @@ class TestLockCommandSpecific:
         assert "cannot write output" in capsys.readouterr().err
         assert out.read_bytes() == committed
 
-    def test_cli_project_override_prints_notice(
+    @pytest.mark.parametrize(
+        ("override", "quiet", "notice"),
+        [
+            ("lowest", 0, True),
+            ("lowest", 1, False),
+            (None, 0, False),
+        ],
+    )
+    def test_only_a_visible_project_override_prints_a_notice(
         self,
-        tmp_path: Path,
+        hermetic_roots: Path,
         capsys: pytest.CaptureFixture[str],
-        monkeypatch: pytest.MonkeyPatch,
+        override: Literal["lowest"] | None,
+        quiet: int,
+        *,
+        notice: bool,
     ) -> None:
-        """A CLI PROJECT override on ``nab lock`` is surfaced on stderr."""
-        pyproject = make_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        monkeypatch.setattr(
-            "nab._run.config_search_roots",
-            lambda p: SourceRoots(project_dir=p.parent, pyproject=p),
-        )
+        begin_quiet(quiet)
+        project = make_pyproject(hermetic_roots)
+        output = hermetic_roots / "pylock.toml"
+
         with patch(
             "nab._resolve.resolve_for_targets", return_value=stub_resolve_result()
         ):
-            lock(pyproject, output=out, project_resolution="lowest")
+            lock(project, output=output, project_resolution=override)
+
         err = capsys.readouterr().err
-        assert "does not derive from the committed" in err
-        assert "--project-resolution -> lowest" in err
-
-    def test_cli_project_override_notice_is_quietable(
-        self,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """The notice sits at the normal level, so ``-q`` drops it.
-
-        It fires only when the user typed a ``--project-*`` flag on this
-        line, so a ``-q`` they also typed is not hiding a surprise.
-        """
-        begin_quiet(1)
-        pyproject = make_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        monkeypatch.setattr(
-            "nab._run.config_search_roots",
-            lambda p: SourceRoots(project_dir=p.parent, pyproject=p),
-        )
-        with patch(
-            "nab._resolve.resolve_for_targets", return_value=stub_resolve_result()
-        ):
-            lock(pyproject, output=out, project_resolution="lowest")
-
-        assert "--project-resolution -> lowest" not in capsys.readouterr().err
-
-    def test_no_cli_project_override_prints_no_notice(
-        self,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """No CLI PROJECT override: no reproducibility notice."""
-        pyproject = make_pyproject(tmp_path)
-        out = tmp_path / "pylock.toml"
-        monkeypatch.setattr(
-            "nab._run.config_search_roots",
-            lambda p: SourceRoots(project_dir=p.parent, pyproject=p),
-        )
-        with patch(
-            "nab._resolve.resolve_for_targets", return_value=stub_resolve_result()
-        ):
-            lock(pyproject, output=out)
-        assert "does not derive from the committed" not in capsys.readouterr().err
+        assert ("does not derive from the committed" in err) is notice
+        assert ("--project-resolution -> lowest" in err) is notice
 
     def test_config_layer_error_exits(
         self,
-        tmp_path: Path,
+        hermetic_roots: Path,
         capsys: pytest.CaptureFixture[str],
-        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A cross-file conflict exits 1 via the shared [tool.nab] map."""
         pyproject = make_pyproject(
-            tmp_path,
+            hermetic_roots,
             '[project]\ndependencies = ["foo"]\n[tool.nab]\nresolution = "highest"\n',
         )
-        (tmp_path / "nab.toml").write_text('resolution = "lowest"\n')
-        out = tmp_path / "pylock.toml"
-        monkeypatch.setattr(
-            "nab._run.config_search_roots",
-            lambda p: SourceRoots(project_dir=p.parent, pyproject=p),
-        )
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets", return_value=stub_resolve_result()
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, output=out)
-        # The project config loader checks for conflicts between the two files.
+        (hermetic_roots / "nab.toml").write_text('resolution = "lowest"\n')
+        out = hermetic_roots / "pylock.toml"
+
+        with pytest.raises(SystemExit, match="1"):
+            lock(pyproject, output=out, offline=True)
+
         err = capsys.readouterr().err
         assert "is set to conflicting values in pyproject [tool.nab]" in err
-        assert "conflicting values" in err
 
-    def test_standalone_nab_toml_malformed_exits(
+    @pytest.mark.parametrize(
+        ("text", "detail"),
+        [("offline = \n", None), ("typoo = 1\n", "typoo")],
+    )
+    def test_invalid_user_config_exits(
         self,
-        tmp_path: Path,
+        hermetic_roots: Path,
         capsys: pytest.CaptureFixture[str],
-        monkeypatch: pytest.MonkeyPatch,
+        text: str,
+        detail: str | None,
     ) -> None:
-        """A malformed standalone user nab.toml exits 1, not a traceback."""
-        pyproject = make_pyproject(tmp_path)
-        user = tmp_path / "usr" / "nab" / "nab.toml"
+        project = make_pyproject(hermetic_roots)
+        user = hermetic_roots.parent / "usr" / "nab.toml"
         user.parent.mkdir(parents=True)
-        user.write_text("offline = \n")
-        out = tmp_path / "pylock.toml"
-        monkeypatch.setattr(
-            "nab._run.config_search_roots",
-            lambda p: SourceRoots(user_toml=user, project_dir=p.parent, pyproject=p),
-        )
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets", return_value=stub_resolve_result()
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, output=out)
-        assert "config error:" in capsys.readouterr().err
+        user.write_text(text, encoding="utf-8")
 
-    def test_standalone_nab_toml_unknown_key_exits(
-        self,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """An unknown key in a standalone user nab.toml exits 1, not a traceback."""
-        pyproject = make_pyproject(tmp_path)
-        user = tmp_path / "usr" / "nab" / "nab.toml"
-        user.parent.mkdir(parents=True)
-        user.write_text("typoo = 1\n")
-        out = tmp_path / "pylock.toml"
-        monkeypatch.setattr(
-            "nab._run.config_search_roots",
-            lambda p: SourceRoots(user_toml=user, project_dir=p.parent, pyproject=p),
-        )
-        with (
-            patch(
-                "nab._resolve.resolve_for_targets", return_value=stub_resolve_result()
-            ),
-            pytest.raises(SystemExit, match="1"),
-        ):
-            lock(pyproject, output=out)
+        with pytest.raises(SystemExit, match="1"):
+            lock(project, output=hermetic_roots / "pylock.toml", offline=True)
+
         err = capsys.readouterr().err
         assert "config error:" in err
-        assert "typoo" in err
+        if detail is not None:
+            assert detail in err
