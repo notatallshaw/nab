@@ -16,15 +16,21 @@ from typing import TYPE_CHECKING, Literal
 from unittest.mock import MagicMock, Mock
 
 import pytest
+from packaging.ranges import VersionRange
 from packaging.tags import Tag
 from packaging.version import Version
 
 from benchmarks.project import canary as canary_runner
 from benchmarks.project import compare, profile_scenario, scenarios
-from benchmarks.project._shared import config
-from benchmarks.project._shared.config import build_benchmark_config, parse_requirements
+from benchmarks.project._shared import config, solve
+from benchmarks.project._shared.config import (
+    build_benchmark_config,
+    build_benchmark_resolver_inputs,
+    parse_requirements,
+)
 from benchmarks.project._shared.datetime import parse_datetime
 from benchmarks.project._shared.host import parse_target_marker_environment
+from nab_project.fetch.indexes import index_routes
 from nab_project.toml_io import load_path, require_table
 from nab_provider.index.config import IndexConfig, SimpleSerialization
 from nab_provider.index.files import WheelFile
@@ -517,8 +523,8 @@ def _resolve_dropped_extra(
     ) -> Generator[FakeFetchPort, None, None]:
         yield coordinator
 
-    monkeypatch.setattr(scenarios, "FetchCoordinator", fake_coordinator)
-    monkeypatch.setattr(scenarios, "HttpxAsyncTransport", object)
+    monkeypatch.setattr(solve, "FetchCoordinator", fake_coordinator)
+    monkeypatch.setattr(solve, "HttpxAsyncTransport", object)
 
     captured = _linux_host(scenarios)
     host = scenarios.BenchmarkHost(captured.target, captured.python_runtime, None)
@@ -1484,7 +1490,7 @@ def test_benchmark_config_combines_routing_and_build_policy() -> None:
     assert overrides["demo-pkg"].build_policy is scenarios.BuildPolicy.BUILD_REMOTE
     assert overrides["build-only"].index is None
     assert overrides["build-only"].build_policy is scenarios.BuildPolicy.BUILD_REMOTE
-    assert scenarios.index_routes(config) == {"demo-pkg": "private"}
+    assert index_routes(config) == {"demo-pkg": "private"}
 
 
 def test_benchmark_config_requires_an_explicit_sdist_trust_policy() -> None:
@@ -2656,7 +2662,7 @@ def test_build_benchmark_provider_forwards_project_config(
     target = admission.target
     requirements = parse_requirements(["demo[feature]", "other"])
     constraints = parse_requirements(["demo<2"])
-    inputs = config_module.build_benchmark_resolver_inputs(
+    inputs = build_benchmark_resolver_inputs(
         requirements,
         constraints,
     )
@@ -2717,11 +2723,10 @@ def test_build_benchmark_provider_forwards_project_config(
 
 
 def test_benchmark_resolver_inputs_copy_constraints_to_extra_proxies() -> None:
-    config_module = config
     requirements = parse_requirements(["demo[feature]"])
     constraints = parse_requirements(["demo<2"])
 
-    inputs = config_module.build_benchmark_resolver_inputs(
+    inputs = build_benchmark_resolver_inputs(
         requirements,
         constraints,
     )
@@ -2733,6 +2738,11 @@ def test_benchmark_resolver_inputs_copy_constraints_to_extra_proxies() -> None:
     assert inputs.constraints is not None
     assert set(inputs.constraints) == {"demo", "demo[feature]"}
     assert inputs.constraints["demo[feature]"] is inputs.constraints["demo"]
+    assert inputs.declarations == (
+        *requirements.declarations,
+        *constraints.declarations,
+    )
+
     with pytest.raises(TypeError):
         setitem(inputs.constraints, "demo", constraints["demo"])
 
@@ -2789,10 +2799,10 @@ def test_resolve_scenario_coordinates_config_target_and_constraints(
         seen["timeout"] = actual_host
         yield
 
-    monkeypatch.setattr(scenarios, "FetchCoordinator", fake_coordinator)
-    monkeypatch.setattr(scenarios, "HttpxAsyncTransport", object)
-    monkeypatch.setattr(scenarios, "build_benchmark_provider", fake_build_provider)
-    monkeypatch.setattr(scenarios, "Resolver", FakeResolver)
+    monkeypatch.setattr(solve, "FetchCoordinator", fake_coordinator)
+    monkeypatch.setattr(solve, "HttpxAsyncTransport", object)
+    monkeypatch.setattr(solve, "build_benchmark_provider", fake_build_provider)
+    monkeypatch.setattr(solve, "Resolver", FakeResolver)
     monkeypatch.setattr(scenarios.BenchmarkHost, "wall_timeout", wall_timeout)
 
     result = scenarios.resolve_scenario(
@@ -2818,8 +2828,8 @@ def test_resolve_scenario_coordinates_config_target_and_constraints(
 
     assert seen["coordinator"] == {
         "indexes": list(config.indexes),
-        "cache_dir": scenarios.CACHE_DIR,
-        "index_routes": scenarios.index_routes(config),
+        "cache_dir": scenarios.BENCHMARKS_DIR / "cache",
+        "index_routes": index_routes(config),
     }
     assert seen["provider_coordinator"] is coordinator
     provider_kwargs = seen["provider"]
@@ -2827,7 +2837,7 @@ def test_resolve_scenario_coordinates_config_target_and_constraints(
     assert provider_kwargs == {
         "config": config,
         "target": target,
-        "inputs": scenarios.build_benchmark_resolver_inputs(
+        "inputs": build_benchmark_resolver_inputs(
             requirements,
             constraints,
         ),
@@ -2836,7 +2846,7 @@ def test_resolve_scenario_coordinates_config_target_and_constraints(
     assert seen["resolver_provider"] is provider
     assert seen["resolver_kwargs"] == {
         "format_range": provider.format_range,
-        "range_type": scenarios.VersionRange,
+        "range_type": VersionRange,
         "root_version": "0",
     }
     assert seen["resolver_roots"] is requirements
@@ -2881,10 +2891,10 @@ def test_resolve_scenario_records_no_pins_after_failure(
         def resolve(self, *_args: object, **_kwargs: object) -> dict:
             raise RuntimeError("fixture failure")
 
-    monkeypatch.setattr(scenarios, "FetchCoordinator", fake_coordinator)
-    monkeypatch.setattr(scenarios, "HttpxAsyncTransport", object)
-    monkeypatch.setattr(scenarios, "build_benchmark_provider", fake_build_provider)
-    monkeypatch.setattr(scenarios, "Resolver", FakeResolver)
+    monkeypatch.setattr(solve, "FetchCoordinator", fake_coordinator)
+    monkeypatch.setattr(solve, "HttpxAsyncTransport", object)
+    monkeypatch.setattr(solve, "build_benchmark_provider", fake_build_provider)
+    monkeypatch.setattr(solve, "Resolver", FakeResolver)
 
     result = scenarios.resolve_scenario(
         parse_requirements(["demo"]),
@@ -4690,7 +4700,7 @@ def test_standard_canary_and_profile_build_the_same_project_config() -> None:
     assert (
         standard_execution.config.indexes[0].serialization is SimpleSerialization.HTML
     )
-    assert standard.index_routes(standard_execution.config) == {
+    assert index_routes(standard_execution.config) == {
         "demo-pkg": "private",
         "other-package": "private",
     }
@@ -5371,15 +5381,15 @@ def test_standard_canary_and_profile_prepare_the_same_resolver_inputs() -> None:
         vcs_config=standard_execution.config.vcs,
         marker_environment=marker_environment,
     )
-    standard_resolver_inputs = standard.build_benchmark_resolver_inputs(
+    standard_resolver_inputs = build_benchmark_resolver_inputs(
         standard_requirements,
         standard_constraints,
     )
-    canary_resolver_inputs = canary.build_benchmark_resolver_inputs(
+    canary_resolver_inputs = build_benchmark_resolver_inputs(
         canary_execution["requirements"],
         canary_execution["constraints"],
     )
-    profile_resolver_inputs = profile.sc.build_benchmark_resolver_inputs(
+    profile_resolver_inputs = build_benchmark_resolver_inputs(
         profile_inputs["requirements"],
         profile_inputs["constraints"],
     )

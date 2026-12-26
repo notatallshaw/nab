@@ -19,6 +19,7 @@ from packaging.requirements import Requirement
 from packaging.version import Version
 
 from benchmarks.project._shared import config
+from nab_project._compat import override
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -40,6 +41,7 @@ def test_repeated_name_keeps_pin() -> None:
 class _ReverseOrderedExtras(set[str]):
     """A ``set`` that iterates in reverse-sorted order."""
 
+    @override
     def __iter__(self) -> Iterator[str]:
         return iter(sorted(super().__iter__(), reverse=True))
 

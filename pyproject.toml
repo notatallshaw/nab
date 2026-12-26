@@ -427,7 +427,8 @@ exclude = [
 # Project benchmarks vary many settings and report failures per scenario.
 "benchmarks/**" = ["T201", "TID251"]
 "benchmarks/project/*.py" = ["D103", "C901", "PLR0912", "PLR0915", "PLR2004"]
-"benchmarks/project/{canary,scenarios,universal_scenarios}.py" = ["BLE001"]
+# A failed solve is a result. Keep measuring the rest of the suite.
+"benchmarks/project/{_shared/solve,universal_scenarios}.py" = ["BLE001"]
 "benchmarks/project/_shared/source.py" = ["S607"]  # git from PATH
 
 # Checkout tools have their own output. Only the commands that run Git or a
@@ -594,23 +595,7 @@ include = [
     "tasks",
     "tests",
     "noxfile.py",
-    "benchmarks/project/_shared/config.py",
-    "benchmarks/project/_shared/datetime.py",
-    "benchmarks/project/_shared/host.py",
-    "benchmarks/project/_shared/json.py",
-    "benchmarks/project/_shared/paths.py",
-    "benchmarks/project/_shared/resolution.py",
-    "benchmarks/project/_shared/scenario.py",
-    "benchmarks/project/_shared/source.py",
-    "benchmarks/project/_shared/standard_result.py",
-    "benchmarks/project/_shared/universal_result.py",
-    "benchmarks/project/compare.py",
-    "benchmarks/project/deterministic_smoke.py",
-    "benchmarks/project/profile_scenario.py",
-    "benchmarks/project/scenarios.py",
-    "benchmarks/resolver/range_scenarios.py",
-    "benchmarks/project/universal_scenarios.py",
-    "benchmarks/project/universal_summary.py",
+    "benchmarks",
     "nab-project/test-support/nab_test_support/property_budgets.py",
     "nab-project/tests/data/backends/cache_backend.py",
     "nab-project/tests/data/backends/inspect_installation.py",
@@ -661,6 +646,7 @@ project-includes = [
     "nab-index/src",
     "src",
     "tasks",
+    "benchmarks",
 ]
 
 [tool.pyrefly.errors]

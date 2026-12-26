@@ -824,8 +824,8 @@ def _constraints_with_extra_proxies(
 
 
 def build_benchmark_resolver_inputs(
-    requirements: dict[str, VersionRange],
-    constraints: Mapping[str, VersionRange] | None,
+    requirements: BenchmarkRequirements,
+    constraints: BenchmarkRequirements | None,
 ) -> _BenchmarkResolveInputs:
     """Copy constraints and extend them to the requested root-extra proxies."""
     root_extras: set[tuple[str, str]] = set()
@@ -834,21 +834,19 @@ def build_benchmark_resolver_inputs(
         if extra is not None:
             root_extras.add((name, extra))
 
-    resolver_constraints = (
-        _constraints_with_extra_proxies(constraints, root_extras)
-        if constraints is not None
-        else None
-    )
+    # The retry uses the original pins, before range intersection and any
+    # additional constraints for extra proxies.
+    declarations = tuple(requirements.declarations)
+    resolver_constraints = None
+    if constraints is not None:
+        declarations += tuple(constraints.declarations)
+        resolver_constraints = _constraints_with_extra_proxies(constraints, root_extras)
+
     return _BenchmarkResolveInputs(
         requirements=requirements,
         constraints=resolver_constraints,
         root_extras=root_extras,
-        declarations=tuple(
-            declaration
-            for source in (requirements, constraints)
-            if isinstance(source, BenchmarkRequirements)
-            for declaration in source.declarations
-        ),
+        declarations=declarations,
     )
 
 
