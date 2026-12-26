@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import io
 import json
+import subprocess
 import sys
 import tarfile
 import urllib.error
@@ -225,6 +227,11 @@ def test_smoke_requires_one_wheel_for_every_package(
 
 
 @pytest.fixture
+def verification() -> published._Verification:
+    return published._Verification("0.0.3", "repository", deadline=20.0)
+
+
+@pytest.fixture
 def attestations(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     """Record each file sent for verification without contacting the service."""
     checks: list[tuple[str, str]] = []
@@ -245,63 +252,31 @@ def no_remote_checks(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.usefixtures("no_remote_checks")
 @pytest.mark.parametrize("copies", [0, 2])
-def test_published_verification_requires_one_local_artifact(
+def test_release_checks_all_local_artifacts_before_remote_work(
     tmp_path: Path, copies: int
 ) -> None:
-    filename = "nab-0.0.3.tar.gz"
+    *files, (_, last) = build_dists.expected_files("0.0.3")
+    for _, filename in files:
+        (tmp_path / filename).write_bytes(b"built")
     for index in range(copies):
         directory = tmp_path / str(index)
         directory.mkdir()
-        (directory / filename).write_bytes(b"built")
-
-    with pytest.raises(published.VerificationError, match="exactly one"):
-        published._check_once("nab", "0.0.3", filename, "repository", tmp_path)
-
-
-@pytest.mark.usefixtures("no_remote_checks")
-def test_release_checks_all_local_artifacts_before_remote_work(tmp_path: Path) -> None:
-    files = build_dists.expected_files("0.0.3")
-    for _, filename in files[:-1]:
-        (tmp_path / filename).write_bytes(b"built")
+        (directory / last).write_bytes(b"built")
 
     with pytest.raises(SystemExit, match="exactly one"):
         published.verify_release("0.0.3", tmp_path)
 
 
 def test_published_verification_preserves_attestation_only_mode(
-    attestations: list[tuple[str, str]],
+    attestations: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    result = published._check_once(
-        "nab", "0.0.3", "nab-0.0.3.tar.gz", "repository", None
-    )
+    refuse = Mock(side_effect=AssertionError("unexpected digest lookup"))
+    monkeypatch.setattr(published.urllib.request, "urlopen", refuse)
 
-    assert result == "attestation OK"
-    assert attestations == [("nab-0.0.3.tar.gz", "repository")]
+    published.verify_release("0.0.3", repository="repository")
 
-
-@pytest.mark.usefixtures("attestations")
-@pytest.mark.parametrize("matches", [False, True])
-def test_published_verification_compares_the_built_bytes(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    matches: bool,
-) -> None:
-    filename = "nab-0.0.3.tar.gz"
-    (tmp_path / filename).write_bytes(b"built")
-    payload = b"built" if matches else b"different"
-    response = _json_response([(filename, hashlib.sha256(payload).hexdigest())])
-    monkeypatch.setattr(
-        published.urllib.request, "urlopen", Mock(return_value=response)
-    )
-
-    if matches:
-        assert (
-            published._check_once("nab", "0.0.3", filename, "repository", tmp_path)
-            == "attestation OK; published bytes match built bytes"
-        )
-    else:
-        with pytest.raises(published.VerificationError, match="published bytes differ"):
-            published._check_once("nab", "0.0.3", filename, "repository", tmp_path)
+    files = build_dists.expected_files("0.0.3")
+    assert attestations == [(filename, "repository") for _, filename in files]
 
 
 @pytest.mark.parametrize("kind", ["wheel", "sdist"])
@@ -399,70 +374,71 @@ def test_release_reuses_package_json_but_not_across_runs(
     assert len(attestations) == 2 * len(files)
 
 
-@pytest.mark.usefixtures("attestations")
 def test_missing_file_refreshes_json_on_every_retry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    verification: published._Verification,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    attestations: list[tuple[str, str]],
 ) -> None:
     sdist, wheel = "nab-0.0.3.tar.gz", "nab-0.0.3-py3-none-any.whl"
     digest = hashlib.sha256(b"built").hexdigest()
     (tmp_path / wheel).write_bytes(b"built")
-    snapshots: list[list[tuple[str, str | None]]] = [
-        [(sdist, digest)],
-        [(sdist, digest)],
-        [(sdist, digest), (wheel, digest)],
-    ]
-    requests: list[str] = []
-    waits: list[float] = []
-
-    def urlopen(url: str, *, timeout: int) -> io.BytesIO:
-        requests.append(url)
-        return _json_response(snapshots[len(requests) - 1])
-
+    urlopen = Mock(
+        side_effect=[
+            _json_response([(sdist, digest)]),
+            _json_response([(sdist, digest)]),
+            _json_response([(sdist, digest), (wheel, digest)]),
+        ]
+    )
     monkeypatch.setattr(published.urllib.request, "urlopen", urlopen)
+    waits: list[float] = []
     clock = iter([0.0, 20.0])
     monkeypatch.setattr(published.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(published.time, "sleep", waits.append)
-    cache: published.DigestCache = {}
 
-    assert published._published_sha256("nab", "0.0.3", sdist, cache) == digest
-    published._check_file(
-        "nab", "0.0.3", wheel, "repository", tmp_path, 20.0, digests=cache
-    )
+    assert verification.published_sha256("nab", sdist) == digest
+    verification.check_file("nab", wheel, tmp_path / wheel)
 
-    assert len(requests) == 3
+    assert urlopen.call_count == 3
+    assert attestations == [(wheel, "repository")]
     assert waits == [15.0]
 
 
-@pytest.mark.parametrize("failure", ["404", "network"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib.error.HTTPError(
+            "https://pypi.org", 404, "pending", Message(), io.BytesIO()
+        ),
+        urllib.error.URLError("offline"),
+        TimeoutError(),
+        http.client.IncompleteRead(b"{"),
+    ],
+)
 def test_transient_json_failures_are_not_cached(
-    monkeypatch: pytest.MonkeyPatch, failure: str
+    verification: published._Verification,
+    monkeypatch: pytest.MonkeyPatch,
+    error: OSError | http.client.HTTPException,
 ) -> None:
-    calls: list[str] = []
-
-    def urlopen(url: str, *, timeout: int) -> io.BytesIO:
-        calls.append(url)
-        if len(calls) == 1:
-            if failure == "404":
-                raise urllib.error.HTTPError(
-                    url, 404, "pending", Message(), io.BytesIO()
-                )
-            raise urllib.error.URLError("offline")
-        return _json_response([("file.whl", "digest")])
-
+    digest = hashlib.sha256(b"built").hexdigest()
+    response = _json_response([("file.whl", digest)])
+    urlopen = Mock(side_effect=[error, response])
     monkeypatch.setattr(published.urllib.request, "urlopen", urlopen)
-    cache: published.DigestCache = {}
 
     with pytest.raises(published.NotYetAvailableError):
-        published._published_sha256("nab", "0.0.3", "file.whl", cache)
+        verification.published_sha256("nab", "file.whl")
 
-    assert cache == {}
-    assert published._published_sha256("nab", "0.0.3", "file.whl", cache) == "digest"
-    assert len(calls) == 2
+    assert verification.digests == {}
+    assert verification.published_sha256("nab", "file.whl") == digest
+    assert urlopen.call_count == 2
 
 
 @pytest.mark.usefixtures("attestations")
-@pytest.mark.parametrize("digest", [None, "wrong"])
+@pytest.mark.parametrize(
+    "digest", [None, "wrong", hashlib.sha256(b"different").hexdigest()]
+)
 def test_invalid_published_digest_never_waits(
+    verification: published._Verification,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     digest: str | None,
@@ -475,18 +451,19 @@ def test_invalid_published_digest_never_waits(
     )
     waits: list[float] = []
     monkeypatch.setattr(published.time, "sleep", waits.append)
+    monkeypatch.setattr(published.time, "monotonic", lambda: 0.0)
 
     with pytest.raises(published.VerificationError):
-        published._check_file(
-            "nab", "0.0.3", filename, "repository", tmp_path, float("inf"), digests={}
-        )
+        verification.check_file("nab", filename, tmp_path / filename)
 
     assert waits == []
 
 
 @pytest.mark.usefixtures("attestations")
 def test_pending_json_still_obeys_the_shared_deadline(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    verification: published._Verification,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     filename = "nab-0.0.3.tar.gz"
     (tmp_path / filename).write_bytes(b"built")
@@ -500,8 +477,120 @@ def test_pending_json_still_obeys_the_shared_deadline(
     monkeypatch.setattr(published.time, "sleep", waits.append)
 
     with pytest.raises(published.VerificationError, match="retry budget"):
-        published._check_file(
-            "nab", "0.0.3", filename, "repository", tmp_path, 20.0, digests={}
-        )
+        verification.check_file("nab", filename, tmp_path / filename)
 
     assert waits == [15.0, 5.0]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"{",
+        b"\xff",
+        b"[]",
+        b"{}",
+        b'{"urls": null}',
+        b'{"urls": {}}',
+        b'{"urls": [false]}',
+        b'{"urls": [{"filename": 7}]}',
+        b'{"urls": [{"filename": "file.whl", "digests": null}]}',
+        b'{"urls": [{"filename": "file.whl", "digests": {"sha256": 7}}]}',
+        b'{"urls": [{"filename": "file.whl", "digests": {"sha256": "short"}}]}',
+    ],
+)
+def test_malformed_release_is_never_pending_or_cached(
+    verification: published._Verification,
+    monkeypatch: pytest.MonkeyPatch,
+    payload: bytes,
+) -> None:
+    response = io.BytesIO(payload)
+    monkeypatch.setattr(
+        published.urllib.request, "urlopen", Mock(return_value=response)
+    )
+
+    with pytest.raises(published.VerificationError):
+        verification.published_sha256("nab", "file.whl")
+
+    assert response.closed
+    assert verification.digests == {}
+
+
+def test_duplicate_filenames_cannot_hide_a_digest_mismatch(
+    verification: published._Verification,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = hashlib.sha256(b"other").hexdigest()
+    last = hashlib.sha256(b"built").hexdigest()
+    response = _json_response([("file.whl", first), ("file.whl", last)])
+    monkeypatch.setattr(
+        published.urllib.request, "urlopen", Mock(return_value=response)
+    )
+
+    with pytest.raises(published.VerificationError):
+        verification.published_sha256("nab", "file.whl")
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "A required policy was not found",
+        "Could not find the artifact 'other.whl' on PyPI",
+    ],
+)
+def test_unrelated_verification_errors_are_final(
+    monkeypatch: pytest.MonkeyPatch, message: str
+) -> None:
+    result = subprocess.CompletedProcess(["verify"], 1, "", message)
+    monkeypatch.setattr(published.subprocess, "run", Mock(return_value=result))
+
+    with pytest.raises(published.VerificationError):
+        published._verify_attestation("file.whl", "repository")
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Could not find the artifact 'file.whl' on PyPI",
+        'Provenance for file "file.whl" was not found',
+    ],
+)
+def test_retry_unavailable_attestation(
+    verification: published._Verification, monkeypatch: pytest.MonkeyPatch, message: str
+) -> None:
+    pending = subprocess.CompletedProcess(["verify"], 1, "", message)
+    success = subprocess.CompletedProcess(["verify"], 0, "", "")
+    run = Mock(side_effect=[pending, success])
+    monkeypatch.setattr(published.subprocess, "run", run)
+    waits: list[float] = []
+    monkeypatch.setattr(published.time, "sleep", waits.append)
+    monkeypatch.setattr(published.time, "monotonic", lambda: 0.0)
+
+    verification.check_file("nab", "file.whl", None)
+
+    assert waits == [15.0]
+    assert run.call_count == 2
+    command = run.call_args.args[0]
+    assert command[-3:] == ["--repository", "repository", "pypi:file.whl"]
+
+
+def test_verification_reports_permanent_failures_after_checking_every_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, attestations: list[tuple[str, str]]
+) -> None:
+    files = build_dists.expected_files("0.0.3")
+    for _, filename in files:
+        (tmp_path / filename).write_bytes(b"built")
+
+    failure = urllib.error.HTTPError(
+        "https://pypi.org", 403, "denied", Message(), io.BytesIO()
+    )
+    responses = [failure, *(io.BytesIO(b"null") for _ in files[1:])]
+    monkeypatch.setattr(
+        published.urllib.request, "urlopen", Mock(side_effect=responses)
+    )
+    monkeypatch.setattr(published.time, "sleep", Mock(side_effect=AssertionError))
+
+    with pytest.raises(SystemExit, match=f"{len(files)} published file"):
+        published.verify_release("0.0.3", tmp_path)
+
+    assert failure.closed
+    assert attestations == [(filename, published.REPOSITORY) for _, filename in files]
