@@ -628,39 +628,37 @@ def _resolution_queries(
     versions: Sequence[VersionType],
 ) -> list[_ResolutionQuery[_PackageType, VersionType]]:
     """Vary root order and isolate each version without reinterpreting inputs."""
-    reversed_roots = dict(reversed(tuple(fixture.requirements.items())))
-    reversed_membership = dict(reversed(tuple(expected.requirements.items())))
-    reordered = ProviderScenario(
-        fixture.name, reversed_roots, fixture.graph, constraints=fixture.constraints
+    original = _ResolutionQuery(fixture, expected.requirements)
+
+    # Only the roots vary. All queries can share the read-only graph and constraints.
+    reordered = copy(fixture)
+    reordered.requirements = MappingProxyType(
+        dict(reversed(tuple(fixture.requirements.items())))
     )
-    queries = [
-        _ResolutionQuery[_PackageType, VersionType](fixture, expected.requirements),
-        _ResolutionQuery[_PackageType, VersionType](reordered, reversed_membership),
-        _ResolutionQuery[_PackageType, VersionType](fixture, expected.requirements),
-    ]
+    reversed_membership = dict(reversed(tuple(expected.requirements.items())))
+    queries = [original, _ResolutionQuery(reordered, reversed_membership), original]
 
     # Singleton roots expose omissions hidden by another feasible alternative.
     for package, choices in fixture.graph.items():
         for version in choices:
-            # Each query has its own roots. The graph and constraints are read-only.
-            scenario = copy(reordered)
+            scenario = copy(fixture)
             scenario.requirements = MappingProxyType(
                 {package: _checked_singleton(range_type, version, versions)}
             )
             membership: dict[_PackageType, frozenset[VersionType]] = {
                 package: frozenset((version,))
             }
-            queries.append(
-                _ResolutionQuery[_PackageType, VersionType](scenario, membership)
-            )
+            queries.append(_ResolutionQuery(scenario, membership))
+
     return queries
 
 
 def _check_fixture(
     scenario: ProviderScenario[_PackageType, VersionType],
     expected: _FixtureMembership[_PackageType, VersionType],
+    query: _ResolutionQuery[_PackageType, VersionType],
 ) -> None:
-    """Keep shared range mutations from changing the expected answers."""
+    """Check both the original fixture and the current query's roots."""
     current = _fixture_membership(scenario)
     _compare(
         scenario.name,
@@ -680,6 +678,16 @@ def _check_fixture(
         expected=expected.constraints,
         observed=current.constraints,
     )
+
+    # Reordered and singleton queries have separate roots. A callback can
+    # change them without touching the original fixture.
+    if query.scenario is not scenario:
+        _compare(
+            scenario.name,
+            "fixture requirements changed",
+            expected=query.membership,
+            observed=_membership(query.scenario.requirements, query.scenario.graph),
+        )
 
 
 def check_provider(
@@ -731,7 +739,7 @@ def check_provider(
 
     queries = _resolution_queries(scenario, expected, range_type, supplied_versions)
     for query in queries:
-        _check_fixture(scenario, expected)
+        _check_fixture(scenario, expected, query)
 
         # Provider state belongs to one resolution; shared caches belong to its factory.
         provider = _CheckingProvider(
@@ -758,7 +766,7 @@ def check_provider(
         else:
             query.check(solution, expected)
 
-        _check_fixture(scenario, expected)
+        _check_fixture(scenario, expected, query)
 
 
 def _scenarios(
@@ -978,4 +986,4 @@ def check_resolution_scenarios(
         for query in queries:
             solution = solve(query.scenario)
             query.check(solution, expected)
-            _check_fixture(scenario, expected)
+            _check_fixture(scenario, expected, query)
