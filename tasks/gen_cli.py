@@ -15,7 +15,7 @@ import sys
 import textwrap
 from pathlib import Path
 from types import FunctionType, MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 # Direct script invocations need the checkout root, including under python -I.
 if __name__ == "__main__":
@@ -485,7 +485,7 @@ def _named(cls: type, imports: _Imports) -> str:
     return imports.add(cls.__module__, cls.__name__)
 
 
-def _proxy(value: MappingProxyType[Any, Any], imports: _Imports, row: Opt) -> str:
+def _proxy(value: MappingProxyType[str, object], imports: _Imports, row: Opt) -> str:
     """Write a read-only mapping as the ``MappingProxyType`` call that builds it."""
     entries = ", ".join(
         f"{_spell(key, imports, row)}: {_spell(item, imports, row)}"

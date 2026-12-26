@@ -21,7 +21,7 @@ _TESTS = Path(__file__).resolve().parent
 _ROOT = _TESTS.parent
 _MANIFEST = tomli.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 _SDIST = _MANIFEST["tool"]["hatch"]["build"]["targets"]["sdist"]
-_EXCLUDED_MODULES = frozenset(_SDIST["exclude"])
+_EXCLUDED = tuple(PurePosixPath(entry) for entry in _SDIST["exclude"])
 
 # Stands in for a path component that is not a string literal.
 _UNKNOWN = "*"
@@ -169,8 +169,12 @@ def _is_shipped(relative: str) -> bool:
     if relative in _ALWAYS_SHIPPED:
         return True
 
-    parts = PurePosixPath(relative).parts
-    if relative in _EXCLUDED_MODULES or _UNKNOWN in parts or ".." in parts:
+    path = PurePosixPath(relative)
+    if any(path.is_relative_to(entry) for entry in _EXCLUDED):
+        return False
+
+    parts = path.parts
+    if _UNKNOWN in parts or ".." in parts:
         return False
 
     for entry in _SDIST["only-include"]:
@@ -198,7 +202,7 @@ def test_modules_reaching_outside_are_exactly_the_excluded_ones() -> None:
             )
         )
     }
-    excluded = _EXCLUDED_MODULES.intersection(_relative(module) for module in modules)
+    excluded = {path for path in map(_relative, modules) if not _is_shipped(path)}
 
     assert set(reaching) == excluded, (
         f"reads files the sdist does not carry: {reaching}; "

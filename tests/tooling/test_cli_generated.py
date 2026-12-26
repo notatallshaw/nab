@@ -36,12 +36,15 @@ from nab._cli.parse import Row, build
 from nab.config import hooks, registry
 from nab.config.values import scalars
 
+from .._subprocess import run_python
+from . import REPO_ROOT as _ROOT
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from nab._cli.definition.model import Opt
 
-_ROOT = Path(__file__).resolve().parents[1]
+
 _GENERATOR = _ROOT / "tasks" / "gen_cli.py"
 _SPEC = _ROOT / "src" / "nab" / "_cli" / "spec.py"
 _REGISTRY = _ROOT / "src" / "nab" / "config" / "registry.py"
@@ -84,12 +87,7 @@ _ROW_FIELDS = 10
 def test_the_generated_files_are_current(script: str, options: tuple[str, ...]) -> None:
     generator = _ROOT / "tasks" / script
 
-    finished = subprocess.run(  # noqa: S603 - the active interpreter runs checked-in generators
-        [sys.executable, *options, str(generator), "--check"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    finished = run_python(*options, generator, "--check")
 
     assert finished.returncode == 0, (
         f"{finished.stdout}{finished.stderr}\n"
@@ -127,15 +125,8 @@ def _write_generated_files(checkout: Path) -> subprocess.CompletedProcess[str]:
             filter(None, (str(checkout / "src"), os.environ.get("PYTHONPATH")))
         ),
     }
-    return subprocess.run(  # noqa: S603 - run the checked generator against a source-only copy
-        [sys.executable, str(checkout / _GENERATOR.relative_to(_ROOT)), "--write"],
-        cwd=checkout,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
+    generator = checkout / _GENERATOR.relative_to(_ROOT)
+    return run_python(generator, "--write", cwd=checkout, env=env, timeout=30)
 
 
 def test_generator_rebuilds_missing_outputs(generator_checkout: Path) -> None:
@@ -193,12 +184,7 @@ def test_the_generator_refuses_a_page_that_lost_its_markers(
 
 
 def test_the_generator_refuses_to_run_with_neither_flag() -> None:
-    finished = subprocess.run(  # noqa: S603 - the interpreter running this suite
-        [sys.executable, str(_GENERATOR)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    finished = run_python(_GENERATOR)
 
     assert finished.returncode != 0
     assert "--write" in finished.stderr
