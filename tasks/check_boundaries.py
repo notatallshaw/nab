@@ -42,28 +42,21 @@ Run directly::
 from __future__ import annotations
 
 import ast
-import importlib.util
 import re
 import sys
 from pathlib import Path
 
-# The boundaries job runs this with nothing installed, so on 3.11+ it must
-# import from the stdlib alone; the tests venv carries tomli for 3.10.
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
+# Direct script invocations need the checkout root, including under python -I.
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-# tasks/ is not a package, so build_dists is loaded from its own file: a plain
-# import rests on CPython prepending the script directory, which -I and
-# PYTHONSAFEPATH switch off.
-_BUILD_DISTS = Path(__file__).resolve().parent / "build_dists.py"
-_spec = importlib.util.spec_from_file_location("nab_build_dists", _BUILD_DISTS)
-if _spec is None or _spec.loader is None:
-    msg = f"Cannot load the distribution definitions from {_BUILD_DISTS}"
-    raise ImportError(msg)
-build_dists = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(build_dists)
+from tasks import build_dists
+from tasks.source import parse_module
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 
 REPO_ROOT = build_dists.REPO_ROOT
 
@@ -122,7 +115,7 @@ def _supported_paths(source: Path, module: str) -> dict[str, str]:
     line.
     """
     init = source / "__init__.py"
-    docstring = ast.get_docstring(ast.parse(init.read_text("utf-8"), str(init))) or ""
+    docstring = ast.get_docstring(parse_module(init)) or ""
     row = re.compile(rf"^\s+({re.escape(module)}(?:\.\w+)+)\s+(\S.*)$")
 
     supported: dict[str, str] = {}
@@ -193,7 +186,7 @@ def unresolved_rows(package: Package) -> list[str]:
             found.append(f"{prefix}{location} does not exist")
             continue
 
-        tree = ast.parse(path.read_text("utf-8"), str(path))
+        tree = parse_module(path)
         if name not in _bound_names(tree.body):
             found.append(f"{prefix}{location} defines no {name}")
     return found
@@ -281,7 +274,7 @@ def violations(package: Package, modules: dict[str, Package]) -> list[str]:
     """Return every boundary rule ``package`` breaks, as printable lines."""
     found: list[str] = []
     for path in sorted(package.source.rglob("*.py")):
-        tree = ast.parse(path.read_text("utf-8"), str(path))
+        tree = parse_module(path)
         location = path.relative_to(REPO_ROOT)
         found.extend(
             f"{location}:{line}: parse TOML through nab_project.toml_io"
