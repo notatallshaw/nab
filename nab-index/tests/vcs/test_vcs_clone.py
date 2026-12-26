@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import errno
+import os
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import NoReturn
 
 import pytest
 
@@ -22,10 +24,56 @@ from nab_index.vcs._checkout import (
 from nab_index.vcs_request import VcsCloneError, VcsRequest
 
 
+def _checkout_path(
+    cache_root: Path, request: VcsRequest, sha: str | None = None
+) -> Path:
+    """Locate the pinned Git tree using the same repository key as the cache."""
+    return cache_root / "vcs" / _repo_key(request.repo_url) / (sha or request.ref)
+
+
 def _mark_complete(clone_dir: Path) -> None:
     """Fabricate a finished cached clone the way ``prepare_clone`` leaves one."""
     (clone_dir / ".git").mkdir(parents=True, exist_ok=True)
     (clone_dir / ".git" / _COMPLETE_MARKER).touch()
+
+
+def _record_checkout(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    on_fetch: Callable[[Path], None] | None = None,
+    project: str | None = None,
+) -> list[list[str]]:
+    """Record Git commands and allow a competing checkout during fetch."""
+    calls: list[list[str]] = []
+
+    def run(
+        cmd: list[str], *, cwd: Path, **_options: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        calls.append(cmd)
+        if cmd[:2] == ["git", "init"]:
+            (cwd / ".git").mkdir()
+        elif cmd[:2] == ["git", "fetch"] and on_fetch is not None:
+            on_fetch(cwd)
+        elif cmd[:2] == ["git", "checkout"] and project is not None:
+            (cwd / "pyproject.toml").write_text(project)
+
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return calls
+
+
+def _remote_refs(monkeypatch: pytest.MonkeyPatch, output: bytes) -> list[list[str]]:
+    """Serve a reference listing and record the requested refs."""
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **_options: object) -> subprocess.CompletedProcess[bytes]:
+        assert cmd[:2] == ["git", "ls-remote"]
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, output)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return calls
 
 
 # One per transport git can speak, including the ``git://`` daemon protocol
@@ -43,18 +91,20 @@ def _refuse_git(*_args: object, **_kwargs: object) -> NoReturn:
     raise AssertionError(msg)
 
 
-def _stalled_remote(cmd: list[str], **kwargs: object) -> object:
+def _stalled_remote(
+    cmd: list[str], *, cwd: str | Path, timeout: float | None = None, **_options: object
+) -> subprocess.CompletedProcess[bytes]:
     """Stand in for git talking to a remote that goes quiet after the handshake."""
     if cmd[1] in {"ls-remote", "fetch"}:
-        timeout = kwargs.get("timeout")
-        if not isinstance(timeout, (int, float)):
+        if not isinstance(timeout, (int, float)) or timeout <= 0:
             msg = f"unbounded git {cmd[1]} hangs on a stalled remote"
             raise AssertionError(msg)
-        raise subprocess.TimeoutExpired(cmd, float(timeout))
+
+        raise subprocess.TimeoutExpired(cmd, timeout)
 
     if cmd[1] == "init":
-        (Path(str(kwargs["cwd"])) / ".git").mkdir(exist_ok=True)
-    return type("P", (), {"returncode": 0})()
+        (Path(cwd) / ".git").mkdir()
+    return subprocess.CompletedProcess(cmd, 0)
 
 
 class TestResolveSha:
@@ -74,32 +124,19 @@ class TestResolveSha:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         sha = "1" * 40
-        recorded: list[list[str]] = []
-
-        class FakeProc:
-            stdout = f"{sha}\trefs/heads/main\n".encode()
-
-        def fake_run(cmd: list[str], **_kwargs: object) -> FakeProc:
-            recorded.append(cmd)
-            return FakeProc()
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
+        recorded = _remote_refs(monkeypatch, f"{sha}\trefs/heads/main\n".encode())
         req = VcsRequest("git", "https://x", "main", "")
+
         assert _resolve_sha(req, require_pin=False) == sha
-        assert recorded[0][:2] == ["git", "ls-remote"]
+        assert len(recorded) == 1
 
     def test_floating_no_match_raises(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        class EmptyProc:
-            stdout = b""
-
-        def fake_run(cmd: list[str], **_kwargs: object) -> EmptyProc:
-            return EmptyProc()
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
+        _remote_refs(monkeypatch, b"")
         req = VcsRequest("git", "https://x", "missing", "")
+
         with pytest.raises(VcsCloneError, match="no ref"):
             _resolve_sha(req, require_pin=False)
 
@@ -107,14 +144,9 @@ class TestResolveSha:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        class WeirdProc:
-            stdout = b"garbage\trefs/heads/main\n"
-
-        def fake_run(cmd: list[str], **_kwargs: object) -> WeirdProc:
-            return WeirdProc()
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
+        _remote_refs(monkeypatch, b"garbage\trefs/heads/main\n")
         req = VcsRequest("git", "https://x", "main", "")
+
         with pytest.raises(VcsCloneError, match="unexpected"):
             _resolve_sha(req, require_pin=False)
 
@@ -122,11 +154,12 @@ class TestResolveSha:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        def boom(cmd: list[str], **_kwargs: object) -> object:
+        def boom(cmd: list[str], **_kwargs: object) -> NoReturn:
             raise FileNotFoundError("git not on PATH")
 
         monkeypatch.setattr(subprocess, "run", boom)
         req = VcsRequest("git", "https://x", "main", "")
+
         with pytest.raises(VcsCloneError):
             _resolve_sha(req, require_pin=False)
 
@@ -166,15 +199,20 @@ class TestResolveShaAnnotatedTag:
         commit = "b" * 40
         queried: list[str] = []
 
-        def fake_run(cmd: list[str], **_kwargs: object) -> object:
+        def fake_run(
+            cmd: list[str], **_kwargs: object
+        ) -> subprocess.CompletedProcess[bytes]:
             queried.extend(cmd)
             lines = [f"{tag_object}\trefs/tags/v1"]
             if any(arg.endswith("^{}") for arg in cmd):
                 lines.append(f"{commit}\trefs/tags/v1^{{}}")
-            return type("P", (), {"stdout": ("\n".join(lines) + "\n").encode()})()
+            return subprocess.CompletedProcess(
+                cmd, 0, ("\n".join(lines) + "\n").encode()
+            )
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         req = VcsRequest("git", "https://x", "v1", "")
+
         assert _resolve_sha(req, require_pin=False) == commit
         assert "v1^{}" in queried
 
@@ -194,15 +232,13 @@ class TestResolveShaNonUtf8Ref:
         sibling = "a" * 40
         wanted = "b" * 40
 
-        def fake_run(cmd: list[str], **_kwargs: object) -> object:
-            lines = [
-                f"{sibling}\trefs/heads/".encode() + b"\xff/main",
-                f"{wanted}\trefs/heads/main".encode(),
-            ]
-            return type("P", (), {"stdout": b"\n".join(lines) + b"\n"})()
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
+        lines = [
+            f"{sibling}\trefs/heads/".encode() + b"\xff/main",
+            f"{wanted}\trefs/heads/main".encode(),
+        ]
+        _remote_refs(monkeypatch, b"\n".join(lines) + b"\n")
         req = VcsRequest("git", "https://x", "main", "")
+
         with pytest.raises(VcsCloneError, match="not valid UTF-8"):
             _resolve_sha(req, require_pin=False)
 
@@ -244,16 +280,22 @@ class TestStalledRemote:
         """A big repo sends nothing but keepalives while the server packs it."""
         bounds: dict[str, float] = {}
 
-        def fake_run(cmd: list[str], **kwargs: object) -> object:
-            timeout = kwargs.get("timeout")
-            if isinstance(timeout, (int, float)):
-                bounds[cmd[1]] = float(timeout)
+        def fake_run(
+            cmd: list[str],
+            *,
+            cwd: Path,
+            timeout: float | None = None,
+            **_options: object,
+        ) -> subprocess.CompletedProcess[bytes]:
+            if timeout is not None:
+                bounds[cmd[1]] = timeout
             if cmd[1] == "init":
-                (Path(str(kwargs["cwd"])) / ".git").mkdir(exist_ok=True)
-            return type("P", (), {"returncode": 0})()
+                (cwd / ".git").mkdir()
+            return subprocess.CompletedProcess(cmd, 0)
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         req = VcsRequest("git", "https://example.invalid/x/y.git", "a" * 40, "")
+
         prepare_clone(tmp_path, req, require_pin=True)
 
         assert bounds["fetch"] >= 15 * 60
@@ -265,22 +307,15 @@ class TestPrepareClone:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        sha = "c" * 40
-        dest = tmp_path / "vcs" / "1234567890abcdef" / sha
+        request = VcsRequest("git", "https://example/repo.git", "c" * 40, "")
+        dest = _checkout_path(tmp_path, request)
         _mark_complete(dest)
+        monkeypatch.setattr(subprocess, "run", _refuse_git)
 
-        monkeypatch.setattr(
-            "nab_index.vcs._checkout._repo_key", lambda _url: "1234567890abcdef"
-        )
+        clone = prepare_clone(tmp_path, request, require_pin=True)
 
-        def boom(*_args: object, **_kwargs: object) -> object:
-            raise AssertionError("subprocess.run should not be called")
-
-        monkeypatch.setattr(subprocess, "run", boom)
-        req = VcsRequest("git", "https://example/repo.git", sha, "")
-        clone = prepare_clone(tmp_path, req, require_pin=True)
         assert clone.path == dest
-        assert clone.commit_sha == sha
+        assert clone.commit_sha == request.ref
         assert clone.subdirectory == ""
 
     def test_partial_clone_wiped_and_retried(
@@ -288,75 +323,45 @@ class TestPrepareClone:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        sha = "d" * 40
-        repo_key = "fedcba9876543210"
-        dest = tmp_path / "vcs" / repo_key / sha
-        # Pre-populate dest WITHOUT a ``.git`` folder so the helper
-        # detects a partial clone and recreates it.
-        (dest / "garbage.txt").parent.mkdir(parents=True)
+        request = VcsRequest("git", "https://example/repo.git", "d" * 40, "")
+        dest = _checkout_path(tmp_path, request)
+        dest.mkdir(parents=True)
         (dest / "garbage.txt").write_text("stale")
+        calls = _record_checkout(monkeypatch)
 
-        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: repo_key)
+        clone = prepare_clone(tmp_path, request, require_pin=True)
 
-        run_calls: list[list[str]] = []
-
-        def fake_run(
-            cmd: list[str], **_kwargs: object
-        ) -> subprocess.CompletedProcess[bytes]:
-            run_calls.append(cmd)
-            if cmd[:3] == ["git", "init", "--quiet"]:
-                directory = _kwargs["cwd"]
-                assert isinstance(directory, Path)
-                (directory / ".git").mkdir(exist_ok=True)
-
-            return subprocess.CompletedProcess(cmd, 0)
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
-        req = VcsRequest("git", "https://example/repo.git", sha, "")
-        clone = prepare_clone(tmp_path, req, require_pin=True)
-        assert clone.commit_sha == sha
-        assert (clone.path / ".git").is_dir()
-        assert not (clone.path / "garbage.txt").exists()
-        # Three commands: init, fetch, checkout
-        assert len(run_calls) == 3
+        assert clone.path == dest
+        assert clone.commit_sha == request.ref
+        assert (dest / ".git").is_dir()
+        assert not (dest / "garbage.txt").exists()
+        assert [cmd[1] for cmd in calls] == ["init", "fetch", "checkout"]
 
     def test_failure_rolls_back(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        sha = "e" * 40
+        def fail_fetch(_path: Path) -> NoReturn:
+            raise subprocess.CalledProcessError(128, "git fetch")
 
-        def fake_run(
-            cmd: list[str], **_kwargs: object
-        ) -> subprocess.CompletedProcess[bytes]:
-            if cmd[:2] == ["git", "fetch"]:
-                raise subprocess.CalledProcessError(128, cmd)
+        _record_checkout(monkeypatch, on_fetch=fail_fetch)
+        request = VcsRequest("git", "https://example/repo.git", "e" * 40, "")
 
-            return subprocess.CompletedProcess(cmd, 0)
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
-        req = VcsRequest("git", "https://example/repo.git", sha, "")
         with pytest.raises(VcsCloneError, match="failed to clone"):
-            prepare_clone(tmp_path, req, require_pin=True)
-        # Cache directory should not contain a partial clone
-        cache = tmp_path / "vcs"
-        if cache.exists():
-            for entry in cache.rglob("*"):
-                assert (
-                    not entry.is_dir()
-                    or entry.name == "vcs"
-                    or not list(entry.iterdir())
-                ), f"partial clone left behind at {entry}"
+            prepare_clone(tmp_path, request, require_pin=True)
+
+        repository = _checkout_path(tmp_path, request).parent
+        assert not list(repository.iterdir())
 
     def test_non_executable_git_fails_the_clone(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A git that is present but not runnable fails the clone, not the process."""
+        """Translate a permission failure from the Git executable."""
 
-        def boom(_cmd: list[str], **_kwargs: object) -> object:
+        def boom(_cmd: list[str], **_kwargs: object) -> NoReturn:
             raise PermissionError(errno.EACCES, "Permission denied", "git")
 
         monkeypatch.setattr(subprocess, "run", boom)
@@ -370,35 +375,30 @@ class TestPrepareClone:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        sha = "f" * 40
+        def interrupt_fetch(cwd: Path) -> NoReturn:
+            (cwd / ".git" / "partial").touch()
+            raise KeyboardInterrupt
 
-        def fake_run(cmd: list[str], **kwargs: object) -> object:
-            cwd = Path(str(kwargs["cwd"]))
-            if cmd[:2] == ["git", "init"]:
-                (cwd / ".git").mkdir()
-            if cmd[:2] == ["git", "fetch"]:
-                (cwd / ".git" / "partial").touch()
-                raise KeyboardInterrupt
-            return type("P", (), {"returncode": 0})()
+        _record_checkout(monkeypatch, on_fetch=interrupt_fetch)
+        request = VcsRequest("git", "https://example/repo.git", "f" * 40, "")
 
-        monkeypatch.setattr(subprocess, "run", fake_run)
-        req = VcsRequest("git", "https://example/repo.git", sha, "")
         with pytest.raises(KeyboardInterrupt):
-            prepare_clone(tmp_path, req, require_pin=True)
+            prepare_clone(tmp_path, request, require_pin=True)
 
-        assert list((tmp_path / "vcs").rglob("*.tmp")) == []
+        repository = _checkout_path(tmp_path, request).parent
+        assert not list(repository.iterdir())
 
     def test_subdirectory_propagates(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        sha = "f" * 40
-        dest = tmp_path / "vcs" / "k" / sha
-        _mark_complete(dest)
-        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: "k")
-        req = VcsRequest("git", "https://example/r.git", sha, "subpkg")
-        clone = prepare_clone(tmp_path, req, require_pin=True)
+        request = VcsRequest("git", "https://example/r.git", "f" * 40, "subpkg")
+        _mark_complete(_checkout_path(tmp_path, request))
+        monkeypatch.setattr(subprocess, "run", _refuse_git)
+
+        clone = prepare_clone(tmp_path, request, require_pin=True)
+
         assert clone.subdirectory == "subpkg"
 
     def test_init_only_tree_from_interrupted_fetch_is_recloned(
@@ -406,28 +406,14 @@ class TestPrepareClone:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A tree whose fetch never finished is discarded and recloned.
-
-        ``git init`` creates ``.git`` before the network fetch runs, so a
-        run killed mid-fetch leaves a tree containing only ``.git``.
-        """
-        sha = "d" * 40
-        repo_key = "aaaa0000bbbb1111"
-        dest = tmp_path / "vcs" / repo_key / sha
+        """A Git directory alone does not prove that checkout finished."""
+        request = VcsRequest("git", "https://example/repo.git", "d" * 40, "")
+        dest = _checkout_path(tmp_path, request)
         (dest / ".git").mkdir(parents=True)
-        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: repo_key)
+        _record_checkout(monkeypatch, project="[project]\n")
 
-        def fake_run(cmd: list[str], **kwargs: object) -> object:
-            cwd = Path(str(kwargs["cwd"]))
-            if cmd[:2] == ["git", "init"]:
-                (cwd / ".git").mkdir(exist_ok=True)
-            if cmd[:2] == ["git", "checkout"]:
-                (cwd / "pyproject.toml").write_text("[project]\n")
-            return type("P", (), {"returncode": 0})()
+        clone = prepare_clone(tmp_path, request, require_pin=True)
 
-        monkeypatch.setattr(subprocess, "run", fake_run)
-        req = VcsRequest("git", "https://example/repo.git", sha, "")
-        clone = prepare_clone(tmp_path, req, require_pin=True)
         assert clone.path == dest
         assert (dest / "pyproject.toml").is_file()
 
@@ -436,27 +422,20 @@ class TestPrepareClone:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Mid-fetch state must not appear at the shared cache path."""
-        sha = "e" * 40
-        repo_key = "cccc2222dddd3333"
-        dest = tmp_path / "vcs" / repo_key / sha
-        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: repo_key)
-        dest_seen_during_fetch: list[bool] = []
+        """Publish the tree only after fetch and checkout complete."""
+        request = VcsRequest("git", "https://example/repo.git", "e" * 40, "")
+        dest = _checkout_path(tmp_path, request)
 
-        def fake_run(cmd: list[str], **kwargs: object) -> object:
-            cwd = Path(str(kwargs["cwd"]))
-            if cmd[:2] == ["git", "init"]:
-                (cwd / ".git").mkdir(exist_ok=True)
-            if cmd[:2] == ["git", "fetch"]:
-                dest_seen_during_fetch.append(dest.exists())
-            if cmd[:2] == ["git", "checkout"]:
-                (cwd / "pyproject.toml").write_text("[project]\n")
-            return type("P", (), {"returncode": 0})()
+        def check_unpublished(_path: Path) -> None:
+            assert not dest.exists()
 
-        monkeypatch.setattr(subprocess, "run", fake_run)
-        req = VcsRequest("git", "https://example/repo.git", sha, "")
-        clone = prepare_clone(tmp_path, req, require_pin=True)
-        assert dest_seen_during_fetch == [False]
+        calls = _record_checkout(
+            monkeypatch, on_fetch=check_unpublished, project="[project]\n"
+        )
+
+        clone = prepare_clone(tmp_path, request, require_pin=True)
+
+        assert [cmd[1] for cmd in calls].count("fetch") == 1
         assert clone.path == dest
         assert (dest / "pyproject.toml").is_file()
 
@@ -465,60 +444,46 @@ class TestPrepareClone:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """When a concurrent run finishes first, its clone is used as-is."""
-        sha = "f" * 40
-        repo_key = "eeee4444ffff5555"
-        dest = tmp_path / "vcs" / repo_key / sha
-        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: repo_key)
+        """Keep the clone that a concurrent run completed first."""
+        request = VcsRequest("git", "https://example/repo.git", "f" * 40, "")
+        dest = _checkout_path(tmp_path, request)
 
-        def fake_run(cmd: list[str], **kwargs: object) -> object:
-            cwd = Path(str(kwargs["cwd"]))
-            if cmd[:2] == ["git", "init"]:
-                (cwd / ".git").mkdir(exist_ok=True)
-            if cmd[:2] == ["git", "fetch"]:
-                _mark_complete(dest)
-                (dest / "pyproject.toml").write_text("winner")
-            if cmd[:2] == ["git", "checkout"]:
-                (cwd / "pyproject.toml").write_text("loser")
-            return type("P", (), {"returncode": 0})()
+        def publish_winner(_path: Path) -> None:
+            _mark_complete(dest)
+            (dest / "pyproject.toml").write_text("winner")
 
-        monkeypatch.setattr(subprocess, "run", fake_run)
-        req = VcsRequest("git", "https://example/repo.git", sha, "")
-        clone = prepare_clone(tmp_path, req, require_pin=True)
+        _record_checkout(monkeypatch, on_fetch=publish_winner, project="loser")
+
+        clone = prepare_clone(tmp_path, request, require_pin=True)
+
         assert clone.path == dest
         assert (dest / "pyproject.toml").read_text() == "winner"
-        assert [p for p in dest.parent.iterdir() if p != dest] == []
+        assert list(dest.parent.iterdir()) == [dest]
 
     def test_unmarked_tree_appearing_during_clone_raises(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A foreign unmarked tree blocking the cache path fails loudly."""
-        sha = "a" * 40
-        repo_key = "9999888877776666"
-        dest = tmp_path / "vcs" / repo_key / sha
-        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: repo_key)
+        """A foreign unmarked tree blocks publication."""
+        request = VcsRequest("git", "https://example/repo.git", "a" * 40, "")
+        dest = _checkout_path(tmp_path, request)
 
-        def fake_run(cmd: list[str], **kwargs: object) -> object:
-            cwd = Path(str(kwargs["cwd"]))
-            if cmd[:2] == ["git", "init"]:
-                (cwd / ".git").mkdir(exist_ok=True)
-            if cmd[:2] == ["git", "fetch"]:
-                (dest / ".git").mkdir(parents=True)
-            return type("P", (), {"returncode": 0})()
+        def publish_incomplete(_path: Path) -> None:
+            (dest / ".git").mkdir(parents=True)
 
-        monkeypatch.setattr(subprocess, "run", fake_run)
-        req = VcsRequest("git", "https://example/repo.git", sha, "")
+        _record_checkout(monkeypatch, on_fetch=publish_incomplete)
+
         with pytest.raises(VcsCloneError, match="could not be moved into place"):
-            prepare_clone(tmp_path, req, require_pin=True)
-        assert [p for p in dest.parent.iterdir() if p != dest] == []
+            prepare_clone(tmp_path, request, require_pin=True)
+
+        assert list(dest.parent.iterdir()) == [dest]
 
     def test_unreadable_winner_reports_a_clone_error(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         request = VcsRequest("git", "https://example/repo.git", "a" * 40, "")
-        dest = tmp_path / "vcs" / _repo_key(request.repo_url) / request.ref
+        dest = _checkout_path(tmp_path, request)
         refused = PermissionError("cannot read the completion marker")
 
         def publish_winner(_url: str, _sha: str, _stage: Path) -> None:
@@ -543,7 +508,7 @@ class TestPrepareClone:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         request = VcsRequest("git", "https://example/repo.git", "b" * 40, "pkg")
-        dest = tmp_path / "vcs" / _repo_key(request.repo_url) / request.ref
+        dest = _checkout_path(tmp_path, request)
 
         def publish_after_lookup(path: Path) -> bool:
             found = _clone_complete(path)
@@ -579,13 +544,15 @@ def _deny_below(monkeypatch: pytest.MonkeyPatch, ancestor: Path) -> None:
         if ancestor in path.parents:
             raise PermissionError(errno.EACCES, "Permission denied", str(path))
 
-    def denying_stat(self: Path, *args: Any, **kwargs: Any) -> Any:
+    def denying_stat(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
         refuse(self)
-        return original_stat(self, *args, **kwargs)
+        return original_stat(self, follow_symlinks=follow_symlinks)
 
-    def denying_mkdir(self: Path, *args: Any, **kwargs: Any) -> None:
+    def denying_mkdir(
+        self: Path, mode: int = 0o777, *, parents: bool = False, exist_ok: bool = False
+    ) -> None:
         refuse(self)
-        original_mkdir(self, *args, **kwargs)
+        original_mkdir(self, mode, parents=parents, exist_ok=exist_ok)
 
     monkeypatch.setattr(Path, "stat", denying_stat)
     monkeypatch.setattr(Path, "mkdir", denying_mkdir)
@@ -607,10 +574,17 @@ class TestUnusableCacheEntry:
         vcs_dir = tmp_path / "vcs"
         original_mkdir = Path.mkdir
 
-        def failing_mkdir(self: Path, *args: Any, **kwargs: Any) -> None:
+        def failing_mkdir(
+            self: Path,
+            mode: int = 0o777,
+            *,
+            parents: bool = False,
+            exist_ok: bool = False,
+        ) -> None:
             if self == vcs_dir:
                 raise PermissionError(errno.EACCES, "Permission denied", str(self))
-            original_mkdir(self, *args, **kwargs)
+
+            original_mkdir(self, mode, parents=parents, exist_ok=exist_ok)
 
         monkeypatch.setattr(Path, "mkdir", failing_mkdir)
         req = VcsRequest("git", "https://example/repo.git", "a" * 40, "")
@@ -662,13 +636,12 @@ class TestUnusableCacheEntry:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """The pre-clone wipe's own refusal is reported, and nothing clones over it."""
-        sha = "c" * 40
-        repo_key = "5555666677778888"
-        (tmp_path / "vcs" / repo_key / sha / "objects").mkdir(parents=True)
-        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: repo_key)
+        request = VcsRequest("git", "https://example/repo.git", "c" * 40, "")
+        dest = _checkout_path(tmp_path, request)
+        (dest / "objects").mkdir(parents=True)
 
         def failing_rmtree(
-            path: object, *, ignore_errors: bool = False, **_kwargs: object
+            path: Path, *, ignore_errors: bool = False, **_kwargs: object
         ) -> None:
             """Refuse the wipe, but honour ignore_errors so a silenced wipe shows."""
             if ignore_errors:
@@ -676,16 +649,10 @@ class TestUnusableCacheEntry:
             raise PermissionError(errno.EACCES, "Permission denied", str(path))
 
         monkeypatch.setattr(shutil, "rmtree", failing_rmtree)
-
-        def boom(*_args: object, **_kwargs: object) -> object:
-            msg = "an unwiped cache path must not be cloned over"
-            raise AssertionError(msg)
-
-        monkeypatch.setattr(subprocess, "run", boom)
-        req = VcsRequest("git", "https://example/repo.git", sha, "")
+        monkeypatch.setattr(subprocess, "run", _refuse_git)
 
         with pytest.raises(VcsCloneError, match="is unusable") as excinfo:
-            prepare_clone(tmp_path, req, require_pin=True)
+            prepare_clone(tmp_path, request, require_pin=True)
 
         assert "Permission denied" in str(excinfo.value)
 
@@ -710,16 +677,8 @@ class TestCacheLayout:
         requirement_url: str,
         monkeypatch: pytest.MonkeyPatch,
     ) -> tuple[Path, list[list[str]]]:
-        """Clone a ``git+`` URL with git stubbed; return the tree and the argv."""
-        argv: list[list[str]] = []
-
-        def fake_run(cmd: list[str], **kwargs: object) -> object:
-            argv.append(cmd)
-            if cmd[:2] == ["git", "init"]:
-                (Path(str(kwargs["cwd"])) / ".git").mkdir(exist_ok=True)
-            return type("P", (), {"returncode": 0})()
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
+        """Record the Git arguments used to create the cached tree."""
+        argv = _record_checkout(monkeypatch)
         clone = prepare_clone(
             cache_root,
             VcsRequest.parse(requirement_url),
@@ -812,14 +771,17 @@ class TestAmbientGitEnvironment:
         """Run _resolve_sha against a fake git and return each call's GIT_ vars."""
         seen: list[dict[str, str]] = []
 
-        def fake_run(cmd: list[str], **kwargs: object) -> object:
-            env = kwargs["env"]
-            assert isinstance(env, dict)
+        def fake_run(
+            cmd: list[str], *, env: dict[str, str], **_options: object
+        ) -> subprocess.CompletedProcess[bytes]:
             seen.append({k: v for k, v in env.items() if k.startswith("GIT_")})
-            return type("P", (), {"stdout": f"{sha}\trefs/heads/main\n".encode()})()
+            return subprocess.CompletedProcess(
+                cmd, 0, f"{sha}\trefs/heads/main\n".encode()
+            )
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         req = VcsRequest("git", "https://example/repo.git", "main", "")
+
         assert _resolve_sha(req, require_pin=False) == sha
         return seen
 
@@ -847,17 +809,17 @@ class TestAmbientGitEnvironment:
         sha = "a" * 40
         seen: list[dict[str, str]] = []
 
-        def fake_run(cmd: list[str], **kwargs: object) -> object:
-            env = kwargs["env"]
-            assert isinstance(env, dict)
+        def fake_run(
+            cmd: list[str], *, cwd: Path, env: dict[str, str], **_options: object
+        ) -> subprocess.CompletedProcess[bytes]:
             seen.append({k: v for k, v in env.items() if k.startswith("GIT_")})
-            cwd = Path(str(kwargs["cwd"]))
             if cmd[:2] == ["git", "init"]:
                 (cwd / ".git").mkdir(exist_ok=True)
-            return type("P", (), {"returncode": 0})()
+            return subprocess.CompletedProcess(cmd, 0)
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         req = VcsRequest("git", "https://example/repo.git", sha, "")
+
         prepare_clone(tmp_path, req, require_pin=True)
 
         assert len(seen) == 3
@@ -895,14 +857,17 @@ class TestAmbientGitEnvironment:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A marker write that fails is local state, not an unreachable remote."""
+        """Report a failed local marker write as a cache failure."""
         sha = "c" * 40
 
-        def fake_run(cmd: list[str], **_kwargs: object) -> object:
-            return type("P", (), {"returncode": 0})()
+        def fake_run(
+            cmd: list[str], **_kwargs: object
+        ) -> subprocess.CompletedProcess[bytes]:
+            return subprocess.CompletedProcess(cmd, 0)
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         req = VcsRequest("git", "https://example/repo.git", sha, "")
+
         with pytest.raises(VcsCloneError) as caught:
             prepare_clone(tmp_path, req, require_pin=True)
 
@@ -1022,77 +987,46 @@ class TestOfflineClone:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        sha = "b" * 40
-        dest = tmp_path / "vcs" / "k" / sha
+        request = VcsRequest("git", "https://example.com/repo.git", "b" * 40, "")
+        dest = _checkout_path(tmp_path, request)
         _mark_complete(dest)
-        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: "k")
         monkeypatch.setattr(subprocess, "run", _refuse_git)
-        req = VcsRequest("git", "https://example.com/repo.git", sha, "")
-        clone = prepare_clone(tmp_path, req, require_pin=True, offline=True)
+
+        clone = prepare_clone(tmp_path, request, require_pin=True, offline=True)
+
         assert clone.path == dest
-        assert clone.commit_sha == sha
+        assert clone.commit_sha == request.ref
 
     def test_floating_ref_is_not_resolved(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A warm clone cache does not allow an ls-remote for a branch."""
-        sha = "c" * 40
-        _mark_complete(tmp_path / "vcs" / "k" / sha)
-        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: "k")
+        """A cached commit does not allow an offline branch lookup."""
+        request = VcsRequest("git", "https://example.com/repo.git", "main", "")
+        _mark_complete(_checkout_path(tmp_path, request, "c" * 40))
         monkeypatch.setattr(subprocess, "run", _refuse_git)
-        req = VcsRequest("git", "https://example.com/repo.git", "main", "")
+
         with pytest.raises(VcsCloneError, match="offline"):
-            prepare_clone(tmp_path, req, require_pin=False, offline=True)
+            prepare_clone(tmp_path, request, require_pin=False, offline=True)
 
-    def test_file_url_repo_still_clones(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
+    @pytest.mark.parametrize("with_host", [False, True], ids=["local", "host"])
+    def test_file_url_still_clones(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, with_host: bool
     ) -> None:
-        """A ``file://`` repo is read by path, like a ``file:`` archive URL."""
-        sha = "d" * 40
-        commands: list[str] = []
+        """Git reads both file URLs through the filesystem, including UNC paths."""
+        repo = (
+            "file://server/share/repo.git"
+            if with_host
+            else (tmp_path / "repo").as_uri()
+        )
+        request = VcsRequest("git", repo, "f" * 40, "")
+        calls = _record_checkout(monkeypatch)
 
-        def fake_run(cmd: list[str], **kwargs: object) -> object:
-            commands.append(cmd[1])
-            cwd = Path(str(kwargs["cwd"]))
-            if cmd[:2] == ["git", "init"]:
-                (cwd / ".git").mkdir(exist_ok=True)
-            return type("P", (), {"returncode": 0})()
+        clone = prepare_clone(tmp_path, request, require_pin=True, offline=True)
 
-        monkeypatch.setattr(subprocess, "run", fake_run)
-        req = VcsRequest("git", (tmp_path / "repo").as_uri(), sha, "")
-        clone = prepare_clone(tmp_path, req, require_pin=True, offline=True)
-        assert clone.commit_sha == sha
-        assert commands == ["init", "fetch", "checkout"]
-
-    def test_file_url_with_a_host_still_clones(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """An authority does not make a ``file://`` repo a network fetch.
-
-        git drops it on POSIX and reads a UNC path on Windows, both filesystem
-        calls. Offline blocks network requests issued by nab.
-        """
-        sha = "f" * 40
-        commands: list[str] = []
-
-        def fake_run(cmd: list[str], **kwargs: object) -> object:
-            commands.append(cmd[1])
-            cwd = Path(str(kwargs["cwd"]))
-            if cmd[:2] == ["git", "init"]:
-                (cwd / ".git").mkdir(exist_ok=True)
-            return type("P", (), {"returncode": 0})()
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
-        req = VcsRequest("git", "file://server/share/repo.git", sha, "")
-        clone = prepare_clone(tmp_path, req, require_pin=True, offline=True)
-        assert clone.commit_sha == sha
-        assert commands == ["init", "fetch", "checkout"]
+        assert clone.commit_sha == request.ref
+        assert [cmd[1] for cmd in calls] == ["init", "fetch", "checkout"]
 
     def test_file_url_floating_ref_still_resolves(
         self,
@@ -1100,14 +1034,11 @@ class TestOfflineClone:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         sha = "e" * 40
-        _mark_complete(tmp_path / "vcs" / "k" / sha)
-        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: "k")
+        request = VcsRequest("git", (tmp_path / "repo").as_uri(), "main", "")
+        _mark_complete(_checkout_path(tmp_path, request, sha))
+        calls = _remote_refs(monkeypatch, f"{sha}\trefs/heads/main\n".encode())
 
-        def fake_run(cmd: list[str], **_kwargs: object) -> object:
-            assert cmd[:2] == ["git", "ls-remote"]
-            return type("P", (), {"stdout": f"{sha}\trefs/heads/main\n".encode()})()
+        clone = prepare_clone(tmp_path, request, require_pin=False, offline=True)
 
-        monkeypatch.setattr(subprocess, "run", fake_run)
-        req = VcsRequest("git", (tmp_path / "repo").as_uri(), "main", "")
-        clone = prepare_clone(tmp_path, req, require_pin=False, offline=True)
         assert clone.commit_sha == sha
+        assert len(calls) == 1

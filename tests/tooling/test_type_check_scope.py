@@ -17,6 +17,7 @@ def test_checker_settings_cover_every_shipped_tree() -> None:
         "tasks",
         "tests",
         "nab-candidates/tests",
+        "nab-index/tests",
         "nab-markersets/tests",
         "nab-resolver/tests",
     }

@@ -6,6 +6,7 @@ import pytest
 
 from nab_index.simple._records import parse_files
 from nab_index.simple.files import WheelFile
+from nab_index.simple.json_values import JsonObject, JsonValue
 
 
 @pytest.mark.parametrize(
@@ -26,14 +27,13 @@ from nab_index.simple.files import WheelFile
     ],
 )
 def test_hashes_are_normalized(
-    file_entry: dict[str, object], hashes: dict[str, str], expected: dict[str, str]
+    file_entry: JsonObject, hashes: JsonObject, expected: dict[str, str]
 ) -> None:
-    files = parse_files(
-        {"files": [file_entry | {"hashes": hashes}]}, "https://example.com/", "foo"
-    )
+    file_entry["hashes"] = hashes
 
-    assert len(files) == 1
-    assert dict(files[0].hashes) == expected
+    (record,) = parse_files({"files": [file_entry]}, "https://example.com/", "foo")
+
+    assert dict(record.hashes) == expected
 
 
 @pytest.mark.parametrize(
@@ -49,15 +49,12 @@ def test_hashes_are_normalized(
         pytest.param(None, None, id="null"),
     ],
 )
-def test_size(
-    file_entry: dict[str, object], value: object, expected: int | None
-) -> None:
-    files = parse_files(
-        {"files": [file_entry | {"size": value}]}, "https://example.com/", "foo"
-    )
+def test_size(file_entry: JsonObject, value: JsonValue, expected: int | None) -> None:
+    file_entry["size"] = value
 
-    assert len(files) == 1
-    assert files[0].size == expected
+    (record,) = parse_files({"files": [file_entry]}, "https://example.com/", "foo")
+
+    assert record.size == expected
 
 
 @pytest.mark.parametrize(
@@ -70,34 +67,29 @@ def test_size(
     ],
 )
 def test_upload_time(
-    file_entry: dict[str, object], value: object, expected: str | None
+    file_entry: JsonObject, value: JsonValue, expected: str | None
 ) -> None:
-    files = parse_files(
-        {"files": [file_entry | {"upload-time": value}]}, "https://example.com/", "foo"
-    )
+    file_entry["upload-time"] = value
 
-    assert len(files) == 1
-    assert files[0].upload_time == expected
+    (record,) = parse_files({"files": [file_entry]}, "https://example.com/", "foo")
+
+    assert record.upload_time == expected
 
 
-def test_absent_optional_fields(file_entry: dict[str, object]) -> None:
-    files = parse_files({"files": [file_entry]}, "https://example.com/", "foo")
+def test_absent_optional_fields(file_entry: JsonObject) -> None:
+    (record,) = parse_files({"files": [file_entry]}, "https://example.com/", "foo")
 
-    assert len(files) == 1
-    assert files[0].size is None
-    assert files[0].upload_time is None
+    assert record.size is None
+    assert record.upload_time is None
 
 
 @pytest.mark.parametrize("value", ["a" * 64, [["sha256", "a" * 64]], True, 42, None])
-def test_non_table_hashes_are_ignored(
-    file_entry: dict[str, object], value: object
-) -> None:
-    files = parse_files(
-        {"files": [file_entry | {"hashes": value}]}, "https://example.com/", "foo"
-    )
+def test_non_table_hashes_are_ignored(file_entry: JsonObject, value: JsonValue) -> None:
+    file_entry["hashes"] = value
 
-    assert len(files) == 1
-    assert files[0].hashes == ()
+    (record,) = parse_files({"files": [file_entry]}, "https://example.com/", "foo")
+
+    assert record.hashes == ()
 
 
 @pytest.mark.parametrize(
@@ -110,20 +102,17 @@ def test_non_table_hashes_are_ignored(
     ],
 )
 def test_core_metadata_preserves_table_and_boolean_meanings(
-    wheel_entry: dict[str, object],
-    value: object,
+    wheel_entry: JsonObject,
+    value: JsonValue,
     expected: tuple[str, str] | None,
     *,
     advertised: bool,
 ) -> None:
-    entry = wheel_entry | {
-        "core-metadata": value,
-        "dist-info-metadata": {"sha256": "b" * 64},
-    }
-    files = parse_files({"files": [entry]}, "https://example.com/", "foo")
+    wheel_entry["core-metadata"] = value
+    wheel_entry["dist-info-metadata"] = {"sha256": "b" * 64}
 
-    assert len(files) == 1
-    wheel = files[0]
+    (wheel,) = parse_files({"files": [wheel_entry]}, "https://example.com/", "foo")
+
     assert isinstance(wheel, WheelFile)
     assert wheel.has_metadata is advertised
     assert wheel.metadata_hash == expected
