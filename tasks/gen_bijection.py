@@ -35,7 +35,8 @@ from __future__ import annotations
 
 def main(argv: list[str] | None = None) -> int:
     """Write or check the generated module, returning the process status."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    description = __doc__.partition("\n")[0] if __doc__ else None
+    parser = argparse.ArgumentParser(description=description)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--write", action="store_true", help="rewrite the module")
     action.add_argument("--check", action="store_true", help="report a stale module")
