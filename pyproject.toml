@@ -582,6 +582,7 @@ include = [
     "nab-provider/src",
     "nab-project/src",
     "nab-index/src",
+    "nab-index/tests",
     "src",
     "tests/_dispatch_fixture.py",
     "tests/cli_bijection.py",
