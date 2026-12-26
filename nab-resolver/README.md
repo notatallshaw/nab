@@ -30,7 +30,7 @@ version you tested.
 | `nab_resolver.result`      | `IncompleteSelectionError`, `dependency_origins`, `walk_selected`                                                            |
 | `nab_resolver.errors`      | `ResolutionError`, `ResolutionTerminatedError`, `ResolutionLimitError`, `ResolutionInvariantError`, `ResolutionStalledError` |
 | `nab_resolver.diagnostics` | `DiagnosticMessage`, `Suggestion`, `error_message`, `suggestion_lines`                                                       |
-| `nab_resolver.testing`     | `ProviderScenario`, `ProviderConformanceError`, `check_provider`, `check_provider_scenarios`                                 |
+| `nab_resolver.testing`     | `ProviderScenario`, `ProviderConformanceError`, `check_provider`, `check_provider_scenarios`, `check_resolution_scenarios`   |
 
 Import the names you need from their modules. Importing `nab_resolver` alone loads no submodules.
 `nab_resolver._search` contains the internal search phases and can change in any release.

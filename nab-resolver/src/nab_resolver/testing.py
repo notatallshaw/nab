@@ -1,7 +1,8 @@
-"""Small, reusable checks for implementations of ResolverProvider."""
+"""Reusable conformance checks for providers and complete dependency resolutions."""
 
 from __future__ import annotations
 
+from collections import Counter
 from copy import copy
 from itertools import product
 from math import prod
@@ -36,6 +37,7 @@ __all__ = [
     "ProviderScenario",
     "check_provider",
     "check_provider_scenarios",
+    "check_resolution_scenarios",
 ]
 
 # Two roots and their shared dependency need three package keys.
@@ -87,7 +89,7 @@ class ProviderScenario(Generic[_PackageType, VersionType]):
 
 
 class ProviderConformanceError(ValueError):
-    """The observed provider behavior disagrees with the named fixture."""
+    """The observed result or provider behavior disagrees with the named fixture."""
 
     def __init__(self, scenario: str, detail: str) -> None:
         """Identify the scenario whose contract failed."""
@@ -195,54 +197,48 @@ def _check_range_type(
         _checked_singleton(range_type, version, versions)
 
 
-def _valid_selection(
+def _reachable_if_valid(
     selection: Mapping[_PackageType, VersionType],
     requirements: _Membership[_PackageType, VersionType],
     graph: _OracleGraph[_PackageType, VersionType],
     constraints: _Membership[_PackageType, VersionType],
-) -> bool:
-    """Check reachable dependencies using sets, without resolver range operations."""
+) -> set[_PackageType] | None:
+    """Return the reachable packages, or None if a pin violates a requirement."""
     pending = list(requirements.items())
     visited: set[_PackageType] = set()
 
     while pending:
         package, allowed = pending.pop()
         if package not in selection or selection[package] not in allowed:
-            return False
+            return None
 
         version = selection[package]
         if package in constraints and version not in constraints[package]:
-            return False
+            return None
+
         if package not in visited:
             visited.add(package)
             pending.extend(graph[package][version].items())
 
-    return True
+    return visited
 
 
 def _has_solution(
     requirements: _Membership[_PackageType, VersionType],
     graph: _OracleGraph[_PackageType, VersionType],
     constraints: _Membership[_PackageType, VersionType],
-    max_combinations: int,
 ) -> bool:
     """Try every combination of fixture versions, without querying a provider."""
     domains = {
         package: tuple(versions) for package, versions in graph.items() if versions
     }
-    combinations = prod(len(versions) for versions in domains.values())
 
-    if max_combinations < 1 or combinations > max_combinations:
-        message = (
-            f"fixture needs {combinations} combinations; budget is {max_combinations}"
-        )
-        raise ValueError(message)
-
-    # The closure check ignores choices outside the required dependency graph.
+    # An empty selection is valid when there are no roots.
     return any(
-        _valid_selection(
+        _reachable_if_valid(
             dict(zip(domains, choices, strict=True)), requirements, graph, constraints
         )
+        is not None
         for choices in product(*domains.values())
     )
 
@@ -558,23 +554,10 @@ def _check_solution(
     constraints: _Membership[_PackageType, VersionType],
 ) -> None:
     """Check the result's pins, reachable packages, edges and roots independently."""
-    if not _valid_selection(solution.pins, requirements, graph, constraints):
+    reachable = _reachable_if_valid(solution.pins, requirements, graph, constraints)
+    if reachable is None:
         msg = f"solution violates fixture requirements: pins {solution.pins!r}"
         raise ProviderConformanceError(scenario, msg)
-
-    reachable: set[_PackageType] = set()
-    pending = list(requirements)
-    edges: set[tuple[_PackageType, _PackageType]] = set()
-
-    while pending:
-        package = pending.pop()
-        if package in reachable:
-            continue
-
-        reachable.add(package)
-        dependencies = graph[package][solution.pins[package]]
-        edges.update((package, child) for child in dependencies)
-        pending.extend(dependencies)
 
     _compare(
         scenario,
@@ -582,11 +565,18 @@ def _check_solution(
         expected=reachable,
         observed=solution.pins.keys(),
     )
+
+    # Installers may visit dependencies in different orders. Each edge occurs once.
+    edges = Counter(
+        (package, child)
+        for package in reachable
+        for child in graph[package][solution.pins[package]]
+    )
     _compare(
         scenario,
         "solution edges differ from fixture dependencies",
         expected=edges,
-        observed=set(solution.edges),
+        observed=Counter(solution.edges),
     )
     _compare(
         scenario,
@@ -597,7 +587,7 @@ def _check_solution(
 
 
 class _ResolutionQuery(Generic[_PackageType, VersionType]):
-    """Pair a provider's actual input scope with independent root membership."""
+    """Keep the original root membership for one resolution attempt."""
 
     __slots__ = ("membership", "scenario")
 
@@ -608,6 +598,27 @@ class _ResolutionQuery(Generic[_PackageType, VersionType]):
     ) -> None:
         self.scenario = scenario
         self.membership = membership
+
+    def check(
+        self,
+        solution: Solution[_PackageType, VersionType] | None,
+        expected: _FixtureMembership[_PackageType, VersionType],
+        *,
+        error: ResolutionError | None = None,
+    ) -> None:
+        """Validate a plan or verify that no assignment could work."""
+        if solution is not None:
+            _check_solution(
+                self.scenario.name,
+                solution,
+                self.membership,
+                expected.graph,
+                expected.constraints,
+            )
+        elif _has_solution(self.membership, expected.graph, expected.constraints):
+            source = "provider" if error is not None else "resolver"
+            msg = f"{source} rejected a satisfiable fixture"
+            raise ProviderConformanceError(self.scenario.name, msg) from error
 
 
 def _resolution_queries(
@@ -692,11 +703,18 @@ def check_provider(
     probe_state may return an independent snapshot of decision state; exclude
     permitted cache and diagnostic changes from that snapshot.
     """
-    # Freeze inputs before provider construction, including shared range values.
+    # Bound the work before calling the provider. Only a conflict needs enumeration.
     expected = _fixture_membership(scenario)
-    _has_solution(
-        expected.requirements, expected.graph, expected.constraints, max_combinations
+    combinations = prod(
+        len(versions) for versions in expected.graph.values() if versions
     )
+    if combinations > max_combinations:
+        message = (
+            f"fixture needs {combinations} combinations, exceeding the budget "
+            f"of {max_combinations}"
+        )
+        raise ValueError(message)
+
     supplied_versions = tuple(
         dict.fromkeys(
             (
@@ -714,9 +732,6 @@ def check_provider(
     queries = _resolution_queries(scenario, expected, range_type, supplied_versions)
     for query in queries:
         _check_fixture(scenario, expected)
-        possible = _has_solution(
-            query.membership, expected.graph, expected.constraints, max_combinations
-        )
 
         # Provider state belongs to one resolution; shared caches belong to its factory.
         provider = _CheckingProvider(
@@ -738,27 +753,32 @@ def check_provider(
         except ResolutionError as error:
             if error.incompatibility is None:
                 raise
-            if possible:
-                msg = "provider rejected a satisfiable fixture"
-                raise ProviderConformanceError(scenario.name, msg) from error
+
+            query.check(None, expected, error=error)
         else:
-            _check_solution(
-                scenario.name,
-                solution,
-                query.membership,
-                expected.graph,
-                expected.constraints,
-            )
+            query.check(solution, expected)
 
         _check_fixture(scenario, expected)
 
 
 def _scenarios(
     packages: Sequence[_PackageType],
-    versions: Sequence[VersionType],
+    versions: tuple[VersionType, ...],
     range_type: type[RangeProtocol[VersionType]],
 ) -> tuple[ProviderScenario[_PackageType, VersionType], ...]:
     """Build a bounded suite from the caller's package and version key types."""
+    packages = tuple(packages)
+    if (
+        len(packages) != _SCENARIO_PACKAGE_COUNT
+        or len(versions) != _SCENARIO_VERSION_COUNT
+        or len(set(packages)) != len(packages)
+        or len(set(versions)) != len(versions)
+    ):
+        message = "provide three distinct package keys and two distinct version keys"
+        raise ValueError(message)
+
+    _check_range_type(range_type, versions)
+
     first_package, second_package, third_package = packages
     first_version, second_version = versions
     any_version = range_type.full()
@@ -922,28 +942,40 @@ def check_provider_scenarios(
     Checks include conflicts, backtracking, cycles, constraints, repeated solves,
     metadata stability and any widening offered by the provider.
     """
-    # Keep caller-owned key lists stable while factories run.
-    package_keys = tuple(packages)
     version_keys = tuple(versions)
-    if (
-        len(package_keys) != _SCENARIO_PACKAGE_COUNT
-        or len(version_keys) != _SCENARIO_VERSION_COUNT
-        or len(set(package_keys)) != len(package_keys)
-        or len(set(version_keys)) != len(version_keys)
-    ):
-        message = "provide three distinct package keys and two distinct version keys"
-        raise ValueError(message)
-
-    _check_range_type(range_type, version_keys)
-
-    for scenario in _scenarios(package_keys, version_keys, range_type):
-        # The root package is a separate sentinel; any accepted version key is valid.
-        budget = prod(max(1, len(choices)) for choices in scenario.graph.values())
+    for scenario in _scenarios(packages, version_keys, range_type):
         check_provider(
             factory,
             scenario,
             range_type=range_type,
+            # The virtual root has its own key, so any valid version works.
             root_version=version_keys[0],
-            max_combinations=budget,
+            max_combinations=_SCENARIO_VERSION_COUNT**_SCENARIO_PACKAGE_COUNT,
             probe_state=probe_state,
         )
+
+
+def check_resolution_scenarios(
+    solve: Callable[
+        [ProviderScenario[_PackageType, VersionType]],
+        Solution[_PackageType, VersionType] | None,
+    ],
+    *,
+    packages: Sequence[_PackageType],
+    versions: Sequence[VersionType],
+    range_type: type[RangeProtocol[VersionType]],
+) -> None:
+    """Check an installer's complete plans against the provider scenarios.
+
+    Supply three distinct package keys and two distinct version keys.
+    Solve each query independently. Return a Solution on success and None only
+    for an unsatisfiable query. Exceptions from the installer propagate.
+    """
+    version_keys = tuple(versions)
+    for scenario in _scenarios(packages, version_keys, range_type):
+        expected = _fixture_membership(scenario)
+        queries = _resolution_queries(scenario, expected, range_type, version_keys)
+        for query in queries:
+            solution = solve(query.scenario)
+            query.check(solution, expected)
+            _check_fixture(scenario, expected)
