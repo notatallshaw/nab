@@ -152,7 +152,7 @@ def test_canary_uses_scenario_resolution(
 def test_canary_rejects_unknown_resolution() -> None:
     with pytest.raises(
         ValueError,
-        match="example: resolution must be one of.*got 'middle'",
+        match=r"example: resolution must be one of.*got 'middle'",
     ):
         canary.median_run(
             {

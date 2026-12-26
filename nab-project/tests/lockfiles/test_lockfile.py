@@ -1948,7 +1948,7 @@ class TestProvenance:
         )
         lock = LockInput(targets=_one({}), provenance=provenance)
 
-        with pytest.raises(LockValidationError, match="created-at.*UTC"):
+        with pytest.raises(LockValidationError, match=r"created-at.*UTC"):
             write_lock(lock)
 
     def test_naive_created_at_is_stamped_utc(self) -> None:
@@ -3832,7 +3832,7 @@ class TestBuildTargetLock:
             listing_indexes={"foo": "internal"},
             dist_policies={("foo", "internal", Version("1.0")): DistPolicy.SDIST_ONLY},
         )
-        with pytest.raises(MissingSdistError, match="foo==1.0 has no sdist"):
+        with pytest.raises(MissingSdistError, match=r"foo==1\.0 has no sdist"):
             build_target_lock(provider, _HOST, {"foo": Version("1.0")})
 
     def test_index_pin_records_serving_index(self) -> None:
@@ -3869,7 +3869,7 @@ class TestBuildTargetLock:
             },
         )
         with pytest.raises(
-            LookupError, match="foo==1.0: no serving index was recorded"
+            LookupError, match=r"foo==1\.0: no serving index was recorded"
         ):
             build_target_lock(
                 provider,
@@ -4573,7 +4573,7 @@ class TestBuildTargetLock:
             listing_indexes={"foo": "gone"},
         )
         with pytest.raises(
-            LookupError, match="foo==1.0: serving index 'gone'.*primary"
+            LookupError, match=r"foo==1\.0: serving index 'gone'.*primary"
         ):
             build_target_lock(
                 provider,

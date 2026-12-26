@@ -103,7 +103,7 @@ def test_dynamic_dependencies_are_not_silently_treated_as_empty(tmp_path: Path) 
 
 
 def test_include_without_a_file_identifies_the_directive(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="requirements.txt: -r needs a file name"):
+    with pytest.raises(ValueError, match=r"requirements\.txt: -r needs a file name"):
         dependency_input_requirements(
             {"requirements-files": ["requirements.txt"]},
             lambda path: "-r  # add a filename here",

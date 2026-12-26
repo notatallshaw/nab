@@ -461,7 +461,7 @@ def test_incompatible_primary_page_stops_index_selection(
         async with client:
             await client.get_listing("foo-bar")
 
-    with pytest.raises(IndexAccessError, match="requires Simple API version 2.0"):
+    with pytest.raises(IndexAccessError, match=r"requires Simple API version 2\.0"):
         asyncio.run(read())
     assert secondary.calls == []
     assert cache.get_simple("foo-bar") is None

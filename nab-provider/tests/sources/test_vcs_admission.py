@@ -182,7 +182,7 @@ class TestAdmitVcsUrlBlock:
         assert url not in str(caught.value)
 
     def test_default_requires_a_source_declaration(self) -> None:
-        with pytest.raises(UnsupportedVcsError, match='vcs.policy is "declared"'):
+        with pytest.raises(UnsupportedVcsError, match=r'vcs\.policy is "declared"'):
             admit_vcs_url(
                 f"git+https://github.com/foo/bar.git@{_FORTY}",
                 VcsConfig(),
@@ -194,7 +194,7 @@ class TestAdmitVcsUrlBlock:
         config = VcsConfig()
 
         assert admit_vcs_url(url, config, declared=True) == scheme
-        with pytest.raises(UnsupportedVcsError, match='vcs.policy is "declared"'):
+        with pytest.raises(UnsupportedVcsError, match=r'vcs\.policy is "declared"'):
             admit_vcs_url(url, config)
 
     def test_declared_git_path_still_requires_a_literal_repo(self) -> None:
@@ -219,11 +219,11 @@ class TestAdmitVcsUrlBlock:
         config = VcsConfig(require_pin=False)
 
         assert admit_vcs_url(url, config, declared=True) == "git+https"
-        with pytest.raises(UnsupportedVcsError, match='vcs.policy is "declared"'):
+        with pytest.raises(UnsupportedVcsError, match=r'vcs\.policy is "declared"'):
             admit_vcs_url(url, config)
 
     def test_explicit_allow_policy_still_checks_declared_urls(self) -> None:
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-schemes"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-schemes"):
             admit_vcs_url(
                 f"hg+https://example.com/repo@{_FORTY}",
                 _allow_https(),
@@ -236,7 +236,7 @@ class TestAdmitVcsUrlBlock:
             policy=VcsPolicy.BLOCK,
             allowed_schemes=frozenset({"git+https"}),
         )
-        with pytest.raises(UnsupportedVcsError, match='vcs.policy is "block"'):
+        with pytest.raises(UnsupportedVcsError, match=r'vcs\.policy is "block"'):
             admit_vcs_url(
                 f"git+https://github.com/foo/bar.git@{_FORTY}",
                 config,
@@ -252,7 +252,7 @@ class TestAdmitVcsUrlScheme:
         assert scheme == "git+https"
 
     def test_disallowed_scheme_refused(self) -> None:
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-schemes"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-schemes"):
             admit_vcs_url(
                 f"git+ssh://git@github.com/foo/bar.git@{_FORTY}",
                 _allow_https(),
@@ -301,7 +301,7 @@ class TestAdmitVcsUrlRepo:
             policy=VcsPolicy.ALLOW,
             allowed_schemes=frozenset({"git+https"}),
         )
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
             admit_vcs_url(
                 f"git+https://example.com/r.git@{_FORTY}",
                 config,
@@ -325,7 +325,7 @@ class TestAdmitVcsUrlRepo:
             allowed_schemes=frozenset({"git+https"}),
             allowed_repos=("https://github.com/apache/",),
         )
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
             admit_vcs_url(
                 f"git+https://github.com/other/airflow.git@{_FORTY}",
                 config,
@@ -364,7 +364,7 @@ class TestAdmitVcsUrlRepo:
             allowed_schemes=frozenset({"git+https"}),
             allowed_repos=("https://github.com/myorg/",),
         )
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
             admit_vcs_url(
                 f"git+https://user:pass@github.com/other/fork.git@{_FORTY}",
                 config,
@@ -377,7 +377,7 @@ class TestAdmitVcsUrlRepo:
             allowed_schemes=frozenset({"git+https"}),
             allowed_repos=("https://github.com/apache/airflow.git",),
         )
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
             admit_vcs_url(
                 f"git+https://github.com/apache/airflow.git.other@{_FORTY}",
                 config,
@@ -390,7 +390,7 @@ class TestAdmitVcsUrlRepo:
             allowed_schemes=frozenset({"git+https"}),
             allowed_repos=("https://github.com/apache",),
         )
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
             admit_vcs_url(
                 f"git+https://github.com/apache-other/airflow.git@{_FORTY}",
                 config,
@@ -468,7 +468,7 @@ class TestAdmitVcsUrlRepo:
             allowed_schemes=frozenset({"git+https"}),
             allowed_repos=("https://github.com/myorg/myrepo",),
         )
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
             admit_vcs_url(
                 f"git+https://github.com/myorg/myrepo.gitother@{_FORTY}",
                 config,
@@ -508,7 +508,7 @@ class TestAdmitVcsUrlRepo:
             allowed_schemes=frozenset({"git+https", "git+file"}),
             allowed_repos=(allowed,),
         )
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
             admit_vcs_url(url, config)
 
     def test_dot_git_clone_url_without_ref_passes(self) -> None:
@@ -531,7 +531,7 @@ class TestAdmitVcsUrlRepo:
             allowed_schemes=frozenset({"git+https"}),
             allowed_repos=("https://github.com/trusted/repo",),
         )
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
             admit_vcs_url(
                 f"git+https://github.com/trusted/repo/../../other/repo@{_FORTY}",
                 config,
@@ -559,7 +559,7 @@ class TestAdmitVcsUrlRepo:
             allowed_schemes=frozenset({"git+file"}),
             allowed_repos=("file:///srv/repos/trusted/repo",),
         )
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
             admit_vcs_url(
                 f"git+file:///srv/repos/trusted/repo{escape}@{_FORTY}",
                 config,
@@ -572,7 +572,7 @@ class TestAdmitVcsUrlRepo:
             allowed_schemes=frozenset({"git+ssh"}),
             allowed_repos=("ssh://host/srv/trusted/repo",),
         )
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
             admit_vcs_url(
                 f"git+ssh://host/srv/trusted/repo/..\\..\\other@{_FORTY}",
                 config,
@@ -589,7 +589,7 @@ class TestAdmitVcsUrlRepo:
             allowed_schemes=frozenset({"git+file"}),
             allowed_repos=("file:///srv/repos/trusted/",),
         )
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
             admit_vcs_url(
                 f"git+file:///srv/repos/trusted/repo?/../../other/repo@{_FORTY}",
                 config,
@@ -623,7 +623,7 @@ class TestAdmitVcsUrlRepo:
             allowed_schemes=frozenset({"git+file", "git+https", "git+ssh"}),
             allowed_repos=(prefix,),
         )
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
             admit_vcs_url(url, config)
 
     def test_query_after_final_dot_segment_refused(self) -> None:
@@ -633,7 +633,7 @@ class TestAdmitVcsUrlRepo:
             allowed_schemes=frozenset({"git+https"}),
             allowed_repos=("https://github.com/myorg/lib.git",),
         )
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
             admit_vcs_url(
                 f"git+https://github.com/myorg/lib.git/..?x=1@{_FORTY}",
                 config,
@@ -657,7 +657,7 @@ class TestAdmitVcsUrlRepo:
             allowed_schemes=frozenset({"git+https"}),
             allowed_repos=("https://github.com/myorg/lib",),
         )
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
             admit_vcs_url(url, config)
 
     def test_trailing_slash_repo_still_admits(self) -> None:
@@ -742,14 +742,14 @@ class TestAdmitVcsUrlRepo:
 
 class TestAdmitVcsUrlRequirePin:
     def test_unpinned_refused_when_required(self) -> None:
-        with pytest.raises(UnsupportedVcsError, match="vcs.require-pin"):
+        with pytest.raises(UnsupportedVcsError, match=r"vcs\.require-pin"):
             admit_vcs_url(
                 "git+https://github.com/foo/bar.git",
                 _allow_https(),
             )
 
     def test_tag_refused_when_pin_required(self) -> None:
-        with pytest.raises(UnsupportedVcsError, match="vcs.require-pin"):
+        with pytest.raises(UnsupportedVcsError, match=r"vcs\.require-pin"):
             admit_vcs_url(
                 "git+https://github.com/foo/bar.git@v1.0",
                 _allow_https(),
@@ -790,7 +790,7 @@ class TestAdmitVcsUrlNonVcsRefusal:
             admit_vcs_url("https://example.com/pkg.whl", VcsConfig())
 
     def test_mercurial_has_its_own_scheme_opt_in(self) -> None:
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-schemes"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-schemes"):
             admit_vcs_url(
                 "hg+https://hg.example.com/r",
                 _allow_https(),
@@ -859,7 +859,7 @@ def test_mercurial_repository_prefix_has_literal_path_boundaries(
         allowed_repos=(prefix,),
     )
 
-    with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+    with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
         admit_vcs_url(f"hg+{repo}@{_FORTY}", config)
 
 
@@ -1014,7 +1014,7 @@ class TestAdmitVcsUrlUserinfoPosition:
             allowed_repos=("https://github.com",),
             require_pin=False,
         )
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
             admit_vcs_url("git+https://github.com@elsewhere.example/foo", config)
 
 
@@ -1037,7 +1037,7 @@ class TestAdmitVcsUrlRawBytes:
             allowed_repos=("ssh://git@github.com/myorg/repo",),
         )
         url = f"git+ssh://{login}github.com/myorg/repo{control}@{_FORTY}"
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
             admit_vcs_url(url, config)
 
     @pytest.mark.parametrize("control", ["\t", "\r", "\n"], ids=["tab", "cr", "lf"])
@@ -1052,7 +1052,7 @@ class TestAdmitVcsUrlRawBytes:
         url = f"git+https://user@{host}/myorg/repo@{_FORTY}"
         assert VcsRequest.parse(url).repo_url == f"https://user@{host}/myorg/repo"
 
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
             admit_vcs_url(url, config)
 
     @pytest.mark.parametrize("login", ["", "user@"], ids=["anonymous", "login"])
@@ -1063,7 +1063,7 @@ class TestAdmitVcsUrlRawBytes:
             allowed_repos=("https://github.com/myorg/repo",),
             require_pin=False,
         )
-        with pytest.raises(UnsupportedVcsError, match="not in vcs.allowed-repos"):
+        with pytest.raises(UnsupportedVcsError, match=r"not in vcs\.allowed-repos"):
             admit_vcs_url(f"git+https://{login}github.com/myorg/repo?", config)
 
     def test_control_character_reaches_the_clone_url(self) -> None:

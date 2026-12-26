@@ -88,7 +88,7 @@ def test_source_python_admission(
             assert provider.get_dependencies(*key) == {}
         else:
             with pytest.raises(
-                IncompatiblePythonError, match="foo 1.0 requires Python"
+                IncompatiblePythonError, match=r"foo 1\.0 requires Python"
             ):
                 provider.get_dependencies(*key)
             assert key not in provider.deps_cache

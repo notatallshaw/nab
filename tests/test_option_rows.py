@@ -299,7 +299,7 @@ class TestWhatIsRefusedAsTheTableIsBuilt:
         class Fixture(Table, on=GLOBAL):
             level = Verb[Literal["all", 1]](help="which level to use")
 
-        with pytest.raises(ValueError, match="level.*string"):
+        with pytest.raises(ValueError, match=r"level.*string"):
             build_option(_only(Fixture))
 
     def test_empty_enum_cannot_declare_an_unrestricted_choice(self) -> None:
@@ -309,7 +309,7 @@ class TestWhatIsRefusedAsTheTableIsBuilt:
         class Fixture(Table, on=GLOBAL):
             mode = Verb[Empty](help="which mode to use")
 
-        with pytest.raises(ValueError, match="mode.*at least one string choice"):
+        with pytest.raises(ValueError, match=r"mode.*at least one string choice"):
             build_option(_only(Fixture))
 
     def test_a_type_no_token_converts_to_names_the_row(self) -> None:

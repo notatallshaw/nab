@@ -2779,7 +2779,7 @@ class TestResolvePyprojectVcs:
             f'["foo @ git+https://github.com/foo/bar.git@{_FORTY}"]\n',
         )
 
-        with pytest.raises(UnsupportedVcsError, match='vcs.policy is "declared"'):
+        with pytest.raises(UnsupportedVcsError, match=r'vcs\.policy is "declared"'):
             _resolved(pyproject, _FAKE_TRANSPORT, python_version="3.12.0")
 
     def test_admitted_vcs_dependency_raises_not_implemented(

@@ -1076,7 +1076,7 @@ class TestReadPathOffline:
         transport = _FakeTransport([])
         client = CachedAsyncSimpleClient(transport, cache, _INDEX, offline=True)
 
-        with pytest.raises(IndexAccessError, match="requires Simple API version 2.0"):
+        with pytest.raises(IndexAccessError, match=r"requires Simple API version 2\.0"):
             _run(client.get_listing("pkg"))
         assert not transport.calls
 

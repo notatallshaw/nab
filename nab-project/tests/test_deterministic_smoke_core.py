@@ -291,7 +291,7 @@ def test_materialized_fixture_validation_rejects_missing_or_empty_storage(
     if state == "empty":
         root.mkdir()
 
-    with pytest.raises(smoke.SmokeContractError, match="does not exist|empty"):
+    with pytest.raises(smoke.SmokeContractError, match=r"does not exist|empty"):
         smoke.validate_materialized_fixture(
             root,
             "0" * 64,

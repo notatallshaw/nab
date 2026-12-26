@@ -2283,7 +2283,7 @@ class TestFormatRangeHook:
             [Term("example", Range.at_least(1))], cause=IncompatibilityCause.CONSTRAINT
         )
         with pytest.raises(
-            ValueError, match="constraint for 'example'.*declared range"
+            ValueError, match=r"constraint for 'example'.*declared range"
         ):
             format_error(incomplete)
 

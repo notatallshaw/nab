@@ -56,7 +56,7 @@ class TestPackageSugar:
             '[[tool.nab.package-rules]]\nmatch = ["foo >= 1"]\n'
             "allow-zip-sdists = false\n",
         )
-        with pytest.raises(ConfigError, match="allow-zip-sdists.*overlap"):
+        with pytest.raises(ConfigError, match=r"allow-zip-sdists.*overlap"):
             read_pyproject_config(path)
 
     @pytest.mark.parametrize("value", ['"yes"', "1", "[]"])

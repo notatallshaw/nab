@@ -451,7 +451,7 @@ class TestReadWorkspaceMembers:
             'members = ["missing"]\n',
         )
         (tmp_path / "missing").mkdir()
-        with pytest.raises(WorkspaceDiscoveryError, match="has no pyproject.toml"):
+        with pytest.raises(WorkspaceDiscoveryError, match=r"has no pyproject\.toml"):
             read_workspace_members(root)
 
     def test_member_pyproject_directory_raises(self, tmp_path: Path) -> None:
