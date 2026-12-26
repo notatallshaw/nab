@@ -418,6 +418,10 @@ exclude = [
 "sys.__stdout__".msg = "write through nab.output.Printer"
 "sys.__stderr__".msg = "write through nab.output.Printer"
 
+# Startup tests check that help, diagnostics and dispatch load on demand.
+[tool.ruff.lint.extend-per-file-ignores]
+"src/nab/cli.py" = ["PLC0415"]
+
 # https://docs.astral.sh/ruff/settings/#lint_per-file-ignores
 [tool.ruff.lint.per-file-ignores]
 
@@ -776,6 +780,9 @@ include = [
     "nab-project/src/**",
     "nab-provider/src/**",
     "nab-resolver/src/**",
+    "src/nab/_cli/**",
+    "src/nab/cli.py",
+    "src/nab/env.py",
 ]
 
 [tool.ty.overrides.rules]
@@ -819,6 +826,9 @@ enable_error_code = [
 
 [[tool.mypy.overrides]]
 module = [
+    "nab._cli.*",
+    "nab.cli",
+    "nab.env",
     "nab_candidates.*",
     "nab_index.*",
     "nab_markersets.*",
@@ -831,7 +841,13 @@ disallow_any_explicit = true
 [[tool.mypy.overrides]]
 # urllib3's pool stubs disagree on mutability of class attributes.
 # A caught resolution error can carry a proof from any provider.
-module = ["nab_index.http.urllib3", "nab_resolver.errors"]
+# Rows retain each setting's paired parser and renderer in a common table.
+module = [
+    "nab._cli.definition.model",
+    "nab._cli.definition.rows",
+    "nab_index.http.urllib3",
+    "nab_resolver.errors",
+]
 disallow_any_explicit = false
 
 # zuban reads [tool.mypy] and turns this on where mypy leaves it off. The

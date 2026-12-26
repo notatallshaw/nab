@@ -19,13 +19,11 @@ __lazy_modules__ = (
     "nab._version",
     "os",
     "sys",
-    "types",
 )
 
 import io
 import os
 import sys
-import types  # noqa: TC003 - the block TC003 asks for is a runtime import typing
 
 from ._cli import spec
 from ._cli.parse import Parsed, UsageError, parse
@@ -35,6 +33,8 @@ from ._version import __version__
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from ._cli.parse import Argument
 
 __all__ = [
     "console_entry",
@@ -65,18 +65,6 @@ def _nothing() -> None:
     """Stand in for the ``resume`` a caller did not supply."""
 
 
-def _load(name: str) -> types.ModuleType:
-    """Import one module the entry path defers, and return it.
-
-    Help, a refusal and dispatch each reach their module through here, so
-    a line that asks for none of them pays for none of them. Callers
-    annotate what they take back, because a module attribute has no type
-    of its own.
-    """
-    __import__(name)
-    return sys.modules[name]
-
-
 def run(argv: tuple[str, ...], resume: Callable[[], None] = _nothing) -> int:
     """Run one command line and report the status it ends with.
 
@@ -91,7 +79,7 @@ def run(argv: tuple[str, ...], resume: Callable[[], None] = _nothing) -> int:
     missing_stderr = _unavailable(sys.stderr)
     if missing_stdout or missing_stderr:
         # Keep redirection and its imports off the ordinary startup path.
-        from ._cli.closed_streams import redirect_unavailable  # noqa: PLC0415
+        from ._cli.closed_streams import redirect_unavailable
 
         with redirect_unavailable(stdout=missing_stdout, stderr=missing_stderr) as sink:
             status = _run_command(argv, resume)
@@ -119,7 +107,9 @@ def _outcome(argv: tuple[str, ...], resume: Callable[[], None]) -> tuple[int, st
     try:
         parsed = parse(argv, spec.ROOT, spec.COMMANDS, _PROG)
     except UsageError as error:
-        refusal: str = _load("nab._cli.diagnose").diagnose(
+        from ._cli.diagnose import diagnose
+
+        refusal = diagnose(
             error, color=_painting(sys.stderr, _color_choice(error.root_options))
         )
         return _USAGE_STATUS, "", refusal
@@ -128,7 +118,9 @@ def _outcome(argv: tuple[str, ...], resume: Callable[[], None]) -> tuple[int, st
         return 0, f"{_PROG} {__version__}\n", ""
 
     if parsed.eager == "help":
-        page: str = _load("nab._cli.render").page(
+        from ._cli.render import page
+
+        text = page(
             parsed.command,
             spec.ROOT,
             spec.COMMANDS,
@@ -137,12 +129,12 @@ def _outcome(argv: tuple[str, ...], resume: Callable[[], None]) -> tuple[int, st
             _PROG,
             color=_painting(sys.stdout, _color_choice(parsed.options)),
         )
-        return 0, page, ""
+        return 0, text, ""
 
     return _dispatch(parsed, resume)
 
 
-def _color_choice(options: dict[str, object]) -> str:
+def _color_choice(options: dict[str, Argument]) -> str:
     """Read ``--color`` off a short-circuited line, ``--no-color`` behind it.
 
     A value names a choice while the flag only refuses one, so ``--color``
@@ -163,19 +155,22 @@ def _painting(stream: object, choice: str) -> bool:
     refusal to stderr, so ``nab --help | less`` is plain while the refusal
     beside it on a terminal is not.
     """
-    return bool(_load("nab.env").color_for_stream(choice, stream))
+    from .env import color_for_stream
+
+    return color_for_stream(choice, stream)
 
 
 def _dispatch(parsed: Parsed, resume: Callable[[], None]) -> tuple[int, str, str]:
     """Run the command the line named, reporting Ctrl-C as an interrupt."""
     try:
-        outcome: tuple[int, str] = _load("nab._cli.dispatch").dispatch(
+        from ._cli.dispatch import dispatch
+
+        status, message = dispatch(
             parsed, spec.DISPATCH, spec.PATH_DESTS, resume=resume
         )
     except KeyboardInterrupt:
         return _SIGINT_EXIT_CODE, "", _INTERRUPTED
 
-    status, message = outcome
     return status, "", f"{message}\n" if message else ""
 
 
