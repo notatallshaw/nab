@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from nab import _resolve
+from nab import _resolve, _run
 from nab._commands import lock as _lock
 from nab.cli import run
 from nab_project import toml_io, toml_writer
@@ -353,20 +353,27 @@ def test_refresh_command_keeps_the_previous_lock_policy(
     assert registry.command() == 0
 
     registry.add_release()
+    overrides = {"lock-policy": "prefer-existing"}
+    settings = _run.layered_run_settings(
+        _run.effective_config(registry.project, cli_overrides=overrides)
+    )
+    assert settings.lock_policy is LockPolicy.PREFER_EXISTING
+
     invocation = _lock._LockRun(
         path=Path("pyproject.toml"),
         output=Path("pylock.toml"),
         groups=(),
-        all_groups=False,
         extras=(),
-        all_extras=False,
-        offline=None,
-        build_requirements=False,
-        workspace_discovery=True,
+        settings=settings,
+        actions=_lock._LockActions(
+            python=None,
+            upgrade=False,
+            locked=False,
+            reproduce=False,
+            upgrade_packages=(),
+        ),
         excluded_workspace=frozenset(),
-        cli_overrides={"lock-policy": "prefer-existing"},
-        upgrade=False,
-        lock_policy=LockPolicy.PREFER_EXISTING,
+        cli_overrides=overrides,
     )
 
     assert run(split(invocation.refresh_command())[1:]) == 0

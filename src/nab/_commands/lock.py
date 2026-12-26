@@ -74,7 +74,7 @@ import tomli
 from packaging.pylock import is_valid_pylock_path
 from packaging.utils import InvalidName, canonicalize_name
 
-from nab_candidates.records import Record, replace_record
+from nab_candidates.records import replace_record
 from nab_index.atomic import create_staging_file, default_file_mode
 from nab_project import toml_io
 from nab_project.lockfile.builder import read_lockfile_anchor
@@ -570,7 +570,7 @@ def _lock_inputs_for_format(
     return inputs.replace(uv_packages=packages)
 
 
-def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
+def _lock_one(
     path: Path,
     overrides: Mapping[str, object],
     actions: _LockActions,
@@ -624,9 +624,7 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
         output=output,
         settings=settings,
         project_overrides=project_overrides,
-        locked=actions.locked,
-        reproduce=actions.reproduce,
-        upgrade=actions.upgrade,
+        actions=actions,
     )
     document_cache = (
         toml_io.ReadCache()
@@ -676,10 +674,6 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
         all_extras=settings.all_extras,
     )
 
-    workspace_to_drop = (
-        config.workspace_member_names if settings.no_emit_workspace else frozenset()
-    )
-
     if config.mode is ResolveMode.UNIVERSAL:
         printer().warning(
             "the multi-target ('universal') lockfile format is"
@@ -690,28 +684,22 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
         path=path,
         output=output,
         groups=selected_groups,
-        all_groups=settings.all_groups,
         extras=selected_extras,
-        all_extras=settings.all_extras,
-        offline=settings.offline,
-        build_requirements=settings.build_requirements,
-        workspace_discovery=settings.workspace_discovery,
-        excluded_workspace=workspace_to_drop,
+        settings=settings,
+        actions=actions,
+        excluded_workspace=config.workspace_member_names
+        if settings.no_emit_workspace
+        else frozenset(),
         cli_overrides=overrides,
-        upgrade=actions.upgrade,
         input_format=input_format,
-        lock_policy=settings.lock_policy,
         project_input=project_input,
         plan_name=plan.name if plan is not None else None,
-        upgrade_packages=actions.upgrade_packages,
-        native_format=settings.format if settings.format in _NATIVE_FORMATS else None,
         import_tool_settings=import_tool_settings,
     )
-
     _validate_lock_strategy(run, inputs.resolution)
 
     if actions.locked:
-        _check_saved(run, targets=targets, inputs=inputs, exclude=workspace_to_drop)
+        _check_saved(run, targets=targets, inputs=inputs)
         return
 
     if actions.reproduce and run.native_format is None:
@@ -720,11 +708,10 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
             run,
             resolve_target=targets[0] if config.mode is ResolveMode.SPECIFIC else None,
             inputs=inputs,
-            workspace_to_drop=workspace_to_drop,
         )
 
     validation = (
-        _lock_snapshot(run, targets, inputs, workspace_to_drop)
+        _lock_snapshot(run, targets, inputs)
         if peers is not None
         or (settings.format in _PROJECT_LOCK_FORMATS and not actions.reproduce)
         else None
@@ -734,6 +721,9 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
     if _reuse_consistent_lock(run, inputs, targets, validation, document_cache):
         return
 
+    # A stale lock can be large. Drop the parse before starting a fresh resolve.
+    del document_cache
+
     provenance = _build_provenance(
         path,
         config=config,
@@ -742,33 +732,44 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
         cli_project_overrides=settings.cli_project_overrides,
     )
 
+    _resolve_and_emit(
+        run, inputs, targets, validation, provenance, batch=batch, peers=peers
+    )
+
+
+def _resolve_and_emit(
+    run: _LockRun,
+    inputs: ResolveInputs,
+    targets: tuple[ResolveTarget, ...],
+    validation: InputSnapshot | None,
+    provenance: Provenance,
+    *,
+    batch: LockPlanBatch | None,
+    peers: PlanOutputs | None,
+) -> None:
+    """Try a saved registry result before resolving and writing the selected format."""
     replay = None
-    if validation is not None and run.lock_policy is LockPolicy.REUSE:
+    if validation is not None and run.settings.lock_policy is LockPolicy.REUSE:
         replay = _registry_replay(
             run,
-            settings,
-            actions,
             (
                 inputs.resolution.value,
                 inputs.decision_order.value,
                 *(t.label for t in targets),
             ),
         )
+
     if replay is not None and validation is not None:
         summary = _emit_or_exit(partial(replay.replay, inputs, validation, provenance))
         if summary is not None:
             printer().done(f"Wrote {replay.target} ({summary})")
             return
 
-    # A stale lock can be large. Drop the parse before starting a fresh resolve.
-    del document_cache
-
     previous_lock = _existing_lock_preferences(run)
     capture = replay.capture() if replay is not None else contextlib.nullcontext()
     with capture as evidence:
         lock_input = _resolved_lock_input(
             run,
-            settings,
             inputs,
             targets,
             previous_lock=previous_lock,
@@ -778,26 +779,16 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
         )
 
     # uv follows dependency edges, so its writer needs the omitted members' edges.
-    if settings.format != "uv":
-        lock_input = drop_workspace_pins(lock_input, workspace_to_drop)
+    if run.settings.format != "uv":
+        lock_input = drop_workspace_pins(lock_input, run.excluded_workspace)
+
     lock_input = replace_record(lock_input, provenance=provenance)
     _attach_validation_inputs(
-        lock_input,
-        validation,
-        run=run,
-        targets=targets,
-        inputs=inputs,
-        exclude=workspace_to_drop,
+        lock_input, validation, run=run, targets=targets, inputs=inputs
     )
 
     emitted = _emit_or_exit(
-        lambda: _finish_lock(
-            lock_input,
-            run,
-            output_format=settings.format,
-            previous_lock=previous_lock,
-            reproduce=actions.reproduce,
-        )
+        partial(_finish_lock, lock_input, run, previous_lock=previous_lock)
     )
     if replay is not None and evidence is not None and emitted is not None:
         replay.store(evidence, *emitted)
@@ -805,19 +796,18 @@ def _lock_one(  # noqa: C901, PLR0915 - preserve project lock phase ordering
 
 def _registry_replay(
     run: _LockRun,
-    settings: RunSettings,
-    actions: _LockActions,
     selection: tuple[str, ...],
 ) -> RegistryLockReplay | None:
     """Limit saved-result reuse to ordinary fresh registry project locks."""
+    settings = run.settings
     if (
         settings.format != "pylock"
         or settings.http_backend != "httpx2"
         or not settings.cache
         or settings.offline
         or settings.build_requirements
-        or actions.upgrade
-        or actions.reproduce
+        or run.actions.upgrade
+        or run.actions.reproduce
         or run.input_format is not InputFormat.PROJECT
         or run.output is not None
         or run.project_input is not None
@@ -839,7 +829,6 @@ def _registry_replay(
 
 def _resolved_lock_input(
     run: _LockRun,
-    settings: RunSettings,
     inputs: ResolveInputs,
     targets: tuple[ResolveTarget, ...],
     *,
@@ -849,6 +838,7 @@ def _resolved_lock_input(
     validation: InputSnapshot | None,
 ) -> LockInput:
     """Resolve the prepared selection once for all compatible output writers."""
+    settings = run.settings
     reconcile = settings.format in _PROJECT_LOCK_FORMATS
 
     def solve() -> LockInput:
@@ -895,31 +885,20 @@ def _resolved_lock_input(
 
 
 def _finish_lock(
-    lock_input: LockInput,
-    run: _LockRun,
-    *,
-    output_format: str,
-    previous_lock: SavedPreferences | None,
-    reproduce: bool,
+    lock_input: LockInput, run: _LockRun, *, previous_lock: SavedPreferences | None
 ) -> tuple[str, str] | None:
-    """Compare or write the resolved output using this plan's file and declarations."""
+    """Compare or write the resolved output using the plan's file and declarations."""
     if run.native_format is not None:
-        _emit_project_lock(
-            lock_input,
-            run,
-            run.native_format,
-            previous_lock=previous_lock,
-            reproduce=reproduce,
-        )
-    elif reproduce:
+        _emit_project_lock(lock_input, run, previous_lock=previous_lock)
+    elif run.actions.reproduce:
         _check_reproduction(lock_input, run=run)
     else:
         return _emit(
             lock_input,
-            output_format=output_format,
+            output_format=run.settings.format,
             output=run.output,
             script=run.path if run.input_format is InputFormat.SCRIPT else None,
-            build_requirements=run.build_requirements,
+            build_requirements=run.settings.build_requirements,
             previous_lock=previous_lock,
         )
     return None
@@ -946,9 +925,7 @@ def _lock_output(
     output: Path | None,
     settings: RunSettings,
     project_overrides: Mapping[str, object],
-    locked: bool,
-    reproduce: bool,
-    upgrade: bool,
+    actions: _LockActions,
 ) -> Path | None:
     """Validate effective lock controls and select the script output filename."""
     check_script_options(
@@ -978,14 +955,7 @@ def _lock_output(
             )
 
     _validate_pylock_output_name(output=output, output_format=settings.format)
-    _validate_lock_mode(
-        output=output,
-        output_format=settings.format,
-        locked=locked,
-        reproduce=reproduce,
-        upgrade=upgrade,
-        lock_policy=settings.lock_policy,
-    )
+    _validate_lock_mode(output, settings, actions)
 
     if settings.build_requirements:
         _refuse_group_selection_with_build_requirements(settings, project_overrides)
@@ -1128,105 +1098,64 @@ _join_command: Callable[[Iterable[str]], str] = (
 )
 
 
-class _LockRun(Record):
-    """The flags that decide which file ``nab lock`` writes and what goes in it.
-
-    ``--locked`` writes nothing, so its failure has to name the run that would
-    rewrite the file it just read.
-    """
-
-    __slots__ = __match_args__ = (
-        "path",
-        "output",
-        "groups",
-        "all_groups",
-        "extras",
-        "all_extras",
-        "offline",
-        "build_requirements",
-        "workspace_discovery",
-        "excluded_workspace",
-        "cli_overrides",
-        "upgrade",
-        "input_format",
-        "lock_policy",
-        "project_input",
-        "plan_name",
-        "upgrade_packages",
-        "native_format",
-        "import_tool_settings",
-    )
+class _LockRun(NamedTuple):
+    """The selected roots, effective controls and input for one lock output."""
 
     path: Path
     output: Path | None
     groups: tuple[str, ...]
-    all_groups: bool
     extras: tuple[str, ...]
-    all_extras: bool
-    offline: bool | None
-    build_requirements: bool
-    workspace_discovery: bool
+    settings: RunSettings
+    actions: _LockActions
     excluded_workspace: frozenset[str]
     cli_overrides: Mapping[str, object]
-    upgrade: bool
-    input_format: InputFormat
-    lock_policy: LockPolicy
-    project_input: PreparedProjectInput | None
-    plan_name: str | None
-    upgrade_packages: tuple[str, ...]
-    native_format: str | None
-    import_tool_settings: bool
+    input_format: InputFormat = InputFormat.PROJECT
+    project_input: PreparedProjectInput | None = None
+    plan_name: str | None = None
+    import_tool_settings: bool = False
 
-    def __init__(  # noqa: PLR0913 - One argument per record field.
-        self,
-        *,
-        path: Path,
-        output: Path | None,
-        groups: tuple[str, ...],
-        all_groups: bool,
-        extras: tuple[str, ...],
-        all_extras: bool,
-        offline: bool | None,
-        build_requirements: bool,
-        workspace_discovery: bool,
-        excluded_workspace: frozenset[str],
-        cli_overrides: Mapping[str, object],
-        upgrade: bool,
-        lock_policy: LockPolicy,
-        input_format: InputFormat = InputFormat.PROJECT,
-        project_input: PreparedProjectInput | None = None,
-        plan_name: str | None = None,
-        upgrade_packages: tuple[str, ...] = (),
-        native_format: str | None = None,
-        import_tool_settings: bool = False,
-    ) -> None:
-        self.path = path
-        self.output = output
-        self.groups = groups
-        self.all_groups = all_groups
-        self.extras = extras
-        self.all_extras = all_extras
-        self.offline = offline
-        self.build_requirements = build_requirements
-        self.workspace_discovery = workspace_discovery
-        self.excluded_workspace = excluded_workspace
-        self.cli_overrides = cli_overrides
-        self.upgrade = upgrade
-        self.input_format = input_format
-        self.lock_policy = lock_policy
-        self.project_input = project_input
-        self.plan_name = plan_name
-        self.upgrade_packages = upgrade_packages
-        self.native_format = native_format
-        self.import_tool_settings = import_tool_settings
+    @property
+    def native_format(self) -> LockFormat | None:
+        """Return the selected format when a native tool owns it."""
+        name = self.settings.format
+        return name if name in _NATIVE_FORMATS else None
+
+    def snapshot(
+        self, inputs: ResolveInputs, targets: tuple[ResolveTarget, ...]
+    ) -> InputSnapshot:
+        """Capture the same selection for saved, reused and newly resolved locks."""
+        return snapshot_inputs(
+            self.path,
+            inputs,
+            targets,
+            groups=self.groups,
+            extras=self.extras,
+            build_requirements=self.settings.build_requirements,
+            exclude=self.excluded_workspace,
+            input_format=self.input_format,
+            project_input=self.project_input,
+        )
 
     def refresh_command(self) -> str:
         """Render this run without ``--locked``, ready to paste into a shell."""
         return _join_command(self.refresh_arguments())
 
     def refresh_arguments(self) -> tuple[str, ...]:
-        """Return a replayable invocation for this individual lock."""
-        options = [*self._output_arguments(), *self._content_arguments()]
+        """Replay the selected plan and explicit options without the check flags."""
+        options: list[str] = []
+        if self.output is not None:
+            options.extend(option_tokens("--output", (str(self.output),)))
+
+        overrides = self.cli_overrides
+        if self.plan_name is not None:
+            overrides = {**overrides, "plan": self.plan_name}
+        options.extend(config_override_arguments(overrides))
+
+        if self.actions.upgrade:
+            options.append("--upgrade")
+        for name in self.actions.upgrade_packages:
+            options.extend(("--upgrade-package", name))
+
         return ("nab", "lock", *self._with_project_path(options))
 
     def _with_project_path(self, options: list[str]) -> list[str]:
@@ -1245,56 +1174,33 @@ class _LockRun(Record):
             return [*options, "--", path]
         return [path, *options]
 
-    def _output_arguments(self) -> list[str]:
-        """Return the argument naming the file written, when the run names one."""
-        if self.output is None:
-            return []
-        return option_tokens("--output", (str(self.output),))
-
-    def _content_arguments(self) -> list[str]:
-        """Replay explicit settings while retaining the one-run upgrade action."""
-        overrides = self.cli_overrides
-        if self.plan_name is not None:
-            overrides = {**overrides, "plan": self.plan_name}
-        arguments = config_override_arguments(overrides)
-        if self.upgrade:
-            arguments.append("--upgrade")
-        for name in self.upgrade_packages:
-            arguments.extend(("--upgrade-package", name))
-        return arguments
-
 
 def _validate_lock_mode(
-    *,
-    output: Path | None,
-    output_format: str,
-    locked: bool,
-    reproduce: bool,
-    upgrade: bool,
-    lock_policy: LockPolicy,
+    output: Path | None, settings: RunSettings, actions: _LockActions
 ) -> None:
     """Refuse mode combinations that cannot read or write the required lock."""
-    if locked and (upgrade or reproduce):
+    lock_policy = settings.lock_policy
+    project_lock_on_disk = settings.format in _PROJECT_LOCK_FORMATS and not _is_stdout(
+        output
+    )
+
+    if actions.locked and (actions.upgrade or actions.reproduce):
         printer().error("--locked cannot be combined with --upgrade or --reproduce.")
         sys.exit(1)
 
-    if lock_policy is not LockPolicy.RESOLVE and locked:
+    if lock_policy is not LockPolicy.RESOLVE and actions.locked:
         printer().error("nondefault --lock-policy cannot be combined with --locked.")
         sys.exit(1)
 
-    if lock_policy is not LockPolicy.RESOLVE and (
-        output_format not in _PROJECT_LOCK_FORMATS or _is_stdout(output)
-    ):
+    if lock_policy is not LockPolicy.RESOLVE and not project_lock_on_disk:
         printer().error("nondefault --lock-policy requires a project lockfile on disk.")
         sys.exit(1)
 
-    if lock_policy is LockPolicy.REUSE and reproduce:
+    if lock_policy is LockPolicy.REUSE and actions.reproduce:
         printer().error("--lock-policy reuse cannot be combined with --reproduce.")
         sys.exit(1)
 
-    if (locked or reproduce) and (
-        output_format not in _PROJECT_LOCK_FORMATS or _is_stdout(output)
-    ):
+    if (actions.locked or actions.reproduce) and not project_lock_on_disk:
         printer().error(
             "lock checks are only supported for pylock, uv, Poetry or PDM "
             "output to a file."
@@ -1305,7 +1211,7 @@ def _validate_lock_mode(
 def _validate_lock_strategy(run: _LockRun, strategy: ResolutionStrategy) -> None:
     """Enforce the policy restriction before checking a saved solution."""
     if (
-        run.lock_policy is not LockPolicy.RESOLVE
+        run.settings.lock_policy is not LockPolicy.RESOLVE
         and strategy is not ResolutionStrategy.HIGHEST
     ):
         printer().error("nondefault --lock-policy requires highest resolution.")
@@ -1321,7 +1227,11 @@ def _reuse_consistent_lock(
 ) -> bool:
     """Report a supported saved hit before constructing a resolver transport."""
     # An upgrade must emit its new anchor even when constraints are unchanged.
-    if run.lock_policy is not LockPolicy.REUSE or snapshot is None or run.upgrade:
+    if (
+        run.settings.lock_policy is not LockPolicy.REUSE
+        or snapshot is None
+        or run.actions.upgrade
+    ):
         return False
 
     target = _check_target_path(run)
@@ -1333,7 +1243,7 @@ def _reuse_consistent_lock(
         targets,
         groups=run.groups,
         extras=run.extras,
-        build_requirements=run.build_requirements,
+        build_requirements=run.settings.build_requirements,
         input_format=run.input_format,
         project_input=run.project_input,
         native_format=run.native_format,
@@ -1348,12 +1258,12 @@ def _reuse_consistent_lock(
 
 def _existing_lock_preferences(run: _LockRun) -> SavedPreferences | None:
     """Read an explicitly requested prior model under highest resolution."""
-    if run.lock_policy is LockPolicy.RESOLVE:
+    if run.settings.lock_policy is LockPolicy.RESOLVE:
         return None
 
     return read_lock_preferences(
         _check_target_path(run),
-        exclude=run.upgrade_packages,
+        exclude=run.actions.upgrade_packages,
         native_format=run.native_format,
     )
 
@@ -1362,7 +1272,10 @@ def _check_target_path(run: _LockRun) -> Path:
     """Return the file this lock check reads."""
     if run.output is not None:
         return run.output
-    return _default_output_path("pylock", build_requirements=run.build_requirements)
+
+    return _default_output_path(
+        "pylock", build_requirements=run.settings.build_requirements
+    )
 
 
 def _check_saved(
@@ -1370,22 +1283,11 @@ def _check_saved(
     *,
     targets: tuple[ResolveTarget, ...],
     inputs: ResolveInputs,
-    exclude: frozenset[str],
 ) -> None:
     """Check the saved solution before creating any resolver transport."""
     target = _check_target_path(run)
     try:
-        current = snapshot_inputs(
-            run.path,
-            inputs,
-            targets,
-            groups=run.groups,
-            extras=run.extras,
-            build_requirements=run.build_requirements,
-            exclude=exclude,
-            input_format=run.input_format,
-            project_input=run.project_input,
-        )
+        current = run.snapshot(inputs, targets)
         check_saved_lock(
             target,
             run.path,
@@ -1394,7 +1296,7 @@ def _check_saved(
             targets,
             groups=run.groups,
             extras=run.extras,
-            build_requirements=run.build_requirements,
+            build_requirements=run.settings.build_requirements,
             input_format=run.input_format,
             project_input=run.project_input,
             native_format=run.native_format,
@@ -1425,7 +1327,6 @@ def _fast_fail_reproduction(
     *,
     resolve_target: ResolveTarget | None,
     inputs: ResolveInputs,
-    workspace_to_drop: frozenset[str],
 ) -> None:
     """Fast-fail ``nab lock --reproduce`` before any resolve when a mismatch is proven.
 
@@ -1443,17 +1344,7 @@ def _fast_fail_reproduction(
     # lock's fault, so leave the error to the resolve rather than reporting a
     # stale lock.
     try:
-        roots = _active_root_requirements(
-            run.path,
-            extras=run.extras,
-            groups=run.groups,
-            default_groups=inputs.default_groups,
-            base_group=inputs.base_group,
-            build_requirements=run.build_requirements,
-            input_format=run.input_format,
-            project_input=run.project_input,
-            build_group=inputs.build_group,
-        )
+        roots = _active_root_requirements(run, inputs)
     except (
         ScriptMetadataError,
         InputChangedError,
@@ -1487,7 +1378,7 @@ def _fast_fail_reproduction(
             roots=roots,
             constraints=inputs.constraints,
             resolve_target=resolve_target,
-            exclude=workspace_to_drop,
+            exclude=run.excluded_workspace,
         )
     except OSError as e:
         printer().error(f"--reproduce: cannot read lockfile {target}: {e}.")
@@ -1531,21 +1422,10 @@ def _lock_snapshot(
     run: _LockRun,
     targets: tuple[ResolveTarget, ...],
     inputs: ResolveInputs,
-    exclude: frozenset[str],
 ) -> InputSnapshot | None:
     """Read inputs while leaving invalid declarations to resolution."""
     try:
-        return snapshot_inputs(
-            run.path,
-            inputs,
-            targets,
-            groups=run.groups,
-            extras=run.extras,
-            build_requirements=run.build_requirements,
-            exclude=exclude,
-            input_format=run.input_format,
-            project_input=run.project_input,
-        )
+        return run.snapshot(inputs, targets)
     except (
         ScriptMetadataError,
         InputChangedError,
@@ -1572,7 +1452,6 @@ def _attach_validation_inputs(
     run: _LockRun,
     targets: tuple[ResolveTarget, ...],
     inputs: ResolveInputs,
-    exclude: frozenset[str],
 ) -> None:
     """Refuse evidence from a resolve whose project inputs changed."""
     if snapshot is None:
@@ -1584,7 +1463,7 @@ def _attach_validation_inputs(
                 raise SystemExit(1) from None
         return
 
-    current = _lock_snapshot(run, targets, inputs, exclude)
+    current = _lock_snapshot(run, targets, inputs)
     if current != snapshot:
         kind = "script" if run.input_format is InputFormat.SCRIPT else "project"
         printer().error(f"{kind} inputs changed while locking; re-run nab lock")
@@ -1592,17 +1471,8 @@ def _attach_validation_inputs(
     lock_input.validation_inputs = snapshot
 
 
-def _active_root_requirements(  # noqa: PLR0913 - independent root sources and selection controls
-    path: Path,
-    *,
-    extras: tuple[str, ...],
-    groups: tuple[str, ...],
-    default_groups: tuple[str, ...],
-    base_group: str | None = None,
-    build_requirements: bool = False,
-    build_group: str | None = None,
-    input_format: InputFormat = InputFormat.PROJECT,
-    project_input: PreparedProjectInput | None = None,
+def _active_root_requirements(
+    run: _LockRun, inputs: ResolveInputs
 ) -> list[RootRequirement]:
     """Collect this run's active direct requirements with their source clause.
 
@@ -1618,17 +1488,17 @@ def _active_root_requirements(  # noqa: PLR0913 - independent root sources and s
     table, which does not hold the configured name.
     """
     document = read_input_document(
-        path, input_format=input_format, project_input=project_input
+        run.path, input_format=run.input_format, project_input=run.project_input
     )
-    if build_requirements:
+    if run.settings.build_requirements:
         return [
             RootRequirement(requirement=req, source="[build-system].requires")
-            for req in build_system_requires(document, path)
+            for req in build_system_requires(document, run.path)
         ]
 
     dependency_source = (
         "PEP 723 dependencies"
-        if input_format is InputFormat.SCRIPT
+        if run.input_format is InputFormat.SCRIPT
         else "[project].dependencies"
     )
     roots = [
@@ -1636,10 +1506,10 @@ def _active_root_requirements(  # noqa: PLR0913 - independent root sources and s
         for req in project_dependencies(document)
     ]
 
-    if extras:
+    if run.extras:
         optional = project_optional_dependencies(document)
         project_name = input_project_name(document)
-        for extra in extras:
+        for extra in run.extras:
             roots.extend(
                 RootRequirement(requirement=req, source=f"the {extra!r} extra")
                 for req in expand_extra_requirements(
@@ -1648,11 +1518,11 @@ def _active_root_requirements(  # noqa: PLR0913 - independent root sources and s
             )
 
     effective_groups = active_group_names(
-        groups, default_groups, base_group, build_group
+        run.groups, inputs.default_groups, inputs.base_group, inputs.build_group
     )
     if effective_groups:
         table = input_dependency_groups(document)
-        requested_groups = set(groups)
+        requested_groups = set(run.groups)
         for group, requirements in iter_group_requirements(table, effective_groups):
             if group not in requested_groups:
                 continue
@@ -1663,10 +1533,10 @@ def _active_root_requirements(  # noqa: PLR0913 - independent root sources and s
                 for req in requirements
             )
 
-    if build_group is not None:
+    if inputs.build_group is not None:
         roots.extend(
             RootRequirement(requirement=req, source="[build-system].requires")
-            for req in build_system_requires(document, path)
+            for req in build_system_requires(document, run.path)
         )
 
     return roots
@@ -1697,19 +1567,17 @@ def _check_reproduction(lock_input: LockInput, *, run: _LockRun) -> None:
 
 
 def _emit_project_lock(
-    lock_input: LockInput,
-    run: _LockRun,
-    output_format: str,
-    *,
-    previous_lock: SavedPreferences | None,
-    reproduce: bool,
+    lock_input: LockInput, run: _LockRun, *, previous_lock: SavedPreferences | None
 ) -> None:
     """Write the native file against the consuming project declarations."""
     path = run.path
+    output_format = run.settings.format
+    reproduce = run.actions.reproduce
     target = _check_target_path(run)
     destination = None if _is_stdout(target) else target
     if destination is not None and previous_lock is None and not reproduce:
         previous_lock = read_lock_preferences(destination, native_format=output_format)
+
     if output_format == "uv":
         from nab_project.lockfile.native.uv import write_uv_lock  # noqa: PLC0415
 
@@ -1725,7 +1593,7 @@ def _emit_project_lock(
                 reproduce=reproduce,
                 script=run.input_format is InputFormat.SCRIPT,
                 excluded_workspace=run.excluded_workspace,
-                build_requirements=run.build_requirements,
+                build_requirements=run.settings.build_requirements,
             )
         )
     else:
