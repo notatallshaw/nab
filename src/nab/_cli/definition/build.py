@@ -16,9 +16,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .model import UNSET, Kind, Opt, Tokens, VType
-
-if TYPE_CHECKING:
-    from collections.abc import Set as AbstractSet
 from .rows import (
     Item,
     Items,
@@ -31,6 +28,11 @@ from .rows import (
 )
 from .tables import Table, rows
 from .types import Shape, shape
+
+if TYPE_CHECKING:
+    from collections.abc import Set as AbstractSet
+
+    from .model import Default
 
 # What a row with no value at all reads as: a flag, a counter or a key.
 _NO_VALUE = Shape("", (), "", nullable=False)
@@ -228,20 +230,25 @@ def _check_rung_zero(row: Row, read: Shape) -> None:
         raise ValueError(msg)
 
 
-def _default(row: Row, read: Shape) -> object:
-    """Choose the default for a row that declares none.
-
-    A row with no command line has no default at all, and a flag the parser
-    can leave absent hands its command ``None``.
-    """
+def _default(row: Row, read: Shape) -> Default:
+    """Convert a declared default to a parser token or infer an absent value."""
     default = row.default
     if default is UNSET:
         return UNSET if row.required or not row.on else None
 
-    # A path row declares a Path, while the parser stores the original word.
+    # The generated table stores the token a user would type.
     if read.vtype == "path" and isinstance(default, Path):
-        default = str(default)
-    return default
+        return str(default)
+    if isinstance(default, enum.Enum):
+        default = default.value
+
+    if default is None or isinstance(default, (str, int)):
+        return default
+    if isinstance(default, tuple) and not default:
+        return ()
+
+    msg = f"{row.name} has an unsupported command-line default {default!r}"
+    raise ValueError(msg)
 
 
 def _label(row: Row, read: Shape) -> str:
