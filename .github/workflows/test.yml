@@ -115,7 +115,7 @@ jobs:
       matrix:
         include:
           - {runner: ubuntu-latest, python: "graalpy-25.6.5", platform: linux_x86_64, implementation: graalpy}
-          - {runner: ubuntu-latest, python: "pypy3.11-v7.3.23", platform: linux_x86_64, implementation: pypy}
+          - {runner: ubuntu-latest, python: "pypy3.12-v8.1.1", platform: linux_x86_64, implementation: pypy}
           - {runner: ubuntu-24.04-arm, python: "3.13", platform: linux_aarch64, architecture: arm64}
           - {runner: macos-15, python: "3.13", platform: macos_arm64, architecture: arm64}
           - {runner: macos-15-intel, python: "3.13", platform: macos_x86_64}
@@ -125,12 +125,13 @@ jobs:
           - {runner: ubuntu-latest, python: "3.13t", platform: linux_x86_64}
           - {runner: ubuntu-latest, python: "3.14t", platform: linux_x86_64}
           - {runner: ubuntu-24.04, python: "pypy3.10", platform: linux_x86_64, implementation: pypy}
-          - {runner: ubuntu-24.04-arm, python: "pypy3.11-v7.3.23", platform: linux_aarch64, implementation: pypy, architecture: arm64}
+          - {runner: ubuntu-24.04, python: "pypy3.11-v8.0.1", platform: linux_x86_64, implementation: pypy}
+          - {runner: ubuntu-24.04-arm, python: "pypy3.12-v8.1.1", platform: linux_aarch64, implementation: pypy, architecture: arm64}
           - {runner: ubuntu-24.04-arm, python: "graalpy-25.6.5", platform: linux_aarch64, implementation: graalpy, architecture: arm64}
-          - {runner: macos-15, python: "pypy3.11-v7.3.23", platform: macos_arm64, implementation: pypy, architecture: arm64}
+          - {runner: macos-15, python: "pypy3.12-v8.1.1", platform: macos_arm64, implementation: pypy, architecture: arm64}
           - {runner: macos-15, python: "graalpy-25.6.5", platform: macos_arm64, implementation: graalpy, architecture: arm64}
-          - {runner: macos-15-intel, python: "pypy3.11-v7.3.23", platform: macos_x86_64, implementation: pypy}
-          - {runner: windows-2025, python: "pypy3.11-v7.3.23", platform: windows_amd64, implementation: pypy}
+          - {runner: macos-15-intel, python: "pypy3.12-v8.1.1", platform: macos_x86_64, implementation: pypy}
+          - {runner: windows-2025, python: "pypy3.12-v8.1.1", platform: windows_amd64, implementation: pypy}
           - {runner: windows-2025, python: "graalpy-25.6.5", platform: windows_amd64, implementation: graalpy}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -189,7 +190,7 @@ jobs:
           TARGET_PLATFORM: ${{ matrix.platform }}
           ARCH: ${{ matrix.arch }}
           ENTRYPOINT: ${{ matrix.arch == '386' && 'linux32' || '' }}
-          IMAGE: ${{ matrix.libc == 'musl' && 'python:3.14-alpine@sha256:9d944bbbe74e157fd2489f44c5217fdf29c5edde90a11f1a99626570ae0ce193' || 'python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76' }}
+          IMAGE: ${{ matrix.libc == 'musl' && 'python:3.14-alpine@sha256:9d944bbbe74e157fd2489f44c5217fdf29c5edde90a11f1a99626570ae0ce193' || 'python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0' }}
         # linux32 makes uname report i686 on the native x86-64 kernel.
         run: >-
           docker run --rm --network none --platform "linux/$ARCH"
