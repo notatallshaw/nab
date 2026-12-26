@@ -27,10 +27,10 @@ if TYPE_CHECKING:
 
     from typing_extensions import Self
 
-    _Version_contra = TypeVar("_Version_contra", contravariant=True)
+    _AcceptedVersion_contra = TypeVar("_AcceptedVersion_contra", contravariant=True)
 
-    class _SupportsMembership(Protocol[_Version_contra]):
-        def __contains__(self, value: _Version_contra, /) -> bool: ...
+    class _SupportsMembership(Protocol[_AcceptedVersion_contra]):
+        def __contains__(self, value: _AcceptedVersion_contra, /) -> bool: ...
 
 
 # Bound once so the hot return paths load a module global instead of a class
