@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 import urllib3
 
+from nab_index._compat import override
 from nab_index.cache import NullCache, OfflineError, OnDiskCache
 from nab_index.errors import MetadataHashMismatchError
 from nab_index.http.urllib3 import _Urllib3Response
@@ -252,8 +253,10 @@ def test_a_new_version_replaces_previous_version_bodies() -> None:
     assert transport.requests == [_FIRST, _SECOND, third]
 
 
-def test_concurrent_variants_merge_into_the_current_version() -> None:
+@pytest.mark.anyio
+async def test_concurrent_variants_merge_into_the_current_version() -> None:
     class YieldingTransport(SidecarTransport):
+        @override
         async def get(
             self, url: str, *, headers: dict[str, str] | None = None
         ) -> _Urllib3Response:
@@ -265,22 +268,17 @@ def test_concurrent_variants_merge_into_the_current_version() -> None:
     transport = YieldingTransport({_FIRST: _BODY, _SECOND: other})
     client = CachedAsyncSimpleClient(transport, NullCache(), _INDEX)
 
-    async def read() -> None:
-        async with client:
-            await asyncio.gather(
-                client.get_metadata_text("demo", "1.0", _FIRST, _SHA256),
-                client.get_metadata_text(
-                    "demo",
-                    "1.0",
-                    _SECOND,
-                    ("sha256", hashlib.sha256(other).hexdigest()),
-                ),
-            )
-            assert (
-                await client.get_metadata_text("demo", "1.0", third, _SHA256)
-                == _BODY.decode()
-            )
+    async with client:
+        await asyncio.gather(
+            client.get_metadata_text("demo", "1.0", _FIRST, _SHA256),
+            client.get_metadata_text(
+                "demo",
+                "1.0",
+                _SECOND,
+                ("sha256", hashlib.sha256(other).hexdigest()),
+            ),
+        )
+        repeated = await client.get_metadata_text("demo", "1.0", third, _SHA256)
 
-    asyncio.run(read())
-
+    assert repeated == _BODY.decode()
     assert transport.requests == [_FIRST, _SECOND]

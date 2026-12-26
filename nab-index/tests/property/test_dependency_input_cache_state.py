@@ -7,6 +7,7 @@ import pytest
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
+from nab_index._compat import override
 from nab_index.cache import dependency_inputs
 
 from .settings import PROPERTY_SETTINGS
@@ -51,6 +52,7 @@ class DependencyInputCache(RuleBasedStateMachine):
                     self.bucket, archive, declaration
                 ) == self.expected.get((archive, declaration))
 
+    @override
     def teardown(self) -> None:
         self.directory.cleanup()
 

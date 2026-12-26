@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import pytest
 import urllib3
 
+from nab_index._compat import override
 from nab_index.cache import NullCache, OnDiskCache
 from nab_index.errors import (
     HttpError,
@@ -67,11 +68,13 @@ class FailingWriteCache(OnDiskCache):
         self.fail_first = True
         self.fail_url = fail_url
 
-    def put_metadata(self, package: str, url: str, text: str) -> None:
-        if self.fail_first and url == self.fail_url:
+    @override
+    def put_metadata(self, package: str, metadata_url: str, text: str) -> None:
+        if self.fail_first and metadata_url == self.fail_url:
             self.fail_first = False
             raise OSError("sidecar write failed")
-        super().put_metadata(package, url, text)
+
+        super().put_metadata(package, metadata_url, text)
 
 
 async def entered_read(
@@ -497,33 +500,28 @@ def test_cancelled_metadata_write_finishes_before_close(
     assert transport.closed
 
 
-def test_custom_metadata_cache_keeps_the_caller_thread(
+@pytest.mark.anyio
+async def test_custom_metadata_cache_keeps_the_caller_thread(
     tmp_path: Path,
 ) -> None:
     caller = threading.get_ident()
-    writers = []
+    writers: list[int] = []
 
     class ThreadBoundCache(OnDiskCache):
-        def put_metadata(self, package: str, url: str, text: str) -> None:
+        @override
+        def put_metadata(self, package: str, metadata_url: str, text: str) -> None:
             writers.append(threading.get_ident())
             assert writers[-1] == caller
-            super().put_metadata(package, url, text)
+            super().put_metadata(package, metadata_url, text)
 
     cache = ThreadBoundCache(tmp_path, _INDEX)
     transport = HeldSidecarTransport({_FIRST: _BODY})
+    transport.release.set()
 
-    async def read() -> None:
-        transport.release.set()
-        async with CachedAsyncSimpleClient(transport, cache, _INDEX) as client:
-            assert (
-                await client.get_metadata_text("demo", "1.0", _FIRST, _SHA256)
-                == _BODY.decode()
-            )
-            assert (
-                await client.get_metadata_text("demo", "1.0", _SECOND, _SHA256)
-                == _BODY.decode()
-            )
+    async with CachedAsyncSimpleClient(transport, cache, _INDEX) as client:
+        first = await client.get_metadata_text("demo", "1.0", _FIRST, _SHA256)
+        second = await client.get_metadata_text("demo", "1.0", _SECOND, _SHA256)
 
-    asyncio.run(read())
+    assert first == second == _BODY.decode()
     assert writers == [caller, caller]
     assert cache.get_metadata("demo", _SECOND) == _BODY.decode()

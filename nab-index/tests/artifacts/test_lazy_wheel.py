@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import pytest
 from packaging.utils import canonicalize_name
 
+from nab_index._compat import override
 from nab_index.errors import (
     HttpError,
     MalformedSimpleResponseError,
@@ -401,11 +402,16 @@ def test_directory_over_a_megabyte_is_read_in_ranges() -> None:
     # growth loop must keep going rather than give up or fetch the body.
     wheel = build_wheel_big_directory()
     transport = FakeRangeTransport("well_behaved", wheel)
+
     result = _read(transport)
+
     assert result.outcome is RangeOutcome.PARTIAL
     assert result.text == _META.decode("utf-8")
-    assert all(rng is not None for rng, _ in transport.requests)
-    fetched = sum(_range_span(rng, len(wheel)) for rng, _ in transport.requests)
+
+    fetched = 0
+    for requested_range, _ in transport.requests:
+        assert requested_range is not None
+        fetched += _range_span(requested_range, len(wheel))
     assert fetched < len(wheel) // 2
 
 
@@ -1120,13 +1126,15 @@ def test_parse_content_range_past_int_limit(value: str) -> None:
     assert _parse_content_range(value) is None
 
 
-def test_known_suffix_host_serves_concurrent_wheels() -> None:
+@pytest.mark.anyio
+async def test_known_suffix_host_serves_concurrent_wheels() -> None:
     class GatedTransport(FakeRangeTransport):
         def __init__(self, wheel: bytes) -> None:
             super().__init__("well_behaved", wheel)
             self.started = 0
             self.ready = asyncio.Event()
 
+        @override
         async def get(
             self, url: str, *, headers: dict[str, str] | None = None
         ) -> _FakeResponse:
@@ -1136,22 +1144,22 @@ def test_known_suffix_host_serves_concurrent_wheels() -> None:
             await self.ready.wait()
             return await super().get(url, headers=headers)
 
-    async def run() -> list[RangeMetadataResult]:
-        wheel = build_wheel()
-        reader = WheelRangeReader()
-        warmup = FakeRangeTransport("well_behaved", wheel)
-        await reader.read_metadata(warmup, _URL, _NAME)
+    wheel = build_wheel()
+    reader = WheelRangeReader()
+    warmup = FakeRangeTransport("well_behaved", wheel)
+    await reader.read_metadata(warmup, _URL, _NAME)
 
-        transport = GatedTransport(wheel)
-        return await asyncio.wait_for(
-            asyncio.gather(
-                reader.read_metadata(transport, _URL, _NAME),
-                reader.read_metadata(transport, _OTHER_URL, _NAME),
-            ),
-            timeout=5,
-        )
+    transport = GatedTransport(wheel)
 
-    assert [result.text for result in asyncio.run(run())] == [_META.decode()] * 2
+    results = await asyncio.wait_for(
+        asyncio.gather(
+            reader.read_metadata(transport, _URL, _NAME),
+            reader.read_metadata(transport, _OTHER_URL, _NAME),
+        ),
+        timeout=5,
+    )
+
+    assert [result.text for result in results] == [_META.decode()] * 2
 
 
 def test_absolute_only_host_skips_suffix_requests() -> None:

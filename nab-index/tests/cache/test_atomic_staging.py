@@ -7,6 +7,7 @@ import os
 import sys
 from base64 import urlsafe_b64encode
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -19,8 +20,9 @@ def test_staging_retries_occupied_names(
 ) -> None:
     occupied = tmp_path / ("." + urlsafe_b64encode(b"a" * 6).decode() + ".tmp")
     occupied.write_bytes(b"keep")
-    names = iter([b"a" * 6] * collisions + [b"b" * 6])
-    monkeypatch.setattr(atomic.os, "urandom", lambda _size: next(names))
+    names = [b"a" * 6] * collisions + [b"b" * 6]
+    monkeypatch.setattr(atomic.os, "urandom", Mock(side_effect=names))
+
     target = tmp_path / "lock"
     if collisions == 20:
         with pytest.raises(FileExistsError) as info:
@@ -49,8 +51,10 @@ def test_staging_never_follows_an_occupied_name(
             occupied.symlink_to(original)
         except OSError as exc:
             pytest.skip(f"symlinks unavailable: {exc}")
-    names = iter([b"a" * 6, b"b" * 6])
-    monkeypatch.setattr(atomic.os, "urandom", lambda _size: next(names))
+
+    names = [b"a" * 6, b"b" * 6]
+    monkeypatch.setattr(atomic.os, "urandom", Mock(side_effect=names))
+
     atomic.atomic_write(tmp_path / "lock", b"new")
 
     assert original.read_bytes() == b"keep"
@@ -201,7 +205,7 @@ def test_staging_keeps_a_temporary_looking_destination_absent_until_replace(
     random_bytes = b"a" * 6
     token = urlsafe_b64encode(random_bytes).decode("ascii")
     target = tmp_path / f"{prefix}{token}.tmp"
-    monkeypatch.setattr(atomic.os, "urandom", lambda _size: random_bytes)
+    monkeypatch.setattr(atomic.os, "urandom", Mock(return_value=random_bytes))
 
     fd, stage = atomic.create_staging_file(target)
     try:
@@ -255,13 +259,8 @@ def test_removed_destination_keeps_the_observed_mode(
     with monkeypatch.context() as context:
         context.setattr(os, "stat", remove_after_stat)
         # Older pathlib releases retain the original OS accessor.
-        context.setattr(
-            Path,
-            "stat",
-            lambda path, *, follow_symlinks=True: remove_after_stat(
-                path, follow_symlinks=follow_symlinks
-            ),
-        )
+        context.setattr(Path, "stat", remove_after_stat)
+
         if text:
             atomic.atomic_write_text(target, "new")
         else:
@@ -321,13 +320,8 @@ def test_destination_errors_follow_pathlib_exists_policy(
         if patch_os_stat:
             context.setattr(os, "stat", refuse_stat)
         # Older pathlib releases retain the original OS accessor.
-        context.setattr(
-            Path,
-            "stat",
-            lambda path, *, follow_symlinks=True: refuse_stat(
-                path, follow_symlinks=follow_symlinks
-            ),
-        )
+        context.setattr(Path, "stat", refuse_stat)
+
         # A native existence probe can bypass the failing metadata lookup.
         try:
             refused = target.exists()
@@ -371,13 +365,8 @@ def test_existing_destination_refuses_an_unreadable_mode(
     with monkeypatch.context() as context:
         context.setattr(os, "stat", fail_once)
         # Older pathlib releases retain the original OS accessor.
-        context.setattr(
-            Path,
-            "stat",
-            lambda path, *, follow_symlinks=True: fail_once(
-                path, follow_symlinks=follow_symlinks
-            ),
-        )
+        context.setattr(Path, "stat", fail_once)
+
         with pytest.raises(OSError, match="destination metadata unavailable") as error:
             atomic.atomic_write(target, b"new")
 
