@@ -8,7 +8,7 @@ import re
 from collections.abc import Generator
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from inspect import signature
 from pathlib import Path
@@ -534,8 +534,7 @@ def _resolve_dropped_extra(
     )
     monkeypatch.setattr(solve, "HttpxAsyncTransport", object)
 
-    captured = _linux_host()
-    host = BenchmarkHost(captured.target, captured.python_runtime, None)
+    host = replace(_linux_host(), wall_timeout_seconds=None)
     admission = host.target_for("3.11", {}, requires_matching_host=False)
     assert admission.target is not None
 
@@ -2765,7 +2764,8 @@ def test_resolve_scenario_coordinates_config_target_and_constraints(
 def test_resolve_scenario_records_no_pins_after_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    host = _linux_host()
+    # The synthetic Linux target also runs on hosts without SIGALRM.
+    host = replace(_linux_host(), wall_timeout_seconds=None)
     admission = host.target_for("3.11", {}, requires_matching_host=False)
     assert admission.target is not None
 
@@ -2790,6 +2790,7 @@ def test_resolve_scenario_records_no_pins_after_failure(
         host=host,
     )
 
+    resolver.resolve.assert_called_once()
     assert result["result"] == {
         "success": False,
         "error": "RuntimeError: fixture failure",
