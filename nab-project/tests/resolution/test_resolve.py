@@ -24,8 +24,8 @@ from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.http.transport import AsyncHttpTransport
 from nab_project._resolve.engine import (
     _augment_resolution_error,
+    _failed_terms,
     _ResolveObserver,
-    _walk_no_versions_packages,
 )
 from nab_project.conflicts import (
     ConflictKind,
@@ -94,7 +94,6 @@ from nab_resolver.errors import (
     ResolutionStalledError,
     ResolutionTerminatedError,
 )
-from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility, IncompatibilityCause, Term
 from nab_test_support.coordinator import make_coordinator
@@ -252,7 +251,7 @@ def _tables(path: Path) -> _ProjectTables:
 
 def _build_constraints(
     inputs: ResolveInputs, *, environment: dict[str, str]
-) -> dict[str, Range]:
+) -> dict[str, VersionRange]:
     """The resolver-input ranges ``inputs``'s constraints fold to.
 
     The parser is shared with the requirement side; ``kind`` is what
@@ -3985,10 +3984,11 @@ def _diagnostics(error: ResolutionError, *, detailed: bool = True) -> str:
 class TestAugmentResolutionError:
     """``resolve_pyproject`` enriches errors with provider hints."""
 
+    @staticmethod
     def _no_versions_clause(
-        self, package: str, allowed: VersionRange | None = None
-    ) -> Incompatibility:
-        constraint = Range.full() if allowed is None else allowed
+        package: str, allowed: VersionRange | None = None
+    ) -> Incompatibility[str, Version]:
+        constraint = VersionRange.full() if allowed is None else allowed
         return Incompatibility(
             [Term(package, constraint, positive=True)],
             cause=IncompatibilityCause.NO_VERSIONS,
@@ -4040,8 +4040,8 @@ class TestAugmentResolutionError:
         allowed = Requirement("foo>=2").specifier.to_range()
         first = self._no_versions_clause("foo", allowed)
         second = self._no_versions_clause("foo", allowed)
-        derived = Incompatibility(
-            [Term("foo", Range.full(), positive=True)],
+        derived = Incompatibility[str, Version](
+            [Term("foo", allowed, positive=True)],
             cause=IncompatibilityCause.DERIVED,
             cause_left=first,
             cause_right=second,
@@ -4054,47 +4054,36 @@ class TestAugmentResolutionError:
         text = str(exc)
         assert text.count("foo: no version matches the requirement") == 1
 
-    def test_walks_through_derived_clauses(self) -> None:
-        """The walk follows ``cause_left`` and ``cause_right`` recursively."""
-        leaf = self._no_versions_clause("buried-pkg")
-        derived = Incompatibility(
-            [Term("buried-pkg", Range.full(), positive=True)],
-            cause=IncompatibilityCause.DERIVED,
-            cause_left=leaf,
-            cause_right=None,
-        )
-        packages = _walk_no_versions_packages(derived)
-        assert packages == [("buried-pkg", Range.full())]
-
-    def test_walk_skips_non_string_packages(self) -> None:
-        """Non-str term packages (e.g. the root sentinel) are filtered out."""
-        sentinel = object()
+    @pytest.mark.parametrize(
+        "grouped", [True, False], ids=["lookahead", "self-dependency"]
+    )
+    def test_failed_dependency_names_only_the_candidate(self, *, grouped: bool) -> None:
+        candidate = Term("cand", VersionRange.full(), positive=True)
+        blocked = VersionRange.singleton(V("1"))
+        terms = [candidate]
+        if grouped:
+            terms.append(Term("blocker", blocked, positive=True))
         clause = Incompatibility(
-            [Term(sentinel, Range.full(), positive=True)],
-            cause=IncompatibilityCause.NO_VERSIONS,
-        )
-        assert _walk_no_versions_packages(clause) == []
-
-    def test_walk_names_lookahead_grouped_clause_candidate(self) -> None:
-        """A look-ahead grouped clause (two positive terms) names its
-        candidate package; the blocker package is not collected."""
-        clause = Incompatibility(
-            [
-                Term("cand", Range.full(), positive=True),
-                Term("blocker", Range.singleton(1), positive=True),
-            ],
+            terms,
             cause=IncompatibilityCause.DEPENDENCY,
+            dependency_range=None if grouped else blocked,
         )
-        assert _walk_no_versions_packages(clause) == [("cand", Range.full())]
 
-    def test_walk_names_merged_self_dependency_candidate(self) -> None:
-        """A self-dependency merges to one positive term and still names it."""
-        clause = Incompatibility(
-            [Term("cand", Range.full(), positive=True)],
-            cause=IncompatibilityCause.DEPENDENCY,
-            dependency_range=Range.singleton(1),
-        )
-        assert _walk_no_versions_packages(clause) == [("cand", Range.full())]
+        assert list(_failed_terms(clause)) == [
+            ("cand", VersionRange.full(), IncompatibilityCause.DEPENDENCY)
+        ]
+
+    @pytest.mark.parametrize(
+        "cause", [IncompatibilityCause.NO_VERSIONS, IncompatibilityCause.DEPENDENCY]
+    )
+    def test_walk_skips_non_string_packages(self, cause: IncompatibilityCause) -> None:
+        """The virtual root never becomes a package diagnosis."""
+        terms = [Term(object(), VersionRange.full(), positive=True)]
+        if cause is IncompatibilityCause.DEPENDENCY:
+            terms.append(Term("blocker", VersionRange.singleton(V("1")), positive=True))
+        clause = Incompatibility(terms, cause=cause)
+
+        assert list(_failed_terms(clause)) == []
 
     def test_reported_gap_keeps_the_filtered_release_diagnosis(self) -> None:
         provider = Provider(
@@ -4124,7 +4113,7 @@ class TestAugmentResolutionError:
         clause = Incompatibility(
             [
                 Term("cand", allowed, positive=True),
-                Term("blocker", Range.singleton(1), positive=True),
+                Term("blocker", VersionRange.singleton(V("1")), positive=True),
             ],
             cause=IncompatibilityCause.DEPENDENCY,
         )
@@ -4143,64 +4132,48 @@ class TestAugmentResolutionError:
         assert str(admitted_error) == "base message"
 
     def test_walk_skips_real_dependency_clauses(self) -> None:
-        """A dependency clause with a negative dep term is not collected."""
         clause = Incompatibility(
             [
-                Term("parent", Range.singleton(1), positive=True),
-                Term("dep", Range.full(), positive=False),
+                Term("parent", VersionRange.singleton(V("1")), positive=True),
+                Term("dep", VersionRange.full(), positive=False),
             ],
             cause=IncompatibilityCause.DEPENDENCY,
         )
-        assert _walk_no_versions_packages(clause) == []
 
-    def test_walk_skips_non_string_grouped_candidate(self) -> None:
-        """Grouped clauses with a non-str candidate package are filtered."""
-        clause = Incompatibility(
-            [
-                Term(object(), Range.full(), positive=True),
-                Term("blocker", Range.singleton(1), positive=True),
-            ],
-            cause=IncompatibilityCause.DEPENDENCY,
-        )
-        assert _walk_no_versions_packages(clause) == []
+        assert list(_failed_terms(clause)) == []
 
     def test_walk_visits_each_node_once(self) -> None:
-        """A diamond-shaped derivation visits the shared leaf only once."""
+        """A shared leaf in a diamond appears once, in proof order."""
         leaf = self._no_versions_clause("shared")
-        left = Incompatibility(
-            [Term("shared", Range.full(), positive=True)],
-            cause=IncompatibilityCause.DERIVED,
-            cause_left=leaf,
-            cause_right=None,
-        )
-        right = Incompatibility(
-            [Term("shared", Range.full(), positive=True)],
-            cause=IncompatibilityCause.DERIVED,
-            cause_left=leaf,
-            cause_right=None,
-        )
-        top = Incompatibility(
-            [Term("shared", Range.full(), positive=True)],
-            cause=IncompatibilityCause.DERIVED,
+        first = self._no_versions_clause("first")
+        last = self._no_versions_clause("last")
+        derived = IncompatibilityCause.DERIVED
+        left = Incompatibility([], cause=derived, cause_left=first, cause_right=leaf)
+        right = Incompatibility([], cause=derived, cause_left=leaf, cause_right=last)
+        proof = Incompatibility[str, Version](
+            [Term("parent", VersionRange.full(), positive=True)],
+            cause=derived,
             cause_left=left,
             cause_right=right,
         )
-        # Walk should record ``shared`` exactly once even though ``leaf``
-        # is reachable from two branches of the derivation DAG.
-        assert _walk_no_versions_packages(top) == [("shared", Range.full())]
+
+        assert list(_failed_terms(proof)) == [
+            (name, VersionRange.full(), IncompatibilityCause.NO_VERSIONS)
+            for name in ("first", "shared", "last")
+        ]
 
     def test_walks_a_chain_deeper_than_the_recursion_limit(self) -> None:
-        """A derivation longer than the recursion limit is still walked."""
-        node: Incompatibility = self._no_versions_clause("buried-pkg")
+        node = self._no_versions_clause("buried-pkg")
         for _ in range(sys.getrecursionlimit() + 100):
             node = Incompatibility(
-                [Term("buried-pkg", Range.full(), positive=True)],
+                [],
                 cause=IncompatibilityCause.DERIVED,
                 cause_left=node,
-                cause_right=None,
             )
 
-        assert _walk_no_versions_packages(node) == [("buried-pkg", Range.full())]
+        assert list(_failed_terms(node)) == [
+            ("buried-pkg", VersionRange.full(), IncompatibilityCause.NO_VERSIONS)
+        ]
 
     def test_resolve_pyproject_re_raises_with_diagnostic(self, tmp_path: Path) -> None:
         """``resolve_pyproject`` re-raises the augmented ResolutionError."""
