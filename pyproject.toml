@@ -581,6 +581,7 @@ reportMissingParameterType = "error"
 reportMissingTypeArgument = "error"
 reportTypeCommentUsage = "error"
 reportUnknownLambdaType = "error"
+reportUnknownParameterType = "error"
 reportUnnecessaryCast = "error"
 reportUnnecessaryComparison = "error"
 reportUnusedClass = "error"
@@ -597,7 +598,6 @@ reportImplicitOverride = "error"
 # Requiring casts for each narrowed container hides rather than checks that boundary.
 reportUnknownArgumentType = "none"
 reportUnknownMemberType = "none"
-reportUnknownParameterType = "none"
 reportUnknownVariableType = "none"
 # Internal compatibility helpers have callers outside the selected source trees;
 # import boundaries are enforced by tasks/check_boundaries.py.
@@ -606,7 +606,7 @@ reportUnusedFunction = "none"
 # Defensive checks also reject values supplied outside the annotated API.
 reportUnnecessaryIsInstance = "none"
 executionEnvironments = [
-    { root = "nab-resolver/tests", reportMissingParameterType = "none", reportMissingTypeArgument = "none", reportUnknownLambdaType = "none" },
+    { root = "nab-resolver/tests/property/test_pubgrub_resolver.py", reportMissingTypeArgument = "none", reportUnknownParameterType = "none" },
 ]
 # Include the CLI bijection, CI scripts, and standalone test programs.
 include = [

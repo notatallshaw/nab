@@ -23,6 +23,8 @@ from nab_resolver.ranges import Range
 from nab_resolver.types import Term
 from nab_test_support.property_budgets import property_settings
 
+from ..solver_fixtures import Graph
+
 PACKAGE_NAMES = [f"pkg{i}" for i in range(15)]
 
 VERSION_RANGE = range(1, 21)
@@ -137,7 +139,7 @@ def non_empty_terms(draw: st.DrawFn) -> Term[str, int]:
 
 
 @st.composite
-def dependency_graphs(draw: st.DrawFn) -> dict[str, dict[int, dict[str, Range[int]]]]:
+def dependency_graphs(draw: st.DrawFn) -> Graph:
     """Generate a random dependency graph over up to 8 packages.
 
     Returns a dict in :class:`FuzzProvider`-shape:
@@ -147,7 +149,7 @@ def dependency_graphs(draw: st.DrawFn) -> dict[str, dict[int, dict[str, Range[in
     num_packages = draw(st.integers(min_value=2, max_value=8))
     packages = PACKAGE_NAMES[:num_packages]
 
-    graph: dict[str, dict[int, dict[str, Range[int]]]] = {}
+    graph: Graph = {}
 
     for package in packages:
         num_versions = draw(st.integers(min_value=1, max_value=5))
@@ -189,7 +191,7 @@ def dependency_graphs(draw: st.DrawFn) -> dict[str, dict[int, dict[str, Range[in
 
 
 @st.composite
-def deep_chain_graphs(draw: st.DrawFn) -> dict[str, dict[int, dict[str, Range[int]]]]:
+def deep_chain_graphs(draw: st.DrawFn) -> Graph:
     """Generate deep linear dependency chains.
 
         root -> chain0 -> chain1 -> chain2 -> ... -> chainN
@@ -201,7 +203,7 @@ def deep_chain_graphs(draw: st.DrawFn) -> dict[str, dict[int, dict[str, Range[in
     depth = draw(st.integers(min_value=3, max_value=12))
     packages = [f"chain{i}" for i in range(depth)]
 
-    graph: dict[str, dict[int, dict[str, Range[int]]]] = {}
+    graph: Graph = {}
     for index, package in enumerate(packages):
         num_versions = draw(st.integers(min_value=1, max_value=3))
         versions_dict: dict[int, dict[str, Range[int]]] = {}
@@ -221,7 +223,7 @@ def deep_chain_graphs(draw: st.DrawFn) -> dict[str, dict[int, dict[str, Range[in
 @st.composite
 def pinning_cascade_graphs(
     draw: st.DrawFn,
-) -> dict[str, dict[int, dict[str, Range[int]]]]:
+) -> Graph:
     """Generate version-pinning cascades.
 
         pinner@1 -> pinned==1
@@ -259,7 +261,7 @@ def pinning_cascade_graphs(
 @st.composite
 def guaranteed_solvable_graphs(
     draw: st.DrawFn,
-) -> dict[str, dict[int, dict[str, Range[int]]]]:
+) -> Graph:
     """Generate graphs where a solution is guaranteed.
 
     Every package has a version 1 with no dependencies.  Whatever the
@@ -270,7 +272,7 @@ def guaranteed_solvable_graphs(
     num_packages = draw(st.integers(min_value=2, max_value=6))
     packages = PACKAGE_NAMES[:num_packages]
 
-    graph: dict[str, dict[int, dict[str, Range[int]]]] = {}
+    graph: Graph = {}
     for package in packages:
         versions_dict: dict[int, dict[str, Range[int]]] = {1: {}}
         num_extra = draw(st.integers(min_value=0, max_value=3))
@@ -291,7 +293,7 @@ def guaranteed_solvable_graphs(
 @st.composite
 def small_exhaustive_graphs(
     draw: st.DrawFn,
-) -> dict[str, dict[int, dict[str, Range[int]]]]:
+) -> Graph:
     """Generate tiny graphs (2-3 packages, 1-3 versions) for brute-force comparison.
 
     Small enough that we can enumerate every (package, version) tuple
@@ -302,7 +304,7 @@ def small_exhaustive_graphs(
     num_packages = draw(st.integers(min_value=2, max_value=3))
     packages = PACKAGE_NAMES[:num_packages]
 
-    graph: dict[str, dict[int, dict[str, Range[int]]]] = {}
+    graph: Graph = {}
     for package in packages:
         num_versions = draw(st.integers(min_value=1, max_value=3))
         package_versions: dict[int, dict[str, Range[int]]] = {}
@@ -343,7 +345,7 @@ def small_exhaustive_graphs(
 @st.composite
 def graph_and_constraints(
     draw: st.DrawFn,
-) -> tuple[dict[str, dict[int, dict[str, Range[int]]]], dict[str, Range[int]]]:
+) -> tuple[Graph, dict[str, Range[int]]]:
     """Draw a small graph together with constraints over its packages.
 
     Constraints lean toward singletons because pinning a package to one
@@ -376,7 +378,7 @@ def graph_and_constraints(
 @st.composite
 def empty_dep_graphs(
     draw: st.DrawFn,
-) -> dict[str, dict[int, dict[str, Range[int]]]]:
+) -> Graph:
     """Generate graphs where some dependencies use empty ranges.
 
     An empty range dependency means "this version requires something
@@ -386,7 +388,7 @@ def empty_dep_graphs(
     num_packages = draw(st.integers(min_value=2, max_value=4))
     packages = PACKAGE_NAMES[:num_packages]
 
-    graph: dict[str, dict[int, dict[str, Range[int]]]] = {}
+    graph: Graph = {}
     for package in packages:
         num_versions = draw(st.integers(min_value=1, max_value=3))
         package_versions: dict[int, dict[str, Range[int]]] = {}
@@ -427,7 +429,7 @@ def empty_dep_graphs(
 @st.composite
 def mutual_back_edge_graphs(
     draw: st.DrawFn,
-) -> dict[str, dict[int, dict[str, Range[int]]]]:
+) -> Graph:
     """Generate graphs with at least one circular dependency.
 
         A@high -> B
@@ -444,7 +446,7 @@ def mutual_back_edge_graphs(
     num_packages = draw(st.integers(min_value=3, max_value=6))
     packages = PACKAGE_NAMES[:num_packages]
 
-    graph: dict[str, dict[int, dict[str, Range[int]]]] = {}
+    graph: Graph = {}
     for package in packages:
         num_versions = draw(st.integers(min_value=1, max_value=4))
         package_versions: dict[int, dict[str, Range[int]]] = {}
@@ -487,7 +489,7 @@ def mutual_back_edge_graphs(
 @st.composite
 def single_version_conflict_graphs(
     draw: st.DrawFn,
-) -> dict[str, dict[int, dict[str, Range[int]]]]:
+) -> Graph:
     """Generate graphs where some packages have exactly one version.
 
     When the only available version of a package conflicts with other
@@ -498,7 +500,7 @@ def single_version_conflict_graphs(
     num_packages = draw(st.integers(min_value=3, max_value=5))
     packages = PACKAGE_NAMES[:num_packages]
 
-    graph: dict[str, dict[int, dict[str, Range[int]]]] = {}
+    graph: Graph = {}
     for index, package in enumerate(packages):
         if index > 0 and draw(st.integers(min_value=1, max_value=5)) <= 2:
             num_versions = 1
@@ -537,7 +539,7 @@ def single_version_conflict_graphs(
 @st.composite
 def wide_fan_in_graphs(
     draw: st.DrawFn,
-) -> dict[str, dict[int, dict[str, Range[int]]]]:
+) -> Graph:
     """Generate graphs where many packages constrain a single bottleneck.
 
         root -> parent0, parent1, parent2, ...
@@ -557,7 +559,7 @@ def wide_fan_in_graphs(
     parents = [f"parent{i}" for i in range(num_parents)]
     bottleneck = "bottleneck"
 
-    graph: dict[str, dict[int, dict[str, Range[int]]]] = {}
+    graph: Graph = {}
 
     num_bottleneck_versions = draw(st.integers(min_value=2, max_value=6))
     graph[bottleneck] = {v: {} for v in range(1, num_bottleneck_versions + 1)}
@@ -576,7 +578,7 @@ def wide_fan_in_graphs(
 @st.composite
 def mutual_dep_exhaustive_graphs(
     draw: st.DrawFn,
-) -> dict[str, dict[int, dict[str, Range[int]]]]:
+) -> Graph:
     """Small graphs (2-3 packages) with at least one mutual-dep pair.
 
     Combines :func:`small_exhaustive_graphs` (small enough for
@@ -587,7 +589,7 @@ def mutual_dep_exhaustive_graphs(
     num_packages = draw(st.integers(min_value=2, max_value=3))
     packages = PACKAGE_NAMES[:num_packages]
 
-    graph: dict[str, dict[int, dict[str, Range[int]]]] = {}
+    graph: Graph = {}
     for package in packages:
         num_versions = draw(st.integers(min_value=1, max_value=3))
         package_versions: dict[int, dict[str, Range[int]]] = {}

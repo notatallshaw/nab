@@ -35,6 +35,8 @@ from ..property.providers import FuzzProvider
 if TYPE_CHECKING:
     from nab_resolver._search.decision_queue import DecisionKey
 
+    from ..solver_fixtures import Graph
+
 
 class KeyBook:
     """The sort keys of a scan, and a record of which ones were read."""
@@ -245,7 +247,7 @@ class ConflictSensitiveProvider(FuzzProvider):
 
     def __init__(
         self,
-        graph: dict[str, dict[int, dict[str, Range[int]]]],
+        graph: Graph,
         *,
         unready: str,
         ready_scan: int,
@@ -344,7 +346,7 @@ class RecheckingDecisionQueue(DecisionQueue[str]):
         return picked
 
 
-BACKJUMPING_GRAPH: dict[str, dict[int, dict[str, Range[int]]]] = {
+BACKJUMPING_GRAPH: Graph = {
     "root": {1: {"a": Range.full(), "c": Range.full(), "d": Range.full()}},
     "a": {2: {"b": Range.at_least(2)}, 1: {"e": Range.full()}},
     "b": {2: {"c": Range.at_least(3)}, 1: {"e": Range.at_least(2)}},

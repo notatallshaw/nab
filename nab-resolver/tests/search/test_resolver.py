@@ -8,7 +8,6 @@ import sys
 from collections import defaultdict
 from collections.abc import Hashable, Mapping
 from copy import deepcopy
-from typing import Any
 
 import pytest
 
@@ -64,6 +63,7 @@ from ..solver_fixtures import (
     CallLogProvider,
     DecisionLogObserver,
     DictProvider,
+    Graph,
     IntegerProvider,
     LogEntry,
     is_proven_conflict,
@@ -98,7 +98,7 @@ class _PendingClauseProvider(DictProvider):
 
     def __init__(
         self,
-        packages: dict[str, dict[int, dict[str, Range]]],
+        packages: Graph,
         clauses: list[Incompatibility[str, int]],
         *,
         discover_on: str | None = None,
@@ -133,7 +133,7 @@ class _NoCandidateProvider(DictProvider):
 
     def __init__(
         self,
-        packages: dict[str, dict[int, dict[str, Range]]],
+        packages: Graph,
         target: str,
         clauses: list[Incompatibility[str, int]],
     ) -> None:
@@ -456,7 +456,7 @@ class OrderedProvider(DictProvider):
 
     def __init__(
         self,
-        packages: dict[str, dict[int, dict[str, Range]]],
+        packages: Graph,
         order: dict[str, int],
     ) -> None:
         super().__init__(packages)
@@ -637,8 +637,8 @@ class TestNoExtraPackages:
 
 
 def record_resolve(
-    packages: dict[str, dict[int, dict[str, Range]]],
-    requirements: dict[str, Range],
+    packages: Graph,
+    requirements: dict[str, Range[int]],
 ) -> tuple[list[LogEntry], Solution[str, int]]:
     """Resolve, logging every version choice, decision and dependency question."""
     log: list[LogEntry] = []
@@ -863,7 +863,7 @@ class TestConflictProgressGuard:
         assert max(observer.steps_per_conflict) < 32
 
 
-class EventTrackingObserver(ResolverObserver):
+class EventTrackingObserver(ResolverObserver[str, int]):
     """Observer that records all events to a list for test assertions."""
 
     def __init__(self) -> None:
@@ -1735,93 +1735,62 @@ class TestForceBacktrack:
         assert not resolver.pending_targeted_backtrack
 
 
-class TestDependencyMerge:
-    """Cover the dependency-clause merge helpers."""
+def _dependency(versions: Range[int]) -> Incompatibility[str, int]:
+    """Each version of a in the range requires b at version 2 or later."""
+    return Incompatibility(
+        [
+            Term("a", versions, positive=True),
+            Term("b", Range.at_least(2), positive=False),
+        ],
+        cause=IncompatibilityCause.DEPENDENCY,
+    )
 
-    def _resolver(self) -> Resolver:
-        provider = DictProvider({"root": {1: {}}})
-        resolver = Resolver(provider)
-        resolver._reset(None)
-        return resolver
 
-    def test_non_dependency_clause_is_stored_without_a_merge_key(self) -> None:
-        """A non-DEPENDENCY clause is never mergeable."""
-        inc = Incompatibility(
-            [
-                Term("a", Range.singleton(1), positive=True),
-                Term("b", Range.singleton(1), positive=True),
-            ],
-            cause=IncompatibilityCause.NO_VERSIONS,
-        )
-        resolver = self._resolver()
-        add_incompatibility(resolver, inc)
-        assert resolver.incompatibilities == [inc]
-        assert resolver.dependency_index == {}
+@pytest.mark.parametrize(
+    ("cause", "positive"),
+    [
+        (IncompatibilityCause.NO_VERSIONS, True),
+        (IncompatibilityCause.DEPENDENCY, False),
+    ],
+)
+def test_only_dependencies_with_a_positive_parent_get_a_merge_key(
+    cause: IncompatibilityCause, *, positive: bool
+) -> None:
+    resolver = Resolver(DictProvider({}))
+    clause = Incompatibility[str, int](
+        [
+            Term("a", Range.singleton(1), positive=positive),
+            Term("b", Range.singleton(1), positive=True),
+        ],
+        cause=cause,
+    )
 
-    def test_merge_key_skips_negative_first_term(self) -> None:
-        """A dependency clause whose first term is negative is unmergeable.
+    add_incompatibility(resolver, clause)
 
-        The resolver and look-ahead helpers always emit positive-
-        first DEPENDENCY clauses; the helper still guards against
-        a hand-built clause that doesn't follow that convention.
-        """
-        r = self._resolver()
-        inc = Incompatibility(
-            [
-                Term("a", Range.singleton(1), positive=False),
-                Term("b", Range.singleton(1), positive=True),
-            ],
-            cause=IncompatibilityCause.DEPENDENCY,
-        )
-        add_incompatibility(r, inc)
-        assert r.incompatibilities == [inc]
-        assert r.dependency_index == {}
+    assert resolver.incompatibilities == [clause]
+    assert resolver.dependency_index == {}
 
-    def test_merge_unions_package_ranges(self) -> None:
-        """Two clauses with the same dep term merge into one."""
-        r = self._resolver()
-        first = Incompatibility(
-            [
-                Term("a", Range.singleton(1), positive=True),
-                Term("b", Range.at_least(2), positive=False),
-            ],
-            cause=IncompatibilityCause.DEPENDENCY,
-        )
-        add_incompatibility(r, first)
-        second = Incompatibility(
-            [
-                Term("a", Range.singleton(2), positive=True),
-                Term("b", Range.at_least(2), positive=False),
-            ],
-            cause=IncompatibilityCause.DEPENDENCY,
-        )
-        add_incompatibility(r, second)
-        assert len(r.incompatibilities) == 1
-        merged = r.incompatibilities[0]
-        assert 1 in merged.terms[0].constraint
-        assert 2 in merged.terms[0].constraint
 
-    def test_merge_subsumed_clause_is_dropped(self) -> None:
-        """A clause whose package range is already covered is a no-op."""
-        r = self._resolver()
-        first = Incompatibility(
-            [
-                Term("a", Range.at_least(1), positive=True),
-                Term("b", Range.at_least(2), positive=False),
-            ],
-            cause=IncompatibilityCause.DEPENDENCY,
-        )
-        add_incompatibility(r, first)
-        second = Incompatibility(
-            [
-                Term("a", Range.singleton(3), positive=True),
-                Term("b", Range.at_least(2), positive=False),
-            ],
-            cause=IncompatibilityCause.DEPENDENCY,
-        )
-        add_incompatibility(r, second)
-        assert len(r.incompatibilities) == 1
-        assert r.incompatibilities[0] is first
+def test_equal_dependencies_merge_parent_versions() -> None:
+    resolver = Resolver(DictProvider({}))
+
+    add_incompatibility(resolver, _dependency(Range.singleton(1)))
+    add_incompatibility(resolver, _dependency(Range.singleton(2)))
+
+    (merged,) = resolver.incompatibilities
+    assert merged.terms[0].constraint == Range.singleton(1) | Range.singleton(2)
+    assert merged.terms[1].constraint == Range.at_least(2)
+
+
+def test_covered_dependency_keeps_the_original_clause() -> None:
+    resolver = Resolver(DictProvider({}))
+    first = _dependency(Range.at_least(1))
+
+    add_incompatibility(resolver, first)
+    add_incompatibility(resolver, _dependency(Range.singleton(3)))
+
+    (remaining,) = resolver.incompatibilities
+    assert remaining is first
 
 
 class TestErrorMessages:
@@ -2012,7 +1981,7 @@ def bracketed(constraint: object) -> str:
 
 
 # foo and bar each depend on a half of baz the other rules out.
-CONFLICTING: dict[str, dict[int, dict[str, Range]]] = {
+CONFLICTING: Graph = {
     "root": {1: {"foo": Range.full(), "bar": Range.full()}},
     "foo": {1: {"baz": Range.at_least(2)}},
     "bar": {1: {"baz": Range.less_than(2)}},
@@ -3073,7 +3042,7 @@ class LowestVersionProvider(DictProvider):
         return None
 
 
-def climbing_packages(count: int) -> dict[str, dict[int, dict[str, Range]]]:
+def climbing_packages(count: int) -> Graph:
     """Package data whose lowest-first resolve tries every version of ``a``.
 
     Version ``i`` of ``a`` needs ``b`` at exactly ``i`` and only the last ``b``
@@ -3153,7 +3122,7 @@ class TestSettledClauseSkip:
 
         def record(
             resolver: Resolver[str, int], incompatibility: Incompatibility[str, int]
-        ) -> tuple[object, Term[str, int] | None]:
+        ) -> tuple[IncompatibilityState | None, Term[str, int] | None]:
             """Note any clause evaluated again while its contradiction stands."""
             solution = resolver.solution
             if stamp_stands(solution, settled.get(id(incompatibility))):
@@ -3205,7 +3174,7 @@ class TestSettledClauseSkip:
 
         def record(
             resolver: Resolver[str, int], incompatibility: Incompatibility[str, int]
-        ) -> tuple[object, Term[str, int] | None]:
+        ) -> tuple[IncompatibilityState | None, Term[str, int] | None]:
             evaluated.append(incompatibility)
             return evaluate(resolver, incompatibility)
 
@@ -3444,27 +3413,19 @@ class TestResolverStats:
 
     def test_equality_covers_every_counter_and_declines_other_types(self) -> None:
         """Vary one counter at a time, so none can drop out of __eq__."""
-        counters: dict[str, Any] = {
-            "rounds": 1,
-            "decisions": 2,
-            "conflicts": 3,
-            "derivations": 4,
-            "backjumps": 5,
-            "restarts": 6,
-            "targeted_backtracks": 7,
-            "incompatibilities_learned": 8,
-            "package_conflict_counts": defaultdict(int, {"a": 1}),
-            "package_culprit_counts": defaultdict(int, {"b": 2}),
-        }
-        assert tuple(sorted(counters)) == ResolverStats.__slots__
+        stats = ResolverStats[str]()
+        assert stats == ResolverStats[str]()
 
-        stats: ResolverStats[str] = ResolverStats(**counters)
+        # Walk the declared slots so a newly added counter is checked too.
+        for name in ResolverStats.__slots__:
+            changed = ResolverStats[str]()
+            value = getattr(changed, name)
+            if isinstance(value, int):
+                setattr(changed, name, value + 1)
+            else:
+                value["a"] += 1
 
-        assert stats == ResolverStats(**counters)
-        for name, value in counters.items():
-            other = value + 1 if isinstance(value, int) else defaultdict(int, {"z": 9})
-            changed: dict[str, Any] = {**counters, name: other}
-            assert stats != ResolverStats(**changed), name
+            assert stats != changed, name
 
         assert stats.__eq__("stats") is NotImplemented
 

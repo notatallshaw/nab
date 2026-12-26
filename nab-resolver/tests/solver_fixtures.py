@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, ClassVar
+from typing import ClassVar
 
 from nab_resolver._compat import override
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
@@ -73,6 +73,7 @@ class DictProvider(IntegerProvider[str]):
     """Use string package names for ordinary dependency graphs."""
 
 
+Graph = dict[str, dict[int, dict[str, Range[int]]]]
 LogEntry = tuple[str, str, int | None]
 
 
@@ -81,7 +82,7 @@ class CallLogProvider(DictProvider):
 
     def __init__(
         self,
-        packages: Mapping[str, Mapping[int, Mapping[str, Range]]],
+        packages: Mapping[str, Mapping[int, Mapping[str, RangeProtocol[int]]]],
         log: list[LogEntry],
     ) -> None:
         super().__init__(packages)
@@ -165,8 +166,11 @@ class FlaggedRange:
         """Test membership; the flag admits no integer."""
         return version in self.base
 
-    def __and__(self, other: Any) -> FlaggedRange:
+    def __and__(self, other: object) -> FlaggedRange:
         """Intersect; the flag needs both sides and a result with versions."""
+        if not isinstance(other, FlaggedRange):
+            return NotImplemented
+
         new_base = self.base & other.base
         return FlaggedRange(
             new_base,
@@ -174,13 +178,16 @@ class FlaggedRange:
             metadata=self.metadata or other.metadata,
         )
 
-    def __or__(self, other: Any) -> FlaggedRange:
+    def __or__(self, other: object) -> FlaggedRange:
         """Union; only an operand that has versions passes the flag on.
 
         An empty operand carries the flag inertly, so ``~~full()`` is
         ``full()`` again while re-widening bounds does not revive the
         admission.
         """
+        if not isinstance(other, FlaggedRange):
+            return NotImplemented
+
         new_base = self.base | other.base
         if new_base.is_empty:
             arbitrary = self.arbitrary or other.arbitrary
@@ -198,8 +205,11 @@ class FlaggedRange:
             ~self.base, arbitrary=self.arbitrary, metadata=self.metadata
         )
 
-    def __sub__(self, other: Any) -> FlaggedRange:
+    def __sub__(self, other: object) -> FlaggedRange:
         """Difference, dropping the flag unless nothing was removed."""
+        if not isinstance(other, FlaggedRange):
+            return NotImplemented
+
         new_base = self.base - other.base
         return FlaggedRange(
             new_base,
