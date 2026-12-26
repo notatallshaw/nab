@@ -106,7 +106,7 @@ from .ladder import (
     resolve_config,
 )
 from .values.overrides import check_package_override_overlap
-from .values.scalars import parse_requires_python
+from .values.scalars import parse_requires_python, parse_uploaded_prior_to
 from .values.targets import parse_platform
 
 if TYPE_CHECKING:
@@ -456,7 +456,6 @@ def read_pyproject_config(
     config = _config_from_effective(
         effective,
         anchor=anchor,
-        pyproject_dir=pyproject_dir,
         project_requires_python=project_requires_python,
         input_format=input_format,
     )
@@ -510,7 +509,6 @@ def _config_from_effective(
     effective: Mapping[str, EffectiveValue],
     *,
     anchor: datetime,
-    pyproject_dir: Path,
     project_requires_python: str | None = None,
     input_format: InputFormat = InputFormat.PROJECT,
 ) -> NabProjectConfig:
@@ -522,7 +520,6 @@ def _config_from_effective(
     ``project_requires_python`` is ``[project].requires-python``, the
     fallback source for the declaration when ``[tool.nab]`` sets none.
     """
-    del anchor  # P<n>D durations are already anchored in the effective map.
     mode_value = effective["mode"]
     matrix_value = effective["matrix"]
     mode: ResolveMode = mode_value.value
@@ -599,7 +596,6 @@ def _config_from_effective(
     vcs_config = effective["vcs"].value
     _reject_vcs_sources_under_block(effective["vcs-sources"], effective["vcs"])
 
-    del pyproject_dir  # paths were resolved per-layer by the registry.
     return NabProjectConfig(
         mode=mode,
         constraints=effective["constraints"].value,
@@ -608,7 +604,7 @@ def _config_from_effective(
         build_group=effective["build-group"].value,
         requires_python=requires_python,
         requires_python_source=requires_python_source,
-        uploaded_prior_to=effective["uploaded-prior-to"].value,
+        uploaded_prior_to=_upload_cutoff(effective["uploaded-prior-to"], anchor),
         dist_policy=dist_policy,
         metadata_policy=effective["metadata-policy"].value,
         allow_zip_sdists=effective["allow-zip-sdists"].value,
@@ -636,6 +632,16 @@ def _config_from_effective(
         package_overrides=package_overrides,
         index_overrides=index_overrides,
     )
+
+
+def _upload_cutoff(entry: EffectiveValue, anchor: datetime) -> datetime | None:
+    """Resolve a duration from a plan prepared before the project read."""
+    value: datetime | str | None = entry.value
+    if not isinstance(value, str):
+        return value
+
+    where = f"{entry.origin.label}: uploaded-prior-to"
+    return parse_uploaded_prior_to(value, where, anchor=anchor)
 
 
 def _requires_python_source(bound: EffectiveValue) -> str:
