@@ -12,7 +12,8 @@ import pytest
 from tasks.ci import select_tests
 from tasks.ci.workspaces import WORKSPACES, Workspace
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+from . import REPO_ROOT
+
 GIT = shutil.which("git")
 assert GIT is not None
 

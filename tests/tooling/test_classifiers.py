@@ -8,14 +8,13 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
-import sys
 from pathlib import Path
 
 import tomli
 from tasks.release import PYPROJECT_PATHS
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+from .._subprocess import run_python
+from . import REPO_ROOT
 
 PREFIX = "Programming Language :: Python :: "
 
@@ -25,11 +24,11 @@ _LANGUAGE_VERSION = re.compile(r"\d+\.\d+")
 
 
 def _tested_versions(output: Path) -> set[str]:
-    subprocess.run(  # noqa: S603 - execute the repository selector with a temporary output path
-        [sys.executable, "-m", "tasks.ci.select_tests", "--output", str(output)],
-        cwd=REPO_ROOT,
-        check=True,
+    result = run_python(
+        "-m", "tasks.ci.select_tests", "--output", output, cwd=REPO_ROOT
     )
+    result.check_returncode()
+
     outputs = dict(
         line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines()
     )

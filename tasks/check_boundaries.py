@@ -239,6 +239,9 @@ def _direct_toml_reads(package: Package, path: Path, tree: ast.Module) -> list[i
                 name.name in {"load", "loads", "*"} for name in names
             ):
                 lines.append(node.lineno)
+            case _:
+                continue
+
     return sorted(lines)
 
 
@@ -267,6 +270,9 @@ def _direct_requirement_calls(
                 lines.append(node.lineno)
             case ast.Call(func=ast.Attribute(attr="Requirement")):
                 lines.append(node.lineno)
+            case _:
+                continue
+
     return sorted(lines)
 
 
