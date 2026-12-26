@@ -5,7 +5,7 @@ from __future__ import annotations
 __lazy_modules__ = ("json",)
 
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from .simple.json_values import JsonValue
@@ -16,15 +16,16 @@ __all__ = ["decode_json", "json_array", "json_bool", "json_text"]
 def decode_json(raw: bytes | str) -> JsonValue:
     """Raise ValueError for invalid JSON or excessive nesting."""
     try:
-        # The default decoder has no hooks that can construct other Python types.
-        value: JsonValue = json.loads(raw)
+        value = json.loads(raw)
     except ValueError as exc:
         msg = "not valid JSON"
         raise ValueError(msg) from exc
     except RecursionError as exc:
         msg = "nested too deeply to decode"
         raise ValueError(msg) from exc
-    return value
+
+    # The default decoder has no hooks that can construct other Python types.
+    return cast("JsonValue", value)
 
 
 def json_array(value: JsonValue) -> list[JsonValue]:

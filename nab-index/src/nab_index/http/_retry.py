@@ -69,7 +69,5 @@ def next_delay(failures: int, retry_after: str | None = None) -> float:
     if failures <= 1:
         return 0.0
 
-    # Annotated because typeshed types int ** int as Any: a negative exponent
-    # yields a float.
-    backoff: float = BACKOFF_FACTOR * 2 ** (failures - 1)
+    backoff = BACKOFF_FACTOR * 2.0 ** (failures - 1)
     return backoff + random.random() * BACKOFF_JITTER  # noqa: S311

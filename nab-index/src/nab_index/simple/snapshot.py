@@ -17,8 +17,12 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from packaging.version import Version
+    from typing_extensions import TypeIs
 
     from .files import SdistFile
+
+    _Files = list[WheelFile | SdistFile]
+    _Source = _Files | Callable[[], _Files]
 
 __all__ = ["FileFilterCounts", "FileFilterKey", "FileFilterResult", "ListingSnapshot"]
 
@@ -74,12 +78,17 @@ class FileFilterResult(NamedTuple):
         return True
 
 
+def _loaded(source: _Source) -> TypeIs[_Files]:
+    """Treat a callable list as decoded files, just like any other list."""
+    return isinstance(source, list)
+
+
 class ListingSnapshot:
     """One immutable page whose complete file records can be decoded on demand."""
 
     def __init__(
         self,
-        load: Callable[[], list[WheelFile | SdistFile]] | list[WheelFile | SdistFile],
+        load: _Source,
         *,
         withdrawn_versions: frozenset[str] = frozenset(),
         filters: dict[FileFilterKey, FileFilterResult] | None = None,
@@ -144,7 +153,7 @@ class ListingSnapshot:
     def filters_for_storage(self) -> dict[FileFilterKey, FileFilterResult]:
         """Keep the active filters and a bounded history for other targets."""
         with self._lock:
-            if not isinstance(self._source, list):
+            if not _loaded(self._source):
                 return self._used.copy()
 
             # Allow one source page's worth of extra rows. Each saved view
@@ -153,7 +162,7 @@ class ListingSnapshot:
             policies = {
                 key._replace(python_version="", wheel_tags="") for key in self._used
             }
-            older = {}
+            older: dict[FileFilterKey, FileFilterResult] = {}
             for key, view in reversed(self._filters.items()):
                 cost = 1 + len(view.files) + len(view.tag_exclusions)
                 if key in self._used or cost > remaining:
@@ -165,16 +174,16 @@ class ListingSnapshot:
             # Write older scopes first so the next replacement prefers recent ones.
             return dict(reversed(older.items())) | self._used
 
-    def loaded_files(self) -> list[WheelFile | SdistFile] | None:
+    def loaded_files(self) -> _Files | None:
         """Return the complete files only if this operation already decoded them."""
         source = self._source
-        return source if isinstance(source, list) else None
+        return source if _loaded(source) else None
 
-    def complete(self) -> list[WheelFile | SdistFile]:
+    def complete(self) -> _Files:
         """Return one shared complete listing, including rejected artifacts."""
         with self._lock:
             source = self._source
-            if isinstance(source, list):
+            if _loaded(source):
                 return source
 
             files = source()
