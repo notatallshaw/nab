@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 __lazy_modules__ = (
+    "nab_project.toml_io",
     "nab_provider.requirements.expand",
     "nab_provider.requirements.project",
     "packaging.utils",
@@ -18,6 +19,8 @@ from nab_provider.requirements.project import (
     parse_requirements,
     require_string_list,
 )
+
+from ..toml_io import is_table
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -47,6 +50,17 @@ class MissingProjectTableError(KeyError):
     """The root project file has no ``[project]`` table."""
 
 
+def _table(value: object, name: str) -> dict[str, object]:
+    if is_table(value):
+        return value
+
+    if isinstance(value, dict):
+        msg = f"[{name}] must use string keys"
+    else:
+        msg = f"[{name}] must be a table, got {type(value).__name__}"
+    raise InvalidProjectTableError(msg)
+
+
 def _project_table(document: Mapping[str, object]) -> Mapping[str, object]:
     """Return the ``[project]`` table of an already-parsed pyproject.
 
@@ -54,11 +68,7 @@ def _project_table(document: Mapping[str, object]) -> Mapping[str, object]:
     pyproject without its own distribution).  One that is not a table raises
     :class:`InvalidProjectTableError`.
     """
-    project = document.get("project", {})
-    if not isinstance(project, dict):
-        msg = f"[project] must be a table, got {type(project).__name__}"
-        raise InvalidProjectTableError(msg)
-    return project
+    return _table(document.get("project", {}), "project")
 
 
 def _dynamic_fields(project: Mapping[str, object]) -> list[str]:
@@ -117,11 +127,7 @@ def build_system_requires(
         )
         raise InvalidProjectRequirementError(msg)
 
-    table = document["build-system"]
-    if not isinstance(table, dict):
-        msg = f"[build-system] must be a table, got {type(table).__name__}"
-        raise InvalidProjectTableError(msg)
-
+    table = _table(document["build-system"], "build-system")
     source = "[build-system].requires"
     if "requires" not in table:
         msg = f"{source} is required by PEP 518 and {path} does not declare it"
@@ -158,13 +164,9 @@ def project_optional_dependencies(
         )
         raise InvalidProjectRequirementError(msg)
 
-    raw = project.get("optional-dependencies", {})
-    if not isinstance(raw, dict):
-        msg = (
-            f"[project.optional-dependencies] must be a table, got {type(raw).__name__}"
-        )
-        raise InvalidProjectTableError(msg)
-    return raw
+    return _table(
+        project.get("optional-dependencies", {}), "project.optional-dependencies"
+    )
 
 
 def dependency_groups(document: Mapping[str, object]) -> Mapping[str, object]:
@@ -172,11 +174,7 @@ def dependency_groups(document: Mapping[str, object]) -> Mapping[str, object]:
 
     Group bodies are validated when selected. An absent table reads as an empty dict.
     """
-    raw = document.get("dependency-groups", {})
-    if not isinstance(raw, dict):
-        msg = f"[dependency-groups] must be a table, got {type(raw).__name__}"
-        raise InvalidProjectTableError(msg)
-    return raw
+    return _table(document.get("dependency-groups", {}), "dependency-groups")
 
 
 def is_group_extra_reference(requirement: Requirement, name: str | None) -> bool:

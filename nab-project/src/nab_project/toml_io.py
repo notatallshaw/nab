@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from math import isnan
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import tomli
 
@@ -47,7 +47,9 @@ def loads(text: str | bytes) -> dict[str, object]:
         text = text.decode()
 
     try:
-        return tomli.loads(text)
+        # TOML keys are strings. Leave the values opaque until each reader
+        # checks the fields it consumes.
+        return cast("dict[str, object]", tomli.loads(text))
     except tomli.TOMLDecodeError:
         # A decode error is already a ValueError, so it passes through first.
         raise

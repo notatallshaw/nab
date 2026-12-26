@@ -28,8 +28,10 @@ from nab_project.lockfile.check import (
     check_saved_lock,
 )
 from nab_project.lockfile.evidence import (
+    VALIDATION_VERSION,
     LockConsistencyError,
     content_digest,
+    read_validation_record,
     snapshot_inputs,
 )
 from nab_project.lockfile.model import ArchivePin, LockInput, TargetLock
@@ -528,6 +530,11 @@ def test_invalid_evidence_is_refused(tmp_path: Path, change: str) -> None:
     _replace_record(case[0], document)
     with pytest.raises(LockConsistencyError):
         _check(case)
+
+
+def test_validation_record_requires_string_keys() -> None:
+    with pytest.raises(LockConsistencyError):
+        read_validation_record({"version": VALIDATION_VERSION, 1: "invalid"})
 
 
 @pytest.mark.parametrize("version", [True, 1.0, "1"])

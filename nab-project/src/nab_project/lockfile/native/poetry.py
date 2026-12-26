@@ -32,13 +32,18 @@ from .saved import write_native_document
 if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
+    from typing import TypedDict
 
     from packaging.pylock import Package
+    from typing_extensions import NotRequired
 
     from ..model import LockInput
     from .projection import ProjectedPackage
 
-    _PoetrySource = dict[str, bool | Mapping[str, str | None] | list[dict[str, str]]]
+    class _PoetrySource(TypedDict):
+        files: list[dict[str, str]]
+        develop: NotRequired[bool]
+        source: NotRequired[Mapping[str, str | None]]
 
 
 def poetry_content_hash(
@@ -74,10 +79,11 @@ def _source(
     package: Package, repositories: Mapping[str, str], lock_dir: Path
 ) -> _PoetrySource:
     """Select the source that Poetry's installer will open for this release."""
+    fields: _PoetrySource
     if package.directory is not None:
         directory = package.directory
         source = {"type": "directory", "url": directory.path}
-        fields: _PoetrySource = {"develop": bool(directory.editable), "files": []}
+        fields = {"develop": bool(directory.editable), "files": []}
         subdirectory = directory.subdirectory
     elif package.vcs is not None:
         vcs = package.vcs
@@ -131,7 +137,9 @@ def _source(
 
     if subdirectory is not None:
         source["subdirectory"] = subdirectory
-    return {**fields, "source": source}
+
+    fields["source"] = source
+    return fields
 
 
 def _registry_source(

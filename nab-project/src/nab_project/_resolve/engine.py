@@ -39,7 +39,7 @@ import logging
 import time
 from collections import defaultdict
 from functools import partial
-from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, TypedDict
+from typing import TYPE_CHECKING, Protocol, TypeAlias, TypedDict
 
 from packaging.utils import canonicalize_name
 
@@ -73,7 +73,7 @@ from ..lockfile.errors import LockValidationError
 from ..lockfile.model import IndexPin
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
     from pathlib import Path
 
     from packaging.markers import Marker
@@ -86,7 +86,12 @@ if TYPE_CHECKING:
     from nab_provider.sources.model import ArchiveMaterializations
     from nab_provider.targets.model import ResolveTarget
     from nab_resolver.resolver import ResolverStats
-    from nab_resolver.types import Incompatibility, RangeProtocol
+    from nab_resolver.types import (
+        Incompatibility,
+        PackageType,
+        RangeProtocol,
+        VersionType,
+    )
 
     from ..inputs import ResolveInputs
     from ..lockfile.model import TargetLock
@@ -1609,22 +1614,22 @@ def _augment_resolution_error(
         return
 
     failed: dict[str, RangeProtocol[Version]] = {}
-    for package, clause_range in _walk_no_versions_packages(exc.incompatibility):
-        earlier = failed.get(package)
-        failed[package] = clause_range if earlier is None else earlier | clause_range
-
     unavailable: dict[str, RangeProtocol[Version]] = {
         package: gap
         for package, gap in exc.unavailable_ranges.items()
         if isinstance(package, str)
     }
-    for package, clause_range in _walk_no_versions_packages(
-        exc.incompatibility, include_dependencies=False
-    ):
-        earlier = unavailable.get(package)
-        unavailable[package] = (
-            clause_range if earlier is None else earlier | clause_range
-        )
+
+    for package, constraint, cause in _failed_terms(exc.incompatibility):
+        earlier = failed.get(package)
+        failed[package] = constraint if earlier is None else earlier | constraint
+
+        # A dependency can rule out a candidate without implying a listing gap.
+        if cause is IncompatibilityCause.NO_VERSIONS:
+            earlier = unavailable.get(package)
+            unavailable[package] = (
+                constraint if earlier is None else earlier | constraint
+            )
 
     entries: list[tuple[str, Diagnostic]] = []
     for package, clause_range in failed.items():
@@ -1651,43 +1656,24 @@ def _augment_resolution_error(
     exc.args = (ResolutionMessage(str(exc), tuple(entries), suggestions=suggestions),)
 
 
-def _rules_out_candidate(node: Incompatibility[Any, Any]) -> bool:
-    """Whether ``node`` is a dependency clause ruling its own candidate out.
-
-    A look-ahead group states the candidate's range against a blocker's, both
-    positive.  A self-dependency names one package twice, so its terms merge
-    into a single positive term.  The candidate is the first term either way.
-    """
-    if node.cause is not IncompatibilityCause.DEPENDENCY:
-        return False
-
-    terms = node.terms
-    if len(terms) == _BINARY_CLAUSE_TERMS:
-        return terms[0].is_positive() and terms[1].is_positive()
-    return len(terms) == 1 and terms[0].is_positive()
-
-
-def _walk_no_versions_packages(
-    incompatibility: Incompatibility[Any, Any],
-    *,
-    include_dependencies: bool = True,
-) -> list[tuple[str, RangeProtocol[Any]]]:
-    """Collect package/range pairs from clauses that exclude candidates.
-
-    Walk iteratively because backtracking can produce a deep cause graph.
-    Exclude dependencies when collecting only availability domains.
-    """
-    out: list[tuple[str, RangeProtocol[Any]]] = []
+def _failed_terms(
+    incompatibility: Incompatibility[PackageType, VersionType],
+) -> Iterator[tuple[str, RangeProtocol[VersionType], IncompatibilityCause]]:
+    """Yield the package, range and cause of each exclusion in proof order."""
     for node in incompatibility.walk():
-        if node.cause is IncompatibilityCause.NO_VERSIONS:
-            for term in node.terms:
-                pkg = term.package
-                if isinstance(pkg, str):
-                    out.append((pkg, term.constraint))
-        elif include_dependencies and _rules_out_candidate(node):
-            candidate = node.terms[0]
-            pkg = candidate.package
-            if isinstance(pkg, str):
-                out.append((pkg, candidate.constraint))
+        terms = node.terms
+        if node.cause is IncompatibilityCause.DEPENDENCY:
+            # A grouped clause names a candidate and a blocker, both positive.
+            # A self-dependency merges them into one positive term.
+            if len(terms) not in (1, _BINARY_CLAUSE_TERMS) or not all(
+                term.is_positive() for term in terms
+            ):
+                continue
 
-    return out
+            terms = terms[:1]
+        elif node.cause is not IncompatibilityCause.NO_VERSIONS:
+            continue
+
+        for term in terms:
+            if isinstance(term.package, str):
+                yield term.package, term.constraint, node.cause

@@ -39,7 +39,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, TypeVar
+from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit
 
 from nab_candidates.records import HashableRecord, Record, replace_record
@@ -54,12 +54,16 @@ from .lockfile.model import ArchivePin, IndexPin, LocalPin, LockInput, VcsPin
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable
-    from typing import Any
+    from typing import TypeVar
 
     from nab_index.cache import BuildWheelCache
     from nab_index.http.transport import AsyncHttpTransport
 
     from .lockfile.model import PinShape, SdistArtifact, WheelArtifact
+
+    _Yield = TypeVar("_Yield")
+    _Send = TypeVar("_Send")
+    _Result = TypeVar("_Result")
 
 __all__ = [
     "DownloadEntry",
@@ -256,10 +260,7 @@ def _coalesce_download_targets(
     return list(by_name.values())
 
 
-_Result = TypeVar("_Result")
-
-
-def run_download(operation: Callable[[], Coroutine[Any, Any, _Result]]) -> _Result:
+def run_download(operation: Callable[[], Coroutine[_Yield, _Send, _Result]]) -> _Result:
     """Complete an async download on a fresh event loop.
 
     When the caller already has a running loop, a worker thread runs the

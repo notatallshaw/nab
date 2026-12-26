@@ -224,11 +224,12 @@ class LockConsistencyError(ValueError):
 def read_validation_record(record: object) -> dict[str, object]:
     """Require a known format before interpreting any producer evidence."""
     if (
-        not isinstance(record, dict)
+        not toml_io.is_table(record)
         or type(version := record.get("version")) is not int
     ):
         msg = "no supported validation record; regenerate the lock"
         raise LockConsistencyError(msg)
+
     if version != VALIDATION_VERSION:
         msg = (
             f"unsupported lock validation version {version} "

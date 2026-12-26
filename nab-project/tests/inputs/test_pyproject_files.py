@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,31 @@ requires_int_limit = pytest.mark.skipif(
 
 _AT_LIMIT = "1" * (get_int_max_str_digits() or 4300)
 _OVERSIZED = _AT_LIMIT + "1"
+
+
+@pytest.mark.parametrize(
+    ("reader", "document"),
+    [
+        (project_name, {"project": {1: "invalid"}}),
+        (
+            project_optional_dependencies,
+            {"project": {"optional-dependencies": {1: []}}},
+        ),
+        (dependency_groups, {"dependency-groups": {1: []}}),
+    ],
+)
+def test_parsed_declarations_require_string_keys(
+    reader: Callable[[dict[str, object]], object], document: dict[str, object]
+) -> None:
+    with pytest.raises(InvalidProjectTableError):
+        reader(document)
+
+
+def test_parsed_build_system_requires_string_keys() -> None:
+    document = {"build-system": {"requires": [], 1: "invalid"}}
+
+    with pytest.raises(InvalidProjectTableError):
+        build_system_requires(document, Path("pyproject.toml"))
 
 
 class TestReadPyprojectDependencies:
@@ -277,9 +303,10 @@ class TestReadPyprojectGroups:
         p.write_text(
             '[dependency-groups]\ndev = ["pytest", "ruff"]\ndocs = ["sphinx"]\n',
         )
+
         groups = dependency_groups(load_path(p))
-        assert set(groups.keys()) == {"dev", "docs"}
-        assert list(groups["dev"]) == ["pytest", "ruff"]
+
+        assert groups == {"dev": ["pytest", "ruff"], "docs": ["sphinx"]}
 
     def test_missing_table_returns_empty(self, tmp_path: Path) -> None:
         p = tmp_path / "pyproject.toml"
