@@ -37,7 +37,7 @@ from nab_provider.errors import (
     SdistHashMismatchError,
     YankAdmissionRequiredError,
 )
-from nab_provider.fetch_port import RangeMetadataResult, RangeOutcome
+from nab_provider.fetch_port import FetchPort, RangeMetadataResult, RangeOutcome
 from nab_provider.index.config import DEFAULT_INDEX_URL, IndexConfig
 from nab_provider.index.files import SdistFile, WheelFile, rehydrated_wheel
 from nab_provider.index.store import sdist_artifact_key
@@ -4034,7 +4034,7 @@ class _CleanupErrorTemporaryDirectory:
 class TestBuildRemoteFailureModes:
     """Exercise the host's archive fetch, extraction, and backend boundary."""
 
-    def _build(self, coordinator: FakeFetchPort) -> WheelMetadata:
+    def _build(self, coordinator: FetchPort) -> WheelMetadata:
         sdist = make_sdist("1.0")
         return coordinator.build_sdist_metadata("pkg", "1.0", sdist.url, sdist.hashes)
 

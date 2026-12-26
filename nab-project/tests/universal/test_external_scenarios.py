@@ -425,20 +425,20 @@ def test_platform_and_implementation_forks_keep_transitive_dependencies() -> Non
     wheels = (a1, a2, b1, b2, c1)
     assert all(wheel.metadata_url is not None for wheel in wheels)
     metadata = {
-        a1.metadata_url: _metadata(
+        a1.url + ".metadata": _metadata(
             "a",
             "1.0.0",
             "b>=2 ; implementation_name == 'cpython'",
             "b<2 ; implementation_name == 'pypy'",
         ),
-        a2.metadata_url: _metadata("a", "2.0.0"),
-        b1.metadata_url: _metadata(
+        a2.url + ".metadata": _metadata("a", "2.0.0"),
+        b1.url + ".metadata": _metadata(
             "b",
             "1.0.0",
             "c ; sys_platform == 'linux' or implementation_name == 'pypy'",
         ),
-        b2.metadata_url: _metadata("b", "2.0.0"),
-        c1.metadata_url: _metadata("c", "1.0.0"),
+        b2.url + ".metadata": _metadata("b", "2.0.0"),
+        c1.url + ".metadata": _metadata("c", "1.0.0"),
     }
     coordinator = make_coordinator(
         listings={"a": [a1, a2], "b": [b1, b2], "c": [c1]},

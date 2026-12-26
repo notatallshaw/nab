@@ -14,7 +14,7 @@ only.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, NoReturn, cast
+from typing import TYPE_CHECKING
 
 import pytest
 from packaging.ranges import VersionRange
@@ -24,7 +24,7 @@ from packaging.version import Version
 from nab_provider.provider import BuildPolicy, Provider, ResolutionStrategy
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.targets.model import ResolveTarget
-from nab_provider.testing import make_metadata, make_wheel
+from nab_provider.testing import REQUESTS, make_metadata, make_wheel
 from nab_resolver.errors import ResolutionError
 from nab_resolver.resolver import Resolver
 from nab_resolver.root import ROOT
@@ -33,16 +33,12 @@ from nab_test_support.coordinator import make_coordinator
 from ..packaging_provider import PackagingProvider
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from pathlib import Path
 
     from nab_provider.testing import FakeFetchPort
 
 V = Version
-
-
-def _refuse_fetch(*args: object) -> NoReturn:
-    """Fail the test rather than serve a fetch it should never have made."""
-    raise AssertionError("the provider fetched")
 
 
 def _graph_coordinator(
@@ -99,10 +95,16 @@ def _deps_provider(
         resolution_strategy=strategy,
         direct_packages=direct,
     )
-    provider.fetch_versions(package)
-    for version in fetched:
-        provider.get_dependencies(package, V(version))
+    _cache_dependencies(provider, package, fetched)
     return provider
+
+
+def _cache_dependencies(
+    provider: Provider, package: str, versions: Iterable[str]
+) -> None:
+    provider.fetch_versions(package)
+    for version in versions:
+        provider.get_dependencies(package, V(version))
 
 
 class TestWidenDecision:
@@ -309,11 +311,15 @@ class TestSameDepsSpan:
         assert V("3.0") not in second
 
     def test_span_never_fetches(self) -> None:
-        provider = _deps_provider(_RUN_GRAPH, "p", ["0.5", "1.0", "2.0", "3.0", "4.0"])
-        coordinator = cast("FakeFetchPort", provider.coordinator)
-        for name in ("request_listing", "request_metadata", "request_metadata_batch"):
-            coordinator.override(name, _refuse_fetch)
-        assert provider.widen_decision("p", V("2.0")) is not None
+        coordinator = _graph_coordinator(_RUN_GRAPH)
+        provider = Provider(coordinator, target=ResolveTarget.for_host_python("3.12.0"))
+        _cache_dependencies(provider, "p", reversed(_RUN_GRAPH["p"]))
+        coordinator.reset()
+
+        widened = provider.widen_decision("p", V("2.0"))
+
+        assert widened is not None
+        assert not any(coordinator.calls_to(name) for name in REQUESTS)
 
 
 _SPLIT_GRAPH = {
@@ -795,12 +801,13 @@ class TestNarrowForDisplay:
         coordinator = _graph_coordinator({"p": {"3.0": [], "2.0": [], "1.0": []}})
         provider = Provider(coordinator, target=ResolveTarget.for_host_python("3.12.0"))
         provider.fetch_versions("p")
-        coordinator.override("request_listing", _refuse_fetch)
         coordinator.reset()
+
         constraint = SpecifierSet(">=1,<2").to_range()
         assert provider.narrow_for_display("ghost", constraint) is constraint
         provider.narrow_for_display("p", VersionRange.full(admit_arbitrary=False))
-        assert not coordinator.calls_to("request_listing")
+
+        assert not any(coordinator.calls_to(name) for name in REQUESTS)
 
 
 class TestFormatRange:

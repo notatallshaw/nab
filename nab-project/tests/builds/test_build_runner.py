@@ -2572,11 +2572,10 @@ class TestDownloadedBuildWheelPython:
         client = LocalIndexClient(index.as_uri())
         records = asyncio.run(client.get_listing("demo")).files
         metadata = {
-            record.metadata_url: asyncio.run(
-                client.get_metadata_text("demo", "1.0", record.metadata_url)
-            )
+            url: asyncio.run(client.get_metadata_text("demo", "1.0", url))
             for record in records
-            if record.metadata_url is not None
+            if isinstance(record, WheelFile)
+            and (url := record.metadata_url) is not None
         }
 
         resolutions = []
@@ -2586,7 +2585,7 @@ class TestDownloadedBuildWheelPython:
             *,
             build_config: ResolveInputs,
             **_kwargs: object,
-        ) -> AbstractContextManager[FakeFetchPort]:
+        ) -> AbstractContextManager[FakeFetchPort[ResolveInputs]]:
             """Serve local records and sidecars without background fetch workers."""
             resolutions.append(build_config)
             return nullcontext(
@@ -3279,7 +3278,7 @@ class TestBuildRequirementPythonFallback:
             *,
             build_config: ResolveInputs,
             **_kwargs: object,
-        ) -> AbstractContextManager[FakeFetchPort]:
+        ) -> AbstractContextManager[FakeFetchPort[ResolveInputs]]:
             return nullcontext(
                 make_coordinator(
                     listings=listings,
@@ -3624,7 +3623,7 @@ class TestBuildRequirementBuildFailures:
             *,
             build_config: ResolveInputs,
             **_kwargs: object,
-        ) -> AbstractContextManager[FakeFetchPort]:
+        ) -> AbstractContextManager[FakeFetchPort[ResolveInputs]]:
             """Serve the nested requirement's metadata without fetch workers."""
             return nullcontext(
                 make_coordinator(

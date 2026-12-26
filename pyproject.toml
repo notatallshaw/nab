@@ -646,6 +646,7 @@ include = [
     "tasks/engine_markersets_fixtures/deferred.py",
     "tasks/engine_markersets_fixtures/eager.py",
     "nab-project/test-support/nab_test_support/property_budgets.py",
+    "nab-project/test-support/nab_test_support/coordinator.py",
     "nab-project/tests/data/backends/cache_backend.py",
     "nab-project/tests/data/backends/inspect_installation.py",
     "nab-project/tests/data/backends/legacy_backend.py",
