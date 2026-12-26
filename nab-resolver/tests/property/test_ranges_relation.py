@@ -52,7 +52,7 @@ def canonical_ranges(draw: st.DrawFn) -> Range[float]:
     is how ``Range.full()`` is reached.
     """
     count = draw(st.integers(min_value=0, max_value=MAX_INTERVALS))
-    intervals: list[Interval] = []
+    intervals: list[Interval[int]] = []
 
     for block in range(count):
         base = block * BLOCK_WIDTH
