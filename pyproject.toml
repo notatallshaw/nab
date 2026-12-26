@@ -697,11 +697,9 @@ project-includes = [
 ]
 
 [tool.pyrefly.errors]
-# Dynamic generic APIs explicitly use Any; side effects need no discard assignment.
-explicit-any = "ignore"
+# Dynamic values from untyped libraries need narrowing at the point of use.
 explicit-any-use = "ignore"
-no-any-return-explicit = "ignore"
-no-any-return-implicit = "ignore"
+# Side effects need no discard assignment.
 unused-call-result = "ignore"
 # Keep ordinary Python truthiness and validated JSON/TOML container boundaries.
 implicit-bool = "ignore"
@@ -712,10 +710,30 @@ partially-unknown-type = "ignore"
 protected-access = "ignore"
 # Existing TypedDict inputs do not promise PEP 728 closed dictionaries on Python 3.10.
 open-unpacking = "ignore"
-# Internal signal exceptions retain their context without an unused super call.
-missing-super-call = "ignore"
-# Mypy and ty need checked Literal conversions that Pyrefly can already infer.
-redundant-cast = "ignore"
+
+[[tool.pyrefly.sub-config]]
+matches = "nab-index/src/nab_index/http/urllib3.py"
+[tool.pyrefly.sub-config.errors]
+# The connection stubs disagree about mutable class attributes.
+explicit-any = "ignore"
+
+[[tool.pyrefly.sub-config]]
+matches = "nab-resolver/src/nab_resolver/errors.py"
+[tool.pyrefly.sub-config.errors]
+# Resolution errors can carry proofs from arbitrary providers.
+explicit-any = "ignore"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/nab/_cli/definition/model.py"
+[tool.pyrefly.sub-config.errors]
+# The inspector iterates options with different renderers.
+explicit-any = "ignore"
+
+[[tool.pyrefly.sub-config]]
+matches = "src/nab/_cli/definition/rows.py"
+[tool.pyrefly.sub-config.errors]
+# The builder collects layers for different option types.
+explicit-any = "ignore"
 
 [[tool.pyrefly.sub-config]]
 matches = "nab-markersets/src/nab_markersets/_algebra/formula.py"
@@ -764,34 +782,17 @@ unknown-attribute-access = "ignore"
 # https://docs.astral.sh/ty/reference/configuration/
 [tool.ty.rules]
 all = "error"
-# Gradual generic APIs and validated dynamic boundaries permit Any assignment.
-# Repeating runtime checks or adding casts only to restate those contracts is noise.
-unsound-assignment = "ignore"
-unsound-return = "ignore"
 # Empty values and None intentionally share these branches; keep input guards.
 truthiness-test-of-none-union = "ignore"
 redundant-condition-strict = "ignore"
-
-[[tool.ty.overrides]]
-include = [
-    "nab-candidates/src/**",
-    "nab-index/src/**",
-    "nab-markersets/src/**",
-    "nab-project/src/**",
-    "nab-provider/src/**",
-    "nab-resolver/src/**",
-    "src/**",
-]
-
-[tool.ty.overrides.rules]
-unsound-assignment = "error"
-unsound-return = "error"
 
 # https://mypy.readthedocs.io/en/stable/config_file.html#using-a-pyproject-toml-file
 [tool.mypy]
 python_version = "3.10"
 strict = true
 strict_equality_for_none = true
+disallow_any_decorated = true
+disallow_any_explicit = true
 disallow_any_unimported = true
 warn_unused_configs = true
 namespace_packages = true
@@ -823,18 +824,6 @@ enable_error_code = [
 ]
 
 [[tool.mypy.overrides]]
-module = [
-    "nab.*",
-    "nab_candidates.*",
-    "nab_index.*",
-    "nab_markersets.*",
-    "nab_project.*",
-    "nab_provider.*",
-    "nab_resolver.*",
-]
-disallow_any_explicit = true
-
-[[tool.mypy.overrides]]
 # urllib3's pool stubs disagree on mutability of class attributes.
 # A caught resolution error can carry a proof from any provider.
 # Rows retain each setting's paired parser and renderer in a common table.
@@ -851,3 +840,5 @@ disallow_any_explicit = false
 # by tests with objects outside the declared type.
 [tool.zuban]
 warn_unreachable = false
+# Zuban infers Any in the stdlib recursive_repr decorator.
+disallow_any_decorated = false
