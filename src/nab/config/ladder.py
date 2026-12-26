@@ -52,12 +52,14 @@ if TYPE_CHECKING:
     from .._cli.definition.model import Opt
 
     _RawBinding = Mapping[str, object] | CliTable | CliSetting
-    _Value_co = TypeVarWithDefault("_Value_co", covariant=True, default=object)
+    _SettingValue_co = TypeVarWithDefault(
+        "_SettingValue_co", covariant=True, default=object
+    )
 else:
-    _Value_co = TypeVar("_Value_co", covariant=True)
+    _SettingValue_co = TypeVar("_SettingValue_co", covariant=True)
 
-_Parsed = TypeVar("_Parsed")
-_Default = TypeVar("_Default")
+_ParsedSetting = TypeVar("_ParsedSetting")
+_BuiltinDefault = TypeVar("_BuiltinDefault")
 
 __all__ = [
     "BY_KEY",
@@ -236,7 +238,7 @@ class RejectedLayer(HashableRecord):
         self.reason = reason
 
 
-class EffectiveValue(HashableRecord, Generic[_Value_co]):
+class EffectiveValue(HashableRecord, Generic[_SettingValue_co]):
     """One option's winning value plus its full shadowed stack."""
 
     __slots__ = __match_args__ = (
@@ -256,9 +258,9 @@ class EffectiveValue(HashableRecord, Generic[_Value_co]):
     def __init__(
         self,
         spec: Opt,
-        value: _Value_co,
+        value: _SettingValue_co,
         origin: Origin,
-        stack: tuple[tuple[Origin, _Value_co], ...],
+        stack: tuple[tuple[Origin, _SettingValue_co], ...],
         rejected: tuple[RejectedLayer, ...] = (),
         cli_table: CliTable | CliSetting | None = None,
     ) -> None:
@@ -282,8 +284,8 @@ class Settings:
         self._entries = entries
 
     def __getitem__(
-        self, option: Opt[_Parsed, _Default]
-    ) -> EffectiveValue[_Parsed | _Default]:
+        self, option: Opt[_ParsedSetting, _BuiltinDefault]
+    ) -> EffectiveValue[_ParsedSetting | _BuiltinDefault]:
         """Look up a value using the parser and default that produced it."""
         entry = self._entries[option.name]
         if entry.spec is not option:
@@ -292,7 +294,7 @@ class Settings:
 
         # The option fixes the type of every binding, including defaults
         # and values inferred by the configuration reader.
-        return cast("EffectiveValue[_Parsed | _Default]", entry)
+        return cast("EffectiveValue[_ParsedSetting | _BuiltinDefault]", entry)
 
 
 def build_cli_overrides(

@@ -18,11 +18,15 @@ if TYPE_CHECKING:
 
     from ...flagtypes import EnumValue
 
-    _Default_co = TypeVarWithDefault("_Default_co", covariant=True, default=object)
-    _Value_co = TypeVarWithDefault("_Value_co", covariant=True, default=object)
+    _BuiltinDefault_co = TypeVarWithDefault(
+        "_BuiltinDefault_co", covariant=True, default=object
+    )
+    _ParsedSetting_co = TypeVarWithDefault(
+        "_ParsedSetting_co", covariant=True, default=object
+    )
 else:
-    _Default_co = TypeVar("_Default_co", covariant=True)
-    _Value_co = TypeVar("_Value_co", covariant=True)
+    _BuiltinDefault_co = TypeVar("_BuiltinDefault_co", covariant=True)
+    _ParsedSetting_co = TypeVar("_ParsedSetting_co", covariant=True)
 
 
 __all__ = [
@@ -130,7 +134,7 @@ _ALLOWED_TOML_SOURCES = {
 }
 
 
-class Opt(Generic[_Value_co, _Default_co]):
+class Opt(Generic[_ParsedSetting_co, _BuiltinDefault_co]):
     """One option: everything nab knows about it, in one place.
 
     The first argument is the configuration key on a layered row and the
@@ -203,10 +207,10 @@ class Opt(Generic[_Value_co, _Default_co]):
         env: bool = False,
         commands: tuple[str, ...] = (),
         default: Default = UNSET,
-        rdefault: _Default_co | Unset = UNSET,
+        rdefault: _BuiltinDefault_co | Unset = UNSET,
         required: bool = False,
-        parse: Callable[[object, str], _Value_co] | None = None,
-        render: Callable[[_Value_co | _Default_co], str] | None = None,
+        parse: Callable[[object, str], _ParsedSetting_co] | None = None,
+        render: Callable[[_ParsedSetting_co | _BuiltinDefault_co], str] | None = None,
         type_label: str = "",
         sample: str = "",
         short: str = "",
@@ -237,7 +241,7 @@ class Opt(Generic[_Value_co, _Default_co]):
         self.required = required
 
         # A class-level Callable would bind the parser's first argument in zuban.
-        self.parse: Final[Callable[[object, str], _Value_co]] = (
+        self.parse: Final[Callable[[object, str], _ParsedSetting_co]] = (
             _no_hook if parse is None else parse
         )
 

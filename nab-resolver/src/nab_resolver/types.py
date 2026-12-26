@@ -51,14 +51,14 @@ class DecisionPriority(Protocol):
         ...
 
 
-# Contravariant so packaging.ranges.VersionRange (accepts Version | str)
-# can satisfy RangeProtocol[Version].
-_ContravariantVersion = TypeVar(  # noqa: PLC0105 - spell out contravariance.
-    "_ContravariantVersion", bound=Hashable, contravariant=True
+# A range that accepts both Version and str also works for a provider
+# that only passes Version instances.
+_AcceptedVersion_contra = TypeVar(
+    "_AcceptedVersion_contra", bound=Hashable, contravariant=True
 )
 
 
-class RangeProtocol(Protocol[_ContravariantVersion]):
+class RangeProtocol(Protocol[_AcceptedVersion_contra]):
     """Contract for version range types used by the resolver.
 
     Beyond the signatures, conflict resolution only terminates while
@@ -97,7 +97,7 @@ class RangeProtocol(Protocol[_ContravariantVersion]):
         ...
 
     @classmethod
-    def singleton(cls, version: _ContravariantVersion) -> Self:
+    def singleton(cls, version: _AcceptedVersion_contra) -> Self:
         """Create a range containing exactly one version."""
         ...
 
@@ -106,7 +106,7 @@ class RangeProtocol(Protocol[_ContravariantVersion]):
         """``True`` if this range contains no versions."""
         ...
 
-    def __contains__(self, version: _ContravariantVersion, /) -> bool:
+    def __contains__(self, version: _AcceptedVersion_contra, /) -> bool:
         """Test version membership."""
         ...
 
@@ -149,23 +149,23 @@ class RangeProtocol(Protocol[_ContravariantVersion]):
     # Protocol adds no constraint and mypy and zuban disagree on @override.
 
 
-class RangeFactory(Protocol[_ContravariantVersion]):
+class RangeFactory(Protocol[_AcceptedVersion_contra]):
     """Construct compatible ranges for the resolver's initial state and decisions."""
 
     @classmethod
-    def full(cls) -> RangeProtocol[_ContravariantVersion]:
+    def full(cls) -> RangeProtocol[_AcceptedVersion_contra]:
         """Return the unrestricted range."""
         ...
 
     @classmethod
-    def empty(cls) -> RangeProtocol[_ContravariantVersion]:
+    def empty(cls) -> RangeProtocol[_AcceptedVersion_contra]:
         """Return the empty range."""
         ...
 
     @classmethod
     def singleton(
-        cls, version: _ContravariantVersion, /
-    ) -> RangeProtocol[_ContravariantVersion]:
+        cls, version: _AcceptedVersion_contra, /
+    ) -> RangeProtocol[_AcceptedVersion_contra]:
         """Return a range selecting exactly this version in the host's domain."""
         ...
 
