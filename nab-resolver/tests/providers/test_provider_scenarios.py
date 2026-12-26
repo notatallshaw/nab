@@ -9,11 +9,7 @@ from typing import TYPE_CHECKING, Generic, TypeVar
 import pytest
 
 from nab_resolver._compat import override
-from nab_resolver.errors import (
-    ResolutionError,
-    ResolutionLimitError,
-    ResolutionTerminatedError,
-)
+from nab_resolver.errors import ResolutionError, ResolutionLimitError
 from nab_resolver.ranges import IntegerRangeMembership, Range
 from nab_resolver.resolver import BaseProvider, Resolver, ResolverProvider, Solution
 from nab_resolver.root import ROOT
@@ -25,6 +21,8 @@ from nab_resolver.testing import (
     check_resolution_scenarios,
 )
 from nab_resolver.types import RangeProtocol
+
+from ..solver_fixtures import is_proven_conflict
 
 if TYPE_CHECKING:
     from typing import NoReturn
@@ -118,11 +116,60 @@ def _solve(scenario: ProviderScenario[str, int]) -> Solution[str, int] | None:
 
     try:
         return resolver.solve(scenario.requirements, scenario.constraints)
-    except ResolutionTerminatedError:
-        raise
     except ResolutionError as error:
-        assert error.incompatibility is not None
+        if not is_proven_conflict(error):
+            raise
+
         return None
+
+
+def _damage_singleton(
+    scenario: ProviderScenario[str, int],
+) -> Solution[str, int] | None:
+    solution = _solve(scenario)
+
+    # Only the singleton query requires b directly in the chain scenario.
+    if scenario.name == "chain" and "b" in scenario.requirements:
+        required = scenario.requirements["b"]
+        assert isinstance(required, Range)
+        required._intervals = ()
+
+    return solution
+
+
+def test_resolution_must_preserve_the_generated_singleton() -> None:
+    with pytest.raises(ProviderConformanceError, match="fixture requirements changed"):
+        check_resolution_scenarios(
+            _damage_singleton,
+            packages=("a", "b", "c"),
+            versions=(1, 2),
+            range_type=Range,
+        )
+
+
+def test_provider_must_preserve_the_generated_singleton() -> None:
+    class ReplacingProvider(ScenarioProvider[str, int]):
+        @override
+        def get_dependencies(
+            self, package: str, version: int
+        ) -> Mapping[str, RangeProtocol[int]]:
+            if package == "b":
+                self.scenario.requirements = {}
+
+            return super().get_dependencies(package, version)
+
+    scenario = ProviderScenario[str, int](
+        "separate roots", {"a": Range.full()}, {"a": {1: {}}, "b": {1: {}}}
+    )
+
+    with pytest.raises(ProviderConformanceError, match="fixture requirements changed"):
+        check_provider(
+            ReplacingProvider,
+            scenario,
+            range_type=Range,
+            root_version=0,
+            max_combinations=1,
+        )
 
 
 def test_complete_resolutions_include_reordered_and_singleton_queries() -> None:
