@@ -2,9 +2,8 @@
 
 ``absorb_redundant_requirement`` re-derives a requirement that is redundant on
 a package's version set yet still changes its range. Packaging's pre-release
-opt-in is one such refinement. Here a range double carries a plain passenger
-flag that rides set algebra, so the contract can be exercised without any
-PEP 440 semantics.
+opt-in is one such refinement. The test range keeps a flag through union
+and intersection to exercise this behavior independently of PEP 440.
 
 ``choose_package_to_decide`` calls ``begin_decision_scan`` once before it reads
 any sort key, which is how a provider fed by another thread knows when its
@@ -25,7 +24,7 @@ import pytest
 from nab_resolver._compat import override
 from nab_resolver._search import decide
 from nab_resolver._search.partial_solution import PartialSolution
-from nab_resolver.ranges import Interval, Range
+from nab_resolver.ranges import Range
 from nab_resolver.resolver import (
     Resolver,
     ResolverObserver,
@@ -43,25 +42,10 @@ from ..solver_fixtures import DictProvider, Graph
 
 
 class RefiningRange(Range[int]):
-    """A Range with a passenger flag that rides intersection and union.
+    """A flag affects equality while leaving version membership unchanged."""
 
-    The flag is invisible to the version-set predicates (membership,
-    ``is_subset``) but counts toward equality, so two ranges over the same
-    versions can compare unequal. Intersecting or uniting keeps the flag when
-    either side carries it.
-    """
-
-    __slots__ = ("_flag",)
-
-    def __init__(
-        self, intervals: tuple[Interval, ...] = (), *, flag: bool = False
-    ) -> None:
-        super().__init__(intervals)
-        self._flag = flag
-
-    @property
-    def flag(self) -> bool:
-        return self._flag
+    __slots__ = ()
+    flag = False
 
     @override
     def __and__(self, other: object) -> RefiningRange:
@@ -69,7 +53,8 @@ class RefiningRange(Range[int]):
         base = super().__and__(other)
         if base is NotImplemented:
             return NotImplemented
-        return RefiningRange(base._intervals, flag=self._flag or _flag_of(other))
+
+        return self._combine_flags(base, other)
 
     @override
     def __or__(self, other: object) -> RefiningRange:
@@ -77,34 +62,38 @@ class RefiningRange(Range[int]):
         base = super().__or__(other)
         if base is NotImplemented:
             return NotImplemented
-        return RefiningRange(base._intervals, flag=self._flag or _flag_of(other))
+
+        return self._combine_flags(base, other)
+
+    def _combine_flags(self, base: Range[int], other: object) -> RefiningRange:
+        flagged = self.flag or isinstance(other, _RangeWithMetadata)
+        range_type = _RangeWithMetadata if flagged else RefiningRange
+        return range_type(base._intervals)
 
     @override
     def __eq__(self, other: object) -> bool:
         """Equal when the version sets match and the flags agree."""
         if not isinstance(other, Range):
             return NotImplemented
-        return self._intervals == other._intervals and self._flag == _flag_of(other)
+
+        other_flag = isinstance(other, _RangeWithMetadata)
+        return self._intervals == other._intervals and self.flag == other_flag
 
     # An unflagged range compares equal to a plain Range with the same bounds.
     __hash__ = Range.__hash__
 
 
-def _flag_of(range_: object) -> bool:
-    return isinstance(range_, RefiningRange) and range_.flag
-
-
-def _flagged(base: Range[int]) -> Range[int]:
-    """Return a copy of ``base`` carrying the passenger flag."""
-    return RefiningRange(base._intervals, flag=True)
+class _RangeWithMetadata(RefiningRange):
+    __slots__ = ()
+    flag = True
 
 
 def test_refining_range_keys_respect_equality_with_plain_ranges() -> None:
     plain = Range.singleton(1)
-    plain_and_flagged = {plain: "plain", _flagged(plain): "flagged"}
+    plain_and_flagged = {plain: "plain", _RangeWithMetadata.singleton(1): "flagged"}
 
     assert plain_and_flagged[RefiningRange.singleton(1)] == "plain"
-    assert plain_and_flagged[_flagged(plain)] == "flagged"
+    assert plain_and_flagged[_RangeWithMetadata.singleton(1)] == "flagged"
 
 
 class _RecordingObserver(ResolverObserver[str, int]):
@@ -339,7 +328,7 @@ class TestAbsorbRedundantRequirement:
             "c", RefiningRange.singleton(1), positive=True, cause=_dependency_cause()
         )
 
-        requirement = _flagged(RefiningRange.at_least(1))
+        requirement = _RangeWithMetadata.at_least(1)
         decide.absorb_redundant_requirement(
             resolver, "c", requirement, _dependency_cause()
         )
@@ -352,7 +341,7 @@ class TestAbsorbRedundantRequirement:
         assert observer.derived == ["c"]
 
     def test_refinement_is_undone_on_backtracking(self) -> None:
-        """The refinement rides the parent decision level, so backtracking lifts it."""
+        """Backtracking past the parent decision removes the refinement."""
         resolver, _ = _resolver()
         resolver.solution.decide("root", 1)
         resolver.solution.derive(
@@ -360,10 +349,11 @@ class TestAbsorbRedundantRequirement:
         )
         resolver.solution.decide("a", 1)
 
-        requirement = _flagged(RefiningRange.at_least(1))
+        requirement = _RangeWithMetadata.at_least(1)
         decide.absorb_redundant_requirement(
             resolver, "c", requirement, _dependency_cause()
         )
+
         refined = resolver.solution.positive_range("c")
         assert isinstance(refined, RefiningRange)
         assert refined.flag is True
@@ -380,12 +370,14 @@ class TestAbsorbRedundantRequirement:
         resolver.solution.derive(
             "c", RefiningRange.singleton(1), positive=True, cause=_dependency_cause()
         )
-        dependencies = {"c": _flagged(RefiningRange.at_least(1))}
+        dependencies = {"c": _RangeWithMetadata.at_least(1)}
+
         for _ in range(2):
             resolver.solution.decide("a", 1)
             resolver._record_dependency_clauses(
                 "a", 1, RefiningRange.singleton(1), dependencies
             )
+
             refined = resolver.solution.positive_range("c")
             assert isinstance(refined, RefiningRange)
             assert refined.flag
