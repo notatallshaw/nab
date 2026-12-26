@@ -20,12 +20,12 @@ from nab_index.file_urls import is_file_url, parse_file_url
 from nab_provider.index.hashes import parse_hash_table, select_artifact_hash
 
 from ... import toml_io, toml_writer
+from ..._hashes import file_hexdigest
 from ...paths import relative_lock_path
 from ..errors import LockValidationError
 from ..evidence import (
     LockConsistencyError,
     content_digest,
-    local_artifact_digest,
     make_validation_record,
     read_validation_record,
     validation_digest,
@@ -446,7 +446,7 @@ class NativeSolution:
     def verify_files(self, directory: Path) -> None:
         """Read each mutable artifact and check the digest recorded at lock time."""
         for name, (algorithm, expected) in self._local_files.items():
-            if local_artifact_digest(directory / name, algorithm) != expected:
+            if file_hexdigest(directory / name, algorithm) != expected:
                 msg = f"local artifact changed: {name}"
                 raise LockConsistencyError(msg)
 

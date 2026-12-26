@@ -12,10 +12,10 @@ from __future__ import annotations
 __lazy_modules__ = (
     "collections",
     "datetime",
-    "hashlib",
     "nab_index.digest",
     "nab_index.urls",
     "nab_project",
+    "nab_project._hashes",
     "nab_project.lockfile.errors",
     "nab_project.lockfile.groups",
     "nab_project.lockfile.model",
@@ -39,7 +39,6 @@ __lazy_modules__ = (
     "urllib.parse",
 )
 
-import hashlib
 import logging
 import sys
 from collections import defaultdict
@@ -69,6 +68,7 @@ from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 from nab_resolver.result import dependency_origins
 
 from .. import toml_io
+from .._hashes import file_hexdigest
 from ..paths import path_state
 from .errors import (
     LockValidationError,
@@ -737,15 +737,11 @@ def _build_artifact(
 
 def _hash_local_artifact(path: Path) -> str:
     """Compute a digest without loading the entire distribution into memory."""
-    digest = hashlib.sha256()
     try:
-        with path.open("rb") as stream:
-            while block := stream.read(128 * 1024):
-                digest.update(block)
+        return file_hexdigest(path, "sha256")
     except OSError as exc:
         msg = f"cannot hash local artifact {path}: {exc}"
         raise IndexAccessError(msg) from exc
-    return digest.hexdigest()
 
 
 def _parse_upload_time(raw: str | None) -> datetime | None:

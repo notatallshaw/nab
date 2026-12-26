@@ -7,7 +7,9 @@ import hashlib
 from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -768,6 +770,55 @@ class TestOffline:
             )
         assert transport.requested == []
         assert list(tmp_path.iterdir()) == []
+
+    def test_existing_wheel_is_verified_with_bounded_reads(
+        self, tmp_path: Path
+    ) -> None:
+        class ShortReads(BytesIO):
+            @override
+            def read(self, size: int | None = -1, /) -> bytes:
+                assert size is not None
+                assert size > 0
+                # A short read need not be the end of the file.
+                return super().read(1)
+
+        data = b"wheel data"
+        pin = _index_pin(wheel_sha=hashlib.sha256(data).hexdigest())
+        target = tmp_path / pin.wheels[0].filename
+        target.write_bytes(data)
+        transport = _FakeTransport({})
+
+        with patch.object(Path, "open", return_value=ShortReads(data)):
+            result = download_lock(
+                LockInput(targets=_one({"foo": pin})), transport, tmp_path, offline=True
+            )
+
+        assert result.skipped == (target,)
+        assert transport.requested == []
+
+    @pytest.mark.parametrize("missing", [False, True])
+    def test_missing_and_unreadable_downloads_are_distinct(
+        self, tmp_path: Path, *, missing: bool
+    ) -> None:
+        pin = _index_pin(wheel_sha="a" * 64)
+        target = tmp_path / pin.wheels[0].filename
+        target.touch()
+        transport = _FakeTransport({})
+        lock = LockInput(targets=_one({"foo": pin}))
+
+        # A previous download may disappear before this process opens it.
+        failure = FileNotFoundError(target) if missing else PermissionError(target)
+        with patch.object(Path, "open", side_effect=failure):
+            if missing:
+                with pytest.raises(DownloadError, match="offline mode"):
+                    download_lock(lock, transport, tmp_path, offline=True)
+            else:
+                with pytest.raises(PermissionError) as caught:
+                    download_lock(lock, transport, tmp_path, offline=True)
+                assert caught.value is failure
+
+        assert transport.requested == []
+        assert transport.close_calls == 1
 
     def test_already_present_file_still_succeeds(self, tmp_path: Path) -> None:
         wheel_bytes = b"BYTES"

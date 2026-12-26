@@ -22,13 +22,13 @@ from nab_provider.targets.environment import classify_dependency, marker_environ
 from nab_provider.targets.markers import dependency_marker_holds
 
 from .. import toml_io
+from .._hashes import file_hexdigest
 from ..build_backend import project_metadata
 from ..project_input.document import InputFormat, read_input_document
 from ..project_input.plan import plan_project_inputs
 from .evidence import (
     LockConsistencyError,
     content_digest,
-    local_artifact_digest,
     read_validation_record,
     selection_inputs_digest,
     validation_digest,
@@ -93,7 +93,7 @@ def _check_local_artifacts(lock: Pylock, base: Path) -> None:
             key = (path, algorithm)
             actual = checked.get(key)
             if actual is None:
-                actual = checked[key] = local_artifact_digest(path, algorithm)
+                actual = checked[key] = file_hexdigest(path, algorithm)
 
             if actual != expected:
                 msg = f"local artifact changed: {path}"
