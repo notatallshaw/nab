@@ -488,6 +488,16 @@ exclude = [
 # https://docs.astral.sh/ruff/settings/#lint
 [tool.ruff.lint]
 select = ["ALL"]
+# Each package re-exports typing.override on the Python versions that have it.
+typing-modules = [
+    "nab._compat",
+    "nab_candidates._compat",
+    "nab_index._compat",
+    "nab_markersets._compat",
+    "nab_project._compat",
+    "nab_provider._compat",
+    "nab_resolver._compat",
+]
 preview = true
 explicit-preview-rules = true
 extend-select = [
@@ -758,7 +768,7 @@ truthiness-test-of-none-union = "ignore"
 redundant-condition-strict = "ignore"
 
 [[tool.ty.overrides]]
-include = ["nab-markersets/src/**", "nab-resolver/src/**"]
+include = ["nab-index/src/**", "nab-markersets/src/**", "nab-resolver/src/**"]
 
 [tool.ty.overrides.rules]
 unsound-assignment = "error"
@@ -800,12 +810,13 @@ enable_error_code = [
 ]
 
 [[tool.mypy.overrides]]
-module = ["nab_markersets.*", "nab_resolver.*"]
+module = ["nab_index.*", "nab_markersets.*", "nab_resolver.*"]
 disallow_any_explicit = true
 
 [[tool.mypy.overrides]]
+# urllib3's pool stubs disagree on mutability of class attributes.
 # A caught resolution error can carry a proof from any provider.
-module = "nab_resolver.errors"
+module = ["nab_index.http.urllib3", "nab_resolver.errors"]
 disallow_any_explicit = false
 
 # zuban reads [tool.mypy] and turns this on where mypy leaves it off. The

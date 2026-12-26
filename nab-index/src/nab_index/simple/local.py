@@ -48,6 +48,7 @@ from urllib.parse import unquote, urljoin, urlparse, urlsplit
 
 from packaging.utils import canonicalize_name as _canonical
 
+from .._compat import override
 from ..archive.sdist import read_sdist_metadata
 from ..errors import IndexAccessError, UnsupportedWheelError
 from ..fetch import RangeMetadataResult, RangeOutcome
@@ -59,6 +60,7 @@ from ._filenames import (
     parse_sdist_filename,
     parse_wheel_filename,
 )
+from ._interface import IndexClient
 from ._links import normalize_url
 from ._pep503 import hash_fragment, metadata_declaration, read_page
 from .files import SdistFile, WheelFile
@@ -616,7 +618,7 @@ def _make_record(
     return None
 
 
-class LocalIndexClient:
+class LocalIndexClient(IndexClient):
     """File-system-backed index client.
 
     Speaks the same surface as :class:`CachedAsyncSimpleClient` so the
@@ -657,6 +659,7 @@ class LocalIndexClient:
 
         return projects
 
+    @override
     async def aclose(self) -> None:
         """No-op; nothing to release."""
 
@@ -667,6 +670,7 @@ class LocalIndexClient:
     async def __aexit__(self, *args: object) -> None:
         """No-op exit."""
 
+    @override
     async def get_listing(self, package: str) -> ListingResult:
         """Return all distribution files known for ``package``.
 
@@ -694,12 +698,13 @@ class LocalIndexClient:
         store = self._store_metadata if len(paths) == 1 else None
         return _wheelhouse_listing(canonical, paths, store)
 
+    @override
     async def get_metadata_text(
         self,
-        package: str,  # noqa: ARG002 - matches CachedAsyncSimpleClient signature
-        version: str,  # noqa: ARG002
+        package: str,
+        version: str,
         metadata_url: str,
-        metadata_hash: tuple[str, str] | None = None,  # noqa: ARG002
+        metadata_hash: tuple[str, str] | None = None,
     ) -> str | None:
         """Return metadata text for a wheel sitting on disk.
 
@@ -732,27 +737,31 @@ class LocalIndexClient:
             msg = f"{path} is not valid UTF-8: {exc}"
             raise MalformedLocalListingError(msg) from exc
 
+    @override
     async def get_sdist_files(
         self,
-        package: str,  # noqa: ARG002 - matches CachedAsyncSimpleClient signature
-        version: str,  # noqa: ARG002
+        package: str,
+        version: str,
         sdist_url: str,
-        sdist_hashes: tuple[tuple[str, str], ...] = (),  # noqa: ARG002
+        sdist_hashes: tuple[tuple[str, str], ...] = (),
     ) -> tuple[str | None, str | None]:
         """Return ``(pkg_info, pyproject_toml)`` extracted from the sdist.
 
         On-disk archives are trusted, so ``sdist_hashes`` matches the remote
         client signature but is not verified.
         """
-        path = _resolve_served_path(sdist_url)
-        return read_sdist_metadata(_read_served_bytes(path, "sdist")) or (None, None)
+        archive = await self.get_sdist_archive(
+            package, version, sdist_url, sdist_hashes
+        )
+        return read_sdist_metadata(archive) or (None, None)
 
+    @override
     async def get_sdist_archive(
         self,
-        package: str,  # noqa: ARG002 - matches CachedAsyncSimpleClient signature
-        version: str,  # noqa: ARG002
+        package: str,
+        version: str,
         sdist_url: str,
-        sdist_hashes: tuple[tuple[str, str], ...] = (),  # noqa: ARG002
+        sdist_hashes: tuple[tuple[str, str], ...] = (),
     ) -> bytes:
         """Return the raw bytes of an sdist archive sitting on disk.
 
@@ -762,13 +771,14 @@ class LocalIndexClient:
         path = _resolve_served_path(sdist_url)
         return _read_served_bytes(path, "sdist")
 
+    @override
     async def get_range_metadata(
         self,
-        package: str,  # noqa: ARG002 - matches CachedAsyncSimpleClient signature
-        version: str,  # noqa: ARG002
-        wheel_url: str,  # noqa: ARG002
-        canonical_name: NormalizedName,  # noqa: ARG002
-        wheel_hashes: tuple[tuple[str, str], ...] = (),  # noqa: ARG002
+        package: str,
+        version: str,
+        wheel_url: str,
+        canonical_name: NormalizedName,
+        wheel_hashes: tuple[tuple[str, str], ...] = (),
     ) -> RangeMetadataResult:
         """Return the no-source result.
 

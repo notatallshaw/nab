@@ -23,6 +23,15 @@ __all__ = [
 ACCEPTED_HASH_ALGORITHMS: tuple[str, ...] = ("sha256", "sha384", "sha512")
 
 
+def _hash_entry(algorithm: object, digest: object) -> tuple[str, str] | None:
+    if not isinstance(algorithm, str) or not isinstance(digest, str):
+        return None
+    if not is_hex_digest(digest):
+        return None
+
+    return sys.intern(algorithm.lower()), digest.lower()
+
+
 def parse_hash_table(value: object) -> tuple[tuple[str, str], ...]:
     """Return a PEP 691 ``hashes`` table as ``(algorithm, hex_digest)`` pairs.
 
@@ -34,20 +43,17 @@ def parse_hash_table(value: object) -> tuple[tuple[str, str], ...]:
     if not isinstance(value, dict):
         return ()
 
-    # The common case is a single hash; skip the list build.
+    # Skip the generator for the common single-digest case.
     if len(value) == 1:
-        ((algo, digest),) = value.items()
-        if isinstance(algo, str) and isinstance(digest, str) and is_hex_digest(digest):
-            return ((sys.intern(algo.lower()), digest.lower()),)
+        ((algorithm, digest),) = value.items()
+        entry = _hash_entry(algorithm, digest)
+        return () if entry is None else (entry,)
 
-        return ()
-
-    out: list[tuple[str, str]] = []
-    for algo, digest in value.items():
-        if isinstance(algo, str) and isinstance(digest, str) and is_hex_digest(digest):
-            out.append((sys.intern(algo.lower()), digest.lower()))
-
-    return tuple(out)
+    return tuple(
+        entry
+        for algorithm, digest in value.items()
+        if (entry := _hash_entry(algorithm, digest)) is not None
+    )
 
 
 def select_artifact_hash(
@@ -74,12 +80,4 @@ def sidecar_hash(value: object) -> tuple[str, str] | None:
     A bare ``true`` (sidecar exists, no hash), a digest that is not hex, or a
     table with no accepted algorithm yields ``None``.
     """
-    if not isinstance(value, dict):
-        return None
-
-    published = tuple(
-        (algo, digest)
-        for algo, digest in value.items()
-        if isinstance(algo, str) and isinstance(digest, str) and is_hex_digest(digest)
-    )
-    return select_artifact_hash(published)
+    return select_artifact_hash(parse_hash_table(value))

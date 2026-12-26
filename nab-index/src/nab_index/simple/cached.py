@@ -36,8 +36,9 @@ import re
 import threading
 import time
 from datetime import timezone
-from typing import TYPE_CHECKING, ParamSpec, overload
+from typing import TYPE_CHECKING, ParamSpec, cast, overload
 
+from .._compat import override
 from .._json_decode import decode_json
 from ..archive.sdist import read_sdist_metadata, verify_sdist_hash
 from ..artifacts import sdist_artifact_key
@@ -62,6 +63,7 @@ from ..fetch import RangeMetadataResult, RangeOutcome
 from ..http.transport import IDENTITY_HEADERS, raise_unless_ok
 from ..urls import url_for_diagnostic
 from ..wheel.range import WheelRangeReader
+from ._interface import IndexClient
 from ._records import parse_listing, parse_listing_bytes
 from ._response import (
     HTTP_NOT_FOUND,
@@ -408,7 +410,7 @@ def _read_prepared_metadata(
     return text
 
 
-class CachedAsyncSimpleClient:
+class CachedAsyncSimpleClient(IndexClient):
     """Async PyPI Simple API client with on-disk caching.
 
     Distinct from :class:`AsyncSimpleClient`: the interface mirrors what
@@ -492,6 +494,7 @@ class CachedAsyncSimpleClient:
         ] = {}
         self._closed = False
 
+    @override
     async def aclose(self) -> None:
         """Wait for cache writes, then close the transport if this client owns it."""
         self._closed = True
@@ -523,6 +526,7 @@ class CachedAsyncSimpleClient:
         self, package: str, *, file_filters: PreparedListingCache
     ) -> ListingResult | PreparedListing: ...
 
+    @override
     async def get_listing(
         self, package: str, *, file_filters: PreparedListingCache | None = None
     ) -> ListingResult | PreparedListing:
@@ -951,6 +955,7 @@ class CachedAsyncSimpleClient:
         if self._disk_cache is None:
             self._cache.drop_negative(package)
 
+    @override
     async def get_metadata_text(
         self,
         package: str,
@@ -1037,8 +1042,9 @@ class CachedAsyncSimpleClient:
                 package, version, metadata_url, metadata_hash
             )
 
-        completion: asyncio.Future[str | None] = (
-            asyncio.get_running_loop().create_future()
+        # The loop supplies the future. Only this request sets its result.
+        completion = cast(
+            "asyncio.Future[str | None]", asyncio.get_running_loop().create_future()
         )
         self._metadata_pending[key] = completion
         result: str | None = None
@@ -1088,6 +1094,7 @@ class CachedAsyncSimpleClient:
 
         return text
 
+    @override
     async def get_range_metadata(
         self,
         package: str,
@@ -1139,6 +1146,7 @@ class CachedAsyncSimpleClient:
             )
         return result
 
+    @override
     async def get_sdist_files(
         self,
         package: str,
@@ -1193,6 +1201,7 @@ class CachedAsyncSimpleClient:
         self._cache.put_sdist_files(package, source_key, *files)
         return files
 
+    @override
     async def get_sdist_archive(
         self,
         package: str,

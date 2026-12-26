@@ -16,7 +16,6 @@ __lazy_modules__ = (
     "nab_index.http.transport",
     "nab_index.urls",
     "ssl",
-    "threading",
     "time",
     "urllib.parse",
 )
@@ -257,6 +256,12 @@ class _Urllib3Response(ResponseBody):
         raise_for_error_status(self._response.status, self.url)
 
 
+class _ThreadState(threading.local):
+    """Hold the pool belonging to the current executor thread."""
+
+    pool: urllib3.PoolManager | None = None
+
+
 class Urllib3AsyncTransport:
     """Async HTTP transport using urllib3 (sync) wrapped in to_thread.
 
@@ -283,19 +288,22 @@ class Urllib3AsyncTransport:
         self._num_pools = num_pools
         self._maxsize = maxsize
         self._timeout = timeout
-        self._local = threading.local()
+        self._local = _ThreadState()
         self._pools: set[urllib3.PoolManager] = set()
         self._pools_lock = threading.Lock()
 
     def _pool(self) -> urllib3.PoolManager:
         """Return this worker thread's pool, creating it on first use."""
-        pool: urllib3.PoolManager | None = getattr(self._local, "pool", None)
+        pool = self._local.pool
         if pool is None:
             pool = urllib3.PoolManager(
                 num_pools=self._num_pools,
                 maxsize=self._maxsize,
                 ssl_context=_SSLContext(ssl.PROTOCOL_TLS_CLIENT),
             )
+
+            # ty infers exact class objects for urllib3's default map,
+            # even though PoolManager accepts subclasses of each pool.
             classes: dict[
                 str,
                 type[urllib3.HTTPConnectionPool | urllib3.HTTPSConnectionPool],
@@ -304,6 +312,7 @@ class Urllib3AsyncTransport:
                 "https": _HTTPSConnectionPool,
             }
             pool.pool_classes_by_scheme = classes  # ty: ignore[invalid-assignment]
+
             with self._pools_lock:
                 self._local.pool = pool
                 self._pools.add(pool)
@@ -404,7 +413,7 @@ class Urllib3AsyncTransport:
         """Release this run's pools so a later run starts with fresh connections."""
         with self._pools_lock:
             pools = self._pools.copy()
-            self._local = threading.local()
+            self._local = _ThreadState()
 
         for pool in pools:
             await asyncio.to_thread(pool.clear)

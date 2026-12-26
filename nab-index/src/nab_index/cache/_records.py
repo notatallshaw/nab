@@ -98,9 +98,9 @@ def read_checked_record(path: str | Path) -> tuple[bytes, bytes] | None:
     """Read a checked payload and its checksum."""
     evidence = _cache_reads.get()
     try:
-        with open(path, "rb", buffering=0) as handle:  # noqa: PTH123 - whole payload read
+        with io.FileIO(path) as handle:
             header = handle.read(RECORD_HEADER_BYTES)
-            data = handle.read()
+            data = handle.readall()
     except FileNotFoundError:
         if evidence is not None:
             evidence.record_read(path, None)
