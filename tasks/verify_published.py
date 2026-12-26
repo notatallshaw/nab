@@ -21,19 +21,23 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
+import re
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 from . import build_dists, release
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Sequence
 
 # The publishing repository the attestations must be signed by.
 REPOSITORY = "https://github.com/notatallshaw/nab"
@@ -44,39 +48,24 @@ _HTTP_NOT_FOUND = 404
 # Total wall-clock a run spends waiting for CDN propagation, shared across every
 # file. A real failure never consumes it; it fails immediately.
 RETRY_BUDGET_SECONDS = 600.0
-DigestCache = dict[tuple[str, str], dict[str, str]]
-
-# Substrings pypi-attestations prints when a file or its provenance has not
-# propagated yet. These are the only attestation failures worth retrying.
-_PENDING_MARKERS = (
-    "Could not find the artifact",
-    "was not found",
-)
+_Result = TypeVar("_Result")
 
 
 class VerificationError(Exception):
-    """A file failed verification; the run must not retry it."""
+    """A file failed verification permanently."""
 
 
 class NotYetAvailableError(Exception):
-    """A file has not propagated to PyPI yet; retry within the budget."""
-
-
-def _retry_waits() -> Iterator[float]:
-    """Yield an increasing backoff, capped so no single wait dominates."""
-    wait = 15.0
-    while True:
-        yield wait
-        wait = min(wait * 2.0, 60.0)
+    """The release can retry a missing file or interrupted response."""
 
 
 def _published_files(pypi_name: str, version: str) -> dict[str, str]:
     """Fetch one package's current file digests without retaining failures."""
     url = f"https://pypi.org/pypi/{pypi_name}/{version}/json"
     try:
-        # Host and scheme are fixed above; the request only varies by name.
+        # Only the package name and release version vary between requests.
         with urllib.request.urlopen(url, timeout=30) as response:
-            data = json.load(response)
+            raw = response.read()
     except urllib.error.HTTPError as error:
         error.close()
         if error.code == _HTTP_NOT_FOUND:
@@ -84,37 +73,38 @@ def _published_files(pypi_name: str, version: str) -> dict[str, str]:
             raise NotYetAvailableError(msg) from error
         msg = f"PyPI JSON API failed for {pypi_name} {version}: {error}"
         raise VerificationError(msg) from error
-    except urllib.error.URLError as error:
-        msg = f"network error reaching {url}: {error.reason}"
+    except (OSError, http.client.HTTPException) as error:
+        msg = f"Could not read {url} ({error})"
         raise NotYetAvailableError(msg) from error
-    return {
-        entry["filename"]: entry.get("digests", {}).get("sha256", "")
-        for entry in data.get("urls", [])
-        if entry.get("filename")
-    }
 
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError) as error:
+        msg = f"Invalid JSON from {url} ({error})"
+        raise VerificationError(msg) from error
 
-def _published_sha256(
-    pypi_name: str, version: str, filename: str, digests: DigestCache | None = None
-) -> str:
-    """Reuse listed files, refreshing a snapshot when the requested file is absent."""
-    cache: DigestCache = {} if digests is None else digests
-    key = (pypi_name, version)
-    files = cache.get(key)
-    if files is None or filename not in files:
-        files = _published_files(pypi_name, version)
-        cache[key] = files
-
-    if filename not in files:
-        msg = f"{filename} is not listed for {pypi_name} {version} yet"
-        raise NotYetAvailableError(msg)
-
-    digest = files[filename]
-    if not digest:
-        msg = f"{filename}: PyPI lists no sha256 digest"
+    # An empty file list can fill in later. An invalid response is never cached.
+    if not isinstance(data, dict) or not isinstance(entries := data.get("urls"), list):
+        msg = f"Missing or invalid file list from {url}"
         raise VerificationError(msg)
 
-    return digest
+    files: dict[str, str] = {}
+    for entry in entries:
+        match entry:
+            case {"filename": str(name), "digests": {"sha256": str(digest)}} if name:
+                if name in files:
+                    msg = f"Duplicate file {name} in {url}"
+                    raise VerificationError(msg)
+                if not re.fullmatch(r"[0-9a-f]{64}", digest):
+                    msg = f"Invalid SHA-256 digest for {name} in {url}"
+                    raise VerificationError(msg)
+
+                files[name] = digest
+            case _:
+                msg = f"Missing or invalid filename or SHA-256 digest in {url}"
+                raise VerificationError(msg)
+
+    return files
 
 
 def _verify_attestation(filename: str, repository: str) -> None:
@@ -132,9 +122,15 @@ def _verify_attestation(filename: str, repository: str) -> None:
     result = subprocess.run(command, check=False, capture_output=True, text=True)
     if result.returncode == 0:
         return
+
     output = (result.stdout + result.stderr).strip()
-    if any(marker in output for marker in _PENDING_MARKERS):
+    # Only a missing artifact or its provenance may still be propagating.
+    if (
+        f"Could not find the artifact '{filename}' on PyPI" in output
+        or f'Provenance for file "{filename}" was not found' in output
+    ):
         raise NotYetAvailableError(output)
+
     msg = f"{filename}: attestation did not verify:\n{output}"
     raise VerificationError(msg)
 
@@ -150,97 +146,88 @@ def _local_sha256(path: Path) -> str:
 
 def _find_local(dist_dir: Path, filename: str) -> Path:
     """Require one local artifact when comparing built and published files."""
-    matches = sorted(path for path in dist_dir.rglob(filename) if path.is_file())
+    matches = [path for path in dist_dir.rglob(filename) if path.is_file()]
     if len(matches) != 1:
         msg = (
             f"expected exactly one local artifact for {filename}, found {len(matches)}"
         )
         raise VerificationError(msg)
+
     return matches[0]
 
 
-def _check_once(
-    pypi_name: str,
-    version: str,
-    filename: str,
-    repository: str,
-    dist_dir: Path | None,
-    *,
-    digests: DigestCache | None = None,
-) -> str:
-    """Run one attempt of every check for a file and return a status detail."""
-    local = _find_local(dist_dir, filename) if dist_dir is not None else None
-    _verify_attestation(filename, repository)
-    if local is None:
-        return "attestation OK"
-    published = _published_sha256(pypi_name, version, filename, digests)
-    built = _local_sha256(local)
-    if built != published:
-        msg = (
-            f"{filename}: published bytes differ from built bytes "
-            f"(PyPI sha256 {published}, built {built})"
+@dataclass
+class _Verification:
+    """Share a retry deadline and one file listing per package within a release."""
+
+    version: str
+    repository: str
+    deadline: float
+    digests: dict[str, dict[str, str]] = field(init=False, default_factory=dict)
+
+    def published_sha256(self, package: str, filename: str) -> str:
+        """Refresh the listing whenever the requested file is still absent."""
+        files = self.digests.get(package)
+        if files is None or filename not in files:
+            files = _published_files(package, self.version)
+            self.digests[package] = files
+
+        if filename not in files:
+            msg = f"{filename} is not listed for {package} {self.version} yet"
+            raise NotYetAvailableError(msg)
+
+        return files[filename]
+
+    def _retry(self, filename: str, check: Callable[[], _Result]) -> _Result:
+        delay = 15.0
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                return check()
+            except NotYetAvailableError as pending:
+                remaining = self.deadline - time.monotonic()
+                if remaining <= 0:
+                    msg = f"{filename}: retry budget exhausted ({pending})"
+                    raise VerificationError(msg) from pending
+
+                wait = min(delay, remaining)
+                print(
+                    f"  {filename}: {pending}. Retry {attempt} in {wait:.0f}s",
+                    flush=True,
+                )
+                time.sleep(wait)
+                delay = min(delay * 2, 60.0)
+
+    def check_file(self, package: str, filename: str, local: Path | None) -> str:
+        """Retry the attestation and the file listing independently."""
+        self._retry(filename, partial(_verify_attestation, filename, self.repository))
+        if local is None:
+            return "attestation OK"
+
+        published = self._retry(
+            filename, partial(self.published_sha256, package, filename)
         )
-        raise VerificationError(msg)
-    return "attestation OK; published bytes match built bytes"
+        built = _local_sha256(local)
+        if built != published:
+            msg = (
+                f"{filename}: published bytes differ from built bytes "
+                f"(PyPI sha256 {published}, built {built})"
+            )
+            raise VerificationError(msg)
 
+        return "attestation OK; published bytes match built bytes"
 
-def _check_file(
-    pypi_name: str,
-    version: str,
-    filename: str,
-    repository: str,
-    dist_dir: Path | None,
-    deadline: float,
-    *,
-    digests: DigestCache | None = None,
-) -> str:
-    """Check a file, retrying not-yet-available results until the deadline."""
-    waits = _retry_waits()
-    attempt = 0
-    while True:
-        attempt += 1
+    def report(self, package: str, filename: str, local: Path | None) -> str | None:
+        """Print one result and return any failure for the release summary."""
         try:
-            return _check_once(
-                pypi_name, version, filename, repository, dist_dir, digests=digests
-            )
-        except NotYetAvailableError as pending:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                msg = f"{filename}: still unavailable after the retry budget: {pending}"
-                raise VerificationError(msg) from pending
-            wait = min(next(waits), remaining)
-            print(
-                f"  {filename}: not available yet ({pending}); "
-                f"retrying in {wait:.0f}s [attempt {attempt}]",
-                flush=True,
-            )
-            time.sleep(wait)
+            detail = self.check_file(package, filename, local)
+        except VerificationError as error:
+            print(f"  FAIL {filename}", flush=True)
+            return str(error)
 
-
-def _evaluate_file(
-    pypi_name: str,
-    version: str,
-    filename: str,
-    repository: str,
-    dist_dir: Path | None,
-    deadline: float,
-    *,
-    digests: DigestCache | None = None,
-) -> tuple[bool, str]:
-    """Check one file and return ``(passed, detail-or-reason)``."""
-    try:
-        detail = _check_file(
-            pypi_name,
-            version,
-            filename,
-            repository,
-            dist_dir,
-            deadline,
-            digests=digests,
-        )
-    except VerificationError as error:
-        return False, str(error)
-    return True, detail
+        print(f"  ok   {filename}: {detail}", flush=True)
+        return None
 
 
 def verify_release(
@@ -253,13 +240,16 @@ def verify_release(
     version = release.normalized_release_version(version)
     if deadline is None:
         deadline = time.monotonic() + RETRY_BUDGET_SECONDS
+
     files = build_dists.expected_files(version)
+    local: dict[str, Path] = {}
     if dist_dir is not None:
+        # Check the whole download before making the first remote request.
         try:
-            for _, filename in files:
-                _find_local(dist_dir, filename)
+            local = {name: _find_local(dist_dir, name) for _, name in files}
         except VerificationError as error:
             raise SystemExit(str(error)) from error
+
     print(
         f"Verifying {len(files)} published files for nab {version} "
         f"against {repository}.",
@@ -271,29 +261,21 @@ def verify_release(
             "(skipping the built-vs-published digest comparison).",
             flush=True,
         )
-    failures: list[tuple[str, str]] = []
-    digests: DigestCache = {}
-    for pypi_name, filename in files:
-        passed, detail = _evaluate_file(
-            pypi_name,
-            version,
-            filename,
-            repository,
-            dist_dir,
-            deadline,
-            digests=digests,
-        )
-        if passed:
-            print(f"  ok   {filename}: {detail}", flush=True)
-        else:
-            print(f"  FAIL {filename}", flush=True)
-            failures.append((filename, detail))
+
+    verification = _Verification(version, repository, deadline)
+    failures: list[str] = []
+    for package, filename in files:
+        reason = verification.report(package, filename, local.get(filename))
+        if reason is not None:
+            failures.append(reason)
+
     if failures:
         print(f"\n{len(failures)} of {len(files)} files failed verification:")
-        for _filename, reason in failures:
+        for reason in failures:
             print(f"  - {reason}")
         msg = f"{len(failures)} published file(s) failed verification"
         raise SystemExit(msg)
+
     print(f"\nAll {len(files)} published files verified.")
 
 
