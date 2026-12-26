@@ -45,8 +45,6 @@ __all__ = [
     "add_range",
 ]
 
-_UNRESTRICTED_RANGE = VersionRange.full()
-
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
@@ -92,37 +90,12 @@ def _prefer_version(candidates: list[Candidate], preferred: Version) -> None:
     candidates.insert(0, candidates.pop(picked))
 
 
-class _CandidateGroups:
-    """One listing's candidates grouped by withdrawal and sorted newest first."""
-
-    __slots__ = ("available", "groups")
-
-    def __init__(
-        self,
-        available: Sequence[Candidate],
-        groups: tuple[tuple[Candidate, ...], ...],
-    ) -> None:
-        self.available = available
-        self.groups = groups
-
-
-class _CandidateOrder:
-    """A preference-free query over one candidate snapshot."""
-
-    __slots__ = ("allowed", "available", "lowest", "result")
-
-    def __init__(
-        self,
-        available: Sequence[Candidate],
-        allowed: VersionRange,
-        result: tuple[Candidate, ...],
-        *,
-        lowest: bool,
-    ) -> None:
-        self.available = available
-        self.allowed = allowed
-        self.lowest = lowest
-        self.result = result
+def _distinct_choices(choices: Sequence[Candidate]) -> list[Candidate]:
+    """Keep the last file for each label and withdrawal status, newest first."""
+    distinct = {(candidate.label, candidate.yanked): candidate for candidate in choices}
+    return sorted(
+        distinct.values(), key=lambda candidate: candidate.version, reverse=True
+    )
 
 
 class CandidateMetadata:
@@ -175,8 +148,9 @@ class ProviderCandidateCatalogue(
         self.provider = provider
         self.factory = factory
         self.preferences = preferences
-        self._default_orders: dict[tuple[str, bool], _CandidateOrder] = {}
-        self._candidate_groups: dict[str, _CandidateGroups] = {}
+        self._sorted_choices: dict[
+            str, tuple[Sequence[Candidate], list[Candidate]]
+        ] = {}
         self.rejections: dict[Candidate, MetadataBlock] = {}
         self._root_extra_absence: dict[tuple[str, str], bool] = {}
 
@@ -403,33 +377,48 @@ class ProviderCandidateCatalogue(
 
         return True
 
-    def _sorted_groups(
-        self,
-        package: str,
-        available: Sequence[Candidate],
-        *,
-        cacheable: bool,
-    ) -> tuple[tuple[Candidate, ...], ...]:
-        """Sort live and yanked groups; cache default listing snapshots."""
-        cached = self._candidate_groups.get(package) if cacheable else None
-        if cached is not None and cached.available is available:
-            return cached.groups
+    @override
+    def candidate_order_revision(self, package: str) -> bool:
+        """Invalidate cached orders when the package's resolution strategy changes."""
+        return self.provider.wants_lowest(self.base_name(package))
 
-        groups = []
-        for yanked in (False, True):
-            by_label = {
-                candidate.label: candidate
-                for candidate in available
-                if candidate.yanked == yanked
-            }
-            ordered = sorted(
-                by_label.values(), key=lambda candidate: candidate.version, reverse=True
+    @override
+    def order_candidate_batch(
+        self, package: str, candidates: Sequence[Candidate]
+    ) -> list[Candidate]:
+        """Order one batch and apply any saved version preference."""
+        base = self.base_name(package)
+        lowest = self.provider.wants_lowest(base)
+
+        # Sort ties first so 1 precedes 1.0 in either direction.
+        batch = list(candidates)
+        batch.sort(
+            key=lambda candidate: (len(candidate.version.release), candidate.label)
+        )
+        batch.sort(key=lambda candidate: candidate.version, reverse=not lowest)
+
+        preferred = self.preferences.get(base)
+        if preferred is not None and not lowest:
+            _prefer_version(batch, preferred)
+
+        return batch
+
+    @override
+    def order_candidates(
+        self, package: str, allowed: VersionRange, choices: Sequence[Candidate]
+    ) -> list[Candidate]:
+        """Reuse the sorted listing across changes to the requested range."""
+        # Callers may pass a mutable sequence outside the catalogue snapshot.
+        if self.candidates.get(package) is not choices:
+            return super().order_candidates(
+                package, allowed, _distinct_choices(choices)
             )
-            groups.append(tuple(ordered))
-        result = tuple(groups)
-        if cacheable:
-            self._candidate_groups[package] = _CandidateGroups(available, result)
-        return result
+
+        cached = self._sorted_choices.get(package)
+        if cached is None or cached[0] is not choices:
+            cached = self._sorted_choices[package] = choices, _distinct_choices(choices)
+
+        return super().order_candidates(package, allowed, cached[1])
 
     @override
     def ordered(
@@ -439,63 +428,20 @@ class ProviderCandidateCatalogue(
         *,
         choices: Sequence[Candidate] | None = None,
     ) -> tuple[Candidate, ...]:
-        """Order non-yanked final releases and pre-releases before yanked candidates."""
-        available = self.choices(package) if choices is None else choices
-        result: list[Candidate] = []
-        base = split_extra(package)[0]
-        lowest = self.provider.wants_lowest(base)
-        cache_key = None
-        if choices is None and self.preferences.get(base) is None:
-            # Requirement filters should not evict the unrestricted selection order.
-            cache_key = (package, version_range == _UNRESTRICTED_RANGE)
-            cached = self._default_orders.get(cache_key)
-            if (
-                cached is not None
-                and cached.available is available
-                and cached.allowed == version_range
-                and cached.lowest == lowest
-            ):
-                return cached.result
+        """Keep explicit choices and temporary preferences out of the default order."""
+        if choices is not None:
+            distinct = _distinct_choices(choices)
+            return tuple(super().order_candidates(package, version_range, distinct))
 
-        for group in self._sorted_groups(package, available, cacheable=choices is None):
-            remaining: Sequence[Candidate] = group
-            while remaining:
-                accepted = list(
-                    version_range.filter(
-                        remaining, key=lambda candidate: candidate.version
-                    )
-                )
-                if not accepted:
-                    break
-                accepted.sort(
-                    key=lambda candidate: (
-                        len(candidate.version.release),
-                        candidate.label,
-                    )
-                )
-                accepted.sort(
-                    key=lambda candidate: candidate.version, reverse=not lowest
-                )
-                preferred = self.preferences.get(base)
-                if preferred is not None and not lowest:
-                    _prefer_version(accepted, preferred)
-                result.extend(accepted)
-                if len(accepted) == len(remaining):
-                    break
-
-                exhausted = {candidate.label for candidate in accepted}
-                remaining = [
-                    candidate
-                    for candidate in remaining
-                    if candidate.label not in exhausted
-                ]
-
-        ordered = tuple(result)
-        if cache_key is not None:
-            self._default_orders[cache_key] = _CandidateOrder(
-                available, version_range, ordered, lowest=lowest
+        if (
+            self.preferences
+            and self.preferences.get(self.base_name(package)) is not None
+        ):
+            return tuple(
+                self.order_candidates(package, version_range, self.choices(package))
             )
-        return ordered
+
+        return tuple(super().ordered(package, version_range))
 
     def prepared_data(self, candidate: Candidate) -> CandidateMetadata:
         """Read the facts required to use a candidate selected by the solver."""

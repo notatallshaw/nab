@@ -271,13 +271,15 @@ class VersionCandidateCatalogue(ABC, Generic[CandidateType, CandidateDataType]):
         choices = self.choices(package)
         prereleases = self.candidate_prereleases(package)
         revision = self.candidate_order_revision(package)
+
         # Backtracking replaces a narrowed range without evicting the usual order.
-        key = package, allowed == _FULL_VERSION_RANGE
+        unrestricted = allowed == _FULL_VERSION_RANGE
+        key = package, unrestricted
         cached = self._orders.get(key)
         if (
             cached is not None
             and cached[0] is choices
-            and cached[1] == allowed
+            and (unrestricted or cached[1] is allowed or cached[1] == allowed)
             and cached[2] is prereleases
             and cached[3] == revision
         ):
