@@ -1529,7 +1529,9 @@ class TestSharedMetadataSlot:
         coordinator, macos, _linux = _wheel_and_sdist_targets(
             wheel_metadata=_LEGACY_WHEEL_METADATA
         )
-        coordinator.override("request_metadata", lambda *_args: _done_event())
+        coordinator.override(
+            "request_metadata", lambda _pkg, _ver, _url, _hash: _done_event()
+        )
         coordinator.override(
             "request_metadata_batch",
             lambda items: [

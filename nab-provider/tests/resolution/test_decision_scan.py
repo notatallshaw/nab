@@ -25,10 +25,12 @@ scan decides is what tells their two roles apart.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 from packaging.ranges import VersionRange
 from packaging.version import Version
 
+from nab_provider._compat import override
 from nab_provider._provider.priority import _NO_LISTING_PRIOR
 from nab_provider.index.files import WheelFile
 from nab_provider.index.store import InMemoryIndex
@@ -66,6 +68,7 @@ class _ArrivesOnReadIndex(InMemoryIndex):
         super().__init__()
         self._arrivals = dict(arrivals)
 
+    @override
     def get_listing(self, package: str) -> list[WheelFile | SdistFile] | None:
         listing = super().get_listing(package)
         queued = self._arrivals.pop(package, None)
@@ -90,6 +93,7 @@ class _ScanRecordingProvider(Provider):
         self.scan_reads: list[tuple[str, int, bool]] = []
         self._matching: dict[str, int] = {}
 
+    @override
     def prioritize(
         self,
         package: str,
@@ -103,6 +107,7 @@ class _ScanRecordingProvider(Provider):
         self._matching[package] = priority[1]
         return priority
 
+    @override
     def is_ready(self, package: str) -> bool:
         ready = super().is_ready(package)
         self.scan_reads.append((package, self._matching[package], ready))
@@ -329,7 +334,9 @@ class TestTheArrivalProbe:
         provider = Provider(
             make_coordinator(
                 listings={"registry": [make_wheel(package="registry")]},
-                materialize=lambda *_: SourceMaterialization(tmp_path, metadata, None),
+                materialize=Mock(
+                    return_value=SourceMaterialization(tmp_path, metadata, None)
+                ),
             ),
             local_sources=[LocalSource("local", str(tmp_path))],
         )

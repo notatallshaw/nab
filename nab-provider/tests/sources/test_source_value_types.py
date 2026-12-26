@@ -40,6 +40,11 @@ CUTOFF = datetime(2026, 1, 1, tzinfo=timezone.utc)
 LATER_CUTOFF = datetime(2026, 2, 1, tzinfo=timezone.utc)
 
 
+_Record = HashableRecord | VcsClone | VcsRequest
+# Each case binds a different constructor signature in __match_args__ order.
+_Fields = tuple[Any, ...]
+
+
 class Case(NamedTuple):
     """One value type and the field values the tests drive it through.
 
@@ -50,10 +55,10 @@ class Case(NamedTuple):
     fields the comparison and the hash skip.
     """
 
-    cls: type[HashableRecord]
-    base: tuple[Any, ...]
-    alt: tuple[Any, ...]
-    defaults: dict[str, Any]
+    cls: type[_Record]
+    base: _Fields
+    alt: _Fields
+    defaults: dict[str, object]
     keyword_only: frozenset[str] = frozenset()
     hashable: bool = True
     uncompared: frozenset[str] = frozenset()
@@ -254,12 +259,12 @@ CASES = [
 VALUE_TYPES = [pytest.param(case, id=case.cls.__name__) for case in CASES]
 
 
-def _build(case: Case, values: tuple[Any, ...]) -> Any:
+def _build(case: Case, values: _Fields) -> _Record:
     """Construct ``case.cls`` from ``values``, every field passed by name."""
     return case.cls(**dict(zip(case.cls.__match_args__, values, strict=True)))
 
 
-def _build_positionally(case: Case, values: tuple[Any, ...]) -> Any:
+def _build_positionally(case: Case, values: _Fields) -> _Record:
     """Construct ``case.cls`` positionally, naming only its keyword-only fields."""
     fields = dict(zip(case.cls.__match_args__, values, strict=True))
     leading = [value for name, value in fields.items() if name not in case.keyword_only]
@@ -267,12 +272,12 @@ def _build_positionally(case: Case, values: tuple[Any, ...]) -> Any:
     return case.cls(*leading, **{name: fields[name] for name in case.keyword_only})
 
 
-def _vary(base: tuple[Any, ...], alt: tuple[Any, ...], index: int) -> tuple[Any, ...]:
+def _vary(base: _Fields, alt: _Fields, index: int) -> _Fields:
     """Return ``base`` with field ``index`` taken from ``alt``."""
     return (*base[:index], alt[index], *base[index + 1 :])
 
 
-def _compared(case: Case, values: tuple[Any, ...]) -> tuple[Any, ...]:
+def _compared(case: Case, values: _Fields) -> _Fields:
     """Return ``values`` less the fields the comparison and the hash skip."""
     return tuple(
         value

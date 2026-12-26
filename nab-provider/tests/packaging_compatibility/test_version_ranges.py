@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable, Iterator
+
 import pytest
 from packaging.ranges import VersionRange
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
+from nab_provider._compat import override
 from nab_provider._provider.listings.record_counts import RecordCounter
 
 V = Version
@@ -271,7 +274,7 @@ class TestVersionRangeDifference:
         assert V("1.0") in (a - SpecifierSet(">=2.0").to_range())
 
     def test_sub_not_implemented_for_non_range(self) -> None:
-        assert VersionRange.full().__sub__(object()) is NotImplemented  # type: ignore[arg-type]
+        assert VersionRange.full().__sub__(object()) is NotImplemented
 
 
 _COUNTED = [
@@ -348,14 +351,19 @@ def test_record_counter_leaves_literal_matching_to_filtering(
     assert [counter.count(version_range) for _ in range(2)] == [expected, expected]
 
 
-def test_record_counter_respects_subclass_filter(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_record_counter_respects_subclass_filter() -> None:
     class CustomRange(VersionRange):
-        pass
+        @override
+        def filter(
+            self,
+            iterable: Iterable[object],
+            prereleases: bool | None = None,
+            key: Callable[[object], Version | str] | None = None,
+        ) -> Iterator[Version]:
+            assert prereleases is True
+            yield V("2.0")
 
     allowed = CustomRange.singleton(V("1.0"))
-    monkeypatch.setattr(CustomRange, "filter", lambda *args, **kwargs: iter([V("2.0")]))
     counter = RecordCounter(_COUNTED, _RECORDS)
 
     assert counter.count(allowed) == _RECORDS[V("2.0")]
@@ -364,7 +372,7 @@ def test_record_counter_respects_subclass_filter(
 
 def test_record_counter_reorders_weights_with_unsorted_keys() -> None:
     versions = [V("2"), V("1"), V("3")]
-    counts = dict(zip(versions, (7, 2, 11), strict=True))
+    counts: dict[Version, int] = dict(zip(versions, (7, 2, 11), strict=True))
     counter = RecordCounter(versions, counts)
 
     assert counter.count(_spec("<=2")) == 9

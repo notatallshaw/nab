@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
-from typing import Any, ClassVar
+from collections.abc import Callable, Iterator, Sequence
+from typing import ClassVar, SupportsIndex, overload
 from unittest.mock import patch
 
 import pytest
@@ -12,6 +12,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.tags import Tag
 from packaging.version import Version
 
+from nab_provider._compat import override
 from nab_provider._provider import metadata_resolver
 from nab_provider._provider.listings import diagnostics as diagnosis_mod
 from nab_provider._provider.listings import filtering as listing_mod
@@ -24,7 +25,7 @@ from nab_provider.provider import BuildPolicy, Provider, ResolutionStrategy
 from nab_provider.sources.model import LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
 from nab_provider.targets.model import ResolveTarget
-from nab_provider.targets.tags import PlatformSpec
+from nab_provider.targets.tags import PlatformSpec, TagSet
 from nab_provider.testing import make_coordinator, make_metadata, make_sdist, make_wheel
 from nab_resolver.resolver import Resolver
 
@@ -41,29 +42,38 @@ class _CountingVersion(Version):
         super().__init__(version)
         self.comparisons = 0
 
-    def __lt__(self, other: Version) -> bool:
-        self.comparisons += 1
-        return super().__lt__(other)
+    def _compare(self, other: object, compare: Callable[[Version], bool]) -> bool:
+        if not isinstance(other, Version):
+            return NotImplemented
 
-    def __le__(self, other: Version) -> bool:
         self.comparisons += 1
-        return super().__le__(other)
+        return compare(other)
 
+    @override
+    def __lt__(self, other: object) -> bool:
+        return self._compare(other, super().__lt__)
+
+    @override
+    def __le__(self, other: object) -> bool:
+        return self._compare(other, super().__le__)
+
+    @override
     def __eq__(self, other: object) -> bool:
         self.comparisons += 1
         return super().__eq__(other)
 
+    @override
     def __ne__(self, other: object) -> bool:
         self.comparisons += 1
         return super().__ne__(other)
 
-    def __gt__(self, other: Version) -> bool:
-        self.comparisons += 1
-        return super().__gt__(other)
+    @override
+    def __gt__(self, other: object) -> bool:
+        return self._compare(other, super().__gt__)
 
-    def __ge__(self, other: Version) -> bool:
-        self.comparisons += 1
-        return super().__ge__(other)
+    @override
+    def __ge__(self, other: object) -> bool:
+        return self._compare(other, super().__ge__)
 
     # Defining ``__eq__`` would otherwise drop the inherited hash.
     __hash__ = Version.__hash__
@@ -99,10 +109,18 @@ class _CountingListing(list[Version]):
         super().__init__(versions)
         self.reads = 0
 
-    def __getitem__(self, index: Any) -> Any:
+    @overload
+    def __getitem__(self, index: SupportsIndex, /) -> Version: ...
+
+    @overload
+    def __getitem__(self, index: slice, /) -> list[Version]: ...
+
+    @override
+    def __getitem__(self, index: SupportsIndex | slice, /) -> Version | list[Version]:
         self.reads += 1
         return super().__getitem__(index)
 
+    @override
     def __iter__(self) -> Iterator[Version]:
         for version in super().__iter__():
             self.reads += 1
@@ -482,20 +500,33 @@ class TestCanonicalizeEqualVersions:
     """Only a listing that holds an equal group is rebuilt."""
 
     def test_distinct_versions_keep_the_same_list(self) -> None:
-        pairs = [(V("2.0"), make_wheel("2.0")), (V("1.0"), make_sdist("1.0"))]
+        pairs: list[tuple[Version, DistFile]] = [
+            (V("2.0"), make_wheel("2.0")),
+            (V("1.0"), make_sdist("1.0")),
+        ]
+
         assert listing_mod._canonicalize_equal_versions(pairs) is pairs
 
     def test_one_version_across_two_artifacts_keeps_the_same_list(self) -> None:
         """The listing interns its versions, so a repeat is the same object."""
         version = V("1.0")
-        pairs = [(version, make_wheel("1.0")), (version, make_sdist("1.0"))]
+        pairs: list[tuple[Version, DistFile]] = [
+            (version, make_wheel("1.0")),
+            (version, make_sdist("1.0")),
+        ]
+
         assert listing_mod._canonicalize_equal_versions(pairs) is pairs
 
     @pytest.mark.parametrize("first", ["1.0", "1.0.0"])
     def test_equal_group_collapses_to_the_shortest_string(self, first: str) -> None:
         second = "1.0.0" if first == "1.0" else "1.0"
-        pairs = [(V(first), make_wheel(first)), (V(second), make_sdist(second))]
+        pairs: list[tuple[Version, DistFile]] = [
+            (V(first), make_wheel(first)),
+            (V(second), make_sdist(second)),
+        ]
+
         result = listing_mod._canonicalize_equal_versions(pairs)
+
         assert [str(version) for version, _ in result] == ["1.0", "1.0"]
 
 
@@ -1001,9 +1032,14 @@ class TestLazyVersionDists:
         picked_versions: list[str] = []
         real_pick = metadata_resolver.pick_dist
 
-        def counting_pick(dists: Sequence[Any], *args: Any, **kwargs: Any) -> Any:
+        def counting_pick(
+            dists: Sequence[DistFile],
+            tags: TagSet | None,
+            target: ResolveTarget | None = None,
+            wheels: list[WheelFile] | None = None,
+        ) -> DistFile:
             picked_versions.append(dists[0].version)
-            return real_pick(dists, *args, **kwargs)
+            return real_pick(dists, tags, target, wheels)
 
         monkeypatch.setattr(metadata_resolver, "pick_dist", counting_pick)
         mapping = provider._wheel_by_version("foo", version_list)

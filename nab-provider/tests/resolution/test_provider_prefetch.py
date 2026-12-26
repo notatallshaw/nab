@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import threading
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from packaging.ranges import VersionRange
@@ -15,7 +15,7 @@ from packaging.version import Version
 
 from nab_provider._provider.listings.prefetch import parse_prefetched_metadata
 from nab_provider.errors import MetadataHashMismatchError
-from nab_provider.index.files import SdistFile, WheelFile
+from nab_provider.index.files import DistFile, SdistFile, WheelFile
 from nab_provider.metadata import WheelMetadata
 from nab_provider.policy import DecisionOrder
 from nab_provider.provider import (
@@ -131,7 +131,9 @@ class TestPrefetchListings:
             ],
         )
         coordinator = make_coordinator(
-            materialize=lambda *_: SourceMaterialization(tmp_path, metadata, None)
+            materialize=Mock(
+                return_value=SourceMaterialization(tmp_path, metadata, None)
+            )
         )
         provider = Provider(
             coordinator,
@@ -245,7 +247,7 @@ class TestSpeculativeRequestDedup:
             target=_PY312,
             constraints={"foo": SpecifierSet("<2").to_range()},
         )
-        offered = [(V("2.0"), wheel)]
+        offered: list[tuple[Version, DistFile]] = [(V("2.0"), wheel)]
 
         with patch.object(provider, "pick_best_candidate", return_value=offered[0]):
             provider.speculative_prefetch("foo", offered)
@@ -913,7 +915,7 @@ class TestPipelinedScanDefersUnreadMetadata:
             target=_PY312,
             root_requirements={"foo": VersionRange.full(admit_arbitrary=False)},
         )
-        provider.solution_decisions["bar"] = V("1.0")
+        provider.receive_partial_solution_hint({}, {"bar": V("1.0")})
         return provider
 
     @pytest.mark.parametrize("order", [DecisionOrder.STABLE, DecisionOrder.ARRIVAL])
@@ -1300,7 +1302,7 @@ class TestSkipFetch:
         )
         # 3.0's real deps conflict with this decision, forcing the scan past
         # 3.0 into the prefetch batch that would fetch the corrupt 2.0 wheel.
-        provider.solution_decisions["bar"] = V("1.0")
+        provider.receive_partial_solution_hint({}, {"bar": V("1.0")})
         assert provider.choose_version("pkg", VersionRange.full()) == V("2.0")
         assert "dep-a" in provider.deps_cache[("pkg", V("2.0"))]
 
@@ -1545,7 +1547,7 @@ class TestAwaitMetadataBatchEdgeCases:
             corrupt.metadata_url,
         )
         provider = Provider(coordinator, target=_PY312)
-        provider.solution_decisions["bar"] = V("1.0")
+        provider.receive_partial_solution_hint({}, {"bar": V("1.0")})
         assert provider.choose_version("pkg", VersionRange.full()) == V("2.0")
         assert provider.deps_cache[("pkg", V("2.0"))] == {}
         assert ("pkg", V("1.0")) not in provider.deps_cache

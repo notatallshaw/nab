@@ -32,9 +32,7 @@ BUILT = WheelMetadata(name="pkg", version=Version("1.0"))
 @pytest.fixture
 def index_sdist_builders(monkeypatch: pytest.MonkeyPatch) -> frozenset[BuildPolicy]:
     """Return policies that send a dynamic index sdist to a backend."""
-    monkeypatch.setattr(
-        build_remote, "build_remote_sdist", lambda *args, **kwargs: BUILT
-    )
+    monkeypatch.setattr(build_remote, "build_remote_sdist", Mock(return_value=BUILT))
 
     building: set[BuildPolicy] = set()
     for policy in BuildPolicy:
@@ -104,7 +102,7 @@ def test_built_sdist_requires_python(
         name="pkg", version=version, requires_python=SpecifierSet(requires_python)
     )
     sdist = make_sdist()
-    port = make_coordinator([sdist], build_sdist=lambda *_: built)
+    port = make_coordinator([sdist], build_sdist=Mock(return_value=built))
     provider = Provider(
         port,
         target=None if python is None else ResolveTarget.for_host_python(python),
@@ -128,7 +126,7 @@ def test_built_sdist_must_match_the_requested_candidate(
     name: str, version: str
 ) -> None:
     built = WheelMetadata(name=name, version=Version(version))
-    port = make_coordinator([make_sdist()], build_sdist=lambda *_: built)
+    port = make_coordinator([make_sdist()], build_sdist=Mock(return_value=built))
     provider = Provider(port, build_policy=BuildPolicy.BUILD_REMOTE)
     provider.fetch_versions("pkg")
 
@@ -144,7 +142,7 @@ def test_cached_build_rejection_preserves_the_original_error() -> None:
     port = make_coordinator(
         [make_sdist()],
         sdist_pkg_info=DYNAMIC_PKG_INFO,
-        build_sdist=lambda *_: built,
+        build_sdist=Mock(return_value=built),
     )
     provider = Provider(
         port,

@@ -168,8 +168,10 @@ def test_known_empty_domains_can_be_explained_without_a_selection(state: str) ->
 def test_report_withdrawn_files_in_the_requested_range(
     live_versions: tuple[str, ...], requirement: str, expected: str
 ) -> None:
-    files = [mark_yanked(make_wheel("2"), reason="withdrawn")]
-    files.extend(make_wheel(version) for version in live_versions)
+    files = [
+        mark_yanked(make_wheel("2"), reason="withdrawn"),
+        *(make_wheel(version) for version in live_versions),
+    ]
     provider = Provider(make_coordinator(files))
     allowed = Requirement(requirement).specifier.to_range()
 
@@ -271,7 +273,7 @@ def test_extra_requirement_bounds_use_only_the_declaring_parent_domain(
     for name, version in (("mid", "1"), ("mid", "2"), ("other", "3")):
         provider.get_dependencies(name, Version(version))
 
-    clause = Incompatibility(
+    clause: Incompatibility[str, Version] = Incompatibility(
         [
             Term("mid", Requirement(f"mid{parent_bound}").specifier.to_range()),
             Term("leaf[x]", VersionRange.full(), positive=False),

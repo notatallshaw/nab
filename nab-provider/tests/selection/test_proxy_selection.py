@@ -45,7 +45,9 @@ def test_eligibility_keeps_scope_and_fixed_choices(
     candidate = Candidate("dep[x]", Version("1"), yanked=yanked)
     scope = AdmissionScope(
         live=frozenset({"dep"}) if live_only else frozenset(),
-        fixed=(Candidate("dep[x]", Version("2"), yanked=yanked),) if fixed else (),
+        fixed=frozenset({Candidate("dep[x]", Version("2"), yanked=yanked)})
+        if fixed
+        else frozenset(),
     )
     search = proxy(scope=scope)
 
@@ -56,7 +58,7 @@ def test_native_file_search_keeps_the_fixed_candidate() -> None:
     fixed, newer = (
         Candidate("dep", Version(version), yanked=False) for version in ("1", "2")
     )
-    search = proxy(scope=AdmissionScope(fixed=(fixed,)))
+    search = proxy(scope=AdmissionScope(fixed=frozenset({fixed})))
     search.catalogue.candidates["dep"] = (newer, fixed)
 
     token = search.choose_version("dep", Range.full())
@@ -154,7 +156,9 @@ def test_live_dependencies_recheck_a_withdrawn_only_requirement() -> None:
     )
     requirements = [Requirement("app"), Requirement("pin")]
     ranges = {req.name: req.specifier.to_range() for req in requirements}
-    roots = [RootRequirement(name, allowed) for name, allowed in ranges.items()]
+    roots = [
+        RootRequirement[str, Version](name, allowed) for name, allowed in ranges.items()
+    ]
     factory = partial(Provider, port, root_requirements=ranges, defer_yanked=True)
     search = YankSearchProvider.from_requirements(
         factory(), factory, roots, requirements, {}, preferences={}

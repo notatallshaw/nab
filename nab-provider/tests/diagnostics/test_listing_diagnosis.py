@@ -12,13 +12,14 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 
 import pytest
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 from nab_candidates.records import record_fields
+from nab_provider._compat import override
 from nab_provider._provider.listings import diagnostics as diagnosis_mod
 from nab_provider._provider.listings import filtering as listing_mod
 from nab_provider._provider.listings.diagnostics import (
@@ -45,11 +46,23 @@ from nab_provider.testing import make_coordinator, make_sdist, make_wheel, pkg_o
 from ..provider_fixtures import short_reason
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from packaging.ranges import VersionRange
+    from typing_extensions import Unpack
 
+    from nab_provider.overrides import PackageOverride
     from nab_provider.provider import DistFile
+
+    class _ListingOptions(TypedDict, total=False):
+        target: ResolveTarget
+        listing_filter_cache: ListingFilterCache
+        constraints: Mapping[str, VersionRange]
+        dist_policy: DistPolicy
+        metadata_policy: MetadataPolicy
+        uploaded_prior_to: datetime
+        package_overrides: Sequence[PackageOverride]
+        index_overrides: Mapping[str, IndexOverride]
 
 
 CUTOFF = datetime(2026, 5, 1, tzinfo=timezone.utc)
@@ -59,7 +72,6 @@ BETWEEN = "2020-06-01T00:00:00Z"
 AFTER = "2030-01-01T00:00:00Z"
 CUTOFF_TEXT = "2026-05-01T00:00:00+00:00"
 EARLY_CUTOFF_TEXT = "2015-01-01T00:00:00+00:00"
-WITH_CUTOFF: dict[str, object] = {"uploaded_prior_to": CUTOFF}
 
 _LINUX312 = ResolveTarget.for_declared(
     python_version="3.12", spec=PlatformSpec("linux_x86_64")
@@ -89,10 +101,12 @@ def sdist(
     return make_sdist(version, requires_python=requires_python, upload_time=upload_time)
 
 
-def build(files: Sequence[WheelFile | SdistFile], **kwargs: object) -> Provider:
+def build(
+    files: Sequence[WheelFile | SdistFile], **kwargs: Unpack[_ListingOptions]
+) -> Provider:
     """A provider over ``files``, with the listing already stored for ``pkg``."""
-    coordinator = make_coordinator(list(files), package="pkg", auto_metadata=True)
-    return Provider(coordinator, **kwargs)  # type: ignore[arg-type]
+    coordinator = make_coordinator(files, package="pkg", auto_metadata=True)
+    return Provider(coordinator, **kwargs)
 
 
 def render(diagnostic: Diagnostic) -> str:
@@ -124,7 +138,10 @@ def test_absent_package_remembers_which_index_was_asked(package: str) -> None:
 
 
 def diagnostic_for(
-    files: Sequence[WheelFile | SdistFile], *, spec: str = "", **kwargs: object
+    files: Sequence[WheelFile | SdistFile],
+    *,
+    spec: str = "",
+    **kwargs: Unpack[_ListingOptions],
 ) -> Diagnostic:
     """Ask ``pkg`` for ``spec`` and return the entry that comes back."""
     provider = build(files, **kwargs)
@@ -135,28 +152,39 @@ def diagnostic_for(
 
 
 def reason_for(
-    files: Sequence[WheelFile | SdistFile], *, spec: str = "", **kwargs: object
+    files: Sequence[WheelFile | SdistFile],
+    *,
+    spec: str = "",
+    **kwargs: Unpack[_ListingOptions],
 ) -> str:
     """Ask ``pkg`` for ``spec`` and return both depths of what comes back."""
     return render(diagnostic_for(files, spec=spec, **kwargs))
 
 
 def short_for(
-    files: Sequence[WheelFile | SdistFile], *, spec: str = "", **kwargs: object
+    files: Sequence[WheelFile | SdistFile],
+    *,
+    spec: str = "",
+    **kwargs: Unpack[_ListingOptions],
 ) -> str:
     """Ask ``pkg`` for ``spec`` and return its default-verbosity line."""
     return diagnostic_for(files, spec=spec, **kwargs).short
 
 
 def remedy_for(
-    files: Sequence[WheelFile | SdistFile], *, spec: str = "", **kwargs: object
+    files: Sequence[WheelFile | SdistFile],
+    *,
+    spec: str = "",
+    **kwargs: Unpack[_ListingOptions],
 ) -> str | None:
     """Ask ``pkg`` for ``spec`` and return what its ``try:`` line instructs."""
     suggestions = diagnostic_for(files, spec=spec, **kwargs).suggestions
     return suggestions[0].action if suggestions else None
 
 
-def empty_entry(files: Sequence[WheelFile | SdistFile], **kwargs: object) -> Diagnostic:
+def empty_entry(
+    files: Sequence[WheelFile | SdistFile], **kwargs: Unpack[_ListingOptions]
+) -> Diagnostic:
     """Build ``pkg``'s empty-listing entry without asking for a version.
 
     The filter refuses the whole run on a timezone-naive upload time, so a
@@ -168,7 +196,9 @@ def empty_entry(files: Sequence[WheelFile | SdistFile], **kwargs: object) -> Dia
     return diagnosis_mod.empty_listing_diagnostic(provider, "pkg", diagnosis)
 
 
-def rendered_for(files: Sequence[WheelFile | SdistFile], **kwargs: object) -> str:
+def rendered_for(
+    files: Sequence[WheelFile | SdistFile], **kwargs: Unpack[_ListingOptions]
+) -> str:
     """Render both depths of the entry :func:`empty_entry` builds."""
     return render(empty_entry(files, **kwargs))
 
@@ -189,7 +219,7 @@ ORACLE_LISTING: list[WheelFile | SdistFile] = [
 ]
 
 
-ORACLE_CONFIGS: dict[str, dict[str, object]] = {
+ORACLE_CONFIGS: dict[str, _ListingOptions] = {
     "defaults": {},
     "target-and-cutoff": {"target": _LINUX312, "uploaded_prior_to": CUTOFF},
     "wheel-only": {
@@ -246,9 +276,9 @@ class TestDifferentialOracle:
         The kept sets agree too, so no clause can describe a release that
         survived the filter.
         """
-        kwargs = dict(ORACLE_CONFIGS[config])
-        kwargs["listing_filter_cache"] = ListingFilterCache(pythons)
-        provider = build(ORACLE_LISTING, **kwargs)
+        settings = ORACLE_CONFIGS[config].copy()
+        settings["listing_filter_cache"] = ListingFilterCache(pythons)
+        provider = build(ORACLE_LISTING, **settings)
 
         kept = provider.fetch_versions("pkg")
         diagnosis = provider.diagnose_listing("pkg")
@@ -274,9 +304,10 @@ class TestDifferentialOracle:
         """
 
         class DropsEverything(Provider):
+            @override
             def filter_distributions(
                 self, normalized: str, files: Sequence[WheelFile | SdistFile]
-            ) -> list[tuple[Version, object]]:
+            ) -> list[tuple[Version, DistFile]]:
                 super().filter_distributions(normalized, files)
                 return []
 
@@ -297,6 +328,7 @@ class TestDifferentialOracle:
         """
 
         class DropsTheAskedRelease(Provider):
+            @override
             def filter_distributions(
                 self, normalized: str, files: Sequence[WheelFile | SdistFile]
             ) -> list[tuple[Version, DistFile]]:
@@ -336,6 +368,7 @@ class TestDifferentialOracle:
         """
 
         class DropsTheSurvivor(Provider):
+            @override
             def filter_distributions(
                 self, normalized: str, files: Sequence[WheelFile | SdistFile]
             ) -> list[tuple[Version, DistFile]]:
@@ -416,14 +449,14 @@ class TestTheWalkLeavesNoTrace:
 
     def test_a_second_render_keeps_the_causes_the_walk_found(self) -> None:
         """The memo replays the whole diagnosis, so the sentence cannot thin."""
-        first = reason_for([wheel("1.0", upload_time=AFTER)], **WITH_CUTOFF)
-        provider = build([wheel("1.0", upload_time=AFTER)], **WITH_CUTOFF)
+        first = reason_for([wheel("1.0", upload_time=AFTER)], uploaded_prior_to=CUTOFF)
+        provider = build([wheel("1.0", upload_time=AFTER)], uploaded_prior_to=CUTOFF)
         assert provider.choose_version("pkg", SpecifierSet("").to_range()) is None
 
         second = provider.get_no_versions_reason("pkg")
         assert second is not None
-        assert render(second) == first
-        assert render(second) == first
+        # Read the same saved diagnostic twice to exercise repeated rendering.
+        assert [render(second) for _ in range(2)] == [first, first]
         assert "excluded 1 file uploaded at" in first
 
     def test_an_absent_listing_memoises_its_own_absence(self) -> None:
@@ -441,7 +474,7 @@ class TestClauseText:
         assert (
             f"the uploaded-prior-to cutoff {CUTOFF_TEXT} excluded 1 file that"
             " publishes no upload time (1.0)"
-        ) in reason_for([wheel("1.0", upload_time=None)], **WITH_CUTOFF)
+        ) in reason_for([wheel("1.0", upload_time=None)], uploaded_prior_to=CUTOFF)
 
     def test_missing_upload_time_plural(self) -> None:
         assert (
@@ -449,14 +482,16 @@ class TestClauseText:
             " publish no upload time (newest: 2.0)"
         ) in reason_for(
             [wheel("1.0", upload_time=None), wheel("2.0", upload_time=None)],
-            **WITH_CUTOFF,
+            uploaded_prior_to=CUTOFF,
         )
 
     def test_unparseable_upload_time(self) -> None:
         assert (
             "the uploaded-prior-to cutoff excluded 1 file whose upload time is"
             " not ISO 8601 (1.0, 'not-a-time')"
-        ) in reason_for([wheel("1.0", upload_time="not-a-time")], **WITH_CUTOFF)
+        ) in reason_for(
+            [wheel("1.0", upload_time="not-a-time")], uploaded_prior_to=CUTOFF
+        )
 
     def test_unparseable_upload_time_plural(self) -> None:
         assert (
@@ -467,14 +502,14 @@ class TestClauseText:
                 wheel("1.0", upload_time="not-a-time"),
                 wheel("2.0", upload_time="also-not-a-time"),
             ],
-            **WITH_CUTOFF,
+            uploaded_prior_to=CUTOFF,
         )
 
     def test_after_cutoff(self) -> None:
         assert (
             f"the uploaded-prior-to cutoff {CUTOFF_TEXT} excluded 1 file"
             f" uploaded at {AFTER} (1.0)"
-        ) in reason_for([wheel("1.0", upload_time=AFTER)], **WITH_CUTOFF)
+        ) in reason_for([wheel("1.0", upload_time=AFTER)], uploaded_prior_to=CUTOFF)
 
     def test_after_cutoff_plural(self) -> None:
         assert (
@@ -482,7 +517,7 @@ class TestClauseText:
             f" uploaded on or after it (newest: 2.0, uploaded {AFTER})"
         ) in reason_for(
             [wheel("1.0", upload_time=AFTER), wheel("2.0", upload_time=AFTER)],
-            **WITH_CUTOFF,
+            uploaded_prior_to=CUTOFF,
         )
 
     def test_a_naive_upload_time_is_a_clause_not_an_error(self) -> None:
@@ -497,7 +532,7 @@ class TestClauseText:
             "the uploaded-prior-to cutoff could not judge 1 file whose upload"
             " time carries no timezone (1.0, '2020-01-01T00:00:00')"
         ) in rendered_for(
-            [wheel("1.0", upload_time="2020-01-01T00:00:00")], **WITH_CUTOFF
+            [wheel("1.0", upload_time="2020-01-01T00:00:00")], uploaded_prior_to=CUTOFF
         )
 
     def test_a_naive_upload_time_plural(self) -> None:
@@ -509,7 +544,7 @@ class TestClauseText:
                 wheel("1.0", upload_time="2020-01-01T00:00:00"),
                 wheel("2.0", upload_time="2021-01-01T00:00:00"),
             ],
-            **WITH_CUTOFF,
+            uploaded_prior_to=CUTOFF,
         )
 
     def test_dist_policy(self) -> None:
@@ -1166,8 +1201,8 @@ class TestScopedExceptionSelectors:
             assert specifier.contains("3.0.0")
             assert specifier.contains("3.0+uncovered")
 
-        for override in overrides:
-            assert (specifier.to_range() & override.version_range).is_empty
+        for rule in overrides:
+            assert (specifier.to_range() & rule.version_range).is_empty
 
     @pytest.mark.parametrize("covered", ["===3.0.0", "===3.0+other"])
     def test_legacy_overlap_gets_no_generated_selector(self, covered: str) -> None:
@@ -1681,6 +1716,7 @@ class TestTheInRangeLead:
         """
 
         class DropsTheSdist(Provider):
+            @override
             def filter_distributions(
                 self, normalized: str, files: Sequence[WheelFile | SdistFile]
             ) -> list[tuple[Version, DistFile]]:
@@ -1710,7 +1746,7 @@ class TestTheInRangeLead:
         assert reason_for(
             [wheel("0.5"), wheel("1.0b1", upload_time=AFTER)],
             spec=">=0.9",
-            **WITH_CUTOFF,
+            uploaded_prior_to=CUTOFF,
         ).startswith("uploaded-prior-to excluded every version in range")
 
     def test_a_refused_final_does_not_hide_a_refused_pre_release(self) -> None:
@@ -1791,7 +1827,7 @@ class TestSharedPredicates:
         )
 
 
-def blocker(package: str, kind: diagnosis_mod.BlockerKind) -> diagnosis_mod.Blocker:
+def blocker(package: str, kind: diagnosis_mod.Blocked) -> diagnosis_mod.Blocker:
     """A look-ahead record wanting ``package`` in ``==2.0``, blocked at 1.0.
 
     Only a decided blocker stands at a version; a held or root one stands in
@@ -1799,7 +1835,7 @@ def blocker(package: str, kind: diagnosis_mod.BlockerKind) -> diagnosis_mod.Bloc
     """
     held: Version | VersionRange = (
         Version("1.0")
-        if kind is diagnosis_mod.BlockerKind.DECIDED
+        if kind == diagnosis_mod.BlockerKind.DECIDED
         else SpecifierSet("==1.0").to_range()
     )
     return diagnosis_mod.Blocker(
@@ -1911,7 +1947,9 @@ class TestBlockerLines:
         )
 
     def test_a_blocker_beside_filtered_metadata_names_the_filter(self) -> None:
-        provider = build([wheel("1.0"), sdist("1.0", upload_time=AFTER)], **WITH_CUTOFF)
+        provider = build(
+            [wheel("1.0"), sdist("1.0", upload_time=AFTER)], uploaded_prior_to=CUTOFF
+        )
         block = diagnosis_mod.MetadataBlock("No metadata for pkg==1.0", Version("1.0"))
 
         diagnostic = self._diagnostic(
@@ -1939,7 +1977,9 @@ class TestBlockerLines:
         the version it wanted and the walk runs on this side, where the
         resolve has already failed.
         """
-        provider = build([wheel("2.0"), sdist("2.0", upload_time=AFTER)], **WITH_CUTOFF)
+        provider = build(
+            [wheel("2.0"), sdist("2.0", upload_time=AFTER)], uploaded_prior_to=CUTOFF
+        )
         block = diagnosis_mod.MetadataBlock("No metadata for pkg==2.0", Version("2.0"))
 
         diagnostic = self._diagnostic([], (block,), provider)
@@ -1950,7 +1990,7 @@ class TestBlockerLines:
 
     def test_a_marked_block_the_walk_cannot_name_keeps_its_sentence(self) -> None:
         """A marker the walk answers nothing for leaves the ladder's own line."""
-        provider = build([wheel("2.0")], **WITH_CUTOFF)
+        provider = build([wheel("2.0")], uploaded_prior_to=CUTOFF)
         block = diagnosis_mod.MetadataBlock("No metadata for pkg==2.0", Version("2.0"))
 
         diagnostic = self._diagnostic([], (block,), provider)
@@ -1968,17 +2008,26 @@ class TestTheWalkIsSharedAcrossTargets:
     """A matrix attributes one listing once per Python, not once per tuple."""
 
     def _pair(
-        self, files: Sequence[WheelFile | SdistFile], **kwargs: object
+        self,
+        files: Sequence[WheelFile | SdistFile],
+        *,
+        uploaded_prior_to: datetime | None = None,
     ) -> tuple[Provider, Provider]:
         """Two providers over one listing and one shared filter memo."""
-        coordinator = make_coordinator(list(files), package="pkg", auto_metadata=True)
+        coordinator = make_coordinator(files, package="pkg", auto_metadata=True)
         cache = ListingFilterCache()
         return (
-            Provider(  # type: ignore[arg-type]
-                coordinator, listing_filter_cache=cache, target=_LINUX312, **kwargs
+            Provider(
+                coordinator,
+                listing_filter_cache=cache,
+                target=_LINUX312,
+                uploaded_prior_to=uploaded_prior_to,
             ),
-            Provider(  # type: ignore[arg-type]
-                coordinator, listing_filter_cache=cache, target=_WINDOWS312, **kwargs
+            Provider(
+                coordinator,
+                listing_filter_cache=cache,
+                target=_WINDOWS312,
+                uploaded_prior_to=uploaded_prior_to,
             ),
         )
 
@@ -2003,7 +2052,6 @@ class TestTheWalkIsSharedAcrossTargets:
         """Sharing stops at the rung whose answer differs by platform."""
         linux, windows = self._pair([wheel("1.0", tag="cp312-cp312-win_amd64")])
 
-        assert linux.diagnose_listing("pkg") is not None
         linux_diagnosis = linux.diagnose_listing("pkg")
         windows_diagnosis = windows.diagnose_listing("pkg")
         assert linux_diagnosis is not None
@@ -2042,7 +2090,7 @@ class TestTheWalkIsSharedAcrossTargets:
 
     def test_a_provider_with_no_memo_walks_on_its_own(self) -> None:
         """A single-target resolve carries no cache and still gets its answer."""
-        provider = build([wheel("1.0", upload_time=AFTER)], **WITH_CUTOFF)
+        provider = build([wheel("1.0", upload_time=AFTER)], uploaded_prior_to=CUTOFF)
         assert provider.listing_filter_cache is None
 
         diagnosis = provider.diagnose_listing("pkg")
@@ -2064,7 +2112,9 @@ def unnamed_drop_entry() -> Diagnostic:
 
 def ladder_entry() -> Diagnostic:
     """The entry for the sdist the metadata ladder went looking for."""
-    provider = build([wheel("2.0"), sdist("2.0", upload_time=AFTER)], **WITH_CUTOFF)
+    provider = build(
+        [wheel("2.0"), sdist("2.0", upload_time=AFTER)], uploaded_prior_to=CUTOFF
+    )
     entry = provider.filtered_sdist_diagnostic("pkg", Version("2.0"))
     assert entry is not None
     return entry
@@ -2078,16 +2128,16 @@ def every_shape() -> dict[str, Diagnostic]:
         **{kind: entry for kind, entry in diagnosis_mod.FIXED_DIAGNOSTICS.items()},
         "no-match": diagnosis_mod.NO_MATCH,
         "upload-time-missing": empty_entry(
-            [wheel("1.0", upload_time=None)], **WITH_CUTOFF
+            [wheel("1.0", upload_time=None)], uploaded_prior_to=CUTOFF
         ),
         "upload-time-unparseable": empty_entry(
-            [wheel("1.0", upload_time="not-a-time")], **WITH_CUTOFF
+            [wheel("1.0", upload_time="not-a-time")], uploaded_prior_to=CUTOFF
         ),
         "upload-time-naive": empty_entry(
-            [wheel("1.0", upload_time="2020-01-01T00:00:00")], **WITH_CUTOFF
+            [wheel("1.0", upload_time="2020-01-01T00:00:00")], uploaded_prior_to=CUTOFF
         ),
         "upload-time-after-cutoff": empty_entry(
-            [wheel("1.0", upload_time=AFTER)], **WITH_CUTOFF
+            [wheel("1.0", upload_time=AFTER)], uploaded_prior_to=CUTOFF
         ),
         "dist-policy": empty_entry(
             [wheel("1.0")], dist_policy=DistPolicy.SDIST_ONLY, target=_LINUX312
@@ -2107,7 +2157,7 @@ def every_shape() -> dict[str, Diagnostic]:
         "two-keys": empty_entry(
             [wheel("1.0", requires_python=">=3.99"), wheel("2.0", upload_time=AFTER)],
             target=_LINUX312,
-            **WITH_CUTOFF,
+            uploaded_prior_to=CUTOFF,
         ),
         "three-keys": empty_entry(
             [
@@ -2117,13 +2167,13 @@ def every_shape() -> dict[str, Diagnostic]:
             ],
             target=_LINUX312,
             dist_policy=DistPolicy.WHEEL_ONLY,
-            **WITH_CUTOFF,
+            uploaded_prior_to=CUTOFF,
         ),
         "unnamed": unnamed_drop_entry(),
         "in-range-one-key": diagnostic_for(
             [wheel("1.0"), wheel("2.0", upload_time=AFTER)],
             spec=">=2",
-            **WITH_CUTOFF,
+            uploaded_prior_to=CUTOFF,
         ),
         "in-range-two-keys": diagnostic_for(
             [
@@ -2153,7 +2203,7 @@ def every_shape() -> dict[str, Diagnostic]:
             ],
             spec=">=2",
             target=_LINUX312,
-            **WITH_CUTOFF,
+            uploaded_prior_to=CUTOFF,
         ),
         "ladder-sdist": ladder_entry(),
         "blocker-decided": diagnosis_mod.blockers_diagnostic(
