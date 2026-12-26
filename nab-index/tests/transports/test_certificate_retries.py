@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import ssl
+from contextlib import aclosing
 
 import httpx
 import pytest
@@ -11,8 +11,11 @@ import urllib3
 
 from nab_index.errors import HttpError
 from nab_index.http._retry import is_certificate_error
+from nab_index.http._retry_limits import MAX_RETRIES
 from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.http.urllib3 import GET_RETRY
+
+pytestmark = pytest.mark.anyio
 
 
 @pytest.mark.parametrize("attribute", ["__cause__", "__context__"])
@@ -61,12 +64,14 @@ def test_urllib3_stops_at_wrapped_certificate_error() -> None:
 def test_urllib3_retains_transient_tls_retry() -> None:
     error = urllib3.exceptions.SSLError("TLS EOF")
     retry = GET_RETRY.increment("GET", "/simple/numpy/", error=error)
+
     assert not retry.is_exhausted()
-    assert retry.other == GET_RETRY.other - 1
+    assert retry.other == MAX_RETRIES - 1
 
 
-def test_httpx_stops_at_wrapped_certificate_error(
+async def test_httpx_stops_at_wrapped_certificate_error(
     monkeypatch: pytest.MonkeyPatch,
+    httpx_delays: list[float],
 ) -> None:
     error = httpx.ConnectError("certificate rejected")
     error.__cause__ = ssl.SSLCertVerificationError("untrusted issuer")
@@ -83,19 +88,10 @@ def test_httpx_stops_at_wrapped_certificate_error(
 
     monkeypatch.setattr("nab_index.http.httpx.httpx.AsyncClient", make_client)
 
-    async def unexpected_sleep(delay: float) -> None:
-        pytest.fail(f"certificate failure scheduled a {delay} second retry")
-
-    monkeypatch.setattr("asyncio.sleep", unexpected_sleep)
-
-    async def request() -> None:
-        transport = HttpxAsyncTransport(http2=False)
-        try:
+    async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+        with pytest.raises(HttpError, match="certificate rejected") as caught:
             await transport.get("https://example.com/simple/numpy/")
-        finally:
-            await transport.aclose()
 
-    with pytest.raises(HttpError, match="certificate rejected") as caught:
-        asyncio.run(request())
     assert caught.value.__cause__ is error
     assert len(attempts) == 1
+    assert httpx_delays == []

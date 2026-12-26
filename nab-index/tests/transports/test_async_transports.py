@@ -5,19 +5,18 @@ from __future__ import annotations
 import asyncio
 import gzip
 import hashlib
-import itertools
 import json
 import ssl
 from base64 import b64encode
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, aclosing, contextmanager
 from functools import partial
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Barrier, Event, Thread
-from typing import Any, TypeVar
+from typing import Literal, TypeVar
 from unittest.mock import MagicMock, patch
 from urllib.parse import urljoin
 
@@ -28,6 +27,7 @@ import truststore
 import urllib3
 from urllib3.util.retry import RequestHistory
 
+from nab_index._compat import override
 from nab_index.cache import NullCache, OnDiskCache
 from nab_index.errors import (
     HttpError,
@@ -46,11 +46,12 @@ from nab_index.http._wire import (
 )
 from nab_index.http.httpx import HttpxAsyncTransport
 from nab_index.http.httpx2 import Httpx2AsyncTransport
-from nab_index.http.transport import IDENTITY_HEADERS, AsyncHttpTransport, HttpResponse
+from nab_index.http.transport import IDENTITY_HEADERS, AsyncHttpTransport
 from nab_index.http.urllib3 import (
     GET_RETRY,
     Urllib3AsyncTransport,
     _FinalStatusResponse,
+    _HTTPSConnection,
     _SSLContext,
     _Urllib3Response,
 )
@@ -60,6 +61,9 @@ from nab_index.simple.files import SdistFile, WheelFile
 from nab_test_support import get_int_max_str_digits
 
 from ..archives import build_tarball
+from ..http_fixtures import QueueTransport, Response
+
+pytestmark = pytest.mark.anyio
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
@@ -116,7 +120,8 @@ def _running_server(server: _Server) -> Generator[_Server, None, None]:
 class _QuietHandler(BaseHTTPRequestHandler):
     """Keep access logs out of captured test output."""
 
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+    @override
+    def log_message(self, *args: object, **kwargs: str) -> None:
         pass
 
 
@@ -347,50 +352,31 @@ def _moved_index(
 
 
 @pytest.fixture
-def slept(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    """Record the httpx transport's backoff sleeps instead of taking them."""
-    delays: list[float] = []
-
-    async def fake_sleep(delay: float) -> None:
-        delays.append(delay)
-
-    monkeypatch.setattr(
-        "asyncio.sleep",
-        fake_sleep,
-    )
-    return delays
-
-
-@pytest.fixture
-def thread_slept(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+def urllib3_delays(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """Record the urllib3 transport's retry sleeps instead of taking them."""
     delays: list[float] = []
-    monkeypatch.setattr(
-        "nab_index.http.urllib3.time.sleep",
-        delays.append,
-    )
+    monkeypatch.setattr("nab_index.http.urllib3.time.sleep", delays.append)
     return delays
 
 
-def _requests_before_giving_up(classes: Sequence[str]) -> int:
-    """Requests urllib3 issues for one URL whose failures cycle through ``classes``."""
-    failures: dict[str, dict[str, Any]] = {
-        "status": {"response": urllib3.HTTPResponse(status=503)},
-        "connect": {"error": urllib3.exceptions.ConnectTimeoutError()},
-    }
-
+def _requests_before_giving_up(failures: list[Literal["status", "connect"]]) -> int:
+    """Count attempts when each type of failure has its own retry budget."""
     retry = GET_RETRY
-    issued = 0
+    response = urllib3.HTTPResponse(status=503)
+    timeout = urllib3.exceptions.ConnectTimeoutError()
 
-    # Bounded so a policy that never exhausts fails the assertion instead of hanging.
-    for name in itertools.islice(itertools.cycle(classes), 50):
-        issued += 1
-        try:
-            retry = retry.increment("GET", "/pkg/", **failures[name])
-        except urllib3.exceptions.MaxRetryError:
-            break
+    attempts = 0
+    try:
+        for failure in failures * (MAX_RETRIES + 1):
+            attempts += 1
+            if failure == "status":
+                retry = retry.increment("GET", "/pkg/", response=response)
+            else:
+                retry = retry.increment("GET", "/pkg/", error=timeout)
+    except urllib3.exceptions.MaxRetryError:
+        return attempts
 
-    return issued
+    pytest.fail(f"retry budget still available after {attempts} attempts")
 
 
 def _assert_jittered_backoff_schedule(delays: list[float]) -> None:
@@ -508,10 +494,8 @@ class TestRetryPolicy:
 
 
 def _urllib3_response(status: int, retry_after: str | None) -> urllib3.BaseHTTPResponse:
-    response = MagicMock(spec=urllib3.BaseHTTPResponse)
-    response.status = status
-    response.headers = {} if retry_after is None else {"Retry-After": retry_after}
-    return response
+    headers = {} if retry_after is None else {"Retry-After": retry_after}
+    return urllib3.HTTPResponse(status=status, headers=headers)
 
 
 class TestRaiseForErrorStatus:
@@ -640,57 +624,46 @@ class TestAcceptsGzip:
 
 
 class TestHttpxAsyncTransport:
-    def test_close_releases_the_httpx_client(self) -> None:
+    async def test_close_releases_the_httpx_client(self) -> None:
         client = httpx.AsyncClient()
         with patch.object(httpx, "AsyncClient", return_value=client):
             transport = HttpxAsyncTransport()
 
         try:
-            asyncio.run(transport.aclose())
+            await transport.aclose()
             assert client.is_closed
         finally:
             if not client.is_closed:
-                asyncio.run(client.aclose())
+                await client.aclose()
 
     @respx.mock
-    def test_get_returns_response_adapter(self) -> None:
+    async def test_get_returns_response_adapter(self) -> None:
         respx.get("https://example.com/").mock(
             return_value=httpx.Response(200, json={"a": 1}, headers={"etag": "abc"})
         )
 
-        async def go() -> HttpResponse:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
-                resp = await transport.get("https://example.com/")
-                resp.raise_for_status()
-                return resp
-            finally:
-                await transport.aclose()
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            response = await transport.get("https://example.com/")
+            response.raise_for_status()
 
-        resp = asyncio.run(go())
-        assert resp.status_code == 200
-        assert resp.headers["etag"] == "abc"
-        assert resp.content == b'{"a":1}'
-        assert resp.text == '{"a":1}'
+        assert response.status_code == 200
+        assert response.headers["etag"] == "abc"
+        assert response.content == b'{"a":1}'
+        assert response.text == '{"a":1}'
 
     @respx.mock
-    def test_raise_for_status_converts_status_error(self) -> None:
+    async def test_raise_for_status_converts_status_error(self) -> None:
         respx.get("https://example.com/missing").mock(return_value=httpx.Response(404))
 
-        async def go() -> None:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
-                resp = await transport.get("https://example.com/missing")
-                resp.raise_for_status()
-            finally:
-                await transport.aclose()
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            response = await transport.get("https://example.com/missing")
 
         with pytest.raises(HttpError):
-            asyncio.run(go())
+            response.raise_for_status()
 
     @respx.mock
-    def test_get_follows_redirects(self) -> None:
-        """httpx follows a 3xx redirect, like the urllib3 backend and pip/uv."""
+    async def test_get_follows_redirects(self) -> None:
+        """A redirect resolves to the final response."""
         respx.get("https://example.com/simple/pkg").mock(
             return_value=httpx.Response(
                 301, headers={"Location": "https://example.com/simple/pkg/"}
@@ -700,21 +673,15 @@ class TestHttpxAsyncTransport:
             return_value=httpx.Response(200, json={"ok": True})
         )
 
-        async def go() -> HttpResponse:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
-                resp = await transport.get("https://example.com/simple/pkg")
-                resp.raise_for_status()
-                return resp
-            finally:
-                await transport.aclose()
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            response = await transport.get("https://example.com/simple/pkg")
+            response.raise_for_status()
 
-        resp = asyncio.run(go())
-        assert resp.status_code == 200
-        assert resp.content == b'{"ok":true}'
+        assert response.status_code == 200
+        assert response.content == b'{"ok":true}'
 
     @respx.mock
-    def test_get_follows_redirects_past_the_transient_retry_budget(self) -> None:
+    async def test_get_follows_redirects_past_the_transient_retry_budget(self) -> None:
         """A redirect chain longer than MAX_RETRIES is still followed."""
         chain = MAX_RETRIES + 2
         for n in range(chain):
@@ -725,35 +692,27 @@ class TestHttpxAsyncTransport:
             return_value=httpx.Response(200)
         )
 
-        async def go() -> HttpResponse:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
-                return await transport.get("https://example.com/r/0")
-            finally:
-                await transport.aclose()
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            response = await transport.get("https://example.com/r/0")
 
-        resp = asyncio.run(go())
-        resp.raise_for_status()
-        assert resp.status_code == 200
+        response.raise_for_status()
+        assert response.status_code == 200
 
     @respx.mock
-    def test_get_gives_up_on_a_redirect_loop(self, slept: list[float]) -> None:
+    async def test_get_gives_up_on_a_redirect_loop(
+        self, httpx_delays: list[float]
+    ) -> None:
         """A redirect loop raises rather than being retried."""
         route = respx.get("https://example.com/loop").mock(
             return_value=httpx.Response(302, headers={"Location": "/loop"})
         )
 
-        async def go() -> None:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            with pytest.raises(HttpError, match="redirects"):
                 await transport.get("https://example.com/loop")
-            finally:
-                await transport.aclose()
 
-        with pytest.raises(HttpError, match="redirects"):
-            asyncio.run(go())
         assert route.call_count == MAX_REDIRECTS + 1
-        assert slept == []
+        assert httpx_delays == []
 
     def test_client_takes_the_shared_redirect_budget(
         self, monkeypatch: pytest.MonkeyPatch
@@ -766,18 +725,14 @@ class TestHttpxAsyncTransport:
         assert cls.call_args.kwargs["max_redirects"] == MAX_REDIRECTS
 
     @respx.mock
-    def test_get_wraps_connection_error(self) -> None:
+    async def test_get_wraps_connection_error(self, httpx_delays: list[float]) -> None:
         respx.get("https://example.com/").mock(side_effect=httpx.ConnectError("boom"))
 
-        async def go() -> None:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            with pytest.raises(HttpError, match=r"GET https://example\.com/ failed"):
                 await transport.get("https://example.com/")
-            finally:
-                await transport.aclose()
 
-        with pytest.raises(HttpError, match=r"GET https://example\.com/ failed"):
-            asyncio.run(go())
+        _assert_jittered_backoff_schedule(httpx_delays)
 
     @pytest.mark.parametrize(
         "raised",
@@ -786,36 +741,21 @@ class TestHttpxAsyncTransport:
             UnicodeError("idna codepoint not allowed"),
         ],
     )
-    def test_get_wraps_non_httperror_from_request(
-        self, raised: Exception, monkeypatch: pytest.MonkeyPatch
+    async def test_get_wraps_non_httperror_from_request(
+        self, raised: Exception
     ) -> None:
-        """A non-HTTPError raised while issuing the request maps to HttpError.
-
-        A URL httpx cannot even issue is not a blip, so it is raised on the
-        first attempt rather than spending the retry budget on it.
-        """
-        attempts = 0
-
-        async def go() -> None:
-            transport = HttpxAsyncTransport(http2=False)
-
-            def boom(*args: object, **kwargs: object) -> object:
-                nonlocal attempts
-                attempts += 1
-                raise raised
-
-            monkeypatch.setattr(transport._client, "stream", boom)
-            try:
+        """A URL the client cannot issue must fail on its first attempt."""
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            with (
+                patch.object(transport._client, "stream", side_effect=raised) as stream,
+                pytest.raises(
+                    HttpError, match=r"GET https://bad\.example/simple/pkg/ failed"
+                ) as caught,
+            ):
                 await transport.get("https://bad.example/simple/pkg/")
-            finally:
-                await transport.aclose()
 
-        with pytest.raises(
-            HttpError, match=r"GET https://bad\.example/simple/pkg/ failed"
-        ):
-            asyncio.run(go())
-
-        assert attempts == 1
+        stream.assert_called_once()
+        assert caught.value.__cause__ is raised
 
     def test_uses_truststore_ssl_context(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """AsyncClient gets a truststore SSLContext via verify=."""
@@ -825,92 +765,46 @@ class TestHttpxAsyncTransport:
         verify = cls.call_args.kwargs["verify"]
         assert isinstance(verify, truststore.SSLContext)
 
-    @pytest.mark.parametrize("status", [500, 502, 503, 504])
+    @pytest.mark.parametrize(
+        "status", [408, 500, 502, 503, 504, 520, 521, 522, 523, 524, 527]
+    )
     @respx.mock
-    def test_get_retries_a_transient_status(
-        self, status: int, slept: list[float]
+    async def test_get_retries_a_transient_status(
+        self, status: int, httpx_delays: list[float]
     ) -> None:
-        """A bare 5xx is a blip, so ask again before believing it."""
+        """Retry a transient status even without a Retry-After header."""
         route = respx.get("https://example.com/pkg").mock(
             side_effect=[httpx.Response(status), httpx.Response(200, json={"ok": True})]
         )
 
-        async def go() -> HttpResponse:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
-                return await transport.get("https://example.com/pkg")
-            finally:
-                await transport.aclose()
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            response = await transport.get("https://example.com/pkg")
 
-        resp = asyncio.run(go())
-        resp.raise_for_status()
-        assert resp.status_code == 200
+        response.raise_for_status()
+        assert response.status_code == 200
         assert route.call_count == 2
-        assert slept == [0.0]
+        assert httpx_delays == [0.0]
 
-    @pytest.mark.parametrize("status", [520, 521, 522, 523, 524, 527])
     @respx.mock
-    def test_get_retries_a_cloudflare_transient_status(
-        self, status: int, slept: list[float]
+    async def test_get_retries_a_transport_error(
+        self, httpx_delays: list[float]
     ) -> None:
-        """A Cloudflare 52x origin error is a blip, so ask again before believing it."""
-        route = respx.get("https://example.com/pkg").mock(
-            side_effect=[httpx.Response(status), httpx.Response(200, json={"ok": True})]
-        )
-
-        async def go() -> HttpResponse:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
-                return await transport.get("https://example.com/pkg")
-            finally:
-                await transport.aclose()
-
-        resp = asyncio.run(go())
-        resp.raise_for_status()
-        assert resp.status_code == 200
-        assert route.call_count == 2
-        assert slept == [0.0]
-
-    @respx.mock
-    def test_get_retries_a_request_timeout(self, slept: list[float]) -> None:
-        """A 408 is a blip, so ask again before believing it."""
-        route = respx.get("https://example.com/pkg").mock(
-            side_effect=[httpx.Response(408), httpx.Response(200, json={"ok": True})]
-        )
-
-        async def go() -> HttpResponse:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
-                return await transport.get("https://example.com/pkg")
-            finally:
-                await transport.aclose()
-
-        resp = asyncio.run(go())
-        resp.raise_for_status()
-        assert resp.status_code == 200
-        assert route.call_count == 2
-        assert slept == [0.0]
-
-    @respx.mock
-    def test_get_retries_a_transport_error(self, slept: list[float]) -> None:
         """A dropped connection is retried, as it is on the urllib3 backend."""
         route = respx.get("https://example.com/pkg").mock(
             side_effect=[httpx.ConnectError("boom"), httpx.Response(200)]
         )
 
-        async def go() -> HttpResponse:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
-                return await transport.get("https://example.com/pkg")
-            finally:
-                await transport.aclose()
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            response = await transport.get("https://example.com/pkg")
 
-        assert asyncio.run(go()).status_code == 200
+        assert response.status_code == 200
         assert route.call_count == 2
-        assert slept == [0.0]
+        assert httpx_delays == [0.0]
 
     @respx.mock
-    def test_get_honours_a_bounded_retry_after(self, slept: list[float]) -> None:
+    async def test_get_honours_a_bounded_retry_after(
+        self, httpx_delays: list[float]
+    ) -> None:
         route = respx.get("https://example.com/pkg").mock(
             side_effect=[
                 httpx.Response(429, headers={"Retry-After": "3600"}),
@@ -918,21 +812,17 @@ class TestHttpxAsyncTransport:
             ]
         )
 
-        async def go() -> HttpResponse:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
-                return await transport.get("https://example.com/pkg")
-            finally:
-                await transport.aclose()
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            response = await transport.get("https://example.com/pkg")
 
-        assert asyncio.run(go()).status_code == 200
+        assert response.status_code == 200
         assert route.call_count == 2
-        assert slept == [10.0]
+        assert httpx_delays == [10.0]
 
     @pytest.mark.parametrize("retry_after", UNPARSEABLE_RETRY_AFTERS)
     @respx.mock
-    def test_get_backs_off_when_retry_after_does_not_parse(
-        self, retry_after: str, slept: list[float]
+    async def test_get_backs_off_when_retry_after_does_not_parse(
+        self, retry_after: str, httpx_delays: list[float]
     ) -> None:
         """An unparseable Retry-After must not cost the retry budget."""
         route = respx.get("https://example.com/pkg").mock(
@@ -940,60 +830,45 @@ class TestHttpxAsyncTransport:
             * (MAX_RETRIES + 1)
         )
 
-        async def go() -> HttpResponse:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
-                return await transport.get("https://example.com/pkg")
-            finally:
-                await transport.aclose()
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            response = await transport.get("https://example.com/pkg")
 
-        resp = asyncio.run(go())
         assert route.call_count == MAX_RETRIES + 1
-        _assert_jittered_backoff_schedule(slept)
+        _assert_jittered_backoff_schedule(httpx_delays)
         with pytest.raises(HttpError, match="429"):
-            resp.raise_for_status()
+            response.raise_for_status()
 
     @respx.mock
-    def test_get_gives_up_on_a_persistent_transient_status(
-        self, slept: list[float]
+    async def test_get_gives_up_on_a_persistent_transient_status(
+        self, httpx_delays: list[float]
     ) -> None:
         """The budget is bounded, and the caller still sees the 503."""
         route = respx.get("https://example.com/pkg").mock(
             side_effect=[httpx.Response(503)] * (MAX_RETRIES + 1)
         )
 
-        async def go() -> HttpResponse:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
-                return await transport.get("https://example.com/pkg")
-            finally:
-                await transport.aclose()
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            response = await transport.get("https://example.com/pkg")
 
-        resp = asyncio.run(go())
         assert route.call_count == MAX_RETRIES + 1
-        _assert_jittered_backoff_schedule(slept)
+        _assert_jittered_backoff_schedule(httpx_delays)
         with pytest.raises(HttpError, match="503"):
-            resp.raise_for_status()
+            response.raise_for_status()
 
     @respx.mock
-    def test_get_gives_up_on_a_persistent_transport_error(
-        self, slept: list[float]
+    async def test_get_gives_up_on_a_persistent_transport_error(
+        self, httpx_delays: list[float]
     ) -> None:
         route = respx.get("https://example.com/pkg").mock(
             side_effect=httpx.ConnectError("boom")
         )
 
-        async def go() -> None:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            with pytest.raises(HttpError, match=r"GET https://example\.com/pkg failed"):
                 await transport.get("https://example.com/pkg")
-            finally:
-                await transport.aclose()
 
-        with pytest.raises(HttpError, match=r"GET https://example\.com/pkg failed"):
-            asyncio.run(go())
         assert route.call_count == MAX_RETRIES + 1
-        _assert_jittered_backoff_schedule(slept)
+        _assert_jittered_backoff_schedule(httpx_delays)
 
     @pytest.mark.parametrize(
         "url",
@@ -1004,71 +879,53 @@ class TestHttpxAsyncTransport:
             "://nohost/path",
         ],
     )
-    def test_get_does_not_retry_an_unsupported_scheme(
-        self, url: str, slept: list[float], monkeypatch: pytest.MonkeyPatch
+    async def test_get_does_not_retry_an_unsupported_scheme(
+        self, url: str, httpx_delays: list[float]
     ) -> None:
-        """A URL httpx cannot issue is permanent, so it is raised on the first try."""
-        attempts = 0
-
-        async def go() -> None:
-            transport = HttpxAsyncTransport(http2=False)
-            real_stream = transport._client.stream
-
-            def counting_stream(*args: object, **kwargs: object) -> object:
-                nonlocal attempts
-                attempts += 1
-                return real_stream(*args, **kwargs)
-
-            monkeypatch.setattr(transport._client, "stream", counting_stream)
-            try:
+        """Reject unsupported schemes before retrying any requests."""
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            client = transport._client
+            with (
+                patch.object(client, "stream", wraps=client.stream) as stream,
+                pytest.raises(HttpError, match=f"GET {url} failed"),
+            ):
                 await transport.get(url)
-            finally:
-                await transport.aclose()
 
-        with pytest.raises(HttpError, match=f"GET {url} failed"):
-            asyncio.run(go())
-        assert attempts == 1
-        assert slept == []
+        stream.assert_called_once()
+        assert httpx_delays == []
 
     @respx.mock
-    def test_get_does_not_retry_a_client_error(self, slept: list[float]) -> None:
+    async def test_get_does_not_retry_a_client_error(
+        self, httpx_delays: list[float]
+    ) -> None:
         """A 404 is the index's answer, so it is fetched once."""
         route = respx.get("https://example.com/missing").mock(
             return_value=httpx.Response(404)
         )
 
-        async def go() -> HttpResponse:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
-                return await transport.get("https://example.com/missing")
-            finally:
-                await transport.aclose()
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            response = await transport.get("https://example.com/missing")
 
-        assert asyncio.run(go()).status_code == 404
+        assert response.status_code == 404
         assert route.call_count == 1
-        assert slept == []
+        assert httpx_delays == []
 
     @respx.mock
-    def test_get_decodes_a_complete_gzip_body(self) -> None:
+    async def test_get_decodes_a_complete_gzip_body(self) -> None:
         respx.get("https://example.com/pkg").mock(
             return_value=httpx.Response(
                 200, headers={"Content-Encoding": "gzip"}, content=GZIP_BODY
             )
         )
 
-        async def go() -> HttpResponse:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
-                return await transport.get("https://example.com/pkg")
-            finally:
-                await transport.aclose()
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            response = await transport.get("https://example.com/pkg")
 
-        resp = asyncio.run(go())
-        assert resp.content == LISTING_BODY
-        assert resp.text == LISTING_BODY.decode()
+        assert response.content == LISTING_BODY
+        assert response.text == LISTING_BODY.decode()
 
     @respx.mock
-    def test_get_decodes_a_body_labelled_x_gzip(self) -> None:
+    async def test_get_decodes_a_body_labelled_x_gzip(self) -> None:
         """An index may label a gzip body with the coding's older name."""
         respx.get("https://example.com/pkg").mock(
             return_value=httpx.Response(
@@ -1076,17 +933,15 @@ class TestHttpxAsyncTransport:
             )
         )
 
-        async def go() -> HttpResponse:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
-                return await transport.get("https://example.com/pkg")
-            finally:
-                await transport.aclose()
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            response = await transport.get("https://example.com/pkg")
 
-        assert asyncio.run(go()).content == LISTING_BODY
+        assert response.content == LISTING_BODY
 
     @respx.mock
-    def test_get_retries_a_truncated_gzip_body(self, slept: list[float]) -> None:
+    async def test_get_retries_a_truncated_gzip_body(
+        self, httpx_delays: list[float]
+    ) -> None:
         """A gzip body cut before its trailer is retried like a dropped connection."""
         route = respx.get("https://example.com/pkg").mock(
             side_effect=[
@@ -1101,22 +956,17 @@ class TestHttpxAsyncTransport:
             ]
         )
 
-        async def go() -> HttpResponse:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
-                return await transport.get("https://example.com/pkg")
-            finally:
-                await transport.aclose()
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            response = await transport.get("https://example.com/pkg")
 
-        resp = asyncio.run(go())
-        assert resp.status_code == 200
-        assert resp.content == LISTING_BODY
+        assert response.status_code == 200
+        assert response.content == LISTING_BODY
         assert route.call_count == 2
-        assert slept == [0.0]
+        assert httpx_delays == [0.0]
 
     @respx.mock
-    def test_get_gives_up_on_a_persistent_truncated_gzip_body(
-        self, slept: list[float]
+    async def test_get_gives_up_on_a_persistent_truncated_gzip_body(
+        self, httpx_delays: list[float]
     ) -> None:
         """Truncation retries stop after MAX_RETRIES and raise HttpError."""
         route = respx.get("https://example.com/pkg").mock(
@@ -1130,102 +980,70 @@ class TestHttpxAsyncTransport:
             * (MAX_RETRIES + 1)
         )
 
-        async def go() -> None:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            with pytest.raises(HttpError, match=r"GET https://example\.com/pkg failed"):
                 await transport.get("https://example.com/pkg")
-            finally:
-                await transport.aclose()
 
-        with pytest.raises(HttpError, match=r"GET https://example\.com/pkg failed"):
-            asyncio.run(go())
         assert route.call_count == MAX_RETRIES + 1
-        _assert_jittered_backoff_schedule(slept)
+        _assert_jittered_backoff_schedule(httpx_delays)
 
     @respx.mock
-    def test_get_requests_gzip_without_caller_headers(self) -> None:
+    async def test_get_requests_gzip_without_caller_headers(self) -> None:
         route = respx.get("https://example.com/").mock(return_value=httpx.Response(200))
 
-        async def go() -> None:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
-                await transport.get("https://example.com/")
-            finally:
-                await transport.aclose()
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            await transport.get("https://example.com/")
 
-        asyncio.run(go())
         assert route.calls[0].request.headers["Accept-Encoding"] == "gzip"
 
     @respx.mock
-    def test_get_lets_caller_override_accept_encoding(self) -> None:
+    async def test_get_lets_caller_override_accept_encoding(self) -> None:
         route = respx.get("https://example.com/").mock(return_value=httpx.Response(200))
 
-        async def go() -> None:
-            transport = HttpxAsyncTransport(http2=False)
-            try:
-                await transport.get(
-                    "https://example.com/", headers={"Accept-Encoding": "identity"}
-                )
-            finally:
-                await transport.aclose()
+        async with aclosing(HttpxAsyncTransport(http2=False)) as transport:
+            await transport.get(
+                "https://example.com/", headers={"Accept-Encoding": "identity"}
+            )
 
-        asyncio.run(go())
         assert route.calls[0].request.headers["Accept-Encoding"] == "identity"
 
 
 _REQUESTED_URL = "https://example.com/simple/pkg/"
 
 
-def _unredirected_response(status: int) -> MagicMock:
-    """A urllib3 response that followed no redirect, so it carries no history."""
-    response = MagicMock(spec=urllib3.BaseHTTPResponse)
-    response.status = status
-    response.retries = None
-    return response
-
-
-def _redirected_response(status: int, hops: list[tuple[str, str]]) -> MagicMock:
-    """A urllib3 response whose retry history holds ``(hop url, raw Location)``."""
-    response = MagicMock(spec=urllib3.BaseHTTPResponse)
-    response.status = status
-    response.retries = urllib3.Retry(
-        history=tuple(
-            RequestHistory("GET", url, None, 301, location) for url, location in hops
-        )
+def _redirected_response(
+    status: int, hops: list[tuple[str, str]]
+) -> urllib3.HTTPResponse:
+    """A response with one history entry per redirect."""
+    history = tuple(
+        RequestHistory("GET", url, None, 301, location) for url, location in hops
     )
-    return response
+    return urllib3.HTTPResponse(status=status, retries=urllib3.Retry(history=history))
+
+
+def _malformed_redirect(method: str, url: str, **kwargs: object) -> str:
+    return urljoin(url, "https://[::1/pkg/")
+
+
+@pytest.fixture
+def pool() -> Generator[MagicMock, None, None]:
+    """Intercept requests at the connection pool and serve a complete response."""
+    with patch.object(urllib3, "PoolManager", autospec=True) as manager:
+        pool = manager.return_value
+        pool.request.return_value = urllib3.HTTPResponse(status=200, body=b"{}")
+        yield pool
 
 
 class TestUrllib3AsyncTransport:
-    def _fake_pool(self, body: bytes, status: int = 200) -> MagicMock:
-        fake_response = _unredirected_response(status)
-        fake_response.data = body
-        fake_response.headers = urllib3.HTTPHeaderDict()
-        pool = MagicMock(spec=urllib3.PoolManager)
-        pool.request.return_value = fake_response
-        return pool
+    async def test_get_returns_response_adapter(self, pool: MagicMock) -> None:
+        pool.request.return_value = urllib3.HTTPResponse(status=200, body=b"world")
 
-    def test_get_returns_response_adapter(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        pool = self._fake_pool(b"world")
-        monkeypatch.setattr(
-            "nab_index.http.urllib3.urllib3.PoolManager",
-            lambda **kw: pool,
-        )
+        async with aclosing(Urllib3AsyncTransport()) as transport:
+            response = await transport.get("https://example.com/", headers={"k": "v"})
+            response.raise_for_status()
 
-        async def go() -> tuple[bytes, str]:
-            transport = Urllib3AsyncTransport()
-            try:
-                resp = await transport.get("https://example.com/", headers={"k": "v"})
-                resp.raise_for_status()
-                return resp.content, resp.text
-            finally:
-                await transport.aclose()
-
-        content, text = asyncio.run(go())
-        assert content == b"world"
-        assert text == "world"
+        assert response.content == b"world"
+        assert response.text == "world"
         pool.request.assert_called_once_with(
             "GET",
             "https://example.com/",
@@ -1236,55 +1054,29 @@ class TestUrllib3AsyncTransport:
         )
         pool.clear.assert_called_once()
 
-    def test_get_wraps_connection_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A urllib3 transport error surfaces as the transport-contract HttpError."""
-        pool = MagicMock(spec=urllib3.PoolManager)
+    async def test_get_wraps_connection_error(self, pool: MagicMock) -> None:
+        """A connection failure reaches the caller as HttpError."""
         pool.request.side_effect = urllib3.exceptions.MaxRetryError(pool, "https://x/")
-        monkeypatch.setattr(
-            "nab_index.http.urllib3.urllib3.PoolManager",
-            lambda **kw: pool,
-        )
 
-        async def go() -> None:
-            transport = Urllib3AsyncTransport()
-            try:
+        async with aclosing(Urllib3AsyncTransport()) as transport:
+            with pytest.raises(HttpError, match="GET https://x/ failed"):
                 await transport.get("https://x/")
-            finally:
-                await transport.aclose()
 
-        with pytest.raises(HttpError, match="GET https://x/ failed"):
-            asyncio.run(go())
+    async def test_get_wraps_malformed_ipv6_redirect(self, pool: MagicMock) -> None:
+        """A malformed IPv6 address in a redirect maps to HttpError."""
 
-    def test_get_wraps_malformed_ipv6_redirect(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A redirect to a malformed-IPv6 Location maps to HttpError."""
-        pool = MagicMock(spec=urllib3.PoolManager)
+        pool.request.side_effect = _malformed_redirect
 
-        def follow_redirect(method: str, url: str, **kwargs: object) -> object:
-            return urljoin(url, "https://[::1/pkg/")
-
-        pool.request.side_effect = follow_redirect
-        monkeypatch.setattr(
-            "nab_index.http.urllib3.urllib3.PoolManager",
-            lambda **kw: pool,
-        )
-
-        async def go() -> None:
-            transport = Urllib3AsyncTransport()
-            try:
+        async with aclosing(Urllib3AsyncTransport()) as transport:
+            with pytest.raises(
+                HttpError, match=r"GET https://example\.com/simple/pkg/ failed"
+            ) as excinfo:
                 await transport.get("https://example.com/simple/pkg/")
-            finally:
-                await transport.aclose()
 
-        with pytest.raises(
-            HttpError, match=r"GET https://example\.com/simple/pkg/ failed"
-        ) as excinfo:
-            asyncio.run(go())
         assert isinstance(excinfo.value.__cause__, ValueError)
 
-    def test_get_requests_gzip_without_caller_headers(
-        self, monkeypatch: pytest.MonkeyPatch
+    async def test_get_requests_gzip_without_caller_headers(
+        self, pool: MagicMock
     ) -> None:
         """get() advertises gzip even when the caller passes no headers.
 
@@ -1292,20 +1084,10 @@ class TestUrllib3AsyncTransport:
         ``Accept-Encoding: identity`` when no Accept-Encoding header is
         supplied, telling the server not to compress.
         """
-        pool = self._fake_pool(b"{}")
-        monkeypatch.setattr(
-            "nab_index.http.urllib3.urllib3.PoolManager",
-            lambda **kw: pool,
-        )
 
-        async def go() -> None:
-            transport = Urllib3AsyncTransport()
-            try:
-                await transport.get("https://example.com/")
-            finally:
-                await transport.aclose()
+        async with aclosing(Urllib3AsyncTransport()) as transport:
+            await transport.get("https://example.com/")
 
-        asyncio.run(go())
         pool.request.assert_called_once_with(
             "GET",
             "https://example.com/",
@@ -1315,26 +1097,15 @@ class TestUrllib3AsyncTransport:
             decode_content=False,
         )
 
-    def test_get_lets_caller_override_accept_encoding(
-        self, monkeypatch: pytest.MonkeyPatch
+    async def test_get_lets_caller_override_accept_encoding(
+        self, pool: MagicMock
     ) -> None:
         """A caller-supplied Accept-Encoding overrides the gzip default."""
-        pool = self._fake_pool(b"{}")
-        monkeypatch.setattr(
-            "nab_index.http.urllib3.urllib3.PoolManager",
-            lambda **kw: pool,
-        )
+        async with aclosing(Urllib3AsyncTransport()) as transport:
+            await transport.get(
+                "https://example.com/", headers={"Accept-Encoding": "identity"}
+            )
 
-        async def go() -> None:
-            transport = Urllib3AsyncTransport()
-            try:
-                await transport.get(
-                    "https://example.com/", headers={"Accept-Encoding": "identity"}
-                )
-            finally:
-                await transport.aclose()
-
-        asyncio.run(go())
         pool.request.assert_called_once_with(
             "GET",
             "https://example.com/",
@@ -1344,95 +1115,45 @@ class TestUrllib3AsyncTransport:
             decode_content=False,
         )
 
-    def test_get_applies_bounded_default_timeout(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_get_applies_bounded_default_timeout(self, pool: MagicMock) -> None:
         """The default request carries a finite timeout."""
-        pool = self._fake_pool(b"{}")
-        monkeypatch.setattr(
-            "nab_index.http.urllib3.urllib3.PoolManager",
-            lambda **kw: pool,
-        )
+        async with aclosing(Urllib3AsyncTransport()) as transport:
+            await transport.get("https://example.com/")
 
-        async def go() -> None:
-            transport = Urllib3AsyncTransport()
-            try:
-                await transport.get("https://example.com/")
-            finally:
-                await transport.aclose()
-
-        asyncio.run(go())
         assert pool.request.call_args.kwargs["timeout"] == 5.0
 
-    def test_get_forwards_custom_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_get_forwards_custom_timeout(self, pool: MagicMock) -> None:
         """A caller-chosen timeout reaches the underlying request."""
-        pool = self._fake_pool(b"{}")
-        monkeypatch.setattr(
-            "nab_index.http.urllib3.urllib3.PoolManager",
-            lambda **kw: pool,
-        )
+        async with aclosing(Urllib3AsyncTransport(timeout=1.5)) as transport:
+            await transport.get("https://example.com/")
 
-        async def go() -> None:
-            transport = Urllib3AsyncTransport(timeout=1.5)
-            try:
-                await transport.get("https://example.com/")
-            finally:
-                await transport.aclose()
-
-        asyncio.run(go())
         assert pool.request.call_args.kwargs["timeout"] == 1.5
 
-    @pytest.mark.parametrize("status", [500, 502, 503, 504])
-    def test_get_retries_a_bare_transient_status(self, status: int) -> None:
+    @pytest.mark.parametrize(
+        "status", [500, 502, 503, 504, 520, 521, 522, 523, 524, 527]
+    )
+    async def test_get_retries_a_bare_transient_status(self, status: int) -> None:
         """One 5xx with no Retry-After must not read as the index's answer."""
         with _stub_index([status]) as index:
             url = f"http://127.0.0.1:{index.server_port}/pkg/pkg-1.0.whl.metadata"
 
-            async def go() -> _Urllib3Response:
-                transport = Urllib3AsyncTransport()
-                try:
-                    return await transport.get(url)
-                finally:
-                    await transport.aclose()
+            async with aclosing(Urllib3AsyncTransport()) as transport:
+                response = await transport.get(url)
 
-            resp = asyncio.run(go())
-            resp.raise_for_status()
-            assert resp.status_code == 200
+            response.raise_for_status()
+            assert response.status_code == 200
             assert len(index.seen) == 2
 
-    @pytest.mark.parametrize("status", [520, 521, 522, 523, 524, 527])
-    def test_get_retries_a_cloudflare_transient_status(self, status: int) -> None:
-        """One Cloudflare 52x origin error with no Retry-After must not end the fetch."""
-        with _stub_index([status]) as index:
-            url = f"http://127.0.0.1:{index.server_port}/pkg/pkg-1.0.whl.metadata"
-
-            async def go() -> _Urllib3Response:
-                transport = Urllib3AsyncTransport()
-                try:
-                    return await transport.get(url)
-                finally:
-                    await transport.aclose()
-
-            resp = asyncio.run(go())
-            resp.raise_for_status()
-            assert resp.status_code == 200
-            assert len(index.seen) == 2
-
-    def test_get_retries_a_request_timeout(self) -> None:
+    async def test_get_retries_a_request_timeout(self) -> None:
         """One 408 must not end the fetch."""
         with _stub_index([408]) as index:
             url = f"http://127.0.0.1:{index.server_port}/pkg/"
 
-            async def go() -> _Urllib3Response:
-                transport = Urllib3AsyncTransport()
-                try:
-                    return await transport.get(url)
-                finally:
-                    await transport.aclose()
+            async with aclosing(Urllib3AsyncTransport()) as transport:
+                response = await transport.get(url)
 
-            resp = asyncio.run(go())
-            resp.raise_for_status()
-            assert resp.status_code == 200
+            response.raise_for_status()
+            assert response.status_code == 200
             assert len(index.seen) == 2
 
     @pytest.mark.parametrize("bounded", [False, True], ids=["get", "bounded-get"])
@@ -1451,7 +1172,7 @@ class TestUrllib3AsyncTransport:
             pytest.param("", None, None, id="path-at-sign"),
         ],
     )
-    def test_request_keeps_authentication_on_the_same_origin_only(
+    async def test_request_keeps_authentication_on_the_same_origin_only(
         self,
         userinfo: str,
         supplied: str | None,
@@ -1465,112 +1186,81 @@ class TestUrllib3AsyncTransport:
                 url = f"http://{userinfo}127.0.0.1:{source.server_port}/start@pkg"
                 headers = None if supplied is None else {"authorization": supplied}
 
-                async def go() -> _Urllib3Response:
-                    transport = Urllib3AsyncTransport()
-                    try:
-                        if bounded:
-                            return await transport.get_bounded(url, 32, headers=headers)
-
-                        return await transport.get(url, headers=headers)
-                    finally:
-                        await transport.aclose()
-
-                response = asyncio.run(go())
+                async with aclosing(Urllib3AsyncTransport()) as transport:
+                    if bounded:
+                        response = await transport.get_bounded(url, 32, headers=headers)
+                    else:
+                        response = await transport.get(url, headers=headers)
 
                 assert response.content == b"destination"
                 assert source.authorization == [expected, expected]
                 assert target.authorization == [None]
 
-    def test_get_follows_redirects_past_the_transient_retry_budget(self) -> None:
+    async def test_get_follows_redirects_past_the_transient_retry_budget(self) -> None:
         """A redirect chain longer than MAX_RETRIES is still followed."""
         with _stub_index([302] * (MAX_RETRIES + 2)) as index:
             url = f"http://127.0.0.1:{index.server_port}/pkg/"
 
-            async def go() -> _Urllib3Response:
-                transport = Urllib3AsyncTransport()
-                try:
-                    return await transport.get(url)
-                finally:
-                    await transport.aclose()
+            async with aclosing(Urllib3AsyncTransport()) as transport:
+                response = await transport.get(url)
 
-            resp = asyncio.run(go())
-            resp.raise_for_status()
-            assert resp.status_code == 200
+            response.raise_for_status()
+            assert response.status_code == 200
             assert len(index.seen) == MAX_RETRIES + 3
 
-    def test_redirect_leaves_the_transient_retry_budget_intact(
-        self, thread_slept: list[float]
+    async def test_redirect_leaves_the_transient_retry_budget_intact(
+        self, urllib3_delays: list[float]
     ) -> None:
         """The redirect target still gets the full transient retry budget."""
         with _stub_index([302, *[503] * MAX_RETRIES]) as index:
             url = f"http://127.0.0.1:{index.server_port}/pkg/"
 
-            async def go() -> _Urllib3Response:
-                transport = Urllib3AsyncTransport()
-                try:
-                    return await transport.get(url)
-                finally:
-                    await transport.aclose()
+            async with aclosing(Urllib3AsyncTransport()) as transport:
+                response = await transport.get(url)
 
-            resp = asyncio.run(go())
-            resp.raise_for_status()
-            assert resp.status_code == 200
+            response.raise_for_status()
+            assert response.status_code == 200
             assert index.seen == ["/pkg/", *["/redirected/"] * (MAX_RETRIES + 1)]
-            _assert_urllib3_backoff_schedule(thread_slept)
+            _assert_urllib3_backoff_schedule(urllib3_delays)
 
-    def test_get_follows_the_full_redirect_budget(self) -> None:
+    async def test_get_follows_the_full_redirect_budget(self) -> None:
         with _stub_index([302] * MAX_REDIRECTS) as index:
             url = f"http://127.0.0.1:{index.server_port}/pkg/"
 
-            async def go() -> _Urllib3Response:
-                transport = Urllib3AsyncTransport()
-                try:
-                    return await transport.get(url)
-                finally:
-                    await transport.aclose()
+            async with aclosing(Urllib3AsyncTransport()) as transport:
+                response = await transport.get(url)
 
-            resp = asyncio.run(go())
-            assert resp.status_code == 200
+            assert response.status_code == 200
             assert len(index.seen) == MAX_REDIRECTS + 1
 
-    def test_get_gives_up_on_a_redirect_loop(self) -> None:
+    async def test_get_gives_up_on_a_redirect_loop(self) -> None:
         """The redirect budget is finite, so a loop ends in an error."""
         with _stub_index([302] * (MAX_REDIRECTS + 1)) as index:
             url = f"http://127.0.0.1:{index.server_port}/pkg/"
 
-            async def go() -> None:
-                transport = Urllib3AsyncTransport()
-                try:
+            async with aclosing(Urllib3AsyncTransport()) as transport:
+                with pytest.raises(HttpError, match="too many redirects"):
                     await transport.get(url)
-                finally:
-                    await transport.aclose()
 
-            with pytest.raises(HttpError, match="too many redirects"):
-                asyncio.run(go())
             assert len(index.seen) == MAX_REDIRECTS + 1
 
-    def test_get_gives_up_on_a_persistent_transient_status(
-        self, thread_slept: list[float]
+    async def test_get_gives_up_on_a_persistent_transient_status(
+        self, urllib3_delays: list[float]
     ) -> None:
         """The budget is bounded, and the caller still sees the 503."""
         with _stub_index([503] * (MAX_RETRIES + 1)) as index:
             url = f"http://127.0.0.1:{index.server_port}/pkg/"
 
-            async def go() -> _Urllib3Response:
-                transport = Urllib3AsyncTransport()
-                try:
-                    return await transport.get(url)
-                finally:
-                    await transport.aclose()
+            async with aclosing(Urllib3AsyncTransport()) as transport:
+                response = await transport.get(url)
 
-            resp = asyncio.run(go())
             assert len(index.seen) == MAX_RETRIES + 1
             with pytest.raises(HttpError, match="HTTP 503"):
-                resp.raise_for_status()
-            _assert_urllib3_backoff_schedule(thread_slept)
+                response.raise_for_status()
+            _assert_urllib3_backoff_schedule(urllib3_delays)
 
-    def test_get_backs_off_when_retry_after_does_not_parse(
-        self, thread_slept: list[float]
+    async def test_get_backs_off_when_retry_after_does_not_parse(
+        self, urllib3_delays: list[float]
     ) -> None:
         """An unparseable Retry-After must not cost the retry budget."""
         with _stub_index(
@@ -1578,149 +1268,127 @@ class TestUrllib3AsyncTransport:
         ) as index:
             url = f"http://127.0.0.1:{index.server_port}/pkg/"
 
-            async def go() -> _Urllib3Response:
-                transport = Urllib3AsyncTransport()
-                try:
-                    return await transport.get(url)
-                finally:
-                    await transport.aclose()
+            async with aclosing(Urllib3AsyncTransport()) as transport:
+                response = await transport.get(url)
 
-            resp = asyncio.run(go())
             assert len(index.seen) == MAX_RETRIES + 1
             with pytest.raises(HttpError, match="HTTP 429"):
-                resp.raise_for_status()
-            _assert_urllib3_backoff_schedule(thread_slept)
+                response.raise_for_status()
+            _assert_urllib3_backoff_schedule(urllib3_delays)
 
-    def test_get_does_not_retry_a_client_error(self) -> None:
+    async def test_get_does_not_retry_a_client_error(self) -> None:
         """A 404 is the index's answer, so it is fetched once."""
         with _stub_index([404]) as index:
             url = f"http://127.0.0.1:{index.server_port}/pkg/"
 
-            async def go() -> _Urllib3Response:
-                transport = Urllib3AsyncTransport()
-                try:
-                    return await transport.get(url)
-                finally:
-                    await transport.aclose()
+            async with aclosing(Urllib3AsyncTransport()) as transport:
+                response = await transport.get(url)
 
-            assert asyncio.run(go()).status_code == 404
+            assert response.status_code == 404
             assert len(index.seen) == 1
 
-    def test_get_decodes_a_complete_gzip_body(self) -> None:
+    async def test_get_decodes_a_complete_gzip_body(self) -> None:
         with _gzip_stub_index([]) as index:
             url = f"http://127.0.0.1:{index.server_port}/pkg/"
 
-            async def go() -> _Urllib3Response:
-                transport = Urllib3AsyncTransport()
-                try:
-                    return await transport.get(url)
-                finally:
-                    await transport.aclose()
+            async with aclosing(Urllib3AsyncTransport()) as transport:
+                response = await transport.get(url)
 
-            resp = asyncio.run(go())
-            resp.raise_for_status()
-            assert resp.content == LISTING_BODY
+            response.raise_for_status()
+            assert response.content == LISTING_BODY
             assert len(index.seen) == 1
 
-    def test_get_decodes_a_body_labelled_x_gzip(self) -> None:
+    async def test_get_decodes_a_body_labelled_x_gzip(self) -> None:
         """An index may label a gzip body with the coding's older name."""
         with _gzip_stub_index([], encoding="x-gzip") as index:
             url = f"http://127.0.0.1:{index.server_port}/pkg/"
 
-            async def go() -> _Urllib3Response:
-                transport = Urllib3AsyncTransport()
-                try:
-                    return await transport.get(url)
-                finally:
-                    await transport.aclose()
+            async with aclosing(Urllib3AsyncTransport()) as transport:
+                response = await transport.get(url)
 
-            assert asyncio.run(go()).content == LISTING_BODY
+            assert response.content == LISTING_BODY
 
-    def test_get_retries_a_truncated_gzip_body(self, thread_slept: list[float]) -> None:
+    async def test_get_retries_a_truncated_gzip_body(
+        self, urllib3_delays: list[float]
+    ) -> None:
         """A gzip body cut before its trailer is retried like a dropped connection."""
         with _gzip_stub_index([TRUNCATED_GZIP_BODY]) as index:
             url = f"http://127.0.0.1:{index.server_port}/pkg/"
 
-            async def go() -> _Urllib3Response:
-                transport = Urllib3AsyncTransport()
-                try:
-                    return await transport.get(url)
-                finally:
-                    await transport.aclose()
+            async with aclosing(Urllib3AsyncTransport()) as transport:
+                response = await transport.get(url)
 
-            resp = asyncio.run(go())
-            resp.raise_for_status()
-            assert resp.status_code == 200
-            assert resp.content == LISTING_BODY
+            response.raise_for_status()
+            assert response.status_code == 200
+            assert response.content == LISTING_BODY
             assert len(index.seen) == 2
-            assert thread_slept == [0.0]
+            assert urllib3_delays == [0.0]
 
-    def test_get_gives_up_on_a_persistent_truncated_gzip_body(
-        self, thread_slept: list[float]
+    async def test_get_gives_up_on_a_persistent_truncated_gzip_body(
+        self, urllib3_delays: list[float]
     ) -> None:
         """Truncation retries stop after MAX_RETRIES and raise HttpError."""
         with _gzip_stub_index([TRUNCATED_GZIP_BODY] * (MAX_RETRIES + 1)) as index:
             url = f"http://127.0.0.1:{index.server_port}/pkg/"
 
-            async def go() -> None:
-                transport = Urllib3AsyncTransport()
-                try:
+            async with aclosing(Urllib3AsyncTransport()) as transport:
+                with pytest.raises(HttpError, match=f"GET {url} failed"):
                     await transport.get(url)
-                finally:
-                    await transport.aclose()
 
-            with pytest.raises(HttpError, match=f"GET {url} failed"):
-                asyncio.run(go())
             assert len(index.seen) == MAX_RETRIES + 1
-            _assert_jittered_backoff_schedule(thread_slept)
+            _assert_jittered_backoff_schedule(urllib3_delays)
 
     def test_response_raise_for_status(self) -> None:
-        fake = _unredirected_response(404)
+        response = urllib3.HTTPResponse(status=404)
+
         with pytest.raises(HttpError, match=f"404 for {_REQUESTED_URL}"):
-            _Urllib3Response(fake, b"", _REQUESTED_URL).raise_for_status()
+            _Urllib3Response(response, b"", _REQUESTED_URL).raise_for_status()
 
     def test_response_raise_for_status_names_the_redirect_target(self) -> None:
-        fake = _redirected_response(500, [(_REQUESTED_URL, "/moved/")])
+        response = _redirected_response(500, [(_REQUESTED_URL, "/moved/")])
+
         with pytest.raises(HttpError, match=r"500 for https://example\.com/moved/"):
-            _Urllib3Response(fake, b"", _REQUESTED_URL).raise_for_status()
+            _Urllib3Response(response, b"", _REQUESTED_URL).raise_for_status()
 
     def test_response_raise_for_status_ok(self) -> None:
-        fake = _unredirected_response(200)
-        _Urllib3Response(fake, b"", _REQUESTED_URL).raise_for_status()  # no exception
+        response = urllib3.HTTPResponse(status=200)
+        _Urllib3Response(response, b"", _REQUESTED_URL).raise_for_status()
 
     def test_response_status_code_and_headers(self) -> None:
-        fake = _unredirected_response(304)
-        fake.headers = {"etag": "abc"}
-        adapter = _Urllib3Response(fake, b"", _REQUESTED_URL)
+        response = urllib3.HTTPResponse(status=304, headers={"etag": "abc"})
+        adapter = _Urllib3Response(response, b"", _REQUESTED_URL)
+
         assert adapter.status_code == 304
         assert adapter.headers["etag"] == "abc"
 
     def test_url_without_a_redirect_is_the_requested_url(self) -> None:
-        fake = _unredirected_response(200)
-        assert _Urllib3Response(fake, b"", _REQUESTED_URL).url == _REQUESTED_URL
+        response = urllib3.HTTPResponse(status=200)
+
+        assert _Urllib3Response(response, b"", _REQUESTED_URL).url == _REQUESTED_URL
 
     def test_url_resolves_a_relative_location_against_its_own_hop(self) -> None:
         """Relative locations resolve against each hop in the redirect chain."""
-        fake = _redirected_response(
+        response = _redirected_response(
             200,
             [
                 (_REQUESTED_URL, "https://mirror.example.com/pypi/simple/pkg/"),
                 ("https://mirror.example.com/pypi/simple/pkg/", "moved/"),
             ],
         )
-        adapter = _Urllib3Response(fake, b"", _REQUESTED_URL)
+        adapter = _Urllib3Response(response, b"", _REQUESTED_URL)
+
         assert adapter.url == "https://mirror.example.com/pypi/simple/pkg/moved/"
 
     def test_url_ignores_a_retried_status(self) -> None:
         """urllib3 records a status retry with the request path and no Location."""
-        fake = MagicMock(spec=urllib3.BaseHTTPResponse)
-        fake.status = 200
-        fake.retries = urllib3.Retry(
-            history=(RequestHistory("GET", "/simple/pkg/", None, 503, None),)
+        history = (RequestHistory("GET", "/simple/pkg/", None, 503, None),)
+        response = urllib3.HTTPResponse(
+            status=200, retries=urllib3.Retry(history=history)
         )
-        assert _Urllib3Response(fake, b"", _REQUESTED_URL).url == _REQUESTED_URL
 
-    def test_each_worker_reuses_its_own_pool_and_tls_context(self) -> None:
+        assert _Urllib3Response(response, b"", _REQUESTED_URL).url == _REQUESTED_URL
+
+    async def test_each_worker_reuses_its_own_pool_and_tls_context(self) -> None:
         transport = Urllib3AsyncTransport()
         ready = Barrier(2, timeout=10)
 
@@ -1731,7 +1399,7 @@ class TestUrllib3AsyncTransport:
             assert transport._pool() is pool
             return pool
 
-        try:
+        async with aclosing(transport):
             with ThreadPoolExecutor(max_workers=2) as executor:
                 first_worker = executor.submit(worker_pool)
                 second_worker = executor.submit(worker_pool)
@@ -1745,10 +1413,8 @@ class TestUrllib3AsyncTransport:
             assert isinstance(first_context, truststore.SSLContext)
             assert isinstance(second_context, truststore.SSLContext)
             assert first_context is not second_context
-        finally:
-            asyncio.run(transport.aclose())
 
-    def test_closing_releases_old_pools_and_keeps_a_new_one(
+    async def test_closing_releases_old_pools_and_keeps_a_new_one(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         transport = Urllib3AsyncTransport()
@@ -1764,22 +1430,20 @@ class TestUrllib3AsyncTransport:
 
         monkeypatch.setattr(first, "clear", wait_then_clear)
 
-        async def close_and_reuse() -> None:
-            closing = asyncio.create_task(transport.aclose())
-            try:
-                assert await asyncio.to_thread(clearing.wait, 5)
-                second = transport._pool()
-                assert second is not first
-            finally:
-                release.set()
-
+        closing = asyncio.create_task(transport.aclose())
+        try:
+            assert await asyncio.to_thread(clearing.wait, 5)
+            second = transport._pool()
+            assert second is not first
+        finally:
+            release.set()
             await closing
-            assert transport._pools == {second}
-            assert transport._pool() is second
-            await transport.aclose()
-            assert not transport._pools
 
-        asyncio.run(close_and_reuse())
+        assert transport._pools == {second}
+        assert transport._pool() is second
+
+        await transport.aclose()
+        assert not transport._pools
 
     def test_ssl_context_satisfies_urllib3_cert_check(self) -> None:
         """``_SSLContext`` returns a non-empty CA count for urllib3-future.
@@ -1792,88 +1456,27 @@ class TestUrllib3AsyncTransport:
         stats = ctx.cert_store_stats()
         assert stats["x509_ca"] >= 1
 
-    def test_an_https_url_gets_a_pool_that_reads_past_a_1xx(self) -> None:
-        """Nothing else covers the https pool: the loopback index is plain HTTP."""
-        transport = Urllib3AsyncTransport()
-        pool = transport._pool().connection_from_url("https://example.invalid/simple/")
-        asyncio.run(transport.aclose())
+    async def test_an_https_url_gets_a_pool_that_reads_past_a_1xx(self) -> None:
+        """The loopback server only exercises plain HTTP."""
+        async with aclosing(Urllib3AsyncTransport()) as transport:
+            pool = transport._pool().connection_from_url(
+                "https://example.invalid/simple/"
+            )
 
-        assert pool.ConnectionCls.response_class is _FinalStatusResponse
+        assert pool.ConnectionCls is _HTTPSConnection
+        assert _HTTPSConnection.response_class is _FinalStatusResponse
 
 
 class TestAsyncSimpleClient:
-    """Tests for nab-index's AsyncSimpleClient via a faked transport."""
+    """Exercise the Simple API client with queued responses."""
 
-    class _FakeResponse:
-        def __init__(
-            self,
-            body: bytes,
-            status: int = 200,
-            headers: Mapping[str, str] | None = None,
-            url: str = "",
-        ) -> None:
-            self._content = body
-            self._status = status
-            self._headers = headers or {}
-            self._url = url
-
-        @property
-        def status_code(self) -> int:
-            return self._status
-
-        @property
-        def url(self) -> str:
-            return self._url
-
-        @property
-        def headers(self) -> Mapping[str, str]:
-            return self._headers
-
-        @property
-        def content(self) -> bytes:
-            return self._content
-
-        @property
-        def text(self) -> str:
-            return self._content.decode()
-
-        def raise_for_status(self) -> None:
-            if self._status >= 400:
-                msg = f"status {self._status}"
-                raise RuntimeError(msg)
-
-    class _FakeTransport:
-        def __init__(
-            self,
-            body: bytes,
-            status: int = 200,
-            headers: Mapping[str, str] | None = None,
-        ) -> None:
-            self._body = body
-            self._status = status
-            self._headers = headers
-            self.calls: list[tuple[str, dict[str, str] | None]] = []
-
-        async def get(
-            self, url: str, *, headers: dict[str, str] | None = None
-        ) -> TestAsyncSimpleClient._FakeResponse:
-            self.calls.append((url, headers))
-            return TestAsyncSimpleClient._FakeResponse(
-                self._body, self._status, self._headers, url
-            )
-
-        async def aclose(self) -> None:
-            return None
-
-    def test_get_files(self) -> None:
+    async def test_get_files(self) -> None:
         body = json.dumps(LISTING_JSON).encode()
-        transport = self._FakeTransport(body)
+        transport = QueueTransport([Response(body)])
 
-        async def go() -> list:
-            async with AsyncSimpleClient(transport, "https://pypi.org/simple/") as c:
-                return (await c.get_listing("pkg")).files
+        async with AsyncSimpleClient(transport, "https://pypi.org/simple/") as client:
+            files = (await client.get_listing("pkg")).files
 
-        files = asyncio.run(go())
         assert len(files) == 1
         assert transport.calls[0][0] == "https://pypi.org/simple/pkg/"
         assert transport.calls[0][1] == {
@@ -1884,25 +1487,25 @@ class TestAsyncSimpleClient:
             )
         }
 
-    def test_get_files_reads_html_listing(self) -> None:
+    async def test_get_files_reads_html_listing(self) -> None:
         body = (
             b"<!DOCTYPE html>\n<html>\n  <body>\n"
             b'    <a href="pkg-1.0-py3-none-any.whl">pkg-1.0-py3-none-any.whl</a>\n'
             b"  </body>\n</html>\n"
         )
-        transport = self._FakeTransport(body, headers={"Content-Type": "text/html"})
+        transport = QueueTransport(
+            [Response(body, headers={"Content-Type": "text/html"})]
+        )
 
-        async def go() -> list:
-            async with AsyncSimpleClient(transport, "https://pypi.org/simple/") as c:
-                return (await c.get_listing("pkg")).files
+        async with AsyncSimpleClient(transport, "https://pypi.org/simple/") as client:
+            files = (await client.get_listing("pkg")).files
 
-        files = asyncio.run(go())
-        assert [f.url for f in files] == [
+        assert [file.url for file in files] == [
             "https://pypi.org/simple/pkg/pkg-1.0-py3-none-any.whl"
         ]
 
     @requires_int_limit
-    def test_get_files_oversized_int_raises_clean(self) -> None:
+    async def test_get_files_oversized_int_raises_clean(self) -> None:
         """A ``size`` too long to convert must not escape as a raw ValueError."""
         oversized = "9" * ((get_int_max_str_digits() or 4300) + 1)
         listing = {
@@ -1919,53 +1522,47 @@ class TestAsyncSimpleClient:
 
         # json.dumps hits the same limit writing the int out, so splice it in.
         body = json.dumps(listing).replace('"PLACEHOLDER"', oversized).encode()
-        transport = self._FakeTransport(body)
+        transport = QueueTransport([Response(body)])
 
-        async def go() -> list:
-            async with AsyncSimpleClient(transport, "https://pypi.org/simple/") as c:
-                return (await c.get_listing("pkg")).files
+        async with AsyncSimpleClient(transport, "https://pypi.org/simple/") as client:
+            with pytest.raises(
+                MalformedSimpleResponseError, match="malformed Simple-API"
+            ) as caught:
+                await client.get_listing("pkg")
 
-        with pytest.raises(
-            MalformedSimpleResponseError, match="malformed Simple-API"
-        ) as caught:
-            asyncio.run(go())
         assert isinstance(caught.value, HttpError)
 
-    def test_get_files_over_nested_raises_clean(self) -> None:
+    async def test_get_files_over_nested_raises_clean(self) -> None:
         """A body past the JSON decoder's recursion guard must not escape raw."""
         body = b"[[[]]]"
-        transport = self._FakeTransport(body)
+        transport = QueueTransport([Response(body)])
 
-        async def go() -> list:
-            async with AsyncSimpleClient(transport, "https://pypi.org/simple/") as c:
-                return (await c.get_listing("pkg")).files
+        async with AsyncSimpleClient(transport, "https://pypi.org/simple/") as client:
+            with (
+                patch.object(json, "loads", side_effect=RecursionError) as decode,
+                pytest.raises(
+                    MalformedSimpleResponseError, match="nested too deeply to decode"
+                ),
+            ):
+                await client.get_listing("pkg")
 
-        with (
-            patch.object(json, "loads", side_effect=RecursionError) as decode,
-            pytest.raises(
-                MalformedSimpleResponseError, match="nested too deeply to decode"
-            ),
-        ):
-            asyncio.run(go())
         decode.assert_called_once_with(body)
 
-    def test_get_files_404_returns_empty(self) -> None:
-        transport = self._FakeTransport(b"not found", status=404)
+    async def test_get_files_404_returns_empty(self) -> None:
+        transport = QueueTransport([Response(b"not found", status=404)])
 
-        async def go() -> list:
-            async with AsyncSimpleClient(transport, "https://pypi.org/simple/") as c:
-                return (await c.get_listing("absent")).files
+        async with AsyncSimpleClient(transport, "https://pypi.org/simple/") as client:
+            listing = await client.get_listing("absent")
 
-        assert asyncio.run(go()) == []
+        assert listing.files == []
 
-    def test_get_metadata_text(self) -> None:
-        transport = self._FakeTransport(b"Metadata-Version: 2.1\n")
+    async def test_get_metadata_text(self) -> None:
+        transport = QueueTransport([Response(b"Metadata-Version: 2.1\n")])
 
-        async def go() -> str:
-            async with AsyncSimpleClient(transport) as c:
-                return await c.get_metadata_text("https://example.com/pkg.metadata")
+        async with AsyncSimpleClient(transport) as client:
+            result = await client.get_metadata_text("https://example.com/pkg.metadata")
 
-        assert asyncio.run(go()) == "Metadata-Version: 2.1\n"
+        assert result == "Metadata-Version: 2.1\n"
 
 
 SDIST_BODY = build_tarball(
@@ -1987,38 +1584,30 @@ class TestArtifactContentEncoding:
     """An artifact body is hashed as served, so it is never content-decoded."""
 
     @pytest.mark.parametrize("make_transport", TRANSPORTS)
-    def test_download_returns_the_served_bytes(
+    async def test_download_returns_the_served_bytes(
         self, make_transport: Callable[[], AsyncHttpTransport]
     ) -> None:
         with _artifact_stub_index(SDIST_BODY) as server:
             url = f"http://127.0.0.1:{server.server_port}/demo-1.0.tar.gz"
 
-            async def go() -> bytes:
-                async with AsyncSimpleClient(make_transport()) as client:
-                    return await client.download(url)
-
-            data = asyncio.run(go())
+            async with AsyncSimpleClient(make_transport()) as client:
+                data = await client.download(url)
 
         assert data == SDIST_BODY
         assert hashlib.sha256(data).hexdigest() == SDIST_SHA256
         assert server.accept_encoding == ["identity"]
 
     @pytest.mark.parametrize("make_transport", TRANSPORTS)
-    def test_sdist_files_clear_the_published_hash(
+    async def test_sdist_files_clear_the_published_hash(
         self, make_transport: Callable[[], AsyncHttpTransport]
     ) -> None:
         with _artifact_stub_index(SDIST_BODY) as server:
             url = f"http://127.0.0.1:{server.server_port}/demo-1.0.tar.gz"
 
-            async def go() -> tuple[str | None, str | None]:
-                async with CachedAsyncSimpleClient(
-                    make_transport(), NullCache()
-                ) as client:
-                    return await client.get_sdist_files(
-                        "demo", "1.0", url, (("sha256", SDIST_SHA256),)
-                    )
-
-            pkg_info, pyproject = asyncio.run(go())
+            async with CachedAsyncSimpleClient(make_transport(), NullCache()) as client:
+                pkg_info, pyproject = await client.get_sdist_files(
+                    "demo", "1.0", url, (("sha256", SDIST_SHA256),)
+                )
 
         assert pkg_info is not None
         assert "Name: demo" in pkg_info
@@ -2026,86 +1615,65 @@ class TestArtifactContentEncoding:
         assert server.accept_encoding == ["identity"]
 
     @pytest.mark.parametrize("make_transport", TRANSPORTS)
-    def test_sdist_archive_clears_the_published_hash(
+    async def test_sdist_archive_clears_the_published_hash(
         self, make_transport: Callable[[], AsyncHttpTransport]
     ) -> None:
         with _artifact_stub_index(SDIST_BODY) as server:
             url = f"http://127.0.0.1:{server.server_port}/demo-1.0.tar.gz"
 
-            async def go() -> bytes:
-                async with CachedAsyncSimpleClient(
-                    make_transport(), NullCache()
-                ) as client:
-                    return await client.get_sdist_archive(
-                        "demo", "1.0", url, (("sha256", SDIST_SHA256),)
-                    )
+            async with CachedAsyncSimpleClient(make_transport(), NullCache()) as client:
+                result = await client.get_sdist_archive(
+                    "demo", "1.0", url, (("sha256", SDIST_SHA256),)
+                )
 
-            assert asyncio.run(go()) == SDIST_BODY
-
+        assert result == SDIST_BODY
         assert server.accept_encoding == ["identity"]
 
 
 class TestUnfollowedRedirectAcrossBackends:
-    """Both backends treat a 300 they did not follow the same way.
+    """An unfollowed 300 response has the same meaning to all three backends.
 
-    ``raise_for_status`` is the 4xx/5xx line, so it clears the 300 on either
-    backend; the body-reading calls are what reject it.
+    ``raise_for_status`` is the 4xx/5xx line, so it clears the 300 on every
+    backend. The body-reading calls reject it.
     """
 
     @pytest.mark.parametrize("make_transport", TRANSPORTS)
-    def test_raise_for_status_clears_a_300(
+    async def test_raise_for_status_clears_a_300(
         self, make_transport: Callable[[], AsyncHttpTransport]
     ) -> None:
         with _stub_index([300]) as index:
             url = f"http://127.0.0.1:{index.server_port}/pkg/"
 
-            async def go() -> HttpResponse:
-                transport = make_transport()
-                try:
-                    return await transport.get(url)
-                finally:
-                    await transport.aclose()
-
-            response = asyncio.run(go())
+            async with aclosing(make_transport()) as transport:
+                response = await transport.get(url)
 
         assert response.status_code == 300
         response.raise_for_status()
 
     @pytest.mark.parametrize("make_transport", TRANSPORTS)
-    def test_metadata_sidecar_300_raises(
+    async def test_metadata_sidecar_300_raises(
         self, make_transport: Callable[[], AsyncHttpTransport]
     ) -> None:
         with _stub_index([300]) as index:
             url = f"http://127.0.0.1:{index.server_port}/demo-1.0.whl.metadata"
 
-            async def go() -> str:
-                async with CachedAsyncSimpleClient(
-                    make_transport(), NullCache()
-                ) as client:
-                    return await client.get_metadata_text("demo", "1.0", url)
-
-            with pytest.raises(HttpError, match="300"):
-                asyncio.run(go())
+            async with CachedAsyncSimpleClient(make_transport(), NullCache()) as client:
+                with pytest.raises(HttpError, match="300"):
+                    await client.get_metadata_text("demo", "1.0", url)
 
 
 class TestUserAgentAcrossBackends:
-    """Both backends send the same User-Agent."""
+    """All three backends send the same User-Agent."""
 
     @pytest.mark.parametrize("make_transport", TRANSPORTS)
-    def test_get_sends_the_user_agent(
+    async def test_get_sends_the_user_agent(
         self, make_transport: Callable[[], AsyncHttpTransport]
     ) -> None:
         with _user_agent_stub_index() as index:
             url = f"http://127.0.0.1:{index.server_port}/simple/pkg/"
 
-            async def go() -> None:
-                transport = make_transport()
-                try:
-                    await transport.get(url)
-                finally:
-                    await transport.aclose()
-
-            asyncio.run(go())
+            async with aclosing(make_transport()) as transport:
+                await transport.get(url)
 
         assert index.user_agents == [USER_AGENT]
 
@@ -2117,7 +1685,7 @@ class TestUserAgentAcrossBackends:
             ({"user-agent": "my-client", "accept-encoding": "identity"}, "my-client"),
         ],
     )
-    def test_header_overrides_reach_the_server_once(
+    async def test_header_overrides_reach_the_server_once(
         self,
         make_transport: Callable[[], AsyncHttpTransport],
         headers: dict[str, str],
@@ -2126,21 +1694,15 @@ class TestUserAgentAcrossBackends:
         with _user_agent_stub_index() as index:
             url = f"http://127.0.0.1:{index.server_port}/files/pkg-1.0.whl"
 
-            async def go() -> None:
-                transport = make_transport()
-                try:
-                    await transport.get(url, headers=headers)
-                finally:
-                    await transport.aclose()
-
-            asyncio.run(go())
+            async with aclosing(make_transport()) as transport:
+                await transport.get(url, headers=headers)
 
         assert index.user_agents == [user_agent]
         assert index.encodings == ["identity"]
 
 
 class TestInformationalResponseAcrossBackends:
-    """Both backends read past a 1xx and serve the final response.
+    """All three backends read past a 1xx and serve the final response.
 
     RFC 9110 section 15.2: a client must parse one or more 1xx responses
     received before the final response, even when it expects none.
@@ -2155,7 +1717,7 @@ class TestInformationalResponseAcrossBackends:
         ],
     )
     @pytest.mark.parametrize("make_transport", TRANSPORTS)
-    def test_get_returns_the_status_after_the_1xx(
+    async def test_get_returns_the_status_after_the_1xx(
         self,
         make_transport: Callable[[], AsyncHttpTransport],
         informational: list[int],
@@ -2163,30 +1725,21 @@ class TestInformationalResponseAcrossBackends:
         with _early_hints_index(informational) as index:
             url = f"http://127.0.0.1:{index.server_port}/simple/pkg/"
 
-            async def go() -> HttpResponse:
-                transport = make_transport()
-                try:
-                    return await transport.get(url)
-                finally:
-                    await transport.aclose()
-
-            response = asyncio.run(go())
+            async with aclosing(make_transport()) as transport:
+                response = await transport.get(url)
 
         assert response.status_code == 200
         assert response.content == EARLY_HINTS_LISTING
 
     @pytest.mark.parametrize("make_transport", TRANSPORTS)
-    def test_early_hints_do_not_fail_the_listing(
+    async def test_early_hints_do_not_fail_the_listing(
         self, make_transport: Callable[[], AsyncHttpTransport]
     ) -> None:
         with _early_hints_index([103]) as index:
             root = f"http://127.0.0.1:{index.server_port}/simple/"
 
-            async def go() -> list[WheelFile | SdistFile]:
-                async with AsyncSimpleClient(make_transport(), root) as client:
-                    return (await client.get_listing("pkg")).files
-
-            (wheel,) = asyncio.run(go())
+            async with AsyncSimpleClient(make_transport(), root) as client:
+                (wheel,) = (await client.get_listing("pkg")).files
 
         assert wheel.filename == "pkg-1.0-py3-none-any.whl"
 
@@ -2207,7 +1760,7 @@ class TestMovedProjectPage:
     """
 
     @pytest.mark.parametrize("make_transport", TRANSPORTS)
-    def test_relative_file_url_resolves_against_the_redirect_target(
+    async def test_relative_file_url_resolves_against_the_redirect_target(
         self, make_transport: Callable[[], AsyncHttpTransport]
     ) -> None:
         with _moved_index(
@@ -2215,13 +1768,9 @@ class TestMovedProjectPage:
         ) as index:
             root = f"http://127.0.0.1:{index.server_port}"
 
-            async def go() -> list[WheelFile | SdistFile]:
-                async with AsyncSimpleClient(
-                    make_transport(), f"{root}/simple/"
-                ) as client:
-                    return (await client.get_listing("pkg")).files
+            async with AsyncSimpleClient(make_transport(), f"{root}/simple/") as client:
+                (wheel,) = (await client.get_listing("pkg")).files
 
-            (wheel,) = asyncio.run(go())
             assert index.seen == ["/simple/pkg/", "/pypi/simple/pkg/"]
 
         assert isinstance(wheel, WheelFile)
@@ -2229,7 +1778,7 @@ class TestMovedProjectPage:
         assert wheel.metadata_url == f"{wheel.url}.metadata"
 
     @pytest.mark.parametrize("make_transport", TRANSPORTS)
-    def test_relative_location_resolves_against_the_hop_that_served_it(
+    async def test_relative_location_resolves_against_the_hop_that_served_it(
         self, make_transport: Callable[[], AsyncHttpTransport]
     ) -> None:
         """The second hop's ``Location`` is relative to the first hop's target."""
@@ -2239,13 +1788,8 @@ class TestMovedProjectPage:
         ) as index:
             root = f"http://127.0.0.1:{index.server_port}"
 
-            async def go() -> list[WheelFile | SdistFile]:
-                async with AsyncSimpleClient(
-                    make_transport(), f"{root}/simple/"
-                ) as client:
-                    return (await client.get_listing("pkg")).files
-
-            (wheel,) = asyncio.run(go())
+            async with AsyncSimpleClient(make_transport(), f"{root}/simple/") as client:
+                (wheel,) = (await client.get_listing("pkg")).files
 
         assert wheel.url == f"{root}/pypi/simple/pkg/pkg-1.0-py3-none-any.whl"
 
@@ -2259,15 +1803,17 @@ class TestMovedProjectPage:
             root = f"http://127.0.0.1:{index.server_port}"
             index_url = f"{root}/simple/"
 
-            async def go() -> list[WheelFile | SdistFile]:
+            async def read_listing() -> list[WheelFile | SdistFile]:
                 cache = OnDiskCache(tmp_path, index_url)
                 async with CachedAsyncSimpleClient(
                     make_transport(), cache, index_url
                 ) as client:
                     return (await client.get_listing("pkg")).files
 
-            (cold,) = asyncio.run(go())
-            (warm,) = asyncio.run(go())
+            # Reopen the on-disk cache in a fresh loop for the warm read.
+            (cold,) = asyncio.run(read_listing())
+            (warm,) = asyncio.run(read_listing())
+
             assert index.seen == ["/simple/pkg/", "/pypi/simple/pkg/"]
 
         assert warm.url == cold.url
@@ -2282,19 +1828,15 @@ class TestRetriedProjectPage:
     """
 
     @pytest.mark.parametrize("make_transport", TRANSPORTS)
-    def test_relative_file_url_survives_a_retried_status(
+    async def test_relative_file_url_survives_a_retried_status(
         self, make_transport: Callable[[], AsyncHttpTransport]
     ) -> None:
         with _moved_index({}, RELATIVE_LISTING, transient=[503]) as index:
             root = f"http://127.0.0.1:{index.server_port}"
 
-            async def go() -> list[WheelFile | SdistFile]:
-                async with AsyncSimpleClient(
-                    make_transport(), f"{root}/simple/"
-                ) as client:
-                    return (await client.get_listing("pkg")).files
+            async with AsyncSimpleClient(make_transport(), f"{root}/simple/") as client:
+                (wheel,) = (await client.get_listing("pkg")).files
 
-            (wheel,) = asyncio.run(go())
             assert index.seen == ["/simple/pkg/", "/simple/pkg/"]
 
         assert isinstance(wheel, WheelFile)
@@ -2302,7 +1844,7 @@ class TestRetriedProjectPage:
         assert wheel.metadata_url == f"{wheel.url}.metadata"
 
     @pytest.mark.parametrize("make_transport", TRANSPORTS)
-    def test_status_retried_after_a_redirect_keeps_the_redirect_target(
+    async def test_status_retried_after_a_redirect_keeps_the_redirect_target(
         self, make_transport: Callable[[], AsyncHttpTransport]
     ) -> None:
         with _moved_index(
@@ -2310,15 +1852,10 @@ class TestRetriedProjectPage:
         ) as index:
             root = f"http://127.0.0.1:{index.server_port}"
 
-            async def go() -> list[WheelFile | SdistFile]:
-                async with AsyncSimpleClient(
-                    make_transport(), f"{root}/simple/"
-                ) as client:
-                    return (await client.get_listing("pkg")).files
+            async with AsyncSimpleClient(make_transport(), f"{root}/simple/") as client:
+                (wheel,) = (await client.get_listing("pkg")).files
 
-            (wheel,) = asyncio.run(go())
-
-            # Backends resume at different points, so pin the outcome, not the order.
+            # Each backend can resume at a different point in the redirect chain.
             assert index.transient == []
             assert index.seen[-1] == "/pypi/simple/pkg/"
 
