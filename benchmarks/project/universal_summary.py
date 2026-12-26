@@ -5,10 +5,11 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from typing import cast
+from typing import TypeGuard
 
 from ._shared.json import read_benchmark_json
 from ._shared.paths import result_directory_label
+from ._shared.source import SourceState, same_clean_source
 from ._shared.universal_result import (
     MANIFEST_FILENAME,
     RESULT_SCHEMA_VERSION,
@@ -20,31 +21,22 @@ from ._shared.universal_result import (
 RESULTS_DIR = Path(__file__).parent / "results"
 
 
-def _valid_scenario_names(value: object) -> bool:
+def _valid_scenario_names(value: object) -> TypeGuard[list[str]]:
     if not isinstance(value, list) or not value:
         return False
-    if not all(is_portable_scenario_name(name) for name in value):
-        return False
-    names: list[str] = value
-    return len({name.casefold() for name in names}) == len(names)
 
+    folded: set[str] = set()
+    for name in value:
+        if not is_portable_scenario_name(name):
+            return False
 
-def _valid_clean_source(value: object) -> bool:
-    if not isinstance(value, dict):
-        return False
-    commit = value.get("commit")
-    return (
-        isinstance(commit, str)
-        and len(commit) in {40, 64}
-        and all(character in "0123456789abcdef" for character in commit)
-        and value.get("dirty") is False
-        and value.get("diff_hash") is None
-    )
+        folded.add(name.casefold())
+    return len(folded) == len(value)
 
 
 def authoritative_result_paths(
     target_dir: Path,
-) -> tuple[list[Path], str, dict] | None:
+) -> tuple[list[Path], str, SourceState] | None:
     """Return the complete full-run scenario set declared by its manifest."""
     manifest_path = target_dir / MANIFEST_FILENAME
     try:
@@ -67,26 +59,20 @@ def authoritative_result_paths(
         not isinstance(commit, str)
         or not commit
         or commit != target_dir.parent.name
-        or not _valid_clean_source(source)
-        or manifest.get("source_end") != source
-        or not all(
-            _valid_scenario_names(names) for names in (available, selected, completed)
-        )
+        or not same_clean_source(source, manifest.get("source_end"))
+        or not _valid_scenario_names(available)
+        or not _valid_scenario_names(selected)
+        or not _valid_scenario_names(completed)
     ):
         return None
-    available_names = cast("list[str]", available)
-    selected_names = cast("list[str]", selected)
-    completed_names = cast("list[str]", completed)
-    if sorted(available_names) != sorted(selected_names) or sorted(
-        available_names
-    ) != sorted(completed_names):
+
+    # Compare membership once each list has passed the duplicate check.
+    names = set(available)
+    if names != set(selected) or names != set(completed):
         return None
-    paths = [target_dir / f"{name}.json" for name in sorted(available_names)]
-    return (
-        (paths, commit, cast("dict", source))
-        if all(path.is_file() for path in paths)
-        else None
-    )
+
+    paths = [target_dir / f"{name}.json" for name in sorted(available)]
+    return (paths, commit, source) if all(path.is_file() for path in paths) else None
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -84,7 +84,12 @@ from ._shared.host import (
 )
 from ._shared.json import read_benchmark_json
 from ._shared.paths import is_portable_path_component, result_directory_label
-from ._shared.source import get_git_commit, get_git_source_state
+from ._shared.source import (
+    SourceState,
+    get_git_commit,
+    get_git_source_state,
+    same_clean_source,
+)
 from ._shared.standard_result import valid_outcome, valid_statistics
 
 BENCHMARKS_DIR = Path(__file__).parent
@@ -102,7 +107,6 @@ STANDARD_STRATEGIES = (
     ResolutionStrategy.LOWEST,
     ResolutionStrategy.LOWEST_DIRECT,
 )
-_LOWER_HEX = frozenset("0123456789abcdef")
 _MAX_STORAGE_COMPONENT_LENGTH = 255
 _RESERVED_RESULT_DIRECTORIES = frozenset({"universal", "universal-selected"})
 _STANDARD_MANIFEST_FIELDS = frozenset(
@@ -668,23 +672,6 @@ def standard_benchmark_settings(host: BenchmarkHost) -> dict[str, object]:
     }
 
 
-def _clean_source_identity(source: object) -> bool:
-    if not isinstance(source, dict) or set(source) != {
-        "commit",
-        "dirty",
-        "diff_hash",
-    }:
-        return False
-    commit = source.get("commit")
-    return (
-        isinstance(commit, str)
-        and len(commit) in {40, 64}
-        and all(character in _LOWER_HEX for character in commit)
-        and source.get("dirty") is False
-        and source.get("diff_hash") is None
-    )
-
-
 def _standard_result_data_valid(
     data: object,
     expected_input: dict,
@@ -703,7 +690,7 @@ def _result_input(
     execution: StandardExecution,
     *,
     commit: str,
-    source: dict[str, str | bool | None],
+    source: SourceState,
     corpus_hash: str,
     settings_digest: str,
 ) -> dict[str, object]:
@@ -964,20 +951,15 @@ def _standard_run_is_complete(
     selected_rows: list[StandardScenario],
     strategies: tuple[ResolutionStrategy, ...],
     plan: StandardRunPlan,
-    source_start: dict[str, str | bool | None],
-    source_end: dict[str, str | bool | None] | None,
-    *,
-    finalize: bool,
+    source_start: SourceState,
+    source_end: SourceState | None,
 ) -> bool:
     """Return whether the terminal state satisfies the standard-run contract."""
     selected_logical_keys = sorted(row.logical_key for row in selected_rows)
     selected_execution_keys = standard_execution_keys(selected_rows, strategies)
     expected_execution_keys = sorted(item.result_key for item in plan.executions)
     return bool(
-        finalize
-        and _clean_source_identity(source_start)
-        and _clean_source_identity(source_end)
-        and source_end == source_start
+        same_clean_source(source_start, source_end)
         and _is_exact_partition(
             selected_logical_keys,
             state.completed_logical_keys,
@@ -995,40 +977,20 @@ def _standard_run_is_complete(
     )
 
 
-def write_standard_manifest(  # noqa: PLR0913 - explicit contract fields
+def write_standard_manifest(
     path: Path,
     *,
-    commit: str,
-    source_start: dict[str, str | bool | None],
-    source_end: dict[str, str | bool | None] | None,
-    mode: str,
-    all_rows: list[StandardScenario],
+    contract: Mapping[str, object],
+    source_start: SourceState,
     selected_rows: list[StandardScenario],
-    corpus_files: list[str],
-    selected_files: list[str],
     strategies: tuple[ResolutionStrategy, ...],
-    corpus_hash: str,
     plan: StandardRunPlan,
-    settings: dict[str, object],
     prepared_executions: Mapping[str, PreparedStandardExecution],
-    finalize: bool,
+    source_end: SourceState | None = None,
 ) -> bool:
-    """Write the strict standard-suite contract and return its completeness."""
-    output_dir = path.parent
-    contract = standard_manifest_contract(
-        commit=commit,
-        mode=mode,
-        all_rows=all_rows,
-        selected_rows=selected_rows,
-        corpus_files=corpus_files,
-        selected_files=selected_files,
-        strategies=strategies,
-        corpus_hash=corpus_hash,
-        plan=plan,
-        settings=settings,
-    )
+    """Record progress against the same contract used to admit the output directory."""
     state = _standard_completion_state(
-        output_dir,
+        path.parent,
         selected_rows,
         strategies,
         plan,
@@ -1041,7 +1003,6 @@ def write_standard_manifest(  # noqa: PLR0913 - explicit contract fields
         plan,
         source_start,
         source_end,
-        finalize=finalize,
     )
     data = {
         **contract,
@@ -1234,7 +1195,7 @@ def prepare_standard_execution(
     target: ResolveTarget,
     *,
     commit: str,
-    source: dict[str, str | bool | None],
+    source: SourceState,
     corpus_hash: str,
     settings_digest: str,
 ) -> PreparedStandardExecution:
@@ -1503,27 +1464,20 @@ def main(argv: list[str] | None = None) -> None:
         output_dir.mkdir(parents=True, exist_ok=True)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
+
     manifest_path = output_dir / STANDARD_MANIFEST_FILENAME
-    manifest_kwargs = {
-        "commit": commit,
-        "source_start": source_start,
-        "mode": mode,
-        "all_rows": all_rows,
-        "selected_rows": selected_rows,
-        "corpus_files": [path.stem for path in all_files],
-        "selected_files": [path.stem for path in selected_files],
-        "strategies": strategies,
-        "corpus_hash": corpus_hash,
-        "plan": plan,
-        "settings": settings,
-        "prepared_executions": prepared_executions,
-    }
-    write_standard_manifest(
+    write_manifest = partial(
+        write_standard_manifest,
         manifest_path,
-        **manifest_kwargs,
-        source_end=None,
-        finalize=False,
+        contract=contract,
+        source_start=source_start,
+        selected_rows=selected_rows,
+        strategies=strategies,
+        plan=plan,
+        prepared_executions=prepared_executions,
     )
+    # A run cannot be complete until the final checkout state is available.
+    write_manifest()
 
     print(f"Running scenarios for commit: {commit} ({mode})")
     _report_host_inapplicable(plan.inapplicable_logical_keys)
@@ -1540,12 +1494,7 @@ def main(argv: list[str] | None = None) -> None:
             host=host,
         )
 
-    complete = write_standard_manifest(
-        manifest_path,
-        **manifest_kwargs,
-        source_end=get_git_source_state(),
-        finalize=True,
-    )
+    complete = write_manifest(source_end=get_git_source_state())
     if not complete:
         print(f"Error: standard benchmark manifest is incomplete: {manifest_path}")
         raise SystemExit(1)

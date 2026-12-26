@@ -6,8 +6,54 @@ import hashlib
 import os
 import subprocess
 from pathlib import Path
+from typing import TypedDict, TypeGuard
 
 BENCHMARKS_DIR = Path(__file__).resolve().parents[1]
+
+
+class SourceState(TypedDict):
+    """The Git revision and local changes observed at one point in a run."""
+
+    commit: str | None
+    dirty: bool
+    diff_hash: str | None
+
+
+def _is_hex_digest(value: object, lengths: set[int]) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) in lengths
+        and all(character in "0123456789abcdef" for character in value)
+    )
+
+
+def valid_source(value: object) -> TypeGuard[SourceState]:
+    """Check a recorded checkout, including runs with local changes."""
+    if not isinstance(value, dict) or frozenset(value) != SourceState.__required_keys__:
+        return False
+
+    commit = value["commit"]
+    diff_hash = value["diff_hash"]
+    dirty = value["dirty"]
+    if type(dirty) is not bool:
+        return False
+    if commit is not None and not _is_hex_digest(commit, {40, 64}):
+        return False
+    if diff_hash is not None and not _is_hex_digest(diff_hash, {64}):
+        return False
+
+    return dirty is True or (commit is not None and diff_hash is None)
+
+
+def same_clean_source(start: object, end: object) -> TypeGuard[SourceState]:
+    """Require both observations to identify the same unmodified checkout."""
+    # Dictionary equality alone accepts zero in place of a false dirty flag.
+    return (
+        valid_source(start)
+        and not start["dirty"]
+        and valid_source(end)
+        and start == end
+    )
 
 
 def _git(directory: Path, *arguments: str) -> bytes:
@@ -23,7 +69,7 @@ def get_git_commit(*, short: bool = False) -> str:
     return _git(BENCHMARKS_DIR, "rev-parse", *options, "HEAD").decode("ascii").strip()
 
 
-def get_git_source_state() -> dict[str, str | bool | None]:
+def get_git_source_state() -> SourceState:
     """Record the revision and changes to tracked and untracked files."""
     try:
         commit = get_git_commit()

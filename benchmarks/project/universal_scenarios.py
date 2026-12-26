@@ -60,7 +60,7 @@ from nab_resolver.errors import ResolutionTerminatedError
 from ._shared.datetime import parse_datetime
 from ._shared.json import read_benchmark_json
 from ._shared.paths import result_directory_label
-from ._shared.source import get_git_source_state
+from ._shared.source import SourceState, get_git_source_state
 from ._shared.universal_result import (
     MANIFEST_FILENAME,
     RESULT_SCHEMA_VERSION,
@@ -73,7 +73,7 @@ from ._shared.universal_result import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Generator, Mapping
 
     from nab_project.lockfile.model import LockInput
     from nab_project.resolve import TargetResult
@@ -365,11 +365,11 @@ def validate_scenario(scenario_name: str, scenario: dict) -> ResolveInputs:
 
 def write_manifest(
     path: Path,
-    run: dict[str, object],
+    run: Mapping[str, object],
     completed: list[str],
     *,
     complete: bool = False,
-    source_end: dict[str, str | bool | None] | None = None,
+    source_end: SourceState | None = None,
 ) -> None:
     """Write the completed scenarios alongside the original run parameters."""
     data = {
@@ -418,7 +418,7 @@ def process_scenario(
     *,
     force: bool,
     output_dir: Path | None = None,
-    source: dict[str, str | bool | None] | None = None,
+    source: SourceState | None = None,
 ) -> bool:
     """Resolve one universal scenario and save results."""
     config = validate_scenario(scenario_name, scenario)
