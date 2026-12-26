@@ -47,12 +47,12 @@ _PYRIGHT_ONLY = {
     "nab-project/test-support/nab_test_support/property_budgets.py",
 }
 _PYRIGHT = nox.project.load_toml(ROOT / "pyproject.toml")["tool"]["pyright"]
-TYPED_TEST_FILES = [
+TYPED_SCRIPTS = [
     path
     for path in _PYRIGHT["include"]
     if path.endswith((".py", ".pyi")) and path not in _PYRIGHT_ONLY
 ]
-CHECKED = [*TYPED_TREES, *TYPED_TEST_FILES]
+CHECKED = [*TYPED_TREES, *TYPED_SCRIPTS]
 
 # ty's directory discovery omits _build even when ignore files are disabled.
 TYPED_FILES = sorted(
@@ -72,7 +72,7 @@ TYPE_CHECKERS = {
         "check",
         "--no-respect-ignore-files",
         *TYPED_FILES,
-        *TYPED_TEST_FILES,
+        *TYPED_SCRIPTS,
     ],
     "pyrefly": ["pyrefly", "check", *CHECKED],
     "zuban": ["zuban", "check", *CHECKED],

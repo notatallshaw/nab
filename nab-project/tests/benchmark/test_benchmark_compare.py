@@ -298,6 +298,18 @@ def test_load_run_rejects_an_invalid_manifest(
         compare.load_run(run_dir)
 
 
+def test_load_run_requires_an_integer_schema_version(tmp_path: Path) -> None:
+    run_dir = _write_run(compare, tmp_path, "run", source_commit="a" * 40)
+    for path in run_dir.rglob("*.json"):
+        data = json.loads(path.read_bytes())
+        provenance = data.get("input", data)
+        provenance["benchmark_schema"] = float(compare.MANIFEST_SCHEMA)
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    with pytest.raises(compare.ComparisonError):
+        compare.load_run(run_dir)
+
+
 @pytest.mark.parametrize("field", ["source_start", "source_end"])
 def test_load_run_requires_boolean_source_flags(tmp_path: Path, field: str) -> None:
     run_dir = _write_run(compare, tmp_path, "run", source_commit="a" * 40)
@@ -317,7 +329,7 @@ def test_load_run_rejects_a_schema_three_manifest(tmp_path: Path) -> None:
         lambda data: data.update(benchmark_schema=3),
     )
 
-    with pytest.raises(compare.ComparisonError, match="run is not complete"):
+    with pytest.raises(compare.ComparisonError, match="benchmark schema 4"):
         compare.load_run(run_dir)
 
 
