@@ -39,7 +39,7 @@ from enum import Enum
 from functools import partial
 from itertools import chain, islice
 from types import MappingProxyType
-from typing import TYPE_CHECKING, TypeVar, cast
+from typing import TYPE_CHECKING, TypeVar
 
 from packaging.markers import prepare_environment
 from packaging.specifiers import SpecifierSet
@@ -773,7 +773,7 @@ class Provider:
         self._widened_ranges: dict[tuple[str, Version], VersionRange] = {}
         self._gap_widened_ranges: dict[tuple[str, Version], VersionRange] = {}
 
-        self.solution_ranges: Mapping[str, VersionRange] = {}
+        self.solution_ranges: Mapping[str, RangeProtocol[Version]] = {}
         self.solution_decisions: Mapping[str, Version] = {}
         self.pending_clauses: list[Incompatibility[str, Version]] = []
         self.pending_blocks: defaultdict[tuple[str, str, Version], list[Version]] = (
@@ -2592,16 +2592,17 @@ class Provider:
             )
 
         for cand, dep_range in self.pending_self_blocks:
-            if cand != normalized:
+            if (
+                cand != normalized
+                or (positive := self.solution_ranges.get(cand)) is None
+            ):
                 continue
 
-            # The proof names the rejected self requirements. Leave room for
-            # a listing diagnosis if a different release could repair the edge.
-            held = self.solution_ranges.get(cand)
-            if (
-                held is not None
-                and dep_range.is_disjoint(held)
-                and not _listing.dropped_release_in_range(self, cand, held)
+            # A dropped release might still explain the failure. That listing
+            # check needs the positive range's PEP 440 prerelease policy.
+            held = require_version_range(cand, positive)
+            if dep_range.is_disjoint(held) and not _listing.dropped_release_in_range(
+                self, cand, held
             ):
                 out.append(
                     _diagnosis.Blocker(
@@ -3039,11 +3040,9 @@ class Provider:
         derivations because backjumping a decision also undoes its derivations.
 
         Both maps are read-only and pinned to the moment the caller took them,
-        so storing the references is enough. The resolver builds its ranges
-        from the :class:`VersionRange` values this provider hands it, which
-        the cast records.
+        so storing the references is enough.
         """
-        self.solution_ranges = cast("Mapping[str, VersionRange]", positive_ranges)
+        self.solution_ranges = positive_ranges
         self.solution_decisions = decisions
 
     def _look_ahead_ok(

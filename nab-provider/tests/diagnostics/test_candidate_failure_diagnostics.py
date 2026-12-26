@@ -12,6 +12,7 @@ from nab_provider._provider.listings import diagnostics as diagnosis_mod
 from nab_provider.errors import MetadataError
 from nab_provider.provider import Provider
 from nab_provider.testing import make_coordinator, make_sdist, make_wheel
+from nab_resolver.ranges import Range
 
 from ..provider_fixtures import PYTHON_312, short_reason
 
@@ -57,6 +58,20 @@ class TestCandidateFailureDiagnostics:
         ].append(version)
 
         assert provider._capture_lookahead_blockers("foo") == ([], ())
+
+    def test_incompatible_self_dependency_hint_names_the_required_backend(self) -> None:
+        provider = Provider(make_coordinator())
+        provider.pending_self_blocks[("foo", SpecifierSet(">=2").to_range())].append(
+            Version("1")
+        )
+        provider.receive_partial_solution_hint(
+            {"foo": Range.singleton(Version("1"))}, {}
+        )
+
+        with pytest.raises(
+            TypeError, match=r"'foo' uses .*Range.*range_type=VersionRange"
+        ):
+            provider._capture_lookahead_blockers("foo")
 
     def test_metadata_ban_loses_to_a_reason_that_names_a_cause(self) -> None:
         """A blocker line names a cause, so it outranks the metadata summary."""
