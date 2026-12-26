@@ -38,6 +38,7 @@ from nab_project.resolve import (
 from nab_provider.targets.model import ResolveTarget
 from nab_resolver.errors import ResolutionError
 
+from .._terminal import Terminal
 from .support import lock_cli, make_pyproject, run_cli, stub_resolve_result
 
 GREEN = "\033[32m"
@@ -125,13 +126,6 @@ class TestHelpText:
         assert "--no-cache" in help_text
 
 
-class _Tty(io.StringIO):
-    """A stream stand-in that claims to be a terminal."""
-
-    def isatty(self) -> bool:
-        return True
-
-
 class TestPaintedEagerOutput:
     """Which stream the page and the refusal each ask about colour.
 
@@ -142,7 +136,7 @@ class TestPaintedEagerOutput:
     @staticmethod
     def _eager(*arguments: str, status: int = 0) -> tuple[str, str]:
         """Run one eager line over terminal streams; return stdout and stderr."""
-        out, err = _Tty(), _Tty()
+        out, err = Terminal(), Terminal()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             assert run(arguments) == status
         return out.getvalue(), err.getvalue()
@@ -215,7 +209,7 @@ class TestPaintedEagerOutput:
     ) -> None:
         """A page piped to a file is plain while the terminal beside it is not."""
         monkeypatch.delenv("NO_COLOR")
-        piped, terminal = io.StringIO(), _Tty()
+        piped, terminal = io.StringIO(), Terminal()
 
         with contextlib.redirect_stdout(piped), contextlib.redirect_stderr(terminal):
             assert run(("--help",)) == 0
@@ -674,13 +668,6 @@ class TestSystemExitStatus:
         assert capsys.readouterr().err == "boom\n"
 
 
-class _TtyStderr(io.StringIO):
-    """A stderr stand-in that claims to be a terminal, so progress is allowed."""
-
-    def isatty(self) -> bool:
-        return True
-
-
 class TestMainWiresOutputOptions:
     """main() turns the parsed global output flags into the run's output state.
 
@@ -691,7 +678,7 @@ class TestMainWiresOutputOptions:
 
     def _run_lock(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *flags: str
-    ) -> tuple[Printer, _TtyStderr]:
+    ) -> tuple[Printer, Terminal]:
         """Run ``main()`` over a stubbed lock; return its printer and stderr."""
         pyproject = make_pyproject(tmp_path)
         arguments = [
@@ -702,7 +689,7 @@ class TestMainWiresOutputOptions:
             str(tmp_path / "pylock.toml"),
         ]
 
-        stderr = _TtyStderr()
+        stderr = Terminal()
         monkeypatch.setattr(sys, "stderr", stderr)
 
         printers: list[Printer] = []
@@ -859,7 +846,7 @@ class TestProgressReachesTheResolve:
                 progress.on_fetch()
             return stub_resolve_result(pins={})
 
-        stderr = _TtyStderr()
+        stderr = Terminal()
         monkeypatch.setattr(sys, "stderr", stderr)
 
         with (

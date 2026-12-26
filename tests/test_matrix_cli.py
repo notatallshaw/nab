@@ -5,11 +5,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
-from packaging.pylock import Pylock, PylockSelectError
+from packaging.pylock import PackageWheel, Pylock, PylockSelectError
 from packaging.tags import Tag
 
 from nab.cli import run
 from nab_project.toml_io import loads
+from nab_provider.targets.environment import marker_environment
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_metadata
@@ -31,7 +32,7 @@ def test_config_inspection_keeps_empty_override_bodies(
         f"[tool.nab.matrix.overrides.implementations.{implementation}]\n",
         encoding="utf-8",
     )
-    assert run(["config", "get", "matrix", "--path", str(project)]) == 0
+    assert run(("config", "get", "matrix", "--path", str(project))) == 0
     assert f"'{implementation}': {{}}" in capsys.readouterr().out
 
 
@@ -50,17 +51,19 @@ def test_override_follows_cli_implementation_selection(
         encoding="utf-8",
     )
     output = tmp_path / "pylock.toml"
-    arguments = [
+    arguments = (
         "lock",
         str(project),
         "--offline",
         "--no-cache",
         "--output",
         str(output),
-    ]
+    )
     if selection is not None:
-        arguments.extend(["--project-matrix-implementations", selection])
+        arguments += ("--project-matrix-implementations", selection)
+
     assert run(arguments) == 0
+
     lock = Pylock.from_dict(loads(output.read_text(encoding="utf-8")))
     lock.validate()
     assert lock.environments is not None
@@ -83,7 +86,7 @@ def test_config_inspection_retains_implementation_defaults(
         f"free-threaded={str(threaded).lower()}\n",
         encoding="utf-8",
     )
-    assert run(["config", "get", "matrix", "--path", str(project)]) == 0
+    assert run(("config", "get", "matrix", "--path", str(project))) == 0
     output = capsys.readouterr().out
     assert "'python': '==3.15'" in output
     assert "'platforms': ['windows_amd64']" in output
@@ -120,7 +123,7 @@ def test_include_selects_libc_variants_through_one_lock(
     output = tmp_path / "pylock.toml"
     output.write_text("existing lock\n", encoding="utf-8")
     status = run(
-        ["lock", str(project), "--offline", "--no-cache", "--output", str(output)]
+        ("lock", str(project), "--offline", "--no-cache", "--output", str(output))
     )
     if musl_version != "1.0":
         assert status == 1
@@ -137,11 +140,13 @@ def test_include_selects_libc_variants_through_one_lock(
         python_version="3.15", spec=PlatformSpec("linux_x86_64")
     ).marker_env
     for platform in ("manylinux_2_17_x86_64", "musllinux_1_2_x86_64"):
-        selected = list(
-            lock.select(environment=environment, tags=[Tag("cp315", "cp315", platform)])
+        ((_, wheel),) = lock.select(
+            environment=marker_environment(environment),
+            tags=[Tag("cp315", "cp315", platform)],
         )
-        assert len(selected) == 1
-        assert selected[0][1].name == f"demo-1.0-cp315-cp315-{platform}.whl"
+
+        assert isinstance(wheel, PackageWheel)
+        assert wheel.name == f"demo-1.0-cp315-cp315-{platform}.whl"
 
 
 @pytest.mark.parametrize("declaration", ["pyproject", "nab.toml"])
@@ -175,7 +180,7 @@ def test_lock_declares_only_selected_interpreter_targets(
     project.write_text(body, encoding="utf-8")
     flags = ["--project-matrix-python", shared_python]
 
-    assert run(["config", "get", "matrix", "--path", str(project), *flags]) == 0
+    assert run(("config", "get", "matrix", "--path", str(project), *flags)) == 0
     rendered = capsys.readouterr().out
     assert "implementations=['cpython']" in rendered
     assert (
@@ -184,22 +189,19 @@ def test_lock_declares_only_selected_interpreter_targets(
     )
 
     output = tmp_path / "pylock.toml"
-    assert (
-        run(
-            [
-                "lock",
-                str(project),
-                "--offline",
-                "--no-cache",
-                "--format",
-                "pylock",
-                "--output",
-                str(output),
-                *flags,
-            ]
-        )
-        == 0
+    args = (
+        "lock",
+        str(project),
+        "--offline",
+        "--no-cache",
+        "--format",
+        "pylock",
+        "--output",
+        str(output),
+        *flags,
     )
+
+    assert run(args) == 0
 
     pylock = Pylock.from_dict(loads(output.read_text(encoding="utf-8")))
     pylock.validate()
@@ -226,14 +228,12 @@ def test_lock_declares_only_selected_interpreter_targets(
                     and minor == "3.11"
                     and platform == "linux_x86_64"
                 )
+                environment = marker_environment(target.marker_env)
                 if cpython_supported or pypy_supported:
-                    assert (
-                        list(pylock.select(environment=target.marker_env, tags=[]))
-                        == []
-                    )
+                    assert list(pylock.select(environment=environment, tags=[])) == []
                 else:
                     with pytest.raises(PylockSelectError):
-                        list(pylock.select(environment=target.marker_env, tags=[]))
+                        list(pylock.select(environment=environment, tags=[]))
 
 
 @pytest.mark.parametrize(
@@ -263,7 +263,7 @@ def test_config_inspection_shows_only_explicit_include_fields(
         '[[tool.nab.matrix.include]]\nimplementations = ["pypy"]\n' + body,
         encoding="utf-8",
     )
-    assert run(["config", "get", "matrix", "--path", str(project)]) == 0
+    assert run(("config", "get", "matrix", "--path", str(project))) == 0
     assert expected in capsys.readouterr().out
 
 
@@ -303,7 +303,7 @@ def test_graalpy_lock_selects_native_wheels_and_markers(
 
     output = tmp_path / "pylock.toml"
     status = run(
-        ["lock", str(project), "--offline", "--no-cache", "--output", str(output)]
+        ("lock", str(project), "--offline", "--no-cache", "--output", str(output))
     )
 
     assert status == 0
@@ -320,17 +320,22 @@ def test_graalpy_lock_selects_native_wheels_and_markers(
     target = ResolveTarget.for_declared(
         python_version="3.13", spec=spec, implementation="graalpy"
     )
-    selected = list(
-        lock.select(
-            environment=target.marker_env,
-            tags=[Tag("graalpy313", "graalpy253_313_native", "linux_x86_64")],
-        )
+    ((_, wheel),) = lock.select(
+        environment=marker_environment(target.marker_env),
+        tags=[Tag("graalpy313", "graalpy253_313_native", "linux_x86_64")],
     )
-    assert selected[0][1].name == f"demo-1.0-{tags[0]}.whl"
+
+    assert isinstance(wheel, PackageWheel)
+    assert wheel.name == f"demo-1.0-{tags[0]}.whl"
 
     cpython = ResolveTarget.for_declared(python_version="3.13", spec=spec)
     assert (
-        list(lock.select(environment=cpython.marker_env, tags=cpython.tags.ordered))
+        list(
+            lock.select(
+                environment=marker_environment(cpython.marker_env),
+                tags=cpython.tags.ordered,
+            )
+        )
         == []
     )
 
@@ -360,7 +365,7 @@ def test_android_wheels_with_different_dependencies_need_an_api_level(
         encoding="utf-8",
     )
     output = tmp_path / "pylock.toml"
-    args = ["lock", str(project), "--offline", "--no-cache", "--output", str(output)]
+    args = ("lock", str(project), "--offline", "--no-cache", "--output", str(output))
 
     assert run(args) == 1
     assert not output.exists()

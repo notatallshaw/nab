@@ -26,6 +26,7 @@ from nab_project.project_input.document import InputFormat
 from nab_project.toml_writer import dumps_value
 from nab_provider.errors import ConfigError
 
+from .._lockfile import nab_settings, strings
 from ..lock_registry import Registry
 
 _FILE_ONLY_SETTINGS = (
@@ -205,7 +206,9 @@ def test_metadata_assignment_reaches_resolution_and_replay(registry: Registry) -
 
     document = toml_io.load_path(registry.output)
 
-    assert registry.command(*document["tool"]["nab"]["cli-project-overrides"]) == 0
+    assert (
+        registry.command(*strings(nab_settings(document), "cli-project-overrides")) == 0
+    )
     assert registry.versions() == {"a": "1"}
 
     overrides = _run.collect_cli_overrides({"setting": (argument,)})

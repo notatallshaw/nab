@@ -23,6 +23,7 @@ from nab_index.cache._parsed_listing import encode
 from nab_project import toml_io, toml_writer
 from nab_provider.testing import make_metadata, make_wheel
 
+from ._lockfile import nab_settings
 from ._subprocess import run_python
 
 
@@ -87,11 +88,7 @@ def test_reuse_restores_a_missing_registry_lock(
     restored = toml_io.load_path(target)
 
     assert restored["packages"] == original["packages"]
-    original_settings = toml_io.tool_nab_section(original)
-    restored_settings = toml_io.tool_nab_section(restored)
-    assert toml_io.is_table(original_settings)
-    assert toml_io.is_table(restored_settings)
-    assert restored_settings["validation"] == original_settings["validation"]
+    assert nab_settings(restored)["validation"] == nab_settings(original)["validation"]
 
     target.write_text("invalid TOML", encoding="utf-8")
     with patch.object(
