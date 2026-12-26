@@ -19,6 +19,7 @@ import pytest
 from packaging.utils import canonicalize_name
 from urllib3 import HTTPHeaderDict
 
+from nab_index._compat import override
 from nab_index.artifacts import sdist_artifact_key
 from nab_index.cache import (
     CacheBackend,
@@ -37,7 +38,7 @@ from nab_index.errors import (
     SdistHashMismatchError,
     WheelHashMismatchError,
 )
-from nab_index.fetch import RangeMetadataResult, RangeOutcome
+from nab_index.fetch import RangeOutcome
 from nab_index.http.transport import AsyncHttpTransport
 from nab_index.simple import _records
 from nab_index.simple import cached as cached_mod
@@ -54,29 +55,32 @@ from nab_index.simple.cached import (
     _parse_age,
 )
 from nab_index.simple.config import SimpleSerialization
-from nab_index.simple.files import SdistFile, WheelFile
-from nab_index.simple.json_values import JsonValue
+from nab_index.simple.files import DistFile, SdistFile, WheelFile
+from nab_index.simple.json_values import JsonObject, JsonValue
 from nab_index.simple.listing import ListingResult
 from nab_index.wheel.range import WheelRangeReader
 from nab_provider.metadata import parse_metadata
 from nab_test_support import get_int_max_str_digits
 
 from ..archives import build_tarball, build_zip
+from ..http_fixtures import QueueTransport as _FakeTransport
+from ..http_fixtures import Response as _FakeResponse
+
+pytestmark = pytest.mark.anyio
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
 )
 
-LISTING = {
+_WHEEL_ENTRY: JsonObject = {
+    "filename": "pkg-1.0-py3-none-any.whl",
+    "url": "https://files.example.com/pkg-1.0-py3-none-any.whl",
+    "core-metadata": {"sha256": "abc"},
+}
+LISTING: JsonObject = {
     "meta": {"api-version": "1.0"},
     "name": "pkg",
-    "files": [
-        {
-            "filename": "pkg-1.0-py3-none-any.whl",
-            "url": "https://files.example.com/pkg-1.0-py3-none-any.whl",
-            "core-metadata": {"sha256": "abc"},
-        },
-    ],
+    "files": [_WHEEL_ENTRY],
 }
 LISTING_BYTES = json.dumps(LISTING).encode()
 
@@ -86,7 +90,7 @@ RELISTING_BYTES = json.dumps(
         "meta": {"api-version": "1.0"},
         "name": "pkg",
         "files": [
-            *LISTING["files"],
+            _WHEEL_ENTRY,
             {
                 "filename": "pkg-2.0-py3-none-any.whl",
                 "url": "https://files.example.com/pkg-2.0-py3-none-any.whl",
@@ -114,7 +118,7 @@ WHEEL_AND_ZIP_LISTING = {
     "meta": {"api-version": "1.0"},
     "name": "pkg",
     "files": [
-        *LISTING["files"],
+        _WHEEL_ENTRY,
         {
             "filename": "pkg-1.0.zip",
             "url": "https://files.example.com/pkg-1.0.zip",
@@ -127,31 +131,6 @@ WHEEL_AND_ZIP_BYTES = json.dumps(WHEEL_AND_ZIP_LISTING).encode()
 OVERSIZED_DIGITS = "9" * ((get_int_max_str_digits() or 4300) + 1)
 
 
-class _FakeResponse:
-    def __init__(
-        self,
-        body: bytes,
-        status: int = 200,
-        headers: Mapping[str, str] | None = None,
-        url: str = "",
-    ) -> None:
-        self.content = body
-        self.status_code = status
-        self.headers = headers or {}
-        # Empty means the transport fills in the requested URL. Set it to
-        # stand in for a page the index redirected to.
-        self.url = url
-
-    @property
-    def text(self) -> str:
-        return self.content.decode()
-
-    def raise_for_status(self) -> None:
-        if self.status_code >= 400:
-            msg = f"status {self.status_code}"
-            raise HttpError(msg)
-
-
 class _MischarsetResponse(_FakeResponse):
     """Response whose ``.text`` decodes the body as utf-16, not utf-8.
 
@@ -161,29 +140,9 @@ class _MischarsetResponse(_FakeResponse):
     """
 
     @property
+    @override
     def text(self) -> str:
         return self.content.decode("utf-16", errors="replace")
-
-
-class _FakeTransport:
-    def __init__(self, responses: list[_FakeResponse] | None = None) -> None:
-        self._responses = responses or []
-        self.calls: list[tuple[str, dict[str, str] | None]] = []
-
-    async def get(
-        self, url: str, *, headers: dict[str, str] | None = None
-    ) -> _FakeResponse:
-        self.calls.append((url, headers))
-        if not self._responses:
-            msg = f"unexpected request to {url}"
-            raise AssertionError(msg)
-        response = self._responses.pop(0)
-        if not response.url:
-            response.url = url
-        return response
-
-    async def aclose(self) -> None:
-        return None
 
 
 class _PathRoutingTransport:
@@ -216,7 +175,7 @@ def _make_cache(tmp_path: Path) -> OnDiskCache:
     return OnDiskCache(tmp_path, "https://pypi.org/simple/")
 
 
-def test_file_diagnostics_follow_each_response() -> None:
+async def test_file_diagnostics_follow_each_response() -> None:
     installer = b'{"files":[{"filename":"pkg-1.exe","url":"pkg-1.exe"}]}'
     transport = _FakeTransport(
         [
@@ -225,9 +184,8 @@ def test_file_diagnostics_follow_each_response() -> None:
             _FakeResponse(b"", status=404),
         ]
     )
-    client = CachedAsyncSimpleClient(transport, NullCache())
 
-    async def read() -> None:
+    async with CachedAsyncSimpleClient(transport, NullCache()) as client:
         lookup = await client.get_listing("pkg")
         assert lookup.files == []
         assert lookup.diagnostics.unreadable_only
@@ -241,8 +199,6 @@ def test_file_diagnostics_follow_each_response() -> None:
 
         assert (await client.get_listing("pkg")).files == []
 
-    asyncio.run(read())
-
 
 class _MemoryPolicyCache(OnDiskCache):
     """Cache that returns policies from memory, skipping the sidecar codec."""
@@ -251,11 +207,13 @@ class _MemoryPolicyCache(OnDiskCache):
         super().__init__(root, "https://pypi.org/simple/")
         self._policies: dict[str, CachePolicy] = {}
 
+    @override
     def put_simple(self, package: str, body: bytes, policy: CachePolicy) -> str | None:
         digest = super().put_simple(package, body, policy)
         self._policies[package] = policy.with_body_digest(digest)
         return digest
 
+    @override
     def get_simple(self, package: str) -> tuple[bytes, CachePolicy] | None:
         entry = super().get_simple(package)
         if entry is None:
@@ -267,7 +225,7 @@ class TestZipSdistListing:
     """Index listings retain ZIP sdists for provider policy to evaluate."""
 
     def test_zip_alongside_tar_gz_keeps_both(self) -> None:
-        data = {
+        data: JsonObject = {
             "files": [
                 {
                     "filename": "foo-1.0.tar.gz",
@@ -285,7 +243,7 @@ class TestZipSdistListing:
         assert all(isinstance(f, SdistFile) for f in files)
 
     def test_zip_only_release_yields_sdist(self) -> None:
-        data = {
+        data: JsonObject = {
             "files": [
                 {
                     "filename": "foo-1.0.zip",
@@ -299,7 +257,7 @@ class TestZipSdistListing:
         assert isinstance(files[0], SdistFile)
 
     def test_zip_and_wheel_kept(self) -> None:
-        data = {
+        data: JsonObject = {
             "files": [
                 {
                     "filename": "foo-1.0-py3-none-any.whl",
@@ -333,7 +291,7 @@ class TestZipSdistListing:
             ),
         ],
     )
-    def test_zip_records_survive_fresh_and_warm_listings(
+    async def test_zip_records_survive_fresh_and_warm_listings(
         self, tmp_path: Path, body: bytes, content_type: str
     ) -> None:
         cache = _make_cache(tmp_path)
@@ -343,23 +301,21 @@ class TestZipSdistListing:
         offline_transport = _FakeTransport()
         stats = ParsedCacheStats()
 
-        async def go() -> None:
-            async with CachedAsyncSimpleClient(transport, cache) as client:
-                lookup = await client.get_listing("pkg")
-                fresh = lookup.files
-                assert not lookup.diagnostics.unreadable_only
-            async with CachedAsyncSimpleClient(
-                offline_transport, cache, offline=True, parsed_stats=stats
-            ) as client:
-                warm = (await client.get_listing("pkg")).files
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            lookup = await client.get_listing("pkg")
+            fresh = lookup.files
+            assert not lookup.diagnostics.unreadable_only
 
-            assert warm == fresh
-            assert len(warm) == 1
-            assert isinstance(warm[0], SdistFile)
-            assert warm[0].filename == "pkg-1.0.zip"
-            assert warm[0].hashes == (("sha256", "deadbeef"),)
+        async with CachedAsyncSimpleClient(
+            offline_transport, cache, offline=True, parsed_stats=stats
+        ) as client:
+            warm = (await client.get_listing("pkg")).files
 
-        asyncio.run(go())
+        assert warm == fresh
+        assert len(warm) == 1
+        assert isinstance(warm[0], SdistFile)
+        assert warm[0].filename == "pkg-1.0.zip"
+        assert warm[0].hashes == (("sha256", "deadbeef"),)
 
         assert stats.hit == 1
         assert len(transport.calls) == 1
@@ -377,6 +333,8 @@ class TestZipSdistListing:
             WHEEL_AND_ZIP_BYTES,
             CachePolicy(fetched_at=int(time.time()), max_age=600, etag=None),
         )
+        assert digest is not None
+
         old_files = parse_files(LISTING, "https://pypi.org/simple/", "pkg")
         header, rows = json.loads(encode_parsed(old_files, digest))
         header[0] = 11
@@ -390,13 +348,7 @@ class TestZipSdistListing:
             cache.put_simple_parsed("pkg", old_blob)
         transport = _FakeTransport()
 
-        async def go() -> list[WheelFile | SdistFile]:
-            async with CachedAsyncSimpleClient(
-                transport, cache, offline=True
-            ) as client:
-                return (await client.get_listing("pkg")).files
-
-        files = asyncio.run(go())
+        files = _run_get_files(transport, cache, "pkg", offline=True)
 
         assert [file.filename for file in files] == [
             "pkg-1.0-py3-none-any.whl",
@@ -405,72 +357,52 @@ class TestZipSdistListing:
         assert transport.calls == []
 
 
+def _wheel_url(
+    url: str, *, index: str = "https://example.com/simple/", page: str | None = None
+) -> str:
+    """Read one wheel using the requested index and optional final response URL."""
+    record: JsonObject = {"filename": "foo-1.0-py3-none-any.whl", "url": url}
+    (wheel,) = parse_files({"files": [record]}, index, "foo", page_url=page)
+    assert isinstance(wheel, WheelFile)
+    return wheel.url
+
+
 class TestRelativeUrlResolution:
-    """PEP 691: relative file URLs resolve against the package page."""
+    """Resolve relative file URLs against the package page."""
 
     def test_relative_filename_resolves_against_package_page(self) -> None:
-        data = {
-            "files": [
-                {
-                    "filename": "foo-1.0-py3-none-any.whl",
-                    "url": "foo-1.0-py3-none-any.whl",
-                },
-            ],
-        }
-        files = parse_files(data, "https://example.com/simple/", "foo")
-        expected = "https://example.com/simple/foo/foo-1.0-py3-none-any.whl"
-        assert files[0].url == expected
+        filename = "foo-1.0-py3-none-any.whl"
+
+        assert _wheel_url(filename) == f"https://example.com/simple/foo/{filename}"
 
     def test_relative_url_resolves_against_the_page_that_was_served(self) -> None:
-        """A redirect moves the project page, and with it the base."""
-        data = {
-            "files": [
-                {
-                    "filename": "foo-1.0-py3-none-any.whl",
-                    "url": "foo-1.0-py3-none-any.whl",
-                },
-            ],
-        }
-        files = parse_files(
-            data,
-            "https://example.com/simple/",
-            "foo",
-            page_url="https://example.com/pypi/simple/foo/",
-        )
-        expected = "https://example.com/pypi/simple/foo/foo-1.0-py3-none-any.whl"
-        assert files[0].url == expected
+        filename = "foo-1.0-py3-none-any.whl"
+        page = "https://example.com/pypi/simple/foo/"
+
+        assert _wheel_url(filename, page=page) == page + filename
 
     def test_dot_dot_relative_url_is_normalised(self) -> None:
-        data = {
-            "files": [
-                {
-                    "filename": "foo-1.0-py3-none-any.whl",
-                    "url": "../../packages/foo/foo-1.0-py3-none-any.whl",
-                },
-            ],
-        }
-        files = parse_files(data, "https://example.com/simple/", "foo")
-        expected = "https://example.com/packages/foo/foo-1.0-py3-none-any.whl"
-        assert files[0].url == expected
+        raw = "../../packages/foo/foo-1.0-py3-none-any.whl"
+
+        assert (
+            _wheel_url(raw)
+            == "https://example.com/packages/foo/foo-1.0-py3-none-any.whl"
+        )
 
     def test_absolute_url_unchanged(self) -> None:
-        data = {
-            "files": [
-                {
-                    "filename": "foo-1.0-py3-none-any.whl",
-                    "url": "https://files.example.com/foo-1.0-py3-none-any.whl",
-                },
-            ],
-        }
-        files = parse_files(data, "https://example.com/simple/", "foo")
-        assert files[0].url == "https://files.example.com/foo-1.0-py3-none-any.whl"
+        raw = "https://files.example.com/foo-1.0-py3-none-any.whl"
+
+        assert _wheel_url(raw) == raw
 
     def test_absolute_url_matches_urljoin(self) -> None:
         raw = "https://files.pythonhosted.org/packages/ab/cd/foo-1.0-py3-none-any.whl"
         base = "https://pypi.org/simple/foo/"
-        data = {"files": [{"filename": "foo-1.0-py3-none-any.whl", "url": raw}]}
-        files = parse_files(data, "https://pypi.org/simple/", "foo")
-        assert files[0].url == urljoin(base, raw) == raw
+
+        assert (
+            _wheel_url(raw, index="https://pypi.org/simple/")
+            == urljoin(base, raw)
+            == raw
+        )
 
     @pytest.mark.parametrize(
         "raw",
@@ -483,9 +415,8 @@ class TestRelativeUrlResolution:
     )
     def test_absolute_url_edge_forms_match_urljoin(self, raw: str) -> None:
         base = "https://example.com/simple/foo/"
-        data = {"files": [{"filename": "foo-1.0-py3-none-any.whl", "url": raw}]}
-        files = parse_files(data, "https://example.com/simple/", "foo")
-        assert files[0].url == urljoin(base, raw) == raw
+
+        assert _wheel_url(raw) == urljoin(base, raw) == raw
 
     @pytest.mark.parametrize(
         "raw",
@@ -495,14 +426,10 @@ class TestRelativeUrlResolution:
         ],
     )
     def test_non_absolute_url_resolves_against_page(self, raw: str) -> None:
-        # The shortcut only fires on an https://-or-http:// prefix; a
-        # protocol-relative or scheme-without-authority URL must fall through
-        # to urljoin, not be used verbatim. A broadened prefix would keep these
-        # unchanged and silently yield a wrong download URL.
+        # The fast path still needs an authority and a scheme.
         base = "https://example.com/simple/foo/"
-        data = {"files": [{"filename": "foo-1.0-py3-none-any.whl", "url": raw}]}
-        files = parse_files(data, "https://example.com/simple/", "foo")
-        assert files[0].url == urljoin(base, raw) != raw
+
+        assert _wheel_url(raw) == urljoin(base, raw) != raw
 
 
 class TestControlCharacterUrl:
@@ -511,7 +438,7 @@ class TestControlCharacterUrl:
     _PAGE = "https://example.com/simple/foo/"
     _STRIPPED = "https://files.example.com/ab/foo-1.0-py3-none-any.whl"
 
-    def _entry(self, url: str) -> dict[str, object]:
+    def _entry(self, url: str) -> JsonObject:
         """A PEP 691 wheel entry for ``url`` that advertises a metadata sidecar."""
         return {
             "filename": "foo-1.0-py3-none-any.whl",
@@ -522,7 +449,7 @@ class TestControlCharacterUrl:
     @pytest.mark.parametrize("control", ["\t", "\r", "\n"], ids=["tab", "cr", "lf"])
     def test_artifact_and_sidecar_name_the_same_file(self, control: str) -> None:
         raw = f"https://files.example.com/a{control}b/foo-1.0-py3-none-any.whl"
-        data = {"files": [self._entry(raw)]}
+        data: JsonObject = {"files": [self._entry(raw)]}
 
         (wheel,) = parse_files(data, "https://example.com/simple/", "foo")
 
@@ -533,7 +460,7 @@ class TestControlCharacterUrl:
     def test_different_scheme_url_is_stripped(self) -> None:
         """urljoin returns an href verbatim when its scheme differs from the page's."""
         raw = "ftp://files.example.com/a\tb/foo-1.0.tar.gz"
-        data = {"files": [{"filename": "foo-1.0.tar.gz", "url": raw}]}
+        data: JsonObject = {"files": [{"filename": "foo-1.0.tar.gz", "url": raw}]}
 
         (sdist,) = parse_files(data, "https://example.com/simple/", "foo")
 
@@ -643,11 +570,11 @@ class TestMetadataUrl:
 class TestFragmentedUrlSidecarFetch:
     """A PEP 503 hash fragment on the file URL must not divert the sidecar fetch."""
 
-    def test_sidecar_fetched_and_verified(self, tmp_path: Path) -> None:
+    async def test_sidecar_fetched_and_verified(self, tmp_path: Path) -> None:
         wheel_bytes = b"PK\x03\x04 not really a wheel"
         sidecar = b"Metadata-Version: 2.1\nName: foo\nVersion: 1.0\n"
         wheel_path = "/packages/foo-1.0-py3-none-any.whl"
-        data = {
+        data: JsonObject = {
             "files": [
                 {
                     "filename": "foo-1.0-py3-none-any.whl",
@@ -670,22 +597,18 @@ class TestFragmentedUrlSidecarFetch:
             {wheel_path: wheel_bytes, wheel_path + ".metadata": sidecar}
         )
 
-        async def go() -> str:
-            client = CachedAsyncSimpleClient(transport, _make_cache(tmp_path))
-            try:
-                assert wheel.metadata_url is not None
-                return await client.get_metadata_text(
-                    "foo", "1.0", wheel.metadata_url, wheel.metadata_hash
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, _make_cache(tmp_path)) as client:
+            assert wheel.metadata_url is not None
+            text = await client.get_metadata_text(
+                "foo", "1.0", wheel.metadata_url, wheel.metadata_hash
+            )
 
-        assert asyncio.run(go()) == sidecar.decode()
+        assert text == sidecar.decode()
         assert transport.paths == [wheel_path + ".metadata"]
 
 
 @pytest.mark.parametrize("prepared", ["same", "different", "absent", "unhashed"])
-def test_prepared_sidecar_requires_the_current_digest(
+async def test_prepared_sidecar_requires_the_current_digest(
     tmp_path: Path, prepared: str
 ) -> None:
     current = "Metadata-Version: 2.2\nName: demo\nVersion: 1\nRequires-Dist: new\n"
@@ -703,14 +626,12 @@ def test_prepared_sidecar_requires_the_current_digest(
         else ("sha256", hashlib.sha256(current.encode()).hexdigest())
     )
 
-    async def fetch() -> str:
-        client = CachedAsyncSimpleClient(transport, cache, prepared_metadata=staged)
-        try:
-            return await client.get_metadata_text("demo", "1", url, digest)
-        finally:
-            await client.aclose()
+    async with CachedAsyncSimpleClient(
+        transport, cache, prepared_metadata=staged
+    ) as client:
+        text = await client.get_metadata_text("demo", "1", url, digest)
 
-    assert asyncio.run(fetch()) == current
+    assert text == current
     assert transport.paths == ([] if prepared == "same" else [path])
     assert cache.get_metadata("demo", url) == current
 
@@ -1061,7 +982,7 @@ class TestGetFiles:
 
     @pytest.mark.parametrize("status", [200, 304])
     @pytest.mark.parametrize("parsed", [False, True])
-    def test_confirmed_listing_with_file_filters(
+    async def test_confirmed_listing_with_file_filters(
         self, tmp_path: Path, status: int, *, parsed: bool
     ) -> None:
         cache = _make_cache(tmp_path)
@@ -1080,11 +1001,9 @@ class TestGetFiles:
         body = LISTING_BYTES if status == 200 else b""
         transport = _FakeTransport([_FakeResponse(body, status=status)])
 
-        async def get() -> ListingResult | PreparedListing:
-            async with CachedAsyncSimpleClient(transport, cache) as client:
-                return await client.get_listing("pkg", file_filters=filters)
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            result = await client.get_listing("pkg", file_filters=filters)
 
-        result = asyncio.run(get())
         assert isinstance(result, PreparedListing) is parsed
         records = (
             result.snapshot.complete()
@@ -1109,6 +1028,7 @@ class TestGetFiles:
         cache.put_simple("pkg", LISTING_BYTES, policy)
 
         class ReplacingTransport(_FakeTransport):
+            @override
             async def get(
                 self, url: str, *, headers: dict[str, str] | None = None
             ) -> _FakeResponse:
@@ -1558,7 +1478,7 @@ class TestGetFiles:
         files = _run_get_files(transport, cache, "cffi")
         assert [f.version for f in files] == ["2.0.0"]
 
-    def test_canonical_name_request_matches_listing(self, tmp_path: Path) -> None:
+    async def test_canonical_name_request_matches_listing(self, tmp_path: Path) -> None:
         """A request under a non-canonical name (``Foo.Bar``, ``Foo-Bar``,
         ``foo_bar``) still matches the canonical filename name.  Index
         callers are not required to canonicalize before calling
@@ -1585,14 +1505,9 @@ class TestGetFiles:
             ]
         )
 
-        async def go() -> list:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return (await client.get_listing("Foo.Bar")).files
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            files = (await client.get_listing("Foo.Bar")).files
 
-        files = asyncio.run(go())
         assert len(files) == 1
 
     def test_unwritable_cache_root_still_serves_the_listing(
@@ -1606,7 +1521,7 @@ class TestGetFiles:
         files = _run_get_files(transport, cache, "pkg")
         assert len(files) == 1
 
-    def test_unwritable_parsed_bucket_still_serves_a_warm_listing(
+    async def test_unwritable_parsed_bucket_still_serves_a_warm_listing(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A refused blob write still serves the listing from the cached body.
@@ -1620,18 +1535,10 @@ class TestGetFiles:
         bucket = tmp_path / f"simple-parsed-{cache_mod.CACHE_VERSION_SIMPLE_PARSED}"
         bucket.write_bytes(b"not a directory")
 
-        async def go() -> tuple[list, list]:
-            client = CachedAsyncSimpleClient(_FakeTransport(), cache)
-            try:
-                return (
-                    (await client.get_listing("pkg")).files,
-                    (await client.get_listing("pkg")).files,
-                )
-            finally:
-                await client.aclose()
-
         with caplog.at_level(logging.WARNING, logger="nab_index.simple.cached"):
-            first, second = asyncio.run(go())
+            async with CachedAsyncSimpleClient(_FakeTransport(), cache) as client:
+                first = (await client.get_listing("pkg")).files
+                second = (await client.get_listing("pkg")).files
 
         assert [f.filename for f in first] == ["pkg-1.0-py3-none-any.whl"]
         assert [f.filename for f in second] == [f.filename for f in first]
@@ -1845,7 +1752,7 @@ class TestExpiresFreshness:
 
     def _resolve_twice(
         self, tmp_path: Path, headers: dict[str, str]
-    ) -> tuple[_FakeTransport, list]:
+    ) -> tuple[_FakeTransport, list[DistFile]]:
         """Read pkg, then read it again once a second release has landed."""
         cache = _make_cache(tmp_path)
         transport = _FakeTransport(
@@ -1979,7 +1886,7 @@ class TestNoReuseListings:
 
     def _read_twice(
         self, tmp_path: Path, cache_control: str
-    ) -> tuple[_FakeTransport, list]:
+    ) -> tuple[_FakeTransport, list[DistFile]]:
         """Read pkg, then read it again once a second release has landed.
 
         Returns the transport, so its calls can be counted, and the records the
@@ -2128,7 +2035,7 @@ class TestRedirectedProjectPage:
         }
     ).encode()
 
-    def _run(self, transport: _FakeTransport, cache: OnDiskCache) -> list:
+    def _run(self, transport: _FakeTransport, cache: OnDiskCache) -> list[DistFile]:
         return _run_get_files(transport, cache, "pkg")
 
     def test_cold_fetch_resolves_against_the_redirect_target(
@@ -2164,7 +2071,7 @@ class TestRedirectedProjectPage:
         assert wheel.url == self._EXPECTED_URL
         assert len(transport.calls) == 1
 
-    def test_offline_hit_reuses_the_recorded_page(self, tmp_path: Path) -> None:
+    async def test_offline_hit_reuses_the_recorded_page(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         cache.put_simple(
             "pkg",
@@ -2172,14 +2079,10 @@ class TestRedirectedProjectPage:
             CachePolicy(fetched_at=0, max_age=1, etag=None, page_url=self._MOVED_PAGE),
         )
 
-        async def go() -> list:
-            client = CachedAsyncSimpleClient(_FakeTransport(), cache, offline=True)
-            try:
-                return (await client.get_listing("pkg")).files
-            finally:
-                await client.aclose()
-
-        (wheel,) = asyncio.run(go())
+        async with CachedAsyncSimpleClient(
+            _FakeTransport(), cache, offline=True
+        ) as client:
+            (wheel,) = (await client.get_listing("pkg")).files
 
         assert wheel.url == self._EXPECTED_URL
 
@@ -2303,32 +2206,24 @@ class TestNonJsonListingBody:
             _run_get_files(transport, cache, "foo")
         assert cache.get_simple("foo") is None
 
-    def test_poisoned_cache_not_reproduced_offline(self, tmp_path: Path) -> None:
+    async def test_poisoned_cache_not_reproduced_offline(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         online = _FakeTransport([_FakeResponse(self._HTML_BODY, status=200)])
 
-        async def cold() -> list:
-            client = CachedAsyncSimpleClient(online, cache)
-            try:
-                return (await client.get_listing("foo")).files
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(online, cache) as client:
+            with pytest.raises(
+                MalformedSimpleResponseError, match="malformed Simple-API"
+            ):
+                await client.get_listing("foo")
 
-        with pytest.raises(MalformedSimpleResponseError, match="malformed Simple-API"):
-            asyncio.run(cold())
         assert len(online.calls) == 1
 
         offline = _FakeTransport()
 
-        async def later() -> list:
-            client = CachedAsyncSimpleClient(offline, cache, offline=True)
-            try:
-                return (await client.get_listing("foo")).files
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(offline, cache, offline=True) as client:
+            with pytest.raises(OfflineError, match="foo"):
+                await client.get_listing("foo")
 
-        with pytest.raises(OfflineError, match="foo"):
-            asyncio.run(later())
         assert offline.calls == []
 
     def test_revalidate_non_json_body_preserves_good_cache(
@@ -2427,40 +2322,25 @@ class TestHtmlListing:
         body: bytes,
         content_type: str,
         package: str = "torch",
-    ) -> tuple[list, _FakeTransport]:
+    ) -> tuple[list[DistFile], _FakeTransport]:
         transport = _FakeTransport(
             [_FakeResponse(body, headers={"content-type": content_type})]
         )
 
-        async def go() -> list:
-            client = CachedAsyncSimpleClient(transport, cache, self._INDEX)
-            try:
-                return (await client.get_listing(package)).files
-            finally:
-                await client.aclose()
+        files = _run_get_files(transport, cache, package, index_url=self._INDEX)
+        return files, transport
 
-        return (asyncio.run(go()), transport)
-
-    def _fetch_with_mark(self, cache: OnDiskCache, body: bytes) -> tuple[list, bool]:
-        """Return ``torch``'s records and whether its page was marked unreachable.
-
-        The mark is per-client state, so it is read while the client that
-        made the call is still alive.
-        """
+    def _fetch_with_mark(
+        self, cache: OnDiskCache, body: bytes
+    ) -> tuple[list[DistFile], bool]:
+        """Return the records and the unreachable-only flag from the same response."""
         transport = _FakeTransport(
             [_FakeResponse(body, headers={"content-type": "text/html"})]
         )
 
-        async def go() -> tuple[list, bool]:
-            client = CachedAsyncSimpleClient(transport, cache, self._INDEX)
-            try:
-                lookup = await client.get_listing("torch")
-                files = lookup.files
-            finally:
-                await client.aclose()
-            return files, lookup.diagnostics.unreachable_only
-
-        return asyncio.run(go())
+        client = CachedAsyncSimpleClient(transport, cache, self._INDEX)
+        lookup = asyncio.run(_read_listing(client, "torch"))
+        return lookup.files, lookup.diagnostics.unreachable_only
 
     def test_pep503_page_is_read(self, tmp_path: Path) -> None:
         files, _ = self._fetch(_make_cache(tmp_path), self._PAGE, "text/html")
@@ -2501,7 +2381,7 @@ class TestHtmlListing:
         files, _ = self._fetch(_make_cache(tmp_path), page, "text/html")
         assert files[0].hashes == (("sha256", self._DIGEST), ("sha512", sha512))
 
-    def test_relative_href_resolves_against_the_redirect_target(
+    async def test_relative_href_resolves_against_the_redirect_target(
         self, tmp_path: Path
     ) -> None:
         """A moved HTML page is the base for its own relative hrefs."""
@@ -2511,16 +2391,10 @@ class TestHtmlListing:
             [_FakeResponse(page, headers={"content-type": "text/html"}, url=moved)]
         )
 
-        async def go() -> list:
-            client = CachedAsyncSimpleClient(
-                transport, _make_cache(tmp_path), self._INDEX
-            )
-            try:
-                return (await client.get_listing("torch")).files
-            finally:
-                await client.aclose()
-
-        (wheel,) = asyncio.run(go())
+        async with CachedAsyncSimpleClient(
+            transport, _make_cache(tmp_path), self._INDEX
+        ) as client:
+            (wheel,) = (await client.get_listing("torch")).files
 
         assert wheel.url == f"{moved}torch-2.7.0-py3-none-any.whl"
 
@@ -2634,14 +2508,9 @@ class TestHtmlListing:
         first, _ = self._fetch(cache, self._PAGE, "text/html")
         offline = _FakeTransport()
 
-        async def go() -> list:
-            client = CachedAsyncSimpleClient(offline, cache, self._INDEX)
-            try:
-                return (await client.get_listing("torch")).files
-            finally:
-                await client.aclose()
+        files = _run_get_files(offline, cache, "torch", index_url=self._INDEX)
 
-        assert asyncio.run(go()) == first
+        assert files == first
         assert offline.calls == []
 
     def test_revalidation_replaces_body_with_new_page(self, tmp_path: Path) -> None:
@@ -2765,20 +2634,14 @@ class TestSerializationPin:
         serialization: SimpleSerialization,
         body: bytes = LISTING_BYTES,
         content_type: str | None = _JSON_TYPE,
-    ) -> tuple[list, _FakeTransport]:
+    ) -> tuple[list[DistFile], _FakeTransport]:
         headers = {} if content_type is None else {"content-type": content_type}
         transport = _FakeTransport([_FakeResponse(body, headers=headers)])
 
-        async def go() -> list:
-            client = CachedAsyncSimpleClient(
-                transport, cache, self._INDEX, serialization=serialization
-            )
-            try:
-                return (await client.get_listing("pkg")).files
-            finally:
-                await client.aclose()
-
-        return (asyncio.run(go()), transport)
+        files = _run_get_files(
+            transport, cache, "pkg", index_url=self._INDEX, serialization=serialization
+        )
+        return files, transport
 
     def test_json_pin_asks_for_json_only(self, tmp_path: Path) -> None:
         _, transport = self._fetch(_make_cache(tmp_path), SimpleSerialization.JSON)
@@ -2904,19 +2767,12 @@ class TestSerializationCacheFlip:
         tmp_path: Path,
         serialization: SimpleSerialization,
         transport: _FakeTransport,
-    ) -> list:
+    ) -> list[DistFile]:
         cache = self._cache(tmp_path, serialization)
 
-        async def go() -> list:
-            client = CachedAsyncSimpleClient(
-                transport, cache, self._INDEX, serialization=serialization
-            )
-            try:
-                return (await client.get_listing("pkg")).files
-            finally:
-                await client.aclose()
-
-        return asyncio.run(go())
+        return _run_get_files(
+            transport, cache, "pkg", index_url=self._INDEX, serialization=serialization
+        )
 
     def _warm_html(self, tmp_path: Path, cache_control: str | None = None) -> None:
         headers = {"content-type": "text/html"}
@@ -3057,24 +2913,12 @@ class TestRetiredListingBucket:
         )
         return bucket
 
-    def _get_files(self, root: Path, transport: _UnchangedPageTransport) -> list:
-        """Resolve ``pkg`` through a client backed by the cache under ``root``."""
-        cache = OnDiskCache(root, self._INDEX)
-
-        async def go() -> list:
-            client = CachedAsyncSimpleClient(transport, cache, self._INDEX)
-            try:
-                return (await client.get_listing("pkg")).files
-            finally:
-                await client.aclose()
-
-        return asyncio.run(go())
-
     def test_retired_body_is_refetched_not_revalidated(self, tmp_path: Path) -> None:
         bucket = self._seed_retired_bucket(tmp_path)
         transport = _UnchangedPageTransport(self._PAGE, self._ETAG)
 
-        (wheel,) = self._get_files(tmp_path, transport)
+        cache = OnDiskCache(tmp_path, self._INDEX)
+        (wheel,) = _run_get_files(transport, cache, "pkg", index_url=self._INDEX)
 
         assert wheel.hashes == (("sha256", self._DIGEST),)
 
@@ -3087,41 +2931,34 @@ class TestRetiredListingBucket:
 
 
 class TestGetMetadataText:
-    def test_cold_cache_fetches_and_stores(self, tmp_path: Path) -> None:
+    async def test_cold_cache_fetches_and_stores(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         transport = _FakeTransport([_FakeResponse(b"Metadata-Version: 2.1\n")])
 
-        async def go() -> str:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_metadata_text(
-                    "pkg", "1.0", "https://x/pkg.metadata"
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            text = await client.get_metadata_text(
+                "pkg", "1.0", "https://x/pkg.metadata"
+            )
 
-        text = asyncio.run(go())
         assert text == "Metadata-Version: 2.1\n"
         assert cache.get_metadata("pkg", "https://x/pkg.metadata") == text
 
-    def test_warm_cache_skips_network(self, tmp_path: Path) -> None:
+    async def test_warm_cache_skips_network(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         cache.put_metadata("pkg", "https://x/pkg.metadata", "stored")
         transport = _FakeTransport()
 
-        async def go() -> str:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_metadata_text(
-                    "pkg", "1.0", "https://x/pkg.metadata"
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            text = await client.get_metadata_text(
+                "pkg", "1.0", "https://x/pkg.metadata"
+            )
 
-        assert asyncio.run(go()) == "stored"
+        assert text == "stored"
         assert transport.calls == []
 
-    def test_sibling_wheel_of_same_version_is_not_served(self, tmp_path: Path) -> None:
+    async def test_sibling_wheel_of_same_version_is_not_served(
+        self, tmp_path: Path
+    ) -> None:
         """A cached sidecar is not reused for another wheel of the same version.
 
         The second wheel is fetched and verified against its own digest.
@@ -3133,77 +2970,59 @@ class TestGetMetadataText:
         transport = _FakeTransport([_FakeResponse(linux_body), _FakeResponse(win_body)])
         win_digest = hashlib.sha256(win_body).hexdigest()
 
-        async def go() -> str:
-            warm = CachedAsyncSimpleClient(transport, _make_cache(tmp_path))
+        async with CachedAsyncSimpleClient(
+            transport, _make_cache(tmp_path), owns_transport=False
+        ) as warm:
             await warm.get_metadata_text("foo", "1.0", linux_url)
-            await warm.aclose()
-            # A later process reading the same cache root.
-            client = CachedAsyncSimpleClient(transport, _make_cache(tmp_path))
-            try:
-                return await client.get_metadata_text(
-                    "foo", "1.0", win_url, ("sha256", win_digest)
-                )
-            finally:
-                await client.aclose()
 
-        assert asyncio.run(go()) == win_body.decode()
+        # A later client reads from the same cache root.
+        async with CachedAsyncSimpleClient(transport, _make_cache(tmp_path)) as client:
+            text = await client.get_metadata_text(
+                "foo", "1.0", win_url, ("sha256", win_digest)
+            )
+
+        assert text == win_body.decode()
         assert [url for url, _ in transport.calls] == [linux_url, win_url]
 
-    def test_offline_miss_raises(self, tmp_path: Path) -> None:
+    async def test_offline_miss_raises(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         transport = _FakeTransport()
 
-        async def go() -> str:
-            client = CachedAsyncSimpleClient(transport, cache, offline=True)
-            try:
-                return await client.get_metadata_text(
-                    "pkg", "1.0", "https://x/pkg.metadata"
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache, offline=True) as client:
+            with pytest.raises(OfflineError, match=r"pkg==1\.0"):
+                await client.get_metadata_text("pkg", "1.0", "https://x/pkg.metadata")
 
-        with pytest.raises(OfflineError, match=r"pkg==1\.0"):
-            asyncio.run(go())
-
-    def test_matching_hash_returns_and_caches(self, tmp_path: Path) -> None:
+    async def test_matching_hash_returns_and_caches(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         body = b"Metadata-Version: 2.1\nName: pkg\n"
         digest = hashlib.sha256(body).hexdigest()
         transport = _FakeTransport([_FakeResponse(body)])
 
-        async def go() -> str:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_metadata_text(
-                    "pkg", "1.0", "https://x/pkg.metadata", ("sha256", digest)
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            text = await client.get_metadata_text(
+                "pkg", "1.0", "https://x/pkg.metadata", ("sha256", digest)
+            )
 
-        text = asyncio.run(go())
         assert text == body.decode()
         assert cache.get_metadata("pkg", "https://x/pkg.metadata") == text
 
-    def test_mismatching_hash_raises_and_skips_cache(self, tmp_path: Path) -> None:
+    async def test_mismatching_hash_raises_and_skips_cache(
+        self, tmp_path: Path
+    ) -> None:
         cache = _make_cache(tmp_path)
         digest = hashlib.sha256(b"Metadata-Version: 2.1\nName: pkg\n").hexdigest()
         tampered = _FakeResponse(b"Metadata-Version: 2.1\nName: evil\n")
         transport = _FakeTransport([tampered])
 
-        async def go() -> str:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_metadata_text(
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            with pytest.raises(MetadataHashMismatchError):
+                await client.get_metadata_text(
                     "pkg", "1.0", "https://x/pkg.metadata", ("sha256", digest)
                 )
-            finally:
-                await client.aclose()
 
-        with pytest.raises(MetadataHashMismatchError):
-            asyncio.run(go())
         assert cache.get_metadata("pkg", "https://x/pkg.metadata") is None
 
-    def test_returns_utf8_decode_of_verified_bytes(self, tmp_path: Path) -> None:
+    async def test_returns_utf8_decode_of_verified_bytes(self, tmp_path: Path) -> None:
         """The result is the utf-8 decode of the hash-verified bytes.
 
         When the transport's ``.text`` would decode the body under a
@@ -3217,16 +3036,11 @@ class TestGetMetadataText:
         digest = hashlib.sha256(body).hexdigest()
         transport = _FakeTransport([_MischarsetResponse(body)])
 
-        async def go() -> str:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_metadata_text(
-                    "foo", "1.0", "https://x/foo.metadata", ("sha256", digest)
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            text = await client.get_metadata_text(
+                "foo", "1.0", "https://x/foo.metadata", ("sha256", digest)
+            )
 
-        text = asyncio.run(go())
         assert text == body.decode("utf-8")
         assert cache.get_metadata("foo", "https://x/foo.metadata") == text
         parsed = parse_metadata(text)
@@ -3246,44 +3060,36 @@ class TestNonUtf8MetadataSidecar:
         "latin-1"
     )
 
-    def test_hash_valid_non_utf8_raises_http_error_and_skips_cache(
+    async def test_hash_valid_non_utf8_raises_http_error_and_skips_cache(
         self, tmp_path: Path
     ) -> None:
         cache = _make_cache(tmp_path)
         digest = hashlib.sha256(self._LATIN1_SIDECAR).hexdigest()
         transport = _FakeTransport([_FakeResponse(self._LATIN1_SIDECAR)])
 
-        async def go() -> str:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_metadata_text(
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            with pytest.raises(
+                MalformedSimpleResponseError, match="metadata"
+            ) as caught:
+                await client.get_metadata_text(
                     "pkg", "1.0", "https://x/pkg.metadata", ("sha256", digest)
                 )
-            finally:
-                await client.aclose()
 
-        with pytest.raises(MalformedSimpleResponseError, match="metadata") as caught:
-            asyncio.run(go())
         assert isinstance(caught.value, HttpError)
         assert cache.get_metadata("pkg", "https://x/pkg.metadata") is None
 
-    def test_unhashed_non_utf8_raises_http_error_and_skips_cache(
+    async def test_unhashed_non_utf8_raises_http_error_and_skips_cache(
         self, tmp_path: Path
     ) -> None:
         cache = _make_cache(tmp_path)
         transport = _FakeTransport([_FakeResponse(self._LATIN1_SIDECAR)])
 
-        async def go() -> str:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_metadata_text(
-                    "pkg", "1.0", "https://x/pkg.metadata"
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            with pytest.raises(
+                MalformedSimpleResponseError, match="metadata"
+            ) as caught:
+                await client.get_metadata_text("pkg", "1.0", "https://x/pkg.metadata")
 
-        with pytest.raises(MalformedSimpleResponseError, match="metadata") as caught:
-            asyncio.run(go())
         assert isinstance(caught.value, HttpError)
         assert cache.get_metadata("pkg", "https://x/pkg.metadata") is None
 
@@ -3296,42 +3102,31 @@ class TestNonOkStatusIsNotContent:
     artifact. A 203 reads like a 200.
     """
 
-    def test_metadata_sidecar_203_is_content(self, tmp_path: Path) -> None:
+    async def test_metadata_sidecar_203_is_content(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         transport = _FakeTransport([_FakeResponse(b"Name: pkg\n", status=203)])
 
-        async def go() -> str:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_metadata_text(
-                    "pkg", "1.0", "https://x/pkg.metadata"
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            text = await client.get_metadata_text(
+                "pkg", "1.0", "https://x/pkg.metadata"
+            )
 
-        assert asyncio.run(go()) == "Name: pkg\n"
+        assert text == "Name: pkg\n"
         assert cache.get_metadata("pkg", "https://x/pkg.metadata") == "Name: pkg\n"
 
-    def test_metadata_sidecar_204_raises_and_caches_nothing(
+    async def test_metadata_sidecar_204_raises_and_caches_nothing(
         self, tmp_path: Path
     ) -> None:
         cache = _make_cache(tmp_path)
         transport = _FakeTransport([_FakeResponse(b"", status=204)])
 
-        async def go() -> str:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_metadata_text(
-                    "pkg", "1.0", "https://x/pkg.metadata"
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            with pytest.raises(HttpError, match="204"):
+                await client.get_metadata_text("pkg", "1.0", "https://x/pkg.metadata")
 
-        with pytest.raises(HttpError, match="204"):
-            asyncio.run(go())
         assert cache.get_metadata("pkg", "https://x/pkg.metadata") is None
 
-    def test_metadata_sidecar_300_raises_and_caches_nothing(
+    async def test_metadata_sidecar_300_raises_and_caches_nothing(
         self, tmp_path: Path
     ) -> None:
         cache = _make_cache(tmp_path)
@@ -3339,17 +3134,10 @@ class TestNonOkStatusIsNotContent:
             [_FakeResponse(b"<html>pick one</html>", status=300)]
         )
 
-        async def go() -> str:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_metadata_text(
-                    "pkg", "1.0", "https://x/pkg.metadata"
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            with pytest.raises(HttpError, match="300"):
+                await client.get_metadata_text("pkg", "1.0", "https://x/pkg.metadata")
 
-        with pytest.raises(HttpError, match="300"):
-            asyncio.run(go())
         assert cache.get_metadata("pkg", "https://x/pkg.metadata") is None
 
     def test_listing_300_raises_and_caches_nothing(self, tmp_path: Path) -> None:
@@ -3377,21 +3165,16 @@ class TestNonOkStatusIsNotContent:
         assert cached is not None
         assert cached[0] == LISTING_BYTES
 
-    def test_sdist_files_204_raises_and_caches_nothing(self, tmp_path: Path) -> None:
+    async def test_sdist_files_204_raises_and_caches_nothing(
+        self, tmp_path: Path
+    ) -> None:
         cache = _make_cache(tmp_path)
         transport = _FakeTransport([_FakeResponse(b"", status=204)])
 
-        async def go() -> tuple[str | None, str | None]:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_sdist_files(
-                    "pkg", "1.0", "https://x/pkg.tar.gz"
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            with pytest.raises(HttpError, match="204"):
+                await client.get_sdist_files("pkg", "1.0", "https://x/pkg.tar.gz")
 
-        with pytest.raises(HttpError, match="204"):
-            asyncio.run(go())
         assert (
             cache.get_sdist_files(
                 "pkg", sdist_artifact_key("1.0", "https://x/pkg.tar.gz")
@@ -3399,66 +3182,52 @@ class TestNonOkStatusIsNotContent:
             is None
         )
 
-    def test_sdist_archive_204_raises(self, tmp_path: Path) -> None:
+    async def test_sdist_archive_204_raises(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         transport = _FakeTransport([_FakeResponse(b"", status=204)])
 
-        async def go() -> bytes:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_sdist_archive(
-                    "pkg", "1.0", "https://x/pkg.tar.gz"
-                )
-            finally:
-                await client.aclose()
-
-        with pytest.raises(HttpError, match="204"):
-            asyncio.run(go())
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            with pytest.raises(HttpError, match="204"):
+                await client.get_sdist_archive("pkg", "1.0", "https://x/pkg.tar.gz")
 
 
 class TestGetSdistFiles:
-    def test_fetch_loop_can_progress_during_archive_read(
+    async def test_fetch_loop_can_progress_during_archive_read(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         body = build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
         transport = _FakeTransport([_FakeResponse(body)])
         read = cached_mod.read_sdist_metadata
         progressed = threading.Event()
+        loop = asyncio.get_running_loop()
 
-        async def go() -> tuple[str | None, str | None]:
-            loop = asyncio.get_running_loop()
+        def read_while_busy(data: bytes) -> tuple[str | None, str | None] | None:
+            loop.call_soon_threadsafe(progressed.set)
+            assert progressed.wait(5)
+            return read(data)
 
-            def read_while_busy(data: bytes) -> tuple[str | None, str | None] | None:
-                loop.call_soon_threadsafe(progressed.set)
-                assert progressed.wait(5)
-                return read(data)
+        monkeypatch.setattr(cached_mod, "read_sdist_metadata", read_while_busy)
 
-            monkeypatch.setattr(cached_mod, "read_sdist_metadata", read_while_busy)
-            async with CachedAsyncSimpleClient(
-                transport, _make_cache(tmp_path)
-            ) as client:
-                return await client.get_sdist_files(
-                    "pkg", "1.0", "https://x/pkg.tar.gz"
-                )
+        async with CachedAsyncSimpleClient(transport, _make_cache(tmp_path)) as client:
+            files = await client.get_sdist_files("pkg", "1.0", "https://x/pkg.tar.gz")
 
-        assert asyncio.run(go()) == ("Name: pkg\n", None)
+        assert files == ("Name: pkg\n", None)
 
-    def test_offline_miss_for_unnormalized_sdist_key(self, tmp_path: Path) -> None:
+    async def test_offline_miss_for_unnormalized_sdist_key(
+        self, tmp_path: Path
+    ) -> None:
         url = "https://x/pkg-1.0.tar.gz"
         key = "artifact-" + hashlib.sha256(f"1.0\0{url}".encode()).hexdigest()
         cache = _make_cache(tmp_path)
         cache.put_sdist_files("pkg", key, "Name: pkg\n", None)
 
-        async def read() -> None:
-            async with CachedAsyncSimpleClient(
-                _FakeTransport(), cache, offline=True
-            ) as client:
+        async with CachedAsyncSimpleClient(
+            _FakeTransport(), cache, offline=True
+        ) as client:
+            with pytest.raises(OfflineError):
                 await client.get_sdist_files("pkg", "1.0", url)
 
-        with pytest.raises(OfflineError):
-            asyncio.run(read())
-
-    def test_cold_cache_fetches_and_stores_both(self, tmp_path: Path) -> None:
+    async def test_cold_cache_fetches_and_stores_both(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         body = build_tarball(
             [
@@ -3468,16 +3237,11 @@ class TestGetSdistFiles:
         )
         transport = _FakeTransport([_FakeResponse(body)])
 
-        async def go() -> tuple[str | None, str | None]:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_sdist_files(
-                    "pkg", "1.0", "https://x/pkg.tar.gz"
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            pkg_info, pyproject = await client.get_sdist_files(
+                "pkg", "1.0", "https://x/pkg.tar.gz"
+            )
 
-        pkg_info, pyproject = asyncio.run(go())
         assert pkg_info is not None
         assert "Name: pkg" in pkg_info
         assert pyproject is not None
@@ -3489,7 +3253,7 @@ class TestGetSdistFiles:
     @pytest.mark.parametrize(
         ("written_version", "read_version"), [("1", "1.0"), ("1.0", "1")]
     )
-    def test_offline_sdist_cache_reuses_equivalent_versions(
+    async def test_offline_sdist_cache_reuses_equivalent_versions(
         self, tmp_path: Path, written_version: str, read_version: str
     ) -> None:
         metadata = "Metadata-Version: 2.2\nName: pkg\nVersion: 1\n"
@@ -3497,30 +3261,22 @@ class TestGetSdistFiles:
         transport = _FakeTransport([_FakeResponse(body)])
         url = "https://x/pkg-1.0.tar.gz"
 
-        async def warm() -> None:
-            async with CachedAsyncSimpleClient(
-                transport, _make_cache(tmp_path)
-            ) as client:
-                assert await client.get_sdist_files("pkg", written_version, url) == (
-                    metadata,
-                    None,
-                )
+        async with CachedAsyncSimpleClient(transport, _make_cache(tmp_path)) as client:
+            written = await client.get_sdist_files("pkg", written_version, url)
 
-        asyncio.run(warm())
+        assert written == (metadata, None)
         assert len(transport.calls) == 1
 
         offline_transport = _FakeTransport()
+        async with CachedAsyncSimpleClient(
+            offline_transport, _make_cache(tmp_path), offline=True
+        ) as client:
+            recovered = await client.get_sdist_files("pkg", read_version, url)
 
-        async def read() -> tuple[str | None, str | None]:
-            async with CachedAsyncSimpleClient(
-                offline_transport, _make_cache(tmp_path), offline=True
-            ) as client:
-                return await client.get_sdist_files("pkg", read_version, url)
-
-        assert asyncio.run(read()) == (metadata, None)
+        assert recovered == written
         assert offline_transport.calls == []
 
-    def test_warm_cache_skips_network(self, tmp_path: Path) -> None:
+    async def test_warm_cache_skips_network(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         cache.put_sdist_files(
             "pkg",
@@ -3530,36 +3286,25 @@ class TestGetSdistFiles:
         )
         transport = _FakeTransport()
 
-        async def go() -> tuple[str | None, str | None]:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_sdist_files(
-                    "pkg", "1.0", "https://x/pkg.tar.gz"
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            pkg_info, pyproject = await client.get_sdist_files(
+                "pkg", "1.0", "https://x/pkg.tar.gz"
+            )
 
-        pkg_info, pyproject = asyncio.run(go())
         assert pkg_info == "Name: cached\n"
         assert pyproject == "[project]\nname = 'cached'\n"
         assert transport.calls == []
 
-    def test_unreadable_sdist_returns_none_and_skips_cache(
+    async def test_unreadable_sdist_returns_none_and_skips_cache(
         self, tmp_path: Path
     ) -> None:
         cache = _make_cache(tmp_path)
         transport = _FakeTransport([_FakeResponse(b"not-a-tarball")])
 
-        async def go() -> tuple[str | None, str | None]:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_sdist_files(
-                    "pkg", "1.0", "https://x/pkg.tar.gz"
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            result = await client.get_sdist_files("pkg", "1.0", "https://x/pkg.tar.gz")
 
-        assert asyncio.run(go()) == (None, None)
+        assert result == (None, None)
         assert (
             cache.get_sdist_files(
                 "pkg", sdist_artifact_key("1.0", "https://x/pkg.tar.gz")
@@ -3577,45 +3322,33 @@ class TestGetSdistFiles:
             ),
         ],
     )
-    def test_sdist_without_pkg_info_is_cached_and_not_refetched(
+    async def test_sdist_without_pkg_info_is_cached_and_not_refetched(
         self, tmp_path: Path, members: list[tuple[str, bytes]]
     ) -> None:
         cache = _make_cache(tmp_path)
         transport = _FakeTransport([_FakeResponse(build_tarball(members))])
 
-        async def go() -> list[tuple[str | None, str | None]]:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return [
-                    await client.get_sdist_files("pkg", "1.0", "https://x/pkg.tar.gz")
-                    for _ in range(2)
-                ]
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            result = [
+                await client.get_sdist_files("pkg", "1.0", "https://x/pkg.tar.gz")
+                for _ in range(2)
+            ]
 
-        assert asyncio.run(go()) == [(None, None), (None, None)]
+        assert result == [(None, None), (None, None)]
         assert cache.get_sdist_files(
             "pkg", sdist_artifact_key("1.0", "https://x/pkg.tar.gz")
         ) == (None, None)
         assert len(transport.calls) == 1
 
-    def test_offline_miss_raises(self, tmp_path: Path) -> None:
+    async def test_offline_miss_raises(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         transport = _FakeTransport()
 
-        async def go() -> tuple[str | None, str | None]:
-            client = CachedAsyncSimpleClient(transport, cache, offline=True)
-            try:
-                return await client.get_sdist_files(
-                    "pkg", "1.0", "https://x/pkg.tar.gz"
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache, offline=True) as client:
+            with pytest.raises(OfflineError, match=r"pkg==1\.0"):
+                await client.get_sdist_files("pkg", "1.0", "https://x/pkg.tar.gz")
 
-        with pytest.raises(OfflineError, match=r"pkg==1\.0"):
-            asyncio.run(go())
-
-    def test_partial_write_does_not_poison_cache(
+    async def test_partial_write_does_not_poison_cache(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A crash while writing the entry must not leave a partial cache.
@@ -3636,43 +3369,38 @@ class TestGetSdistFiles:
         transport = _FakeTransport([_FakeResponse(body), _FakeResponse(body)])
 
         real_atomic_write = cache_mod.write_record
-        fail = {"active": True}
 
         def flaky_atomic_write(path: Path, data: bytes) -> bytes:
-            if fail["active"] and marker in data:
+            if marker in data:
                 msg = "simulated crash committing pyproject"
                 raise OSError(msg)
             return real_atomic_write(path, data)
 
-        monkeypatch.setattr(cache_mod, "write_record", flaky_atomic_write)
-
-        async def fetch() -> tuple[str | None, str | None]:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_sdist_files(
-                    "pkg", "1.0", "https://x/pkg.tar.gz"
+        url = "https://x/pkg.tar.gz"
+        with monkeypatch.context() as crash:
+            crash.setattr(cache_mod, "write_record", flaky_atomic_write)
+            async with CachedAsyncSimpleClient(
+                transport, cache, owns_transport=False
+            ) as client:
+                first_pkg_info, first_pyproject = await client.get_sdist_files(
+                    "pkg", "1.0", url
                 )
-            finally:
-                await client.aclose()
 
-        first_pkg_info, first_pyproject = asyncio.run(fetch())
         assert first_pkg_info is not None
         assert first_pyproject is not None
-        assert (
-            cache.get_sdist_files(
-                "pkg", sdist_artifact_key("1.0", "https://x/pkg.tar.gz")
-            )
-            is None
-        )
+        assert cache.get_sdist_files("pkg", sdist_artifact_key("1.0", url)) is None
 
-        fail["active"] = False
-        pkg_info, recovered_pyproject = asyncio.run(fetch())
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            pkg_info, recovered_pyproject = await client.get_sdist_files(
+                "pkg", "1.0", url
+            )
+
         assert pkg_info is not None
         assert "Name: pkg" in pkg_info
         assert recovered_pyproject is not None
         assert "[project]" in recovered_pyproject
 
-    def test_matching_hash_returns_and_caches(self, tmp_path: Path) -> None:
+    async def test_matching_hash_returns_and_caches(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         body = build_tarball(
             [("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: pkg\n")]
@@ -3680,23 +3408,20 @@ class TestGetSdistFiles:
         digest = hashlib.sha256(body).hexdigest()
         transport = _FakeTransport([_FakeResponse(body)])
 
-        async def go() -> tuple[str | None, str | None]:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_sdist_files(
-                    "pkg", "1.0", "https://x/pkg.tar.gz", (("sha256", digest),)
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            pkg_info, _ = await client.get_sdist_files(
+                "pkg", "1.0", "https://x/pkg.tar.gz", (("sha256", digest),)
+            )
 
-        pkg_info, _ = asyncio.run(go())
         assert pkg_info is not None
         assert "Name: pkg" in pkg_info
         assert cache.get_sdist_files(
             "pkg", sdist_artifact_key("1.0", "https://x/pkg.tar.gz")
         ) == (pkg_info, None)
 
-    def test_mismatching_hash_raises_and_skips_cache(self, tmp_path: Path) -> None:
+    async def test_mismatching_hash_raises_and_skips_cache(
+        self, tmp_path: Path
+    ) -> None:
         cache = _make_cache(tmp_path)
         published = build_tarball(
             [("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: pkg\n")]
@@ -3707,17 +3432,12 @@ class TestGetSdistFiles:
         )
         transport = _FakeTransport([_FakeResponse(tampered)])
 
-        async def go() -> tuple[str | None, str | None]:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_sdist_files(
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            with pytest.raises(SdistHashMismatchError):
+                await client.get_sdist_files(
                     "pkg", "1.0", "https://x/pkg.tar.gz", (("sha256", digest),)
                 )
-            finally:
-                await client.aclose()
 
-        with pytest.raises(SdistHashMismatchError):
-            asyncio.run(go())
         assert (
             cache.get_sdist_files(
                 "pkg", sdist_artifact_key("1.0", "https://x/pkg.tar.gz")
@@ -3725,43 +3445,35 @@ class TestGetSdistFiles:
             is None
         )
 
-    def test_no_published_hash_skips_verification(self, tmp_path: Path) -> None:
+    async def test_no_published_hash_skips_verification(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         body = build_tarball(
             [("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: pkg\n")]
         )
         transport = _FakeTransport([_FakeResponse(body)])
 
-        async def go() -> tuple[str | None, str | None]:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_sdist_files(
-                    "pkg", "1.0", "https://x/pkg.tar.gz", ()
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            pkg_info, _ = await client.get_sdist_files(
+                "pkg", "1.0", "https://x/pkg.tar.gz", ()
+            )
 
-        pkg_info, _ = asyncio.run(go())
         assert pkg_info is not None
         assert "Name: pkg" in pkg_info
 
-    def test_only_unacceptable_hash_skips_verification(self, tmp_path: Path) -> None:
+    async def test_only_unacceptable_hash_skips_verification(
+        self, tmp_path: Path
+    ) -> None:
         cache = _make_cache(tmp_path)
         body = build_tarball(
             [("pkg-1.0/PKG-INFO", b"Metadata-Version: 2.1\nName: pkg\n")]
         )
         transport = _FakeTransport([_FakeResponse(body)])
 
-        async def go() -> tuple[str | None, str | None]:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_sdist_files(
-                    "pkg", "1.0", "https://x/pkg.tar.gz", (("md5", "deadbeef"),)
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            pkg_info, _ = await client.get_sdist_files(
+                "pkg", "1.0", "https://x/pkg.tar.gz", (("md5", "deadbeef"),)
+            )
 
-        pkg_info, _ = asyncio.run(go())
         assert pkg_info is not None
         assert "Name: pkg" in pkg_info
 
@@ -3795,9 +3507,17 @@ class TestSdistArchiveHold:
         assert hold.take("pkg", "1.0") is None
 
 
+def _cached_archive(cache: OnDiskCache) -> Path:
+    """Require exactly one stored archive and return its path for inspection."""
+    (archive,) = (
+        path for path in cache.iter_cache_entries() if path.suffix == ".archive"
+    )
+    return archive
+
+
 class TestGetSdistArchive:
     @pytest.mark.parametrize("algorithm", ["sha256", "sha512"])
-    def test_reuse_held_archive_across_builds(
+    async def test_reuse_held_archive_across_builds(
         self, tmp_path: Path, algorithm: str
     ) -> None:
         url = "https://x/pkg.tar.gz"
@@ -3806,27 +3526,24 @@ class TestGetSdistArchive:
         transport = _FakeTransport([_FakeResponse(body)])
         cache = _make_cache(tmp_path)
 
-        async def go() -> None:
-            async with CachedAsyncSimpleClient(
-                transport, cache, sdist_archive_hold=SdistArchiveHold()
-            ) as client:
-                await client.get_sdist_files("pkg", "1.0", url, hashes)
-                assert (
-                    cache.get_build_sdist(
-                        "pkg", sdist_artifact_key("1.0", url), hashes[0]
-                    )
-                    is None
-                )
-                assert await client.get_sdist_archive("pkg", "1.0", url, hashes) == body
+        async with CachedAsyncSimpleClient(
+            transport,
+            cache,
+            sdist_archive_hold=SdistArchiveHold(),
+            owns_transport=False,
+        ) as client:
+            await client.get_sdist_files("pkg", "1.0", url, hashes)
+            assert (
+                cache.get_build_sdist("pkg", sdist_artifact_key("1.0", url), hashes[0])
+                is None
+            )
+            assert await client.get_sdist_archive("pkg", "1.0", url, hashes) == body
 
-            async with CachedAsyncSimpleClient(
-                transport, _make_cache(tmp_path)
-            ) as client:
-                assert await client.get_sdist_archive("pkg", "1", url, hashes) == body
+        async with CachedAsyncSimpleClient(transport, _make_cache(tmp_path)) as client:
+            assert await client.get_sdist_archive("pkg", "1", url, hashes) == body
 
-        asyncio.run(go())
         assert len(transport.calls) == 1
-        archive = next(tmp_path.rglob("*.archive"))
+        archive = _cached_archive(cache)
         assert cache.read_cache_entry(archive) is None
         assert cache.clear_cache(kind="sdist")
         assert not archive.exists()
@@ -3834,103 +3551,90 @@ class TestGetSdistArchive:
     @pytest.mark.parametrize(
         "change", ["hash", "url", "index", "corruption", "unhashed"]
     )
-    def test_cache_miss_refetches_the_archive(
+    async def test_cache_miss_refetches_the_archive(
         self, tmp_path: Path, change: str
     ) -> None:
-        async def read(cache: OnDiskCache, url: str, digest: bytes | None) -> bytes:
-            hashes = (("sha256", hashlib.sha256(digest).hexdigest()),) if digest else ()
-            async with CachedAsyncSimpleClient(transport, cache) as client:
-                return await client.get_sdist_archive("pkg", "1", url, hashes)
-
         url = "https://x/pkg.tar.gz"
         cache = _make_cache(tmp_path)
-        expected = b"second" if change in ("hash", "unhashed") else b"first"
-        transport = _FakeTransport([_FakeResponse(b"first"), _FakeResponse(expected)])
-        assert asyncio.run(read(cache, url, b"first")) == b"first"
+        first = b"first"
+        expected = b"second" if change in ("hash", "unhashed") else first
+        transport = _FakeTransport([_FakeResponse(first), _FakeResponse(expected)])
+        hashes = (("sha256", hashlib.sha256(first).hexdigest()),)
+
+        async with CachedAsyncSimpleClient(
+            transport, cache, owns_transport=False
+        ) as client:
+            assert await client.get_sdist_archive("pkg", "1", url, hashes) == first
 
         if change == "url":
             url = "https://x/other.tar.gz"
         elif change == "index":
             cache = OnDiskCache(tmp_path, "https://other/simple/")
         elif change == "corruption":
-            archive = next(tmp_path.rglob("*.archive"))
+            archive = _cached_archive(cache)
             archive.write_bytes(b"damaged")
             assert cache.read_cache_entry(archive) is not None
 
-        digest = None if change == "unhashed" else expected
-        assert asyncio.run(read(cache, url, digest)) == expected
-        assert len(transport.calls) == 2
+        published = (
+            ()
+            if change == "unhashed"
+            else (("sha256", hashlib.sha256(expected).hexdigest()),)
+        )
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            actual = await client.get_sdist_archive("pkg", "1", url, published)
 
-    def test_matching_hash_returns_bytes(self, tmp_path: Path) -> None:
+        assert actual == expected
+        assert len(transport.calls) == 2
+        assert transport.closes == 1
+
+    async def test_matching_hash_returns_bytes(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         body = build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
         digest = hashlib.sha256(body).hexdigest()
         transport = _FakeTransport([_FakeResponse(body)])
 
-        async def go() -> bytes:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_sdist_archive(
-                    "pkg", "1.0", "https://x/pkg.tar.gz", (("sha256", digest),)
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            result = await client.get_sdist_archive(
+                "pkg", "1.0", "https://x/pkg.tar.gz", (("sha256", digest),)
+            )
 
-        assert asyncio.run(go()) == body
+        assert result == body
 
-    def test_mismatching_hash_raises(self, tmp_path: Path) -> None:
+    async def test_mismatching_hash_raises(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         published = build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
         digest = hashlib.sha256(published).hexdigest()
         tampered = build_tarball([("pkg-1.0/PKG-INFO", b"Name: evil\n")])
         transport = _FakeTransport([_FakeResponse(tampered)])
 
-        async def go() -> bytes:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_sdist_archive(
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            with pytest.raises(SdistHashMismatchError):
+                await client.get_sdist_archive(
                     "pkg", "1.0", "https://x/pkg.tar.gz", (("sha256", digest),)
                 )
-            finally:
-                await client.aclose()
 
-        with pytest.raises(SdistHashMismatchError):
-            asyncio.run(go())
-
-    def test_no_published_hash_returns_bytes(self, tmp_path: Path) -> None:
+    async def test_no_published_hash_returns_bytes(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         body = build_tarball([("pkg-1.0/PKG-INFO", b"Name: pkg\n")])
         transport = _FakeTransport([_FakeResponse(body)])
 
-        async def go() -> bytes:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_sdist_archive(
-                    "pkg", "1.0", "https://x/pkg.tar.gz", ()
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            result = await client.get_sdist_archive(
+                "pkg", "1.0", "https://x/pkg.tar.gz", ()
+            )
 
-        assert asyncio.run(go()) == body
+        assert result == body
 
-    def test_offline_raises(self, tmp_path: Path) -> None:
+    async def test_offline_raises(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         transport = _FakeTransport([])
 
-        async def go() -> bytes:
-            client = CachedAsyncSimpleClient(transport, cache, offline=True)
-            try:
-                return await client.get_sdist_archive(
-                    "pkg", "1.0", "https://x/pkg.tar.gz", ()
-                )
-            finally:
-                await client.aclose()
-
-        with pytest.raises(OfflineError):
-            asyncio.run(go())
+        async with CachedAsyncSimpleClient(transport, cache, offline=True) as client:
+            with pytest.raises(OfflineError):
+                await client.get_sdist_archive("pkg", "1.0", "https://x/pkg.tar.gz", ())
 
     @pytest.mark.parametrize("read_version", ["1.0", "1", "1.0.0"])
-    def test_a_held_archive_answers_without_a_second_request(
+    async def test_a_held_archive_answers_without_a_second_request(
         self, tmp_path: Path, read_version: str
     ) -> None:
         cache = _make_cache(tmp_path)
@@ -3938,21 +3642,19 @@ class TestGetSdistArchive:
         transport = _FakeTransport([_FakeResponse(body)])
         hold = SdistArchiveHold()
 
-        async def go() -> bytes:
-            client = CachedAsyncSimpleClient(transport, cache, sdist_archive_hold=hold)
-            try:
-                await client.get_sdist_files("pkg", "1.0", "https://x/pkg.tar.gz")
-                return await client.get_sdist_archive(
-                    "pkg", read_version, "https://x/pkg.tar.gz"
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(
+            transport, cache, sdist_archive_hold=hold
+        ) as client:
+            await client.get_sdist_files("pkg", "1.0", "https://x/pkg.tar.gz")
+            result = await client.get_sdist_archive(
+                "pkg", read_version, "https://x/pkg.tar.gz"
+            )
 
-        assert asyncio.run(go()) == body
+        assert result == body
         assert len(transport.calls) == 1
 
     @pytest.mark.parametrize("second_suffix", ["tar.gz", "zip"])
-    def test_same_version_archives_keep_separate_metadata_and_bytes(
+    async def test_same_version_archives_keep_separate_metadata_and_bytes(
         self, tmp_path: Path, second_suffix: str
     ) -> None:
         cache = _make_cache(tmp_path)
@@ -3970,46 +3672,39 @@ class TestGetSdistArchive:
         transport = _FakeTransport([_FakeResponse(body) for body in bodies])
         hold = SdistArchiveHold()
 
-        async def go() -> None:
-            client = CachedAsyncSimpleClient(transport, cache, sdist_archive_hold=hold)
-            try:
-                for url, text in zip(urls, metadata, strict=True):
-                    assert await client.get_sdist_files("pkg", "1.0", url) == (
-                        text,
-                        None,
-                    )
+        async with CachedAsyncSimpleClient(
+            transport, cache, sdist_archive_hold=hold
+        ) as client:
+            for url, text in zip(urls, metadata, strict=True):
+                assert await client.get_sdist_files("pkg", "1.0", url) == (
+                    text,
+                    None,
+                )
 
-                # Revisit the first URL after the second has populated both caches.
-                for url, text, body in zip(urls, metadata, bodies, strict=True):
-                    assert await client.get_sdist_files("pkg", "1.0", url) == (
-                        text,
-                        None,
-                    )
-                    assert await client.get_sdist_archive("pkg", "1.0", url) == body
-            finally:
-                await client.aclose()
-
-        asyncio.run(go())
+            # Revisit the first URL after the second has populated both caches.
+            for url, text, body in zip(urls, metadata, bodies, strict=True):
+                assert await client.get_sdist_files("pkg", "1.0", url) == (
+                    text,
+                    None,
+                )
+                assert await client.get_sdist_archive("pkg", "1.0", url) == body
 
         assert len(transport.calls) == 2
 
         offline_transport = _FakeTransport()
 
-        async def read_warm() -> None:
-            async with CachedAsyncSimpleClient(
-                offline_transport, cache, offline=True
-            ) as client:
-                for url, text in zip(urls, metadata, strict=True):
-                    assert await client.get_sdist_files("pkg", "1.0", url) == (
-                        text,
-                        None,
-                    )
-
-        asyncio.run(read_warm())
+        async with CachedAsyncSimpleClient(
+            offline_transport, cache, offline=True
+        ) as client:
+            for url, text in zip(urls, metadata, strict=True):
+                assert await client.get_sdist_files("pkg", "1.0", url) == (
+                    text,
+                    None,
+                )
 
         assert offline_transport.calls == []
 
-    def test_a_held_archive_is_verified_against_the_published_hash(
+    async def test_a_held_archive_is_verified_against_the_published_hash(
         self, tmp_path: Path
     ) -> None:
         """Held bytes go through the same digest check a downloaded body does."""
@@ -4020,23 +3715,20 @@ class TestGetSdistArchive:
         hold = SdistArchiveHold()
         hold.put("pkg", sdist_artifact_key("1.0", "https://x/pkg.tar.gz"), tampered)
 
-        async def go() -> bytes:
-            client = CachedAsyncSimpleClient(transport, cache, sdist_archive_hold=hold)
-            try:
-                return await client.get_sdist_archive(
+        async with CachedAsyncSimpleClient(
+            transport, cache, sdist_archive_hold=hold
+        ) as client:
+            with pytest.raises(SdistHashMismatchError):
+                await client.get_sdist_archive(
                     "pkg",
                     "1.0",
                     "https://x/pkg.tar.gz",
                     (("sha256", hashlib.sha256(published).hexdigest()),),
                 )
-            finally:
-                await client.aclose()
 
-        with pytest.raises(SdistHashMismatchError):
-            asyncio.run(go())
         assert transport.calls == []
 
-    def test_a_hold_holding_another_version_is_not_consulted(
+    async def test_a_hold_holding_another_version_is_not_consulted(
         self, tmp_path: Path
     ) -> None:
         """The hold is keyed by version, so a sibling's archive is not served."""
@@ -4046,48 +3738,35 @@ class TestGetSdistArchive:
         hold = SdistArchiveHold()
         hold.put("pkg", "1.0", b"the other version")
 
-        async def go() -> bytes:
-            client = CachedAsyncSimpleClient(transport, cache, sdist_archive_hold=hold)
-            try:
-                return await client.get_sdist_archive(
-                    "pkg", "2.0", "https://x/pkg-2.0.tar.gz"
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(
+            transport, cache, sdist_archive_hold=hold
+        ) as client:
+            result = await client.get_sdist_archive(
+                "pkg", "2.0", "https://x/pkg-2.0.tar.gz"
+            )
 
-        assert asyncio.run(go()) == body
+        assert result == body
         assert hold.take("pkg", "1.0") == b"the other version"
 
 
 class TestContextManager:
-    @pytest.mark.parametrize(
-        ("options", "close_count"),
-        [({}, 1), ({"owns_transport": False}, 0)],
-        ids=["standalone", "shared"],
-    )
-    def test_context_closes_only_an_owned_transport(
-        self, tmp_path: Path, options: dict[str, bool], close_count: int
+    @pytest.mark.parametrize("shared", [False, True], ids=["standalone", "shared"])
+    async def test_context_closes_only_an_owned_transport(
+        self, tmp_path: Path, *, shared: bool
     ) -> None:
         cache = _make_cache(tmp_path)
-        closes: list[bool] = []
+        transport = _FakeTransport()
+        client = (
+            CachedAsyncSimpleClient(transport, cache, owns_transport=False)
+            if shared
+            else CachedAsyncSimpleClient(transport, cache)
+        )
 
-        class _Closer:
-            async def get(
-                self, url: str, *, headers: dict[str, str] | None = None
-            ) -> _FakeResponse:  # pragma: no cover - unused
-                msg = "no get expected"
-                raise AssertionError(msg)
+        async with client as entered:
+            assert entered is client
+            assert transport.closes == 0
 
-            async def aclose(self) -> None:
-                closes.append(True)
-
-        async def go() -> None:
-            client = CachedAsyncSimpleClient(_Closer(), cache, **options)
-            async with client as entered:
-                assert entered is client
-
-        asyncio.run(go())
-        assert len(closes) == close_count
+        assert transport.closes == (0 if shared else 1)
 
 
 _RANGE_META = b"Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n\nbody\n"
@@ -4170,112 +3849,83 @@ class _FullBodyWheelTransport:
 class TestGetRangeMetadata:
     _NAME = canonicalize_name("pkg")
 
-    def test_cache_hit_returns_without_transport_and_works_offline(
+    async def test_cache_hit_returns_without_transport_and_works_offline(
         self, tmp_path: Path
     ) -> None:
         cache = _make_cache(tmp_path)
         cache.put_metadata("pkg", _WHEEL_URL, _RANGE_META.decode())
         transport = _FakeTransport()  # raises on any request
 
-        async def go() -> RangeMetadataResult:
-            client = CachedAsyncSimpleClient(transport, cache, offline=True)
-            try:
-                return await client.get_range_metadata(
-                    "pkg", "1.0", _WHEEL_URL, self._NAME
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache, offline=True) as client:
+            result = await client.get_range_metadata(
+                "pkg", "1.0", _WHEEL_URL, self._NAME
+            )
 
-        result = asyncio.run(go())
         assert result.text == _RANGE_META.decode()
         assert result.outcome is RangeOutcome.PARTIAL
         assert transport.calls == []
 
-    def test_cold_offline_raises(self, tmp_path: Path) -> None:
+    async def test_cold_offline_raises(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         transport = _FakeTransport()
 
-        async def go() -> RangeMetadataResult:
-            client = CachedAsyncSimpleClient(transport, cache, offline=True)
-            try:
-                return await client.get_range_metadata(
-                    "pkg", "1.0", _WHEEL_URL, self._NAME
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache, offline=True) as client:
+            with pytest.raises(OfflineError, match=r"pkg==1\.0"):
+                await client.get_range_metadata("pkg", "1.0", _WHEEL_URL, self._NAME)
 
-        with pytest.raises(OfflineError, match=r"pkg==1\.0"):
-            asyncio.run(go())
-
-    def test_recovery_writes_metadata_v1_store(self, tmp_path: Path) -> None:
+    async def test_recovery_writes_metadata_v1_store(self, tmp_path: Path) -> None:
         cache = _make_cache(tmp_path)
         transport = _WellBehavedRangeTransport(_build_range_wheel())
 
-        async def go() -> RangeMetadataResult:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_range_metadata(
-                    "pkg", "1.0", _WHEEL_URL, self._NAME
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            result = await client.get_range_metadata(
+                "pkg", "1.0", _WHEEL_URL, self._NAME
+            )
 
-        result = asyncio.run(go())
         assert result.text == _RANGE_META.decode()
         assert result.outcome is RangeOutcome.PARTIAL
         assert transport.calls > 0
         # Recovered METADATA lands in the metadata store keyed by wheel URL.
         assert cache.get_metadata("pkg", _WHEEL_URL) == _RANGE_META.decode()
 
-    def test_warm_range_cache_returns_without_transport(self, tmp_path: Path) -> None:
+    async def test_warm_range_cache_returns_without_transport(
+        self, tmp_path: Path
+    ) -> None:
         cache = _make_cache(tmp_path)
         transport = _WellBehavedRangeTransport(_build_range_wheel())
 
-        async def warm() -> None:
-            client = CachedAsyncSimpleClient(transport, cache)
+        async with CachedAsyncSimpleClient(transport, cache) as client:
             await client.get_range_metadata("pkg", "1.0", _WHEEL_URL, self._NAME)
-            await client.aclose()
-
-        asyncio.run(warm())
         first = transport.calls
 
         offline = _FakeTransport()
+        async with CachedAsyncSimpleClient(offline, cache, offline=True) as client:
+            result = await client.get_range_metadata(
+                "pkg", "1.0", _WHEEL_URL, self._NAME
+            )
 
-        async def again() -> RangeMetadataResult:
-            client = CachedAsyncSimpleClient(offline, cache, offline=True)
-            try:
-                return await client.get_range_metadata(
-                    "pkg", "1.0", _WHEEL_URL, self._NAME
-                )
-            finally:
-                await client.aclose()
-
-        result = asyncio.run(again())
         assert result.text == _RANGE_META.decode()
         assert transport.calls == first
         assert offline.calls == []
 
-    def test_unreadable_wheel_returns_none_and_skips_cache(
+    async def test_unreadable_wheel_returns_none_and_skips_cache(
         self, tmp_path: Path
     ) -> None:
         cache = _make_cache(tmp_path)
         transport = _FullBodyJunkTransport()
 
-        async def go() -> RangeMetadataResult:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_range_metadata(
-                    "pkg", "1.0", _WHEEL_URL, self._NAME
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            result = await client.get_range_metadata(
+                "pkg", "1.0", _WHEEL_URL, self._NAME
+            )
 
-        result = asyncio.run(go())
         assert result.text is None
         assert result.outcome is RangeOutcome.MISSING
         assert cache.get_metadata("pkg", _WHEEL_URL) is None
 
-    def test_range_fallback_is_shared_between_clients(self, tmp_path: Path) -> None:
+    async def test_range_fallback_is_shared_between_clients(
+        self, tmp_path: Path
+    ) -> None:
         cache = _make_cache(tmp_path)
         reader = WheelRangeReader()
         wheel = _build_range_wheel()
@@ -4289,62 +3939,55 @@ class TestGetRangeMetadata:
         )
         wheel_urls = (_WHEEL_URL, _WHEEL_URL.replace(".com/", ".com/other/"))
 
-        async def go() -> None:
-            for url in wheel_urls:
-                async with CachedAsyncSimpleClient(
-                    transport, cache, wheel_range_reader=reader, owns_transport=False
-                ) as client:
-                    result = await client.get_range_metadata(
-                        "pkg", "1.0", url, self._NAME
-                    )
-                    assert result.text == _RANGE_META.decode()
-
-        asyncio.run(go())
+        for url in wheel_urls:
+            async with CachedAsyncSimpleClient(
+                transport, cache, wheel_range_reader=reader, owns_transport=False
+            ) as client:
+                result = await client.get_range_metadata("pkg", "1.0", url, self._NAME)
+                assert result.text == _RANGE_META.decode()
 
         assert transport.calls[-1] == (
             wheel_urls[1],
             {"Accept-Encoding": "identity"},
         )
 
-    def test_full_body_matching_published_hash_is_cached(self, tmp_path: Path) -> None:
+    async def test_full_body_matching_published_hash_is_cached(
+        self, tmp_path: Path
+    ) -> None:
         cache = _make_cache(tmp_path)
         wheel = _build_range_wheel()
         transport = _FullBodyWheelTransport(wheel)
         published = (("sha256", hashlib.sha256(wheel).hexdigest()),)
 
-        async def go() -> RangeMetadataResult:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_range_metadata(
-                    "pkg", "1.0", _WHEEL_URL, self._NAME, published
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            result = await client.get_range_metadata(
+                "pkg", "1.0", _WHEEL_URL, self._NAME, published
+            )
 
-        result = asyncio.run(go())
         assert result.outcome is RangeOutcome.FULL_BODY
         assert result.text == _RANGE_META.decode()
         assert cache.get_metadata("pkg", _WHEEL_URL) == _RANGE_META.decode()
 
-    def test_full_body_failing_published_hash_raises_and_skips_cache(
+    async def test_full_body_failing_published_hash_raises_and_skips_cache(
         self, tmp_path: Path
     ) -> None:
         cache = _make_cache(tmp_path)
         transport = _FullBodyWheelTransport(_build_range_wheel())
         wrong = (("sha256", "0" * 64),)
 
-        async def go() -> RangeMetadataResult:
-            client = CachedAsyncSimpleClient(transport, cache)
-            try:
-                return await client.get_range_metadata(
+        async with CachedAsyncSimpleClient(transport, cache) as client:
+            with pytest.raises(WheelHashMismatchError):
+                await client.get_range_metadata(
                     "pkg", "1.0", _WHEEL_URL, self._NAME, wrong
                 )
-            finally:
-                await client.aclose()
 
-        with pytest.raises(WheelHashMismatchError):
-            asyncio.run(go())
         assert cache.get_metadata("pkg", _WHEEL_URL) is None
+
+
+async def _read_listing(client: CachedAsyncSimpleClient, package: str) -> ListingResult:
+    """Finish pending cache writes in the event loop that started them."""
+    async with client:
+        return await client.get_listing(package)
 
 
 def _run_get_files(
@@ -4352,29 +3995,31 @@ def _run_get_files(
     cache: CacheBackend,
     package: str,
     *,
+    index_url: str | None = None,
+    serialization: SimpleSerialization = SimpleSerialization.NEGOTIATE,
     offline: bool = False,
     parsed_stats: ParsedCacheStats | None = None,
-) -> list[WheelFile | SdistFile]:
-    async def go() -> list[WheelFile | SdistFile]:
-        async with CachedAsyncSimpleClient(
-            transport, cache, offline=offline, parsed_stats=parsed_stats
-        ) as client:
-            return (await client.get_listing(package)).files
-
-    return asyncio.run(go())
+    min_fresh_seconds: int | None = None,
+) -> list[DistFile]:
+    client = CachedAsyncSimpleClient(
+        transport,
+        cache,
+        index_url,
+        serialization=serialization,
+        offline=offline,
+        parsed_stats=parsed_stats,
+        min_fresh_seconds=min_fresh_seconds,
+    )
+    return asyncio.run(_read_listing(client, package)).files
 
 
 def _get_files_and_report(
     transport: AsyncHttpTransport, cache: CacheBackend, package: str
-) -> tuple[list[WheelFile | SdistFile], bool]:
+) -> tuple[list[DistFile], bool]:
     """Return the files and unreadable-only flag from one lookup."""
-
-    async def go() -> tuple[list[WheelFile | SdistFile], bool]:
-        async with CachedAsyncSimpleClient(transport, cache) as client:
-            lookup = await client.get_listing(package)
-        return lookup.files, lookup.diagnostics.unreadable_only
-
-    return asyncio.run(go())
+    client = CachedAsyncSimpleClient(transport, cache)
+    lookup = asyncio.run(_read_listing(client, package))
+    return lookup.files, lookup.diagnostics.unreadable_only
 
 
 def _fresh_policy() -> CachePolicy:
@@ -4587,34 +4232,29 @@ class TestNegativeCaching:
         assert _run_get_files(transport, cache, "absent") == []
         assert len(transport.calls) == 2
 
-    def test_negative_is_per_index(self, tmp_path: Path) -> None:
+    async def test_negative_is_per_index(self, tmp_path: Path) -> None:
         url_a = "https://a.example/simple/"
         url_b = "https://b.example/simple/"
         cache_a = OnDiskCache(tmp_path, url_a)
         cache_b = OnDiskCache(tmp_path, url_b)
         transport_a = _FakeTransport([_FakeResponse(b"", status=404)])
 
-        async def visit_a() -> list:
-            client = CachedAsyncSimpleClient(transport_a, cache_a, index_url=url_a)
-            try:
-                return (await client.get_listing("absent")).files
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(
+            transport_a, cache_a, index_url=url_a
+        ) as client:
+            assert (await client.get_listing("absent")).files == []
 
-        asyncio.run(visit_a())
         assert cache_a.get_negative("absent") is not None
         assert cache_b.get_negative("absent") is None
 
         transport_b = _FakeTransport([_FakeResponse(b"", status=404)])
 
-        async def visit_b() -> list:
-            client = CachedAsyncSimpleClient(transport_b, cache_b, index_url=url_b)
-            try:
-                return (await client.get_listing("absent")).files
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(
+            transport_b, cache_b, index_url=url_b
+        ) as client:
+            files = (await client.get_listing("absent")).files
 
-        assert asyncio.run(visit_b()) == []
+        assert files == []
         assert len(transport_b.calls) == 1
 
     def test_negative_shared_across_clients_same_index(self, tmp_path: Path) -> None:
@@ -4968,26 +4608,6 @@ class TestOversizedListingInt:
         assert len(_cached_warnings(caplog)) == 1
 
 
-def _run_get_files_floor(
-    transport: AsyncHttpTransport,
-    cache: CacheBackend,
-    package: str,
-    *,
-    min_fresh_seconds: int | None = None,
-    offline: bool = False,
-) -> list[WheelFile | SdistFile]:
-    async def go() -> list[WheelFile | SdistFile]:
-        async with CachedAsyncSimpleClient(
-            transport,
-            cache,
-            offline=offline,
-            min_fresh_seconds=min_fresh_seconds,
-        ) as client:
-            return (await client.get_listing(package)).files
-
-    return asyncio.run(go())
-
-
 def _debug_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
     return [
         r
@@ -5008,7 +4628,7 @@ class TestAssumeFreshFloor:
         cache.put_negative("pkg", CachePolicy(fetched_at=1200, max_age=0, etag=None))
         transport = _FakeTransport([_FakeResponse(LISTING_BYTES)])
 
-        files = _run_get_files_floor(transport, cache, "pkg", min_fresh_seconds=floor)
+        files = _run_get_files(transport, cache, "pkg", min_fresh_seconds=floor)
 
         assert [file.filename for file in files] == ["pkg-1.0-py3-none-any.whl"]
 
@@ -5026,9 +4646,7 @@ class TestAssumeFreshFloor:
         transport = _FakeTransport()  # raises on any call
 
         with caplog.at_level(logging.DEBUG, logger="nab_index.simple.cached"):
-            files = _run_get_files_floor(
-                transport, cache, "pkg", min_fresh_seconds=3600
-            )
+            files = _run_get_files(transport, cache, "pkg", min_fresh_seconds=3600)
 
         assert len(files) == 1
         assert transport.calls == []
@@ -5046,7 +4664,8 @@ class TestAssumeFreshFloor:
             [_FakeResponse(b"", status=304, headers={"etag": "old"})]
         )
 
-        files = _run_get_files_floor(transport, cache, "pkg", min_fresh_seconds=100)
+        files = _run_get_files(transport, cache, "pkg", min_fresh_seconds=100)
+
         assert len(files) == 1
         assert len(transport.calls) == 1
 
@@ -5060,9 +4679,8 @@ class TestAssumeFreshFloor:
         )
 
         with caplog.at_level(logging.DEBUG, logger="nab_index.simple.cached"):
-            files = _run_get_files_floor(
-                transport, cache, "pkg", min_fresh_seconds=None
-            )
+            files = _run_get_files(transport, cache, "pkg", min_fresh_seconds=None)
+
         assert len(files) == 1
         assert len(transport.calls) == 1
         assert _debug_records(caplog) == []
@@ -5079,9 +4697,7 @@ class TestAssumeFreshFloor:
         transport = _FakeTransport()
 
         with caplog.at_level(logging.DEBUG, logger="nab_index.simple.cached"):
-            result = _run_get_files_floor(
-                transport, cache, "absent", min_fresh_seconds=3600
-            )
+            result = _run_get_files(transport, cache, "absent", min_fresh_seconds=3600)
 
         assert result == []
         assert transport.calls == []
@@ -5097,7 +4713,8 @@ class TestAssumeFreshFloor:
         cache.put_negative("absent", CachePolicy(fetched_at=0, max_age=1, etag=None))
         transport = _FakeTransport([_FakeResponse(b"gone", status=404)])
 
-        result = _run_get_files_floor(transport, cache, "absent", min_fresh_seconds=100)
+        result = _run_get_files(transport, cache, "absent", min_fresh_seconds=100)
+
         assert result == []
         assert len(transport.calls) == 1
 
@@ -5115,7 +4732,7 @@ class TestAssumeFreshFloor:
         transport = _FakeTransport()  # raises on any call
 
         with caplog.at_level(logging.DEBUG, logger="nab_index.simple.cached"):
-            files = _run_get_files_floor(transport, cache, "pkg", min_fresh_seconds=100)
+            files = _run_get_files(transport, cache, "pkg", min_fresh_seconds=100)
 
         assert len(files) == 1
         assert transport.calls == []
@@ -5131,7 +4748,7 @@ class TestAssumeFreshFloor:
         transport = _FakeTransport()  # raises on any call
 
         with caplog.at_level(logging.DEBUG, logger="nab_index.simple.cached"):
-            files = _run_get_files_floor(
+            files = _run_get_files(
                 transport, cache, "pkg", min_fresh_seconds=3600, offline=True
             )
 
@@ -5148,7 +4765,7 @@ class TestAssumeFreshFloor:
         digest = cache.put_simple("pkg", LISTING_BYTES, stored)
         transport = _FakeTransport()
 
-        _run_get_files_floor(transport, cache, "pkg", min_fresh_seconds=3600)
+        _run_get_files(transport, cache, "pkg", min_fresh_seconds=3600)
 
         cached = cache.get_simple("pkg")
         assert cached is not None
@@ -5166,46 +4783,47 @@ class TestAssumeFreshFloor:
         cache.put_negative("absent", stored)
         transport = _FakeTransport()
 
-        _run_get_files_floor(transport, cache, "absent", min_fresh_seconds=3600)
+        _run_get_files(transport, cache, "absent", min_fresh_seconds=3600)
 
         assert cache.get_negative("absent") == stored
 
-    def test_immutable_metadata_text_warm_hit_with_floor(self, tmp_path: Path) -> None:
+    async def test_immutable_metadata_text_warm_hit_with_floor(
+        self, tmp_path: Path
+    ) -> None:
         cache = _make_cache(tmp_path)
         cache.put_metadata("pkg", "https://x/pkg.metadata", "stored")
         transport = _FakeTransport()
 
-        async def go() -> str:
-            client = CachedAsyncSimpleClient(transport, cache, min_fresh_seconds=3600)
-            try:
-                return await client.get_metadata_text(
-                    "pkg", "1.0", "https://x/pkg.metadata"
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(
+            transport, cache, min_fresh_seconds=3600
+        ) as client:
+            text = await client.get_metadata_text(
+                "pkg", "1.0", "https://x/pkg.metadata"
+            )
 
-        assert asyncio.run(go()) == "stored"
+        assert text == "stored"
         assert transport.calls == []
 
-    def test_immutable_range_metadata_warm_hit_with_floor(self, tmp_path: Path) -> None:
+    async def test_immutable_range_metadata_warm_hit_with_floor(
+        self, tmp_path: Path
+    ) -> None:
         cache = _make_cache(tmp_path)
         cache.put_metadata("pkg", _WHEEL_URL, _RANGE_META.decode())
         transport = _FakeTransport()
 
-        async def go() -> RangeMetadataResult:
-            client = CachedAsyncSimpleClient(transport, cache, min_fresh_seconds=3600)
-            try:
-                return await client.get_range_metadata(
-                    "pkg", "1.0", _WHEEL_URL, canonicalize_name("pkg")
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(
+            transport, cache, min_fresh_seconds=3600
+        ) as client:
+            result = await client.get_range_metadata(
+                "pkg", "1.0", _WHEEL_URL, canonicalize_name("pkg")
+            )
 
-        result = asyncio.run(go())
         assert result.text == _RANGE_META.decode()
         assert transport.calls == []
 
-    def test_immutable_sdist_files_warm_hit_with_floor(self, tmp_path: Path) -> None:
+    async def test_immutable_sdist_files_warm_hit_with_floor(
+        self, tmp_path: Path
+    ) -> None:
         cache = _make_cache(tmp_path)
         cache.put_sdist_files(
             "pkg",
@@ -5215,16 +4833,13 @@ class TestAssumeFreshFloor:
         )
         transport = _FakeTransport()
 
-        async def go() -> tuple[str | None, str | None]:
-            client = CachedAsyncSimpleClient(transport, cache, min_fresh_seconds=3600)
-            try:
-                return await client.get_sdist_files(
-                    "pkg", "1.0", "https://x/pkg.tar.gz"
-                )
-            finally:
-                await client.aclose()
+        async with CachedAsyncSimpleClient(
+            transport, cache, min_fresh_seconds=3600
+        ) as client:
+            pkg_info, pyproject = await client.get_sdist_files(
+                "pkg", "1.0", "https://x/pkg.tar.gz"
+            )
 
-        pkg_info, pyproject = asyncio.run(go())
         assert pkg_info == "Name: cached\n"
         assert pyproject is None
         assert transport.calls == []
@@ -5322,7 +4937,7 @@ class _ThreadBoundCache(OnDiskCache):
 
 
 class TestPolicyWriteScheduling:
-    def test_limits_background_writes(
+    async def test_limits_background_writes(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         cache = _make_cache(tmp_path)
@@ -5331,22 +4946,17 @@ class TestPolicyWriteScheduling:
         monkeypatch.setattr(cache_mod, "write_record", probe)
         caller = threading.get_ident()
 
-        async def go() -> None:
-            try:
-                results = await asyncio.gather(
-                    *(client.get_listing("pkg") for _ in range(5))
-                )
-                assert all(len(listing.files) == 1 for listing in results)
-            finally:
-                await client.aclose()
-
-        asyncio.run(go())
+        async with client:
+            results = await asyncio.gather(
+                *(client.get_listing("pkg") for _ in range(5))
+            )
+            assert all(len(listing.files) == 1 for listing in results)
 
         assert len(probe.threads) == 5
         assert probe.threads.count(caller) == 1
         assert not client._cache_writes
 
-    def test_custom_cache_keeps_caller_thread(
+    async def test_custom_cache_keeps_caller_thread(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         cache = _ThreadBoundCache(tmp_path, "https://pypi.org/simple/")
@@ -5354,16 +4964,12 @@ class TestPolicyWriteScheduling:
         probe = _PolicyWriteProbe(cache_mod.write_record)
         monkeypatch.setattr(cache_mod, "write_record", probe)
 
-        async def go() -> None:
-            try:
-                assert len((await client.get_listing("pkg")).files) == 1
-            finally:
-                await client.aclose()
+        async with client:
+            assert len((await client.get_listing("pkg")).files) == 1
 
-        asyncio.run(go())
         assert probe.threads == [threading.get_ident()]
 
-    def test_close_waits_for_cancelled_callers_write(
+    async def test_close_waits_for_cancelled_callers_write(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         cache = _make_cache(tmp_path)
@@ -5372,35 +4978,33 @@ class TestPolicyWriteScheduling:
         probe = _PolicyWriteProbe(cache_mod.write_record, blocked=True)
         monkeypatch.setattr(cache_mod, "write_record", probe)
 
-        async def go() -> None:
-            read = asyncio.create_task(client.get_listing("pkg"))
-            try:
-                assert await asyncio.to_thread(probe.entered.wait, 5)
-                assert not read.done()
-                read.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await read
-                assert client._cache_writes
-                assert cache.get_simple_policy("pkg") == before
+        read = asyncio.create_task(client.get_listing("pkg"))
+        try:
+            assert await asyncio.to_thread(probe.entered.wait, 5)
+            assert not read.done()
+            read.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await read
+            assert client._cache_writes
+            assert cache.get_simple_policy("pkg") == before
 
-                close = asyncio.create_task(client.aclose())
-                await asyncio.sleep(0)
-                assert not close.done()
-                probe.release.set()
-                await asyncio.wait_for(close, timeout=5)
-            finally:
-                probe.release.set()
-                await asyncio.gather(read, return_exceptions=True)
-                await client.aclose()
+            close = asyncio.create_task(client.aclose())
+            await asyncio.sleep(0)
+            assert not close.done()
+            probe.release.set()
+            await asyncio.wait_for(close, timeout=5)
+        finally:
+            probe.release.set()
+            await asyncio.gather(read, return_exceptions=True)
+            await client.aclose()
 
-        asyncio.run(go())
         after = cache.get_simple_policy("pkg")
         assert after is not None
         assert before is not None
         assert after.fetched_at > before.fetched_at
         assert not client._cache_writes
 
-    def test_unexpected_write_failure_reaches_caller(
+    async def test_unexpected_write_failure_reaches_caller(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         cache = _make_cache(tmp_path)
@@ -5411,27 +5015,21 @@ class TestPolicyWriteScheduling:
 
         monkeypatch.setattr(cache_mod, "write_record", fail)
 
-        async def go() -> None:
-            try:
-                with pytest.raises(RuntimeError, match="policy write failed"):
-                    await client.get_listing("pkg")
-            finally:
-                await client.aclose()
+        async with client:
+            with pytest.raises(RuntimeError, match="policy write failed"):
+                await client.get_listing("pkg")
 
-        asyncio.run(go())
         assert not client._cache_writes
 
-    def test_cancelled_write_task_releases_capacity(self, tmp_path: Path) -> None:
+    async def test_cancelled_write_task_releases_capacity(self, tmp_path: Path) -> None:
         client = _revalidation_client(_make_cache(tmp_path))
 
-        async def go() -> None:
-            task = asyncio.create_task(asyncio.sleep(0))
-            client._cache_writes.add(task)
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-            client._cache_write_done(task)
-            await client.aclose()
+        task = asyncio.create_task(asyncio.sleep(0))
+        client._cache_writes.add(task)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        client._cache_write_done(task)
+        await client.aclose()
 
-        asyncio.run(go())
         assert not client._cache_writes
