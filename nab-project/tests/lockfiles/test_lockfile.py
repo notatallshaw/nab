@@ -1708,18 +1708,19 @@ class TestConflictForkByteStability:
 
     def _two_by_two(self) -> LockInput:
         # Two platforms (linux, darwin) x two conflict members (cpu, gpu).
-        entries: list[tuple[ResolveTarget, Mapping[str, PinShape]]] = []
-        for platform in (self._DARWIN, self._LINUX):
-            for member in ("gpu", "cpu"):
-                entries.append(
-                    (
-                        platform.with_selection((("extra", member),)),
-                        {
-                            "torch": _index_pin(name="torch", version=f"2.0+{member}"),
-                            "universal": _index_pin(name="universal", version="9.0"),
-                        },
-                    )
-                )
+        entries: list[tuple[ResolveTarget, Mapping[str, PinShape]]] = [
+            (
+                platform.with_selection((("extra", member),)),
+                {
+                    "torch": _index_pin(name="torch", version=f"2.0+{member}"),
+                    "universal": _index_pin(name="universal", version="9.0"),
+                },
+            )
+            for platform, member in itertools.product(
+                (self._DARWIN, self._LINUX), ("gpu", "cpu")
+            )
+        ]
+
         return LockInput(
             targets=_targets(*entries),
             extras=("cpu", "gpu"),
