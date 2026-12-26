@@ -197,6 +197,13 @@ def _use_fetch_port(port: FakeFetchPort) -> Generator[None, None, None]:
         yield
 
 
+def _resolve_failure(project: Path, coordinator: FakeFetchPort) -> ResolutionError:
+    with _use_fetch_port(coordinator), pytest.raises(ResolutionError) as info:
+        _resolved(project, python_version="3.12.0")
+
+    return info.value
+
+
 @contextmanager
 def _refused_before_search(
     error: type[ConfigError], match: str
@@ -3558,13 +3565,6 @@ def _diagnostics(error: ResolutionError) -> str:
     """Extract the verbose diagnostics attached to the solver failure."""
     text = error_message(error).render(verbose=True)
     return text.split("Diagnostics:")[1]
-
-
-def _resolve_failure(project: Path, coordinator: FakeFetchPort) -> ResolutionError:
-    with _use_fetch_port(coordinator), pytest.raises(ResolutionError) as info:
-        _resolved(project, python_version="3.12.0")
-
-    return info.value
 
 
 class TestAugmentResolutionError:
