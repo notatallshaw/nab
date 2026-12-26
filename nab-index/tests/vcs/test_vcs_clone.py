@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
@@ -16,6 +16,7 @@ from nab_index.vcs._checkout import (
     _COMPLETE_MARKER,
     _REPO_SELECTION_VARS,
     _clone_complete,
+    _repo_key,
     _resolve_sha,
 )
 from nab_index.vcs_request import VcsCloneError, VcsRequest
@@ -36,9 +37,9 @@ _STALLED_REPO_URLS = [
 ]
 
 
-def _refuse_git(*_args: object, **_kwargs: object) -> object:
+def _refuse_git(*_args: object, **_kwargs: object) -> NoReturn:
     """Stand in for git on a path that must not shell out at all."""
-    msg = "offline mode must not invoke git"
+    msg = "unexpected Git subprocess"
     raise AssertionError(msg)
 
 
@@ -513,48 +514,56 @@ class TestPrepareClone:
             prepare_clone(tmp_path, req, require_pin=True)
         assert [p for p in dest.parent.iterdir() if p != dest] == []
 
-    def test_clone_completing_after_top_check_is_not_wiped(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
+    def test_unreadable_winner_reports_a_clone_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A clone completed by another run after the top check is reused, not wiped.
+        request = VcsRequest("git", "https://example/repo.git", "a" * 40, "")
+        dest = tmp_path / "vcs" / _repo_key(request.repo_url) / request.ref
+        refused = PermissionError("cannot read the completion marker")
 
-        In the window between the top completion check and the pre-clone wipe, a
-        concurrent run renames its finished clone into place. The wipe re-checks
-        the marker so the completed tree survives.
-        """
-        sha = "b" * 40
-        repo_key = "0123456789abcdef"
-        dest = tmp_path / "vcs" / repo_key / sha
-        _mark_complete(dest)
-        payload = dest / "content.txt"
-        payload.write_text("kept")
-        monkeypatch.setattr("nab_index.vcs._checkout._repo_key", lambda _url: repo_key)
+        def publish_winner(_url: str, _sha: str, _stage: Path) -> None:
+            _mark_complete(dest)
 
-        checks = {"count": 0}
+        def check_marker(path: Path) -> bool:
+            if path.exists():
+                raise refused
 
-        def racy_clone_complete(target: Path) -> bool:
-            checks["count"] += 1
-            if checks["count"] == 1:
-                return False
-            return _clone_complete(target)
+            return False
+
+        monkeypatch.setattr("nab_index.vcs._checkout._shallow_clone", publish_winner)
+        monkeypatch.setattr("nab_index.vcs._checkout._clone_complete", check_marker)
+
+        with pytest.raises(VcsCloneError, match="completion marker") as caught:
+            prepare_clone(tmp_path, request, require_pin=True)
+
+        assert caught.value.__cause__ is refused
+        assert list(dest.parent.iterdir()) == [dest]
+
+    def test_reuses_a_checkout_completed_after_the_first_lookup(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        request = VcsRequest("git", "https://example/repo.git", "b" * 40, "pkg")
+        dest = tmp_path / "vcs" / _repo_key(request.repo_url) / request.ref
+
+        def publish_after_lookup(path: Path) -> bool:
+            found = _clone_complete(path)
+            if not found:
+                # The peer publishes after our initial read of the completion marker.
+                _mark_complete(path)
+                (path / "content.txt").write_text("kept")
+            return found
 
         monkeypatch.setattr(
-            "nab_index.vcs._checkout._clone_complete", racy_clone_complete
+            "nab_index.vcs._checkout._clone_complete", publish_after_lookup
         )
+        monkeypatch.setattr(subprocess, "run", _refuse_git)
 
-        def fake_run(cmd: list[str], **kwargs: object) -> object:
-            cwd = Path(str(kwargs["cwd"]))
-            if cmd[:2] == ["git", "init"]:
-                (cwd / ".git").mkdir(exist_ok=True)
-            return type("P", (), {"returncode": 0})()
+        clone = prepare_clone(tmp_path, request, require_pin=True)
 
-        monkeypatch.setattr(subprocess, "run", fake_run)
-        req = VcsRequest("git", "https://example/repo.git", sha, "")
-        clone = prepare_clone(tmp_path, req, require_pin=True)
         assert clone.path == dest
-        assert payload.read_text() == "kept"
+        assert clone.commit_sha == request.ref
+        assert clone.subdirectory == request.subdirectory
+        assert (dest / "content.txt").read_text() == "kept"
 
 
 def _deny_below(monkeypatch: pytest.MonkeyPatch, ancestor: Path) -> None:
