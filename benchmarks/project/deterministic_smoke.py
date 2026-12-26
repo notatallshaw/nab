@@ -28,10 +28,10 @@ from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
     from typing import Protocol, TypeGuard
 
-    from packaging.pylock import Pylock
+    from packaging.pylock import Package, Pylock
 
     from nab_provider.fetch_port import Waitable
     from nab_provider.targets.model import ResolveTarget
@@ -61,14 +61,16 @@ from nab_project.resolve import (
     build_lock_input,
     resolve_with_coordinator,
 )
-from nab_project.toml_io import load_path
+from nab_project.toml_io import is_table, load_path
 from nab_provider.index.config import IndexConfig
 from nab_provider.provider import ResolutionStrategy
 from nab_provider.targets.matrix import Matrix
 from nab_provider.targets.selectors import environment_declaration
 from nab_provider.targets.tags import PlatformSpec
 
+from ._shared.json import json_sha256
 from ._shared.resolution import proved_conflict
+from ._shared.source import is_sha256
 
 BENCHMARKS_DIR = Path(__file__).parent
 SMOKE_DIR = BENCHMARKS_DIR / "smoke"
@@ -101,6 +103,8 @@ _PACKAGE_KEYS = frozenset(
     {"name", "version", "dependencies", "requires-python", "provides-extra"}
 )
 _FAMILY_KEYS = frozenset({"kind", "prefix", "size"})
+# Each family exercises at least two releases or two links in the dependency chain.
+_MIN_FAMILY_SIZE = 2
 
 _SCENARIO_DOCUMENT_KEYS = frozenset({"suite", "scenario"})
 _SUITE_KEYS = frozenset({"schema"})
@@ -499,21 +503,16 @@ def _expand_family(raw: Mapping[str, object], label: str) -> list[Distribution]:
     _reject_unknown(raw, _FAMILY_KEYS, label)
 
     kind = raw.get("kind")
-    if kind not in {
+    if kind not in (
         "pip-deep-backtracking",
         "pip-deep-backtracking-unsatisfiable",
         "deep-backjump",
-    }:
+    ):
         _fail(f"{label}.kind is not supported")
     prefix = raw.get("prefix")
     size = raw.get("size")
-    if (
-        not isinstance(prefix, str)
-        or not isinstance(size, int)
-        or isinstance(size, bool)
-        or size < 2
-    ):
-        _fail(f"{label} needs a string prefix and size >= 2")
+    if not isinstance(prefix, str) or type(size) is not int or size < _MIN_FAMILY_SIZE:
+        _fail(f"{label} needs a string prefix and size >= {_MIN_FAMILY_SIZE}")
     _validate_name(prefix, f"{label}.prefix")
 
     if kind == "deep-backjump":
@@ -523,6 +522,19 @@ def _expand_family(raw: Mapping[str, object], label: str) -> list[Distribution]:
         size,
         unsatisfiable=kind == "pip-deep-backtracking-unsatisfiable",
     )
+
+
+def _tables(
+    document: Mapping[str, object], name: str
+) -> Iterator[Mapping[str, object]]:
+    rows = document.get(name, [])
+    if not isinstance(rows, list):
+        _fail(f"{name} must be an array of tables")
+
+    for index, row in enumerate(rows):
+        if not is_table(row):
+            _fail(f"{name}[{index}] must be a table")
+        yield row
 
 
 def load_fixture(path: Path = FIXTURE_PATH) -> tuple[list[Distribution], str]:
@@ -539,42 +551,25 @@ def load_fixture(path: Path = FIXTURE_PATH) -> tuple[list[Distribution], str]:
         _fail("fixture.schema must be 1")
 
     expected_digest = fixture.get("sha256")
-    if (
-        not isinstance(expected_digest, str)
-        or len(expected_digest) != 64
-        or any(character not in "0123456789abcdef" for character in expected_digest)
-    ):
+    if not is_sha256(expected_digest):
         _fail("fixture.sha256 must be a lowercase 64-character hex digest")
 
-    packages = document.get("package", [])
-    families = document.get("family", [])
-    if not isinstance(packages, list):
-        _fail("package must be an array of tables")
-    if not isinstance(families, list):
-        _fail("family must be an array of tables")
-
-    distributions: list[Distribution] = []
-    for index, raw in enumerate(packages):
-        if not isinstance(raw, dict):
-            _fail(f"package[{index}] must be a table")
-        distributions.append(_distribution(raw, f"package[{index}]"))
-    for index, raw in enumerate(families):
-        if not isinstance(raw, dict):
-            _fail(f"family[{index}] must be a table")
+    distributions = [
+        _distribution(raw, f"package[{index}]")
+        for index, raw in enumerate(_tables(document, "package"))
+    ]
+    for index, raw in enumerate(_tables(document, "family")):
         distributions.extend(_expand_family(raw, f"family[{index}]"))
+
     if not distributions:
         _fail("fixture must contain at least one package")
 
-    keys = [
-        (canonicalize_name(dist.name, validate=True), dist.version)
-        for dist in distributions
-    ]
-    if len(keys) != len(set(keys)):
+    records = _fixture_distribution_map(distributions)
+    if len(records) != len(distributions):
         _fail("fixture contains duplicate name/version records")
 
-    # The suite runs offline, so a dependency on a name the fixture never
-    # publishes would surface as a resolve failure rather than a manifest bug.
-    names = {name for name, _version in keys}
+    # Report missing fixtures before an offline solve can mistake them for conflicts.
+    names = {name for name, _version in records}
     for dist in distributions:
         for dependency in dist.dependencies:
             requirement = Requirement(dependency)
@@ -643,6 +638,16 @@ def _parse_expected_targets(
     return tuple(expected)
 
 
+def _resolution(raw: Mapping[str, object], label: str) -> ResolutionStrategy | None:
+    if "resolution" not in raw:
+        return None
+
+    try:
+        return ResolutionStrategy(str(raw["resolution"]))
+    except ValueError as exc:
+        _fail(f"{label}.resolution is invalid: {exc}")
+
+
 def _parse_scenario(raw: Mapping[str, object], index: int) -> Scenario:
     """Parse one `[[scenario]]` table into its declared resolver inputs."""
     label = f"scenario[{index}]"
@@ -664,18 +669,12 @@ def _parse_scenario(raw: Mapping[str, object], index: int) -> Scenario:
     mode = str(raw["mode"])
     if mode not in {"specific", "universal"}:
         _fail(f"{label}.mode must be specific or universal")
-    # Absent means "leave the product default alone", which prepare_scenario and
-    # _resolve_once each honour by not passing the argument at all.
+    # Leave an omitted alignment setting to the resolver.
     alignment = raw.get("align-across-targets")
     if alignment is not None and not isinstance(alignment, bool):
         _fail(f"{label}.align-across-targets must be a boolean")
 
-    resolution = None
-    if "resolution" in raw:
-        try:
-            resolution = ResolutionStrategy(str(raw["resolution"]))
-        except ValueError as exc:
-            _fail(f"{label}.resolution is invalid: {exc}")
+    resolution = _resolution(raw, label)
 
     expected = _parse_expected_targets(raw, label, outcome)
     requirements = _as_strings(raw.get("requirements", []), f"{label}.requirements")
@@ -717,15 +716,10 @@ def load_scenarios(path: Path = SCENARIOS_PATH) -> list[Scenario]:
     if type(schema) is not int or schema != 1:
         _fail("suite.schema must be 1")
 
-    raw_scenarios = document.get("scenario", [])
-    if not isinstance(raw_scenarios, list):
-        _fail("scenario must be an array of tables")
-    scenarios: list[Scenario] = []
-    for index, raw in enumerate(raw_scenarios):
-        if not isinstance(raw, dict):
-            _fail(f"scenario[{index}] must be a table")
-        scenarios.append(_parse_scenario(raw, index))
-
+    scenarios = [
+        _parse_scenario(raw, index)
+        for index, raw in enumerate(_tables(document, "scenario"))
+    ]
     ids = [scenario.id for scenario in scenarios]
     if not ids:
         _fail("scenario document must contain at least one scenario")
@@ -818,17 +812,6 @@ def file_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _canonical_hash(value: object) -> str:
-    """Hash a JSON-representable value under a single canonical encoding."""
-    encoded = json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=True,
-    ).encode()
-    return hashlib.sha256(encoded).hexdigest()
-
-
 def _fixture_storage_manifest(root: Path) -> tuple[list[_StorageEntry], int]:
     """Record the stat of every entry under a resolved fixture tree.
 
@@ -918,7 +901,7 @@ def fixture_access_identity(
         "st_ino": root_record["st_ino"],
         "entry_count": len(records),
         "file_count": file_count,
-        "stat_manifest_sha256": _canonical_hash(records),
+        "stat_manifest_sha256": json_sha256(records),
     }
 
 
@@ -1227,6 +1210,45 @@ def _validate_lock_environments(
         _fail("emitted lock environments do not cover each exact target cell once")
 
 
+def _validate_fixture_wheel(
+    package: Package,
+    key: tuple[str, str],
+    index_root: Path,
+    expected: tuple[Path, str],
+) -> None:
+    """Require exactly the wheel the fixture published for this version."""
+    if any(
+        value is not None
+        for value in (
+            package.vcs,
+            package.directory,
+            package.archive,
+            package.sdist,
+        )
+    ):
+        _fail(f"lock package {key} uses a direct source or sdist")
+    if package.index != index_root.resolve().as_uri():
+        _fail(f"lock package {key} uses a non-fixture index")
+
+    wheels = package.wheels or ()
+    if len(wheels) != 1:
+        _fail(f"lock package {key} does not select exactly one fixture wheel")
+    wheel = wheels[0]
+    if (wheel.url is None) == (wheel.path is None):
+        _fail(f"lock package {key} must have exactly one wheel URL or path")
+
+    # Hashing the file at the recorded location catches a lock that quotes the
+    # right digest beside the wrong artifact.
+    location = _artifact_location(str(wheel.url or wheel.path), index_root)
+    expected_path, expected_digest = expected
+    if location != expected_path or wheel.filename != expected_path.name:
+        _fail(f"lock package {key} wheel is outside the fixture")
+    if wheel.hashes.get("sha256") != expected_digest or file_sha256(location) != (
+        expected_digest
+    ):
+        _fail(f"lock package {key} wheel SHA-256 is invalid")
+
+
 def _validate_lock_artifacts(
     lock: Pylock,
     result: ResolveResult,
@@ -1260,39 +1282,7 @@ def _validate_lock_artifacts(
         if key not in fixture or key not in inventory:
             _fail(f"lock selected non-fixture package {key}")
 
-        # The fixture publishes wheels only, so any other source is a defect in
-        # the lock rather than a property of the input.
-        if any(
-            value is not None
-            for value in (
-                package.vcs,
-                package.directory,
-                package.archive,
-                package.sdist,
-            )
-        ):
-            _fail(f"lock package {key} uses a direct source or sdist")
-        if package.index != index_root.resolve().as_uri():
-            _fail(f"lock package {key} uses a non-fixture index")
-
-        wheels = tuple(package.wheels or ())
-        if len(wheels) != 1:
-            _fail(f"lock package {key} does not select exactly one fixture wheel")
-        wheel = wheels[0]
-        if (wheel.url is None) == (wheel.path is None):
-            _fail(f"lock package {key} must have exactly one wheel URL or path")
-
-        # Hashing the file at the recorded location catches a lock that quotes the
-        # right digest beside the wrong artifact.
-        location = _artifact_location(str(wheel.url or wheel.path), index_root)
-        expected_path, expected_digest = inventory[key]
-        if location != expected_path or wheel.filename != expected_path.name:
-            _fail(f"lock package {key} wheel is outside the fixture")
-        if wheel.hashes.get("sha256") != expected_digest or file_sha256(location) != (
-            expected_digest
-        ):
-            _fail(f"lock package {key} wheel SHA-256 is invalid")
-
+        _validate_fixture_wheel(package, key, index_root, inventory[key])
         distribution = fixture[key]
         expected_package_python = (
             SpecifierSet(distribution.requires_python)

@@ -7,7 +7,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sys
 from decimal import Decimal
@@ -15,49 +14,28 @@ from fractions import Fraction
 from pathlib import Path
 from typing import NamedTuple, NoReturn, TypeGuard
 
-from ._shared.json import read_benchmark_json
-from ._shared.source import same_clean_source
+from ._shared.json import json_sha256, read_benchmark_json
+from ._shared.source import is_sha256, same_clean_source
 from ._shared.standard_result import (
+    MANIFEST_FIELDS,
+    MANIFEST_FILENAME,
+    MANIFEST_SCHEMA,
     STAT_LABELS,
     StandardResult,
+    execution_directory,
+    is_exact_partition,
+    standard_directory,
     valid_outcome,
+    valid_result_stem,
+    valid_scenario_name,
     valid_statistics,
 )
 
 RESULTS_DIR = Path(__file__).parent / "results"
-MANIFEST_FILENAME = "_standard_manifest.json"
-MANIFEST_SCHEMA = 4
-_RESERVED_DIRECTORIES = frozenset({"universal", "universal-selected"})
-_MANIFEST_FIELDS = frozenset(
-    {
-        "benchmark_schema",
-        "commit",
-        "source_start",
-        "source_end",
-        "mode",
-        "strategies",
-        "settings",
-        "corpus_hash",
-        "corpus_files",
-        "selected_files",
-        "available_logical_keys",
-        "selected_logical_keys",
-        "completed_logical_keys",
-        "unsupported_logical_keys",
-        "requires_matching_host_logical_keys",
-        "inapplicable_logical_keys",
-        "available_execution_keys",
-        "selected_execution_keys",
-        "completed_execution_keys",
-        "unsupported_execution_keys",
-        "file_execution_keys",
-        "complete",
-    }
-)
 _LIST_FIELDS = tuple(
     sorted(
         field
-        for field in _MANIFEST_FIELDS
+        for field in MANIFEST_FIELDS
         if field.endswith("_keys")
         or field in {"strategies", "corpus_files", "selected_files"}
     )
@@ -129,14 +107,6 @@ def _has_fields(
     return isinstance(value, dict) and value.keys() == expected
 
 
-def _is_sha256(value: object) -> bool:
-    return (
-        isinstance(value, str)
-        and len(value) == 64
-        and all(character in "0123456789abcdef" for character in value)
-    )
-
-
 def _validate_settings(value: object, run_dir: Path) -> None:
     if not _has_fields(value, _STANDARD_SETTINGS_FIELDS):
         _fail(f"invalid standard benchmark settings: {run_dir}")
@@ -168,7 +138,7 @@ def _validate_settings(value: object, run_dir: Path) -> None:
         )
         or type(host["wheel_tags_count"]) is not int
         or host["wheel_tags_count"] <= 0
-        or not _is_sha256(host["wheel_tags_hash"])
+        or not is_sha256(host["wheel_tags_hash"])
     ):
         _fail(f"invalid standard benchmark host identity: {run_dir}")
 
@@ -176,17 +146,11 @@ def _validate_settings(value: object, run_dir: Path) -> None:
 def _execution_map(logical_keys: list[str], strategies: list[str]) -> dict[str, str]:
     executions: dict[str, str] = {}
     for logical_key in logical_keys:
-        stem, separator, name = logical_key.partition(":")
-        if (
-            not separator
-            or not stem
-            or not name
-            or ":" in name
-            or any(character in stem + name for character in "/\\")
-        ):
+        stem, _, name = logical_key.partition(":")
+        if not valid_result_stem(stem) or not valid_scenario_name(name):
             _fail(f"invalid logical benchmark key: {logical_key!r}")
         for strategy in strategies:
-            directory = stem if strategy == "highest" else f"{stem}-{strategy}"
+            directory = execution_directory(stem, strategy)
             execution_key = f"{directory}/{name}.json"
             if execution_key in executions:
                 _fail(f"colliding benchmark key: {execution_key!r}")
@@ -194,36 +158,13 @@ def _execution_map(logical_keys: list[str], strategies: list[str]) -> dict[str, 
     return executions
 
 
-def _exact_partition(whole: list[str], *parts: list[str]) -> bool:
-    combined = [item for part in parts for item in part]
-    return len(combined) == len(set(combined)) and sorted(combined) == whole
-
-
 def _actual_result_keys(run_dir: Path) -> list[str]:
-    """List regular standard result JSON files below a run directory."""
-    keys: list[str] = []
     try:
-        paths = run_dir.rglob("*")
-        for path in paths:
-            relative = path.relative_to(run_dir)
-            if relative.parts[0] in _RESERVED_DIRECTORIES:
-                if len(relative.parts) == 1 and (
-                    path.is_symlink() or not path.is_dir()
-                ):
-                    _fail(f"reserved result path is not a directory: {path}")
-                continue
-            if path.is_symlink():
-                _fail(f"benchmark result path is a symlink: {path}")
-            if path.suffix.casefold() != ".json":
-                continue
-            if not path.is_file():
-                _fail(f"benchmark result path is not regular: {path}")
-            key = relative.as_posix()
-            if key not in {MANIFEST_FILENAME, "_provenance.json"}:
-                keys.append(key)
+        return standard_directory(run_dir).execution_keys
     except OSError as exc:
         _fail(f"unreadable benchmark directory: {run_dir}", exc)
-    return sorted(keys)
+    except ValueError as exc:
+        _fail(str(exc), exc)
 
 
 def _validate_manifest_identity(
@@ -240,7 +181,7 @@ def _validate_manifest_identity(
         _fail(f"standard benchmark manifest does not own {run_dir}")
     if not same_clean_source(data["source_start"], data["source_end"]):
         _fail(f"standard benchmark source is not clean and stable: {run_dir}")
-    if not _is_sha256(data["corpus_hash"]):
+    if not is_sha256(data["corpus_hash"]):
         _fail(f"invalid standard benchmark identity: {run_dir}")
     _validate_settings(data["settings"], run_dir)
 
@@ -269,13 +210,18 @@ def _validate_manifest_partitions(
     inapplicable = lists["inapplicable_logical_keys"]
     available_keys = lists["available_execution_keys"]
     selected_keys = lists["selected_execution_keys"]
+    corpus = set(lists["corpus_files"])
+    files = set(lists["selected_files"])
+
     if (
-        not set(selected) <= set(available)
+        any(key.partition(":")[0] not in corpus for key in available)
+        or selected != [key for key in available if key.partition(":")[0] in files]
         or not set(requires_matching_host) <= set(selected)
         or not set(inapplicable) <= set(requires_matching_host)
-        or not _exact_partition(selected, completed, unsupported, inapplicable)
+        or not is_exact_partition(selected, completed, unsupported, inapplicable)
     ):
         _fail(f"invalid logical benchmark partition: {run_dir}")
+
     available_map = _execution_map(available, strategies)
     selected_map = _execution_map(selected, strategies)
     completed_map = _execution_map(completed, strategies)
@@ -289,7 +235,7 @@ def _validate_manifest_partitions(
     if (
         completed_keys != sorted(completed_map)
         or unsupported_keys != sorted(unsupported_map)
-        or not _exact_partition(
+        or not is_exact_partition(
             selected_keys,
             completed_keys,
             unsupported_keys,
@@ -307,15 +253,11 @@ def _validate_manifest_partitions(
 
 def _validate_manifest(run_dir: Path) -> tuple[dict[str, object], dict[str, str]]:
     data = _read_json(run_dir / MANIFEST_FILENAME)
-    if not _has_fields(data, _MANIFEST_FIELDS):
+    if not _has_fields(data, MANIFEST_FIELDS):
         _fail(f"invalid standard benchmark manifest: {run_dir}")
 
     lists = _validate_manifest_identity(data, run_dir)
     return data, _validate_manifest_partitions(lists, run_dir)
-
-
-def _settings_hash(settings: object) -> str:
-    return hashlib.sha256(_canonical_json(settings).encode()).hexdigest()
 
 
 def _validate_result(
@@ -331,6 +273,16 @@ def _validate_result(
     input_data = data.get("input")
     if not isinstance(input_data, dict):
         _fail(f"invalid benchmark input: {path}")
+
+    # The writer omits the default, but every other strategy needs its own directory.
+    strategy = input_data.get("resolution", "highest")
+    stem, _, _ = logical_key.partition(":")
+    if (
+        not isinstance(strategy, str)
+        or execution_directory(stem, strategy) != path.parent.name
+    ):
+        _fail(f"resolution strategy does not match the benchmark result path: {path}")
+
     provenance = {
         "benchmark_schema": manifest["benchmark_schema"],
         "commit": manifest["commit"],
@@ -361,7 +313,7 @@ def load_run(run_dir: Path) -> BenchmarkRun:
     if run_dir.is_symlink() or not run_dir.is_dir():
         _fail(f"no standard benchmark results in {run_dir}")
     manifest, logical_by_execution = _validate_manifest(run_dir)
-    settings_hash = _settings_hash(manifest["settings"])
+    settings_hash = json_sha256(manifest["settings"])
     results = {
         key: _validate_result(run_dir / key, key, logical_key, manifest, settings_hash)
         for key, logical_key in sorted(logical_by_execution.items())
@@ -395,6 +347,7 @@ def require_comparable(first: BenchmarkRun, second: BenchmarkRun) -> None:
 
 
 def percent_change(old: float, new: float) -> str:
+    """Format a relative change without losing large integer counters."""
     if old == 0:
         return "+inf%" if new != 0 else "0.0%"
     # Preserve integer counters and round even ratios too large for a float.
@@ -456,6 +409,7 @@ def compare_scenario(data1: StandardResult, data2: StandardResult, label: str) -
 
 
 def main(argv: list[str] | None = None) -> None:
+    """Compare two complete runs after checking their inputs and results."""
     parser = argparse.ArgumentParser(
         description="Compare two complete nab benchmark result sets"
     )

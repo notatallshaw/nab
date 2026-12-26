@@ -78,6 +78,57 @@ def authoritative_result_paths(
     return (paths, commit, source) if all(path.is_file() for path in paths) else None
 
 
+def _print_report(target_dir: Path, records: list[UniversalResult]) -> int:
+    print(f"Results from {target_dir.relative_to(RESULTS_DIR.parent)}\n")
+    print(
+        "| Scenario | Tuples | OK | Pkgs | Diverge | Lock"
+        " | Decisions | Wall (s) | Reason |"
+    )
+    print("|---|---:|---:|---:|---:|:---:|---:|---:|---|")
+    checked = 0
+    inconsistent = 0
+    passed = True
+    for record in records:
+        stats = record["stats"]
+        outcome = record["result"]
+        accepted = meets_expectations(record)
+
+        if outcome["timed_out"]:
+            suffix = " (TIMEOUT)"
+        elif outcome["expected_failure"]:
+            suffix = " (EXPECTED FAIL)"
+        elif accepted:
+            suffix = ""
+        else:
+            suffix = " (FAIL)"
+        passed = passed and accepted
+
+        lock_consistent = outcome["lock_consistent"]
+        lock_cell = "-"
+        if lock_consistent is not None:
+            checked += 1
+            inconsistent += not lock_consistent
+            lock_cell = "ok" if lock_consistent else "BAD"
+
+        print(
+            f"| {record['input']['scenario']}{suffix}"
+            f" | {stats['tuples_total']}"
+            f" | {stats['tuples_ok']}"
+            f" | {stats['merged_packages']}"
+            f" | {stats['diverging_packages']}"
+            f" | {lock_cell}"
+            f" | {stats['decisions_total']}"
+            f" | {stats['wall_time_seconds']:.2f}"
+            f" | {record['reason']} |"
+        )
+
+    print(
+        f"\nlock consistency: {checked - inconsistent}/{checked} successful locks "
+        f"reproduce every tuple's solution"
+    )
+    return 0 if passed and not inconsistent else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     """Print a markdown table with one row per scenario."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -127,59 +178,7 @@ def main(argv: list[str] | None = None) -> int:
 
         records.append(data)
 
-    print(f"Results from {target_dir.relative_to(RESULTS_DIR.parent)}\n")
-    print(
-        "| Scenario | Tuples | OK | Pkgs | Diverge | Lock"
-        " | Decisions | Wall (s) | Reason |"
-    )
-    print("|---|---:|---:|---:|---:|:---:|---:|---:|---|")
-    checked = 0
-    inconsistent = 0
-    unexpected_failures = 0
-    for record in records:
-        stats = record["stats"]
-        outcome = record["result"]
-        accepted = meets_expectations(record)
-
-        if outcome["timed_out"]:
-            suffix = " (TIMEOUT)"
-        elif outcome["expected_failure"]:
-            suffix = " (EXPECTED FAIL)"
-        elif accepted:
-            suffix = ""
-        else:
-            suffix = " (FAIL)"
-        if not accepted:
-            unexpected_failures += 1
-
-        lock_consistent = outcome["lock_consistent"]
-        if lock_consistent is None:
-            lock_cell = "-"
-        elif lock_consistent:
-            lock_cell = "ok"
-            checked += 1
-        else:
-            lock_cell = "BAD"
-            checked += 1
-            inconsistent += 1
-
-        print(
-            f"| {record['input']['scenario']}{suffix}"
-            f" | {stats['tuples_total']}"
-            f" | {stats['tuples_ok']}"
-            f" | {stats['merged_packages']}"
-            f" | {stats['diverging_packages']}"
-            f" | {lock_cell}"
-            f" | {stats['decisions_total']}"
-            f" | {stats['wall_time_seconds']:.2f}"
-            f" | {record['reason']} |"
-        )
-
-    print(
-        f"\nlock consistency: {checked - inconsistent}/{checked} successful locks "
-        f"reproduce every tuple's solution"
-    )
-    return 1 if inconsistent or unexpected_failures else 0
+    return _print_report(target_dir, records)
 
 
 if __name__ == "__main__":

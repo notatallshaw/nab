@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import signal
 import sys
 from contextlib import contextmanager
@@ -221,9 +220,3 @@ class BenchmarkHost:
         finally:
             alarm(0)
             signal.signal(sigalrm, previous_handler)
-
-
-def settings_hash(settings: Mapping[str, object]) -> str:
-    """Hash the effective settings stored once in the run manifest."""
-    encoded = json.dumps(settings, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(encoded).hexdigest()

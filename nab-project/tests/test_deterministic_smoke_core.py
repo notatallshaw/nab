@@ -875,6 +875,20 @@ def test_scenario_and_fixture_contracts_reject_malformed_inputs(
         smoke.load_fixture(path_shaped_name)
 
 
+@pytest.mark.parametrize("kind", ["[]", "{}"])
+def test_fixture_family_requires_a_known_kind(tmp_path: Path, kind: str) -> None:
+    fixture = tmp_path / "fixture.toml"
+    digest = "a" * 64
+    fixture.write_text(
+        f'[fixture]\nschema = 1\nsha256 = "{digest}"\n'
+        f'[[family]]\nkind = {kind}\nprefix = "family"\nsize = 2\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(smoke.SmokeContractError, match=r"family\[0\]\.kind"):
+        smoke.load_fixture(fixture)
+
+
 def test_nab_lock_validation_accepts_the_fixture_lock(
     basic_lock_case: _LockValidationCase,
 ) -> None:

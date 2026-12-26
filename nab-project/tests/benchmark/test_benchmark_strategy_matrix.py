@@ -32,6 +32,7 @@ from benchmarks.project._shared.host import (
     BenchmarkHost,
     parse_target_marker_environment,
 )
+from benchmarks.project._shared.json import json_sha256
 from nab_project import toml_writer
 from nab_project.fetch.indexes import index_routes
 from nab_project.toml_io import load_path, require_table
@@ -959,10 +960,8 @@ def test_manifest_matching_host_census_is_explicit() -> None:
         commit="run",
         mode="default",
         all_rows=rows,
-        selected_rows=rows,
-        corpus_files=["test.toml"],
-        selected_files=["test.toml"],
-        strategies=strategies,
+        corpus_files=["test"],
+        selected_files=["test"],
         corpus_hash="a" * 64,
         plan=plan,
         settings=scenarios.standard_benchmark_settings(host),
@@ -1364,7 +1363,7 @@ def test_process_scenario_uses_the_planned_target(
         commit="run",
         source=_CLEAN_SOURCE.copy(),
         corpus_hash="f" * 64,
-        settings_digest=scenarios.settings_hash(settings),
+        settings_digest=json_sha256(settings),
     )
     calls: list[PreparedRun] = []
 
@@ -3234,6 +3233,13 @@ def test_result_paths_reject_symlinked_namespaces(
     with pytest.raises(ValueError, match="direct, real directory"):
         scenarios._result_directory("run")
 
+    protected = outside / "saved.json"
+    protected.write_text("{}")
+    with pytest.raises(ValueError, match="real directory"):
+        scenarios.prepare_standard_result_namespace(results / "run", {}, [], force=True)
+
+    assert protected.read_text() == "{}"
+
     (results / "run").unlink()
     run = results / "run"
     run.mkdir()
@@ -3271,7 +3277,12 @@ def test_standard_namespace_rejects_a_file_at_a_reserved_directory(
 
 
 @pytest.mark.parametrize(
-    ("member", "directory"), [("Universal", True), ("_Provenance.json", False)]
+    ("member", "directory"),
+    [
+        ("Universal", True),
+        ("_Provenance.json", False),
+        ("_Standard_Manifest.json", False),
+    ],
 )
 def test_standard_namespace_rejects_nonportable_reserved_name_casing(
     tmp_path: Path,
@@ -3729,10 +3740,9 @@ def test_standard_runner_output_is_accepted_by_the_comparator(
     run = compare.load_run(manifest_path.parent)
 
     assert run.manifest == json.loads(manifest_path.read_text())
+    digest = json_sha256(run.manifest["settings"])
     assert all(
-        result["input"]["settings_hash"]
-        == compare._settings_hash(run.manifest["settings"])
-        for result in run.results.values()
+        result["input"]["settings_hash"] == digest for result in run.results.values()
     )
 
 
