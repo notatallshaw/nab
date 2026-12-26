@@ -360,6 +360,7 @@ class _LiveProvider(
         if self.deferred_build:
             if not self._choice_budget:
                 raise _RetryWithBuildError
+
             self._choice_budget -= 1
         else:
             self._choice_budget += 1
@@ -386,6 +387,7 @@ class _LiveProvider(
         # Limit only this trial. Keep older wheels available and discard
         # any proof of failure that relied on skipping these files.
         self.deferred_build = True
+
         # In addition to replay, allow each request a first choice and
         # one alternative. Discovering more versions cannot grow this budget.
         self._choice_budget += 2 * len(self.roots)
@@ -467,6 +469,7 @@ class _LiveProvider(
             not domain.is_empty for domain in dependencies.values()
         ):
             self._tried.add(self.tokens.files[package.candidate].package)
+
         return dependencies
 
 

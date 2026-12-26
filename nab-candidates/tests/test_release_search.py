@@ -1243,12 +1243,10 @@ def test_live_files_only_change_the_plan_if_it_avoids_a_build(
         host.metadata[file] = VersionCandidateMetadata(dependencies, ())
 
     # The installed copy and wheel have distinct identities at the same version.
-    roots = dict.fromkeys(("client", "lib", "plugin"), VersionRange.full())
-    session = PythonFileResolution.from_catalogue(
+    roots = _roots("client", "lib", "plugin")
+    session = from_catalogue(
         host,
         roots,
-        (),
-        {},
         try_live=True,
         defer_builds=defer_builds,
         extend_exact_listings=False,
@@ -1275,11 +1273,12 @@ def test_live_files_preserve_a_build_required_by_a_pin(pinned: str) -> None:
         host.metadata[file] = VersionCandidateMetadata(
             {"lib": VersionRange.singleton(library.version)}, ()
         )
-    roots = dict.fromkeys(("client", "plugin"), VersionRange.full())
+
+    roots = _roots("client", "plugin")
     roots[pinned] = VersionRange.singleton(Version("2"))
 
     result = CandidateResolution.from_catalogue(
-        host, roots, (), {}, defer_builds=True, extend_exact_listings=False
+        host, roots, defer_builds=True, extend_exact_listings=False
     ).solve()
 
     assert result.candidates == {"client": newer, "plugin": archive, "lib": high}
@@ -1299,10 +1298,10 @@ def test_build_trial_does_not_read_the_entire_client_history(versions: int) -> N
     host.metadata[wheel] = VersionCandidateMetadata(
         {"lib": VersionRange.singleton(low.version)}, ()
     )
-    roots = dict.fromkeys(("client", "plugin"), VersionRange.full())
+    roots = _roots("client", "plugin")
 
     session = CandidateResolution.from_catalogue(
-        host, roots, (), {}, defer_builds=True, extend_exact_listings=False
+        host, roots, defer_builds=True, extend_exact_listings=False
     )
 
     result = session.solve()
@@ -1342,9 +1341,9 @@ def test_build_trial_does_not_replay_a_chain_at_every_level(
             )
 
     requests = ("step0", "lib", "plugin") if direct else ("step0", "plugin")
-    roots = dict.fromkeys(requests, VersionRange.full())
+    roots = _roots(*requests)
     session = CandidateResolution.from_catalogue(
-        host, roots, (), {}, defer_builds=True, extend_exact_listings=False
+        host, roots, defer_builds=True, extend_exact_listings=False
     )
 
     result = session.solve()
@@ -1384,8 +1383,6 @@ def test_missing_dependency_does_not_trigger_a_second_search(
     result = CandidateResolution.from_catalogue(
         host,
         roots,
-        (),
-        {},
         defer_builds=True,
         extend_exact_listings=False,
         max_rounds=budget,
@@ -1409,9 +1406,10 @@ def test_live_files_keep_other_wheels_when_deferring_a_build(
     if older_wheel:
         host.metadata[fallback] = VersionCandidateMetadata({}, ())
 
-    roots = dict.fromkeys(("lib", "plugin"), VersionRange.full())
+    roots = _roots("lib", "plugin")
+
     result = CandidateResolution.from_catalogue(
-        host, roots, (), {}, defer_builds=True, extend_exact_listings=False
+        host, roots, defer_builds=True, extend_exact_listings=False
     ).solve()
 
     assert archive not in host.reads
@@ -1427,9 +1425,7 @@ def test_build_deferral_cannot_restore_a_rejected_file() -> None:
     host.facts[source] = None
     session = CandidateResolution.from_catalogue(
         host,
-        {"plugin": VersionRange.full()},
-        (),
-        {},
+        _roots("plugin"),
         defer_builds=True,
         extend_exact_listings=False,
     )
@@ -1447,8 +1443,8 @@ def test_build_deferral_keeps_a_first_choice_source_in_release_search() -> None:
     host = ArchiveCatalogue(source, wheel)
 
     # One decision and the completion check leave no room to restart.
-    result = PythonFileResolution.from_catalogue(
-        host, {"app": VersionRange.full()}, (), {}, defer_builds=True, max_rounds=2
+    result = from_catalogue(
+        host, _roots("app"), defer_builds=True, max_rounds=2
     ).solve()
 
     assert result.candidates == {"app": source}
@@ -1470,7 +1466,7 @@ def test_build_deferral_ignores_unavailable_wheels(excluded_by: str) -> None:
         "runtime": VersionRange.singleton(runtime.version),
         "app": VersionRange.full(),
     }
-    constraints = {}
+    constraints: dict[str, VersionRange] = {}
     allowed = Requirement("app>=2").specifier.to_range()
     if excluded_by == "root":
         roots["app"] = allowed
@@ -1480,11 +1476,10 @@ def test_build_deferral_ignores_unavailable_wheels(excluded_by: str) -> None:
         host.facts[wheel] = None
 
     # The two decisions and the completion check fit without a restart.
-    result = PythonFileResolution.from_catalogue(
+    result = from_catalogue(
         host,
         roots,
-        (),
-        constraints,
+        constraints=constraints,
         defer_builds=True,
         max_rounds=3,
     ).solve()
@@ -1516,11 +1511,9 @@ def test_release_search_respects_the_build_preference_after_a_conflict(
     )
     roots = {"lib": VersionRange.singleton(high.version), "plugin": VersionRange.full()}
 
-    result = PythonFileResolution.from_catalogue(
+    result = from_catalogue(
         host,
         roots,
-        (),
-        {},
         try_live=True,
         defer_builds=defer_builds,
         extend_exact_listings=False,
@@ -1549,9 +1542,7 @@ def test_file_search_keeps_a_preferred_source_ahead_of_an_older_wheel(
 
     result = CandidateResolution.from_catalogue(
         host,
-        dict.fromkeys(("lib", "plugin"), VersionRange.full()),
-        (),
-        {},
+        _roots("lib", "plugin"),
         try_live=try_live,
         extend_exact_listings=False,
     ).solve()
