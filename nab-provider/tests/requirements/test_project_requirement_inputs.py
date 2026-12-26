@@ -2,11 +2,33 @@
 
 import pytest
 
+from nab_provider.metadata import static_project_from_table
 from nab_provider.requirements.expand import (
     expand_extra_requirements,
     expand_project_requirements,
 )
 from nab_provider.requirements.pep508 import parse_requirement
+from nab_provider.requirements.project import project_with_static_requires_python
+
+
+def test_static_readers_reject_project_tables_with_non_string_keys() -> None:
+    document = {"project": {"name": "demo", 42: "invalid"}}
+
+    assert static_project_from_table(document) is None
+    assert project_with_static_requires_python(document, "demo") is None
+
+
+def test_dynamic_fields_affect_only_the_corresponding_static_read() -> None:
+    project = {"name": "demo", "dynamic": ["dependencies"]}
+    document = {"project": project}
+
+    assert static_project_from_table(document) is None
+    assert project_with_static_requires_python(document, "demo") is project
+
+    project["dynamic"] = ["requires-python"]
+
+    assert static_project_from_table(document) is project
+    assert project_with_static_requires_python(document, "demo") is None
 
 
 def test_cross_project_extras_keep_marker_gates_and_terminate_cycles() -> None:

@@ -29,10 +29,12 @@ def split_extra(package: str) -> tuple[str, str | None]:
     if "[" not in package:
         return (package, None)
 
-    m = _EXTRA_RE.match(package)
-    if m is None:
+    match = _EXTRA_RE.match(package)
+    if match is None:
         return (package, None)
-    return (m.group("base"), canonicalize_name(m.group("extra")))
+
+    base, extra = match.groups("")
+    return base, canonicalize_name(extra)
 
 
 def join_extra(base: str, extra: str) -> str:

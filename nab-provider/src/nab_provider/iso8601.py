@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-_FRACTIONAL_SECONDS = re.compile(r"\.(\d+)")
+_FRACTIONAL_SECONDS = re.compile(r"\.\d+")
 
 # From 3.11 ``fromisoformat`` reads the ``Z`` suffix and every fraction width
 # PEP 700 permits, so ``_to_isoformat`` is only the 3.10 fallback.
@@ -53,5 +53,5 @@ def _to_isoformat(raw: str) -> str:
 
 
 def _microseconds(match: re.Match[str]) -> str:
-    # A datetime holds microseconds, so digits past the sixth are dropped.
-    return "." + match.group(1)[:6].ljust(6, "0")
+    # Keep the decimal point and six digits of microsecond precision.
+    return match.group()[:7].ljust(7, "0")

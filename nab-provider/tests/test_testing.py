@@ -86,6 +86,26 @@ def test_generated_metadata_preserves_dependency_and_extra_semantics() -> None:
     assert metadata.provides_extra == ["feature"]
 
 
+def test_an_explicit_empty_listing_map_overrides_the_single_package() -> None:
+    port = make_coordinator([make_wheel()], listings={})
+
+    assert port.index.get_listing("pkg") is None
+
+
+def test_a_missing_sidecar_in_the_url_map_is_a_completed_request() -> None:
+    url = "https://example.org/demo.whl.metadata"
+    port = make_coordinator(
+        metadata_by_url={},
+        metadata_by_version={"1": make_metadata("demo", "1")},
+    )
+
+    ready = port.request_metadata("demo", "1", url)
+
+    assert ready.is_set()
+    assert port.index.has_metadata("demo", "1", url)
+    assert port.index.get_metadata("demo", "1", url) is None
+
+
 def test_pending_listing_arrives_only_when_waited_on() -> None:
     ready = make_wheel(package="ready")
     wheel = make_wheel(package="later")
@@ -99,6 +119,10 @@ def test_pending_listing_arrives_only_when_waited_on() -> None:
     assert port.index.get_listing("ready") == [ready]
     assert port.index.get_listing("later") is None
     assert not event.is_set()
+    calls = port.calls_to("request_listing")
+    assert calls == [("later", True)]
+
+    calls.clear()
     assert port.calls_to("request_listing") == [("later", True)]
 
     assert event.wait(0)

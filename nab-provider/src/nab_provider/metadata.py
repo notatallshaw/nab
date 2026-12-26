@@ -23,7 +23,7 @@ import logging
 import re
 from contextlib import suppress
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeGuard, cast
 
 from packaging.markers import Marker
 from packaging.requirements import Requirement
@@ -45,6 +45,7 @@ __all__ = [
     "DEPENDENCY_FIELDS",
     "WheelMetadata",
     "intern_version",
+    "is_project_table",
     "metadata_deps_are_static",
     "metadata_header_block",
     "metadata_without_description",
@@ -60,6 +61,11 @@ __all__ = [
 _DYNAMIC_FIELD_BLOCKERS = frozenset({"dependencies", "optional-dependencies"})
 
 
+def is_project_table(value: object) -> TypeGuard[dict[str, object]]:
+    """Recognize a project table from a source archive or a host's metadata."""
+    return isinstance(value, dict) and all(isinstance(key, str) for key in value)
+
+
 def static_project_from_table(
     data: Mapping[str, object],
 ) -> Mapping[str, object] | None:
@@ -71,13 +77,15 @@ def static_project_from_table(
     not provide either).
     """
     project = data.get("project")
-    if not isinstance(project, dict):
+    if not is_project_table(project):
         return None
-    dynamic_raw = project.get("dynamic")
-    if isinstance(dynamic_raw, list):
-        dynamic_set = {d for d in dynamic_raw if isinstance(d, str)}
-        if _DYNAMIC_FIELD_BLOCKERS & dynamic_set:
-            return None
+
+    dynamic = project.get("dynamic")
+    if isinstance(dynamic, list) and any(
+        isinstance(field, str) and field in _DYNAMIC_FIELD_BLOCKERS for field in dynamic
+    ):
+        return None
+
     return project
 
 
@@ -308,7 +316,8 @@ def _logical_line_boundary(text: str) -> re.Pattern[str]:
 
 def _logical_lines(text: str) -> list[str]:
     r"""Split RFC 822 logical lines while retaining folded line endings."""
-    return _logical_line_boundary(text).split(text)
+    # Both patterns are non-capturing, so split cannot insert unmatched groups.
+    return cast("list[str]", _logical_line_boundary(text).split(text))
 
 
 def _description_start(text: str) -> int:

@@ -608,13 +608,14 @@ def _build_tag_sort_key(filename: str) -> tuple[int, str]:
     if match is None:
         return (-1, "")
 
+    number, suffix = match.groups("")
     # int() refuses a digit run past CPython's conversion limit.
     try:
-        build_number = int(match.group(1))
+        build_number = int(number)
     except ValueError:
         return (-1, "")
 
-    return (build_number, match.group(2))
+    return build_number, suffix
 
 
 def _cpython_abi(py_version: tuple[int, int], *, free_threaded: bool) -> str:
