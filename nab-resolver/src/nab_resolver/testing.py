@@ -6,17 +6,16 @@ from copy import copy
 from itertools import product
 from math import prod
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Generic, TypeVar
+from typing import TYPE_CHECKING, Generic
 
 from ._compat import override
 from .errors import ResolutionError, ResolutionTerminatedError
 from .resolver import BaseProvider, Resolver
+from .types import PackageType as _PackageType
 from .types import VersionType
 
-_PackageType = TypeVar("_PackageType", bound="Hashable")
-
 if TYPE_CHECKING:
-    from collections.abc import Callable, Hashable, Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from .resolver import ResolverProvider, Solution
     from .types import DecisionPriority, Incompatibility, RangeProtocol

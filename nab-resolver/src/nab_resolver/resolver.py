@@ -29,7 +29,7 @@ __lazy_modules__ = (
 
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Final, Generic, Protocol, TypeVar
+from typing import TYPE_CHECKING, Final, Generic, Protocol
 
 from ._compat import override
 from ._search import decide, incompat_index, propagate
@@ -438,7 +438,6 @@ _STAT_FIELDS: Final = (
     "package_conflict_counts",
     "package_culprit_counts",
 )
-_StatsKey = TypeVar("_StatsKey", bound="Hashable")
 
 
 class ResolverStats(Generic[PackageType]):
@@ -505,9 +504,7 @@ class ResolverStats(Generic[PackageType]):
         self.package_conflict_counts = package_conflict_counts
         self.package_culprit_counts = package_culprit_counts
 
-    def accumulate_into(
-        self: ResolverStats[_StatsKey], total: ResolverStats[Hashable]
-    ) -> None:
+    def accumulate_into(self, total: ResolverStats[Hashable]) -> None:
         """Add this resolve's counters to a total that can mix package key types."""
         total.rounds += self.rounds
         total.decisions += self.decisions
