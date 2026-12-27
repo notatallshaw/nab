@@ -6,13 +6,14 @@ Help and refusal paths import this module, so it avoids :mod:`typing`.
 
 from __future__ import annotations
 
-__lazy_modules__ = (
-    "collections.abc",
-    "os",
-)
+__lazy_modules__ = ("os",)
 
 import os
-from collections.abc import Mapping  # noqa: TC003 - that block imports typing
+
+# Help and errors can read the environment without importing typing.
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 NO_COLOR = "NO_COLOR"
 FORCE_COLOR = "FORCE_COLOR"
@@ -42,11 +43,10 @@ def verbosity_name(environ: Mapping[str, str] | None = None) -> str | None:
 
 def stream_isatty(stream: object) -> bool:
     """Treat a stream without a usable terminal probe as noninteractive."""
-    probe = getattr(stream, "isatty", None)
-    if probe is None:
-        return False
     try:
-        return bool(probe())
+        # A wrapper can fail while looking up the method on its closed stream.
+        probe = getattr(stream, "isatty", None)
+        return callable(probe) and bool(probe())
     except (OSError, ValueError):
         return False
 
