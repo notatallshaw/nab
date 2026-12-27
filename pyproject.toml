@@ -601,6 +601,7 @@ include = [
     "nab-project/tests/lockfiles",
     "nab-project/tests/packaging_provider.py",
     "nab-project/tests/property_python",
+    "nab-project/tests/resolution",
     "nab-project/tests/retrieval",
     "nab-project/tests/sources",
     "nab-project/test-support/nab_test_support/archives.py",
