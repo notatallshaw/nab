@@ -442,6 +442,7 @@ def test_listing_bases_stops_climbing_at_the_fourth_level() -> None:
     # deep, and a mirror href climbs two.
     bases = _listing_bases("file:///a/b/c/d/e/index.html")
 
+    assert bases is not None
     assert bases == [
         "file:///a/b/c/d/e/",
         "file:///a/b/c/d/",

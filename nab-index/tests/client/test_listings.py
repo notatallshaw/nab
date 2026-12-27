@@ -26,7 +26,7 @@ INDEX = "https://example.com/"
         pytest.param({"files": {"a": 1}}, id="object-files"),
     ],
 )
-def test_malformed_body_raises_index_error(body: object) -> None:
+def test_malformed_body_raises_index_error(body: JsonValue) -> None:
     with pytest.raises(
         MalformedSimpleResponseError, match="malformed Simple-API"
     ) as caught:
@@ -60,8 +60,10 @@ def test_newer_minor_version_warns_and_reads_the_listing(
 
 def test_missing_version_in_metadata_keeps_the_files() -> None:
     filename = "foo-1.0-py3-none-any.whl"
-    data = {"meta": {}, "files": [{"filename": filename, "url": filename}]}
+    data: JsonValue = {"meta": {}, "files": [{"filename": filename, "url": filename}]}
+
     (wheel,) = parse_files(data, INDEX, "foo")
+
     assert wheel.filename == filename
 
 
@@ -69,17 +71,17 @@ def test_empty_listing() -> None:
     assert parse_files({"files": []}, INDEX, "foo") == []
 
 
-def test_valid_entry(file_entry: dict[str, object]) -> None:
-    files = parse_files({"files": [file_entry]}, INDEX, "foo")
-
-    assert len(files) == 1
+def test_valid_entry(file_entry: dict[str, JsonValue]) -> None:
     expected_type = (
         WheelFile if str(file_entry["filename"]).endswith(".whl") else SdistFile
     )
-    assert isinstance(files[0], expected_type)
-    assert files[0].filename == file_entry["filename"]
-    assert files[0].url == file_entry["url"]
-    assert files[0].version == "1.0"
+
+    (record,) = parse_files({"files": [file_entry]}, INDEX, "foo")
+
+    assert isinstance(record, expected_type)
+    assert record.filename == file_entry["filename"]
+    assert record.url == file_entry["url"]
+    assert record.version == "1.0"
 
 
 @pytest.mark.parametrize(
@@ -102,9 +104,12 @@ def test_valid_entry(file_entry: dict[str, object]) -> None:
 )
 @pytest.mark.parametrize("bad_first", [True, False], ids=["bad-first", "bad-last"])
 def test_malformed_entry_is_skipped(
-    wheel_entry: dict[str, object], bad_entry: object, bad_first: bool
+    wheel_entry: dict[str, JsonValue], bad_entry: JsonValue, bad_first: bool
 ) -> None:
-    entries = [bad_entry, wheel_entry] if bad_first else [wheel_entry, bad_entry]
+    entries: list[JsonValue] = (
+        [bad_entry, wheel_entry] if bad_first else [wheel_entry, bad_entry]
+    )
+
     files = parse_files({"files": entries}, INDEX, "foo")
 
     assert [file.filename for file in files] == [wheel_entry["filename"]]
@@ -122,8 +127,11 @@ def test_malformed_entry_is_skipped(
         pytest.param("../pool/foo-2.0.whl?sig=\ud800", id="relative-surrogate"),
     ],
 )
-def test_unusable_url_is_skipped(file_entry: dict[str, object], bad_url: str) -> None:
-    entries = [file_entry | {"url": bad_url}, file_entry]
+def test_unusable_url_is_skipped(
+    file_entry: dict[str, JsonValue], bad_url: str
+) -> None:
+    entries: list[JsonValue] = [file_entry | {"url": bad_url}, file_entry]
+
     files = parse_files({"files": entries}, INDEX, "foo")
 
     assert [file.url for file in files] == [file_entry["url"]]
@@ -237,7 +245,7 @@ def test_listing_advertises_and_binds_wheel_metadata(
 
 
 def test_listing_retains_unparsed_integrity_tables() -> None:
-    data = {
+    data: JsonValue = {
         "files": [
             {
                 "filename": "foo-1.0-py3-none-any.whl",
@@ -254,6 +262,7 @@ def test_listing_retains_unparsed_integrity_tables() -> None:
     }
 
     wheel, sdist = parse_files(data, INDEX, "foo")
+
     assert isinstance(wheel, WheelFile)
     assert isinstance(sdist, SdistFile)
 

@@ -16,6 +16,7 @@ from nab_index.simple._records import (
     holds_unreadable_format,
     parse_files,
 )
+from nab_index.simple.json_values import JsonObject, JsonValue
 from nab_index.simple.yanked import YankedListing
 from nab_test_support import get_int_max_str_digits
 
@@ -121,7 +122,9 @@ def test_listing_drops_a_file_with_no_utf8_form() -> None:
 
 
 def test_holds_unreadable_format_finds_installer() -> None:
-    data = {"files": [{"filename": "foo-1.5.win32.exe", "url": "https://e.example/f"}]}
+    data: JsonObject = {
+        "files": [{"filename": "foo-1.5.win32.exe", "url": "https://e.example/f"}]
+    }
 
     assert holds_unreadable_format(data)
 
@@ -129,7 +132,8 @@ def test_holds_unreadable_format_finds_installer() -> None:
 @requires_int_limit
 def test_holds_unreadable_format_finds_oversized_version() -> None:
     filename = f"foo-{OVERSIZED}-py3-none-any.whl"
-    data = {"files": [{"filename": filename, "url": "https://e.example/f"}]}
+    data: JsonObject = {"files": [{"filename": filename, "url": "https://e.example/f"}]}
+
     assert holds_unreadable_format(data)
 
 
@@ -151,7 +155,7 @@ def test_holds_unreadable_format_finds_oversized_version() -> None:
         ),
     ],
 )
-def test_holds_unreadable_format_false(data: object) -> None:
+def test_holds_unreadable_format_false(data: JsonValue) -> None:
     assert not holds_unreadable_format(data)
 
 
@@ -173,7 +177,7 @@ def test_holds_unreadable_format_false(data: object) -> None:
         ),
     ],
 )
-def test_holds_only_yanked_true(data: object) -> None:
+def test_holds_only_yanked_true(data: JsonObject) -> None:
     assert holds_only_yanked(data)
 
 
@@ -195,7 +199,7 @@ def test_holds_only_yanked_true(data: object) -> None:
         ),
     ],
 )
-def test_holds_only_yanked_false(data: object) -> None:
+def test_holds_only_yanked_false(data: JsonValue) -> None:
     assert not holds_only_yanked(data)
 
 
@@ -219,7 +223,7 @@ def test_holds_only_yanked_false(data: object) -> None:
         ),
     ],
 )
-def test_holds_named_files_true(data: object) -> None:
+def test_holds_named_files_true(data: JsonObject) -> None:
     assert holds_named_files(data)
 
 
@@ -239,7 +243,7 @@ def test_holds_named_files_true(data: object) -> None:
         ),
     ],
 )
-def test_holds_named_files_false(data: object) -> None:
+def test_holds_named_files_false(data: JsonValue) -> None:
     assert not holds_named_files(data)
 
 
@@ -257,7 +261,7 @@ def test_holds_named_files_false(data: object) -> None:
 )
 def test_holds_unreachable_link_finds_an_unusable_url(url: str) -> None:
     """The entry is dropped, so the page it is alone on parses to nothing."""
-    data = {"files": [{"filename": "foo-1.0-py3-none-any.whl", "url": url}]}
+    data: JsonObject = {"files": [{"filename": "foo-1.0-py3-none-any.whl", "url": url}]}
 
     assert parse_files(data, INDEX_URL, "foo") == []
     assert holds_unreachable_link(data, INDEX_URL, "foo")
@@ -288,7 +292,7 @@ def test_holds_unreachable_link_finds_an_unusable_url(url: str) -> None:
         ),
     ],
 )
-def test_holds_unreachable_link_false(data: object) -> None:
+def test_holds_unreachable_link_false(data: JsonObject) -> None:
     """A page marks only where an entry naming a file has a URL nothing can use."""
     assert not holds_unreachable_link(data, INDEX_URL, "foo")
 
@@ -300,7 +304,8 @@ def test_a_yanked_zip_sdist_is_yanked_rather_than_unreadable() -> None:
     name, and ``holds_only_yanked`` needs every entry withdrawn, so no body
     sets both.
     """
-    data = {"files": [{"filename": "foo-1.0.zip", "yanked": True}]}
+    data: JsonObject = {"files": [{"filename": "foo-1.0.zip", "yanked": True}]}
+
     assert not holds_unreadable_format(data)
     assert holds_only_yanked(data)
 
@@ -346,9 +351,9 @@ def test_parse_sdist_filename_parity(filename: str) -> None:
     "filename", ["foo-1.0-py3-none-any.whl", "foo-1.0.tar.gz", "foo-1.0.zip"]
 )
 def test_parsed_withdrawal_preserves_record_fields(
-    reason: object, filename: str
+    reason: str | int | None, filename: str
 ) -> None:
-    data = {
+    data: JsonObject = {
         "files": [
             {"filename": "foo-0.5.tar.gz", "url": "foo-0.5.tar.gz"},
             {
@@ -367,12 +372,12 @@ def test_parsed_withdrawal_preserves_record_fields(
     files = parse_files(data, INDEX_URL, "Foo", page_url="https://e.example/page/")
 
     assert [file.version for file in files] == ["0.5", "1.0", "2.0"]
-    first = files[1]
-    assert first.url == "https://e.example/files/" + filename
-    assert first.hashes == (("sha256", "abc"),)
-    assert first.requires_python == ">=3.10"
-    assert first.size == 123
-    assert first.yanked == (
+    record = files[1]
+    assert record.url == "https://e.example/files/" + filename
+    assert record.hashes == (("sha256", "abc"),)
+    assert record.requires_python == ">=3.10"
+    assert record.size == 123
+    assert record.yanked == (
         reason if isinstance(reason, str) and reason else bool(reason)
     )
     if reason:
@@ -392,9 +397,9 @@ def test_parsed_withdrawal_preserves_record_fields(
     ],
 )
 def test_invalid_withdrawn_entry_does_not_mark_live_listing(
-    entry: dict[str, object],
+    entry: JsonObject,
 ) -> None:
-    data = {
+    data: JsonObject = {
         "files": [
             dict(entry, yanked="withdrawn"),
             {"filename": "foo-2.0.tar.gz", "url": "foo-2.0.tar.gz"},
