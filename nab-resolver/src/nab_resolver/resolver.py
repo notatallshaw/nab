@@ -29,7 +29,7 @@ __lazy_modules__ = (
 
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Final, Generic, Protocol, TypeVar
+from typing import TYPE_CHECKING, Final, Generic, Protocol
 
 from ._compat import override
 from ._search import decide, incompat_index, propagate
@@ -38,7 +38,7 @@ from ._search.partial_solution import PartialSolution
 from ._search.solution import build_solution_data
 from .errors import ResolutionLimitError
 from .ranges import Range
-from .root import ROOT
+from .root import ROOT, RootPackage
 from .types import (
     Incompatibility,
     IncompatibilityCause,
@@ -438,7 +438,6 @@ _STAT_FIELDS: Final = (
     "package_conflict_counts",
     "package_culprit_counts",
 )
-_StatsKey = TypeVar("_StatsKey", bound="Hashable")
 
 
 class ResolverStats(Generic[PackageType]):
@@ -505,9 +504,7 @@ class ResolverStats(Generic[PackageType]):
         self.package_conflict_counts = package_conflict_counts
         self.package_culprit_counts = package_culprit_counts
 
-    def accumulate_into(
-        self: ResolverStats[_StatsKey], total: ResolverStats[Hashable]
-    ) -> None:
+    def accumulate_into(self, total: ResolverStats[Hashable]) -> None:
         """Add this resolve's counters to a total that can mix package key types."""
         total.rounds += self.rounds
         total.decisions += self.decisions
@@ -738,7 +735,9 @@ class Resolver(Generic[PackageType, VersionType]):
         self.term_range_keepalive: list[RangeProtocol[VersionType]] = []
 
         self.incompatibilities: list[Incompatibility[PackageType, VersionType]] = []
-        self.package_to_incompatibilities = defaultdict[object, list[int]](list)
+        self.package_to_incompatibilities = defaultdict[
+            PackageType | RootPackage, list[int]
+        ](list)
 
         # Per clause, the trail entry whose package contradicted one of its
         # terms, that entry's trail index, and the contradiction epoch it was
@@ -940,7 +939,7 @@ class Resolver(Generic[PackageType, VersionType]):
         restart_threshold = self._RESTART_THRESHOLD
         restarts_remaining = self._MAX_RESTARTS
 
-        changed_package: object = ROOT
+        changed_package: PackageType | RootPackage = ROOT
 
         for _ in self.iter_rounds():
             self.stats.rounds += 1
@@ -1201,7 +1200,7 @@ class Resolver(Generic[PackageType, VersionType]):
         conflicting_incompatibility: Incompatibility[PackageType, VersionType],
         restart_threshold: int,
         restarts_remaining: int,
-    ) -> tuple[object, int, int]:
+    ) -> tuple[PackageType | RootPackage, int, int]:
         """Run conflict resolution, targeted backtrack, and restart phases."""
         from ._search import conflict  # noqa: PLC0415 - only needed for backtracking.
 
@@ -1211,7 +1210,7 @@ class Resolver(Generic[PackageType, VersionType]):
         self.observer.on_conflict(conflicting_incompatibility)
         learned = conflict.conflict_resolution(self, conflicting_incompatibility)
         # Re-propagate from the learned clause's first package.
-        changed_package: object = learned.terms[0].package
+        changed_package: PackageType | RootPackage = learned.terms[0].package
 
         triggering = conflict.maybe_targeted_backtrack(self)
         if triggering is not None:

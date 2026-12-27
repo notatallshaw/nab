@@ -39,4 +39,4 @@ class RootPackage:
         return "<root>"
 
 
-ROOT: Final[object] = RootPackage()
+ROOT: Final = RootPackage()
