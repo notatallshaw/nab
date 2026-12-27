@@ -17,7 +17,6 @@ import math
 import os
 import subprocess
 import sys
-import time
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -29,41 +28,30 @@ if TYPE_CHECKING:
     from nab_project.inputs import ResolveInputs
     from nab_provider.targets.model import ResolveTarget
 
+    from ._shared.config import BenchmarkRequirements
     from ._shared.scenario import ScenarioSettings
     from ._shared.standard_result import StandardResult, StandardRun
 
-from packaging.ranges import VersionRange
 from packaging.utils import canonicalize_name
 
-from nab_index.http.httpx import HttpxAsyncTransport
-from nab_project.fetch.coordinator import FetchCoordinator
-from nab_project.fetch.indexes import index_routes
 from nab_project.toml_io import load_path, require_table
-from nab_provider.errors import MissingExtraError, YankAdmissionRequiredError
 from nab_provider.provider import (
     BuildPolicy,
     DistPolicy,
     ResolutionStrategy,
-    split_extra,
 )
 from nab_provider.sources.vcs_admission import VcsPolicy
-from nab_resolver.errors import ResolutionError
-from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS, Resolver
+from nab_resolver.resolver import DEFAULT_MAX_ITERATIONS
 
 from ._shared.config import (
     DEFAULT_INDEXES,
     DEFAULT_SCENARIO_TRUST_UNVERIFIED_SDIST_DEPS,
-    YankStats,
     benchmark_index_settings,
-    build_benchmark_provider,
-    build_benchmark_resolver_inputs,
     parse_unsupported_reason,
-    retry_yanked_resolution,
 )
 from ._shared.host import (
     HOST_TAG_MISMATCH_REASON,
     BenchmarkHost,
-    BenchmarkTimeout,
     parse_requires_matching_host,
     parse_target_marker_environment,
     settings_hash,
@@ -71,6 +59,7 @@ from ._shared.host import (
 from ._shared.json import read_benchmark_json
 from ._shared.paths import is_portable_path_component, result_directory_label
 from ._shared.scenario import parse_settings, prepare_run, scenario_python
+from ._shared.solve import solve
 from ._shared.source import (
     SourceState,
     get_git_commit,
@@ -632,9 +621,6 @@ def _requires_matching_host_logical_keys(rows: list[StandardScenario]) -> list[s
 SCENARIO_WALL_TIMEOUT_SECONDS = 120
 
 
-CACHE_DIR = BENCHMARKS_DIR / "cache"
-
-
 def standard_benchmark_settings(host: BenchmarkHost) -> dict[str, object]:
     """Return the global settings shared by every standard result."""
     return {
@@ -976,115 +962,56 @@ def write_standard_manifest(
 
 
 def resolve_scenario(
-    requirements: dict[str, VersionRange],
-    constraints: dict[str, VersionRange] | None = None,
+    requirements: BenchmarkRequirements,
+    constraints: BenchmarkRequirements | None = None,
     *,
     config: ResolveInputs,
     target: ResolveTarget,
     host: BenchmarkHost,
 ) -> StandardRun:
     """Resolve requirements and collect statistics for one run."""
-    inputs = build_benchmark_resolver_inputs(requirements, constraints)
-    with FetchCoordinator(
-        HttpxAsyncTransport(),
-        indexes=list(config.indexes),
-        cache_dir=CACHE_DIR,
-        index_routes=index_routes(config),
-    ) as coordinator:
-        provider = build_benchmark_provider(
-            coordinator,
-            config=config,
-            target=target,
-            inputs=inputs,
-        )
-        resolver = Resolver(
-            provider,
-            range_type=VersionRange,
-            root_version="0",
-            format_range=provider.format_range,
-        )
+    observed = solve(requirements, constraints, config, target, host)
+    ordered: list[tuple[str, str]] = sorted(
+        (canonicalize_name(name), str(version)) for name, version in observed.packages()
+    )
+    pins = dict(ordered)
+    search = observed.search
+    provider = observed.provider
 
-        pins: dict[str, str] = {}
-        yanked_stats = YankStats()
-        start = time.monotonic()
-        try:
-            with host.wall_timeout():
-                try:
-                    raw = resolver.resolve(
-                        inputs.requirements,
-                        constraints=inputs.constraints,
-                    )
-                except (
-                    ResolutionError,
-                    MissingExtraError,
-                    YankAdmissionRequiredError,
-                ) as exc:
-                    raw, provider = retry_yanked_resolution(
-                        provider,
-                        resolver,
-                        partial(
-                            build_benchmark_provider,
-                            coordinator,
-                            config=config,
-                            target=target,
-                            inputs=inputs,
-                        ),
-                        inputs,
-                        exc,
-                        yanked_stats,
-                    )
-            elapsed = time.monotonic() - start
-            ordered: list[tuple[str, str]] = sorted(
-                (canonicalize_name(name), str(version))
-                for name, version in raw.items()
-                if split_extra(name)[1] is None
-            )
-            pins = dict(ordered)
-            success = True
-            error = None
-            packages_resolved = len(pins)
-        except (BenchmarkTimeout, Exception) as exc:
-            elapsed = time.monotonic() - start
-            success = False
-            error = f"{type(exc).__name__}: {exc}"
-            packages_resolved = 0
-
-        rstats = resolver.stats
-        pstats = provider.stats
-        return {
-            "result": {
-                "success": success,
-                "error": error,
-                "pins": pins,
-            },
-            "stats": {
-                "yanked_proxy_rounds": yanked_stats.rounds,
-                "rounds": rstats.rounds,
-                "decisions": rstats.decisions,
-                "conflicts": rstats.conflicts,
-                "derivations": rstats.derivations,
-                "backjumps": rstats.backjumps,
-                "restarts": rstats.restarts,
-                "incompatibilities_learned": rstats.incompatibilities_learned,
-                "listings_fetched": pstats.listings_fetched,
-                "metadata_fetched": pstats.metadata_fetched,
-                "sdist_pkg_info_fetched": pstats.sdist_pkg_info_fetched,
-                "distributions_seen": pstats.distributions_seen,
-                "wheels_seen": pstats.wheels_seen,
-                "sdists_seen": pstats.sdists_seen,
-                "excluded_by_python": pstats.excluded_by_python,
-                "excluded_by_time": pstats.excluded_by_time,
-                "excluded_by_dist_policy": pstats.excluded_by_dist_policy,
-                "excluded_by_build_policy": pstats.excluded_by_build_policy,
-                "sdist_pyproject_fallbacks": pstats.sdist_pyproject_fallbacks,
-                "get_dependencies_calls": pstats.get_dependencies_calls,
-                "choose_version_calls": pstats.choose_version_calls,
-                "prioritize_calls": pstats.prioritize_calls,
-                "look_ahead_rejections": pstats.look_ahead_rejections,
-                "packages_resolved": packages_resolved,
-                "wall_time_seconds": round(elapsed, 3),
-            },
-        }
+    return {
+        "result": {
+            "success": observed.error is None,
+            "error": observed.error,
+            "pins": pins,
+        },
+        "stats": {
+            "yanked_proxy_rounds": observed.yanked_proxy_rounds,
+            "rounds": search.rounds,
+            "decisions": search.decisions,
+            "conflicts": search.conflicts,
+            "derivations": search.derivations,
+            "backjumps": search.backjumps,
+            "restarts": search.restarts,
+            "incompatibilities_learned": search.incompatibilities_learned,
+            "listings_fetched": provider.listings_fetched,
+            "metadata_fetched": provider.metadata_fetched,
+            "sdist_pkg_info_fetched": provider.sdist_pkg_info_fetched,
+            "distributions_seen": provider.distributions_seen,
+            "wheels_seen": provider.wheels_seen,
+            "sdists_seen": provider.sdists_seen,
+            "excluded_by_python": provider.excluded_by_python,
+            "excluded_by_time": provider.excluded_by_time,
+            "excluded_by_dist_policy": provider.excluded_by_dist_policy,
+            "excluded_by_build_policy": provider.excluded_by_build_policy,
+            "sdist_pyproject_fallbacks": provider.sdist_pyproject_fallbacks,
+            "get_dependencies_calls": provider.get_dependencies_calls,
+            "choose_version_calls": provider.choose_version_calls,
+            "prioritize_calls": provider.prioritize_calls,
+            "look_ahead_rejections": provider.look_ahead_rejections,
+            "packages_resolved": len(pins),
+            "wall_time_seconds": observed.wall_time_seconds,
+        },
+    }
 
 
 def _expected_input(
