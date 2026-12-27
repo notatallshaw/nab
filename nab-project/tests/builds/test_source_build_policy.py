@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from packaging.version import Version
@@ -40,39 +41,22 @@ def _admitted_kinds(policy: BuildPolicy, tree: Path) -> frozenset[str]:
     return frozenset(kinds)
 
 
-@pytest.fixture
-def admitted_additions(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> dict[BuildPolicy, frozenset[str]]:
-    """Return the source kinds each successive policy starts building."""
+@pytest.fixture(autouse=True)
+def _metadata_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(build_backend, "extract_metadata", Mock(return_value=BUILT))
+
+
+def test_build_policy_admits_source_routes(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text(DYNAMIC_PYPROJECT, encoding="utf-8")
-    monkeypatch.setattr(
-        build_backend, "extract_metadata", lambda *args, **kwargs: BUILT
-    )
 
-    admitted = {policy: _admitted_kinds(policy, tmp_path) for policy in BuildPolicy}
-    additions: dict[BuildPolicy, frozenset[str]] = {}
-    below: frozenset[str] = frozenset()
-    for policy, kinds in admitted.items():
-        assert kinds >= below, "build policies must nest from strictest to loosest"
-        additions[policy] = kinds - below
-        below = kinds
-    return additions
-
-
-def test_build_policy_admits_source_routes(
-    admitted_additions: dict[BuildPolicy, frozenset[str]],
-) -> None:
-    assert admitted_additions == {
-        BuildPolicy.NEVER: frozenset(),
-        BuildPolicy.BUILD_LOCAL: frozenset({"local"}),
-        BuildPolicy.BUILD_REMOTE: frozenset({"vcs", "archive"}),
+    assert {policy: _admitted_kinds(policy, tmp_path) for policy in BuildPolicy} == {
+        BuildPolicy.NEVER: set(),
+        BuildPolicy.BUILD_LOCAL: {"local"},
+        BuildPolicy.BUILD_REMOTE: {"local", "vcs", "archive"},
     }
 
 
-def test_workspace_member_uses_local_build_policy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_workspace_member_uses_local_build_policy(tmp_path: Path) -> None:
     """Workspace discovery reaches the local-source build policy."""
     root = tmp_path / "pyproject.toml"
     root.write_text(
@@ -82,9 +66,6 @@ def test_workspace_member_uses_local_build_policy(
     member = tmp_path / "member"
     member.mkdir()
     (member / "pyproject.toml").write_text(DYNAMIC_PYPROJECT, encoding="utf-8")
-    monkeypatch.setattr(
-        build_backend, "extract_metadata", lambda *args, **kwargs: BUILT
-    )
 
     (source,) = read_workspace_members(root)
     port = make_coordinator()
