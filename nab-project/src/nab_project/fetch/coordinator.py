@@ -110,7 +110,7 @@ if TYPE_CHECKING:
         Sequence,
     )
 
-    from typing_extensions import Self
+    from typing_extensions import Self, TypeVarTuple, Unpack
 
     from nab_index.cache import CacheBackend
     from nab_index.http.transport import AsyncHttpTransport
@@ -126,6 +126,8 @@ if TYPE_CHECKING:
     )
 
     from ..inputs import ResolveInputs
+
+    _CallbackArguments = TypeVarTuple("_CallbackArguments")
 
 __all__ = ["DEFAULT_MAX_CONCURRENCY", "FetchCoordinator", "WarmSyncStats"]
 
@@ -216,7 +218,8 @@ class _FetchSlots:
         if self._free:
             self._free -= 1
         else:
-            waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+            waiter = asyncio.get_running_loop().create_future()
+
             # Archive requests block the caller. Listings, sidecars and wheel
             # ranges can be speculative and may already fill the queue.
             if isinstance(
@@ -591,20 +594,30 @@ class FetchCoordinator:
             return True
         return self._schedule(queue.put_nowait, item)
 
-    def _post_to_loop(self, callback: Callable[..., object], *args: object) -> bool:
+    def _post_to_loop(
+        self,
+        callback: Callable[[Unpack[_CallbackArguments]], None],
+        *args: Unpack[_CallbackArguments],
+    ) -> bool:
         """Post a listing tail, or let the caller run it inline after shutdown."""
         with self._submission_lock:
             return self._schedule(callback, *args)
 
-    def _schedule(self, callback: Callable[..., object], *args: object) -> bool:
+    def _schedule(
+        self,
+        callback: Callable[[Unpack[_CallbackArguments]], None],
+        *args: Unpack[_CallbackArguments],
+    ) -> bool:
         """Queue a callback before the stop marker under the submission lock."""
         loop = self._loop
         if loop is None or self._stopping:
             return False
+
         try:
             loop.call_soon_threadsafe(callback, *args)
         except RuntimeError:
             return False  # A crashed worker may already have closed its loop.
+
         return True
 
     def _refuse(self, item: fetch_requests.Submission) -> None:

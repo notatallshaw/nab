@@ -37,9 +37,8 @@ import logging
 import posixpath
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
-from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, TypeVar
+from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit
 
 from nab_candidates.records import HashableRecord, Record, replace_record
@@ -54,12 +53,16 @@ from .lockfile.model import ArchivePin, IndexPin, LocalPin, LockInput, VcsPin
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable
-    from typing import Any
+    from typing import TypeVar
 
     from nab_index.cache import BuildWheelCache
     from nab_index.http.transport import AsyncHttpTransport
 
     from .lockfile.model import PinShape, SdistArtifact, WheelArtifact
+
+    _YieldedValue = TypeVar("_YieldedValue")
+    _SentValue = TypeVar("_SentValue")
+    _OperationResult = TypeVar("_OperationResult")
 
 __all__ = [
     "DownloadEntry",
@@ -256,10 +259,9 @@ def _coalesce_download_targets(
     return list(by_name.values())
 
 
-_Result = TypeVar("_Result")
-
-
-def run_download(operation: Callable[[], Coroutine[Any, Any, _Result]]) -> _Result:
+def run_download(
+    operation: Callable[[], Coroutine[_YieldedValue, _SentValue, _OperationResult]],
+) -> _OperationResult:
     """Complete an async download on a fresh event loop.
 
     When the caller already has a running loop, a worker thread runs the
@@ -273,10 +275,9 @@ def run_download(operation: Callable[[], Coroutine[Any, Any, _Result]]) -> _Resu
         # A running loop cannot drive a second loop on the same thread.
         context = copy_context()
         with ThreadPoolExecutor(max_workers=1) as executor:
-            run_in_context: Callable[[], _Result] = partial(
+            return executor.submit(
                 context.run, lambda: asyncio.run(operation())
-            )
-            return executor.submit(run_in_context).result()
+            ).result()
 
     return asyncio.run(operation())
 

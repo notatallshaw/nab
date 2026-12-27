@@ -47,12 +47,16 @@ def loads(text: str | bytes) -> dict[str, object]:
         text = text.decode()
 
     try:
-        return tomli.loads(text)
+        # TOML keys are strings. Leave the values opaque until each reader
+        # checks the fields it consumes.
+        document: dict[str, object] = tomli.loads(text)  # ty: ignore[unsound-assignment]
     except tomli.TOMLDecodeError:
         # A decode error is already a ValueError, so it passes through first.
         raise
     except (RecursionError, ValueError) as exc:
         raise tomli.TOMLDecodeError(str(exc), text, 0) from exc
+
+    return document
 
 
 def loads_if_valid(text: str) -> dict[str, object] | None:

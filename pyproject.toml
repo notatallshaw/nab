@@ -747,6 +747,7 @@ include = [
     "nab-candidates/src/**",
     "nab-index/src/**",
     "nab-markersets/src/**",
+    "nab-project/src/**",
     "nab-provider/src/**",
     "nab-resolver/src/**",
 ]
@@ -795,6 +796,7 @@ module = [
     "nab_candidates.*",
     "nab_index.*",
     "nab_markersets.*",
+    "nab_project.*",
     "nab_provider.*",
     "nab_resolver.*",
 ]
