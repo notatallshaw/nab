@@ -17,13 +17,13 @@ import itertools
 import json
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import pytest
 
 from benchmarks.resolver import range_scenarios as benchmark
 from nab_resolver.ranges import Range
-from nab_resolver.types import RangeRelation
+from nab_resolver.types import RangeProtocol, RangeRelation
 
 pytestmark = pytest.mark.benchmark
 
@@ -222,7 +222,9 @@ def test_digest_separates_two_runs_that_each_agree_with_themselves(
     """
     baseline = measure_small("conflict-free-fanout")
 
-    def oldest_in_range(_self: Any, _package: str, version_range: Any) -> int | None:
+    def oldest_in_range(
+        _self: benchmark.GraphProvider, _package: str, version_range: RangeProtocol[int]
+    ) -> int | None:
         for version in range(1, benchmark.FANOUT_RELEASES + 1):
             if version in version_range:
                 return version
@@ -261,7 +263,7 @@ def test_repeat_that_selects_another_solution_is_reported(
     real_resolve = benchmark.resolve_once
     resolves = itertools.count()
 
-    def drifting(graph: Any) -> Any:
+    def drifting(graph: benchmark.Graph) -> benchmark.Resolution:
         resolution = real_resolve(graph)
         if next(resolves) != changed_call:
             return resolution
@@ -281,7 +283,11 @@ def test_same_solution_with_a_different_search_is_reported(
     # Both graphs select the same four pins, but the fifth release adds conflicts.
     graphs = iter([scenario.build(4), scenario.build(5), scenario.build(4)])
     resolve = benchmark.resolve_once
-    monkeypatch.setattr(benchmark, "resolve_once", lambda _graph: resolve(next(graphs)))
+
+    def next_resolution(_graph: benchmark.Graph) -> benchmark.Resolution:
+        return resolve(next(graphs))
+
+    monkeypatch.setattr(benchmark, "resolve_once", next_resolution)
 
     with pytest.raises(RuntimeError, match="different search"):
         benchmark.measure(scenario, repeats=1)

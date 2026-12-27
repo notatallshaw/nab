@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import pickle
 from itertools import permutations
-from typing import Any
 
 import pytest
 
@@ -18,12 +17,10 @@ from nab_resolver.resolver import Resolver, Solution
 from nab_resolver.root import ROOT
 from nab_resolver.types import RootRequirement
 
-from ..solver_fixtures import DictProvider
-
-Packages = dict[str, dict[int, dict[str, Range]]]
+from ..solver_fixtures import DictProvider, Graph
 
 
-def solve(packages: Packages, **requirements: Range) -> Solution[str, int]:
+def solve(packages: Graph, **requirements: Range[int]) -> Solution[str, int]:
     return Resolver(DictProvider(packages)).solve(dict(requirements))
 
 
@@ -34,7 +31,7 @@ def _order_not_preserved_by_set(packages: tuple[str, ...]) -> tuple[str, ...]:
 
 class TestPins:
     def test_resolve_returns_the_pins_of_solve(self) -> None:
-        packages: Packages = {
+        packages: Graph = {
             "root": {1: {"foo": Range.full()}},
             "foo": {2: {"bar": Range.full()}, 1: {}},
             "bar": {1: {}},
@@ -45,7 +42,7 @@ class TestPins:
         assert pins == {"root": 1, "foo": 2, "bar": 1}
 
     def test_solve_raises_when_no_solution_exists(self) -> None:
-        packages: Packages = {"foo": {1: {"bar": Range.singleton(9)}}, "bar": {1: {}}}
+        packages: Graph = {"foo": {1: {"bar": Range.singleton(9)}}, "bar": {1: {}}}
 
         with pytest.raises(ResolutionError):
             Resolver(DictProvider(packages)).solve({"foo": Range.full()})
@@ -71,18 +68,15 @@ class TestPublicSolution:
         assert pickle.loads(pickle.dumps(solution)) == solution  # noqa: S301
 
     def test_equality_reads_every_field_and_declines_other_types(self) -> None:
-        fields: dict[str, Any] = {
-            "pins": {"a": 1},
-            "edges": (("a", "b"),),
-            "roots": ("a",),
-        }
-        others: dict[str, Any] = {"pins": {"a": 2}, "edges": (), "roots": ("b",)}
-        solution: Solution[str, int] = Solution(**fields)
+        pins = {"a": 1}
+        edges = (("a", "b"),)
+        roots = ("a",)
+        solution = Solution(pins, edges, roots)
 
-        assert solution == Solution(**fields)
-        for name, other in others.items():
-            assert solution != Solution(**{**fields, name: other}), name
-
+        assert solution == Solution(pins, edges, roots)
+        assert solution != Solution({"a": 2}, edges, roots)
+        assert solution != Solution(pins, (), roots)
+        assert solution != Solution(pins, edges, ("b",))
         assert solution.__eq__("a") is NotImplemented
 
     def test_repr_names_the_class_and_every_field(self) -> None:
@@ -117,7 +111,7 @@ class TestPublicSolution:
 
 class TestRoots:
     def test_roots_are_the_requirements_in_the_order_given(self) -> None:
-        packages: Packages = {"a": {1: {}}, "b": {1: {}}, "c": {1: {}}}
+        packages: Graph = {"a": {1: {}}, "b": {1: {}}, "c": {1: {}}}
         root_order = _order_not_preserved_by_set(tuple(packages))
         requirements = [
             RootRequirement[str, int](package, Range.full())
@@ -129,7 +123,7 @@ class TestRoots:
         assert solution.roots == root_order
 
     def test_a_root_that_is_also_a_dependency_is_still_a_root(self) -> None:
-        packages: Packages = {"a": {1: {"b": Range.full()}}, "b": {1: {}}}
+        packages: Graph = {"a": {1: {"b": Range.full()}}, "b": {1: {}}}
 
         solution = solve(packages, a=Range.full(), b=Range.full())
 
@@ -139,7 +133,7 @@ class TestRoots:
 
 class TestEdges:
     def test_edges_are_breadth_first_from_the_roots(self) -> None:
-        packages: Packages = {
+        packages: Graph = {
             "a": {1: {"b": Range.full(), "c": Range.full()}},
             "b": {1: {"d": Range.full()}},
             "c": {1: {"d": Range.full()}},
@@ -151,7 +145,7 @@ class TestEdges:
         assert solution.edges == (("a", "b"), ("a", "c"), ("b", "d"), ("c", "d"))
 
     def test_a_shared_dependency_is_recorded_once_per_dependent(self) -> None:
-        packages: Packages = {
+        packages: Graph = {
             "a": {1: {"shared": Range.full()}},
             "b": {1: {"shared": Range.full()}},
             "shared": {1: {}},
@@ -162,7 +156,7 @@ class TestEdges:
         assert solution.edges == (("a", "shared"), ("b", "shared"))
 
     def test_a_dependency_cycle_terminates(self) -> None:
-        packages: Packages = {
+        packages: Graph = {
             "a": {1: {"b": Range.full()}},
             "b": {1: {"a": Range.full()}},
         }
@@ -179,7 +173,7 @@ class TestEdges:
         assert solution.edges == ()
 
     def test_every_edge_endpoint_is_pinned(self) -> None:
-        packages: Packages = {
+        packages: Graph = {
             "a": {1: {"b": Range.full()}},
             "b": {2: {"c": Range.full()}, 1: {}},
             "c": {1: {}},
@@ -230,5 +224,5 @@ class TestBuildSolutionData:
             build_solution_data(
                 {ROOT: 1, "a": 3},
                 ("a",),
-                lambda _package, _version: {ROOT: Range.full()},
+                lambda _package, _version: {ROOT: Range[int].full()},
             )

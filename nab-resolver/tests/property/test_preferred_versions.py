@@ -7,7 +7,8 @@ from hypothesis import strategies as st
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver
 
-from ..preferred_provider import Graph, GraphProvider
+from ..preferred_provider import GraphProvider
+from ..solver_fixtures import Graph
 
 pytestmark = pytest.mark.property
 

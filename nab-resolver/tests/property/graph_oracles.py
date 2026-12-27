@@ -10,10 +10,9 @@ from nab_resolver.resolver import Resolver
 from nab_resolver.root import ROOT
 from nab_resolver.types import Incompatibility, IncompatibilityCause
 
+from ..solver_fixtures import Graph
 from .providers import FuzzProvider, verify_solution
 from .strategies import PACKAGE_NAMES, non_empty_ranges, version_ranges
-
-Graph = dict[str, dict[int, dict[str, Range[int]]]]
 
 
 def solve_and_verify(

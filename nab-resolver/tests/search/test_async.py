@@ -13,14 +13,14 @@ from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import RangeProtocol, RootRequirement
 
-from ..solver_fixtures import DictProvider
+from ..solver_fixtures import DictProvider, Graph
 
 
 class Listings(DictProvider):
     """Populate the graph on demand and record the snapshot at each wait."""
 
     def __init__(self) -> None:
-        self.loaded: dict[str, dict[int, dict[str, Range[int]]]] = {}
+        self.loaded: Graph = {}
         super().__init__(self.loaded)
         self.requests: list[tuple[str, RangeProtocol[int]]] = []
         self.decisions: Mapping[str, int] = {}

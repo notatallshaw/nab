@@ -10,13 +10,13 @@ from nab_resolver.ranges import Range
 from nab_resolver.resolver import BaseProvider, Resolver
 from nab_resolver.types import RangeProtocol
 
-from ..solver_fixtures import is_proven_conflict
+from ..solver_fixtures import Graph, is_proven_conflict
 
 
 class _GraphProvider(BaseProvider[str, int]):
     """Read package versions and dependencies from a generated graph."""
 
-    def __init__(self, graph: dict[str, dict[int, dict[str, Range[int]]]]) -> None:
+    def __init__(self, graph: Graph) -> None:
         self._graph = graph
 
     def _matching_versions(
@@ -59,7 +59,7 @@ class PromotingFuzzProvider(_GraphProvider):
 
     def __init__(
         self,
-        graph: dict[str, dict[int, dict[str, Range[int]]]],
+        graph: Graph,
         conflict_threshold: int,
     ) -> None:
         super().__init__(graph)
@@ -89,7 +89,7 @@ class OldestFirstProvider(FuzzProvider):
 def verify_solution(
     solution: dict[str, int],
     requirements: dict[str, Range[int]],
-    graph: dict[str, dict[int, dict[str, Range[int]]]],
+    graph: Graph,
 ) -> None:
     """Assert that a solution satisfies all requirements and dependencies.
 
@@ -122,7 +122,7 @@ def verify_solution(
 
 def reachable_packages(
     solution: dict[str, int],
-    graph: dict[str, dict[int, dict[str, Range[int]]]],
+    graph: Graph,
     root_required: set[str],
 ) -> set[str]:
     """Return packages transitively reachable from the root requirements."""
@@ -156,7 +156,7 @@ def resolve_or_prove_conflict(
 
 
 def brute_force_has_solution(
-    graph: dict[str, dict[int, dict[str, Range[int]]]],
+    graph: Graph,
     requirements: dict[str, Range[int]],
     constraints: dict[str, Range[int]] | None = None,
 ) -> bool:

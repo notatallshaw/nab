@@ -6,7 +6,8 @@ from hypothesis import strategies as st
 
 from nab_resolver.ranges import Range
 
-from ..conformance_fixture import Graph, check_fixture
+from ..conformance_fixture import check_fixture
+from ..solver_fixtures import Graph
 
 pytestmark = pytest.mark.property
 

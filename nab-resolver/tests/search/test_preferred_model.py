@@ -17,7 +17,8 @@ from nab_resolver.types import (
     Term,
 )
 
-from ..preferred_provider import Graph, GraphProvider
+from ..preferred_provider import GraphProvider
+from ..solver_fixtures import Graph
 
 
 class Observer(ResolverObserver[str, int]):

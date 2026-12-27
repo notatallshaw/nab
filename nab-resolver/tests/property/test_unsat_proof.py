@@ -18,8 +18,8 @@ from hypothesis import strategies as st
 
 from nab_resolver.ranges import Range
 
+from ..solver_fixtures import Graph
 from .graph_oracles import (
-    Graph,
     selfdep_graphs,
     solve_and_verify,
     sparse_version_graphs,
