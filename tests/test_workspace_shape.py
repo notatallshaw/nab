@@ -4,9 +4,7 @@
 and publishes. The lists these tests read name that same set in TOML, workflow
 YAML and Python. A name missing from one escapes whatever that list controls.
 
-The typed-tree settings in ``pyproject.toml`` and ``noxfile.TYPED_TREES`` are
-left out: they name a subset of the workspace, and
-``tests/test_type_check_scope.py`` holds them to each other.
+``tests/test_type_check_scope.py`` checks the files each type checker sees.
 """
 
 from __future__ import annotations
@@ -16,23 +14,27 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+import noxfile
 import pytest
 import tomli
+from nox.command import CommandFailed
 from packaging.pylock import Pylock
 from packaging.requirements import Requirement
-from tasks import build_dists
+from tasks import build_dists, release
+from tasks.ci.workspaces import WORKSPACES
+
+from nab import output
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-NOXFILE = REPO_ROOT / "noxfile.py"
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 HATCH_TOML = REPO_ROOT / "hatch.toml"
 DEPENDABOT = REPO_ROOT / ".github" / "dependabot.yml"
 TEST_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "test.yml"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
-CLI_OUTPUT = REPO_ROOT / "src" / "nab" / "output.py"
 
 # The released `packaging` each distribution declares, wherever it declares it.
 PACKAGING_REQUIREMENTS = {
@@ -74,22 +76,6 @@ _EDITABLE_INSTALL = re.compile(
 _PUBLISHED_DIR = re.compile(r"^\s*packages-dir: dist/(\S+)$", re.MULTILINE)
 
 
-def _literal(path: Path, name: str) -> Any:
-    """Evaluate one module-level literal assignment out of a Python file.
-
-    Reading the source sidesteps importing the file: noxfile.py needs nox
-    installed and tasks/release.py needs tomlkit.
-    """
-    module = ast.parse(path.read_text(encoding="utf-8"))
-    for node in module.body:
-        if not isinstance(node, ast.Assign):
-            continue
-        if any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
-            return ast.literal_eval(node.value)
-    msg = f"{path.name} defines no {name}"
-    raise AssertionError(msg)
-
-
 def _toml(path: Path) -> dict[str, Any]:
     """One TOML file, parsed."""
     return tomli.loads(path.read_text(encoding="utf-8"))
@@ -120,95 +106,85 @@ def _packaging_requirement(name: str) -> str | None:
     return None
 
 
-def _session(name: str) -> ast.FunctionDef:
-    """One noxfile.py session, as its syntax tree."""
-    return next(
-        node
-        for node in ast.walk(ast.parse(NOXFILE.read_text(encoding="utf-8")))
-        if isinstance(node, ast.FunctionDef) and node.name == name
-    )
+class _Session:
+    """Record Nox's installation and subprocess boundaries in execution order."""
 
-
-class _Installer:
-    """Record the package-install boundary used by the nox helpers."""
-
-    def __init__(self) -> None:
+    def __init__(self, *workspaces: str, fail_suite: str = "") -> None:
+        self.posargs = workspaces
+        self.fail_suite = fail_suite
         self.calls: list[tuple[str, ...]] = []
-        self.commands: list[tuple[str, ...]] = []
 
     def install(self, *args: str) -> None:
-        self.calls.append(args)
+        self.calls.append(("install", *args))
 
     def run(self, *args: str) -> None:
-        self.commands.append(args)
+        self.calls.append(args)
+        if self.fail_suite in args:
+            raise CommandFailed
+
+    def error(self, message: str) -> None:
+        raise ValueError(message)
 
 
-def _nox_helpers(*names: str) -> dict[str, Any]:
-    """Load selected functions without adding nox to test dependencies."""
-    definitions = [_session(name) for name in names]
-    for definition in definitions:
-        definition.decorator_list = []
-    future = ast.ImportFrom(
-        module="__future__", names=[ast.alias(name="annotations")], level=0
+def test_project_alone_installs_its_prerequisites_and_runs_provider_tests() -> None:
+    session = _Session("project")
+
+    noxfile.tests(session)
+
+    assert session.calls[:4] == [
+        ("install", "pip>=26.3"),
+        ("install", "--group", "pylock.dev.toml:tests"),
+        ("install", "-r", ".github/requirements/pylock.build.toml"),
+        ("coverage", "erase"),
+    ]
+
+    install, run, *reports = session.calls[4:]
+    assert install == (
+        "install",
+        "--no-deps",
+        "--no-build-isolation",
+        *(arg for package in WORKSPACES["project"].packages for arg in ("-e", package)),
     )
-    module = ast.fix_missing_locations(
-        ast.Module(
-            body=[future, *definitions],
-            type_ignores=[],
-        )
-    )
-    namespace: dict[str, Any] = {
-        name: _literal(NOXFILE, name) for name in ("BUILD_LOCK", "DEV_LOCK")
-    }
-    # Loading only these functions avoids importing the optional nox runner.
-    exec(compile(module, str(NOXFILE), "exec"), namespace)  # noqa: S102
-    return namespace
 
-
-def test_install_helper_prepares_the_locked_build_backend() -> None:
-    installer = _Installer()
-    _nox_helpers("_install_lock")["_install_lock"](installer, "tests")
-    assert installer.calls == [
-        ("pip>=26.3",),
-        ("--group", "pylock.dev.toml:tests"),
-        ("-r", ".github/requirements/pylock.build.toml"),
+    assert run[:3] == ("python", "-m", "pytest")
+    assert run[-3:] == ("nab-provider/tests", "nab-project/tests", "nab-index/tests")
+    assert reports == [
+        ("coverage", "report", f"--include=*/{module}/*")
+        for module in ("nab_provider", "nab_project", "nab_index")
     ]
 
 
-@pytest.mark.parametrize("packages", [[], ["nab-resolver", "nab-provider"]])
-def test_editable_helper_uses_the_prepared_build_environment(
-    packages: list[str],
-) -> None:
-    installer = _Installer()
-    _nox_helpers("_install_editable")["_install_editable"](installer, packages)
-    if packages:
-        assert installer.calls == [
-            (
-                "--no-deps",
-                "--no-build-isolation",
-                "-e",
-                "nab-resolver",
-                "-e",
-                "nab-provider",
-            )
-        ]
-    else:
-        assert installer.calls == []
+def test_failed_workspace_still_runs_later_suites_once() -> None:
+    session = _Session("project", "provider", fail_suite="nab-provider/tests")
+
+    with pytest.raises(ValueError, match="failing workspaces: provider"):
+        noxfile.tests(session)
+
+    runs = [args for args in session.calls if args[:3] == ("python", "-m", "pytest")]
+    assert len(runs) == 2
+    assert runs[0][-2:] == ("nab-markersets/tests", "nab-provider/tests")
+    assert runs[1][-2:] == ("nab-project/tests", "nab-index/tests")
+    assert "nab-provider/tests" not in runs[1]
+    assert session.calls[-1] == ("coverage", "report", "--include=*/nab_index/*")
+
+
+def test_unknown_workspace_stops_before_installing() -> None:
+    session = _Session("missing")
+
+    with pytest.raises(ValueError, match="no such workspace: missing"):
+        noxfile.tests(session)
+
+    assert not session.calls
 
 
 @pytest.mark.parametrize("checker", ["mypy", "pyright", "ty", "pyrefly", "zuban"])
 def test_type_session_selects_its_own_checker_group(checker: str) -> None:
-    session = _Installer()
-    groups = []
-    helpers = _nox_helpers("types")
-    helpers.update(
-        WORKSPACES=_literal(NOXFILE, "WORKSPACES"),
-        TYPE_CHECKERS={checker: [checker]},
-        _install=lambda session, group, editables: groups.append(group),
-    )
-    helpers["types"](session, checker)
-    assert groups == [checker]
-    assert session.commands == [(checker,)]
+    session = _Session()
+
+    noxfile.types(session, checker=checker)
+
+    assert session.calls[1] == ("install", "--group", f"pylock.dev.toml:{checker}")
+    assert session.calls[-1][0] == checker
 
     lock = Pylock.from_dict(_toml(REPO_ROOT / "pylock.dev.toml"))
     checker_names = {"mypy", "pyright", "ty", "pyrefly", "zuban"}
@@ -218,39 +194,7 @@ def test_type_session_selects_its_own_checker_group(checker: str) -> None:
     assert selected & checker_names == {checker}
 
 
-def _session_editables(name: str) -> list[str]:
-    """The editable targets one session passes to ``_install``.
-
-    Its own list, outside the WORKSPACES table the other tests read.
-    """
-    call = next(
-        node
-        for node in ast.walk(_session(name))
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "_install"
-    )
-    return ast.literal_eval(call.args[-1])
-
-
-def _session_installs(name: str) -> list[str]:
-    """The arguments one session passes to ``session.install`` directly."""
-    call = next(
-        node
-        for node in ast.walk(_session(name))
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "install"
-    )
-    return [ast.literal_eval(arg) for arg in call.args]
-
-
-def _nox_workspaces() -> dict[str, tuple[list[str], list[str], list[str]]]:
-    """noxfile.py's workspace -> (editables, pytest paths, gated packages) table."""
-    return _literal(NOXFILE, "WORKSPACES")
-
-
-def _distributions(editables: list[str]) -> set[str]:
+def _distributions(editables: Iterable[str]) -> set[str]:
     """The distributions a list of editable install targets names."""
     return {DISTRIBUTION_AT[(REPO_ROOT / editable).resolve()] for editable in editables}
 
@@ -329,7 +273,7 @@ def test_hatch_envs_install_every_released_package() -> None:
     assert declared == dict.fromkeys(declared, MEMBERS)
 
 
-def _suite_owners(paths: list[str]) -> set[str]:
+def _suite_owners(paths: Iterable[str]) -> set[str]:
     """The distributions whose test suites a workspace's pytest paths run."""
     return {DISTRIBUTION_AT[(REPO_ROOT / path).resolve().parent] for path in paths}
 
@@ -340,10 +284,11 @@ def test_nox_workspaces_install_what_they_run_and_gate() -> None:
     Held one entry at a time, since a package dropped from one entry's
     editables is still installed by another.
     """
-    for workspace, (editables, paths, gated) in _nox_workspaces().items():
-        owned = {MODULES[module] for module in gated} | _suite_owners(paths)
+    for name, workspace in WORKSPACES.items():
+        covered = {MODULES[module] for module in workspace.coverage}
+        owned = covered | _suite_owners(workspace.suites)
 
-        assert _distributions(editables) == _closure(owned), workspace
+        assert _distributions(workspace.packages) == _closure(owned), name
 
 
 def test_nox_workspaces_form_an_install_chain() -> None:
@@ -353,10 +298,11 @@ def test_nox_workspaces_form_an_install_chain() -> None:
     each workspace's packages right before its suites run. A workspace imports
     only what it declares for as long as the table stays a chain.
     """
-    installed: list[str] = []
-    for workspace, (editables, _, _) in _nox_workspaces().items():
-        assert editables[: len(installed)] == installed, workspace
-        installed = editables
+    installed: tuple[str, ...] = ()
+    for name, workspace in WORKSPACES.items():
+        assert workspace.packages[: len(installed)] == installed, name
+        assert len(workspace.packages) > len(installed), name
+        installed = workspace.packages
 
 
 def test_benchmarks_session_installs_every_member() -> None:
@@ -366,23 +312,23 @@ def test_benchmarks_session_installs_every_member() -> None:
     ``benchmark`` marker deselects anything, so a member missing here fails
     collection in a job no coverage check or workspace table watches.
     """
-    assert _distributions(_session_editables("benchmarks")) == set(MEMBERS)
+    session = _Session()
+
+    noxfile.benchmarks(session)
+
+    install = session.calls[-2]
+    assert install[:3] == ("install", "--no-deps", "--no-build-isolation")
+    assert _distributions(install[4::2]) == set(MEMBERS)
 
 
 def test_umbrella_workspace_installs_every_released_package() -> None:
-    """The umbrella entry installs every released package.
-
-    No coverage check pins this list.
-    """
-    editables, _, _ = _nox_workspaces()["umbrella"]
-
-    assert _distributions(editables) == set(PACKAGES)
+    assert _distributions(WORKSPACES["umbrella"].packages) == set(PACKAGES)
 
 
 def test_nox_gates_every_released_package_at_full_coverage() -> None:
     """Between them the nox workspaces report coverage on every distribution."""
     gated = {
-        module for _, _, modules in _nox_workspaces().values() for module in modules
+        module for workspace in WORKSPACES.values() for module in workspace.coverage
     }
 
     assert gated == set(MODULES)
@@ -468,7 +414,7 @@ def test_test_paths_cover_every_released_package() -> None:
     """pytest and nox collect every distribution's own suite."""
     expected = {_repo_relative(name, "tests") for name in PACKAGES}
     testpaths = _toml(PYPROJECT)["tool"]["pytest"]["ini_options"]["testpaths"]
-    collected = {path for _, paths, _ in _nox_workspaces().values() for path in paths}
+    collected = {path for workspace in WORKSPACES.values() for path in workspace.suites}
 
     assert set(testpaths) == expected
     assert collected == expected
@@ -543,11 +489,16 @@ def test_declared_packaging_ranges_are_the_ones_recorded_here() -> None:
 
 def test_the_standalone_session_installs_the_algebra_alone() -> None:
     """The algebra's test session installs only its distribution."""
-    assert _session_installs("standalone") == [
+    session = _Session()
+
+    noxfile.standalone(session)
+
+    assert session.calls[-2] == (
+        "install",
         "--no-build-isolation",
         "-e",
         "nab-markersets",
-    ]
+    )
 
 
 def test_cli_log_handlers_reach_every_released_package() -> None:
@@ -557,23 +508,13 @@ def test_cli_log_handlers_reach_every_released_package() -> None:
     through to the root logger without formatting, verbosity filtering, or
     progress-line cleanup.
     """
-    loggers = _literal(CLI_OUTPUT, "_NAB_LOGGERS")
-
-    assert set(loggers) == set(MODULES)
+    assert set(output._NAB_LOGGERS) == set(MODULES)
 
 
 def test_version_and_classifier_checks_read_every_manifest() -> None:
-    """The lockstep version check and the classifier check both walk every member.
-
-    Each builds its manifest list from its own copy of the member names.
-    """
-    release = _literal(REPO_ROOT / "tasks" / "release.py", "WORKSPACE_PACKAGES")
-    classifiers = _literal(
-        Path(__file__).with_name("test_classifiers.py"), "WORKSPACE_PACKAGES"
-    )
-
-    assert sorted(release) == MEMBERS
-    assert sorted(classifiers) == MEMBERS
+    assert set(release.PYPROJECT_PATHS) == {
+        directory / "pyproject.toml" for directory in RELEASED_DIRS.values()
+    }
 
 
 def test_standalone_candidate_wheel_depends_on_the_solver_and_packaging() -> None:
