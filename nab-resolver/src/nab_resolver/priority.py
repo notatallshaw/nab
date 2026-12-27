@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Hashable, Mapping
+    from collections.abc import Mapping
+
+    from .types import PackageType
 
 __all__ = ["compute_tier"]
-
-_Package = TypeVar("_Package", bound="Hashable")
 
 CONFLICT_THRESHOLD = 5
 
@@ -25,10 +25,10 @@ TIER_CULPRIT = 3
 
 
 def compute_tier(
-    package: _Package,
+    package: PackageType,
     affected_count: int,
     culprit_count: int,
-    culprit_counts: Mapping[_Package, int] | None,
+    culprit_counts: Mapping[PackageType, int] | None,
     *,
     force_backtracked: bool = False,
 ) -> int:
@@ -47,9 +47,9 @@ def compute_tier(
 
 
 def _is_dominant_culprit(
-    package: _Package,
+    package: PackageType,
     package_count: int,
-    culprit_counts: Mapping[_Package, int] | None,
+    culprit_counts: Mapping[PackageType, int] | None,
 ) -> bool:
     """Return True when ``package`` is the runaway top culprit.
 
@@ -59,6 +59,7 @@ def _is_dominant_culprit(
     """
     if culprit_counts is None or package_count < CULPRIT_DEMOTE_THRESHOLD:
         return False
+
     second_highest = max(
         (count for other, count in culprit_counts.items() if other != package),
         default=0,

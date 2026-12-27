@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections import deque
-from collections.abc import Hashable
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Final, Generic, Protocol, TypeVar
 
@@ -22,11 +21,11 @@ from ._compat import override
 from .records import CandidateIdentity
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping, Sequence
+    from collections.abc import Callable, Collection, Hashable, Mapping, Sequence
     from collections.abc import Set as AbstractSet
     from typing import TypeGuard
 
-    from nab_resolver.types import RangeProtocol
+    from nab_resolver.types import PackageType, RangeProtocol
 
 
 __all__ = [
@@ -49,7 +48,6 @@ RangeType = TypeVar("RangeType")
 PinnedRequirementType = TypeVar("PinnedRequirementType")
 _DependencyRange_co = TypeVar("_DependencyRange_co", covariant=True)
 _PinnedRequirement_co = TypeVar("_PinnedRequirement_co", covariant=True)
-StatisticsPackageType = TypeVar("StatisticsPackageType", bound=Hashable)
 
 
 class DependencyMetadata(Protocol[_DependencyRange_co, _PinnedRequirement_co]):
@@ -304,7 +302,7 @@ class YankAdmissionSearch(
         """Return the candidate catalogue used throughout the search."""
         ...
 
-    def record_solver_stats(self, stats: ResolverStats[StatisticsPackageType]) -> None:
+    def record_solver_stats(self, stats: ResolverStats[PackageType]) -> None:
         """Accumulate scalar and per-package work across all scoped queries."""
         stats.accumulate_into(self.stats)
 

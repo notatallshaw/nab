@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from ..resolver import Resolver
+    from ..root import RootPackage
     from ..types import Incompatibility, PackageType, RangeProtocol, VersionType
 
 # Bound once so the hot paths load a module global instead of a class attribute.
@@ -56,7 +57,7 @@ RANGE_ID_MEMO_MAX = 8_192
 
 def unit_propagation(
     resolver: Resolver[PackageType, VersionType],
-    changed_package: object,
+    changed_package: PackageType | RootPackage,
 ) -> Incompatibility[PackageType, VersionType] | None:
     """Propagate constraints from incompatibilities.
 
