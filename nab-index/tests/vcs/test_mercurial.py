@@ -257,9 +257,10 @@ def test_hg_marker_write_failure_leaves_no_cache_entry(
     monkeypatch.setattr(Path, "touch", fail)
     request = VcsRequest("hg", "file:///tmp/demo", _NODE, "")
 
-    with pytest.raises(VcsCloneError, match="mark the Mercurial checkout complete"):
+    with pytest.raises(VcsCloneError, match="could not be marked complete") as caught:
         prepare_clone(tmp_path, request, require_pin=True)
 
+    assert isinstance(caught.value.__cause__, OSError)
     assert any("update" in call for call in client.calls)
     assert not list(tmp_path.rglob(".hg"))
 

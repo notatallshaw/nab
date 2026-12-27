@@ -23,7 +23,6 @@ from packaging.version import InvalidVersion, Version
 
 from ..vcs_request import VcsCloneError
 
-_MARKER = "nab-complete"
 _CONTROL_TIMEOUT = 120
 _PULL_TIMEOUT = 1800
 _MINIMUM_VERSION = "6.3.2"
@@ -55,11 +54,6 @@ _CLIENT_OPTIONS = (
     "--config",
     "hostsecurity.minimumprotocol=tls1.2",
 )
-
-
-def clone_complete(dest: Path) -> bool:
-    """Report whether the checkout was verified before publication."""
-    return (dest / ".hg" / _MARKER).is_file()
 
 
 def checkout(repo_url: str, node: str, dest: Path) -> None:
@@ -106,12 +100,6 @@ def checkout(repo_url: str, node: str, dest: Path) -> None:
         msg = "Mercurial checked out a different changeset than requested"
         raise VcsCloneError(msg)
     _check_links(dest, links)
-
-    try:
-        (dest / ".hg" / _MARKER).touch()
-    except OSError as exc:
-        msg = f"could not mark the Mercurial checkout complete: {exc}"
-        raise VcsCloneError(msg) from exc
 
 
 def _check_version(executable: str, env: dict[str, str]) -> None:
