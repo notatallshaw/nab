@@ -254,8 +254,8 @@ diagnostic `incompatibility`, and these errors do not prove the requirements uns
 
 ## Bringing your own range type
 
-`Range` orders whatever it is handed, so integers suit a toy graph and `packaging.version.Version`
-suits a real Python one.
+Use `Range` with hashable versions that can be ordered against each other. Integers work for a
+simple graph. For Python packages, `packaging.version.Version` sorts releases in version order.
 
 To use your own range type, pass it to `Resolver` as `range_type`. It must implement
 `RangeProtocol`. Pass a `root_version` that `range_type.singleton()` accepts for the virtual root.
