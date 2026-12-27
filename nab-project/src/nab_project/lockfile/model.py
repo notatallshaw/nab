@@ -200,6 +200,11 @@ class IndexPin(HashableRecord):
         self.wheels = wheels
         self.requires_python = requires_python
 
+    @property
+    def artifacts(self) -> tuple[WheelArtifact | SdistArtifact, ...]:
+        """Return the wheels followed by the optional source distribution."""
+        return self.wheels if self.sdist is None else (*self.wheels, self.sdist)
+
     def replace(self, **changes: object) -> IndexPin:
         """Copy this record with the supplied fields updated."""
         return replace_record(self, **changes)
