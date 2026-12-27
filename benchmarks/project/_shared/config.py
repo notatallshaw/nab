@@ -47,7 +47,6 @@ if TYPE_CHECKING:
 
     from nab_provider.fetch_port import FetchPort
     from nab_provider.targets.model import ResolveTarget
-    from nab_resolver.resolver import Resolver
 
 
 DEFAULT_SCENARIO_TRUST_UNVERIFIED_SDIST_DEPS = (
@@ -135,16 +134,6 @@ def parse_requirements(
     return reqs
 
 
-class YankStats:
-    """PubGrub rounds used by yanking fallback and preference checks."""
-
-    __slots__ = ("rounds",)
-
-    def __init__(self) -> None:
-        """Start the proxy round count at zero."""
-        self.rounds = 0
-
-
 class _BenchmarkResolveInputs(NamedTuple):
     """Inputs shared by one benchmark's provider and resolver.
 
@@ -156,7 +145,7 @@ class _BenchmarkResolveInputs(NamedTuple):
     requirements: dict[str, VersionRange]
     constraints: Mapping[str, VersionRange] | None
     root_extras: set[tuple[str, str]]
-    declarations: tuple[Requirement, ...] = ()
+    declarations: tuple[Requirement, ...]
 
 
 class ScenarioRequirementStrings(NamedTuple):
@@ -824,8 +813,8 @@ def _constraints_with_extra_proxies(
 
 
 def build_benchmark_resolver_inputs(
-    requirements: dict[str, VersionRange],
-    constraints: Mapping[str, VersionRange] | None,
+    requirements: BenchmarkRequirements,
+    constraints: BenchmarkRequirements | None,
 ) -> _BenchmarkResolveInputs:
     """Copy constraints and extend them to the requested root-extra proxies."""
     root_extras: set[tuple[str, str]] = set()
@@ -834,21 +823,19 @@ def build_benchmark_resolver_inputs(
         if extra is not None:
             root_extras.add((name, extra))
 
-    resolver_constraints = (
-        _constraints_with_extra_proxies(constraints, root_extras)
-        if constraints is not None
-        else None
-    )
+    # The retry uses the original pins, before range intersection and any
+    # additional constraints for extra proxies.
+    declarations = tuple(requirements.declarations)
+    resolver_constraints = None
+    if constraints is not None:
+        declarations += tuple(constraints.declarations)
+        resolver_constraints = _constraints_with_extra_proxies(constraints, root_extras)
+
     return _BenchmarkResolveInputs(
         requirements=requirements,
         constraints=resolver_constraints,
         root_extras=root_extras,
-        declarations=tuple(
-            declaration
-            for source in (requirements, constraints)
-            if isinstance(source, BenchmarkRequirements)
-            for declaration in source.declarations
-        ),
+        declarations=declarations,
     )
 
 
@@ -887,15 +874,13 @@ def build_benchmark_provider(
     )
 
 
-def retry_yanked_resolution(
+def prepare_yank_retry(
     provider: Provider,
-    resolver: Resolver[str, Version],
     factory: Callable[[], Provider],
     inputs: _BenchmarkResolveInputs,
     error: ResolutionError | MissingExtraError | YankAdmissionRequiredError,
-    stats: YankStats,
-) -> tuple[dict[str, Version], Provider]:
-    """Run the production proxy provider after the ordinary solve stops."""
+) -> YankSearchProvider:
+    """Prepare a file search only when a yanked release can change the result."""
     if isinstance(error, ResolutionError) and not proved_conflict(error):
         raise error
     if (
@@ -908,7 +893,7 @@ def retry_yanked_resolution(
         RootRequirement(name, constraint, name)
         for name, constraint in inputs.requirements.items()
     ]
-    search = YankSearchProvider.from_requirements(
+    return YankSearchProvider.from_requirements(
         provider,
         factory,
         roots,
@@ -916,21 +901,3 @@ def retry_yanked_resolution(
         inputs.constraints or {},
         preferences={},
     )
-    try:
-        return search.resolve(
-            withdrawal=error if isinstance(error, YankAdmissionRequiredError) else None
-        )
-    finally:
-        # Package keys differ between the ordinary solve and its retry.
-        # Combine the search counts and leave both package maps alone.
-        retry = search.stats
-        stats.rounds = retry.rounds
-        totals = resolver.stats
-        totals.rounds += retry.rounds
-        totals.decisions += retry.decisions
-        totals.conflicts += retry.conflicts
-        totals.derivations += retry.derivations
-        totals.backjumps += retry.backjumps
-        totals.restarts += retry.restarts
-        totals.incompatibilities_learned += retry.incompatibilities_learned
-        totals.targeted_backtracks += retry.targeted_backtracks

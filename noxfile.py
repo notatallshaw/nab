@@ -39,7 +39,7 @@ DEV_LOCK = "pylock.dev.toml"
 BUILD_LOCK = ".github/requirements/pylock.build.toml"
 
 ROOT = Path(__file__).resolve().parent
-TYPED_TREES = [*(f"{member}/src" for member in MEMBERS), "src", "tasks"]
+TYPED_TREES = [*(f"{member}/src" for member in MEMBERS), "src", "tasks", "benchmarks"]
 
 # Only the Pyright environment installs Nox and the property test dependencies.
 _PYRIGHT_ONLY = {

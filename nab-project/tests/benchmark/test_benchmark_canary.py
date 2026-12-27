@@ -6,11 +6,14 @@ import json
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
+from packaging.version import Version
 
 from benchmarks.project import canary
 from benchmarks.project._shared import host as benchmark_host
+from benchmarks.project._shared import solve
 from benchmarks.project._shared.config import build_benchmark_config, parse_requirements
 from benchmarks.project._shared.datetime import parse_datetime
 from nab_provider.index.config import (
@@ -19,14 +22,13 @@ from nab_provider.index.config import (
     IndexConfig,
     SimpleSerialization,
 )
-from nab_provider.provider import Provider
 from nab_provider.stats import ProviderStats
-from nab_provider.targets.model import ResolveTarget
-from nab_provider.testing import make_coordinator
 from nab_resolver.resolver import ResolverStats
 
 if TYPE_CHECKING:
-    from typing_extensions import Self
+    from typing_extensions import Unpack
+
+    from benchmarks.project._shared.scenario import PreparedRun
 
 pytestmark = pytest.mark.benchmark
 
@@ -37,7 +39,7 @@ _NON_STAT_KEYS = frozenset(
 )
 
 
-def _run_result(
+def _observation(
     *,
     success: bool = True,
     decisions: int = 1,
@@ -47,21 +49,19 @@ def _run_result(
     conflicts: int = 0,
     backjumps: int = 0,
     wall_time_seconds: float = 0.0,
-) -> dict[str, object]:
-    return {
-        "success": success,
-        "error": None if success else "resolution failed",
-        "decisions": decisions,
-        "conflicts": conflicts,
-        "backjumps": backjumps,
-        "restarts": 0,
-        "incompatibilities_learned": 0,
-        "metadata_fetched": metadata_fetched,
-        "distributions_seen": distributions_seen,
-        "look_ahead_rejections": 0,
-        "packages": packages,
-        "wall_time_seconds": wall_time_seconds,
-    }
+) -> solve.Observation:
+    return solve.Observation(
+        choices={f"pkg{n}": Version("1") for n in range(packages)},
+        error=None if success else "resolution failed",
+        search=ResolverStats(
+            decisions=decisions, conflicts=conflicts, backjumps=backjumps
+        ),
+        provider=ProviderStats(
+            distributions_seen=distributions_seen, metadata_fetched=metadata_fetched
+        ),
+        yanked_proxy_rounds=0,
+        wall_time_seconds=wall_time_seconds,
+    )
 
 
 def test_wall_timeout_noops_without_posix_alarm(
@@ -104,9 +104,9 @@ def test_wall_timeout_installs_and_restores_alarm(
             assert callable(timeout_handler)
             timeout_handler(14, None)
 
-    assert issubclass(canary.BenchmarkTimeout, BaseException)
-    assert not issubclass(canary.BenchmarkTimeout, Exception)
-    with pytest.raises(canary.BenchmarkTimeout, match="wall-clock budget"):
+    assert issubclass(benchmark_host.BenchmarkTimeout, BaseException)
+    assert not issubclass(benchmark_host.BenchmarkTimeout, Exception)
+    with pytest.raises(benchmark_host.BenchmarkTimeout, match="wall-clock budget"):
         trigger_timeout()
 
     assert alarms == [canary.WALL_TIMEOUT_S, 0]
@@ -129,26 +129,14 @@ def test_canary_uses_scenario_resolution(
     resolution: str | None,
     expected: str,
 ) -> None:
-    seen: list[str] = []
-
-    def fake_run_one(*_args: object, **kwargs: object) -> dict:
-        seen.append(str(kwargs["config"].resolution.value))
-        return _run_result()
-
-    monkeypatch.setattr(canary, "run_one", fake_run_one)
-    scenario = {
-        "python_version": "3.11",
-        "requirements": [],
-    }
+    monkeypatch.setattr(canary, "solve", Mock(return_value=_observation()))
+    scenario: dict[str, object] = {"python_version": "3.11", "requirements": []}
     if resolution is not None:
         scenario["resolution"] = resolution
-    canary.median_run(
-        scenario,
-        1,
-        scenario_name="example",
-    )
 
-    assert seen == [expected]
+    runs, _ = canary.median_run(scenario, 1, scenario_name="example")
+
+    assert [run["settings"]["resolution"] for run in runs] == [expected]
 
 
 def test_canary_rejects_unknown_resolution() -> None:
@@ -174,10 +162,9 @@ def test_canary_rejects_supported_marker_build_policy(
     current_system = host.target.marker_env["platform_system"]
     required_system = "Windows" if current_system != "Windows" else "Linux"
 
-    def unexpected_run(*_args: object, **_kwargs: object) -> dict:
-        pytest.fail("scenario reached the resolver")
-
-    monkeypatch.setattr(canary, "run_one", unexpected_run)
+    monkeypatch.setattr(
+        canary, "solve", Mock(side_effect=AssertionError("unexpected solve"))
+    )
     scenario = {
         "python_version": "3.11",
         "requirements": ["demo"],
@@ -204,27 +191,19 @@ def test_canary_runs_a_platform_overlay_by_default(
     current_system = host.target.marker_env["platform_system"]
     required_system = "Windows" if current_system != "Windows" else "Linux"
 
-    targets: list[ResolveTarget] = []
-
-    def fake_run_one(*_args: object, **kwargs: object) -> dict[str, object]:
-        target = kwargs["target"]
-        assert isinstance(target, ResolveTarget)
-        targets.append(target)
-        return _run_result()
-
-    monkeypatch.setattr(canary, "run_one", fake_run_one)
+    monkeypatch.setattr(canary, "solve", Mock(return_value=_observation()))
     scenario: dict[str, object] = {"python_version": "3.11", "requirements": []}
     if nested:
         scenario["marker_environment"] = {"platform_system": required_system}
     else:
         scenario["platform_system"] = required_system
-    runs, _summary = canary.median_run(scenario, 1, host=host)
 
-    assert runs == [_run_result()]
-    assert len(targets) == 1
-    target = targets[0]
-    assert target.marker_env["platform_system"] == required_system
-    assert target.tags_faithful is False
+    runs, _ = canary.median_run(scenario, 1, host=host)
+
+    (run,) = runs
+    target = run["settings"]["target"]
+    assert target["marker_environment"]["platform_system"] == required_system
+    assert target["tags_faithful"] is False
 
 
 def test_canary_skips_an_explicit_host_requirement_with_unfaithful_tags(
@@ -234,10 +213,9 @@ def test_canary_skips_an_explicit_host_requirement_with_unfaithful_tags(
     current_system = host.target.marker_env["platform_system"]
     required_system = "Windows" if current_system != "Windows" else "Linux"
 
-    def unexpected_run(*_args: object, **_kwargs: object) -> None:
-        pytest.fail("host admission must happen before resolution")
-
-    monkeypatch.setattr(canary, "run_one", unexpected_run)
+    monkeypatch.setattr(
+        canary, "solve", Mock(side_effect=AssertionError("unexpected solve"))
+    )
     runs, summary = canary.median_run(
         {
             "python_version": "3.11",
@@ -258,11 +236,9 @@ def test_canary_skips_an_explicit_host_requirement_with_unfaithful_tags(
 def test_canary_rejects_an_invalid_target_marker_declaration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-
-    def unexpected_run(*_args: object, **_kwargs: object) -> dict:
-        pytest.fail("invalid scenario reached the resolver")
-
-    monkeypatch.setattr(canary, "run_one", unexpected_run)
+    monkeypatch.setattr(
+        canary, "solve", Mock(side_effect=AssertionError("unexpected solve"))
+    )
 
     with pytest.raises(ValueError, match="no supported platform"):
         canary.median_run(
@@ -282,15 +258,9 @@ def test_canary_filters_root_markers_with_the_admitted_target(
     host = canary.BenchmarkHost.current(canary.WALL_TIMEOUT_S)
     host_python = host.target.marker_env["python_version"]
     scenario_python = "3.10" if host_python != "3.10" else "3.11"
-    seen: dict[str, object] = {}
+    monkeypatch.setattr(canary, "solve", Mock(return_value=_observation(packages=1)))
 
-    def fake_run_one(requirements: dict, *_args: object, **kwargs: object) -> dict:
-        seen["requirements"] = set(requirements)
-        seen["target_python"] = kwargs["target"].marker_env["python_version"]
-        return _run_result(packages=1)
-
-    monkeypatch.setattr(canary, "run_one", fake_run_one)
-    canary.median_run(
+    runs, _ = canary.median_run(
         {
             "python_version": scenario_python,
             "requirements": [
@@ -303,21 +273,18 @@ def test_canary_filters_root_markers_with_the_admitted_target(
         host=host,
     )
 
-    assert seen["target_python"] == scenario_python
-    assert seen["requirements"] == {"selected"}
+    (run,) = runs
+    settings = run["settings"]
+    assert settings["target"]["marker_environment"]["python_version"] == scenario_python
+    assert settings["direct_packages"] == ["selected"]
 
 
 def test_canary_explicit_resolution_overrides_declared_strategy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    seen: list[object] = []
+    monkeypatch.setattr(canary, "solve", Mock(return_value=_observation()))
 
-    def fake_run_one(*_args: object, **kwargs: object) -> dict:
-        seen.append(kwargs["config"].resolution)
-        return _run_result()
-
-    monkeypatch.setattr(canary, "run_one", fake_run_one)
-    canary.median_run(
+    runs, _ = canary.median_run(
         {
             "python_version": "3.11",
             "requirements": [],
@@ -328,15 +295,15 @@ def test_canary_explicit_resolution_overrides_declared_strategy(
         resolution_override=canary.ResolutionStrategy.LOWEST,
     )
 
-    assert seen == [canary.ResolutionStrategy.LOWEST]
+    assert [run["settings"]["resolution"] for run in runs] == ["lowest"]
 
 
 def test_canary_prepares_inputs_and_summarizes_repeated_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     host = canary.BenchmarkHost.current(canary.WALL_TIMEOUT_S)
-    returned_runs = [
-        _run_result(
+    observations = [
+        _observation(
             decisions=1,
             distributions_seen=9,
             metadata_fetched=3,
@@ -345,7 +312,7 @@ def test_canary_prepares_inputs_and_summarizes_repeated_runs(
             backjumps=4,
             wall_time_seconds=0.1,
         ),
-        _run_result(
+        _observation(
             success=False,
             decisions=9,
             distributions_seen=3,
@@ -355,7 +322,7 @@ def test_canary_prepares_inputs_and_summarizes_repeated_runs(
             backjumps=8,
             wall_time_seconds=0.3,
         ),
-        _run_result(
+        _observation(
             decisions=5,
             distributions_seen=6,
             metadata_fetched=6,
@@ -365,13 +332,16 @@ def test_canary_prepares_inputs_and_summarizes_repeated_runs(
             wall_time_seconds=0.2,
         ),
     ]
-    calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+    calls: list[PreparedRun] = []
+    run_one = canary.run_one
 
-    def fake_run_one(*args: object, **kwargs: object) -> dict[str, object]:
-        calls.append((args, kwargs))
-        return returned_runs[len(calls) - 1]
+    def record_run(**inputs: Unpack[PreparedRun]) -> canary.CanaryRun:
+        calls.append(inputs)
+        return run_one(**inputs)
 
-    monkeypatch.setattr(canary, "run_one", fake_run_one)
+    monkeypatch.setattr(canary, "solve", Mock(side_effect=observations))
+    monkeypatch.setattr(canary, "run_one", record_run)
+
     runs, summary = canary.median_run(
         {
             "python_version": "3.11",
@@ -395,7 +365,9 @@ def test_canary_prepares_inputs_and_summarizes_repeated_runs(
         host=host,
     )
 
-    assert runs == returned_runs
+    assert [run["decisions"] for run in runs] == [1, 9, 5]
+    assert [run["success"] for run in runs] == [True, False, True]
+    assert [run["wall_time_seconds"] for run in runs] == [0.1, 0.3, 0.2]
     assert summary == {
         "success_runs": "2/3",
         "median_decisions": 5,
@@ -414,13 +386,13 @@ def test_canary_prepares_inputs_and_summarizes_repeated_runs(
     assert len(calls) == 3
     assert calls[1:] == [calls[0], calls[0]]
 
-    args, kwargs = calls[0]
-    assert not args
-    requirements, constraints = kwargs["requirements"], kwargs["constraints"]
-    assert set(requirements) == {"demo"}
+    inputs = calls[0]
+    assert set(inputs["requirements"]) == {"demo"}
+    constraints = inputs["constraints"]
+    assert constraints is not None
     assert set(constraints) == {"support"}
 
-    config = kwargs["config"]
+    config = inputs["config"]
     assert config.uploaded_prior_to == parse_datetime("2025-01-02 03:04:05")
     assert config.indexes == (
         IndexConfig(
@@ -436,56 +408,36 @@ def test_canary_prepares_inputs_and_summarizes_repeated_runs(
     assert config.resolution is canary.ResolutionStrategy.LOWEST_DIRECT
     assert config.trust_unverified_sdist_deps is True
 
-    assert kwargs["target"].marker_env["python_version"] == "3.11"
-    assert kwargs["host"] is host
+    assert inputs["target"].marker_env["python_version"] == "3.11"
+    assert inputs["host"] is host
 
 
 def test_canary_configures_lowest_direct_roots(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    seen: dict[str, object] = {}
-    resolver_kwargs: dict[str, object] = {}
-
-    class FakeCoordinator:
-        def __init__(self, *_args: object, **_kwargs: object) -> None:
-            pass
-
-        def __enter__(self) -> Self:
-            return self
-
-        def __exit__(self, *_args: object) -> None:
-            pass
-
-    # Distinct values pin each summary key to the counter it names.
-    provider = Provider(make_coordinator())
-    provider.stats = ProviderStats(
-        metadata_fetched=102, distributions_seen=108, look_ahead_rejections=121
+    # Distinct values catch a counter copied into the wrong report field.
+    observation = solve.Observation(
+        choices={
+            "root": Version("1"),
+            "root[feature]": Version("1"),
+            "other": Version("1"),
+        },
+        error=None,
+        search=ResolverStats(
+            decisions=202,
+            conflicts=203,
+            backjumps=205,
+            restarts=206,
+            incompatibilities_learned=208,
+        ),
+        provider=ProviderStats(
+            metadata_fetched=102, distributions_seen=108, look_ahead_rejections=121
+        ),
+        yanked_proxy_rounds=11,
+        wall_time_seconds=0.125,
     )
-
-    class FakeResolver:
-        def __init__(self, *_args: object, **kwargs: object) -> None:
-            resolver_kwargs.update(kwargs)
-            self.stats: ResolverStats[str] = ResolverStats(
-                decisions=202,
-                conflicts=203,
-                backjumps=205,
-                restarts=206,
-                incompatibilities_learned=208,
-            )
-
-        def resolve(self, roots: object, **kwargs: object) -> dict:
-            seen["resolver_roots"] = roots
-            seen["resolver_constraints"] = kwargs["constraints"]
-            return {}
-
-    def fake_build_provider(_coordinator: object, **kwargs: object) -> Provider:
-        seen.update(kwargs)
-        return provider
-
-    monkeypatch.setattr(canary, "FetchCoordinator", FakeCoordinator)
-    monkeypatch.setattr(canary, "HttpxAsyncTransport", object)
-    monkeypatch.setattr(canary, "build_benchmark_provider", fake_build_provider)
-    monkeypatch.setattr(canary, "Resolver", FakeResolver)
+    measure = Mock(return_value=observation)
+    monkeypatch.setattr(canary, "solve", measure)
 
     requirements = parse_requirements(["Root[feature]", "Other==1"])
     constraints = parse_requirements(["root==1"])
@@ -512,13 +464,18 @@ def test_canary_configures_lowest_direct_roots(
         host=host,
     )
 
+    measure.assert_called_once_with(
+        requirements, constraints, config, admission.target, host
+    )
     assert result["success"] is True
+    assert result["packages"] == 2
+    assert result["wall_time_seconds"] == 0.125
 
     counters = {
         key: value for key, value in result.items() if key not in _NON_STAT_KEYS
     }
     assert counters == {
-        "yanked_proxy_rounds": 0,
+        "yanked_proxy_rounds": 11,
         "decisions": 202,
         "conflicts": 203,
         "backjumps": 205,
@@ -551,26 +508,6 @@ def test_canary_configures_lowest_direct_roots(
     assert settings["target"]["marker_environment"]["python_version"] == "3.11"
     assert settings["target"]["wheel_tags_count"] > 0
 
-    assert seen["config"] is config
-    assert seen["target"] is admission.target
-    assert resolver_kwargs == {
-        "format_range": provider.format_range,
-        "range_type": canary.VersionRange,
-        "root_version": "0",
-    }
-
-    inputs = seen["inputs"]
-    assert inputs.requirements is requirements
-    assert inputs.root_extras == {("root", "feature")}
-
-    assert inputs.constraints is not constraints
-    assert set(constraints) == {"root"}
-    assert inputs.constraints is not None
-    assert set(inputs.constraints) == {"root", "root[feature]"}
-
-    assert seen["resolver_roots"] is requirements
-    assert seen["resolver_constraints"] is inputs.constraints
-
 
 @pytest.mark.parametrize("edited", [False, True])
 def test_canary_main_records_v2_contract_for_one_checkout(
@@ -585,9 +522,12 @@ def test_canary_main_records_v2_contract_for_one_checkout(
     )
     revisions = iter((source, ending_source))
     monkeypatch.setattr(canary, "get_git_source_state", lambda: next(revisions))
-    scenario = {"requirements": [], "unsupported_reason": "test fixture"}
+    scenario: dict[str, object] = {
+        "requirements": [],
+        "unsupported_reason": "test fixture",
+    }
     input_hash = canary.scenario_input_hash("quick:requests", scenario)
-    monkeypatch.setattr(canary, "find_scenario", lambda _name: scenario)
+    monkeypatch.setattr(canary, "find_scenario", Mock(return_value=scenario))
 
     if edited:
         with pytest.raises(SystemExit) as caught:
@@ -750,7 +690,7 @@ def test_canary_schema_validation_precedes_host_capture_and_result_creation(
         pytest.fail("scenario validation reached host capture")
 
     monkeypatch.setattr(canary.BenchmarkHost, "current", classmethod(fail_host))
-    monkeypatch.setattr(canary, "find_scenario", lambda _name: scenario)
+    monkeypatch.setattr(canary, "find_scenario", Mock(return_value=scenario))
     if default_selection:
         monkeypatch.setattr(
             canary,
@@ -776,57 +716,13 @@ def test_canary_main_preserves_v2_lowest_identity_and_effective_settings(
     monkeypatch.setattr(canary, "RESULTS_DIR", tmp_path)
     source = {"commit": "source-sha", "dirty": False, "diff_hash": None}
     monkeypatch.setattr(canary, "get_git_source_state", lambda: source)
-    scenario = {
+    scenario: dict[str, object] = {
         "python_version": "3.11",
         "requirements": ["demo"],
         "resolution": "highest",
     }
-    settings = {"resolution": "lowest", "target": "test-host"}
-    run = {
-        "success": True,
-        "error": None,
-        "decisions": 1,
-        "conflicts": 0,
-        "backjumps": 0,
-        "restarts": 0,
-        "incompatibilities_learned": 0,
-        "metadata_fetched": 0,
-        "distributions_seen": 0,
-        "look_ahead_rejections": 0,
-        "packages": 1,
-        "wall_time_seconds": 0.01,
-        "settings": settings,
-    }
-    summary = {
-        "success_runs": "1/1",
-        "median_decisions": 1,
-        "median_distributions_seen": 0,
-        "median_metadata_fetched": 0,
-        "median_packages": 1,
-        "median_conflicts": 0,
-        "median_backjumps": 0,
-        "median_wall": 0.01,
-        "min_decisions": 1,
-        "max_decisions": 1,
-        "min_wall": 0.01,
-        "max_wall": 0.01,
-    }
-    monkeypatch.setattr(canary, "find_scenario", lambda _name: scenario)
-
-    def median_run(
-        _scenario: dict,
-        _runs: int,
-        *,
-        scenario_name: str,
-        resolution_override: object,
-        host: object,
-    ) -> tuple[list[dict], dict]:
-        del host
-        assert scenario_name == "example"
-        assert resolution_override is canary.ResolutionStrategy.LOWEST
-        return [run], summary
-
-    monkeypatch.setattr(canary, "median_run", median_run)
+    monkeypatch.setattr(canary, "find_scenario", Mock(return_value=scenario))
+    monkeypatch.setattr(canary, "solve", Mock(return_value=_observation(packages=1)))
 
     canary.main(
         ["--commit", "test", "--runs", "1", "--scenario", "quick:example@lowest"]
@@ -845,18 +741,20 @@ def test_canary_main_preserves_v2_lowest_identity_and_effective_settings(
     assert record["input"] == expected_input
 
     assert record["input_hash"] == expected_input_hash
-    assert record["effective_settings"] == settings
+    (run,) = record["runs"]
+    assert record["effective_settings"] == run["settings"]
+    assert run["settings"]["resolution"] == "lowest"
     assert record["execution_hash"] == canary.scenario_execution_hash(
-        expected_input_hash, settings
+        expected_input_hash, run["settings"]
     )
 
 
 def test_canary_input_hash_captures_executable_definition() -> None:
-    scenario = {
+    scenario: dict[str, object] = {
         "requirements": ["a", "b"],
         "marker_environment": {"sys_platform": "linux", "os_name": "posix"},
     }
-    reordered_mapping = {
+    reordered_mapping: dict[str, object] = {
         "marker_environment": {"os_name": "posix", "sys_platform": "linux"},
         "requirements": ["a", "b"],
     }
@@ -872,9 +770,18 @@ def test_canary_input_hash_captures_executable_definition() -> None:
         "quick:example",
         {**scenario, "requirements": ["a", "c"]},
     )
-    assert canary.scenario_execution_hash(digest, {"target": "linux"}) != (
-        canary.scenario_execution_hash(digest, {"target": "windows"})
+
+    host = canary.BenchmarkHost.current(canary.WALL_TIMEOUT_S)
+    settings = canary.effective_settings(
+        {},
+        build_benchmark_config(indexes=[], trust_unverified_sdist_deps=False),
+        host.target,
+        host,
     )
+    actual = canary.scenario_execution_hash(digest, settings)
+    settings["target"]["label"] += "-other"
+
+    assert canary.scenario_execution_hash(digest, settings) != actual
 
 
 @pytest.mark.parametrize(
@@ -925,7 +832,7 @@ def test_canary_main_rejects_duplicate_output_labels(
         lambda: {"commit": "source-sha", "dirty": False, "diff_hash": None},
     )
     scenario = {"trust_unverified_sdist_deps": "false"}
-    monkeypatch.setattr(canary, "find_scenario", lambda _name: scenario)
+    monkeypatch.setattr(canary, "find_scenario", Mock(return_value=scenario))
 
     with pytest.raises(SystemExit) as exc_info:
         canary.main(
