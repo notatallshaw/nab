@@ -92,7 +92,16 @@ def test_source_export_has_no_clean_revision(
     }
 
 
-def test_failed_status_preserves_known_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "failure",
+    [
+        subprocess.CalledProcessError(128, "git"),
+        PermissionError("git is not executable"),
+    ],
+)
+def test_failed_status_preserves_known_commit(
+    monkeypatch: pytest.MonkeyPatch, failure: subprocess.CalledProcessError | OSError
+) -> None:
     commit = "a" * 40
 
     def git(_directory: Path, *args: str) -> bytes:
@@ -100,10 +109,14 @@ def test_failed_status_preserves_known_commit(monkeypatch: pytest.MonkeyPatch) -
             return commit.encode()
         if args == ("rev-parse", "--show-toplevel"):
             return b"/repo\n"
-        raise subprocess.CalledProcessError(128, args)
+
+        raise failure
 
     monkeypatch.setattr(source, "_git", git)
-    assert source.get_git_source_state() == {
+
+    state = source.get_git_source_state()
+
+    assert state == {
         "commit": commit,
         "dirty": True,
         "diff_hash": None,
