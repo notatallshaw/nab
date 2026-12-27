@@ -298,6 +298,18 @@ def test_load_run_rejects_an_invalid_manifest(
         compare.load_run(run_dir)
 
 
+@pytest.mark.parametrize("field", ["source_start", "source_end"])
+def test_load_run_requires_boolean_source_flags(tmp_path: Path, field: str) -> None:
+    run_dir = _write_run(compare, tmp_path, "run", source_commit="a" * 40)
+    path = run_dir / compare.MANIFEST_FILENAME
+    manifest = json.loads(path.read_bytes())
+    manifest[field]["dirty"] = 0
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(compare.ComparisonError, match="source is not clean"):
+        compare.load_run(run_dir)
+
+
 def test_load_run_rejects_a_schema_three_manifest(tmp_path: Path) -> None:
     run_dir = _write_run(compare, tmp_path, "run", source_commit="a" * 40)
     _rewrite_json(
