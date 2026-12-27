@@ -16,8 +16,7 @@ from nab_provider.testing import (
     make_wheel,
 )
 from nab_provider.yanked.files import append_yanked_file
-
-from ._lockfile import pins
+from nab_test_support.lockfiles import pins
 
 
 class Registry:

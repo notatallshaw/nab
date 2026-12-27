@@ -9,9 +9,9 @@ import pytest
 
 from nab.cli import run
 from nab_project import toml_io
+from nab_test_support.lockfiles import table, tables
 
 from ._local_artifacts import make_wheel_archive, publish_artifacts
-from ._lockfile import table, tables
 
 if TYPE_CHECKING:
     from pathlib import Path
