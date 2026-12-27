@@ -61,8 +61,8 @@ from nab_index.simple.listing import ListingResult
 from nab_index.wheel.range import WheelRangeReader
 from nab_provider.metadata import parse_metadata
 from nab_test_support import get_int_max_str_digits
+from nab_test_support.archives import build_tarball, build_zip
 
-from ..archives import build_tarball, build_zip
 from ..http_fixtures import QueueTransport, Response
 
 pytestmark = pytest.mark.anyio

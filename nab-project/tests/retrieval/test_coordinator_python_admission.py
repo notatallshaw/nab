@@ -105,6 +105,7 @@ def test_cutoff_skips_metadata_for_the_newer_release() -> None:
         )
 
         selected = provider.choose_version("pkg", SpecifierSet("").to_range())
+        assert selected is not None
         assert selected == Version("1.0")
         provider.get_dependencies("pkg", selected)
 

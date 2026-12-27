@@ -12,8 +12,7 @@ import pytest
 
 from nab_index.archive.extract import extract_sdist_archive
 from nab_index.archive.sdist import read_sdist_metadata
-
-from ..archives import build_zip
+from nab_test_support.archives import build_zip
 
 if TYPE_CHECKING:
     from pathlib import Path
