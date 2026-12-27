@@ -87,6 +87,7 @@ tests = [
     {include-group = "nox"},
     {include-group = "editable-build"},
     {include-group = "http-backends"},
+    "anyio>=4.16.0",
     "dependency-groups>=1.3.2",
     "markdown-it-py>=3",
     "pytest>=9.2.0",
