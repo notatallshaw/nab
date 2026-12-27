@@ -17,6 +17,7 @@ from nab.cli import run
 from nab_project import toml_io, toml_writer
 from nab_project.lockfile.policy import LockPolicy
 
+from ._lockfile import nab_settings, wheels
 from .lock_registry import Registry
 
 if TYPE_CHECKING:
@@ -125,7 +126,7 @@ def test_upgrade_package_respects_the_existing_upload_window(
     )
     assert registry.command() == 0
     document = toml_io.load_path(registry.output)
-    document["tool"]["nab"]["created-at"] = datetime(2000, 1, 10, tzinfo=timezone.utc)
+    nab_settings(document)["created-at"] = datetime(2000, 1, 10, tzinfo=timezone.utc)
     registry.output.write_text(toml_writer.dumps(document))
     registry.add_release()
     registry.declarations["a"]["2"] = ("b>=1",)
@@ -290,8 +291,8 @@ def test_current_artifact_hashes_replace_previous_records(registry: Registry) ->
 
     assert registry.versions() == {"a": "1", "b": "1"}
 
-    for package in toml_io.load_path(registry.output)["packages"]:
-        assert all(wheel["hashes"]["sha256"] == "d" * 64 for wheel in package["wheels"])
+    for wheel in wheels(registry.output):
+        assert wheel.hashes["sha256"] == "d" * 64
 
 
 @pytest.mark.parametrize(
@@ -326,10 +327,9 @@ def test_current_changes_repair_the_model(registry: Registry, change: str) -> No
     assert registry.versions() == expected
 
     if change == "source":
-        for package in toml_io.load_path(registry.output)["packages"]:
-            assert all(
-                wheel["url"].startswith(registry.domain) for wheel in package["wheels"]
-            )
+        for wheel in wheels(registry.output):
+            assert wheel.url is not None
+            assert wheel.url.startswith(registry.domain)
 
 
 def test_validated_prior_is_shared_with_the_write_summary(
@@ -369,7 +369,7 @@ def test_refresh_command_keeps_the_previous_lock_policy(
         lock_policy=LockPolicy.PREFER_EXISTING,
     )
 
-    assert run(split(invocation.refresh_command())[1:]) == 0
+    assert run(tuple(split(invocation.refresh_command())[1:])) == 0
 
     assert registry.versions() == {"a": "1", "b": "1"}
 
@@ -472,7 +472,7 @@ def test_incompatible_validation_requires_resolution(
     options = ("--format", format_name)
     assert registry.command(*options) == 0
     document = toml_io.load_path(registry.output)
-    document["tool"]["nab"]["validation"].update(changes)
+    nab_settings(document, "validation").update(changes)
     registry.output.write_text(toml_writer.dumps(document), encoding="utf-8")
     previous = registry.output.read_bytes()
     resolutions = len(registry.coordinators)
@@ -593,8 +593,8 @@ def test_reuse_declines_the_existing_file_index_fingerprint_collision(
 
     assert len(registry.coordinators) == coordinator_count + 1
 
-    for package in toml_io.load_path(registry.output)["packages"]:
-        assert all(wheel["hashes"]["sha256"] == "c" * 64 for wheel in package["wheels"])
+    for wheel in wheels(registry.output):
+        assert wheel.hashes["sha256"] == "c" * 64
 
 
 @pytest.mark.parametrize("policy", ["resolve", "prefer-existing", "reuse"])
@@ -645,14 +645,14 @@ def test_upgrade_uses_live_resolution_and_reanchors_even_with_reuse(
 
     document = toml_io.load_path(registry.output)
     old_anchor = datetime(2000, 1, 1, tzinfo=timezone.utc)
-    document["tool"]["nab"]["created-at"] = old_anchor
+    nab_settings(document)["created-at"] = old_anchor
     registry.output.write_text(toml_writer.dumps(document))
     coordinator_count = len(registry.coordinators)
 
     assert registry.command("--lock-policy", "reuse", "--upgrade") == 0
 
     assert len(registry.coordinators) == coordinator_count + 1
-    assert toml_io.load_path(registry.output)["tool"]["nab"]["created-at"] != old_anchor
+    assert nab_settings(toml_io.load_path(registry.output))["created-at"] != old_anchor
 
 
 @pytest.mark.parametrize("change", ["metadata-assumption", "http-index"])
@@ -679,10 +679,9 @@ def test_reuse_checks_current_declared_policy_and_source(
     assert registry.coordinators[-1].calls_to("request_metadata")
 
     if change == "http-index":
-        for package in toml_io.load_path(registry.output)["packages"]:
-            assert all(
-                wheel["url"].startswith(registry.domain) for wheel in package["wheels"]
-            )
+        for wheel in wheels(registry.output):
+            assert wheel.url is not None
+            assert wheel.url.startswith(registry.domain)
 
 
 def test_reuse_shares_the_snapshot_target_plan(

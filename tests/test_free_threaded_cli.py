@@ -5,12 +5,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
-from packaging.pylock import Pylock
+from packaging.pylock import PackageWheel, Pylock
 from packaging.tags import Tag
 
 from nab.cli import run
 from nab_project.resolve import ResolveResult, resolve_for_targets
 from nab_project.toml_io import loads
+from nab_provider.targets.environment import marker_environment
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
 
@@ -120,7 +121,7 @@ def test_lock_reconciles_a_build_specific_transitive_dependency(
             spec=PlatformSpec("linux_x86_64", free_threaded=free_threaded),
         )
         selected = lock.select(
-            environment=target.marker_env,
+            environment=marker_environment(target.marker_env),
             tags=target.tags.ordered,
             dependency_groups=("dev",),
         )
@@ -232,15 +233,14 @@ def test_one_lock_selects_both_wheel_abis(tmp_path: Path, declaration: str) -> N
         python_version="3.14", spec=PlatformSpec("linux_x86_64")
     )
     for abi, filename in (("cp314", regular), ("cp314t", threaded)):
-        selected = list(
-            lock.select(
-                environment=target.marker_env,
-                dependency_groups=["dev"],
-                tags=[Tag("cp314", abi, "manylinux_2_17_x86_64")],
-            )
+        ((_, wheel),) = lock.select(
+            environment=marker_environment(target.marker_env),
+            dependency_groups=["dev"],
+            tags=[Tag("cp314", abi, "manylinux_2_17_x86_64")],
         )
-        assert len(selected) == 1
-        assert selected[0][1].name == filename
+
+        assert isinstance(wheel, PackageWheel)
+        assert wheel.name == filename
 
 
 @pytest.mark.parametrize(("threaded", "abi"), [(False, "cp314"), (True, "cp314t")])
@@ -254,7 +254,8 @@ def test_cli_can_replace_the_base_feature_flag(
         stream.write(f"free-threaded = {str(not threaded).lower()}\n")
     assert _lock(project, "--project-matrix-free-threaded", str(threaded).lower()) == 0
     document = loads(project.with_name("pylock.toml").read_text(encoding="utf-8"))
-    assert [wheel["name"] for wheel in document["packages"][0]["wheels"]] == [regular]
+    (package,) = Pylock.from_dict(document).packages
+    assert [wheel.name for wheel in package.wheels or ()] == [regular]
 
 
 @pytest.mark.parametrize("flags", [(), ("-q",), ("-qq",)])
@@ -472,9 +473,9 @@ def test_specific_free_threaded_target_excludes_newer_standard_wheel(
         )
     assert _lock(project, *flags) == 0
     document = loads(project.with_name("pylock.toml").read_text(encoding="utf-8"))
-    package = document["packages"][0]
-    assert package["version"] == "1.0"
-    assert [wheel["name"] for wheel in package["wheels"]] == [threaded]
+    (package,) = Pylock.from_dict(document).packages
+    assert str(package.version) == "1.0"
+    assert [wheel.name for wheel in package.wheels or ()] == [threaded]
 
 
 def test_locked_refuses_a_different_host_build_abi(

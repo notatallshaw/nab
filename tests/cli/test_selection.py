@@ -84,72 +84,46 @@ def _python_compatibility_coordinator() -> FakeFetchPort:
 class TestPythonFlag:
     """``--python`` retargets the resolve for one run."""
 
-    def test_threads_the_python_version_to_the_resolver(
-        self, hermetic_roots: Path
+    @pytest.mark.parametrize("python", [None, "3.11"], ids=["host", "explicit"])
+    def test_python_selects_the_target_and_compatible_dependencies(
+        self, hermetic_roots: Path, python: str | None
     ) -> None:
-        pyproject = make_pyproject(
+        project = make_pyproject(
             hermetic_roots,
             '[project]\ndependencies = ["foo"]\n[tool.nab]\nbuild-policy = "never"\n',
         )
-        out = hermetic_roots / "pylock.toml"
+        output = hermetic_roots / "pylock.toml"
+        flags = () if python is None else ("--python", python)
+        coordinator = _python_compatibility_coordinator()
+
         with (
             patch(
                 "nab_project.resolve.FetchCoordinator",
-                return_value=contextlib.nullcontext(
-                    _python_compatibility_coordinator()
-                ),
+                return_value=contextlib.nullcontext(coordinator),
             ),
             patch(
                 "nab._resolve.resolve_for_targets", wraps=resolve_for_targets
-            ) as mock_resolve,
+            ) as resolve,
         ):
-            lock(pyproject, output=out, python="3.11", offline=True, cache=False)
+            lock_cli(
+                str(project), *flags, "--offline", "--no-cache", "--output", str(output)
+            )
 
-        (target,) = mock_resolve.call_args.kwargs["targets"]
-        assert target.python_version == "3.11"
+        (target,) = resolve.call_args.kwargs["targets"]
+        if python is None:
+            assert target == ResolveTarget.for_host()
+            version = "2.0" if sys.version_info >= (3, 12) else "1.0"
+        else:
+            assert target.python_version == python
+            version = "1.0"
 
-        pylock = Pylock.from_dict(tomli.loads(out.read_text()))
-        assert {package.name: str(package.version) for package in pylock.packages} == {
-            "foo": "1.0",
-            "leaf": "1.0",
-        }
-        assert {
-            package.name: [wheel.url for wheel in package.wheels]
-            for package in pylock.packages
-        } == {
-            name: [f"https://example.com/{name}-1.0-py3-none-any.whl"]
-            for name in ("foo", "leaf")
-        }
-
-    def test_absent_flag_leaves_the_host_target(self, hermetic_roots: Path) -> None:
-        pyproject = make_pyproject(
-            hermetic_roots,
-            '[project]\ndependencies = ["foo"]\n[tool.nab]\nbuild-policy = "never"\n',
-        )
-        out = hermetic_roots / "pylock.toml"
-        with (
-            patch(
-                "nab_project.resolve.FetchCoordinator",
-                return_value=contextlib.nullcontext(
-                    _python_compatibility_coordinator()
-                ),
-            ),
-            patch(
-                "nab._resolve.resolve_for_targets", wraps=resolve_for_targets
-            ) as mock_resolve,
-        ):
-            lock(pyproject, output=out, offline=True, cache=False)
-
-        assert mock_resolve.call_args.kwargs["targets"] == (ResolveTarget.for_host(),)
-
-        version = "2.0" if sys.version_info >= (3, 12) else "1.0"
-        pylock = Pylock.from_dict(tomli.loads(out.read_text()))
+        pylock = Pylock.from_dict(tomli.loads(output.read_text()))
         assert {package.name: str(package.version) for package in pylock.packages} == {
             "foo": version,
             "leaf": version,
         }
         assert {
-            package.name: [wheel.url for wheel in package.wheels]
+            package.name: [wheel.url for wheel in package.wheels or ()]
             for package in pylock.packages
         } == {
             name: [f"https://example.com/{name}-{version}-py3-none-any.whl"]
@@ -351,7 +325,7 @@ class TestPythonFlag:
         }
 
         assert {
-            package.name: [wheel.url for wheel in package.wheels]
+            package.name: [wheel.url for wheel in package.wheels or ()]
             for package in pylock.packages
         } == {
             "foo": [
@@ -384,15 +358,19 @@ class TestPythonFlag:
         pyproject = make_pyproject(tmp_path)
 
         seen = []
-        for keywords in (
-            {"python": "3.11"},
-            {"project_environment_python": "3.11"},
-        ):
+        for flag in ("--python", "--project-environment-python"):
             with patch(
                 "nab._resolve.resolve_for_targets",
                 return_value=stub_resolve_result(),
             ) as mock_resolve:
-                lock(pyproject, output=tmp_path / "pylock.toml", **keywords)
+                lock_cli(
+                    str(pyproject),
+                    flag,
+                    "3.11",
+                    "--output",
+                    str(tmp_path / "pylock.toml"),
+                )
+
             seen.append(mock_resolve.call_args.kwargs)
 
         short, long = seen
@@ -909,33 +887,21 @@ class TestGroupAndExtraSelection:
             )
         assert "not found" in capsys.readouterr().err
 
-    @pytest.mark.parametrize(
-        "select",
-        [
-            pytest.param(
-                lambda path: resolve_project_selection(
-                    path, groups=(), all_groups=True
-                ),
-                id="all-groups",
-            ),
-            pytest.param(
-                lambda path: resolve_project_selection(
-                    path, extras=(), all_extras=True
-                ),
-                id="all-extras",
-            ),
-        ],
-    )
+    @pytest.mark.parametrize("groups", [True, False], ids=["all-groups", "all-extras"])
     def test_selection_reports_an_unreadable_project(
         self,
         tmp_path: Path,
         capsys: pytest.CaptureFixture[str],
         deny_access: Callable[[Path], AbstractContextManager[None]],
-        select: Callable[[Path], tuple[tuple[str, ...], tuple[str, ...]]],
+        *,
+        groups: bool,
     ) -> None:
         pyproject = make_pyproject(tmp_path)
+
         with deny_access(pyproject), pytest.raises(SystemExit, match="1"):
-            select(pyproject)
+            resolve_project_selection(
+                pyproject, all_groups=groups, all_extras=not groups
+            )
 
         err = capsys.readouterr().err
         assert "cannot read" in err

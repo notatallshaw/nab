@@ -50,8 +50,9 @@ def restored_gc_state() -> Iterator[None]:
     """Restore ``gc.isenabled()`` after the test.
 
     A test that lets the CLI switch the collector off leaks that state into
-    the rest of the session when the CLI's own restore is what broke. The
-    permanent generation is not part of this; see :func:`stubbed_gc_freeze`.
+    the rest of the session when the CLI's own restore is what broke.
+    Tests replace gc.freeze separately because freezing the import graph
+    also moves objects belonging to the rest of the suite.
     """
     enabled = gc.isenabled()
     try:
@@ -61,17 +62,6 @@ def restored_gc_state() -> Iterator[None]:
             gc.enable()
         else:
             gc.disable()
-
-
-@pytest.fixture
-def stubbed_gc_freeze(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Replace ``gc.freeze`` with a no-op for a test that runs the real entry.
-
-    :func:`nab._entry.console_entry` freezes the import graph, and there is no
-    partial unfreeze to undo it, so a real call would leave everything the
-    session holds in the permanent generation.
-    """
-    monkeypatch.setattr(gc, "freeze", lambda: None)
 
 
 @pytest.fixture

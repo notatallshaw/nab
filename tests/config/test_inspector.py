@@ -10,6 +10,7 @@ from contextlib import (
     redirect_stdout,
 )
 from pathlib import Path
+from typing import Literal
 from unittest.mock import patch
 
 import pytest
@@ -31,7 +32,7 @@ from .support import run_cli, write_project_with_settings, write_toml
 _CLI_FLAGS: dict[str, str] = {
     spec.key: spec.cli_flag
     for spec in OPTIONS
-    if spec.cli_flag is not None and "config" in spec.commands
+    if spec.key is not None and spec.cli_flag is not None and "config" in spec.commands
 }
 
 # Per flagged option: its key, the value passed on argv, and the value
@@ -725,7 +726,11 @@ class TestConfigErrors:
         write_project_with_settings(hermetic_roots)
 
         with pytest.raises(ValueError, match="unknown config action 'frobnicate'"):
-            config_command("frobnicate", path=hermetic_roots / "pyproject.toml")
+            # Exercise a direct call outside the declared action literals.
+            config_command(
+                "frobnicate",  # pyright: ignore[reportArgumentType]
+                path=hermetic_roots / "pyproject.toml",
+            )
 
     def test_missing_path_exits(
         self, hermetic_roots: Path, capsys: pytest.CaptureFixture[str]
@@ -800,7 +805,7 @@ class TestConfigErrors:
         self,
         hermetic_roots: Path,
         capsys: pytest.CaptureFixture[str],
-        action: str,
+        action: Literal["list", "get"],
         body: str,
         type_name: str,
     ) -> None:
@@ -808,9 +813,14 @@ class TestConfigErrors:
             hermetic_roots / "pyproject.toml",
             '[project]\nname = "x"\nversion = "0"\ndependencies = []\n' + body,
         )
-        args = (action, "mode") if action == "get" else (action,)
+
         with pytest.raises(SystemExit) as exc:
-            config_command(*args, path=hermetic_roots / "pyproject.toml")
+            config_command(
+                action,
+                "mode" if action == "get" else "",
+                path=hermetic_roots / "pyproject.toml",
+            )
+
         assert exc.value.code == 1
         err = capsys.readouterr().err
         assert "[tool.nab] must be a table" in err

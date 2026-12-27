@@ -17,6 +17,8 @@ from nab_provider.testing import (
 )
 from nab_provider.yanked.files import append_yanked_file
 
+from ._lockfile import pins
+
 
 class Registry:
     """A temporary lock project with an in-memory package index."""
@@ -98,10 +100,7 @@ class Registry:
         )
 
     def versions(self) -> dict[str, str]:
-        return {
-            package["name"]: package["version"]
-            for package in toml_io.load_path(self.output)["packages"]
-        }
+        return pins(toml_io.load_path(self.output))
 
     def add_release(self) -> None:
         self.declarations["a"]["2"] = ("b==2",)

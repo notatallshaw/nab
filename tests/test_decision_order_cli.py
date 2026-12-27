@@ -14,6 +14,8 @@ from nab.cli import run
 from nab_project import toml_io
 from nab_provider.testing import make_coordinator, make_metadata, make_wheel
 
+from ._lockfile import pins
+
 if TYPE_CHECKING:
     from nab_index.http.transport import AsyncHttpTransport
     from nab_provider.testing import FakeFetchPort
@@ -75,25 +77,21 @@ def test_cli_order_controls_the_valid_solution(
     monkeypatch.setattr("nab_project.resolve.FetchCoordinator", _registry)
     path = _project(hermetic_roots)
     lock = hermetic_roots / "pylock.toml"
-    arguments = [
+    arguments = (
         "--no-progress",
         "lock",
         str(path),
         "--output",
         str(lock),
         "--no-cache",
-    ]
+    )
     if order is not None:
-        arguments += ["--project-decision-order", order]
+        arguments += ("--project-decision-order", order)
 
     assert run(arguments) == 0
 
-    pins = {
-        package["name"]: package["version"]
-        for package in toml_io.load_path(lock)["packages"]
-    }
-
-    assert pins == (
+    actual = pins(toml_io.load_path(lock))
+    assert actual == (
         {"alpha": "4", "beta": "1"}
         if order == "arrival"
         else {"alpha": "1", "beta": "2"}
@@ -107,24 +105,24 @@ def test_saved_arrival_solution_can_be_checked_and_reproduced_explicitly(
     monkeypatch.setattr("nab_project.resolve.FetchCoordinator", _registry)
     path = _project(hermetic_roots)
     lock = hermetic_roots / "pylock.toml"
-    arguments = [
+    arguments = (
         "--no-progress",
         "lock",
         str(path),
         "--output",
         str(lock),
         "--no-cache",
-    ]
+    )
 
-    assert run([*arguments, "--project-decision-order", "arrival"]) == 0
+    assert run((*arguments, "--project-decision-order", "arrival")) == 0
 
     before = lock.read_bytes()
 
-    assert run([*arguments, "--locked"]) == 0
+    assert run((*arguments, "--locked")) == 0
     assert lock.read_bytes() == before
 
-    assert run([*arguments, "--reproduce"]) == 1
+    assert run((*arguments, "--reproduce")) == 1
     assert lock.read_bytes() == before
 
-    assert run([*arguments, "--reproduce", "--project-decision-order", "arrival"]) == 0
+    assert run((*arguments, "--reproduce", "--project-decision-order", "arrival")) == 0
     assert lock.read_bytes() == before

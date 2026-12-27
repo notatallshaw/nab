@@ -6,11 +6,12 @@ import hashlib
 from typing import TYPE_CHECKING
 
 import pytest
-from packaging.pylock import Pylock, PylockSelectError
+from packaging.pylock import PackageWheel, Pylock, PylockSelectError
 from packaging.tags import Tag
 
 from nab.cli import run
 from nab_project.toml_io import loads
+from nab_provider.targets.environment import marker_environment
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_metadata
@@ -35,22 +36,20 @@ def _indexed_wheel(directory: Path, tag: str) -> str:
 def _lock_project(project: Path, *flags: str) -> Pylock:
     """Run an offline CLI lock, parse the emitted document, and validate it."""
     output = project.with_name("pylock.toml")
-    assert (
-        run(
-            [
-                "lock",
-                str(project),
-                "--offline",
-                "--no-cache",
-                "--format",
-                "pylock",
-                "--output",
-                str(output),
-                *flags,
-            ]
-        )
-        == 0
+    args = (
+        "lock",
+        str(project),
+        "--offline",
+        "--no-cache",
+        "--format",
+        "pylock",
+        "--output",
+        str(output),
+        *flags,
     )
+
+    assert run(args) == 0
+
     lock = Pylock.from_dict(loads(output.read_text(encoding="utf-8")))
     lock.validate()
     return lock
@@ -121,20 +120,19 @@ def test_lock_retains_installable_pypy_artifacts(
             python_version="3.11", spec=PlatformSpec(platform_id), implementation="pypy"
         )
         for suffix in ("pp73", "pp80") if abi is None else (abi,):
-            selected = list(
-                lock.select(
-                    environment=target.marker_env,
-                    tags=[Tag("pp311", f"pypy311_{suffix}", platform_tag)],
-                )
+            ((_, wheel),) = lock.select(
+                environment=marker_environment(target.marker_env),
+                tags=[Tag("pp311", f"pypy311_{suffix}", platform_tag)],
             )
-            assert len(selected) == 1
-            assert selected[0][1].name == filenames[(platform_tag, suffix)]
+
+            assert isinstance(wheel, PackageWheel)
+            assert wheel.name == filenames[(platform_tag, suffix)]
 
         if abi is not None:
             with pytest.raises(PylockSelectError):
                 list(
                     lock.select(
-                        environment=target.marker_env,
+                        environment=marker_environment(target.marker_env),
                         tags=[Tag("pp311", "pypy311_pp73", platform_tag)],
                     )
                 )
@@ -180,14 +178,10 @@ def test_pypy_override_abi_keeps_cpython_artifacts(tmp_path: Path) -> None:
                 spec=PlatformSpec(platform_id),
                 implementation=implementation,
             )
-            selected = list(
-                lock.select(
-                    environment=target.marker_env,
-                    tags=[Tag(interpreter, abi, platform_tag)],
-                )
+            ((_, wheel),) = lock.select(
+                environment=marker_environment(target.marker_env),
+                tags=[Tag(interpreter, abi, platform_tag)],
             )
-            assert len(selected) == 1
-            assert (
-                selected[0][1].name
-                == f"demo-1.0-{interpreter}-{abi}-{platform_tag}.whl"
-            )
+
+            assert isinstance(wheel, PackageWheel)
+            assert wheel.name == f"demo-1.0-{interpreter}-{abi}-{platform_tag}.whl"

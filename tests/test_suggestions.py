@@ -150,7 +150,7 @@ def test_matrix_failures_emit_an_action_once_and_the_next_command_emits_it_again
     )
     for _ in range(2):
         assert (
-            run(["lock", str(project), "--offline", "--no-cache", "--output", "-"]) == 1
+            run(("lock", str(project), "--offline", "--no-cache", "--output", "-")) == 1
         )
         captured = capsys.readouterr()
         assert captured.out == ""

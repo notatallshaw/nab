@@ -20,6 +20,8 @@ import tomli
 
 from nab.cli import run
 
+from ._terminal import Terminal
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -217,17 +219,6 @@ def test_the_second_quiet_drops_the_warning_too(
     assert err == ""
 
 
-class _Stream(io.StringIO):
-    """A stream that answers ``isatty()`` with what it was built with."""
-
-    def __init__(self, *, tty: bool) -> None:
-        super().__init__()
-        self._tty = tty
-
-    def isatty(self) -> bool:
-        return self._tty
-
-
 def test_a_warning_is_coloured_and_the_piped_artefact_is_not(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -235,7 +226,7 @@ def test_a_warning_is_coloured_and_the_piped_artefact_is_not(
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.setenv("NAB_OFLINE", "1")
 
-    out_stream, err_stream = _Stream(tty=False), _Stream(tty=True)
+    out_stream, err_stream = io.StringIO(), Terminal()
     monkeypatch.setattr("sys.stdout", out_stream)
     monkeypatch.setattr("sys.stderr", err_stream)
 

@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 import pytest
 import tomli
 from packaging.pylock import Pylock
-from packaging.tags import Tag
 
 from nab._commands.lock import lock
 from nab._run import effective_config
@@ -23,6 +22,7 @@ from nab_index.simple.local import LocalIndexClient
 from nab_project.project_input.document import InputFormat
 from nab_provider.errors import ConfigError
 from nab_provider.index.listing import ListingResult
+from nab_provider.targets.environment import marker_environment
 from nab_provider.testing import make_metadata
 
 from ._local_artifacts import make_wheel_archive, publish_artifacts
@@ -390,14 +390,8 @@ def test_script_matrix_locks_every_declared_target(script_source: Path) -> None:
     )
     assert len(targets) == 4
     for target in targets:
-        selected = list(
-            lock.select(
-                environment=target.marker_env,
-                tags=[
-                    Tag(tag.interpreter, tag.abi, tag.platform)
-                    for tag in target.tags.ordered
-                ],
-            )
+        selected = lock.select(
+            environment=marker_environment(target.marker_env), tags=target.tags.ordered
         )
         assert {str(package.name) for package, _artifact in selected} == {
             "demo",
