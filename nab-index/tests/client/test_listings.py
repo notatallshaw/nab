@@ -12,8 +12,22 @@ from nab_index.errors import (
 from nab_index.simple._records import parse_files
 from nab_index.simple.files import SdistFile, WheelFile
 from nab_index.simple.json_values import JsonValue
+from nab_index.simple.snapshot import ListingSnapshot
 
 INDEX = "https://example.com/"
+
+
+class _CallableFiles(list[WheelFile | SdistFile]):
+    def __call__(self) -> list[WheelFile | SdistFile]:
+        pytest.fail("the listing is already decoded")
+
+
+def test_a_callable_list_is_already_decoded() -> None:
+    files = _CallableFiles()
+    snapshot = ListingSnapshot(files)
+
+    assert snapshot.loaded_files() is files
+    assert snapshot.complete() is files
 
 
 @pytest.mark.parametrize(

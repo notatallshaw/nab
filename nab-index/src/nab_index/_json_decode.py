@@ -16,14 +16,15 @@ __all__ = ["decode_json", "json_array", "json_bool", "json_text"]
 def decode_json(raw: bytes | str) -> JsonValue:
     """Raise ValueError for invalid JSON or excessive nesting."""
     try:
-        # The default decoder has no hooks that can construct other Python types.
-        value: JsonValue = json.loads(raw)
+        # json.loads permits arbitrary hooks. We use only its built-in JSON types.
+        value: JsonValue = json.loads(raw)  # ty: ignore[unsound-assignment]
     except ValueError as exc:
         msg = "not valid JSON"
         raise ValueError(msg) from exc
     except RecursionError as exc:
         msg = "nested too deeply to decode"
         raise ValueError(msg) from exc
+
     return value
 
 
