@@ -7,7 +7,6 @@ resolve path runs in ``nab-project/tests/universal/test_external_scenarios.py``.
 from __future__ import annotations
 
 import hashlib
-import io
 import itertools
 import logging
 import shutil
@@ -102,6 +101,7 @@ from nab_provider.testing import FakeFetchPort, make_metadata, make_sdist, make_
 from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError, ResolutionLimitError
 from nab_resolver.resolver import Resolver
+from nab_test_support.archives import build_tarball
 from nab_test_support.coordinator import make_coordinator
 
 from ..vcs_fixtures import cached_git_checkout
@@ -2909,13 +2909,7 @@ class TestLocalVcsRequiresPython:
 
 def _archive_bytes(name: str, version: str, pyproject: str) -> bytes:
     """Return ``.tar.gz`` bytes for a one-file sdist rooted at name-version."""
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        body = pyproject.encode("utf-8")
-        info = tarfile.TarInfo(f"{name}-{version}/pyproject.toml")
-        info.size = len(body)
-        tar.addfile(info, io.BytesIO(body))
-    return buf.getvalue()
+    return build_tarball([(f"{name}-{version}/pyproject.toml", pyproject.encode())])
 
 
 # Materialising an archive extracts it, so the tar data filter is required.

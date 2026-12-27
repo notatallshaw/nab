@@ -1,9 +1,7 @@
 """Hash-pinned imports reuse verified declarations and refuse unusable offline state."""
 
 import hashlib
-import io
 import json
-import tarfile
 from pathlib import Path
 
 import pytest
@@ -11,17 +9,12 @@ import pytest
 from nab_project.project_input.errors import InputChangedError
 from nab_project.project_input.sources import DependencySourceReader
 from nab_provider.errors import SdistHashMismatchError
+from nab_test_support.archives import build_tarball
 
 
 def _archive(files: dict[str, bytes]) -> bytes:
     """Build one source archive for download and integrity checks."""
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        for name, data in files.items():
-            info = tarfile.TarInfo("demo/" + name)
-            info.size = len(data)
-            archive.addfile(info, io.BytesIO(data))
-    return buffer.getvalue()
+    return build_tarball((f"demo/{name}", data) for name, data in files.items())
 
 
 def test_online_import_and_offline_reuse_check_content_and_archive_hashes(
