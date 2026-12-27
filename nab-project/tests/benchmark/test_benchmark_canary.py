@@ -11,6 +11,8 @@ import pytest
 
 from benchmarks.project import canary
 from benchmarks.project._shared import host as benchmark_host
+from benchmarks.project._shared.config import build_benchmark_config, parse_requirements
+from benchmarks.project._shared.datetime import parse_datetime
 from nab_provider.index.config import (
     DEFAULT_INDEX_NAME,
     DEFAULT_INDEX_URL,
@@ -413,12 +415,13 @@ def test_canary_prepares_inputs_and_summarizes_repeated_runs(
     assert calls[1:] == [calls[0], calls[0]]
 
     args, kwargs = calls[0]
-    requirements, constraints = args
+    assert not args
+    requirements, constraints = kwargs["requirements"], kwargs["constraints"]
     assert set(requirements) == {"demo"}
     assert set(constraints) == {"support"}
 
     config = kwargs["config"]
-    assert config.uploaded_prior_to == canary.parse_datetime("2025-01-02 03:04:05")
+    assert config.uploaded_prior_to == parse_datetime("2025-01-02 03:04:05")
     assert config.indexes == (
         IndexConfig(
             "private",
@@ -484,13 +487,13 @@ def test_canary_configures_lowest_direct_roots(
     monkeypatch.setattr(canary, "build_benchmark_provider", fake_build_provider)
     monkeypatch.setattr(canary, "Resolver", FakeResolver)
 
-    requirements = canary.parse_requirements(["Root[feature]", "Other==1"])
-    constraints = canary.parse_requirements(["root==1"])
+    requirements = parse_requirements(["Root[feature]", "Other==1"])
+    constraints = parse_requirements(["root==1"])
     captured = canary.BenchmarkHost.current(canary.WALL_TIMEOUT_S)
     host = canary.BenchmarkHost(captured.target, captured.python_runtime, None)
     admission = host.target_for("3.11", {}, requires_matching_host=False)
     assert admission.target is not None
-    config = canary.build_benchmark_config(
+    config = build_benchmark_config(
         indexes=(
             IndexConfig(
                 DEFAULT_INDEX_NAME,

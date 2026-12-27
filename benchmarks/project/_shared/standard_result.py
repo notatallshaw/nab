@@ -50,12 +50,17 @@ class ResolutionOutcome(TypedDict):
     pins: dict[str, str]
 
 
-class StandardResult(TypedDict):
+class StandardRun(TypedDict):
+    """One solve before attaching the input for the result file."""
+
+    result: ResolutionOutcome
+    stats: dict[str, int | float]
+
+
+class StandardResult(StandardRun):
     """One validated execution as stored in the results directory."""
 
     input: dict[str, object]
-    result: ResolutionOutcome
-    stats: dict[str, int | float]
 
 
 def _valid_pins(value: object) -> TypeGuard[dict[str, str]]:

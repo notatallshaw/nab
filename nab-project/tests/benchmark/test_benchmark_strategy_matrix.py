@@ -8,6 +8,7 @@ from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from operator import setitem
 from pathlib import Path
 from types import ModuleType
@@ -21,10 +22,14 @@ from packaging.version import Version
 from benchmarks.project import canary as canary_runner
 from benchmarks.project import compare, profile_scenario, scenarios
 from benchmarks.project._shared import config
+from benchmarks.project._shared.config import build_benchmark_config, parse_requirements
+from benchmarks.project._shared.datetime import parse_datetime
+from benchmarks.project._shared.host import parse_target_marker_environment
+from nab_project.toml_io import load_path, require_table
 from nab_provider.index.config import IndexConfig, SimpleSerialization
 from nab_provider.index.files import WheelFile
 from nab_provider.provider import Provider
-from nab_provider.sources.vcs_admission import VcsPolicy
+from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
 from nab_provider.stats import ProviderStats
 from nab_provider.targets.model import ResolveTarget
 from nab_resolver.resolver import ResolverStats
@@ -334,7 +339,7 @@ def _runner_parity_scenario() -> dict[str, object]:
         "python_version": "3.11",
         "requirements": ["demo[feature]>=1"],
         "constraints": ["demo<2"],
-        "datetime": "2025-01-02 03:04:05",
+        "datetime": "2025-06-01T00:00:00.1Z",
         "indexes": [
             {
                 "name": "private",
@@ -401,7 +406,7 @@ def _prepare_runner_parity(
     )
     profile_inputs = profile.build_inputs("example", scenario, host=host)
 
-    assert isinstance(canary_execution, canary.PreparedCanaryExecution)
+    assert not isinstance(canary_execution, str)
     return standard_execution, canary_execution, profile_inputs
 
 
@@ -521,9 +526,9 @@ def _resolve_dropped_extra(
     assert admission.target is not None
 
     return scenarios.resolve_scenario(
-        scenarios.parse_requirements(["aaa[x]"]),
-        scenarios.parse_requirements([constraint]),
-        config=scenarios.build_benchmark_config(
+        parse_requirements(["aaa[x]"]),
+        parse_requirements([constraint]),
+        config=build_benchmark_config(
             indexes=scenarios.DEFAULT_INDEXES,
             trust_unverified_sdist_deps=False,
         ),
@@ -1068,9 +1073,8 @@ def test_invalid_target_marker_declarations_are_rejected(
     definition: dict[str, object],
     message: str,
 ) -> None:
-
     with pytest.raises(ValueError, match=message):
-        scenarios.parse_marker_environment("invalid", definition)
+        parse_target_marker_environment("invalid", definition)
 
 
 @pytest.mark.parametrize(
@@ -1083,9 +1087,8 @@ def test_invalid_target_marker_declarations_are_rejected(
 def test_target_marker_declarations_require_string_values(
     definition: dict[str, object],
 ) -> None:
-
     with pytest.raises(TypeError, match=r"must be .*string"):
-        scenarios.parse_marker_environment("invalid", definition)
+        parse_target_marker_environment("invalid", definition)
 
 
 @pytest.mark.parametrize(
@@ -1103,12 +1106,11 @@ def test_target_marker_declarations_reject_unknown_variables(
     marker_environment: dict[str, str],
     unknown: list[str],
 ) -> None:
-
     with pytest.raises(
         ValueError,
         match=re.escape(f"invalid: unknown marker_environment variables: {unknown!r}"),
     ):
-        scenarios.parse_marker_environment(
+        parse_target_marker_environment(
             "invalid",
             {"marker_environment": marker_environment},
         )
@@ -1121,7 +1123,7 @@ def test_target_marker_shape_precedes_unknown_variables() -> None:
         TypeError,
         match="invalid: marker_environment must be a table of strings",
     ):
-        scenarios.parse_marker_environment("invalid", definition)
+        parse_target_marker_environment("invalid", definition)
 
 
 @pytest.mark.parametrize(
@@ -1146,7 +1148,7 @@ def test_unknown_marker_variables_precede_platform_shorthand_validation(
             "invalid: unknown marker_environment variables: ['platform_codename']"
         ),
     ):
-        scenarios.parse_marker_environment("invalid", definition)
+        parse_target_marker_environment("invalid", definition)
 
 
 @pytest.mark.parametrize(
@@ -1176,7 +1178,7 @@ def test_unknown_marker_variables_precede_supported_target_validation(
             "invalid: unknown marker_environment variables: ['platform_codename']"
         ),
     ):
-        scenarios.parse_marker_environment("invalid", definition)
+        parse_target_marker_environment("invalid", definition)
 
 
 def test_target_marker_declarations_accept_every_pep508_variable() -> None:
@@ -1195,7 +1197,7 @@ def test_target_marker_declarations_accept_every_pep508_variable() -> None:
         "platform_python_implementation": "CPython",
     }
 
-    parsed = scenarios.parse_marker_environment(
+    parsed = parse_target_marker_environment(
         "valid",
         {"marker_environment": declared},
     )
@@ -1205,21 +1207,21 @@ def test_target_marker_declarations_accept_every_pep508_variable() -> None:
 
 
 def test_foreign_platform_uses_its_own_os_markers() -> None:
-    markers = scenarios.parse_marker_environment(
-        "windows", {"platform_system": "Windows"}
-    )
-    requirements = scenarios.parse_requirements(
+    markers = parse_target_marker_environment("windows", {"platform_system": "Windows"})
+    requirements = parse_requirements(
         ['windows-only; sys_platform == "win32"', 'posix-only; os_name == "posix"'],
         marker_environment=markers,
     )
+
     assert set(requirements) == {"windows-only"}
     assert "platform_machine" not in markers
 
 
 def test_interpreter_name_sets_its_display_marker() -> None:
-    markers = scenarios.parse_marker_environment(
+    markers = parse_target_marker_environment(
         "pypy", {"marker_environment": {"implementation_name": "pypy"}}
     )
+
     assert markers["platform_python_implementation"] == "PyPy"
 
 
@@ -1227,7 +1229,7 @@ def test_target_marker_declarations_accept_partial_known_overlays() -> None:
     declared = {"platform_release": "test-release"}
 
     assert (
-        scenarios.parse_marker_environment(
+        parse_target_marker_environment(
             "valid",
             {"marker_environment": declared},
         )
@@ -1268,7 +1270,7 @@ def test_matching_host_requirement_is_explicit(
     definition: dict[str, object],
     expected: bool,
 ) -> None:
-    markers = scenarios.parse_marker_environment("example", definition)
+    markers = parse_target_marker_environment("example", definition)
 
     assert (
         scenarios.parse_requires_matching_host("example", definition, markers)
@@ -1282,7 +1284,7 @@ def test_matching_host_requirement_must_be_boolean(value: object) -> None:
         "marker_environment": {"platform_system": "Linux"},
         "requires_matching_host": value,
     }
-    markers = scenarios.parse_marker_environment("invalid", definition)
+    markers = parse_target_marker_environment("invalid", definition)
 
     with pytest.raises(TypeError, match="requires_matching_host must be a boolean"):
         scenarios.parse_requires_matching_host("invalid", definition, markers)
@@ -1431,21 +1433,30 @@ def test_process_scenario_uses_the_planned_target(
     payload = json.loads((tmp_path / "run" / "quick" / "markers.json").read_text())
     assert payload["result"]["pins"] == {"selected": "1.0"}
 
+    # A valid result is reusable before the resolver needs parsed declarations.
+    prepare = Mock(wraps=scenarios.prepare_run)
+    monkeypatch.setattr(scenarios, "prepare_run", prepare)
+    scenarios.process_scenario(
+        execution, "run", force=False, prepared=prepared, host=host
+    )
+
+    prepare.assert_not_called()
+
 
 def test_benchmark_config_combines_routing_and_build_policy() -> None:
     indexes = [
         IndexConfig("pypi", "https://pypi.org/simple/"),
         IndexConfig("private", "https://example.test/simple"),
     ]
-    cutoff = scenarios.parse_datetime("2025-01-02 03:04:05")
-    vcs = scenarios.VcsConfig(
+    cutoff = parse_datetime("2025-01-02 03:04:05")
+    vcs = VcsConfig(
         policy=scenarios.VcsPolicy.ALLOW,
         allowed_schemes=frozenset({"git+https"}),
         allowed_repos=("https://example.test/project",),
         require_pin=False,
     )
 
-    config = scenarios.build_benchmark_config(
+    config = build_benchmark_config(
         uploaded_prior_to=cutoff,
         indexes=indexes,
         index_routes={"Demo_Pkg": "private"},
@@ -2624,9 +2635,8 @@ def test_benchmark_config_rejects_invalid_index_routes(
     routes: list[tuple[str, str]],
     message: str,
 ) -> None:
-
     with pytest.raises(ValueError, match=re.escape(message)):
-        scenarios.build_benchmark_config(
+        build_benchmark_config(
             indexes=[
                 IndexConfig("pypi", "https://pypi.org/simple/"),
                 IndexConfig("private", "https://example.test/simple"),
@@ -2644,14 +2654,14 @@ def test_build_benchmark_provider_forwards_project_config(
     admission = host.target_for("3.11", {}, requires_matching_host=False)
     assert admission.target is not None
     target = admission.target
-    requirements = scenarios.parse_requirements(["demo[feature]", "other"])
-    constraints = scenarios.parse_requirements(["demo<2"])
+    requirements = parse_requirements(["demo[feature]", "other"])
+    constraints = parse_requirements(["demo<2"])
     inputs = config_module.build_benchmark_resolver_inputs(
         requirements,
         constraints,
     )
     settings = config_module.build_benchmark_config(
-        uploaded_prior_to=scenarios.parse_datetime("2025-01-02 03:04:05"),
+        uploaded_prior_to=parse_datetime("2025-01-02 03:04:05"),
         indexes=[IndexConfig("private", "https://example.test/simple")],
         index_routes={"demo": "private"},
         build_policy_overrides={"demo": scenarios.BuildPolicy.BUILD_REMOTE},
@@ -2708,8 +2718,8 @@ def test_build_benchmark_provider_forwards_project_config(
 
 def test_benchmark_resolver_inputs_copy_constraints_to_extra_proxies() -> None:
     config_module = config
-    requirements = scenarios.parse_requirements(["demo[feature]"])
-    constraints = scenarios.parse_requirements(["demo<2"])
+    requirements = parse_requirements(["demo[feature]"])
+    constraints = parse_requirements(["demo<2"])
 
     inputs = config_module.build_benchmark_resolver_inputs(
         requirements,
@@ -2734,9 +2744,9 @@ def test_resolve_scenario_coordinates_config_target_and_constraints(
     admission = host.target_for("3.11", {}, requires_matching_host=False)
     assert admission.target is not None
     target = admission.target
-    requirements = scenarios.parse_requirements(["demo[feature]"])
-    constraints = scenarios.parse_requirements(["demo<2"])
-    config = scenarios.build_benchmark_config(
+    requirements = parse_requirements(["demo[feature]"])
+    constraints = parse_requirements(["demo<2"])
+    config = build_benchmark_config(
         indexes=[IndexConfig("private", "https://example.test/simple")],
         index_routes={"demo": "private"},
         trust_unverified_sdist_deps=False,
@@ -2877,8 +2887,8 @@ def test_resolve_scenario_records_no_pins_after_failure(
     monkeypatch.setattr(scenarios, "Resolver", FakeResolver)
 
     result = scenarios.resolve_scenario(
-        scenarios.parse_requirements(["demo"]),
-        config=scenarios.build_benchmark_config(
+        parse_requirements(["demo"]),
+        config=build_benchmark_config(
             indexes=[],
             trust_unverified_sdist_deps=False,
         ),
@@ -2989,8 +2999,8 @@ def test_marker_build_scenarios_are_explicitly_unsupported() -> None:
     marker_build_rows = {
         row.logical_key: row
         for row in rows
-        if scenarios.parse_marker_environment(row.name, row.definition)
-        and scenarios.parse_scenario_build_packages(row.name, row.definition)
+        if parse_target_marker_environment(row.name, row.definition)
+        and config.parse_scenario_build_packages(row.name, row.definition)
     }
 
     assert set(marker_build_rows) == _MARKER_BUILD_SCENARIOS
@@ -3142,14 +3152,13 @@ def test_invalid_reason_cannot_skip_a_benchmark(tmp_path: Path, value: str) -> N
         f"unsupported_reason = {value}\n",
         encoding="utf-8",
     )
-    standard = scenarios
-    canary = canary_runner
+    definition = require_table(load_path(path)["example"], "example")
     message = "quick:example: unsupported_reason must be a non-empty string"
+
     with pytest.raises(ValueError, match=message):
-        standard.load_standard_corpus([path])
-    definition = standard.tomllib.loads(path.read_text(encoding="utf-8"))["example"]
+        scenarios.load_standard_corpus([path])
     with pytest.raises(ValueError, match=message):
-        canary.median_run(definition, 1, scenario_name="quick:example")
+        canary_runner.median_run(definition, 1, scenario_name="quick:example")
 
 
 @pytest.mark.parametrize(
@@ -4425,6 +4434,48 @@ def test_unselected_unsupported_definition_fails_before_host_capture_and_result_
     assert not results_dir.exists()
 
 
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({}, "python_version must be a non-empty string"),
+        ({"python_version": 310}, "python_version must be a non-empty string"),
+        ({"python_version": "3.x"}, "invalid python_version"),
+        (
+            {"python_version": "3.10", "datetime": False},
+            "datetime must be a non-empty string",
+        ),
+        (
+            {"python_version": "3.10", "datetime": 0},
+            "datetime must be a non-empty string",
+        ),
+        ({"python_version": "3.10", "datetime": "2025-13-40"}, "invalid datetime"),
+    ],
+)
+def test_invalid_target_settings_identify_the_scenario(
+    fields: dict[str, object], message: str
+) -> None:
+    _assert_all_runners_reject_scenario(
+        {"requirements": [], **fields}, ValueError, f"example: {message}"
+    )
+
+
+def test_runners_require_a_scenario_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "quick.toml"
+    path.write_text("example = 42", encoding="utf-8")
+    monkeypatch.setattr(scenarios, "SCENARIOS_DIR", tmp_path)
+    monkeypatch.setattr(canary_runner, "SCENARIOS_DIR", tmp_path)
+
+    message = "quick:example must be a table"
+    with pytest.raises(ValueError, match=message):
+        scenarios.load_standard_corpus([path])
+    with pytest.raises(ValueError, match=message):
+        canary_runner.find_scenario("quick:example")
+    with pytest.raises(ValueError, match=message):
+        profile_scenario.find_scenario("quick:example")
+
+
 def test_profile_runner_accepts_an_explicit_strategy() -> None:
     scenario = {"python_version": "3.11", "requirements": []}
 
@@ -4571,13 +4622,13 @@ def test_benchmark_roots_follow_markers_on_project_extras(
         standard, canary, profile, scenario=scenario
     )
     assert quoted_extra in prepared.requirement_strings
-    roots = standard.parse_requirements(
+    roots = parse_requirements(
         prepared.requirement_strings,
         marker_environment=dict(prepared.target.marker_env),
     )
     for requirements in (
         roots,
-        canary_run.requirements,
+        canary_run["requirements"],
         profile_inputs["requirements"],
     ):
         assert set(requirements) == {"base", "quoted-dep", selected}
@@ -4597,8 +4648,14 @@ def test_standard_canary_and_profile_build_the_same_project_config() -> None:
     )
 
     assert (
-        standard_execution.config == canary_execution.config == profile_inputs["config"]
+        standard_execution.config
+        == canary_execution["config"]
+        == profile_inputs["config"]
     )
+    assert standard_execution.config.uploaded_prior_to == datetime(
+        2025, 6, 1, microsecond=100_000, tzinfo=timezone.utc
+    )
+    assert standard_execution.expected_input["datetime"] == scenario["datetime"]
     assert standard_execution.config.trust_unverified_sdist_deps is False
     assert standard_execution.config.constraints == ()
     assert standard_execution.constraint_strings == ["demo<2"]
@@ -4668,7 +4725,7 @@ def test_standard_canary_and_profile_build_the_same_project_config() -> None:
         "Second.Leaf",
         "Another_Leaf==1",
     ]
-    assert set(canary_execution.requirements) == {
+    assert set(canary_execution["requirements"]) == {
         "another-leaf",
         "demo",
         "demo[feature]",
@@ -5028,7 +5085,7 @@ def test_standard_canary_and_profile_use_valid_vcs_pin_settings(
     )
 
     assert standard_execution.config.vcs.require_pin is expected
-    assert canary_execution.config.vcs.require_pin is expected
+    assert canary_execution["config"].vcs.require_pin is expected
     assert profile_inputs["config"].vcs.require_pin is expected
     assert scenario == original
 
@@ -5068,7 +5125,7 @@ def test_vcs_policy_matches_across_parser_and_runners(
 
     assert parsed_config.policy is expected_policy
     assert standard_execution.config.vcs.policy is expected_policy
-    assert canary_execution.config.vcs.policy is expected_policy
+    assert canary_execution["config"].vcs.policy is expected_policy
     assert profile_inputs["config"].vcs.policy is expected_policy
 
     assert scenario == original
@@ -5304,12 +5361,12 @@ def test_standard_canary_and_profile_prepare_the_same_resolver_inputs() -> None:
     )
 
     marker_environment = dict(standard_execution.target.marker_env)
-    standard_requirements = standard.parse_requirements(
+    standard_requirements = parse_requirements(
         standard_execution.requirement_strings,
         vcs_config=standard_execution.config.vcs,
         marker_environment=marker_environment,
     )
-    standard_constraints = standard.parse_requirements(
+    standard_constraints = parse_requirements(
         standard_execution.constraint_strings,
         vcs_config=standard_execution.config.vcs,
         marker_environment=marker_environment,
@@ -5319,8 +5376,8 @@ def test_standard_canary_and_profile_prepare_the_same_resolver_inputs() -> None:
         standard_constraints,
     )
     canary_resolver_inputs = canary.build_benchmark_resolver_inputs(
-        canary_execution.requirements,
-        canary_execution.constraints,
+        canary_execution["requirements"],
+        canary_execution["constraints"],
     )
     profile_resolver_inputs = profile.sc.build_benchmark_resolver_inputs(
         profile_inputs["requirements"],
