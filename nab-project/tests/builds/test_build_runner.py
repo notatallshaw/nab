@@ -108,11 +108,9 @@ from nab_test_support.archives import build_tarball, build_zip
 from nab_test_support.coordinator import make_coordinator
 
 from ..data import DATA_DIR
+from ..data.backends.project_backend import ProjectBackendSettings
+from ..data.backends.sdist_backend import SdistBackendSettings
 from ..data.backends.wheels import make_installable_wheel, wheel_record_hash
-
-if TYPE_CHECKING:
-    from ..data.backends.project_backend import BackendSettings
-    from ..data.backends.sdist_backend import SdistSettings
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
@@ -162,13 +160,14 @@ def _make_buildable_sdist(
     if dynamic is None and requires_python is not None:
         dynamic = "Requires-Python"
     dynamic_header = f"Dynamic: {dynamic}\n" if dynamic is not None else ""
-    settings: SdistSettings = {
-        "name": name,
-        "version": version,
-        "requires_python": requires_python,
-        "wheel_tag": wheel_tag,
-        "trace_build": trace_build,
-    }
+
+    settings = SdistBackendSettings(
+        name=name,
+        version=version,
+        requires_python=requires_python,
+        wheel_tag=wheel_tag,
+        trace_build=trace_build,
+    )
     members = {
         "PKG-INFO": (
             f"Metadata-Version: 2.2\nName: {name}\nVersion: {version}\n{dynamic_header}"
@@ -181,7 +180,9 @@ def _make_buildable_sdist(
         ).encode(),
         "fixture_backend/__init__.py": (_BACKENDS / "sdist_backend.py").read_bytes(),
         "fixture_backend/wheels.py": (_BACKENDS / "wheels.py").read_bytes(),
-        "fixture_backend/backend-settings.json": json.dumps(settings).encode(),
+        "fixture_backend/backend-settings.json": json.dumps(
+            settings._asdict()
+        ).encode(),
     }
     files = [(f"{root}/{member}", data) for member, data in members.items()]
     path.write_bytes(
@@ -404,7 +405,7 @@ def _write_fake_backend_project(
     *,
     extra_pyproject: str = "",
     requires: tuple[str, ...] = (),
-    settings: BackendSettings | None = None,
+    settings: ProjectBackendSettings | None = None,
     backend: str = "project_backend.py",
     module_name: str = "nab_test_backend",
 ) -> Path:
@@ -413,11 +414,13 @@ def _write_fake_backend_project(
     if module.parent != tmp_path:
         module.parent.mkdir(parents=True, exist_ok=True)
         (module.parent / "__init__.py").touch()
+
     shutil.copyfile(_BACKENDS / backend, module)
-    if settings:
+    if settings is not None:
         module.with_name("backend-settings.json").write_text(
-            json.dumps(settings), encoding="utf-8"
+            json.dumps(settings._asdict()), encoding="utf-8"
         )
+
     pyproject = tmp_path / "pyproject.toml"
     pyproject.write_text(
         "[build-system]\n"
@@ -940,7 +943,9 @@ class TestRunBuildBackend:
     def test_requirement_hook_must_return_a_list(
         self, tmp_path: Path, config: ResolveInputs
     ) -> None:
-        _write_fake_backend_project(tmp_path, settings={"hook_requirements": "wheel"})
+        _write_fake_backend_project(
+            tmp_path, settings=ProjectBackendSettings(hook_requirements="wheel")
+        )
 
         with pytest.raises(BuildBackendError, match="must return a list"):
             run_build_backend(tmp_path, config=config, offline=True)
@@ -951,7 +956,8 @@ class TestRunBuildBackend:
         config: ResolveInputs,
     ) -> None:
         source = _write_fake_backend_project(
-            tmp_path, settings={"hook_requirements": ["setuptools", None]}
+            tmp_path,
+            settings=ProjectBackendSettings(hook_requirements=["setuptools", None]),
         )
 
         with pytest.raises(BuildBackendError, match="non-string"):
@@ -968,12 +974,12 @@ class TestRunBuildBackend:
         """
         source = _write_fake_backend_project(
             tmp_path,
-            settings={
-                "hook_requirements": [
+            settings=ProjectBackendSettings(
+                hook_requirements=[
                     "setuptools",
                     "pkg @ file:///vendor/p\udce9kg-1.0-py3-none-any.whl",
                 ],
-            },
+            ),
         )
 
         with pytest.raises(BuildBackendError) as excinfo:
@@ -1620,10 +1626,10 @@ class TestRunBuildBackendDefaults:
         project.mkdir()
         _write_fake_backend_project(
             project,
-            settings={
-                "hook_requirements": ["buildstub"],
-                "import_in_metadata_hook": "buildstub",
-            },
+            settings=ProjectBackendSettings(
+                hook_requirements=["buildstub"],
+                import_in_metadata_hook="buildstub",
+            ),
         )
 
         metadata = run_build_backend(project, config=config)
@@ -1633,7 +1639,9 @@ class TestRunBuildBackendDefaults:
     def test_backend_exception_remapped(
         self, tmp_path: Path, config: ResolveInputs
     ) -> None:
-        _write_fake_backend_project(tmp_path, settings={"error": "hook crashed"})
+        _write_fake_backend_project(
+            tmp_path, settings=ProjectBackendSettings(error="hook crashed")
+        )
 
         with pytest.raises(BuildBackendError, match="nab_test_backend"):
             run_build_backend(tmp_path, config=config)
@@ -2219,7 +2227,7 @@ class TestBuildEnvOffline:
         self, tmp_path: Path, requirements: list[str]
     ) -> None:
         source = _write_fake_backend_project(
-            tmp_path, settings={"hook_requirements": requirements}
+            tmp_path, settings=ProjectBackendSettings(hook_requirements=requirements)
         )
 
         with pytest.raises(
@@ -2996,7 +3004,9 @@ def test_build_wheel_cutoff_refusal_does_not_claim_nonpublication(
     source = tmp_path / "source"
     source.mkdir()
     _write_fake_backend_project(
-        source, requires=("buildstub==1.0",), settings={"import_on_load": "buildstub"}
+        source,
+        requires=("buildstub==1.0",),
+        settings=ProjectBackendSettings(import_on_load="buildstub"),
     )
 
     config = ResolveInputs(
@@ -3662,7 +3672,7 @@ class TestBuildRequirementBuildFailures:
         self, tmp_path: Path, result: int | str, message: str
     ) -> None:
         source = _write_fake_backend_project(
-            tmp_path, settings={"wheel_result": result}
+            tmp_path, settings=ProjectBackendSettings(wheel_result=result)
         )
 
         with pytest.raises(BuildBackendError, match=message):
@@ -4613,7 +4623,9 @@ def test_build_backend_uses_selected_transport_for_nested_and_extra_requirements
     source = tmp_path / "source"
     source.mkdir()
     _write_fake_backend_project(
-        source, requires=("buildstub",), settings={"hook_requirements": ["extradep"]}
+        source,
+        requires=("buildstub",),
+        settings=ProjectBackendSettings(hook_requirements=["extradep"]),
     )
     project = tmp_path / "pyproject.toml"
     project.write_text(
@@ -4762,7 +4774,7 @@ def test_build_skips_requirements_excluded_on_the_host(
         source = _write_fake_backend_project(tmp_path, requires=(excluded,))
     else:
         source = _write_fake_backend_project(
-            tmp_path, settings={"hook_requirements": [excluded]}
+            tmp_path, settings=ProjectBackendSettings(hook_requirements=[excluded])
         )
     factory = _BuildTransportFactory(Urllib3AsyncTransport)
 
@@ -4814,10 +4826,10 @@ def test_backend_repeats_bootstrap_requirement(
     source = _write_fake_backend_project(
         tmp_path,
         requires=("basedep",),
-        settings={
-            "hook_requirements": ["basedep"],
-            "import_in_requirement_hook": "basedep",
-        },
+        settings=ProjectBackendSettings(
+            hook_requirements=["basedep"],
+            import_in_requirement_hook="basedep",
+        ),
     )
     config = ResolveInputs(indexes=(IndexConfig("fixture", build_index_url),))
     factory = _BuildTransportFactory(Urllib3AsyncTransport)
@@ -4886,7 +4898,9 @@ def test_local_builds_share_a_preparation_worker(
         source = tmp_path / name
         source.mkdir()
         _write_fake_backend_project(
-            source, requires=(f"{requirement}>=1",), settings={"name": name}
+            source,
+            requires=(f"{requirement}>=1",),
+            settings=ProjectBackendSettings(name=name),
         )
         declarations.append(LocalSource(name, str(source)))
 

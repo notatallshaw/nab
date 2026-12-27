@@ -6,50 +6,61 @@ import json
 import zipfile
 from importlib import import_module
 from pathlib import Path
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
 
-class BackendSettings(TypedDict, total=False):
+_WHEEL_NAME = "fake_dyn-9.9.9-py3-none-any.whl"
+
+
+class ProjectBackendSettings(NamedTuple):
     """Inputs supplied by the test that creates a project."""
 
-    name: str
-    hook_requirements: Sequence[str | None] | str
-    import_on_load: str
-    import_in_requirement_hook: str
-    import_in_metadata_hook: str
-    wheel_result: int | str
-    error: str
+    name: str = "fake-pkg"
+    hook_requirements: Sequence[str | None] | str | None = None
+    import_on_load: str | None = None
+    import_in_requirement_hook: str | None = None
+    import_in_metadata_hook: str | None = None
+    wheel_result: int | str = _WHEEL_NAME
+    error: str | None = None
 
 
 _settings_file = Path(__file__).with_name("backend-settings.json")
-_settings: BackendSettings = (
-    json.loads(_settings_file.read_bytes()) if _settings_file.is_file() else {}
+_settings = (
+    ProjectBackendSettings(**json.loads(_settings_file.read_bytes()))
+    if _settings_file.is_file()
+    else ProjectBackendSettings()
 )
-if _error := _settings.get("error"):
-    raise RuntimeError(_error)
-if _module := _settings.get("import_on_load"):
-    import_module(_module)
+
+if _settings.error:
+    raise RuntimeError(_settings.error)
+if _settings.import_on_load:
+    import_module(_settings.import_on_load)
 
 
 def get_requires_for_build_wheel(
     _config_settings: object = None,
 ) -> Sequence[str | None] | str:
     """Return the configured hook result, which can be invalid for a test."""
-    if module := _settings.get("import_in_requirement_hook"):
-        import_module(module)
-    return _settings.get("hook_requirements", [])
+    if _settings.import_in_requirement_hook:
+        import_module(_settings.import_in_requirement_hook)
+
+    if _settings.hook_requirements is None:
+        return list[str]()
+
+    return _settings.hook_requirements
 
 
 def prepare_metadata_for_build_wheel(
     metadata_directory: str, _config_settings: object = None
 ) -> str:
     """Write metadata that selects a dependency and a conditional extra."""
-    if module := _settings.get("import_in_metadata_hook"):
-        import_module(module)
-    name = _settings.get("name", "fake-pkg")
+    if _settings.import_in_metadata_hook:
+        import_module(_settings.import_in_metadata_hook)
+
+    name = _settings.name
     target = Path(metadata_directory) / f"{name.replace('-', '_')}-1.2.3.dist-info"
     target.mkdir()
     (target / "METADATA").write_text(
@@ -68,8 +79,7 @@ def build_wheel(
 ) -> str | int:
     """Return a wheel for the fallback that reads metadata from a built file."""
     distinfo = "fake_dyn-9.9.9.dist-info"
-    wheel_name = "fake_dyn-9.9.9-py3-none-any.whl"
-    with zipfile.ZipFile(Path(wheel_directory) / wheel_name, "w") as archive:
+    with zipfile.ZipFile(Path(wheel_directory) / _WHEEL_NAME, "w") as archive:
         archive.writestr(
             f"{distinfo}/METADATA",
             "Metadata-Version: 2.1\nName: fake-dyn\nVersion: 9.9.9\n"
@@ -81,4 +91,4 @@ def build_wheel(
             "Root-Is-Purelib: true\nTag: py3-none-any\n",
         )
         archive.writestr(f"{distinfo}/RECORD", "")
-    return _settings.get("wheel_result", wheel_name)
+    return _settings.wheel_result

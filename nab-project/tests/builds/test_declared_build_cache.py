@@ -10,7 +10,6 @@ import subprocess
 import tarfile
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pytest
 from packaging.version import Version
@@ -34,16 +33,16 @@ from nab_provider.targets.model import (
 from nab_provider.targets.tags import PlatformSpec
 
 from ..data import DATA_DIR
-
-if TYPE_CHECKING:
-    from ..data.backends.cache_backend import CacheBackendSettings
+from ..data.backends.cache_backend import CacheBackendSettings
 
 _BACKEND = DATA_DIR / "backends" / "cache_backend.py"
 _GIT = shutil.which("git")
 
 
 def _configure_backend(source: Path, settings: CacheBackendSettings) -> None:
-    (source / "cache-backend.json").write_text(json.dumps(settings), encoding="utf-8")
+    (source / "cache-backend.json").write_text(
+        json.dumps(settings._asdict()), encoding="utf-8"
+    )
 
 
 @pytest.fixture
@@ -202,7 +201,8 @@ def test_local_cache_follows_source_contents_and_selective_clear(
     (git_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     (source / ".gitignore").write_text("data/\n", encoding="utf-8")
     _configure_backend(
-        source, {"version_file": "data/version.txt", "build_log": "../builds"}
+        source,
+        CacheBackendSettings(version_file="data/version.txt", build_log="../builds"),
     )
     inputs = ResolveInputs(
         local_sources=(LocalSource("pkg", str(source), cache_built_metadata=True),),
@@ -231,7 +231,7 @@ def test_local_cache_follows_source_contents_and_selective_clear(
 def test_local_cache_declines_when_it_cannot_cover_the_declared_tree(
     layout: str, source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _configure_backend(source, {"build_log": "../builds"})
+    _configure_backend(source, CacheBackendSettings(build_log="../builds"))
     cache = tmp_path / "cache"
     if layout == "linked":
         (source / ".git").write_text("gitdir: ../external-git\n", encoding="utf-8")
@@ -261,12 +261,12 @@ def test_local_cache_declines_when_the_backend_changes_its_source(
     edited.write_text("1", encoding="utf-8")
     _configure_backend(
         source,
-        {
-            "version_file": "version.txt",
-            "next_version": "2",
-            "include_environment_version": False,
-            "build_log": "../builds",
-        },
+        CacheBackendSettings(
+            version_file="version.txt",
+            next_version="2",
+            include_environment_version=False,
+            build_log="../builds",
+        ),
     )
     inputs = ResolveInputs(
         local_sources=(LocalSource("pkg", str(source), cache_built_metadata=True),),
