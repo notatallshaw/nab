@@ -157,6 +157,16 @@ class TestWhatTheTypeParameterSays:
     def test_a_literal_and_its_enum_give_the_same_tokens(self) -> None:
         assert shape(StrategyFlag).choices == shape(Strategy).choices
 
+    def test_each_option_keeps_its_declared_choice_order(self) -> None:
+        class Fixture(Table, on=GLOBAL, docs="reference/cli.md"):
+            sort = Value[Literal["name", "size"]](help="primary sort key")
+            fallback = Value[Literal["size", "name"]](help="secondary sort key")
+
+        first, second = map(build_option, rows(Fixture))
+
+        assert first.choices == ("name", "size")
+        assert second.choices == ("size", "name")
+
     def test_none_in_a_literal_makes_the_choice_nullable(self) -> None:
         read = shape(Literal["all", None])  # noqa: PYI061 - exercise None inside Literal
         assert read.choices == ("all",)
@@ -201,6 +211,17 @@ class TestWhatEachKindLowersTo:
         assert built["action"].kind is Kind.VERB
         assert built["action"].vtype is VType.STR
         assert built["path"].default == "pyproject.toml"
+
+    def test_enum_default_is_one_of_the_parser_tokens(self) -> None:
+        class Fixture(Table, on=GLOBAL):
+            strategy = Value[Strategy](
+                default=Strategy.LOWEST, help="select a strategy"
+            )
+
+        option = build_option(_only(Fixture))
+
+        assert option.default == "lowest"
+        assert option.default in option.choices
 
     def test_a_flag_the_parser_may_leave_absent_hands_its_command_none(self) -> None:
         class Fixture(Table, on=GLOBAL, docs="reference/cli.md"):
@@ -287,6 +308,26 @@ class TestWhatIsRefusedAsTheTableIsBuilt:
             output = Value(help="where to write the lock")
 
         assert "output reads a value, so it needs a vtype" in _refused(Fixture)
+
+    def test_a_non_token_default_cannot_reach_the_generator(self) -> None:
+        class Fixture(Table, on=GLOBAL):
+            color = Value[str](help="select a color")
+
+        row = _only(Fixture)
+        row.default = ["blue"]
+
+        with pytest.raises(ValueError, match=r"color.*default"):
+            build_option(row)
+
+    def test_a_default_must_be_one_of_the_declared_choices(self) -> None:
+        class Fixture(Table, on=GLOBAL):
+            color = Value[Literal["blue", "green"]](help="select a color")
+
+        row = _only(Fixture)
+        row.default = "red"
+
+        with pytest.raises(ValueError, match=r"color.*red"):
+            build_option(row)
 
     def test_container_annotation_is_not_a_nullable_scalar(self) -> None:
         class Fixture(Table, on=GLOBAL):
