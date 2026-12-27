@@ -9,26 +9,33 @@ from nab_resolver._compat import override
 from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import BaseProvider, ResolverObserver
-from nab_resolver.types import DecisionPriority, RangeProtocol, RangeRelation
+from nab_resolver.types import (
+    DecisionPriority,
+    PackageType,
+    RangeProtocol,
+    RangeRelation,
+)
 
 
-class DictProvider(BaseProvider[str, int]):
-    """In-memory provider for testing. Packages are strings, versions are ints."""
+class IntegerProvider(BaseProvider[PackageType, int]):
+    """In-memory provider for integer versions and arbitrary package keys."""
 
     def __init__(
         self,
-        packages: Mapping[str, Mapping[int, Mapping[str, RangeProtocol[int]]]],
+        packages: Mapping[
+            PackageType, Mapping[int, Mapping[PackageType, RangeProtocol[int]]]
+        ],
         *,
         widened: RangeProtocol[int] | None = None,
     ) -> None:
         self._packages = packages
         self._widened = widened
 
-    def _get_versions(self, package: str) -> list[int]:
+    def _get_versions(self, package: PackageType) -> list[int]:
         return sorted(self._packages.get(package, ()), reverse=True)
 
     def choose_version(
-        self, package: str, version_range: RangeProtocol[int]
+        self, package: PackageType, version_range: RangeProtocol[int]
     ) -> int | None:
         for version in self._get_versions(package):
             if version in version_range:
@@ -36,28 +43,34 @@ class DictProvider(BaseProvider[str, int]):
         return None
 
     def has_satisfying_version(
-        self, package: str, version_range: RangeProtocol[int]
+        self, package: PackageType, version_range: RangeProtocol[int]
     ) -> bool:
         return any(v in version_range for v in self._get_versions(package))
 
     def get_dependencies(
-        self, package: str, version: int
-    ) -> Mapping[str, RangeProtocol[int]]:
+        self, package: PackageType, version: int
+    ) -> Mapping[PackageType, RangeProtocol[int]]:
         return self._packages.get(package, {}).get(version, {})
 
     def prioritize(
         self,
-        package: str,
+        package: PackageType,
         version_range: RangeProtocol[int],
-        conflict_counts: Mapping[str, int],
-        culprit_counts: Mapping[str, int] | None = None,
+        conflict_counts: Mapping[PackageType, int],
+        culprit_counts: Mapping[PackageType, int] | None = None,
     ) -> DecisionPriority:
         versions = self._get_versions(package)
         return sum(1 for v in versions if v in version_range)
 
-    def widen_decision(self, package: str, version: int) -> RangeProtocol[int] | None:
+    def widen_decision(
+        self, package: PackageType, version: int
+    ) -> RangeProtocol[int] | None:
         """Return the supplied range for clauses that can share a version span."""
         return self._widened
+
+
+class DictProvider(IntegerProvider[str]):
+    """Use string package names for ordinary dependency graphs."""
 
 
 LogEntry = tuple[str, str, int | None]
